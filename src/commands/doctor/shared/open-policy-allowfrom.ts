@@ -1,12 +1,15 @@
-// Doctor repair for open DM policies that still need explicit allowFrom wildcards.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
-import { ensureOpenDmPolicyAllowFromWildcard } from "../../../channels/plugins/dm-access.js";
+import {
+  ensureOpenDmPolicyAllowFromWildcard,
+  readTextDmAllowFrom,
+  resolveChannelDmAccess,
+} from "../../../channels/plugins/dm-access.js";
+import { mergeAccountConfig } from "../../../config/channel-account-config.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { getDoctorChannelCapabilities } from "../channel-capabilities.js";
-import type { AllowFromMode } from "./allow-from-mode.js";
+import { iterateDoctorChannelAccounts } from "./allowlist.js";
 
-/** Format doctor warnings for open DM policies missing allowFrom wildcards. */
 export function collectOpenPolicyAllowFromWarnings(params: {
   changes: string[];
   doctorFixCommand: string;
@@ -20,10 +23,31 @@ export function collectOpenPolicyAllowFromWarnings(params: {
   ];
 }
 
-/** Add allowFrom wildcards for open DM policies where channel metadata requires them. */
+type Entry = Record<string, unknown>;
+type AccountEntry = { account: Entry; parent?: Entry };
+
+export function resolveDoctorDmAccess(channelName: string, { account, parent }: AccountEntry) {
+  const effective = mergeAccountConfig({
+    channelConfig: parent,
+    accountConfig: account,
+    preserveRootAllowFrom: true,
+  });
+  const mode = getDoctorChannelCapabilities(channelName).dmAllowFromMode;
+  const own = channelName === "telegram" ? effective : account;
+  return resolveChannelDmAccess({ account: own, parent, mode });
+}
+
+export function hasRestrictedOpenDm(channelName: string, entry: AccountEntry): boolean {
+  const doctor = getDoctorChannelCapabilities(channelName);
+  const { dmPolicy, allowFrom: list = [] } = resolveDoctorDmAccess(channelName, entry);
+  const limited = list.length > 0 && !list.some((value) => String(value).trim() === "*");
+  return limited && dmPolicy === "open" && doctor.openDmRequiresAllowFromWildcard !== false;
+}
+
 export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];
+  warnings?: string[];
 } {
   const channels = cfg.channels;
   if (!channels || typeof channels !== "object") {
@@ -32,19 +56,7 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
 
   const next = structuredClone(cfg);
   const changes: string[] = [];
-
-  const ensureWildcard = (
-    account: Record<string, unknown>,
-    prefix: string,
-    mode: AllowFromMode,
-  ) => {
-    ensureOpenDmPolicyAllowFromWildcard({
-      entry: account,
-      mode,
-      pathPrefix: prefix,
-      changes,
-    });
-  };
+  const warnings: string[] = [];
 
   const nextChannels = next.channels as Record<string, Record<string, unknown>>;
   for (const [channelName, channelConfig] of Object.entries(nextChannels)) {
@@ -53,29 +65,48 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
     }
 
     const capabilities = getDoctorChannelCapabilities(channelName);
-    if (capabilities.openDmRequiresAllowFromWildcard === false) {
+    if (capabilities.openDmRequiresAllowFromWildcard === false || capabilities.dmAllowFromKey) {
       continue;
     }
-    const allowFromMode = capabilities.dmAllowFromMode;
-    ensureWildcard(channelConfig, `channels.${channelName}`, allowFromMode);
-
-    const accounts = asNullableRecord(channelConfig.accounts);
-    if (!accounts) {
-      continue;
-    }
-    for (const [accountName, accountConfig] of Object.entries(accounts)) {
-      if (accountConfig && typeof accountConfig === "object") {
-        ensureWildcard(
-          accountConfig as Record<string, unknown>,
-          `channels.${channelName}.accounts.${accountName}`,
-          allowFromMode,
-        );
+    for (const { account, parent, prefix } of iterateDoctorChannelAccounts(
+      channelConfig,
+      `channels.${channelName}`,
+    )) {
+      const textEntry = readTextDmAllowFrom({
+        account,
+        parent,
+        mode: capabilities.dmAllowFromMode,
+      });
+      if (textEntry !== undefined && textEntry !== "*") {
+        continue;
       }
+      if (hasRestrictedOpenDm(channelName, { account, parent })) {
+        const policyKey = capabilities.dmAllowFromMode === "nestedOnly" ? "dm.policy" : "dmPolicy";
+        const rootNote =
+          parent && channelName === "telegram"
+            ? ' While channels.telegram.allowFrom names senders, an account\'s own "*" is ignored; that list then has to be ["*"] too, which also affects other accounts.'
+            : "";
+        const rolesNote = account.dmAllowRoles
+          ? ` Linked users with a role in ${prefix}.dmAllowRoles can then DM too.`
+          : "";
+        const text = `- ${prefix}.${policyKey} is "open" without a plain "*" in its effective allowFrom list. Doctor left this unchanged. To let everyone DM, add "*" to that list (accounts can inherit it from channels.${channelName}); this may also widen group access.${rootNote} To keep using the list, set ${prefix}.${policyKey} to "allowlist".${rolesNote}`;
+        const dm = { ...asNullableRecord(parent?.dm), ...asNullableRecord(account.dm) };
+        const disabled = [channelConfig, account, dm].some((scope) => scope.enabled === false);
+        warnings.push(...(disabled ? [] : [sanitizeForLog(text)]));
+        continue;
+      }
+      ensureOpenDmPolicyAllowFromWildcard({
+        entry: account,
+        mode: capabilities.dmAllowFromMode,
+        pathPrefix: prefix,
+        changes,
+      });
     }
   }
 
-  if (changes.length === 0) {
-    return { config: cfg, changes: [] };
-  }
-  return { config: next, changes };
+  return {
+    config: changes.length > 0 ? next : cfg,
+    changes,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

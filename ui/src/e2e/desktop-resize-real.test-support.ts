@@ -1,9 +1,11 @@
 import { randomInt } from "node:crypto";
-import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createServer, type ViteDevServer } from "vite";
+import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { desktopProofTestReport } from "../../../scripts/lib/desktop-resize-proof.mts";
 import { hashWorkerCredential } from "../../../src/gateway/worker-environments/credential.js";
 import {
   prepareWorkerSsh,
@@ -14,9 +16,63 @@ import {
 import { createWorkerEnvironmentStore } from "../../../src/gateway/worker-environments/store.js";
 import type { WorkerDesktopEndpoint, WorkerSshEndpoint } from "../../../src/plugins/types.js";
 import { runCommandWithTimeout } from "../../../src/process/exec.js";
+import {
+  acquireTestPortBlock,
+  reserveTestPortListener,
+} from "../../../src/test-utils/port-claims.js";
+import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+
+export async function createDesktopResizeProxy() {
+  const claim = await acquireTestPortBlock({ offsets: [0, 1, 2] });
+  const gatewayPort = claim.port;
+  const proxyPort = gatewayPort + 2;
+  let proxy: ViteDevServer | undefined;
+  const close = () =>
+    runQaGatewayFixture(
+      async () => proxy?.close(),
+      () => claim.release(),
+    );
+  try {
+    proxy = await createServer({
+      configFile: false,
+      envFile: false,
+      appType: "custom",
+      logLevel: "error",
+      optimizeDeps: { noDiscovery: true },
+      server: {
+        host: "127.0.0.1",
+        port: proxyPort,
+        strictPort: true,
+        watch: null,
+        proxy: {
+          "/": {
+            target: `http://127.0.0.1:${gatewayPort}`,
+            ws: true,
+            headers: {
+              "x-forwarded-for": "192.0.2.10",
+              "x-forwarded-proto": "http",
+              "x-forwarded-user": "resize-operator@example.test",
+            },
+          },
+        },
+      },
+    });
+    await proxy.listen();
+    return { gatewayPort, baseUrl: `http://127.0.0.1:${proxyPort}/`, close };
+  } catch (error) {
+    return await runQaGatewayFixture(async (): Promise<never> => {
+      throw error;
+    }, close);
+  }
+}
+
+type ViewerResizeFailure = NonNullable<
+  ReturnType<typeof desktopProofTestReport>["files"][number]["assertions"][number]["viewerResize"]
+>;
 
 export type DesktopResizeFixture = {
   carrier: "ssh" | "node";
+  bootstrapReceipt: WorkerAdmissionHandshake;
   ssh: WorkerSshEndpoint;
   identityPath: string;
   xauthorityPath?: string;
@@ -40,7 +96,6 @@ export const resizeSources = {
   unmanaged: "desktop-resize-unmanaged",
 };
 
-/** A transparent loopback tap observes what the real desktop endpoint receives. */
 export async function observeDesktopEndpointPackets(port: number, signal: AbortSignal) {
   type Probe = {
     before: Buffer;
@@ -51,6 +106,10 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
     reject: (error: Error) => void;
   };
   const peers = new Set<Socket>();
+  const terminalEvents: NonNullable<ViewerResizeFailure["endpointCloses"]>["events"] = [];
+  const pendingTerminals = new Set<() => void>();
+  let connectionCount = 0;
+  let omitted = 0;
   const tails = new Map<Socket, Buffer>();
   let pending: Probe | undefined;
   let closed = false;
@@ -95,25 +154,59 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
       probe.between = bytes;
       tails.delete(socket);
     } else {
-      // Retain only a possible split marker, never unrelated authentication or input bytes.
       tails.set(socket, bytes.subarray(-9));
     }
   };
-  const server = net.createServer((client) => {
+  const acceptClient = (client: Socket) => {
     if (closed || peers.size >= 32) {
       fail("Desktop endpoint connection bound exceeded");
       client.destroy();
       return;
     }
     const upstream = net.connect({ host: "127.0.0.1", port });
+    const connectionIndex = connectionCount++;
+    let terminal = false;
+    const recordTerminal = (
+      side: (typeof terminalEvents)[number]["side"],
+      event: (typeof terminalEvents)[number]["event"],
+      errorCategory: (typeof terminalEvents)[number]["errorCategory"] = null,
+      hadError: boolean | null = null,
+    ) => {
+      if (terminal) {
+        return;
+      }
+      terminal = true;
+      pendingTerminals.delete(recordCleanup);
+      terminalEvents.push({ connectionIndex, side, event, errorCategory, hadError });
+      if (terminalEvents.length > 8) {
+        terminalEvents.shift();
+        omitted += 1;
+      }
+    };
+    const recordCleanup = () => recordTerminal("fixture", "cleanup");
+    pendingTerminals.add(recordCleanup);
     for (const socket of [client, upstream]) {
+      const side = socket === client ? "client" : "upstream";
       peers.add(socket);
-      socket.on("error", () => {
+      socket.once("end", () => recordTerminal(side, "end"));
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        const category =
+          error.code === "ECONNRESET"
+            ? "reset"
+            : error.code === "EPIPE"
+              ? "broken-pipe"
+              : error.code === "ECONNREFUSED"
+                ? "refused"
+                : error.code === "ETIMEDOUT"
+                  ? "timeout"
+                  : "other";
+        recordTerminal(side, "error", category);
         fail("Desktop endpoint connection failed during observation");
         client.destroy();
         upstream.destroy();
       });
-      socket.once("close", () => {
+      socket.once("close", (hadError) => {
+        recordTerminal(side, "close", null, hadError);
         peers.delete(socket);
         tails.delete(client);
         if (pending) {
@@ -126,12 +219,21 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
     client.on("data", (chunk: Buffer) => observe(client, chunk));
     client.pipe(upstream);
     upstream.pipe(client);
+  };
+  signal.throwIfAborted();
+  const reservation = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => net.createServer(acceptClient),
   });
+  const server = reservation.listener;
   const close = () =>
-    (closing ??= (async () => {
+    (closing ??= runQaGatewayFixture(async () => {
       closed = true;
       signal.removeEventListener("abort", abort);
       fail("Desktop endpoint observation ended before completion");
+      for (const record of pendingTerminals) {
+        record();
+      }
       const stopped = [...peers].map(
         (socket) =>
           new Promise<void>((resolve) => {
@@ -139,17 +241,9 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
             socket.destroy();
           }),
       );
-      await Promise.all([
-        ...stopped,
-        new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        }),
-      ]);
-    })());
+      await Promise.all([...stopped, reservation.releaseListener()]);
+    }, reservation.claim.release));
   const abort = () => fail("Desktop endpoint observation aborted before completion");
-  signal.throwIfAborted();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) {
     await close();
@@ -162,13 +256,13 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
   }
   return {
     port: address.port,
+    terminalSnapshot: () => ({ events: structuredClone(terminalEvents), omitted }),
     expectPacket: (bytes: number[]) => {
       signal.throwIfAborted();
       if (closed || pending || bytes.length > 32 * 1024) {
         throw new Error("Desktop endpoint probe is closed, busy, or oversized");
       }
       const marker = (x: number, y: number) => {
-        // Valid one-pixel requests inside every tested display; noVNC requests the full frame.
         const packet = Buffer.from([3, 1, 0, 0, 0, 0, 0, 1, 0, 1]);
         packet.writeUInt16BE(x, 2);
         packet.writeUInt16BE(y, 4);
@@ -185,7 +279,6 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
       const result = new Promise<number>((resolve, reject) => {
         pending = { before, after, between: Buffer.alloc(0), resolve, reject };
       });
-      // A failed browser send can enter cleanup before the caller awaits the observation.
       void result.catch(() => {});
       return { bytes: Array.from(Buffer.concat([before, payload, after])), result };
     },
@@ -198,6 +291,7 @@ function hasPinnedProvenance(provenance: unknown): boolean {
     return false;
   }
   const sha256 = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+  const nonempty = (value: unknown) => typeof value === "string" && value.length > 0;
   if (provenance.kind === "crabbox") {
     return (
       typeof provenance.commit === "string" &&
@@ -207,21 +301,14 @@ function hasPinnedProvenance(provenance: unknown): boolean {
   }
   return (
     provenance.kind === "upstream-os" &&
-    typeof provenance.osRelease === "string" &&
-    provenance.osRelease.length > 0 &&
-    typeof provenance.packageOrigin === "string" &&
-    provenance.packageOrigin.length > 0 &&
+    nonempty(provenance.osRelease) &&
+    nonempty(provenance.packageOrigin) &&
     sha256(provenance.serverBinarySha256) &&
     Array.isArray(provenance.packages) &&
     provenance.packages.length > 0 &&
     provenance.packages.every(
       (entry) =>
-        isRecord(entry) &&
-        typeof entry.name === "string" &&
-        entry.name.length > 0 &&
-        typeof entry.version === "string" &&
-        entry.version.length > 0 &&
-        sha256(entry.sha256),
+        isRecord(entry) && nonempty(entry.name) && nonempty(entry.version) && sha256(entry.sha256),
     )
   );
 }
@@ -235,36 +322,32 @@ export async function readDesktopResizeFixture(file: string): Promise<DesktopRes
     !fixture.ssh?.hostKey ||
     !fixture.desktop?.passwordFilePath ||
     !fixture.fixedDesktop?.passwordFilePath ||
+    !fixture.bootstrapReceipt ||
     !hasPinnedProvenance(fixture.provenance)
   ) {
     throw new Error(
-      "Desktop resize proof requires a carrier, pinned SSH/VNC facts, and provenance",
+      "Desktop resize proof requires a carrier, build receipt, pinned SSH/VNC facts, and provenance",
     );
   }
   return fixture;
 }
 
-/** Provisioning fixture only: no RPC, RFB, registry, or tunnel implementation is replaced. */
 export async function writeDesktopResizeProvider(root: string, fixture: DesktopResizeFixture) {
   const pluginDir = path.join(root, "desktop-resize-fixture");
   await mkdir(pluginDir, { recursive: true });
-  await writeFile(
-    path.join(pluginDir, "package.json"),
-    JSON.stringify({
-      name: "desktop-resize-fixture",
-      type: "module",
-      openclaw: { extensions: ["./index.js"] },
-    }),
-  );
-  await writeFile(
-    path.join(pluginDir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id: "desktop-resize-fixture",
-      activation: { onStartup: true },
-      contracts: { workerProviders: ["desktop-resize-fixture", "desktop-unmanaged-fixture"] },
-      configSchema: { type: "object", additionalProperties: false, properties: {} },
-    }),
-  );
+  const writeJson = (name: string, value: unknown) =>
+    writeFile(path.join(pluginDir, name), JSON.stringify(value));
+  await writeJson("package.json", {
+    name: "desktop-resize-fixture",
+    type: "module",
+    openclaw: { extensions: ["./index.js"] },
+  });
+  await writeJson("openclaw.plugin.json", {
+    id: "desktop-resize-fixture",
+    activation: { onStartup: true },
+    contracts: { workerProviders: ["desktop-resize-fixture", "desktop-unmanaged-fixture"] },
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+  });
   await writeFile(
     path.join(pluginDir, "index.js"),
     `export default {
@@ -292,55 +375,57 @@ export async function writeDesktopResizeProvider(root: string, fixture: DesktopR
   return pluginDir;
 }
 
-export function seedDesktopResizeSources(fixture: DesktopResizeFixture, nodeDeviceId?: string) {
+export async function seedDesktopResizeSources(
+  fixture: DesktopResizeFixture,
+  nodeDeviceId?: string,
+) {
   if (fixture.carrier === "node" && !nodeDeviceId) {
-    throw new Error("Node desktop proof requires the actually admitted node device");
+    throw new Error("Node desktop proof requires the prepared node device identity");
   }
-  const store = createWorkerEnvironmentStore();
-  for (const [kind, environmentId] of Object.entries(resizeSources)) {
-    const intent = store.createIntent({
-      environmentId,
-      providerId: kind === "unmanaged" ? "desktop-unmanaged-fixture" : "desktop-resize-fixture",
-      profileId: "resize-fixture",
-      profileSnapshot: { executionMode: "remote-exec", settings: {} },
-      provisionOperationId: `provision:${environmentId}`,
-    });
-    const provisioning = store.transition({
-      environmentId,
-      from: intent.state,
-      to: "provisioning",
-    });
-    const desktop = kind === "fixed" ? fixture.fixedDesktop : fixture.desktop;
-    const owner = { leaseId: `lease:${environmentId}`, sharedHost: false, desktop };
-    const preparing =
-      fixture.carrier === "node"
-        ? provisioning
-        : store.transition({
-            environmentId,
-            from: provisioning.state,
-            to: "bootstrapping",
-            patch: { ...owner, sshEndpoint: fixture.ssh },
-          });
-    store.transition({
-      environmentId,
-      from: preparing.state,
-      to: "ready",
-      patch: {
-        ...(fixture.carrier === "node" ? { ...owner, nodeDeviceId, sshEndpoint: null } : {}),
-        // Synthetic provisioning receipt, not evidence of a cloud bootstrap.
-        bootstrapReceipt: {
-          bundleHash: "a".repeat(64),
-          openclawVersion: "2026.9.1",
-          protocolFeatures: [],
+  const store = await createWorkerEnvironmentStore();
+  try {
+    for (const [kind, environmentId] of Object.entries(resizeSources)) {
+      const intent = await store.createIntent({
+        environmentId,
+        providerId: kind === "unmanaged" ? "desktop-unmanaged-fixture" : "desktop-resize-fixture",
+        profileId: "resize-fixture",
+        profileSnapshot: { executionMode: "remote-exec", settings: {} },
+        provisionOperationId: `provision:${environmentId}`,
+      });
+      const provisioning = await store.transition({
+        environmentId,
+        from: intent.state,
+        to: "provisioning",
+      });
+      const desktop = kind === "fixed" ? fixture.fixedDesktop : fixture.desktop;
+      const owner = { leaseId: `lease:${environmentId}`, sharedHost: false, desktop };
+      const preparing =
+        fixture.carrier === "node"
+          ? provisioning
+          : await store.transition({
+              environmentId,
+              from: provisioning.state,
+              to: "bootstrapping",
+              patch: { ...owner, sshEndpoint: fixture.ssh },
+            });
+      await store.transition({
+        environmentId,
+        from: preparing.state,
+        to: "ready",
+        patch: {
+          ...(fixture.carrier === "node" ? { ...owner, nodeDeviceId, sshEndpoint: null } : {}),
+          bootstrapReceipt: fixture.bootstrapReceipt,
+          credential: {
+            credentialHash: hashWorkerCredential(`desktop-resize-proof:${environmentId}`),
+            sessionId: null,
+            rpcSetVersion: 1,
+            expiresAtMs: Date.now() + 3_600_000,
+          },
         },
-        credential: {
-          credentialHash: hashWorkerCredential(`desktop-resize-proof:${environmentId}`),
-          sessionId: null,
-          rpcSetVersion: 1,
-          expiresAtMs: Date.now() + 3_600_000,
-        },
-      },
-    });
+      });
+    }
+  } finally {
+    await store.close();
   }
 }
 

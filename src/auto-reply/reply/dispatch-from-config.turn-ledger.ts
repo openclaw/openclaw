@@ -1,11 +1,15 @@
-// Per-dispatch settled-delivery ledger (#114768). Answers "did this turn produce
-// a visible message" from transport settlement, not queue/route admission. Every
-// dispatcher send in the dispatch pipeline goes through sendQueued and every
-// routed transport result is recorded, so no delivery lane can bypass the
-// no-visible-reply fallback gate with a fresh inference flag.
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
-import type { ReplyPayload } from "../reply-payload.js";
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
+import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
+import { hasExecApprovalPayload } from "./dispatch-from-config.payloads.js";
 import {
   ReplyDispatchDeliveryError,
   resolveRoutedReplyDeliveryOutcome,
@@ -15,38 +19,27 @@ import {
   type ReplyDispatchDeliveryOutcome,
   waitForReplyDispatcherIdle,
 } from "./reply-dispatcher.js";
-import type { ReplyDispatchKind, ReplyDispatcher } from "./reply-dispatcher.types.js";
+import type {
+  ReplyDispatchKind,
+  ReplyDispatchOperation,
+  ReplyDispatcher,
+} from "./reply-dispatcher.types.js";
 
-// Failsafe for transports that never settle: the completion barrier bounds
-// delivery waits at the operation layer, and finalization must not out-wait it.
 const SETTLE_QUEUED_TIMEOUT_MS = 30_000;
 
-type LedgerQueuedSend = {
+const RAW_REPLY_SEND_METHODS = {
+  tool: "sendToolResult",
+  block: "sendBlockReply",
+  final: "sendFinalReply",
+} as const;
+
+export type LedgerQueuedSend = {
   queued: boolean;
   outcome?: Promise<ReplyDispatchDeliveryOutcome>;
   hasPendingDelivery?: () => boolean;
 };
 
 type LedgerSettleResult = "settled" | "aborted" | "timed-out";
-
-type ReplyTurnLedger = {
-  /** Enqueue on the dispatcher and record the payload's settled visibility. */
-  sendQueued: (kind: ReplyDispatchKind, payload: ReplyPayload) => LedgerQueuedSend;
-  /** Record a routed transport result; routed sends settle at their call site. */
-  recordRoutedDelivery: (
-    payload: ReplyPayload,
-    result: Parameters<typeof resolveRoutedReplyDeliveryOutcome>[0],
-  ) => void;
-  /** Resolve every admitted payload's outcome so the fallback gate decides after
-   * beforeDeliver hooks and transport delivery, not at admission. Only a
-   * "settled" result proves the visibility verdict is complete. */
-  settleQueued: (abortSignal?: AbortSignal) => Promise<LedgerSettleResult>;
-  /** Includes uncertain sends, which cannot safely be retried. */
-  mayHaveDelivered: () => boolean;
-  hasObservedDelivery: () => boolean;
-  canAttemptFallback: () => boolean;
-  hasPendingDelivery: () => boolean;
-};
 
 export async function requireQueuedReplyDelivery(params: {
   delivery: LedgerQueuedSend;
@@ -73,111 +66,163 @@ export async function requireQueuedReplyDelivery(params: {
   }
 }
 
-export function createReplyTurnLedger(dispatcher: ReplyDispatcher): ReplyTurnLedger {
+export function createReplyTurnLedger(
+  dispatcher: ReplyDispatcher,
+  options?: { onTerminalDelivered?: () => void },
+) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
+  let observedPartial = false;
+  let terminalDelivery: ReplyDeliveryState = "missing";
+  let queuedTerminalDeliveries = 0;
+  let finalFailed = false;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
-  const enqueue = (kind: ReplyDispatchKind, payload: ReplyPayload): boolean => {
-    if (kind === "tool") {
-      return dispatcher.sendToolResult(payload);
+  const recordDelivery = (
+    kind: ReplyDispatchKind,
+    payload: ReplyPayload,
+    outcome: ReplyDispatchDeliveryOutcome,
+    pending: boolean,
+    needsFailureNotice: boolean,
+    partial = false,
+  ) => {
+    pendingDelivery ||= pending;
+    if (!hasOutboundReplyContent(payload, { trimText: true })) {
+      return;
     }
-    if (kind === "block") {
-      return dispatcher.sendBlockReply(payload);
+    outcomes.add(outcome);
+    observedPartial ||= partial;
+    const terminalFailureNotice =
+      kind === "final" && payload.isError === true && payload.isStatusNotice === true;
+    if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
+      return;
     }
-    return dispatcher.sendFinalReply(payload);
+    const metadata = getReplyPayloadMetadata(payload);
+    finalFailed ||=
+      needsFailureNotice &&
+      !payload.isError &&
+      !metadata?.commandReply &&
+      !hasExecApprovalPayload(payload);
+    const delivery =
+      outcome === "delivered" && !pending
+        ? "delivered"
+        : pending || outcome === "failed-deliver" || outcome === "recovery-owned"
+          ? "pending"
+          : undefined;
+    if (delivery) {
+      if (terminalDelivery !== "delivered") {
+        terminalDelivery = delivery;
+      }
+      if (
+        payload.isError !== true &&
+        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
+        !metadata?.runFailureReply &&
+        !metadata?.terminalProviderError &&
+        !metadata?.continuationStatus &&
+        delivery === "delivered"
+      ) {
+        options?.onTerminalDelivered?.();
+      }
+    }
+  };
+  const sendOperation = (
+    kind: ReplyDispatchKind,
+    operation: ReplyDispatchOperation,
+  ): LedgerQueuedSend => {
+    const payload = operation.kind === "prepared" ? operation.plan.payload : operation.payload;
+    const capture =
+      dispatcher.supportsSettledReceipt === true
+        ? captureReplyDispatchDeliveryOutcome(payload)
+        : undefined;
+    const queued =
+      operation.kind === "prepared" && dispatcher.sendPreparedReply
+        ? dispatcher.sendPreparedReply(kind, operation.plan)
+        : dispatcher[RAW_REPLY_SEND_METHODS[kind]](payload);
+    if (!queued) {
+      return { queued: false };
+    }
+    if (!capture || !capture.isTracked()) {
+      recordDelivery(kind, payload, "failed-deliver", false, false);
+      return { queued: true };
+    }
+    const terminal =
+      hasOutboundReplyContent(payload, { trimText: true }) &&
+      kind !== "tool" &&
+      (isReplyPayloadTerminalContent(payload) ||
+        (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
+    queuedTerminalDeliveries += Number(terminal);
+    const outcome = capture.promise.then((settled) => {
+      queuedTerminalDeliveries -= Number(terminal);
+      recordDelivery(
+        kind,
+        capture.getDeliveredPayload() ?? capture.getAttemptedPayload() ?? payload,
+        settled,
+        capture.hasPendingDelivery(),
+        capture.needsFailureNotice(),
+      );
+      return settled;
+    });
+    return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
   };
   return {
-    sendQueued(kind, payload) {
-      const capture =
-        dispatcher.supportsSettledReceipt === true
-          ? captureReplyDispatchDeliveryOutcome(payload)
-          : undefined;
-      const queued = enqueue(kind, payload);
-      if (!queued) {
-        return { queued: false };
-      }
-      if (!capture) {
-        // Legacy dispatchers expose admission only. Treat an accepted send as
-        // potentially visible so the fallback cannot duplicate its delivery.
-        outcomes.add("failed-deliver");
-        return { queued: true };
-      }
-      if (!capture.isTracked()) {
-        return { queued: true };
-      }
-      const outcome = capture.promise.then((settled) => {
-        pendingDelivery ||= capture.hasPendingDelivery();
-        if (hasOutboundReplyContent(payload, { trimText: true })) {
-          outcomes.add(settled);
-        }
-        return settled;
-      });
-      return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
-    },
-    recordRoutedDelivery(payload, result) {
+    sendQueued: (kind: ReplyDispatchKind, payload: ReplyPayload) =>
+      sendOperation(kind, { kind: "raw", payload }),
+    sendPreparedQueued: (kind: ReplyDispatchKind, plan: OutboundPayloadPlan) =>
+      sendOperation(kind, { kind: "prepared", plan }),
+    recordRoutedDelivery(
+      kind: ReplyDispatchKind,
+      payload: ReplyPayload,
+      result: Parameters<typeof resolveRoutedReplyDeliveryOutcome>[0],
+    ) {
       const outcome = resolveRoutedReplyDeliveryOutcome(result);
-      pendingDelivery ||=
-        result.queueCustody === "held" || result.ambiguous === true || outcome === "recovery-owned";
-      if (hasOutboundReplyContent(payload, { trimText: true })) {
-        outcomes.add(outcome);
-      }
+      recordDelivery(
+        kind,
+        payload,
+        outcome,
+        result.queueCustody === "held" || result.ambiguous === true || outcome === "recovery-owned",
+        kind === "final" &&
+          outcome === "failed-deliver" &&
+          !result.ok &&
+          (result.delivered || result.queueCustody !== "held"),
+        result.delivered && !result.ambiguous && !result.ok,
+      );
     },
-    async settleQueued(abortSignal) {
+    async settleQueued(abortSignal?: AbortSignal): Promise<LedgerSettleResult> {
       if (abortSignal?.aborted) {
         return "aborted";
       }
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const deadline = new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          resolve();
-        }, SETTLE_QUEUED_TIMEOUT_MS);
-        timer.unref?.();
-      });
-      let removeAbortListener: (() => void) | undefined;
-      const aborted = abortSignal
-        ? new Promise<void>((resolve) => {
-            const onAbort = () => resolve();
-            abortSignal.addEventListener("abort", onAbort, { once: true });
-            removeAbortListener = () => abortSignal.removeEventListener("abort", onAbort);
-          })
-        : undefined;
-      try {
-        const receipt = await Promise.race([
-          dispatcher.waitForIdle(),
-          deadline,
-          ...(aborted ? [aborted] : []),
-        ]);
-        if (abortSignal?.aborted) {
-          return "aborted";
-        }
-        if (timedOut) {
-          return "timed-out";
-        }
-        if (dispatcher.supportsSettledReceipt === true && receipt) {
-          for (const counts of Object.values(receipt.counts)) {
-            if (counts.delivered > 0) {
-              outcomes.add("delivered");
-            }
-            if (counts.failedAfterSend > 0) {
-              outcomes.add("failed-deliver");
-            }
+      const receipt = await raceWithTimeout(
+        () => waitForReplyDispatcherIdle(dispatcher),
+        SETTLE_QUEUED_TIMEOUT_MS,
+        () => "timed-out" as const,
+        { ref: false, signal: abortSignal, onAbort: () => "aborted" as const },
+      );
+      if (abortSignal?.aborted) {
+        return "aborted";
+      }
+      if (receipt === "timed-out" || receipt === "aborted") {
+        return receipt;
+      }
+      if (dispatcher.supportsSettledReceipt === true && receipt) {
+        for (const counts of Object.values(receipt.counts)) {
+          if (counts.delivered > 0) {
+            outcomes.add("delivered");
+          }
+          if (counts.failedAfterSend > 0) {
+            outcomes.add("failed-deliver");
           }
         }
-        pendingDelivery ||= receipt?.hasPendingDelivery === true;
-        return "settled";
-      } finally {
-        if (timer) {
-          clearTimeout(timer);
-        }
-        removeAbortListener?.();
       }
+      pendingDelivery ||= receipt?.hasPendingDelivery === true;
+      return "settled";
     },
     mayHaveDelivered,
-    hasObservedDelivery: () => outcomes.has("delivered"),
+    hasObservedDelivery: () => observedPartial || outcomes.has("delivered"),
+    hasObservedPartialDelivery: () => observedPartial,
+    hasFailedFinal: () => finalFailed,
+    hasQueuedTerminal: () => queuedTerminalDeliveries > 0,
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
-    hasPendingDelivery: () => pendingDelivery,
+    resolveTerminalDelivery: (): ReplyDeliveryState =>
+      terminalDelivery === "missing" && queuedTerminalDeliveries > 0 ? "pending" : terminalDelivery,
   };
 }

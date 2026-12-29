@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
@@ -133,7 +134,7 @@ class ChatControllerProgressCardTest {
         }
         deniedFetch.completeExceptionally(
           GatewayRequestRejected(
-            GatewaySession.ErrorShape(
+            ErrorShape(
               code = "INVALID_REQUEST",
               message = "Session access denied",
               details = GatewayErrorDetails("SESSION_PARTICIPATION_REQUIRED", false, null),
@@ -491,20 +492,21 @@ class ChatControllerProgressCardTest {
     }
 
   @Test
-  fun matchingChangeFetchesAndPublishesTypedCard() =
+  fun connectionAndInvalidationsRefreshProgressWithoutHealthPolling() =
     runTest {
       val gateway = ScriptedGateway(chatControllerTestJson)
+      gateway.respondWith("chat.history", historyResponse("session-1", emptyList()))
       gateway.respondWith(
         "progressCard.get",
         cardResponse(
           markdown = "Inspecting",
           steps =
-            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
+            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Also now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
         ),
       )
       val controller = newController(gateway)
 
-      controller.handleGatewayEvent("progressCard.changed", changedEvent("main", "1"))
+      controller.onGatewayConnected()
       runCurrent()
 
       assertEquals(
@@ -516,10 +518,40 @@ class ChatControllerProgressCardTest {
             listOf(
               ChatPlanStep("Done", ChatPlanStepStatus.Completed),
               ChatPlanStep("Now", ChatPlanStepStatus.InProgress),
+              ChatPlanStep("Also now", ChatPlanStepStatus.InProgress),
             ),
         ),
         controller.progressCard.value,
       )
+      assertEquals(1, gateway.callCount("progressCard.get"))
+
+      repeat(3) {
+        controller.handleGatewayEvent("health", null)
+        runCurrent()
+      }
+      assertEquals(1, gateway.callCount("progressCard.get"))
+
+      gateway.respond("progressCard.get") { error("Temporary progress read failure") }
+      controller.handleGatewayEvent("progressCard.changed", changedEvent("main", "2"))
+      runCurrent()
+      assertEquals(2, gateway.callCount("progressCard.get"))
+      assertEquals("Inspecting", controller.progressCard.value?.markdown)
+
+      gateway.respondWith("progressCard.get", cardResponse(revision = 2, markdown = "Updated"))
+      controller.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(3, gateway.callCount("progressCard.get"))
+      assertEquals("Updated", controller.progressCard.value?.markdown)
+
+      controller.handleGatewayEvent("health", null)
+      runCurrent()
+      assertEquals(3, gateway.callCount("progressCard.get"))
+
+      gateway.respondWith("progressCard.get", cardResponse(revision = 3, markdown = "Recovered"))
+      controller.handleGatewayEvent("seqGap", null)
+      runCurrent()
+      assertEquals(4, gateway.callCount("progressCard.get"))
+      assertEquals("Recovered", controller.progressCard.value?.markdown)
     }
 
   @Test
@@ -611,7 +643,7 @@ class ChatControllerProgressCardTest {
   fun runTerminalAndStreamErrorPreserveCard() =
     runTest {
       val gateway = ScriptedGateway(chatControllerTestJson)
-      gateway.respondWith("progressCard.get", cardResponse())
+      gateway.respondWith("progressCard.get", cardResponse(steps = """[{"step":"Compare deployment notes","status":"in_progress"}]"""))
       gateway.respondWith("chat.history", historyResponse("session-1", emptyList()))
       gateway.respondChatSend(status = "started")
       val controller = newController(gateway)
@@ -632,6 +664,39 @@ class ChatControllerProgressCardTest {
       )
       runCurrent()
       assertEquals(1, controller.progressCard.value?.revision)
+      val savedCard = requireNotNull(controller.progressCard.value)
+      val idleFields = """"permissionMode":null,"permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]"""
+      for (nested in listOf(false, true)) {
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"reason":"swarm","session":{"key":"main","agentId":"main",$idleFields,"hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+        )
+        val active = controller.sessions.value.single { it.key == "main" }
+        assertEquals(true, active.hasActiveSubagentRun)
+        val partialEvents =
+          listOf(
+            "sessions.changed" to """{"reason":"patch","session":{"key":"main","agentId":"main","label":"Working"}}""",
+            "sessions.changed" to """{"reason":"patch","key":"main","agentId":"main","permissionMode":null}""",
+            "session.message" to """{"session":{"key":"main","agentId":"main",$idleFields}}""",
+          )
+        for ((event, payload) in partialEvents) {
+          controller.handleGatewayEvent(event, payload)
+          val partial = controller.sessions.value.single { it.key == "main" }
+          assertEquals(true, partial.hasActiveSubagentRun)
+          assertEquals("active", partial.subagentRunState)
+        }
+        val snapshot =
+          if (nested) {
+            """{"reason":"swarm","sessionKey":"main","agentId":"main",$idleFields,"session":{"key":"main","agentId":"main","permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]}}"""
+          } else {
+            """{"reason":"swarm","sessionKey":"main","agentId":"main",$idleFields}"""
+          }
+        controller.handleGatewayEvent("sessions.changed", snapshot)
+        val settled = controller.sessions.value.single { it.key == "main" }
+        assertNull(settled.hasActiveSubagentRun)
+        assertNull(settled.subagentRunState)
+        assertEquals(savedCard, controller.progressCard.value)
+      }
     }
 
   @Test

@@ -1,5 +1,7 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
@@ -32,27 +34,29 @@ class ChatControllerCommandControlsTest {
   fun parseChatCommandsKeepsTextAliasesAndArgumentFlag() {
     val commands =
       parseChatCommands(
-        json,
-        """
-        {
-          "commands": [
+        json
+          .parseToJsonElement(
+            """
             {
-              "name": "new",
-              "description": "Start a fresh chat",
-              "category": "session",
-              "textAliases": ["/new", "/reset"],
-              "acceptsArgs": false
-            },
-            {
-              "name": "/model",
-              "description": "Switch models",
-              "category": "options",
-              "textAliases": ["model", "/model"],
-              "acceptsArgs": true
+              "commands": [
+                {
+                  "name": "new",
+                  "description": "Start a fresh chat",
+                  "category": "session",
+                  "textAliases": ["/new", "/reset"],
+                  "acceptsArgs": false
+                },
+                {
+                  "name": "/model",
+                  "description": "Switch models",
+                  "category": "options",
+                  "textAliases": ["model", "/model"],
+                  "acceptsArgs": true
+                }
+              ]
             }
-          ]
-        }
-        """.trimIndent(),
+            """.trimIndent(),
+          ).jsonObject,
       )
 
     assertEquals(2, commands.size)
@@ -199,6 +203,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(create.second.orEmpty().contains("\"parentSessionKey\":\"main\""))
       assertTrue(create.second.orEmpty().contains("\"emitCommandHooks\":true"))
       assertTrue(create.second.orEmpty().contains("\"succeedsParent\":false"))
+      assertTrue(create.second.orEmpty().contains("\"sidebarRoot\":true"))
       assertFalse(create.second.orEmpty().contains("\"label\""))
       assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
       assertEquals("fresh-session", controller.sessionId.value)
@@ -309,43 +314,51 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatRetriesWithoutParentLifecycleAgainstOlderGateway() =
+  fun startNewChatRetriesWithoutFieldsOlderGatewayLacks() =
     runTest {
-      var createCalls = 0
-      val (controller, requests) =
-        chatControllerTestSetup {
-          respond("sessions.create") { paramsJson ->
-            createCalls += 1
-            if (createCalls == 1) {
-              throw GatewayRequestRejected(
-                GatewaySession.ErrorShape(
-                  code = "INVALID_REQUEST",
-                  message =
-                    "invalid sessions.create params: at root: unexpected property 'succeedsParent'",
-                ),
-              )
+      for ((unsupported, dropped) in listOf(
+        setOf("succeedsParent", "sidebarRoot") to
+          setOf("succeedsParent", "parentSessionKey", "emitCommandHooks", "sidebarRoot"),
+        setOf("sidebarRoot") to setOf("sidebarRoot"),
+      )) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.create") { paramsJson ->
+              val firstUnsupported =
+                json
+                  .parseToJsonElement(paramsJson.orEmpty())
+                  .jsonObject.keys
+                  .firstOrNull { it in unsupported }
+              if (firstUnsupported != null) {
+                throw GatewayRequestRejected(
+                  ErrorShape(
+                    code = "INVALID_REQUEST",
+                    message = "invalid sessions.create params: at root: unexpected property '$firstUnsupported'",
+                  ),
+                )
+              }
+              """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
             }
-            """{"ok":true,"key":"agent:main:dashboard:fresh"}"""
+            respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
+            respond("health", "{}")
+            respond("sessions.list", """{"sessions":[]}""")
           }
-          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
-          respond("health", "{}")
-          respond("sessions.list", """{"sessions":[]}""")
-        }
-      controller.handleGatewayEvent("health", null)
-      controller.load("main")
-      advanceUntilIdle()
+        controller.handleGatewayEvent("health", null)
+        controller.load("main")
+        advanceUntilIdle()
 
-      assertTrue(controller.startNewChatAwait())
+        assertTrue(controller.startNewChatAwait())
 
-      val creates = requests.filter { it.first == "sessions.create" }
-      assertEquals(2, creates.size)
-      assertTrue(creates[0].second.orEmpty().contains("\"succeedsParent\":false"))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"succeedsParent\""))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"parentSessionKey\""))
-      assertEquals(false, creates[1].second.orEmpty().contains("\"emitCommandHooks\""))
-      assertTrue(creates[1].second.orEmpty().contains("\"agentId\":\"main\""))
-      assertFalse(creates.any { it.second.orEmpty().contains("\"label\"") })
-      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+        val creates =
+          requests
+            .filter { it.first == "sessions.create" }
+            .map { json.parseToJsonElement(it.second.orEmpty()).jsonObject }
+        assertEquals(2, creates.size)
+        assertEquals(setOf("agentId", "parentSessionKey", "emitCommandHooks", "succeedsParent", "sidebarRoot"), creates[0].keys)
+        assertEquals(JsonPrimitive("main"), creates[0]["agentId"])
+        assertEquals(creates[0].filterKeys { it !in dropped }, creates[1].toMap())
+        assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+      }
     }
 
   @Test
@@ -395,6 +408,7 @@ class ChatControllerCommandControlsTest {
 
       val create = requests.first { it.first == "sessions.create" }
       assertTrue(create.second.orEmpty().contains("\"worktree\":true"))
+      assertFalse(create.second.orEmpty().contains("sidebarRoot"))
     }
 
   @Test
@@ -407,14 +421,15 @@ class ChatControllerCommandControlsTest {
         }
 
       controller.patchSession(
-        key = "main",
-        ownerAgentId = "owner-a",
-        expectedSessionId = "session-main",
-        clearLabel = true,
-        clearCategory = true,
-        pinned = true,
-        archived = false,
-        unread = true,
+        ChatSessionPatch(
+          key = "main",
+          ownerAgentId = "owner-a",
+          expectedSessionId = "session-main",
+          clearLabel = true,
+          clearCategory = true,
+          archived = false,
+          unread = true,
+        ),
       )
       controller.deleteSession("main", ownerAgentId = "main")
 
@@ -424,7 +439,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"expectedSessionId\":\"session-main\""))
       assertTrue(patch.contains("\"label\":null"))
       assertTrue(patch.contains("\"category\":null"))
-      assertTrue(patch.contains("\"pinned\":true"))
+      assertFalse(patch.contains("\"pinned\""))
       assertTrue(patch.contains("\"archived\":false"))
       assertTrue(patch.contains("\"unread\":true"))
 
@@ -442,8 +457,8 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[]}""")
         }
 
-      assertTrue(controller.patchSession(key = "main", ownerAgentId = "owner-a", color = "purple"))
-      assertTrue(controller.patchSession(key = "main", ownerAgentId = "owner-a", clearColor = true))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", ownerAgentId = "owner-a", color = "purple")))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", ownerAgentId = "owner-a", clearColor = true)))
 
       val patches = requests.filter { it.first == "sessions.patch" }.map { json.parseToJsonElement(it.second!!).jsonObject }
       assertEquals(listOf(JsonPrimitive("purple"), JsonNull), patches.map { it["color"] })
@@ -460,7 +475,7 @@ class ChatControllerCommandControlsTest {
           respond("sessions.list", """{"sessions":[]}""")
         }
 
-      assertTrue(controller.patchSession(key = "main", ownerAgentId = "owner-a", label = "Renamed chat"))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", ownerAgentId = "owner-a", label = "Renamed chat")))
 
       val patch = requests.single { it.first == "sessions.patch" }.second.orEmpty()
       assertTrue(patch.contains("\"key\":\"main\""))
@@ -497,9 +512,11 @@ class ChatControllerCommandControlsTest {
 
       assertTrue(
         controller.patchSession(
-          key = "agent:main:side",
-          expectedSessionId = "session-side",
-          archived = true,
+          ChatSessionPatch(
+            key = "agent:main:side",
+            expectedSessionId = "session-side",
+            archived = true,
+          ),
         ),
       )
 
@@ -523,7 +540,7 @@ class ChatControllerCommandControlsTest {
           },
         )
 
-      assertFalse(controller.patchSession(key = "agent:main:cached", archived = true))
+      assertFalse(controller.patchSession(ChatSessionPatch(key = "agent:main:cached", archived = true)))
       assertFalse(requests.contains("sessions.patch"))
     }
 
@@ -545,7 +562,7 @@ class ChatControllerCommandControlsTest {
       advanceUntilIdle()
       requests.clear()
 
-      controller.renameSessionGroup(from = "Work", to = "Focus")
+      controller.renameSessionGroup(from = "Work", to = "Focus", expectedGatewayId = "gateway-test")
 
       // Membership enumeration sends the explicit high bound (absent limit is
       // capped at 100 rows server-side) across active + archived rows.
@@ -559,6 +576,68 @@ class ChatControllerCommandControlsTest {
       assertTrue(patches.any { it.contains("\"key\":\"agent:main:archived\"") && it.contains("\"category\":\"Focus\"") })
       // Group enumeration must not replace the requested display window.
       assertEquals(JsonPrimitive(100), json.parseToJsonElement(lists.last()).jsonObject["limit"])
+    }
+
+  @Test
+  fun renameSessionGroupDoesNotCrossGatewayAfterAcceptedListResponse() =
+    runTest {
+      var gatewayScope = ChatCacheScope("gateway-a", 1)
+      val listEntered = CompletableDeferred<Unit>()
+      val firstListResponse = CompletableDeferred<String>()
+      val patches = mutableListOf<Pair<String, String?>>()
+
+      suspend fun request(
+        gatewayId: String,
+        method: String,
+        paramsJson: String?,
+      ): String =
+        when (method) {
+          "sessions.list" -> {
+            if (gatewayId == "gateway-a" && !paramsJson.orEmpty().contains("\"archived\":true")) {
+              listEntered.complete(Unit)
+              firstListResponse.await()
+            } else {
+              """{"sessions":[]}"""
+            }
+          }
+
+          "sessions.patch" -> {
+            patches += gatewayId to paramsJson
+            "{}"
+          }
+
+          else -> {
+            emptyChatGatewayResponse(method)
+          }
+        }
+
+      val controller =
+        createChatController(
+          cacheScope = { gatewayScope },
+          requestGatewayForGateway = { gatewayId, method, paramsJson ->
+            if (gatewayId != gatewayScope.gatewayId) throw GatewayRequestNotEnqueued("gateway request lease changed")
+            request(gatewayId, method, paramsJson)
+          },
+          requestGateway = { method, paramsJson -> request(gatewayScope.gatewayId, method, paramsJson) },
+        )
+      val rename = async { controller.renameSessionGroup(from = "Work", to = "Focus", expectedGatewayId = "gateway-a") }
+      try {
+        listEntered.await()
+        // A accepted this reply before retirement; its queued continuation resumes on B.
+        firstListResponse.complete("""{"sessions":[{"key":"agent:main:from-a","category":"Work"}]}""")
+        gatewayScope = ChatCacheScope("gateway-b", 2)
+        controller.onGatewayScopeChanging()
+        controller.handleGatewayEvent("agent", """{"stream":"error"}""")
+        val replacementError = controller.errorText.value
+        assertFalse(replacementError.isNullOrEmpty())
+        rename.await()
+
+        assertTrue("Retired group selection must not mutate a replacement gateway: $patches", patches.isEmpty())
+        assertEquals(replacementError, controller.errorText.value)
+      } finally {
+        firstListResponse.complete("""{"sessions":[]}""")
+        rename.cancelAndJoin()
+      }
     }
 
   @Test
@@ -580,7 +659,7 @@ class ChatControllerCommandControlsTest {
           }
         }
 
-      controller.dissolveSessionGroup("Work")
+      controller.dissolveSessionGroup("Work", expectedGatewayId = "gateway-test")
 
       // One failed member patch must not abandon the remaining members.
       val patches = requests.filter { it.first == "sessions.patch" }.map { it.second.orEmpty() }
@@ -751,7 +830,7 @@ class ChatControllerCommandControlsTest {
           gatewayAdvertisesCapability = { it == SESSION_UNREAD_ACK_CAPABILITY }
         }
 
-      assertTrue(controller.patchSession(key = "main", unread = false))
+      assertTrue(controller.patchSession(ChatSessionPatch(key = "main", unread = false)))
       advanceUntilIdle()
 
       val patch = requests.single { it.first == "sessions.patch" }.second.orEmpty()
@@ -775,9 +854,11 @@ class ChatControllerCommandControlsTest {
       assertEquals("agent:main:side", controller.sessionKey.value)
 
       controller.patchSession(
-        key = "agent:main:side",
-        expectedSessionId = "session-side",
-        archived = true,
+        ChatSessionPatch(
+          key = "agent:main:side",
+          expectedSessionId = "session-side",
+          archived = true,
+        ),
       )
       advanceUntilIdle()
       assertEquals("main", controller.sessionKey.value)
@@ -899,6 +980,7 @@ class ChatControllerCommandControlsTest {
       assertTrue(create.second.orEmpty().contains("\"agentId\":\"main\""))
       assertEquals(false, create.second.orEmpty().contains("\"parentSessionKey\""))
       assertEquals(false, create.second.orEmpty().contains("\"emitCommandHooks\""))
+      assertFalse(create.second.orEmpty().contains("sidebarRoot"))
       assertEquals("agent:main:dashboard:first", controller.sessionKey.value)
     }
 
@@ -943,20 +1025,49 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
-  fun startNewChatRejectsWhileRunPending() =
+  fun startNewChatSucceedsWhileRunPending() =
     runTest {
       val (controller, requests) =
         chatControllerTestSetup {
           respond("chat.send", """{"runId":"run-1"}""")
+          respond("sessions.create", """{"ok":true,"key":"agent:main:dashboard:fresh"}""")
+          respond("chat.history", """{"sessionId":"fresh-session","messages":[]}""")
           respond("health", "{}")
+          respond("sessions.list", """{"sessions":[]}""")
         }
       controller.load("main")
       runCurrent()
 
       assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
       assertEquals(1, controller.pendingRunCount.value)
-      assertEquals(false, controller.startNewChatAwait())
+      assertTrue(controller.startNewChatAwait())
+
+      val create = requests.first { it.first == "sessions.create" }.second.orEmpty()
+      assertTrue(create.contains("\"parentSessionKey\":\"main\""))
+      assertTrue(create.contains("\"emitCommandHooks\":true"))
+      assertTrue(create.contains("\"succeedsParent\":false"))
+      assertEquals("agent:main:dashboard:fresh", controller.sessionKey.value)
+      assertEquals(0, controller.pendingRunCount.value)
+      assertTrue(requests.none { it.first == "chat.abort" || it.first == "chat.stop" })
+      assertNull(controller.errorText.value)
+    }
+
+  @Test
+  fun startNewWorktreeStillWaitsWhileRunPending() =
+    runTest {
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("chat.send", """{"runId":"run-1"}""")
+          respond("sessions.create", """{"ok":true,"key":"agent:main:dashboard:fresh"}""")
+          respond("health", "{}")
+        }
+      controller.load("main")
+      runCurrent()
+
+      assertTrue(controller.sendMessageAwaitAcceptance("hello", "off", emptyList()))
+      assertEquals(false, controller.startNewChatAwait(worktree = true))
       assertTrue(requests.none { it.first == "sessions.create" })
+      assertEquals(1, controller.pendingRunCount.value)
     }
 
   @Test

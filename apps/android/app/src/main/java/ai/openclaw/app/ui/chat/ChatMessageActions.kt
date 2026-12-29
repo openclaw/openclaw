@@ -3,6 +3,8 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.AppAlertDialog
+import ai.openclaw.app.ui.AppDropdownMenu
 import ai.openclaw.app.ui.design.ClawIconButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
@@ -15,18 +17,19 @@ import android.view.Gravity
 import android.widget.TextView
 import android.widget.Toast
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,12 +40,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.viewinterop.AndroidView
 
 internal fun chatMessagePlainText(content: List<ChatMessageContent>): String =
@@ -73,9 +81,10 @@ internal fun ChatMessageActionHost(
   enabled: Boolean = true,
   listenActive: Boolean = false,
   onToggleListen: (() -> Unit)? = null,
+  onAddReaction: (() -> Unit)? = null,
   content: @Composable () -> Unit,
 ) {
-  if (!enabled || (text.isBlank() && !showSessionActions)) {
+  if (!enabled || (text.isBlank() && !showSessionActions && onAddReaction == null)) {
     Box(modifier = modifier) { content() }
     return
   }
@@ -83,55 +92,69 @@ internal fun ChatMessageActionHost(
   val context = LocalContext.current
   var menuExpanded by remember { mutableStateOf(false) }
   var selectText by remember { mutableStateOf(false) }
+  var pressedAt by remember { mutableStateOf(Offset.Zero) }
 
   Box(
     modifier =
-      modifier.combinedClickable(
-        onClick = {},
-        onLongClick = { menuExpanded = true },
-        onLongClickLabel = nativeString("Message actions"),
-      ),
+      modifier
+        .pointerInput(Unit) {
+          awaitEachGesture {
+            pressedAt = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position
+          }
+        }.combinedClickable(
+          onClick = {},
+          onLongClick = { menuExpanded = true },
+          onLongClickLabel = nativeString("Message actions"),
+        ),
   ) {
     content()
-    DropdownMenu(
-      expanded = menuExpanded,
-      onDismissRequest = { menuExpanded = false },
-    ) {
-      if (text.isNotBlank()) {
-        onToggleListen?.let { toggleListen ->
-          MessageActionItem(label = if (listenActive) nativeString("Stop") else nativeString("Listen")) {
-            toggleListen()
+    Box(modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { pressedAt.round() }) {
+      AppDropdownMenu(
+        expanded = menuExpanded,
+        onDismissRequest = { menuExpanded = false },
+      ) {
+        onAddReaction?.let { addReaction ->
+          MessageActionItem(label = nativeString("Add reaction")) {
+            menuExpanded = false
+            addReaction()
+          }
+        }
+        if (text.isNotBlank()) {
+          onToggleListen?.let { toggleListen ->
+            MessageActionItem(label = if (listenActive) nativeString("Stop") else nativeString("Listen")) {
+              toggleListen()
+              menuExpanded = false
+            }
+          }
+          MessageActionItem(label = nativeString("Copy")) {
+            copyChatText(context, text)
+            menuExpanded = false
+          }
+          MessageActionItem(label = nativeString("Select text")) {
+            menuExpanded = false
+            selectText = true
+          }
+          MessageActionItem(label = nativeString("Share")) {
+            shareChatMessage(context, text)
+            menuExpanded = false
+          }
+          MessageActionItem(label = nativeString("Reply")) {
+            onReply(quoteChatMessage(text))
             menuExpanded = false
           }
         }
-        MessageActionItem(label = nativeString("Copy")) {
-          copyChatText(context, text)
-          menuExpanded = false
-        }
-        MessageActionItem(label = nativeString("Select text")) {
-          menuExpanded = false
-          selectText = true
-        }
-        MessageActionItem(label = nativeString("Share")) {
-          shareChatMessage(context, text)
-          menuExpanded = false
-        }
-        MessageActionItem(label = nativeString("Reply")) {
-          onReply(quoteChatMessage(text))
-          menuExpanded = false
-        }
-      }
-      if (showSessionActions) {
-        onRewind?.let { rewind ->
-          MessageActionItem(label = nativeString("Rewind to here")) {
-            rewind()
-            menuExpanded = false
+        if (showSessionActions) {
+          onRewind?.let { rewind ->
+            MessageActionItem(label = nativeString("Rewind to here")) {
+              rewind()
+              menuExpanded = false
+            }
           }
-        }
-        onFork?.let { fork ->
-          MessageActionItem(label = nativeString("Fork from here")) {
-            fork()
-            menuExpanded = false
+          onFork?.let { fork ->
+            MessageActionItem(label = nativeString("Fork from here")) {
+              fork()
+              menuExpanded = false
+            }
           }
         }
       }
@@ -162,7 +185,7 @@ internal fun ChatTextReaderDialog(
   val pages = remember(text) { chatTextLayoutRanges(text) }
   var page by remember(text) { mutableIntStateOf(0) }
   val pageText = remember(text, page) { text.substring(pages[page]) }
-  AlertDialog(
+  AppAlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(title) },
     text = {

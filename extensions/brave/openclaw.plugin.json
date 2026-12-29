@@ -3,6 +3,9 @@
   "categories": ["web"],
   "name": "Brave",
   "description": "OpenClaw Brave Search provider plugin for web search.",
+  "homepage": "https://brave.com/search/api/",
+  "privacyPolicyUrl": "https://api-dashboard.search.brave.com/documentation/resources/privacy-notice",
+  "termsOfServiceUrl": "https://api-dashboard.search.brave.com/documentation/resources/terms-of-service",
   "activation": {
     "onStartup": false
   },
@@ -10,7 +13,6 @@
     "providers": [
       {
         "id": "brave",
-        "authMethods": ["api-key"],
         "envVars": ["BRAVE_API_KEY"]
       }
     ]
@@ -34,6 +36,14 @@
   "contracts": {
     "webSearchProviders": ["brave"]
   },
+  "configGroups": [
+    {
+      "id": "web-search",
+      "title": "Web search",
+      "order": 10,
+      "properties": ["webSearch"]
+    }
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

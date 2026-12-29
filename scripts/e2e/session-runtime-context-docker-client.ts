@@ -1,6 +1,3 @@
-// Session runtime-context Docker harness.
-// Imports packaged dist modules so transcript behavior is verified against the
-// npm tarball installed in the functional image.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -12,6 +9,7 @@ import {
   buildRuntimeContextCustomMessage,
   resolveRuntimeContextPromptParts,
 } from "../../dist/agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { createBuildSmokeEnv } from "../lib/build-smoke-env.mts";
 
 type TranscriptEntry = {
   type?: string;
@@ -222,13 +220,10 @@ async function verifyDoctorRepair(root: string) {
   const result = spawnSync(process.execPath, [entry, "doctor", "--fix", "--yes", "--force"], {
     cwd: process.cwd(),
     env: {
-      ...process.env,
-      HOME: root,
-      OPENCLAW_CONFIG_PATH: configPath,
+      ...createBuildSmokeEnv(root, process.env),
       OPENCLAW_DISABLE_BONJOUR: "1",
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       OPENCLAW_NO_ONBOARD: "1",
-      OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_SKIP_CANVAS_HOST: "1",
       OPENCLAW_SKIP_CHANNELS: "1",
       OPENCLAW_SKIP_CRON: "1",
@@ -265,6 +260,7 @@ async function verifyDoctorRepair(root: string) {
       agentId: "main",
       sessionId: migratedSessionId,
       sessionKey: "agent:main:qa:docker-runtime-context",
+      storePath: databasePath,
     })) as TranscriptEntry[];
   }
   const ids = entries.map((entryValue) => (entryValue as { id?: string }).id).filter(Boolean);

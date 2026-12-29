@@ -9,7 +9,7 @@ title: "Proxy"
 
 # `openclaw proxy`
 
-Validate operator-managed proxy routing, or run the local explicit debug proxy and inspect captured traffic.
+Test your outbound proxy, or capture OpenClaw's network traffic for debugging.
 
 ```bash
 openclaw proxy validate [--json] [--proxy-url <url>] [--proxy-ca-file <path>] [--allowed-url <url>] [--denied-url <url>] [--apns-reachable] [--apns-authority <url>] [--timeout-ms <ms>]
@@ -19,72 +19,66 @@ openclaw proxy coverage [--json]
 openclaw proxy sessions [--limit <count>] [--json]
 openclaw proxy query --preset <name> [--session <id>] [--json]
 openclaw proxy blob --id <blobId>
-openclaw proxy purge
+openclaw proxy purge [--json]
 ```
-
-`validate` preflights an operator-managed forward proxy. The rest are debugging tools for transport-level investigation: start a local capturing proxy, run a child command through it, list capture sessions, query traffic patterns, read captured blobs, and purge local capture data.
 
 ## Validate
 
-Checks the effective operator-managed proxy URL from `--proxy-url`, config (`proxy.proxyUrl`), or `OPENCLAW_PROXY_URL`, in that precedence order. Reports a config problem if no proxy is enabled and configured. Pass `--proxy-url` for a one-off preflight without touching config.
-
-Managed proxy URLs use `http://` for a plain forward-proxy listener, or `https://` when OpenClaw must open TLS to the proxy endpoint itself before sending proxy requests. Use `--proxy-ca-file` to trust a private CA for that TLS connection.
-
-By default it runs:
-
-- one **allowed** check against `https://example.com/` (override/add with `--allowed-url`, repeatable)
-- one **denied** check against a temporary loopback canary (override with `--denied-url`, repeatable)
-
-Custom `--denied-url` targets are fail-closed: both HTTP responses and ambiguous transport failures count as failures unless you can independently verify a deployment-specific denial signal. The built-in loopback canary is the only target where a transport error is treated as proof of blocking.
-
-Add `--apns-reachable` to also open an APNs HTTP/2 CONNECT tunnel through the proxy and confirm sandbox APNs responds. The probe sends an intentionally invalid provider token, so an APNs `403 InvalidProviderToken` response counts as a successful reachability signal (not a failure).
+`validate` tests the forward proxy that you run. It uses `--proxy-url`, then `proxy.proxyUrl` in config, then
+`OPENCLAW_PROXY_URL`. By default it checks that `https://example.com/` is allowed and that a local loopback
+address is blocked. It exits with `1` when a check fails.
 
 ### Options
 
-| Flag                     | Effect                                                                                                             |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `--json`                 | print machine-readable JSON                                                                                        |
-| `--proxy-url <url>`      | validate this `http://`/`https://` proxy URL instead of config or env                                              |
-| `--proxy-ca-file <path>` | trust this PEM CA file for TLS verification of an HTTPS proxy endpoint                                             |
-| `--allowed-url <url>`    | destination expected to succeed through the proxy (repeatable)                                                     |
-| `--denied-url <url>`     | destination expected to be blocked by the proxy (repeatable)                                                       |
-| `--apns-reachable`       | also verify sandbox APNs HTTP/2 is reachable through the proxy                                                     |
-| `--apns-authority <url>` | APNs authority to probe (default `https://api.sandbox.push.apple.com`; production is `https://api.push.apple.com`) |
-| `--timeout-ms <ms>`      | per-request timeout                                                                                                |
+| Flag                     | Effect                                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `--json`                 | JSON output.                                                                                                        |
+| `--proxy-url <url>`      | Test this proxy instead. Use `https://` when the proxy itself uses TLS.                                             |
+| `--proxy-ca-file <path>` | Trust this PEM CA file for an `https://` proxy.                                                                     |
+| `--allowed-url <url>`    | Destination that must work (repeatable).                                                                            |
+| `--denied-url <url>`     | Destination that must be blocked (repeatable). For custom URLs, any response or unclear network error is a failure. |
+| `--apns-reachable`       | Also check that Apple push (APNs) is reachable. `403 InvalidProviderToken` is a pass.                               |
+| `--apns-authority <url>` | APNs server to check (default `https://api.sandbox.push.apple.com`; production is `https://api.push.apple.com`).    |
+| `--timeout-ms <ms>`      | Timeout per request.                                                                                                |
 
-Exits with code 1 when proxy config or destination checks fail.
-
-See [Network Proxy](/security/network-proxy) for deployment guidance and denial semantics.
+See [Network Proxy](/security/network-proxy) for deployment guidance.
 
 ## Debug proxy
 
-`start` launches a local capturing proxy and prints its URL, CA cert path, and capture DB path. Stop it with Ctrl+C. Defaults to binding `127.0.0.1` unless `--host` is set.
+`start` runs a capturing proxy and prints its URL, CA certificate, and capture database. It binds to
+`127.0.0.1` unless you pass `--host`. Stop it with Ctrl+C.
 
-`run` starts a local debug proxy, then runs `<cmd...>` (after `--`) with the proxy env applied, under its own capture session.
+`run` starts the proxy and runs a command through it:
 
-The debug proxy's direct upstream forwarding opens upstream sockets for diagnostics. When OpenClaw managed proxy mode is active, direct forwarding for proxy requests and CONNECT tunnels is disabled by default. Set `OPENCLAW_DEBUG_PROXY_ALLOW_DIRECT_CONNECT_WITH_MANAGED_PROXY=1` only for approved local diagnostics.
+```bash
+openclaw proxy run -- openclaw agent --agent main --message "hello"
+```
 
-`coverage` prints a JSON report (`summary` + per-transport `entries`) of which transports are captured, proxy-only, or uncovered.
+If the command changes OpenClaw state, start the Gateway first.
 
-`sessions` lists recent capture sessions (`--limit`, default 20).
+<Warning>
+Captures contain your traffic. Values from sensitive request headers are masked, but other content is not. Run
+`openclaw proxy purge` when you finish.
+</Warning>
 
-`query --preset <name>` runs a built-in query against captured traffic, optionally scoped to `--session <id>`. Presets:
+| Command    | Effect                                                               |
+| ---------- | -------------------------------------------------------------------- |
+| `coverage` | Report which kinds of traffic are captured.                          |
+| `sessions` | List recent captures (`--limit`, default 20).                        |
+| `query`    | Run a built-in query. Limit it to one capture with `--session <id>`. |
+| `blob`     | Print one captured payload.                                          |
+| `purge`    | Delete all captured data.                                            |
 
-- `double-sends`
-- `retry-storms`
-- `cache-busting`
-- `ws-duplicate-frames`
-- `missing-ack`
-- `error-bursts`
+Query presets: `double-sends`, `retry-storms`, `cache-busting`, `ws-duplicate-frames`, `missing-ack`, and
+`error-bursts`.
 
-`coverage`, `sessions`, and `query` already return JSON by default. They also
-accept `--json` as an explicit machine-output spelling for consistent scripts.
-In that mode, `coverage` keeps its report object, while `sessions` and `query`
-wrap their rows under `sessions` and `rows`, respectively.
+`coverage`, `sessions`, `query`, and `purge` print JSON by default. With `--json`, `sessions` and `query` put their rows
+under `sessions` and `rows`.
 
-`blob --id <blobId>` prints a captured payload blob's raw content.
+When OpenClaw's managed proxy is active, the debug proxy does not connect directly to destinations. Set
+`OPENCLAW_DEBUG_PROXY_ALLOW_DIRECT_CONNECT_WITH_MANAGED_PROXY=1` only for approved local tests.
 
-`purge` deletes all captured traffic metadata and blobs. Captures are local debugging data. Purge them when you finish.
+If a capture command reports that the Gateway is too old, update the Gateway or stop it.
 
 ## Related
 

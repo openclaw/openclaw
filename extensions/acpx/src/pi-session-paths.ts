@@ -11,11 +11,8 @@ function piHome(env: NodeJS.ProcessEnv): string {
   return configured || os.homedir();
 }
 
-function isPiSessionCatalogPathAbsolute(
-  value: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (platform !== "win32") {
+function isPiSessionCatalogPathAbsolute(value: string): boolean {
+  if (process.platform !== "win32") {
     return path.posix.isAbsolute(value);
   }
   const root = path.win32.parse(value).root;
@@ -93,13 +90,8 @@ export function piSessionStore(
   };
 }
 
-/** Store root scanned by pi-acp@0.0.26 when resolving a native session id. */
 export function piAcpSessionStoreRoot(env: NodeJS.ProcessEnv): string | undefined {
   const configuredAgentDir = env.PI_CODING_AGENT_DIR?.trim();
-  // Deliberately stricter than piSessionStore(): pi-acp's session lookup reads
-  // PI_CODING_AGENT_DIR raw, with no `~` expansion (getPiAgentDir, dist/index.js:1044,
-  // reached via findPiSessionFile -> listPiSessions). Expanding `~` here would advertise
-  // Continue on sessions pi-acp then fails to resolve with "Unknown sessionId".
   if (configuredAgentDir && !isPiSessionCatalogPathAbsolute(configuredAgentDir)) {
     return undefined;
   }

@@ -13,10 +13,17 @@ param(
     [switch]$DryRun,
     [switch]$NodeOnly,
     [string]$NodePrefix,
+    [ValidatePattern("^(?:\d+\.\d+\.\d+)?$")]
+    [string]$NodeVersion,
     [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
+
+# BEGIN GENERATED UPDATE NETWORK BUDGET
+# Source: src/infra/update-network-budget.ts; regenerate: node scripts/generate-update-network-budget.mjs
+$script:UpdateNetworkTimeoutSeconds = 300
+# END GENERATED UPDATE NETWORK BUDGET
 
 if ($Help) {
     @"
@@ -33,12 +40,17 @@ Options:
   -DryRun                 Print actions only
   -NodeOnly               Install only a private Node.js runtime; do not change PATH
   -NodePrefix <path>      Absolute private directory for -NodeOnly (required)
+  -NodeVersion <version>  Exact private Node.js version for -NodeOnly
   -Help                   Show this help
+
+Support: https://community.openclaw.ai/
+FAQ: https://docs.openclaw.ai/help/faq
 "@ | Write-Output
     return
 }
 
 $script:InstallExitCode = 0
+$script:NodeSecurityWarningPrinted = $false
 
 function Fail-Install {
     param([int]$Code = 1)
@@ -118,6 +130,7 @@ function Complete-Install {
         return
     }
 
+    Write-Host "Support: https://community.openclaw.ai/"
     if ($PSCommandPath) {
         exit $script:InstallExitCode
     }
@@ -258,7 +271,7 @@ function Test-NodeVersionSupported {
     # release grammar in node-version.mjs; parity cases guard this boundary.
     $versionMatch = [regex]::Match(
         $Version,
-        '^\s*v?(?<major>0|[1-9]\d*)\.(?<minor>0|[1-9]\d*)\.(?<patch>0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\s*$'
+        '^\s*v?(?<major>0|[1-9]\d*)\.(?<minor>0|[1-9]\d*)\.(?<patch>0|[1-9]\d*)(?:-(?<prerelease>(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\s*$'
     )
     if (-not $versionMatch.Success) {
         return $false
@@ -275,6 +288,9 @@ function Test-NodeVersionSupported {
         $minor -gt $maxSafeInteger -or
         $patch -gt $maxSafeInteger
     ) {
+        return $false
+    }
+    if ($versionMatch.Groups["prerelease"].Success -and $major -le 26) {
         return $false
     }
     if ($major -eq 24) {
@@ -311,6 +327,71 @@ function Test-NodeSqliteSupported {
             )
         )
     )
+}
+
+function Test-NodePackageEngine {
+    param([string]$Version, [string]$Engine = $script:NodePackageEngine)
+
+    # Unknown package metadata must not trigger a download for a recommendation alone.
+    if ([string]::IsNullOrWhiteSpace($Engine)) { $Engine = ">=24.16.0 <25 || >=26.1.0" }
+    $versionMatch = [regex]::Match($Version, '^v?(\d+\.\d+\.\d+)')
+    if (-not $versionMatch.Success) { return $false }
+    $current = [version]$versionMatch.Groups[1].Value
+    $satisfied = $false
+    foreach ($clause in ($Engine -split '\|\|')) {
+        # Same >=floor [<ceiling] subset as the package preinstall guard.
+        $match = [regex]::Match($clause, '^\s*>=\s*v?(\d+\.\d+\.\d+)(?:\s+<\s*v?(\d+(?:\.\d+\.\d+)?))?\s*$')
+        if (-not $match.Success) { return $null }
+        $lower = [version]$match.Groups[1].Value
+        $upper = $match.Groups[2].Value
+        if ($upper -and -not $upper.Contains('.')) { $upper += '.0.0' }
+        if ($current -ge $lower -and (-not $upper -or $current -lt [version]$upper)) { $satisfied = $true }
+    }
+    return $satisfied
+}
+
+function Resolve-NodePackageEngine {
+    param([string]$RepoDir)
+    $script:NodePackageEngine = ">=24.16.0 <25 || >=26.1.0"
+    try {
+        if ($InstallMethod -eq 'git') {
+            $package = Get-Content -LiteralPath (Join-Path $RepoDir 'package.json') -Raw | ConvertFrom-Json
+            $output = @($package.engines.node)
+            $global:LASTEXITCODE = 0
+        } else {
+            $target = Resolve-NpmOpenClawInstallSpec -PackageName 'openclaw' -RequestedTag $Tag
+            $output = @(Invoke-NpmCommand -Arguments @('view', $target, 'engines.node', '--fetch-timeout=5000', '--fetch-retries=0') 2>$null)
+        }
+        if ($LASTEXITCODE -eq 0 -and $output.Count -eq 1) {
+            $engine = $output[0].ToString().Trim()
+            $verdict = Test-NodePackageEngine -Version '0.0.0' -Engine $engine
+            if ($engine -and $null -ne $verdict) {
+                $script:NodePackageEngine = $engine
+                return
+            }
+        }
+    } catch { }
+    Write-Host "[!] Could not resolve target Node requirement; using $script:NodePackageEngine" -ForegroundColor Yellow
+}
+
+function Ensure-Node {
+    if (-not (Check-Node)) {
+        if (-not (Install-Node)) {
+            return $false
+        }
+
+        # npm may only become available during provisioning; admit the actual target.
+        if ($InstallMethod -eq 'npm') { Resolve-NodePackageEngine }
+
+        # Verify installation
+        if (-not (Check-Node)) {
+            Write-Host ""
+            Write-Host "Error: Node.js installation may require a terminal restart" -ForegroundColor Red
+            Write-Host "Please close this terminal, open a new one, and run this installer again." -ForegroundColor Yellow
+            return $false
+        }
+    }
+    return $true
 }
 
 function Check-Node {
@@ -358,16 +439,36 @@ process.stdout.write(JSON.stringify(result));
         if ($nodeVersion) {
             if (
                 (Test-NodeVersionSupported -Version $nodeVersion) -and
+                (Test-NodePackageEngine -Version $nodeVersion) -and
                 (Test-NodeSqliteSupported -Version $sqliteVersion) -and
                 $sqlite.text -and $sqlite.blob -and $sqlite.json -and -not $sqlite.error
             ) {
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
+                $release = [version]([regex]::Match($nodeVersion, '\d+\.\d+\.\d+').Value)
+                $affectedAlpha = $nodeVersion -cmatch '^v?27\.0\.0-alpha\.0\.[0-3]\.\d+(\+|$)'
+                $risk = ""
+                $upgrade = "Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+                if ($release.Major -eq 24 -and $release -lt [version]'24.24.0') {
+                    $risk = "misses the December 9, 2026 Node.js security fixes"
+                } elseif ($affectedAlpha -or ($release.Major -eq 26 -and $release -lt [version]'26.15.1')) {
+                    $risk = "is affected by critical JSON.parse memory corruption (CVE-2026-143945)"
+                    if ($affectedAlpha) {
+                        $upgrade = "Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+                    }
+                }
+                if ($risk -and -not $script:NodeSecurityWarningPrinted) {
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime.")
+                    $script:NodeSecurityWarningPrinted = $true
+                }
                 return $true
+            } elseif (-not (Test-NodePackageEngine -Version $nodeVersion)) {
+                Write-Host "[!] Node.js $nodeVersion does not satisfy the target package; upgrading Node.js" -ForegroundColor Yellow
+                return $false
             } elseif ($sqlite.available -and -not $sqlite.text -and -not $sqlite.error) {
                 Write-Host "[!] Node $nodeVersion`: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif ($sqlite.error -or -not $sqlite.blob -or -not $sqlite.json) {
-                Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability probe failed; use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
+                Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability check failed; use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif (Test-NodeVersionSupported -Version $nodeVersion) {
                 $sqliteVersionLabel = if ([string]::IsNullOrWhiteSpace($sqliteVersion)) {
@@ -463,33 +564,68 @@ function Ensure-PortableNodeOnUserPath {
 function Get-WebRequestTimeoutParameters {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$CommandName,
-        [Parameter(Mandatory = $true)]
-        [int]$LegacyTimeoutSec
+        [string]$CommandName
     )
 
     $command = Get-Command $CommandName -ErrorAction Stop
-    # PowerShell 7.4+ exposes a per-read limit, which bounds body stalls without rejecting slow
-    # connections. Earlier versions only expose TimeoutSec, so downloads keep a longer allowance.
     if ($command.Parameters.ContainsKey("OperationTimeoutSeconds")) {
-        return @{
-            OperationTimeoutSeconds = 30
+        $timeouts = @{ OperationTimeoutSeconds = $script:UpdateNetworkTimeoutSeconds }
+        if ($command.Parameters.ContainsKey("ConnectionTimeoutSeconds")) {
+            $timeouts.ConnectionTimeoutSeconds = $script:UpdateNetworkTimeoutSeconds
         }
+        return $timeouts
     }
 
-    return @{ TimeoutSec = $LegacyTimeoutSec }
+    return @{ TimeoutSec = $script:UpdateNetworkTimeoutSeconds }
+}
+
+function Save-InstallerDownload {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Uri,
+        [Parameter(Mandatory = $true)]
+        [string]$OutFile
+    )
+
+    $command = Get-Command Invoke-WebRequest -ErrorAction Stop
+    if ($command.Parameters.ContainsKey("OperationTimeoutSeconds")) {
+        $timeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-WebRequest"
+        Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile @timeouts
+        return
+    }
+
+    # Older PowerShell has only a total deadline. Synchronous stream reads renew
+    # ReadWriteTimeout, preserving slow downloads with the system TLS/proxy defaults.
+    $request = [System.Net.WebRequest]::CreateHttp($Uri)
+    $request.Timeout = $script:UpdateNetworkTimeoutSeconds * 1000
+    $request.ReadWriteTimeout = $request.Timeout
+    $response = $null
+    $responseStream = $null
+    $outputStream = $null
+    try {
+        $response = $request.GetResponse()
+        $responseStream = $response.GetResponseStream()
+        $outputStream = [System.IO.File]::Create($OutFile)
+        $responseStream.CopyTo($outputStream)
+    } finally {
+        if ($outputStream) { $outputStream.Dispose() }
+        if ($responseStream) { $responseStream.Dispose() }
+        if ($response) { $response.Dispose() }
+        $request.Abort()
+    }
 }
 
 function Resolve-PortableNodeDownload {
+    param([string]$Version)
     $architecture = Get-WindowsPortableArchitecture
-    $requestTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-RestMethod" -LegacyTimeoutSec 30
+    $requestTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-RestMethod"
     $index = Invoke-RestMethod -Uri "https://nodejs.org/dist/index.json" @requestTimeouts
     $release = $index |
-        Where-Object { $_.version -match '^v26\.' } |
+        Where-Object { if ($Version) { $_.version -eq "v$Version" } else { $_.version -match '^v26\.' } } |
         Select-Object -First 1
 
     if (-not $release -or -not $release.version) {
-        throw "Could not resolve latest Node.js 26 release metadata."
+        throw "Could not resolve Node.js release metadata for $(if ($Version) { $Version } else { 'latest 26' })."
     }
 
     $fileKey = "win-$architecture-zip"
@@ -557,7 +693,7 @@ function Install-PortableNode {
         return
     }
 
-    Write-Host "  No package manager found; bootstrapping user-local portable Node.js..." -ForegroundColor Gray
+    Write-Host "  Bootstrapping user-local portable Node.js..." -ForegroundColor Gray
 
     $download = Resolve-PortableNodeDownload
     $portableRoot = Get-PortableNodeRoot
@@ -571,8 +707,7 @@ function Install-PortableNode {
 
     try {
         Write-Host "  Downloading Node.js $($download.Version)..." -ForegroundColor Gray
-        $downloadTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-WebRequest" -LegacyTimeoutSec 600
-        Invoke-WebRequest -UseBasicParsing -Uri $download.Url -OutFile $tmpZip @downloadTimeouts
+        Save-InstallerDownload -Uri $download.Url -OutFile $tmpZip
         Expand-PortableNodeArchive -ZipPath $tmpZip -DestinationPath $portableRoot
     } finally {
         if (Test-Path $tmpZip) {
@@ -589,10 +724,39 @@ function Install-PortableNode {
     Write-Host "[OK] User-local Node.js ready: $nodeVersion" -ForegroundColor Green
 }
 
-function Install-PrivateNode {
-    param([Parameter(Mandatory = $true)][string]$Prefix)
+function Invoke-NodePackageManagerInstall {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$InstallCommand,
+        [switch]$DiscoverProgramFilesNode
+    )
 
-    $download = Resolve-PortableNodeDownload
+    Write-Host "  Using $Name..." -ForegroundColor Gray
+    try {
+        & $InstallCommand
+    } catch {
+        Write-Host "[!] $Name could not install Node.js: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+
+    Refresh-ProcessPath
+    if ($DiscoverProgramFilesNode) {
+        Add-InstalledNodeToProcessPath | Out-Null
+    }
+    if (Check-Node) {
+        Write-Host "[OK] Node.js installed via $Name" -ForegroundColor Green
+        return $true
+    }
+
+    Write-Host "[!] $Name did not make a supported Node.js runtime available" -ForegroundColor Yellow
+    return $false
+}
+
+function Install-PrivateNode {
+    param([Parameter(Mandatory = $true)][string]$Prefix, [string]$Version)
+
+    $download = Resolve-PortableNodeDownload -Version $Version
     $temporaryRoot = Join-Path $script:InstallerTempDirectory ("openclaw-private-node-" + [guid]::NewGuid().ToString("N"))
     $archive = Join-Path $temporaryRoot $download.Name
     $checksums = Join-Path $temporaryRoot "SHASUMS256.txt"
@@ -601,9 +765,8 @@ function Install-PrivateNode {
     $backup = $null
     try {
         New-Item -ItemType Directory -Path $temporaryRoot | Out-Null
-        $downloadTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-WebRequest" -LegacyTimeoutSec 600
-        Invoke-WebRequest -UseBasicParsing -Uri $download.Url -OutFile $archive @downloadTimeouts
-        Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$($download.Version)/SHASUMS256.txt" -OutFile $checksums @downloadTimeouts
+        Save-InstallerDownload -Uri $download.Url -OutFile $archive
+        Save-InstallerDownload -Uri "https://nodejs.org/dist/$($download.Version)/SHASUMS256.txt" -OutFile $checksums
         $checksumPattern = '^(?<hash>[0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($download.Name) + '$'
         $expected = @(Get-Content -LiteralPath $checksums | ForEach-Object {
             if ($_ -match $checksumPattern) { $Matches["hash"] }
@@ -655,51 +818,60 @@ function Install-Node {
 
     # Try winget first (Windows 11 / Windows 10 with App Installer)
     if (Get-Command winget -ErrorAction SilentlyContinue) {
-        Write-Host "  Using winget..." -ForegroundColor Gray
-        winget install OpenJS.NodeJS.LTS --source winget --accept-package-agreements --accept-source-agreements | Out-Host
-
-        # Refresh PATH
-        Refresh-ProcessPath
-        Add-InstalledNodeToProcessPath | Out-Null
-        if (Check-Node) {
-            Write-Host "[OK] Node.js installed via winget" -ForegroundColor Green
+        # Share the exit code across the callback scope; Check-Node can overwrite LASTEXITCODE.
+        $wingetAttempt = @{ ExitCode = $null }
+        $installed = Invoke-NodePackageManagerInstall -Name "winget" -DiscoverProgramFilesNode -InstallCommand {
+            winget install OpenJS.NodeJS.LTS --source winget --accept-package-agreements --accept-source-agreements | Out-Host
+            $wingetAttempt.ExitCode = $LASTEXITCODE
+            if ($LASTEXITCODE -ne 0) {
+                throw "winget exited with code $LASTEXITCODE"
+            }
+        }
+        if ($installed) {
             return $true
         }
-        Write-Host "[!] winget completed, but Node.js is still unavailable in this shell" -ForegroundColor Yellow
-        Write-Host "Restart PowerShell and re-run the installer if Node.js was installed successfully." -ForegroundColor Yellow
-        return $false
+        if ($wingetAttempt.ExitCode -eq -1978335189) { # 0x8A15002B
+            Write-Host "  Repairing the existing winget Node.js registration..." -ForegroundColor Gray
+            winget repair --id OpenJS.NodeJS.LTS --exact --source winget --accept-package-agreements --accept-source-agreements | Out-Host
+            $wingetRepairExitCode = $LASTEXITCODE
+            Refresh-ProcessPath
+            Add-InstalledNodeToProcessPath | Out-Null
+            $nodeReady = Check-Node
+            if ($wingetRepairExitCode -eq 0 -and $nodeReady) {
+                Write-Host "[OK] Node.js repaired via winget" -ForegroundColor Green
+                return $true
+            }
+            # Repair failed; an independently validated fallback may still install Node.js.
+            Write-Host "[!] winget could not repair a supported Node.js runtime" -ForegroundColor Yellow
+        }
     }
 
     # Try Chocolatey
     if (Get-Command choco -ErrorAction SilentlyContinue) {
-        Write-Host "  Using Chocolatey..." -ForegroundColor Gray
-        choco upgrade nodejs-lts -y --install-if-not-installed | Out-Host
-
-        # Refresh PATH
-        Refresh-ProcessPath
-        if (Check-Node) {
-            Write-Host "[OK] Node.js installed via Chocolatey" -ForegroundColor Green
+        $installed = Invoke-NodePackageManagerInstall -Name "Chocolatey" -InstallCommand {
+            choco upgrade nodejs-lts -y --install-if-not-installed | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                throw "Chocolatey exited with code $LASTEXITCODE"
+            }
+        }
+        if ($installed) {
             return $true
         }
-        Write-Host "[!] Chocolatey completed, but the installed Node.js runtime is unsupported" -ForegroundColor Yellow
-        return $false
     }
 
     # Try Scoop
     if (Get-Command scoop -ErrorAction SilentlyContinue) {
-        Write-Host "  Using Scoop..." -ForegroundColor Gray
-        scoop update | Out-Host
-        scoop install nodejs-lts | Out-Host
-        scoop update nodejs-lts | Out-Host
-
-        # Refresh PATH
-        Refresh-ProcessPath
-        if (Check-Node) {
-            Write-Host "[OK] Node.js installed via Scoop" -ForegroundColor Green
+        $installed = Invoke-NodePackageManagerInstall -Name "Scoop" -InstallCommand {
+            scoop update | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Scoop update exited with code $LASTEXITCODE" }
+            scoop install nodejs-lts | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Scoop install exited with code $LASTEXITCODE" }
+            scoop update nodejs-lts | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Scoop Node.js update exited with code $LASTEXITCODE" }
+        }
+        if ($installed) {
             return $true
         }
-        Write-Host "[!] Scoop completed, but the installed Node.js runtime is unsupported" -ForegroundColor Yellow
-        return $false
     }
 
     try {
@@ -888,7 +1060,7 @@ function Resolve-PortableGitDownload {
         "User-Agent" = "openclaw-installer"
         "Accept" = "application/vnd.github+json"
     }
-    $requestTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-RestMethod" -LegacyTimeoutSec 30
+    $requestTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-RestMethod"
     $release = Invoke-RestMethod -Uri $releaseApi -Headers $headers @requestTimeouts
     if (-not $release -or -not $release.assets) {
         throw "Could not resolve latest git-for-windows release metadata."
@@ -946,8 +1118,7 @@ function Install-PortableGit {
 
     try {
         Write-Host "  Downloading $($download.Tag)..." -ForegroundColor Gray
-        $downloadTimeouts = Get-WebRequestTimeoutParameters -CommandName "Invoke-WebRequest" -LegacyTimeoutSec 600
-        Invoke-WebRequest -UseBasicParsing -Uri $download.Url -OutFile $tmpZip @downloadTimeouts
+        Save-InstallerDownload -Uri $download.Url -OutFile $tmpZip
         Expand-Archive -Path $tmpZip -DestinationPath $tmpExtract -Force
         New-Item -ItemType Directory -Force -Path $portableRoot | Out-Null
         Move-Item -Path (Join-Path $tmpExtract "*") -Destination $portableRoot -Force
@@ -1015,6 +1186,26 @@ function Get-OpenClawCommandPath {
     return $null
 }
 
+function Write-ExecutionPolicyHint {
+    $command = Get-Command openclaw -ErrorAction SilentlyContinue
+    if ($command -and $command.CommandType -eq "Alias") {
+        $command = $command.ResolvedCommand
+    }
+    if (-not $command -or $command.CommandType -ne "ExternalScript") {
+        return
+    }
+    if ((Get-ExecutionPolicy) -notin @("Restricted", "AllSigned")) {
+        return
+    }
+    if (-not (Get-Command openclaw.cmd -ErrorAction SilentlyContinue)) {
+        return
+    }
+
+    Write-Host ""
+    Write-Host "[!] Your PowerShell execution policy may block 'openclaw'." -ForegroundColor Yellow
+    Write-Host "If it does, use openclaw.cmd instead, for example: openclaw.cmd dashboard" -ForegroundColor Cyan
+}
+
 function Invoke-OpenClawCommand {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -1026,11 +1217,39 @@ function Invoke-OpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
+    # Windows PowerShell 5.1 treats redirected native stderr warnings as PowerShell errors.
+    $ErrorActionPreference = "Continue"
     & $commandPath @Arguments
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
     }
+}
+
+function Get-TrustedWindowsCmdExe {
+    if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        return $null
+    }
+
+    $candidate = Join-Path (Join-Path $env:SystemRoot "System32") "cmd.exe"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
+    }
+    return $null
+}
+
+function Write-OpenClawSetupRecovery {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CommandPath,
+        [string[]]$Arguments
+    )
+
+    $shownArgs = (@($Arguments) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join " "
+    $quotedPath = "'" + ($CommandPath.Replace("'", "''")) + "'"
+    $shown = if ([string]::IsNullOrWhiteSpace($shownArgs)) { "& $quotedPath" } else { "& $quotedPath $shownArgs" }
+    Write-Host "Setup did not start. Run:" -ForegroundColor Yellow
+    Write-Host "  $shown" -ForegroundColor Cyan
 }
 
 function Invoke-InteractiveOpenClawCommand {
@@ -1044,9 +1263,41 @@ function Invoke-InteractiveOpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
-    $process = Start-Process -FilePath $commandPath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        throw "openclaw $($Arguments -join ' ') failed with exit code $($process.ExitCode)."
+    $isBatch = [System.IO.Path]::GetExtension($commandPath) -match '^\.(cmd|bat)$'
+    $previousShimPath = $env:OPENCLAW_INSTALLER_SETUP_SHIM
+    $process = New-Object System.Diagnostics.Process
+    try {
+        $launchPath = $commandPath
+        $launchArguments = $Arguments
+        if ($isBatch) {
+            $launchPath = Get-TrustedWindowsCmdExe
+            if (-not $launchPath) {
+                throw "openclaw $($Arguments -join ' ') could not start because cmd.exe was not found."
+            }
+            # Expand the path once inside quotes, preserving literal %, &, and !.
+            # The only caller supplies the fixed onboard command.
+            $env:OPENCLAW_INSTALLER_SETUP_SHIM = $commandPath
+            $launchArguments = '/d /v:off /s /c ""%OPENCLAW_INSTALLER_SETUP_SHIM%" ' + ($Arguments -join ' ') + '"'
+        }
+        # Keep the handle from process creation so fast exits retain their status.
+        $process.StartInfo.FileName = $launchPath
+        $process.StartInfo.Arguments = $launchArguments -join ' '
+        $process.StartInfo.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+        $process.StartInfo.UseShellExecute = $false
+        $null = $process.Start()
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
+    } catch {
+        Write-OpenClawSetupRecovery -CommandPath $commandPath -Arguments $Arguments
+        throw
+    } finally {
+        if ($isBatch) {
+            $env:OPENCLAW_INSTALLER_SETUP_SHIM = $previousShimPath
+        }
+        $process.Dispose()
+    }
+    if ($exitCode -ne 0) {
+        throw "openclaw $($Arguments -join ' ') failed with exit code $exitCode."
     }
 }
 
@@ -1655,7 +1906,8 @@ function Publish-TextFileAtomically {
     [System.IO.File]::WriteAllText($temporaryPath, $Contents, $encoding)
     try {
         if (Test-Path -LiteralPath $Path) {
-            [System.IO.File]::Replace($temporaryPath, $Path, $null)
+            # PowerShell passes $null to a .NET string parameter as "", which File.Replace rejects as a backup path.
+            [System.IO.File]::Replace($temporaryPath, $Path, [NullString]::Value)
         } else {
             [System.IO.File]::Move($temporaryPath, $Path)
         }
@@ -1679,12 +1931,7 @@ function Install-OpenClaw {
         return $false
     }
 
-    # Use openclaw package for beta, openclaw for stable
-    $packageName = "openclaw"
-    if ($Tag -eq "beta" -or $Tag -match "^beta\.") {
-        $packageName = "openclaw"
-    }
-    $installSpec = Resolve-NpmOpenClawInstallSpec -PackageName $packageName -RequestedTag $Tag
+    $installSpec = Resolve-NpmOpenClawInstallSpec -PackageName "openclaw" -RequestedTag $Tag
     $npmCommand = Get-NpmCommandPath
     $npmCwd = Get-WindowsCommandSafeDirectory
     $lifecycleArgument = Get-NpmLifecycleAllowArgument -NpmCommand $npmCommand -InstallSpec $installSpec -NpmCwd $npmCwd
@@ -1731,8 +1978,8 @@ function Install-OpenClaw {
                 Write-Host "Install Git for Windows, then reopen PowerShell and retry:" -ForegroundColor Yellow
                 Write-Host "  https://git-scm.com/download/win" -ForegroundColor Cyan
             } else {
-                Write-Host "Re-run with verbose output to see the full error:" -ForegroundColor Yellow
-                Write-Host '  powershell -c "irm https://openclaw.ai/install.ps1 | iex"' -ForegroundColor Cyan
+                Write-Host 'If the requested version is not published, or npm cannot reach the registry, run `npm.cmd view openclaw dist-tags` and retry with latest, beta, or an exact published version:' -ForegroundColor Yellow
+                Write-Host '  powershell -c "& ([scriptblock]::Create((irm https://openclaw.ai/install.ps1))) -Tag latest"' -ForegroundColor Cyan
             }
             Write-NpmInstallFailureDetails -Output $npmOutput -CacheRoots $npmDebugLogRoots
             return $false
@@ -1758,7 +2005,7 @@ function Assert-GitCheckoutHasCommit {
     param([string]$RepoDir)
 
     $gitDir = Join-Path $RepoDir ".git"
-    if (-not (Test-Path -LiteralPath $gitDir -PathType Container)) {
+    if (-not (Test-Path -LiteralPath $gitDir)) {
         return
     }
 
@@ -1773,14 +2020,36 @@ function Assert-GitCheckoutHasCommit {
 }
 
 function Resolve-PhysicalDirectoryPath {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$ResolvingLinks
+    )
 
-    # Legacy PowerShell/.cmd argument passing strips embedded quotes; keep code on stdin.
-    $resolved = 'process.stdout.write(require("node:fs").realpathSync(process.argv[2]))' | & node - $Path
-    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+    if ($null -eq $ResolvingLinks) {
+        $ResolvingLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (-not $directory.PSIsContainer) {
         throw "Could not resolve directory path: $Path"
     }
-    return [string]$resolved
+    # A linked ancestor also needs resolving before Node is available.
+    if ($directory.Parent) {
+        $parent = Resolve-PhysicalDirectoryPath -Path $directory.Parent.FullName -ResolvingLinks $ResolvingLinks
+        $directory = Get-Item -LiteralPath (Join-Path $parent $directory.Name) -Force -ErrorAction Stop
+    }
+    if ($directory.LinkType -eq 'Junction' -or $directory.LinkType -eq 'SymbolicLink') {
+        if (-not $ResolvingLinks.Add($directory.FullName)) {
+            throw "Could not resolve directory path: $Path"
+        }
+        Push-Location -LiteralPath $directory.Parent.FullName
+        try {
+            return (Resolve-PhysicalDirectoryPath -Path @($directory.Target)[0] -ResolvingLinks $ResolvingLinks)
+        } finally {
+            Pop-Location
+            $null = $ResolvingLinks.Remove($directory.FullName)
+        }
+    }
+    return $directory.FullName
 }
 
 function Resolve-GitCheckoutPath {
@@ -1790,7 +2059,10 @@ function Resolve-GitCheckoutPath {
     if (-not $parentDir) {
         $parentDir = (Get-Location).Path
     }
-    New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+    # Windows PowerShell 5.1 rejects New-Item on a drive root such as C:\, even with -Force.
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+    }
     $parentDir = Resolve-PhysicalDirectoryPath -Path $parentDir
     $repoEntry = Get-Item -LiteralPath $RepoDir -Force -ErrorAction SilentlyContinue
     if ($repoEntry -and $repoEntry.PSIsContainer) {
@@ -1869,6 +2141,55 @@ function New-TransactionalGitCheckout {
     }
 }
 
+function Get-GitCheckoutState {
+    param([string]$RepoDir)
+
+    $state = $null
+    try {
+        $gitDir = git -C $RepoDir rev-parse --absolute-git-dir 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $head = git -C $RepoDir rev-parse --verify HEAD 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $porcelain = (git -C $RepoDir status --porcelain=v1 --untracked-files=all 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $state = [PSCustomObject]@{
+            Head = [string]$head
+            Status = $porcelain
+            Rebasing = (Test-Path -LiteralPath (Join-Path $gitDir "rebase-merge")) -or (Test-Path -LiteralPath (Join-Path $gitDir "rebase-apply"))
+        }
+    } catch {}
+    return $state
+}
+
+# A failed pull --rebase can stop mid-rebase with HEAD, index, or files changed.
+# Continue on the current revision only after proving the checkout is unchanged.
+function Update-GitCheckoutBestEffort {
+    param([string]$RepoDir)
+
+    # Windows PowerShell 5.1 and PowerShell 7.0/7.1 turn Git's stderr progress into
+    # terminating errors under Stop; judge Git only by its exit code.
+    $ErrorActionPreference = "Continue"
+    $before = Get-GitCheckoutState -RepoDir $RepoDir
+    if (-not $before -or $before.Rebasing) {
+        throw "Could not record the Git checkout state before updating: $RepoDir. Inspect the checkout (git status), then retry."
+    }
+    git -C $RepoDir pull --rebase 2>$null | Out-Host
+    if ($LASTEXITCODE -eq 0) {
+        return
+    }
+
+    $after = Get-GitCheckoutState -RepoDir $RepoDir
+    if ($after -and $after.Rebasing) {
+        git -C $RepoDir rebase --abort 2>$null | Out-Null
+        $after = Get-GitCheckoutState -RepoDir $RepoDir
+    }
+    if ($after -and -not $after.Rebasing -and $after.Head -eq $before.Head -and $after.Status -eq $before.Status) {
+        Write-Host "[!] git pull --rebase failed; the checkout is unchanged, continuing with the current revision" -ForegroundColor Yellow
+        return
+    }
+    throw "git pull --rebase failed and the checkout could not be restored: $RepoDir. Run git -C `"$RepoDir`" rebase --abort, inspect git status, then retry."
+}
+
 function Install-OpenClawFromGit {
     param(
         [string]$RepoDir,
@@ -1881,27 +2202,38 @@ function Install-OpenClawFromGit {
     $RepoDir = Resolve-GitCheckoutPath -RepoDir $RepoDir
     $repoUrl = "https://github.com/openclaw/openclaw.git"
     Write-Host "[*] Installing OpenClaw from GitHub ($repoUrl)..." -ForegroundColor Yellow
+    Write-Host "[i] Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use -InstallMethod npm."
 
     Assert-GitCheckoutHasCommit -RepoDir $RepoDir
-    if (-not (Test-Path $RepoDir) -or @(Get-ChildItem -LiteralPath $RepoDir -Force).Count -eq 0) {
+    if (-not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
+        if ((Test-Path -LiteralPath $RepoDir) -and @(Get-ChildItem -LiteralPath $RepoDir -Force).Count -ne 0) {
+            throw "Git install dir exists but is not a git repo: $RepoDir. Choose the checkout root containing .git or a new empty directory, then retry."
+        }
         New-TransactionalGitCheckout -RepoUrl $repoUrl -RepoDir $RepoDir
     }
 
     if (-not $SkipUpdate) {
         # PowerShell 7+ surfaces native-command stderr as terminating errors when
         # $ErrorActionPreference=Stop, so git's normal "From <url>" progress line
-        # would abort the script. Swallow failures here — pull is best-effort.
+        # would abort the script. Pull stays best-effort, but only from a verified checkout.
         $dirty = $null
         try { $dirty = git -C $RepoDir status --porcelain 2>$null } catch {}
         if (-not $dirty) {
-            try { git -C $RepoDir pull --rebase 2>$null } catch {}
+            Update-GitCheckoutBestEffort -RepoDir $RepoDir
         } else {
             Write-Host "[!] Repo is dirty; skipping git pull" -ForegroundColor Yellow
         }
     } else {
         Write-Host "[!] Git update disabled; skipping git pull" -ForegroundColor Yellow
     }
-    Remove-LegacySubmodule -RepoDir $RepoDir
+
+    Resolve-NodePackageEngine -RepoDir $RepoDir
+    if (-not (Ensure-Node)) { return $false }
+    $memoryCheck = Join-Path $RepoDir "scripts/lib/tsdown-memory-admission.mts"
+    if (Test-Path -LiteralPath $memoryCheck -PathType Leaf) {
+        & node $memoryCheck
+        if ($LASTEXITCODE -ne 0) { return $false }
+    }
 
     $prevPnpmChildConcurrency = $env:PNPM_CONFIG_CHILD_CONCURRENCY
     $prevPnpmNetworkConcurrency = $env:PNPM_CONFIG_NETWORK_CONCURRENCY
@@ -1988,17 +2320,17 @@ function Install-OpenClawFromGit {
         }
     }
 
-    $entryPath = Join-Path $RepoDir "dist\\entry.js"
+    $entryPath = Join-Path $RepoDir "dist\entry.js"
     if (-not (Test-Path $entryPath)) {
         Write-Host "[!] OpenClaw build did not produce $entryPath" -ForegroundColor Red
         return $false
     }
 
-    $binDir = Join-Path $env:USERPROFILE ".local\\bin"
+    $binDir = Join-Path $env:USERPROFILE ".local\bin"
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     }
-    node $entryPath --version 2>$null | Out-Null
+    node $entryPath --version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Git replacement failed CLI verification" -ForegroundColor Red
         return $false
@@ -2029,73 +2361,70 @@ function Run-Doctor {
     }
 }
 
-function Test-GatewayServiceLoaded {
-    try {
-        $statusJson = (Invoke-OpenClawCommand daemon status --json 2>$null)
-        if ([string]::IsNullOrWhiteSpace($statusJson)) {
-            return $false
-        }
-        $parsed = $statusJson | ConvertFrom-Json
-        if ($parsed -and $parsed.service -and $parsed.service.loaded) {
-            return $true
-        }
-    } catch {
-        return $false
-    }
-    return $false
-}
-
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
-    if (-not (Test-GatewayServiceLoaded)) {
+    try {
+        $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
+    } catch {
         return
+    }
+    if (-not $status.service.loaded) {
+        return
+    }
+
+    if (-not $status.service.command.startupEntryPaths) {
+        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+        if (-not $taskName) {
+            $taskName = "OpenClaw Gateway"
+            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+            if ($profile -and $profile -ine "default") {
+                $taskName += " ($profile)"
+            }
+        }
+        try {
+            $scheduler = New-Object -ComObject 'Schedule.Service'
+            $scheduler.Connect()
+            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+            if ($taskEnabled -isnot [bool]) {
+                throw "Scheduled Task enabled policy is unavailable."
+            }
+            if (-not $taskEnabled) {
+                return
+            }
+        } catch {
+            Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
     }
 
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand gateway install --force | Out-Null
+        $installArgs = @("gateway", "install", "--force")
+        if ($status.gateway.portSource -eq "service args") {
+            $installArgs += @("--port", [string]$status.gateway.port)
+        }
+        Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
         Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
         return
     }
 
     try {
-        Invoke-OpenClawCommand gateway restart | Out-Null
+        Invoke-OpenClawCommand gateway start | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
     } catch {
-        Write-Host "[!] Gateway service restart failed; continuing. Run: openclaw gateway restart" -ForegroundColor Yellow
-    }
-}
-
-function Get-LegacyRepoDir {
-    if (-not [string]::IsNullOrWhiteSpace($env:OPENCLAW_GIT_DIR)) {
-        return $env:OPENCLAW_GIT_DIR
-    }
-    $userHome = [Environment]::GetFolderPath("UserProfile")
-    return (Join-Path $userHome "openclaw")
-}
-
-function Remove-LegacySubmodule {
-    param(
-        [string]$RepoDir
-    )
-    if ([string]::IsNullOrWhiteSpace($RepoDir)) {
-        $RepoDir = Get-LegacyRepoDir
-    }
-    $legacyDir = Join-Path $RepoDir "Peekaboo"
-    if (Test-Path $legacyDir) {
-        Write-Host "[!] Removing legacy submodule checkout: $legacyDir" -ForegroundColor Yellow
-        Remove-Item -Recurse -Force $legacyDir
+        Write-Host "[!] Gateway service start failed; continuing. Run: openclaw gateway start" -ForegroundColor Yellow
     }
 }
 
 function Test-PreviousGitWrapper {
     $wrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
     if (-not (Test-Path -LiteralPath $wrapper -PathType Leaf)) { return $false }
-    return ([System.IO.File]::ReadAllText($wrapper) -match '^@echo off\r?\nnode ".+[\\/]dist[\\/]entry\.js" %\*\r?\n?$')
+    # `openclaw update` points a Git install's wrapper at the release launcher (padded so a running cmd.exe exits cleanly).
+    return ([System.IO.File]::ReadAllText($wrapper) -match '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) ".+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs)" %\*\r?\n?$')
 }
 
 function Remove-PreviousGitWrapper {
@@ -2191,15 +2520,15 @@ function Main {
             return $true
         }
         try {
-            Install-PrivateNode -Prefix ([System.IO.Path]::GetFullPath($NodePrefix))
+            Install-PrivateNode -Prefix ([System.IO.Path]::GetFullPath($NodePrefix)) -Version $NodeVersion
         } catch {
             Write-Host "Error: Node.js update failed: $($_.Exception.Message)" -ForegroundColor Red
             Fail-Install
         }
         return
     }
-    if (-not [string]::IsNullOrWhiteSpace($NodePrefix)) {
-        Write-Host "Error: -NodePrefix requires -NodeOnly." -ForegroundColor Red
+    if (-not [string]::IsNullOrWhiteSpace($NodePrefix) -or -not [string]::IsNullOrWhiteSpace($NodeVersion)) {
+        Write-Host "Error: -NodePrefix and -NodeVersion require -NodeOnly." -ForegroundColor Red
         Fail-Install -Code 2
         return
     }
@@ -2230,27 +2559,21 @@ function Main {
     # Check for existing installation
     $isUpgrade = Check-ExistingOpenClaw
 
-    # Step 1: Node.js
-    if (-not (Check-Node)) {
-        if (-not (Install-Node)) {
-            Fail-Install
-            return
-        }
-
-        # Verify installation
-        if (-not (Check-Node)) {
-            Write-Host ""
-            Write-Host "Error: Node.js installation may require a terminal restart" -ForegroundColor Red
-            Write-Host "Please close this terminal, open a new one, and run this installer again." -ForegroundColor Yellow
-            Fail-Install
-            return
-        }
+    if ($InstallMethod -eq 'npm') {
+        Resolve-NodePackageEngine
+        if (-not (Ensure-Node)) { Fail-Install; return }
     }
 
     $finalGitDir = $null
 
     # Step 2: OpenClaw
     if ($InstallMethod -eq "git") {
+        $finalGitDir = $GitDir
+        $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
+        if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
+            Fail-Install
+            return
+        }
         $hadNpmOwner = $false
         try {
             $npmCommand = Get-NpmCommandPath
@@ -2259,12 +2582,6 @@ function Main {
                 $hadNpmOwner = ($LASTEXITCODE -eq 0)
             }
         } catch { }
-        $finalGitDir = $GitDir
-        $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
-        if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
-            Fail-Install
-            return
-        }
         if ($hadNpmOwner) {
             Remove-PreviousNpmOwner -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
         }
@@ -2311,7 +2628,7 @@ function Main {
                     Fail-Install
                     return
                 }
-                & $npmCandidate --version 2>$null | Out-Null
+                & $npmCandidate --version | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Fail-Install
                     return
@@ -2328,8 +2645,9 @@ function Main {
     }
 
     if (-not (Ensure-OpenClawOnPath)) {
-        Write-Host "Install completed, but OpenClaw is not on PATH yet." -ForegroundColor Yellow
+        Write-Host "OpenClaw was installed, but its command is not on PATH." -ForegroundColor Yellow
         Write-Host "Open a new terminal, then run: openclaw doctor" -ForegroundColor Cyan
+        Fail-Install
         return
     }
 
@@ -2429,6 +2747,8 @@ function Main {
             Invoke-InteractiveOpenClawCommand onboard
         }
     }
+
+    Write-ExecutionPolicyHint
 
     return $true
 }

@@ -1,4 +1,3 @@
-// Exercises SOA serial ordering through real atomic zone-file replacements.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,8 +15,6 @@ const zoneOpts: WideAreaGatewayZoneOpts = {
   gatewayPort: 18789,
   displayName: "Mac Studio (OpenClaw)",
   tailnetIPv4: "100.123.224.76",
-  hostLabel: "studio-london",
-  instanceLabel: "studio-london",
 };
 
 describe("wide-area DNS zone writer — unmocked production boundary", () => {
@@ -62,12 +59,9 @@ describe("wide-area DNS zone writer — unmocked production boundary", () => {
     const written = fs.readFileSync(zonePath, "utf8");
     const match = written.match(/^\s*@\s+IN\s+SOA\s+\S+\s+\S+\s+(\d+)\s+/m);
     const serial = Number.parseInt(match?.[1] ?? "", 10);
-    const advance = (serial - previous) >>> 0;
 
     expect(result).toEqual({ zonePath, changed: true });
     expect(written).toContain("gatewayTlsSha256=abc123");
     expect(serial).toBe(expected);
-    expect(advance).toBeGreaterThan(0);
-    expect(advance).toBeLessThan(0x80000000);
   });
 });

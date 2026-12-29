@@ -1,20 +1,27 @@
-/**
- * Shared provider HTTP error normalization helpers.
- *
- * Transport adapters use this module to turn provider-specific response bodies,
- * request ids, and binary payload guardrails into stable OpenClaw error shapes.
- */
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { mediaKindFromMime } from "@openclaw/media-core/constants";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readTransportDiagnosticLabel } from "../../packages/ai/src/utils/provider-error.js";
 import { normalizeOptionalString as trimToUndefined } from "../../packages/normalization-core/src/string-coerce.js";
 import {
   readResponseTextPrefix,
   readResponseWithLimit,
   type ReadResponseTextPrefixOptions,
 } from "../infra/http-body.js";
-import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
+import {
+  collectRequestHeaderSecretValues,
+  createExactSecretValueMatcher,
+  createExactSecretValueRedactor,
+} from "../infra/request-header-secrets.js";
+import {
+  parseRetryAfterHeaderSeconds,
+  resolveHttpResponseRetryFloorSeconds,
+} from "../infra/retry-after.js";
 import { redactSensitiveText, redactToolPayloadText } from "../logging/redact.js";
-import type { ModelProviderRequestTransportOverrides } from "./provider-request-config.js";
+import type { ModelProviderRequestTransportOverrides } from "./provider-request-config.types.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 export { asFiniteNumber } from "../../packages/normalization-core/src/number-coercion.js";
 export { asBoolean } from "../utils/boolean.js";
@@ -34,51 +41,58 @@ function extractHeaderCredential(headers: Headers, headerName: string, prefix = 
   return prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value;
 }
 
-function extractAuthorizationPayload(headers: Headers): string {
-  const value = headers.get("Authorization") ?? "";
-  const separator = value.search(/\s/u);
-  return separator === -1 ? value : value.slice(separator).trimStart();
-}
-
-/** Builds a redactor for response text that may reflect the request's active credential. */
-export function createProviderErrorTextRedactor(params: {
+type ProviderRequestCredentialContext = {
   headers: Headers;
   request?: ModelProviderRequestTransportOverrides;
+  configuredHeaderNames?: readonly string[];
   defaultAuthHeader: string;
   defaultAuthPrefix?: string;
-}): (text: string, context?: ProviderErrorTextRedactionContext) => string {
+};
+
+function collectProviderRequestCredentialValues(
+  params: ProviderRequestCredentialContext,
+): string[] {
   const auth = params.request?.auth;
-  const credentials = [
+  const headers: [string, string][] = [];
+  const names = new Set(
+    [
+      params.defaultAuthHeader,
+      "Authorization",
+      "Proxy-Authorization",
+      ...(params.configuredHeaderNames ?? []),
+      ...Object.keys(params.request?.headers ?? {}),
+      ...(auth?.mode === "header" ? [auth.headerName] : []),
+    ].map((name) => name.toLowerCase()),
+  );
+  for (const name of names) {
+    const value = params.headers.get(name);
+    if (value) {
+      headers.push([name, value]);
+    }
+  }
+  return [
+    ...collectRequestHeaderSecretValues(headers),
     extractHeaderCredential(params.headers, params.defaultAuthHeader, params.defaultAuthPrefix),
     auth?.mode === "header"
       ? extractHeaderCredential(params.headers, auth.headerName, auth.prefix ?? "")
-      : auth?.mode === "authorization-bearer"
-        ? extractHeaderCredential(params.headers, "Authorization", "Bearer ")
-        : "",
-    extractAuthorizationPayload(params.headers),
-  ]
-    .filter(Boolean)
-    .toSorted((left, right) => right.length - left.length);
+      : "",
+  ];
+}
 
+export function createProviderCredentialMatcher(
+  params: ProviderRequestCredentialContext,
+): (text: string) => boolean {
+  return createExactSecretValueMatcher(collectProviderRequestCredentialValues(params));
+}
+
+export function createProviderErrorTextRedactor(
+  params: ProviderRequestCredentialContext,
+): (text: string, context?: ProviderErrorTextRedactionContext) => string {
+  const credentials = collectProviderRequestCredentialValues(params);
+  let redactCredentials: ReturnType<typeof createExactSecretValueRedactor> | undefined;
   return (text, context) => {
-    let withoutActiveCredential = credentials.reduce(
-      (redacted, credential) => redacted.split(credential).join("***"),
-      text,
-    );
-    if (context?.truncated) {
-      const partialCredentialLength = credentials.reduce((longest, credential) => {
-        const maxLength = Math.min(credential.length - 1, withoutActiveCredential.length);
-        for (let length = maxLength; length > longest; length -= 1) {
-          if (withoutActiveCredential.endsWith(credential.slice(0, length))) {
-            return length;
-          }
-        }
-        return longest;
-      }, 0);
-      if (partialCredentialLength > 0) {
-        withoutActiveCredential = `${withoutActiveCredential.slice(0, -partialCredentialLength)}***`;
-      }
-    }
+    const withoutActiveCredential = (redactCredentials ??=
+      createExactSecretValueRedactor(credentials))(text, context?.truncated === true);
     return redactToolPayloadText(withoutActiveCredential).replace(
       SHORT_BEARER_TOKEN_PATTERN,
       "$1 ***",
@@ -86,12 +100,11 @@ export function createProviderErrorTextRedactor(params: {
   };
 }
 
-/** Shared timeout and byte-limit options for provider response consumption. */
 type ProviderResponseReadOptions = ReadResponseTextPrefixOptions & {
   maxBytes?: number;
   onOverflow?: (params: { size: number; maxBytes: number; res: Response }) => Error;
-  /** Credentials that must not appear in malformed-response diagnostics. */
   requestHeaders?: HeadersInit;
+  malformedResponseError?: string;
 };
 
 function readProviderResponseBytes(
@@ -113,14 +126,13 @@ function readProviderResponseBytes(
   });
 }
 
-/** Options for bounded provider error-body normalization. */
 type ProviderHttpErrorOptions = {
+  includeRetryFloor?: boolean;
   statusPrefix?: string;
   signal?: AbortSignal;
   maxBodyBytes?: number;
   bodyTimeoutMs?: ReadResponseTextPrefixOptions["timeoutMs"];
   onBodyTimeout?: NonNullable<ReadResponseTextPrefixOptions["onTimeout"]>;
-  /** Scrub reflected request credentials before retaining response diagnostics. */
   requestHeaders?: HeadersInit;
 };
 
@@ -136,17 +148,30 @@ class ProviderErrorBodyTimeout extends Error {
   }
 }
 
-/** Trims provider error details to a log- and prompt-safe preview length. */
+export function summarizeProviderTransportError(error: unknown): string {
+  const record = asOptionalObjectRecord(error);
+  if (!record) {
+    return `type=${typeof error}`;
+  }
+  const cause = asOptionalObjectRecord(record.cause);
+  return Object.entries({
+    name: readTransportDiagnosticLabel(record.name),
+    code: readTransportDiagnosticLabel(record.code),
+    causeName: readTransportDiagnosticLabel(cause?.name),
+    causeCode: readTransportDiagnosticLabel(cause?.code),
+  })
+    .flatMap(([key, value]) => (value === undefined ? [] : [`${key}=${value}`]))
+    .join(" ");
+}
+
 export function truncateErrorDetail(detail: string, limit = 220): string {
   return detail.length <= limit ? detail : `${truncateUtf16Safe(detail, limit - 1)}…`;
 }
 
-/** Redacts secrets before preserving a bounded provider error body preview. */
 function redactProviderErrorBody(body: string): string {
   return truncateErrorDetail(redactSensitiveText(body), ERROR_BODY_METADATA_LIMIT);
 }
 
-/** Reads at most `limitBytes` from a response body without buffering provider-sized failures. */
 export async function readResponseTextLimited(
   response: Response,
   limitBytes = 16 * 1024,
@@ -157,6 +182,7 @@ export async function readResponseTextLimited(
   }
   return (
     await readResponseTextPrefix(response, limitBytes, {
+      signal: options?.signal,
       chunkTimeoutMs: options?.chunkTimeoutMs ?? 10_000,
       onIdleTimeout:
         options?.onIdleTimeout ??
@@ -167,7 +193,6 @@ export async function readResponseTextLimited(
   ).text;
 }
 
-/** Reads a successful provider text response under a byte cap. */
 export async function readProviderTextResponse(
   response: Response,
   label: string,
@@ -213,19 +238,16 @@ function resolveProviderErrorPayloadMetadata(payload: unknown): ProviderErrorPay
   return { detail, code, type };
 }
 
-/** Formats common provider JSON error payload shapes into one readable detail string. */
 export function formatProviderErrorPayload(payload: unknown): string | undefined {
   return resolveProviderErrorPayloadMetadata(payload).detail;
 }
 
-/** Metadata extracted from a non-2xx provider response body and headers. */
 type ProviderHttpErrorInfo = ProviderErrorPayloadMetadata & {
   body?: string;
   requestId?: string;
   retryAfterMs?: number;
 };
 
-/** Extracts normalized provider error metadata while keeping the raw body bounded and redacted. */
 async function extractProviderErrorInfo(
   response: Response,
   options?: ProviderHttpErrorOptions,
@@ -256,7 +278,6 @@ async function extractProviderErrorInfo(
     if (error instanceof ProviderErrorBodyTimeout) {
       throw error.timeoutError;
     }
-    // Fetch keeps its request deadline active while the response body is consumed.
     if (error instanceof Error && error.name === "TimeoutError") {
       throw error;
     }
@@ -269,13 +290,18 @@ async function extractProviderErrorInfo(
       ? redactProviderResponseErrorText(rawRequestId, options.requestHeaders)
       : rawRequestId;
   const rawBody = trimToUndefined(prefix?.text);
-  const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
-  const headerRetryAfterMs =
+  const retryAfterSeconds = options?.includeRetryFloor
+    ? resolveHttpResponseRetryFloorSeconds({
+        headers: response.headers,
+        status: response.status,
+        bodyText: rawBody,
+      })
+    : parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
+  const retryAfterMs =
     retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1000);
   if (!rawBody) {
-    return { requestId, retryAfterMs: headerRetryAfterMs };
+    return { requestId, retryAfterMs };
   }
-  // Redact before metadata extraction or preview truncation can split a credential.
   const safeBody = options?.requestHeaders
     ? redactProviderResponseErrorText(rawBody, options.requestHeaders, {
         sourceTruncated: prefix?.truncated,
@@ -285,11 +311,10 @@ async function extractProviderErrorInfo(
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
     return {
-      // Public formatting stays raw; HTTP details are redacted before choosing the fallback.
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
       code: metadata.code,
       type: metadata.type,
-      retryAfterMs: headerRetryAfterMs,
+      retryAfterMs,
       body,
       requestId,
     };
@@ -298,17 +323,15 @@ async function extractProviderErrorInfo(
       detail: body,
       body,
       requestId,
-      retryAfterMs: headerRetryAfterMs,
+      retryAfterMs,
     };
   }
 }
 
-/** Returns only the normalized provider detail string for callers that do not need metadata. */
 export async function extractProviderErrorDetail(response: Response): Promise<string | undefined> {
   return (await extractProviderErrorInfo(response)).detail;
 }
 
-/** Reads the provider request id header variants used across model and media APIs. */
 export function extractProviderRequestId(response: Response): string | undefined {
   return (
     trimToUndefined(response.headers.get("x-request-id")) ??
@@ -316,7 +339,6 @@ export function extractProviderRequestId(response: Response): string | undefined
   );
 }
 
-/** Error type carrying normalized provider status, request id, code, type, and body metadata. */
 export class ProviderHttpError extends Error {
   readonly status: number;
   readonly statusCode: number;
@@ -327,17 +349,7 @@ export class ProviderHttpError extends Error {
   readonly errorBody?: string;
   readonly requestId?: string;
 
-  constructor(
-    message: string,
-    params: {
-      status: number;
-      code?: string;
-      type?: string;
-      body?: string;
-      requestId?: string;
-      retryAfterMs?: number;
-    },
-  ) {
+  constructor(message: string, params: Omit<ProviderHttpErrorInfo, "detail"> & { status: number }) {
     super(message);
     this.name = "ProviderHttpError";
     this.status = params.status;
@@ -351,7 +363,6 @@ export class ProviderHttpError extends Error {
   }
 }
 
-/** Builds the human-facing provider HTTP error message from normalized metadata. */
 export function formatProviderHttpErrorMessage(params: {
   label: string;
   status: number;
@@ -367,33 +378,27 @@ export function formatProviderHttpErrorMessage(params: {
   );
 }
 
-/** Creates a normalized provider HTTP error from a failed response. */
 export async function createProviderHttpError(
   response: Response,
   label: string,
   options?: ProviderHttpErrorOptions,
 ): Promise<ProviderHttpError> {
-  const info = await extractProviderErrorInfo(response, options);
+  const { detail, ...info } = await extractProviderErrorInfo(response, options);
   return new ProviderHttpError(
     formatProviderHttpErrorMessage({
       label,
       status: response.status,
-      detail: info.detail,
+      detail,
       requestId: info.requestId,
       statusPrefix: options?.statusPrefix,
     }),
     {
       status: response.status,
-      code: info.code,
-      type: info.type,
-      body: info.body,
-      requestId: info.requestId,
-      retryAfterMs: info.retryAfterMs,
+      ...info,
     },
   );
 }
 
-/** Throws a normalized provider error when a fetch response is not OK. */
 export async function assertOkOrThrowProviderError(
   response: Response,
   label: string,
@@ -405,7 +410,6 @@ export async function assertOkOrThrowProviderError(
   throw await createProviderHttpError(response, label, options);
 }
 
-/** Throws a normalized generic HTTP error when a fetch response is not OK. */
 export async function assertOkOrThrowHttpError(
   response: Response,
   label: string,
@@ -417,12 +421,6 @@ export async function assertOkOrThrowHttpError(
   throw await createProviderHttpError(response, label, { ...options, statusPrefix: "HTTP " });
 }
 
-/**
- * Parses a provider JSON response under a byte cap and wraps malformed JSON with the caller's label.
- *
- * The body is read through the same bounded reader as binary responses so a provider that streams an
- * unbounded JSON body cannot force the runtime to buffer the whole payload before parsing.
- */
 export async function readProviderJsonResponse<T>(
   response: Response,
   label: string,
@@ -432,15 +430,16 @@ export async function readProviderJsonResponse<T>(
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as T;
   } catch (cause) {
-    // oxlint-disable-next-line preserve-caught-error -- Parser causes can quote partial credentials; header-bearing failures must omit them.
-    throw new Error(
+    const error = new Error(
       `${label}: malformed JSON response`,
       opts?.requestHeaders ? undefined : { cause },
     );
+    throw opts?.malformedResponseError === undefined
+      ? error
+      : new Error(opts.malformedResponseError, { cause: error });
   }
 }
 
-/** Parses a provider JSON response that must be a top-level object. */
 export async function readProviderJsonObjectResponse(
   response: Response,
   label: string,
@@ -449,12 +448,11 @@ export async function readProviderJsonObjectResponse(
   const payload = await readProviderJsonResponse<unknown>(response, label, opts);
   const object = asOptionalRecord(payload);
   if (!object) {
-    throw new Error(`${label}: malformed JSON response`);
+    throw new Error(opts?.malformedResponseError ?? `${label}: malformed JSON response`);
   }
   return object;
 }
 
-/** Parses a provider JSON object response and returns an array field. */
 export async function readProviderJsonArrayFieldResponse(
   response: Response,
   label: string,
@@ -469,31 +467,40 @@ export async function readProviderJsonArrayFieldResponse(
   return value;
 }
 
-function normalizeContentType(response: Response): string | undefined {
-  const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-  return contentType || undefined;
-}
+const providerMediaContentTypePattern =
+  /^[!#$%&'*+.^_`|~\da-z-]+\/[!#$%&'*+.^_`|~\da-z-]+(?:[ \t]*;(?:[ \t]*[!#$%&'*+.^_`|~\da-z-]+[ \t]*=[ \t]*(?:[!#$%&'*+.^_`|~\da-z-]+|"(?:[\t !#-[\]-~\x80-\xff]|\\[\t !-~\x80-\xff])*"))?)*[ \t]*$/iu;
 
-/** Rejects text or JSON responses on provider endpoints that should return binary bytes. */
 export function assertProviderBinaryResponseContent(
   response: Response,
   label: string,
   kind = "binary",
 ): void {
-  const contentType = normalizeContentType(response);
-  if (!contentType) {
+  const rawContentType = response.headers.get("content-type");
+  if (rawContentType === null) {
+    return;
+  }
+  const contentType = rawContentType.split(";")[0]?.trim().toLowerCase();
+  const requiresMediaFamily = kind === "audio" || kind === "video";
+  const unspecifiedMedia =
+    contentType === "application/octet-stream" ||
+    contentType === "binary/octet-stream" ||
+    (kind === "audio" && contentType === "application/ogg");
+  if (!contentType && !requiresMediaFamily) {
     return;
   }
   if (
+    !contentType ||
     contentType === "application/json" ||
     contentType.endsWith("+json") ||
-    contentType.startsWith("text/")
+    contentType.startsWith("text/") ||
+    (requiresMediaFamily &&
+      (!providerMediaContentTypePattern.test(rawContentType.trim()) ||
+        (!unspecifiedMedia && mediaKindFromMime(contentType) !== kind)))
   ) {
     throw new Error(`${label}: malformed ${kind} response`);
   }
 }
 
-/** Reads a bounded non-empty binary provider response after content-type validation. */
 export async function readProviderBinaryResponse(
   response: Response,
   label: string,
@@ -503,8 +510,6 @@ export async function readProviderBinaryResponse(
   try {
     assertProviderBinaryResponseContent(response, label, kind);
   } catch (error) {
-    // A captured response may be teed; do not await cancellation before its
-    // rejected branch and dispatcher can be released.
     void response.body?.cancel().catch(() => undefined);
     throw error;
   }

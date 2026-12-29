@@ -1,236 +1,210 @@
-// Defines Zod schema fragments for agent default configuration.
 import { z } from "zod";
+import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { isValidNonNegativeByteSizeString } from "./byte-size.js";
-import { AgentModelMapSchema, AgentModelPolicySchema } from "./zod-schema.agent-entry-base.js";
-import { AgentModelSchema, AgentToolModelSchema } from "./zod-schema.agent-model.js";
-
-const SilentReplyPolicySchema = z.union([z.literal("allow"), z.literal("disallow")]);
+import {
+  ActivityRecapTimeoutSecondsSchema,
+  AgentModelMapSchema,
+  AgentModelProfileSchema,
+  AgentModelPolicySchema,
+  WorkspaceFileModeSchema,
+} from "./zod-schema.agent-entry-base.js";
+import {
+  AgentModelSchema,
+  AgentToolModelSchema,
+  DecisionModelSchema,
+} from "./zod-schema.agent-model.js";
 
 const NonNegativeByteSizeSchema = z.union([
   z.number().int().nonnegative(),
   z.string().refine(isValidNonNegativeByteSizeString, "Expected byte size string like 2mb"),
 ]);
 
-const OptionalBootstrapFileNameSchema = z.enum([
-  "SOUL.md",
-  "USER.md",
-  "HEARTBEAT.md",
-  "IDENTITY.md",
-]);
+const AgentThinkingLevelSchema = z.enum(ALL_THINKING_LEVELS);
 
-const AgentThinkingLevelSchema = z.enum([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "adaptive",
-  "max",
-  "ultra",
-]);
+const EmbeddedAgentConfigSchema = z.strictObject({
+  projectSettingsPolicy: z
+    .union([z.literal("trusted"), z.literal("sanitize"), z.literal("ignore")])
+    .optional(),
+  executionContract: z.union([z.literal("default"), z.literal("strict-agentic")]).optional(),
+  cyberFailover: z
+    .strictObject({
+      mode: z.union([z.literal("auto"), z.literal("off")]).optional(),
+      cooloffMs: z.number().int().positive().optional(),
+    })
+    .optional(),
+});
 
-const EmbeddedAgentConfigSchema = z
-  .object({
-    projectSettingsPolicy: z
-      .union([z.literal("trusted"), z.literal("sanitize"), z.literal("ignore")])
-      .optional(),
-    executionContract: z.union([z.literal("default"), z.literal("strict-agentic")]).optional(),
+export const SilentReplyPolicyConfigSchema = z.strictObject({
+  group: z.union([z.literal("allow"), z.literal("disallow")]).optional(),
+});
+
+const AgentOwnerTargetSchema = z
+  .strictObject({
+    agentId: z.string().trim().min(1).optional(),
   })
-  .strict();
+  .optional();
 
-export const SilentReplyPolicyConfigSchema = z
-  .object({
-    group: SilentReplyPolicySchema.optional(),
-    internal: SilentReplyPolicySchema.optional(),
-  })
-  .strict();
-
-export const AgentDefaultsBaseSchema = z
-  .object({
-    /** Global default provider params applied to all models before per-model and per-agent overrides. */
-    params: z.record(z.string(), z.unknown()).optional(),
-    model: AgentModelSchema.optional(),
-    modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
-    utilityModel: z.string().optional(),
-    imageModel: AgentToolModelSchema.optional(),
-    mediaModels: z
-      .object({
-        image: AgentToolModelSchema.optional(),
-        video: AgentToolModelSchema.optional(),
-        music: AgentToolModelSchema.optional(),
-      })
-      .strict()
-      .optional(),
-    voiceModel: AgentToolModelSchema.optional(),
-    pdfModel: AgentToolModelSchema.optional(),
-    pdfMaxMb: z.number().positive().optional(),
-    pdfMaxPages: z.number().int().positive().optional(),
-    models: AgentModelMapSchema.optional(),
-    modelPolicy: AgentModelPolicySchema.optional(),
-    workspace: z.string().optional(),
-    cwd: z.string().optional(),
-    skills: z.array(z.string()).optional(),
-    silentReply: SilentReplyPolicyConfigSchema.optional(),
-    repoRoot: z.string().optional(),
-    skipBootstrap: z.boolean().optional(),
-    skipOptionalBootstrapFiles: z.array(OptionalBootstrapFileNameSchema).optional(),
-    contextInjection: z
-      .union([z.literal("always"), z.literal("continuation-skip"), z.literal("never")])
-      .optional(),
-    bootstrapMaxChars: z.number().int().positive().optional(),
-    bootstrapTotalMaxChars: z.number().int().positive().optional(),
-    experimental: z
-      .object({
-        localModelLean: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
-    userTimezone: z.string().optional(),
-    startupContext: z
-      .object({
-        enabled: z.boolean().optional(),
-        applyOn: z.array(z.union([z.literal("new"), z.literal("reset")])).optional(),
-        dailyMemoryDays: z.number().int().min(1).max(14).optional(),
-        maxFileBytes: z
-          .number()
-          .int()
-          .min(1)
-          .max(64 * 1024)
-          .optional(),
-        maxFileChars: z.number().int().min(1).max(10_000).optional(),
-        maxTotalChars: z.number().int().min(1).max(50_000).optional(),
-      })
-      .strict()
-      .optional(),
-    contextPruning: z
-      .object({
-        mode: z.union([z.literal("off"), z.literal("cache-ttl")]).optional(),
-        ttl: z.string().optional(),
-        tools: z
-          .object({
-            allow: z.array(z.string()).optional(),
-            deny: z.array(z.string()).optional(),
-          })
-          .strict()
-          .optional(),
-        hardClear: z
-          .object({
-            enabled: z.boolean().optional(),
-            placeholder: z.string().optional(),
-          })
-          .strict()
-          .optional(),
-      })
-      .strict()
-      .optional(),
-    compaction: z
-      .object({
-        enabled: z.boolean().optional(),
-        mode: z.union([z.literal("default"), z.literal("safeguard")]).optional(),
-        provider: z.string().optional(),
-        thinkingLevel: z.union([AgentThinkingLevelSchema, z.literal("inherit")]).optional(),
-        keepRecentTokens: z.number().int().positive().optional(),
-        identifierPolicy: z.union([z.literal("strict"), z.literal("off")]).optional(),
-        recentTurnsPreserve: z.number().int().min(0).max(12).optional(),
-        qualityGuard: z
-          .object({
-            enabled: z.boolean().optional(),
-            maxRetries: z.number().int().nonnegative().optional(),
-          })
-          .strict()
-          .optional(),
-        midTurnPrecheck: z
-          .object({
-            enabled: z.boolean().optional(),
-          })
-          .strict()
-          .optional(),
-        postIndexSync: z.enum(["off", "async", "await"]).optional(),
-        postCompactionSections: z.array(z.string()).optional(),
-        model: z.string().optional(),
-        timeoutSeconds: z.number().int().positive().optional(),
-        memoryFlush: z
-          .object({
-            enabled: z.boolean().optional(),
-            model: z.string().optional(),
-            softThresholdTokens: z.number().int().nonnegative().optional(),
-            forceFlushTranscriptBytes: NonNegativeByteSizeSchema.optional(),
-          })
-          .strict()
-          .optional(),
-        maxActiveTranscriptBytes: NonNegativeByteSizeSchema.optional(),
-        notifyUser: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
-    embeddedAgent: EmbeddedAgentConfigSchema.optional(),
-    thinkingDefault: AgentThinkingLevelSchema.optional(),
-    fastModeDefault: z.union([z.boolean(), z.literal("auto")]).optional(),
-    verboseDefault: z.union([z.literal("off"), z.literal("on"), z.literal("full")]).optional(),
-    toolProgressDetail: z.union([z.literal("explain"), z.literal("raw")]).optional(),
-    reasoningDefault: z.union([z.literal("off"), z.literal("on"), z.literal("stream")]).optional(),
-    elevatedDefault: z
-      .union([z.literal("off"), z.literal("on"), z.literal("ask"), z.literal("full")])
-      .optional(),
-    blockStreamingDefault: z.union([z.literal("off"), z.literal("on")]).optional(),
-    blockStreamingBreak: z.union([z.literal("text_end"), z.literal("message_end")]).optional(),
-    // 0 = unlimited run budget; stream liveness watchdogs still apply.
-    timeoutSeconds: z.number().int().nonnegative().optional(),
-    mediaMaxMb: z.number().positive().optional(),
-    imageMaxDimensionPx: z.number().int().positive().optional(),
-    imageQuality: z.enum(["auto", "efficient", "balanced", "high"]).optional(),
-    typingIntervalSeconds: z.number().int().positive().optional(),
-    systemAgent: z
-      .object({
-        agentId: z.string().trim().min(1).optional(),
-      })
-      .strict()
-      .optional(),
-    authInheritance: z
-      .object({
-        agentId: z.string().trim().min(1).optional(),
-      })
-      .strict()
-      .optional(),
-    sessionStore: z
-      .object({
-        agentId: z.string().trim().min(1).optional(),
-      })
-      .strict()
-      .optional(),
-    maxConcurrent: z.number().int().positive().optional(),
-    subagents: z
-      .object({
-        delegationMode: z.enum(["suggest", "prefer"]).optional(),
-        allowAgents: z.array(z.string()).optional(),
-        maxConcurrent: z.number().int().positive().optional(),
-        maxSpawnDepth: z
-          .number()
-          .int()
-          .min(1)
-          .max(5)
-          .optional()
-          .describe(
-            "Maximum nesting depth for sub-agent spawning. Default: 5; 1 makes direct children leaves.",
-          ),
-        maxChildrenPerAgent: z
-          .number()
-          .int()
-          .min(1)
-          .max(20)
-          .optional()
-          .describe(
-            "Maximum number of active children a single agent session can spawn (default: 5).",
-          ),
-        archiveAfterMinutes: z.number().int().min(0).optional(),
-        model: AgentModelSchema.optional(),
-        thinking: z.string().optional(),
-        runTimeoutSeconds: z.number().int().min(0).optional(),
-        announceTimeoutMs: z.number().int().positive().optional(),
-        requireAgentId: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
+export const AgentDefaultsBaseSchema = z.strictObject({
+  params: z.record(z.string(), z.unknown()).optional(),
+  model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
+  modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
+  utilityModel: AgentModelSchema.optional(),
+  activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
+  decisionModel: DecisionModelSchema.optional(),
+  imageModel: AgentToolModelSchema.optional(),
+  mediaModels: z
+    .strictObject({
+      image: AgentToolModelSchema.optional(),
+      video: AgentToolModelSchema.optional(),
+      music: AgentToolModelSchema.optional(),
+    })
+    .optional(),
+  voiceModel: AgentToolModelSchema.optional(),
+  pdfModel: AgentToolModelSchema.optional(),
+  pdfMaxMb: z.number().positive().optional(),
+  pdfMaxPages: z.number().int().positive().optional(),
+  models: AgentModelMapSchema.optional(),
+  modelPolicy: AgentModelPolicySchema.optional(),
+  workspace: z.string().optional(),
+  workspaceFileMode: WorkspaceFileModeSchema.optional(),
+  cwd: z.string().optional(),
+  skills: z.array(z.string()).optional(),
+  silentReply: SilentReplyPolicyConfigSchema.optional(),
+  repoRoot: z.string().optional(),
+  skipBootstrap: z.boolean().optional(),
+  skipOptionalBootstrapFiles: z
+    .array(z.enum(["SOUL.md", "USER.md", "HEARTBEAT.md", "IDENTITY.md"]))
+    .optional(),
+  contextInjection: z
+    .union([z.literal("always"), z.literal("continuation-skip"), z.literal("never")])
+    .optional(),
+  bootstrapMaxChars: z.number().int().positive().optional(),
+  bootstrapTotalMaxChars: z.number().int().positive().optional(),
+  experimental: z
+    .strictObject({
+      decisionAssistance: z.boolean().optional(),
+      usageRankedToolIndex: z.boolean().optional(),
+      localModelLean: z.boolean().optional(),
+    })
+    .optional(),
+  userTimezone: z.string().optional(),
+  startupContext: z
+    .strictObject({
+      enabled: z.boolean().optional(),
+      applyOn: z.array(z.union([z.literal("new"), z.literal("reset")])).optional(),
+      dailyMemoryDays: z.number().int().min(1).max(14).optional(),
+      maxFileBytes: z
+        .number()
+        .int()
+        .min(1)
+        .max(64 * 1024)
+        .optional(),
+      maxFileChars: z.number().int().min(1).max(10_000).optional(),
+      maxTotalChars: z.number().int().min(1).max(50_000).optional(),
+    })
+    .optional(),
+  contextPruning: z
+    .strictObject({
+      mode: z.union([z.literal("off"), z.literal("cache-ttl")]).optional(),
+      ttl: z.string().optional(),
+      tools: z
+        .strictObject({
+          allow: z.array(z.string()).optional(),
+          deny: z.array(z.string()).optional(),
+        })
+        .optional(),
+      anthropicToolClearing: z.boolean().optional(),
+      hardClear: z
+        .strictObject({
+          enabled: z.boolean().optional(),
+          placeholder: z.string().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  promptCacheKeepWarm: z.boolean().optional(),
+  contextHandoff: z
+    .strictObject({
+      maxBytes: NonNegativeByteSizeSchema.optional(),
+      windowShare: z.number().gt(0).lte(1).optional(),
+    })
+    .optional(),
+  compaction: z
+    .strictObject({
+      enabled: z.boolean().optional(),
+      idle: z.boolean().optional(),
+      keepRecentTokens: z.number().int().positive().optional(),
+      postIndexSync: z.enum(["off", "async", "await"]).optional(),
+      timeoutSeconds: z.number().int().positive().optional(),
+      memoryFlush: z
+        .strictObject({
+          enabled: z.boolean().optional(),
+          softThresholdTokens: z.number().int().nonnegative().optional(),
+          forceFlushTranscriptBytes: NonNegativeByteSizeSchema.optional(),
+        })
+        .optional(),
+      maxActiveTranscriptBytes: NonNegativeByteSizeSchema.optional(),
+      notifyUser: z.boolean().optional(),
+    })
+    .optional(),
+  embeddedAgent: EmbeddedAgentConfigSchema.optional(),
+  thinkingDefault: AgentThinkingLevelSchema.optional(),
+  fastModeDefault: z.union([z.boolean(), z.literal("auto"), z.literal("ultrafast")]).optional(),
+  verboseDefault: z.union([z.literal("off"), z.literal("on"), z.literal("full")]).optional(),
+  toolProgressDetail: z.union([z.literal("explain"), z.literal("raw")]).optional(),
+  reasoningDefault: z.union([z.literal("off"), z.literal("on"), z.literal("stream")]).optional(),
+  elevatedDefault: z
+    .union([z.literal("off"), z.literal("on"), z.literal("ask"), z.literal("full")])
+    .optional(),
+  blockStreamingDefault: z.union([z.literal("off"), z.literal("on")]).optional(),
+  blockStreamingBreak: z.union([z.literal("text_end"), z.literal("message_end")]).optional(),
+  timeoutSeconds: z.number().int().nonnegative().optional(),
+  mediaMaxMb: z.number().positive().optional(),
+  imageMaxDimensionPx: z.number().int().positive().optional(),
+  imageQuality: z.enum(["auto", "efficient", "balanced", "high"]).optional(),
+  typingIntervalSeconds: z.number().int().positive().optional(),
+  systemAgent: AgentOwnerTargetSchema,
+  authInheritance: AgentOwnerTargetSchema,
+  sessionStore: AgentOwnerTargetSchema,
+  cliLiveSessionMinFreeMiB: z.number().int().nonnegative().optional(),
+  maxConcurrent: z.number().int().positive().optional(),
+  subagents: z
+    .strictObject({
+      delegationMode: z.enum(["suggest", "prefer"]).optional(),
+      allowAgents: z.array(z.string()).optional(),
+      maxConcurrent: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          "Maximum concurrent child-agent runs per immediate spawning/controller session (default: 8). Independent sessions have independent budgets.",
+        ),
+      maxSpawnDepth: z
+        .number()
+        .int()
+        .min(1)
+        .max(5)
+        .optional()
+        .describe(
+          "Maximum nesting depth for sub-agent spawning. Default: 5; 1 makes direct children leaves.",
+        ),
+      maxChildrenPerAgent: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe(
+          "Maximum number of active children a single agent session can spawn (default: 5).",
+        ),
+      archiveAfterMinutes: z.number().int().min(0).optional(),
+      model: AgentModelSchema.optional(),
+      thinking: z.string().optional(),
+      runTimeoutSeconds: z.number().int().min(0).optional(),
+      announceTimeoutMs: z.number().int().positive().optional(),
+      requireAgentId: z.boolean().optional(),
+    })
+    .optional(),
+});

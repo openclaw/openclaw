@@ -1,8 +1,8 @@
-import { renderMessagePresentationFallbackText } from "openclaw/plugin-sdk/interactive-runtime";
 import type { PluginCommandResult } from "openclaw/plugin-sdk/plugin-entry";
 import { formatCodexDisplayText } from "./command-formatters.js";
 import {
   buildCodexCommandPickerPresentation,
+  buildCodexPresentationReply,
   type CodexCommandPickerButton,
 } from "./command-presentation.js";
 import {
@@ -22,7 +22,6 @@ export function formatCodexAvailablePlugins(
   const pageCount = Math.max(1, Math.ceil(filtered.length / AVAILABLE_PAGE_SIZE));
   const start = (page - 1) * AVAILABLE_PAGE_SIZE;
   const visible = filtered.slice(start, start + AVAILABLE_PAGE_SIZE);
-  // The delimiter keeps a quoted query containing --page from becoming an option.
   const pageCommand = (target: number) =>
     `/codex plugins available --page ${target}${query ? ` -- '${query.replaceAll("'", "'\\''")}'` : ""}`;
   const buttons: CodexCommandPickerButton[] = [];
@@ -78,14 +77,7 @@ export function formatCodexAvailablePlugins(
     buttons.push({ label: "Browse all plugins", command: "/codex plugins available" });
   }
   buttons.push({ label: "Plugin controls", command: "/codex plugins menu" });
-  const presentation = buildCodexCommandPickerPresentation(
-    "Discoverable Codex plugins",
-    lines.join("\n"),
-    buttons,
+  return buildCodexPresentationReply(
+    buildCodexCommandPickerPresentation("Discoverable Codex plugins", lines.join("\n"), buttons),
   );
-  return {
-    text: renderMessagePresentationFallbackText({ presentation }),
-    presentation,
-    presentationTextMode: "fallback",
-  };
 }

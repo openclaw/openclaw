@@ -1,5 +1,5 @@
 ---
-summary: "How a sub-agent reports its result back, the announce context block, and why sessions_history is preferred"
+summary: "How a sub-agent reports its result back, what the parent sees, and why sessions_history is preferred"
 title: "Sub-agent announce"
 read_when:
   - You are debugging a missing or duplicated completion
@@ -9,69 +9,139 @@ read_when:
 
 ## Announce
 
-Sub-agents report back via an announce step:
+When a sub-agent finishes, OpenClaw hands its final answer to the agent that
+started it (the requester). The requester reviews it and decides what to tell
+you.
 
-- The announce step runs inside the sub-agent session (not the requester session).
-- Runs spawned with `expectsCompletionMessage: false` skip the announce step entirely; the run registry records their delivery as not required.
-- An exact `ANNOUNCE_SKIP` response suppresses announce output.
-- For completion-required runs, an exact child `NO_REPLY` response or no output is a missing deliverable handed to the requester/parent for visible representation or retry; it is not credited as silent delivery.
-- Optional, duplicate, already-visible, or otherwise non-required paths may use exact `NO_REPLY` for intentional silence.
+- A nested sub-agent reports to its direct parent. If that parent is gone, the result goes to the parent's own requester when available.
+- If the requester is busy, the result waits until it can be accepted. You do not need to send another message.
+- Each result is delivered once.
+- The requester may stay silent (`NO_REPLY`) when there is nothing worth telling you. That is not a failure.
+- Results are routed to the chat the requester's turn came from.
+- If the chat was reset or compacted, results go to its current session. A deleted chat drops them. A full reset also cancels unfinished children. See [Reset a conversation](/tools/subagents/nesting#reset-a-conversation).
+- Runs spawned with `expectsCompletionMessage: false` report nothing.
+- Finished results survive a Gateway restart and are delivered afterwards.
 
-Delivery depends on requester depth:
+A child that ends without a visible answer reaches the requester as `(no output)`.
+Children should return a meaningful result or say exactly what blocks them.
 
-- Top-level requester sessions use a follow-up `agent` call with external delivery (`deliver=true`).
-- Nested requester subagent sessions receive an internal follow-up injection (`deliver=false`) so the orchestrator can synthesize child results in-session.
-- If a nested requester subagent session is gone, OpenClaw falls back to that session's requester when available.
+After `sessions_yield`, each finished child wakes the parent. The wake names the
+siblings still working, so the parent can act on ready results or yield again.
+If the parent already read several results while it was busy, they share one
+wake after its current turn, also after a Gateway restart. If such a wake is
+already queued, results read after that share the next one. That turn answers
+only the requests its results were for. If a covered child's record was already
+deleted, the parent is asked to continue any unfinished work instead. A result
+gets its own wake if the parent has not read it yet, if its answer belongs in a
+different conversation, if another session is waiting for that answer, or if the
+newer results still wait for another child.
+Results only share a wake if the same person started them with the same access.
+If OpenClaw cannot tell, each one gets its own wake.
 
-For top-level requester sessions, completion-mode direct delivery first
-resolves any bound conversation/thread route and hook override, then fills
-missing channel-target fields from the requester session's stored route.
-That keeps completions on the right chat/topic even when the completion
-origin only identifies the channel. When an override selects a different
-chat or topic, it does not inherit the previous route's thread. An explicit
-thread from the binding or hook is preserved.
+A completion report does not carry the original person's permissions. When the
+completion turn can only use a restricted `message` tool, it can send the result,
+including photos and files, to the original conversation but nowhere else. See
+[message tool access](/tools#configure-access-and-approvals).
 
-Child completion aggregation is scoped to the current requester run when
-building nested completion findings, preventing stale prior-run child
-outputs from leaking into the current announce. Announce replies preserve
-thread/topic routing when available on channel adapters.
+### Child status in requester history
+
+If the completion turn cannot run, OpenClaw adds the child's end state to the
+requester's history instead. The parent reads it on its next turn and decides
+what to do.
+
+| Status                                                     | Meaning and next step                                                                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `completed`                                                | Includes the result, up to 8,000 characters per child and 32,000 per entry. If it was cut, ask a kept child for the rest with `sessions_send`. |
+| `failed`, `timed out`, or `interrupted by Gateway restart` | Resume the child with `sessions_send`, or start a new one.                                                                                     |
+| `killed`                                                   | The child was stopped.                                                                                                                         |
+| `waiting for instructions`                                 | The child is paused. Answer it with `sessions_send`.                                                                                           |
+
+The Control UI may also show a **System** row: "Task update saved." or "A task
+needs your input." If a completion turn fails before it starts, you get a failure
+notice in the requester's channel. In a direct message you may get the child's
+result as text instead.
+
+### Private parent completion
+
+Set `completionTarget: "parent"` on `sessions_spawn` to return the result in a
+private turn of the original session. The parent reviews it and continues its
+work. OpenClaw does not send the child result, the parent's final reply, or
+generated media to a channel. The parent can still send a message with its own
+permitted tools.
+
+The parent's final reply in a private turn stays on record, but OpenClaw leaves it
+out of the history it builds for later turns. They see the child result and the
+parent's tool calls. Runtimes that resume their own conversation, such as Codex,
+Claude CLI, and Copilot, can still remember that reply.
+Anything you need to read or answer must be sent as a message.
+
+If the parent called `sessions_yield` to wait, it answers under its normal reply
+rules when the children settle. With `visibleReplies: "message_tool"` it must use
+the `message` tool to reply.
+
+This option works only for hidden, native, one-shot runs. It cannot be combined
+with ACP, `collect: true`, `visible: true`, `thread: true`, `mode: "session"`, or
+`expectsCompletionMessage: false`.
+
+Do cleanup that needs a person's permission in the original turn, not in the
+completion turn. For context-only updates, use `sessions_send` with
+`mode: "notify"`.
+
+<Warning>
+Do not downgrade OpenClaw while private results are pending. Older builds may
+discard them.
+</Warning>
 
 ### Announce context
 
-Announce context is normalized to a stable internal event block:
+The requester receives each result as an internal event block:
 
-| Field          | Source                                                                                                   |
-| -------------- | -------------------------------------------------------------------------------------------------------- |
-| Source         | `subagent` or `cron`                                                                                     |
-| Session ids    | Child session key/id                                                                                     |
-| Type           | Announce type + task label                                                                               |
-| Status         | Derived from runtime outcome (`ok`, `error`, `timeout`, or `unknown`) — **not** inferred from model text |
-| Result content | Latest visible assistant text from the child                                                             |
-| Follow-up      | Instruction describing when to reply vs stay silent                                                      |
+| Field          | Source                                                                                             |
+| -------------- | -------------------------------------------------------------------------------------------------- |
+| Source         | `subagent` or `cron`                                                                               |
+| Session ids    | Child session key and id                                                                           |
+| Type           | Announce type and task label                                                                       |
+| Status         | Runtime outcome (`ok`, `error`, `timeout`, or `unknown`), not inferred from the model's text       |
+| Result content | The child's complete final answer for that run. Failed runs report the diagnostic, not reply text. |
+| Follow-up      | Instruction to review the result, continue unfinished work, and report the outcome                 |
 
-Terminal failed runs report failure status without replaying captured
-reply text. Tool/toolResult output is not promoted into child result text.
+Tool output is never included as a result. All results in one block share 160,000
+characters. A larger answer keeps its beginning and a marker that points to
+`sessions_history` with the child session key.
+
+After cleanup removes a child session, the **Tasks** inspector can still show its
+transcript to people with independent session access, such as Gateway
+administrators.
 
 ### Stats line
 
-Announce payloads include a stats line at the end (even when wrapped):
+Announce blocks end with a stats line, except for private parent completions:
 
-- Runtime (e.g. `runtime 5m12s`).
-- Token usage (input/output/total).
-- Estimated cost when model pricing is configured (`models.providers.*.models[].cost`).
-- `sessionKey`, `sessionId`, and transcript path so the main agent can fetch history via `sessions_history` or inspect the file on disk.
+- Runtime, such as `runtime 5m12s`
+- Token usage (input/output/total), or `tokens unknown`
+- Estimated cost when `models.providers.*.models[].cost` is configured
+- `sessionKey`, `sessionId`, and transcript path
 
-Internal metadata is meant for orchestration only; user-facing replies
-should be rewritten in normal assistant voice.
+### Commands left behind
+
+When a hidden sub-agent finishes a task, OpenClaw stops its
+[background commands](/gateway/background-process). Visible sessions, sessions
+bound to a conversation, and other tasks in the same chat keep theirs.
+
+The completion lists up to five stopped commands and up to five unread results
+under `Commands left behind`. If a command may still be running, check with
+`process list`.
 
 ### Why prefer `sessions_history`
 
-`sessions_history` is the safer orchestration path for reading a child's
-transcript from within an agent turn:
+Use `sessions_history` to read a child's transcript from an agent turn. It
+returns structured history with bounded output:
 
-- Redacts credential/token-like text even when general-purpose log redaction is disabled.
-- Truncates long text blocks (4000 chars per block) and drops thinking signatures, reasoning replay payloads, and inline image data.
-- Caps returned messages at 80 KB; older rows can be dropped or an oversized row replaced with `[sessions_history omitted: message too large]`.
-- Use `nextOffset` when present to page backward through older transcript windows.
-- Returns structured history rather than `/subagents log`'s plain chat lines. Reasoning tags, `<relevant-memories>` / `<relevant_memories>` scaffolding, and tool-call XML can remain in message text: `sessions_history` does not apply the log command's assistant prose sanitizer. See [Session tools](/concepts/session-tool#listing-and-reading-sessions) for the recall guarantees.
-- Raw on-disk transcript inspection is the fallback when you need the full byte-for-byte transcript.
+- Text blocks are cut at 4,000 characters. Thinking signatures and inline image data are dropped.
+- Returned messages are capped at 80 KB. An oversized row becomes `[sessions_history omitted: message too large]`.
+- Use `nextOffset` to page back through older messages.
+
+It does **not** mask secrets, so credentials in the text stay readable. It can
+also contain raw reasoning tags and tool-call XML. For the full transcript, read
+the file on disk. See
+[Session tools](/concepts/session-tool#listing-and-reading-sessions).

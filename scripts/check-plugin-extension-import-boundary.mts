@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
-// Inventories core plugin imports that cross into bundled extension files.
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { createExtensionImportBoundaryChecker } from "./lib/extension-import-boundary-checker.mts";
+import {
+  compareEntries,
+  createExtensionImportBoundaryChecker,
+} from "./lib/extension-import-boundary-checker.mts";
 import {
   formatGroupedInventoryHuman,
   resolveRepoSpecifier,
@@ -19,6 +21,20 @@ const RETIRED_WEB_SEARCH_CORE_MODULES = [
   "src/plugins/bundled-web-search-registry",
   "src/plugins/web-search-providers",
 ] as const;
+const RETIRED_SKILL_WORKSHOP_CORE_DIR = "src/skills/workshop";
+const RETIRED_SKILL_WORKSHOP_CORE_MODULES = [
+  "src/agents/skill-workshop-prompt",
+  "src/agents/tools/skill-workshop-tool",
+  "src/agents/tools/skill-workshop-tool-factory",
+  "src/agents/tools/skill-workshop-tool-schema",
+  "src/gateway/server-methods/skills-workshop",
+  "src/flows/doctor-skill-workshop-check",
+] as const;
+const SKILL_WORKSHOP_PLUGIN_PREFIX = "extensions/skill-workshop/";
+const SKILL_WORKSHOP_PUBLIC_BARRELS = new Set([
+  "extensions/skill-workshop/api.ts",
+  "extensions/skill-workshop/api.js",
+]);
 
 type PluginExtensionInventoryEntry = {
   file: string;
@@ -28,16 +44,6 @@ type PluginExtensionInventoryEntry = {
   resolvedPath: string | null;
   reason: string;
 };
-function compareEntries(left: PluginExtensionInventoryEntry, right: PluginExtensionInventoryEntry) {
-  return (
-    left.file.localeCompare(right.file) ||
-    left.line - right.line ||
-    left.kind.localeCompare(right.kind) ||
-    left.specifier.localeCompare(right.specifier) ||
-    left.reason.localeCompare(right.reason)
-  );
-}
-
 function classifyResolvedExtensionReason(kind: string, resolvedPath: string | null) {
   const verb =
     kind === "export"
@@ -78,7 +84,6 @@ const boundaryChecker = createExtensionImportBoundaryChecker({
   compareEntries,
 });
 
-/** Rejects retired core registries whose ownership now comes from plugin manifests. */
 export function collectRetiredWebSearchCorePathEntries(
   rootDir = repoRoot,
 ): PluginExtensionInventoryEntry[] {
@@ -96,16 +101,62 @@ export function collectRetiredWebSearchCorePathEntries(
     }));
 }
 
-/** Inventory of src/plugins extension imports and retired core web-search ownership paths. */
+export function collectRetiredSkillWorkshopCorePathEntries(
+  rootDir = repoRoot,
+): PluginExtensionInventoryEntry[] {
+  return [
+    ...(existsSync(path.join(rootDir, RETIRED_SKILL_WORKSHOP_CORE_DIR))
+      ? [RETIRED_SKILL_WORKSHOP_CORE_DIR]
+      : []),
+    ...RETIRED_SKILL_WORKSHOP_CORE_MODULES.flatMap((modulePath) =>
+      AUTHORED_MODULE_EXTENSIONS.map((extension) => `${modulePath}${extension}`),
+    ).filter((relativeFile) => existsSync(path.join(rootDir, relativeFile))),
+  ].map((relativeFile) => ({
+    file: relativeFile,
+    line: 1,
+    kind: "retired-path",
+    specifier: relativeFile,
+    resolvedPath: relativeFile,
+    reason: "restores retired core Skill Workshop code; it belongs to extensions/skill-workshop",
+  }));
+}
+
+const skillWorkshopBoundaryChecker = createExtensionImportBoundaryChecker({
+  roots: ["src", "ui/src", "packages"],
+  skipSourcesWithoutBundledPluginPrefix: true,
+  acceptSpecifier: (_specifier, { resolvedPath }) =>
+    Boolean(resolvedPath?.startsWith(SKILL_WORKSHOP_PLUGIN_PREFIX)),
+  collectEntries({ filePath, relativeFile, references }) {
+    return references.flatMap(({ kind, line, specifier }) => {
+      const resolvedPath = resolveRepoSpecifier(repoRoot, specifier, filePath);
+      return resolvedPath && SKILL_WORKSHOP_PUBLIC_BARRELS.has(resolvedPath)
+        ? []
+        : [
+            {
+              file: relativeFile,
+              line,
+              kind,
+              specifier,
+              resolvedPath,
+              reason: "reaches Skill Workshop internals; use extensions/skill-workshop/api.ts",
+            },
+          ];
+    });
+  },
+  compareEntries,
+});
+
 async function collectPluginExtensionImportBoundaryInventory() {
   return [
     ...(await boundaryChecker.collectInventory()),
+    ...(await skillWorkshopBoundaryChecker.collectInventory()),
     ...collectRetiredWebSearchCorePathEntries(),
+    ...collectRetiredSkillWorkshopCorePathEntries(),
   ].toSorted(compareEntries);
 }
 
 const ruleText =
-  "Rule: src/plugins/** must not import bundled plugin files or restore retired web-search registries";
+  "Rule: src/plugins/** must not import bundled plugin files, core must reach Skill Workshop only through its api.ts, and retired web-search registries and core Skill Workshop paths stay deleted";
 const formatInventoryHuman = (inventory: PluginExtensionInventoryEntry[]) =>
   formatGroupedInventoryHuman(
     {
@@ -116,9 +167,6 @@ const formatInventoryHuman = (inventory: PluginExtensionInventoryEntry[]) =>
     inventory,
   );
 
-/**
- * Runs the plugin-extension import boundary check.
- */
 async function runPluginExtensionImportBoundaryCheck(): Promise<0 | 1> {
   const actual = await collectPluginExtensionImportBoundaryInventory();
 
@@ -130,8 +178,6 @@ async function runPluginExtensionImportBoundaryCheck(): Promise<0 | 1> {
   return 1;
 }
 
-async function main(): Promise<void> {
+runAsScript(import.meta.url, async () => {
   process.exitCode = await runPluginExtensionImportBoundaryCheck();
-}
-
-runAsScript(import.meta.url, main);
+});

@@ -1,11 +1,26 @@
 import {
+  NativeToolOutputAccumulator,
+  formatNativeToolOutput,
+  formatNativeToolSummary,
+  MAX_TOOL_OUTPUT_DELTA_MESSAGES_PER_ITEM,
+  TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS,
+  truncateNativeToolTranscriptText,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
   inferToolMetaFromArgs,
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  readAsyncStartedTaskIds,
+  type getInternalToolResultContentSource,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  asNonArrayRecord,
+  readStringField as readString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import {
   auditNativeToolTerminalStatus,
@@ -24,16 +39,9 @@ import {
 } from "./event-projector-tool-items.js";
 import {
   collectDynamicToolContentText,
-  formatToolOutput,
-  formatToolSummary,
-  MAX_TOOL_OUTPUT_DELTA_MESSAGES_PER_ITEM,
-  normalizeToolTranscriptArguments,
   TOOL_PROGRESS_ECHO_PREFIX_MIN_CHARS,
   TOOL_PROGRESS_ECHO_SIGNATURE_CAP,
-  TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS,
-  ToolOutputAccumulator,
   toolOutputRawEchoSignature,
-  truncateToolTranscriptText,
 } from "./event-projector-tool-output.js";
 import { codexApprovalTimeoutText, type CodexApprovalKind } from "./plugin-approval-roundtrip.js";
 import type {
@@ -56,8 +64,8 @@ const TRANSCRIPT_PROGRESS_SUPPRESSED_TOOL_NAMES = new Set([
   "typing",
 ]);
 
-export function shouldEmitTranscriptToolProgress(toolName: unknown, _args?: unknown): boolean {
-  const normalized = typeof toolName === "string" ? toolName.trim().toLowerCase() : "";
+export function shouldEmitTranscriptToolProgress(toolName: string): boolean {
+  const normalized = toolName.trim().toLowerCase();
   return Boolean(normalized && !TRANSCRIPT_PROGRESS_SUPPRESSED_TOOL_NAMES.has(normalized));
 }
 
@@ -65,6 +73,7 @@ export type ToolTranscriptCallInput = {
   id: string;
   name: string;
   arguments?: unknown;
+  hideFromChannelProgress?: boolean;
 };
 
 export type ToolTranscriptResultInput = {
@@ -72,8 +81,10 @@ export type ToolTranscriptResultInput = {
   name: string;
   text?: string;
   isError: boolean;
+  outcomeUnknown?: true;
+  captureTruncated?: true;
   details?: unknown;
-  resultContentSource?: "network";
+  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -89,25 +100,32 @@ export class CodexToolProgressProjection {
   private readonly echoesByItem = new Map<string, ToolProgressEchoState>();
   private readonly resultSummaryItemIds = new Set<string>();
   private readonly resultOutputItemIds = new Set<string>();
-  private readonly resultOutputStreamedItemIds = new Set<string>();
   private readonly transcriptProgressSuppressedIds = new Set<string>();
-  private readonly transcriptArgumentsById = new Map<string, unknown>();
   private readonly resultOutputDeltaState = new Map<
     string,
     { chars: number; messages: number; truncated: boolean }
   >();
-  private readonly output = new ToolOutputAccumulator();
+  private readonly output = new NativeToolOutputAccumulator("Codex");
   private readonly metas = new Map<string, EmbeddedRunAttemptResult["toolMetas"][number]>();
   private readonly sideEffectingNativeIds = new Set<string>();
-  private readonly sideEffectingDynamicIds = new Set<string>();
+  private hasDynamicSideEffects = false;
   private readonly transcriptProgressCallIds = new Set<string>();
   readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
-  constructor(private readonly params: EmbeddedRunAttemptParams) {}
+  constructor(
+    private readonly params: CodexRunAttemptParams,
+    private readonly emitAgentEvent: (
+      event: Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0],
+    ) => void,
+  ) {}
 
   get outputTextByItem(): ReadonlyMap<string, string> {
     return this.output.textByItem;
+  }
+
+  isOutputTruncated(itemId: string): boolean {
+    return this.output.isTruncated(itemId);
   }
 
   get toolMetas(): EmbeddedRunAttemptResult["toolMetas"] {
@@ -123,7 +141,7 @@ export class CodexToolProgressProjection {
   }
 
   get hasPotentialSideEffects(): boolean {
-    return this.sideEffectingNativeIds.size > 0 || this.sideEffectingDynamicIds.size > 0;
+    return this.sideEffectingNativeIds.size > 0 || this.hasDynamicSideEffects;
   }
 
   approvalTimeoutExplanation(itemId: string, status: NativeToolStatus): string | undefined {
@@ -165,18 +183,24 @@ export class CodexToolProgressProjection {
     callId: string;
     tool: string;
     asyncStarted?: boolean;
-    terminalResolution?: ReturnType<NonNullable<EmbeddedRunAttemptParams["observeToolTerminal"]>>;
+    terminate?: boolean;
+    terminalResolution?: ReturnType<NonNullable<CodexRunAttemptParams["observeToolTerminal"]>>;
     success: boolean;
     terminalType?: "blocked" | "completed" | "error";
     sideEffectEvidence?: boolean;
     contentItems: CodexDynamicToolCallOutputContentItem[];
+    details?: unknown;
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"];
   }): void {
     const resultText = collectDynamicToolContentText(params.contentItems);
     const existing = this.metas.get(params.callId);
     this.metas.set(params.callId, {
       toolName: existing?.toolName ?? params.tool,
       ...(existing?.meta ? { meta: existing.meta } : {}),
-      ...(params.asyncStarted === true ? { asyncStarted: true } : {}),
+      ...(params.asyncStarted === true
+        ? { asyncStarted: true, ...readAsyncStartedTaskIds({ details: params.details }) }
+        : {}),
+      ...(params.terminate === true && params.success ? { terminate: true } : {}),
       isError: !params.success,
     });
     if (params.terminalResolution) {
@@ -193,9 +217,7 @@ export class CodexToolProgressProjection {
     } else if (this.lastNativeToolError?.mutatingAction !== true) {
       this.lastNativeToolError = undefined;
     }
-    if (params.sideEffectEvidence === true) {
-      this.sideEffectingDynamicIds.add(params.callId);
-    }
+    this.hasDynamicSideEffects ||= params.sideEffectEvidence === true;
   }
 
   handleOutputDelta(params: JsonObject, toolName: string): void {
@@ -211,12 +233,29 @@ export class CodexToolProgressProjection {
       rawPrefix: storedOutput.rawPrefix,
       streamedDisplay: true,
     });
+    this.emitAgentEvent({
+      stream: "tool",
+      data: {
+        phase: "update",
+        outputOnly: true,
+        name: toolName,
+        itemId,
+        toolCallId: itemId,
+        partialResult: Object.freeze({
+          text: storedOutput.text,
+          ...(storedOutput.liveOutput
+            ? { liveOutput: Object.freeze(storedOutput.liveOutput) }
+            : {}),
+        }),
+        hideFromChannelProgress: true,
+      },
+    });
     if (!this.shouldEmitToolOutput()) {
       return;
     }
     if (
       this.transcriptProgressSuppressedIds.has(itemId) ||
-      !shouldEmitTranscriptToolProgress(toolName, this.transcriptArgumentsById.get(itemId))
+      !shouldEmitTranscriptToolProgress(toolName)
     ) {
       return;
     }
@@ -229,16 +268,6 @@ export class CodexToolProgressProjection {
       return;
     }
     const remainingChars = Math.max(0, TOOL_PROGRESS_OUTPUT_MAX_CHARS - state.chars);
-    const remainingMessages = Math.max(0, MAX_TOOL_OUTPUT_DELTA_MESSAGES_PER_ITEM - state.messages);
-    if (remainingChars === 0 || remainingMessages === 0) {
-      state.truncated = true;
-      this.resultOutputDeltaState.set(itemId, state);
-      this.emitToolResultMessage({
-        itemId,
-        text: formatToolOutput(toolName, undefined, "(output truncated)"),
-      });
-      return;
-    }
     const chunk = delta.length > remainingChars ? truncateUtf16Safe(delta, remainingChars) : delta;
     state.chars += chunk.length;
     state.messages += 1;
@@ -250,10 +279,9 @@ export class CodexToolProgressProjection {
       state.truncated = true;
     }
     this.resultOutputDeltaState.set(itemId, state);
-    this.resultOutputStreamedItemIds.add(itemId);
     this.emitToolResultMessage({
       itemId,
-      text: formatToolOutput(
+      text: formatNativeToolOutput(
         toolName,
         undefined,
         reachedLimit ? `${chunk}\n...(truncated)...` : chunk,
@@ -315,7 +343,6 @@ export class CodexToolProgressProjection {
   }
 
   emitToolResultSummary(item: CodexThreadItem | undefined): void {
-    // Dynamic requests own their transcript progress; native notifications only confirm it.
     if (!item || item.type === "dynamicToolCall") {
       return;
     }
@@ -327,7 +354,7 @@ export class CodexToolProgressProjection {
     }
     const toolName = itemName(item);
     const args = itemToolArgs(item);
-    if (!toolName || !shouldEmitTranscriptToolProgress(toolName, args)) {
+    if (!toolName || !shouldEmitTranscriptToolProgress(toolName)) {
       return;
     }
     this.resultSummaryItemIds.add(item.id);
@@ -336,7 +363,7 @@ export class CodexToolProgressProjection {
       : undefined;
     this.emitToolResultMessage({
       itemId: item.id,
-      text: formatToolSummary(toolName, meta),
+      text: formatNativeToolSummary(toolName, meta),
     });
   }
 
@@ -347,12 +374,12 @@ export class CodexToolProgressProjection {
     if (!this.params.onToolResult || !this.shouldEmitToolOutput()) {
       return;
     }
-    if (this.resultOutputItemIds.has(item.id) || this.resultOutputStreamedItemIds.has(item.id)) {
+    if (this.resultOutputItemIds.has(item.id) || this.resultOutputDeltaState.has(item.id)) {
       return;
     }
     const toolName = itemName(item);
     const output = itemOutputText(item, this.output.textByItem);
-    if (!toolName || !output || !shouldEmitTranscriptToolProgress(toolName, itemToolArgs(item))) {
+    if (!toolName || !output || !shouldEmitTranscriptToolProgress(toolName)) {
       return;
     }
     const meta = this.shouldIncludeFormattedMeta(isCommandBearingToolItem(item, itemToolArgs(item)))
@@ -360,7 +387,7 @@ export class CodexToolProgressProjection {
       : undefined;
     this.emitToolResultMessage({
       itemId: item.id,
-      text: formatToolOutput(toolName, meta, output),
+      text: formatNativeToolOutput(toolName, meta, output),
       finalOutput: true,
       isError: isNonSuccessItemStatus(itemStatus(item)),
     });
@@ -383,33 +410,41 @@ export class CodexToolProgressProjection {
     const existing = this.metas.get(item.id);
     const terminalStatus = auditNativeToolTerminalStatus(item);
     const isError =
-      typeof existing?.isError === "boolean"
-        ? existing.isError
-        : terminalStatus === "completed"
-          ? false
-          : terminalStatus === "failed" || terminalStatus === "blocked"
-            ? true
-            : undefined;
+      existing?.isError ??
+      (terminalStatus === "completed"
+        ? false
+        : terminalStatus === "failed" || terminalStatus === "blocked"
+          ? true
+          : undefined);
     this.metas.set(item.id, {
       toolName,
       ...(meta ? { meta } : {}),
-      ...(existing?.asyncStarted ? { asyncStarted: true } : {}),
+      ...(existing?.asyncStarted
+        ? {
+            asyncStarted: true,
+            ...(existing.asyncTaskRunId ? { asyncTaskRunId: existing.asyncTaskRunId } : {}),
+            ...(existing.asyncTaskId ? { asyncTaskId: existing.asyncTaskId } : {}),
+          }
+        : {}),
+      ...(existing?.terminate ? { terminate: true } : {}),
       ...(isError === undefined ? {} : { isError }),
     });
   }
 
+  recordToolFailure(id: string, toolName: string, sideEffectEvidence = false): void {
+    this.metas.set(id, { ...this.metas.get(id), toolName, isError: true });
+    if (sideEffectEvidence) {
+      this.sideEffectingNativeIds.add(id);
+    }
+  }
+
   recordTranscriptCall(params: ToolTranscriptCallInput): void {
-    this.transcriptArgumentsById.set(params.id, params.arguments);
-    if (!shouldEmitTranscriptToolProgress(params.name, params.arguments)) {
+    if (params.hideFromChannelProgress || !shouldEmitTranscriptToolProgress(params.name)) {
       this.transcriptProgressSuppressedIds.add(params.id);
     } else {
       this.transcriptProgressSuppressedIds.delete(params.id);
+      this.emitTranscriptToolCallProgress(params);
     }
-    this.emitTranscriptToolCallProgress(params);
-  }
-
-  recordTranscriptResult(params: ToolTranscriptResultInput): void {
-    this.emitTranscriptToolResultProgress(params);
   }
 
   matchesEcho(text: string): boolean {
@@ -454,7 +489,7 @@ export class CodexToolProgressProjection {
     isError?: boolean;
   }): void {
     const rawText = params.text.trim();
-    const text = truncateToolTranscriptText(rawText);
+    const text = truncateNativeToolTranscriptText(rawText, "Codex");
     if (!text) {
       return;
     }
@@ -467,14 +502,12 @@ export class CodexToolProgressProjection {
         this.params.onToolResult?.({
           text,
           ...((this.params.messageChannel || this.params.messageProvider) && {
-            channelData: { openclawToolProgressId: params.itemId },
+            channelData: { openclawToolProgressId: `tool:${params.itemId}` },
           }),
           ...(params.isError === true ? { isError: true } : {}),
         }),
       ).catch(() => {});
-    } catch {
-      // Tool progress delivery is best-effort and should not affect the turn.
-    }
+    } catch {}
   }
 
   private shouldEmitToolResult(): boolean {
@@ -490,21 +523,16 @@ export class CodexToolProgressProjection {
   }
 
   private shouldIncludeFormattedMeta(commandBearing: boolean): boolean {
-    // Channel command detail comes from structured events, where commandText policy applies.
     const channel = this.params.messageChannel ?? this.params.messageProvider;
     return !commandBearing || (!channel && this.shouldEmitToolOutput());
   }
 
   private emitTranscriptToolCallProgress(params: ToolTranscriptCallInput): void {
-    // Successful cards use the typed plan stream after the write completes.
-    if (
-      params.name === "progress_card" ||
-      !shouldEmitTranscriptToolProgress(params.name, params.arguments)
-    ) {
+    if (params.name === "progress_card") {
       return;
     }
     this.transcriptProgressCallIds.add(params.id);
-    const args = normalizeToolTranscriptArguments(params.arguments);
+    const args = asNonArrayRecord(params.arguments);
     const meta = this.shouldIncludeFormattedMeta(isCodexCommandBearingToolCall(params.name, args))
       ? inferToolMetaFromArgs(params.name, args, {
           detailMode: this.toolProgressDetailMode(),
@@ -514,29 +542,29 @@ export class CodexToolProgressProjection {
       !this.params.onToolResult ||
       !this.shouldEmitToolResult() ||
       this.resultSummaryItemIds.has(params.id) ||
-      this.resultOutputStreamedItemIds.has(params.id)
+      this.resultOutputDeltaState.has(params.id)
     ) {
       return;
     }
     this.resultSummaryItemIds.add(params.id);
     this.emitToolResultMessage({
       itemId: params.id,
-      text: formatToolSummary(params.name, meta),
+      text: formatNativeToolSummary(params.name, meta),
     });
   }
 
-  private emitTranscriptToolResultProgress(params: ToolTranscriptResultInput): void {
+  recordTranscriptResult(params: ToolTranscriptResultInput): void {
     if (
       (params.name === "progress_card" && !params.isError) ||
       this.transcriptProgressSuppressedIds.has(params.id) ||
-      !shouldEmitTranscriptToolProgress(params.name, this.transcriptArgumentsById.get(params.id))
+      !shouldEmitTranscriptToolProgress(params.name)
     ) {
       return;
     }
     if (params.name === "progress_card" && this.shouldEmitToolResult()) {
       this.emitToolResultMessage({
         itemId: params.id,
-        text: formatToolSummary(params.name),
+        text: formatNativeToolSummary(params.name),
         isError: true,
       });
     }
@@ -547,7 +575,7 @@ export class CodexToolProgressProjection {
       !this.params.onToolResult ||
       !this.shouldEmitToolOutput() ||
       this.resultOutputItemIds.has(params.id) ||
-      this.resultOutputStreamedItemIds.has(params.id)
+      this.resultOutputDeltaState.has(params.id)
     ) {
       return;
     }
@@ -555,7 +583,7 @@ export class CodexToolProgressProjection {
     if (text) {
       this.emitToolResultMessage({
         itemId: params.id,
-        text: formatToolOutput(params.name, undefined, text),
+        text: formatNativeToolOutput(params.name, undefined, text),
         finalOutput: true,
         isError: params.isError,
       });

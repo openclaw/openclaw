@@ -3,63 +3,55 @@ Optional linked context:
 Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
 below this comment.
 
+Use the headings below as a guide. Adapt them to the change.
+Write for people scanning open PRs who haven’t read the diff or linked issue.
+Keep private repositories, identifying details, review-bot output and routine
+test logs out of the description.
+
 Required PR title:
-type: user-facing description
-Use a parenthesized scope only when it adds clarity:
-fix(auth): login redirect loops when session cookie is expired
-
+type: <what changes for the person affected>
 Types: feat, fix, improve, refactor, docs, chore.
-For fixes, describe the user-visible symptom and trigger:
-fix: task list fails to load when user has no environments
-Avoid implementation details such as:
-fix: add null check to task query
+Use a parenthesized scope only when it helps that reader.
+
+Name the affected task and the symptom or outcome, not the implementation:
+Good: fix: keep automations running when you open another chat
+Bad: fix(cron): guard missing session IDs during authority restoration
+Good: fix: let users sign in again after their session expires
+Bad: fix(auth): add a null check to the token refresh handler
+
+For internal-only work, name the actual developer or operator workflow affected.
+
+For fork branch edits, follow CONTRIBUTING.md.
 -->
-
-<details>
-<summary>Additional instructions</summary>
-
-**MUST:** Keep **Allow edits from maintainers** enabled for this PR so maintainers
-can help update the branch when needed.
-
-</details>
 
 ## What Problem This Solves
 
 <!--
-Describe the concrete user, product, or operational problem.
-For fixes, begin with:
-"Fixes an issue where users <do X> would <experience Y> when <condition>."
-or:
-"Resolves a problem where..."
+What was someone trying to do? What happened, and how did it affect them?
+For example, “When I scrolled up to read earlier messages, the chat jumped
+back to the bottom and I lost my place.”
 
-Name the affected UI surface or workflow. Do not describe the code-level cause here.
+For new features or preventive work, describe the need or risk.
 -->
 
-## Why This Change Was Made
+## What Changed
 
 <!--
-In one or two sentences, explain the complete shipped solution, key design
-decisions, and relevant boundaries or non-goals. Include implementation detail
-only when it helps reviewers understand user-visible behavior or risk.
-Avoid file-by-file narration.
+Describe what OpenClaw does differently now. Use a concrete before-and-after
+example if it helps. Mention a design choice only when it explains a tradeoff
+readers would otherwise miss.
 -->
 
 ## User Impact
 
 <!--
-State what users, operators, or developers can now do or expect. Lead with the
-concrete benefit and use user-facing language. If there is no user-visible
-impact, say so plainly.
--->
+What can people do now? Call out any steps they need to take, compatibility
+changes, risks or limits. For internal work, describe whose workflow changes
+and how. If nothing changes for users, say so.
 
-## Evidence
+Include an observation or testing gap when it helps readers judge the change.
+Run the required checks before submitting. Leave routine results in CI.
 
-<!--
-Show the most useful proof that this change works. Screenshots, screencasts,
-terminal output, focused tests, CI results, live observations, redacted logs,
-and artifact links are all useful. Include before/after evidence for visual
-changes when it clarifies the result.
-
-Reviewers will inspect the code, tests, and CI. Use this section to make the
-validation easy to understand, not to restate the diff.
+For visual changes, follow the PR visual-proof standard:
+https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
 -->

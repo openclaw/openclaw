@@ -1,40 +1,42 @@
-/**
- * In-process browser bridge registry keyed by sandbox session.
- *
- * The prune path uses this table to stop bridge servers when backing containers expire.
- */
 import { type BrowserBridge, stopBrowserBridgeServer } from "../../plugin-sdk/browser-bridge.js";
 
-type CachedBrowserBridge = {
+export type CachedBrowserBridge = {
   bridge: BrowserBridge;
+  scopeKey: string;
   containerName: string;
   authToken?: string;
   authPassword?: string;
 };
 
-export const BROWSER_BRIDGES = new Map<string, CachedBrowserBridge>();
+export type BrowserBridgeKey = string | DisposableStack;
 
-/** Stop and remove only the cached bridge instance the caller inspected. */
+export const BROWSER_BRIDGES = new Map<BrowserBridgeKey, CachedBrowserBridge>();
+
 export async function stopCachedBrowserBridge(
-  sessionKey: string,
+  key: BrowserBridgeKey,
   expected: CachedBrowserBridge,
+  assertCurrent?: () => void,
 ): Promise<void> {
-  if (BROWSER_BRIDGES.get(sessionKey) !== expected) {
+  assertCurrent?.();
+  if (BROWSER_BRIDGES.get(key) !== expected) {
     return;
   }
   await stopBrowserBridgeServer(expected.bridge.server);
-  if (BROWSER_BRIDGES.get(sessionKey) === expected) {
-    BROWSER_BRIDGES.delete(sessionKey);
+  assertCurrent?.();
+  if (BROWSER_BRIDGES.get(key) === expected) {
+    BROWSER_BRIDGES.delete(key);
   }
 }
 
-/** Drain every cached bridge that still owns one sandbox container. */
-export async function stopCachedBrowserBridgesForContainer(containerName: string): Promise<void> {
+export async function stopCachedBrowserBridgesForContainer(
+  containerName: string,
+  assertCurrent?: () => void,
+): Promise<void> {
   for (;;) {
     const match = [...BROWSER_BRIDGES].find(([, cached]) => cached.containerName === containerName);
     if (!match) {
       return;
     }
-    await stopCachedBrowserBridge(match[0], match[1]);
+    await stopCachedBrowserBridge(match[0], match[1], assertCurrent);
   }
 }

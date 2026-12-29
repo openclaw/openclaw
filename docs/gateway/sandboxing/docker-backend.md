@@ -1,19 +1,16 @@
 ---
-summary: "Docker backend defaults, the restricted runtime posture, DooD constraints, and the sandboxed browser"
+summary: "Docker sandbox defaults, limits, users, environment, daemon selection, and the sandboxed browser"
 title: "Docker backend"
 read_when: "You are running the default local sandbox backend or enabling the sandboxed browser."
 ---
 
-The default local backend: its restricted defaults, GPU and Docker-out-of-Docker constraints, and the sandboxed browser container.
+The default backend runs tools in Docker containers. It uses the `docker` CLI and never falls
+back to Podman.
 
 ## Docker backend
 
-The Docker backend runs tools locally through the `docker` CLI. Its selection and error behavior are unchanged; it does not probe or fall back to Podman.
-
-Defaults: `network: "none"` (no egress), `readOnlyRoot: true`, `capDrop: ["ALL"]`, image `openclaw-sandbox:bookworm-slim`.
-
-This explicit configuration keeps the agent workspace read-only and preserves
-the default restricted runtime posture:
+Build the image first. See [Images and setup](/gateway/sandboxing/images-and-setup). This
+example shows the default restrictions, with a read-only agent workspace at `/agent`:
 
 ```json5
 {
@@ -25,7 +22,7 @@ the default restricted runtime posture:
         scope: "session",
         workspaceAccess: "ro",
         docker: {
-          image: "openclaw-sandbox:bookworm-slim",
+          image: "openclaw-sandbox:trixie-slim",
           readOnlyRoot: true,
           tmpfs: ["/tmp", "/var/tmp", "/run"],
           network: "none",
@@ -37,31 +34,156 @@ the default restricted runtime posture:
 }
 ```
 
-OpenClaw also creates Docker sandbox containers with an init process and
-`no-new-privileges`. With `workspaceAccess: "ro"`, the agent workspace is
-mounted read-only at `/agent`; write operations to the agent workspace are
-rejected, while the configured tmpfs paths remain writable.
+By default, containers have no network, a read-only root, no Linux capabilities, and
+`no-new-privileges`.
 
-To expose host GPUs, set `agents.defaults.sandbox.docker.gpus` (or the per-agent override) to a value like `"all"` or `"device=GPU-uuid"`. This is passed to the selected container engine's Docker-compatible `--gpus` flag and requires compatible host GPU setup. Podman requires version 5.0 or newer for this option.
+To use host GPUs, set `agents.defaults.sandbox.docker.gpus` to a value such as `"all"` or
+`"device=GPU-uuid"`. The host needs GPU support for containers. Podman needs version 5.0 or
+later.
+
+### Temporary storage
+
+| Path                 | Size limit, unless you set `size=` |
+| -------------------- | ---------------------------------- |
+| `/tmp`               | 1 GiB                              |
+| `/tmp/openclaw-deps` | 4 GiB                              |
+| Other `tmpfs` paths  | 256 MiB                            |
+
+A full mount gives "no space left" errors. These files are lost when the container stops, so
+keep results in the workspace. If dependency installation runs out of space, set
+`sandbox.docker.env.PNPM_CONFIG_STORE_DIR` to a path inside the workspace.
+
+File tools cannot read a `tmpfs` or an image volume, and report such paths as container-only.
+Use `exec` instead.
+
+### Apply configuration changes
+
+After you change mounts or other Docker settings, run
+[`openclaw sandbox recreate`](/cli/sandbox#openclaw-sandbox-recreate). Otherwise a recently
+used container can keep its old settings or refuse to run. Workspace files stay on the host.
+Everything else in the container is lost.
+
+After an upgrade, OpenClaw can replace a container on its first use. This ends background
+processes in it.
+
+### Gateway in Docker
+
+If the Gateway itself runs in Docker, it creates sandboxes next to it through the host's
+Docker socket:
+
+- Use the Docker daemon that runs the Gateway.
+- Bind-mount the workspace and the OpenClaw state directory into the Gateway. Named volumes do not work for sandboxes.
+- For the workspace in `openclaw.json`, use the path inside the Gateway, such as `/home/node/.openclaw/workspace`. OpenClaw translates it.
+- For `sandbox.docker.binds` and `sandbox.browser.binds`, use host paths. OpenClaw does not translate them.
+- If the Gateway mount is read-only, set `workspaceAccess: "ro"`.
+- After you change the Gateway's mounts, restart it and run the `sandbox recreate` command it reports.
 
 <Warning>
-**Docker-out-of-Docker (DooD) constraints**
-
-If you deploy the OpenClaw Gateway itself as a Docker container, it orchestrates sibling sandbox containers using the host's Docker socket (DooD). This introduces a path mapping constraint:
-
-- **Config requires host paths**: `openclaw.json` `workspace` must contain the **host's absolute path** (e.g. `/home/user/.openclaw/workspaces`), not the internal Gateway container path. The Docker daemon evaluates paths relative to the host OS namespace, not the Gateway's own namespace.
-- **Matching volume map required**: The Gateway process also writes bridge files to that `workspace` path. Give the Gateway container an identical volume map (`-v /home/user/.openclaw:/home/user/.openclaw`) so the same host path resolves correctly from inside the Gateway container too. Mismatched mappings surface as `EACCES` when the Gateway writes workspace files.
-- **Codex code mode**: when an OpenClaw sandbox is active, OpenClaw disables Codex app-server native Code Mode, user MCP servers, and app-backed plugin execution for that turn (those run from the Gateway-host app-server process, not the OpenClaw sandbox backend), unless the sandbox tool policy exposes the required tools and you opt into the experimental sandbox exec-server path. Shell access then routes through OpenClaw sandbox-backed tools such as `sandbox_exec` and `sandbox_process`. Do not mount the host Docker socket into agent sandbox containers or custom Codex sandboxes. See [Codex Harness](/plugins/codex-harness) for the full behavior.
-
-On Ubuntu/AppArmor hosts with Docker sandbox mode enabled, Codex app-server `workspace-write` shell execution needs unprivileged user namespaces inside the sandbox container, and this can fail before shell startup when the service user cannot create them. This needs an unprivileged network namespace too when Docker sandbox egress is disabled (`network: "none"`, the default). Common symptoms: `bwrap: setting up uid map: Permission denied` and `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. Run `openclaw doctor`; if it reports a Codex bwrap namespace probe failure, prefer an AppArmor profile that grants the required namespaces to the OpenClaw service process. `kernel.apparmor_restrict_unprivileged_userns=0` is a host-wide fallback with security tradeoffs; use it only when that host posture is acceptable.
+Do not mount the Docker socket into agent sandboxes. It gives them control of the host.
 </Warning>
+
+### Codex in a sandbox
+
+In a sandboxed session, Codex native Code Mode, user MCP servers, and app-backed plugins are
+normally turned off, because they would run on the host. Shell commands go through the
+OpenClaw sandbox. See [Codex Harness](/plugins/codex-harness).
+
+On Ubuntu hosts with AppArmor, Codex can fail with one of these errors:
+
+- `bwrap: setting up uid map: Permission denied`
+- `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`
+
+Codex needs unprivileged user namespaces, and network namespaces when the sandbox has no
+network. Run `openclaw doctor` to check. To fix it, use an AppArmor profile that allows these
+namespaces for the OpenClaw service. Setting
+`kernel.apparmor_restrict_unprivileged_userns=0` also works, but weakens the whole host. Do
+not give the container more privileges for this.
+
+### Idle containers
+
+A container stops after 15 minutes without use, unless a turn or a background command that
+OpenClaw tracks is still running. Temporary files and untracked processes are then lost. The
+workspace and the container's other files stay, and the next turn starts it again without
+repeating setup.
+
+`sandbox.prune` removes old containers. Turning it off does not turn off idle stopping.
+
+### Container user
+
+Without `agents.defaults.sandbox.docker.user`, the container runs as the owner of the mounted
+workspace. If root owns the workspace, the container can run as root. Set `docker.user` to
+choose another user. `setupCommand` runs as the same user. Podman has
+[different rules](/gateway/sandboxing/podman-backend).
+
+### Shell environment
+
+- `HOME` is the sandbox workspace, not your home directory.
+- In managed task workspaces, caches for npm, pip, uv, Bun, and pnpm are under `/tmp/openclaw-deps`.
+- `sandbox.docker.env` and a command's `env` override these values.
+- If the image has no Git, `git` commands fail. Other tools still work.
+
+These files stay in the sandbox and are not saved to a managed workspace on the host:
+
+- package caches: `.npm/_cacache`, `.npm/_logs`, `.cache/pip`, `.cache/uv`, `.pnpm-store`, `.bun/install/cache`, `.cargo/registry`, `.cargo/git`, `.gradle/caches`, `.local/share/NuGet/http-cache`, `.local/share/NuGet/v3-cache`, `.nuget/packages`, and `.cache/convex/binaries`
+- Android build output: `build/intermediates`, `build/outputs/apk`, and `build/outputs/bundle`
+- .NET build output: `bin/Debug`, `bin/Release`, `obj/Debug`, and `obj/Release`
+
+To move the NuGet caches out of the workspace, set `NUGET_HTTP_CACHE_PATH` and
+`NUGET_PACKAGES`. See also
+[What is saved back](/gateway/sandboxing/workspace-access#what-is-saved-back).
+
+### Docker daemon
+
+OpenClaw uses the Docker CLI's current context. Each Docker sandbox stays tied to its
+original local daemon. If you switched by mistake, restore the original connection.
+
+Before switching, run `openclaw sandbox list` and save any files you need that exist
+only in the containers. While the original daemon is reachable,
+[recreate each Docker sandbox](/cli/sandbox#openclaw-sandbox-recreate) on that daemon
+using its full key from the list. This removes the container so OpenClaw can rebuild
+it on the new daemon when you next use it.
+
+If you run the [Gateway in Docker](#gateway-in-docker), you can
+[recreate sandboxes while the Gateway runs](/cli/sandbox#recreate-while-the-gateway-runs).
+Then move the Gateway to the new daemon. Mount the new daemon's Docker socket and
+keep the existing bind mounts for the state directory and workspace.
+
+If the Gateway runs directly on the host, set `DOCKER_HOST` or
+`DOCKER_CONTEXT` (not both) in the [Gateway service environment](/help/environment) and
+restart the Gateway. For rootless Docker, use
+`DOCKER_HOST=unix:///run/user/<uid>/docker.sock`.
+
+#### AppArmor blocks sandbox startup
+
+If the sandbox ends during preparation or Docker reports `container ... is not running`
+on the first command, test the Docker daemon the Gateway uses. After you build the
+sandbox image, this command should print `hi`.
+
+```bash
+docker run --rm --init --security-opt no-new-privileges openclaw-sandbox:trixie-slim echo hi
+```
+
+If you see `exec /sbin/docker-init: operation not permitted`, run `sudo journalctl -k`
+on the Docker host. Look for `apparmor="DENIED"` and `info="no new privs"` in the same
+entry. With Docker installed via Snap, AppArmor can block the switch from
+`snap.docker.dockerd` to `docker-default`.
+
+If you confirm this denial, keep sandboxing enabled and
+[switch to a Docker daemon](#docker-daemon) that passes the check.
 
 ### Sandboxed browser
 
-- The sandbox browser auto-starts (ensures CDP is reachable) when the browser tool needs it. Configure via `agents.defaults.sandbox.browser.autoStart` (default `true`) and `autoStartTimeoutMs` (default 12s).
-- Sandbox browser containers use a dedicated Docker network (`openclaw-sandbox-browser`) instead of the global `bridge` network. Configure with `agents.defaults.sandbox.browser.network`.
-- Sandbox browser network mode `"none"` is unsupported because browser control requires host-published CDP ports. Use the dedicated default, `bridge`, or another custom bridge network. `openclaw doctor --fix` disables affected persisted sidecars and restores the dedicated network without silently enabling egress.
-- `agents.defaults.sandbox.browser.cdpSourceRange` restricts container-edge CDP ingress with a CIDR allowlist (for example `172.21.0.1/32`).
-- noVNC observer access is password-protected by default; OpenClaw emits a short-lived token URL that serves a local bootstrap page and opens noVNC with the password in the URL fragment (not query string or header logs).
-- `agents.defaults.sandbox.browser.allowHostControl` (default `false`) lets sandboxed sessions target the host browser explicitly.
-- Optional allowlists gate `target: "custom"`: `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts`.
+The browser runs in its own container and starts when the browser tool needs it. These keys
+are under `agents.defaults.sandbox.browser`:
+
+| Key                                                                | Default                    | Meaning                                                                                                                                |
+| ------------------------------------------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `autoStart`                                                        | `true`                     | Start the browser when needed.                                                                                                         |
+| `autoStartTimeoutMs`                                               | 12 seconds                 | How long to wait for it.                                                                                                               |
+| `network`                                                          | `openclaw-sandbox-browser` | Docker network. `"none"` does not work; `openclaw doctor --fix` then restores the default network and turns the sandboxed browser off. |
+| `cdpSourceRange`                                                   | none                       | Addresses that may control the browser, as a range such as `172.21.0.1/32`.                                                            |
+| `allowHostControl`                                                 | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
+| `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts` | none                       | Limit what `target: "custom"` can reach.                                                                                               |
+
+You can watch the browser through noVNC. It is protected by a password, and OpenClaw gives you
+a short-lived link.

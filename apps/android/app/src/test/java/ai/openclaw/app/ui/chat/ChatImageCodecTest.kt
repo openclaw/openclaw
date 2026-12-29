@@ -1,6 +1,11 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.SharedAttachment
+import ai.openclaw.app.SharedAttachmentKind
+import ai.openclaw.app.UnsupportedSharedAttachmentException
+import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.CHAT_IMAGE_MAX_BASE64_CHARS
+import ai.openclaw.app.ui.image.imageSampleSize
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.pm.ProviderInfo
@@ -17,31 +22,60 @@ import androidx.exifinterface.media.ExifInterface
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowNativeBitmap
+import org.robolectric.util.ReflectionHelpers
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatImageCodecTest {
-  private val temporaryImages = mutableListOf<File>()
+  private val temporaryFiles = mutableListOf<File>()
 
   @After
-  fun deleteTemporaryImages() {
-    temporaryImages.forEach(File::delete)
+  fun deleteTemporaryFiles() {
+    temporaryFiles.forEach(File::delete)
   }
 
   @Test
-  fun computeInSampleSizeCapsLongestEdge() {
-    assertEquals(4, computeInSampleSize(width = 4032, height = 3024, maxDimension = 1600))
-    assertEquals(1, computeInSampleSize(width = 800, height = 600, maxDimension = 1600))
+  fun locallyAdmittedLargeJpegUsesItsOwnBoundedPreviewPolicy() {
+    val raw = syntheticLargeChatPhotoBase64()
+    assertTrue(raw.length > CHAT_IMAGE_MAX_BASE64_CHARS)
+    assertTrue(decodedBase64ByteCount(raw) < CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES)
+    assertNull(decodeBase64Bitmap(raw))
+    val preview = requireNotNull(decodeBase64Bitmap(raw, source = Base64ImageSource.Composer))
+    assertEquals(1024, preview.width)
+    assertEquals(768, preview.height)
+    // A cached local preview must not relax incoming inline or Markdown admission.
+    assertNull(decodeBase64Bitmap(raw))
+    assertNull(parseDataImageDestination("data:image/jpeg;base64,$raw"))
+  }
+
+  @Test
+  fun locallyAdmittedPreviewStillRejectsBytesBeyondTheComposerLimit() {
+    val maxChars = (((CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES + 2) / 3) * 4).toInt()
+    assertNull(decodeBase64Bitmap("A".repeat(maxChars + 1), source = Base64ImageSource.Composer))
+    assertNull(decodeBase64Bitmap("YQ==", source = Base64ImageSource.Composer))
+  }
+
+  @Test
+  fun imageSampleSizeCapsLongestEdge() {
+    assertEquals(4, imageSampleSize(width = 4032, height = 3024, maxDimension = 1600, maxSample = 64))
+    assertEquals(1, imageSampleSize(width = 800, height = 600, maxDimension = 1600, maxSample = 64))
   }
 
   @Test
@@ -130,10 +164,37 @@ class ChatImageCodecTest {
   }
 
   @Test
+  @Config(shadows = [AttachmentEncodingBitmap::class])
+  fun pickedImageReleasesDecodedPixelsAfterEncodingOrFailure() {
+    val image = createTaggedImage(ExifInterface.ORIENTATION_NORMAL)
+    val resolver = RuntimeEnvironment.getApplication().contentResolver
+    for (fails in listOf(false, true)) {
+      AttachmentEncodingBitmap.encoded = null
+      AttachmentEncodingBitmap.failCompression = fails
+      try {
+        if (fails) {
+          val error = assertThrows(IllegalStateException::class.java) { loadSizedImageAttachment(resolver, Uri.fromFile(image)) }
+          assertEquals("attachment encode failed", error.message)
+        } else {
+          loadSizedImageAttachment(resolver, Uri.fromFile(image))
+        }
+        val decoded = requireNotNull(AttachmentEncodingBitmap.encoded)
+        assertTrue("decoded pixels must be released when attachment encoding finishes (failure=$fails)", decoded.isRecycled)
+      } finally {
+        AttachmentEncodingBitmap.encoded?.recycle()
+        AttachmentEncodingBitmap.encoded = null
+        AttachmentEncodingBitmap.failCompression = false
+      }
+    }
+  }
+
+  @Test
   fun pickedImagePreservesProviderDisplayNameInsteadOfContentUriId() {
     val attachment = loadProviderImage(displayName = "vacation-photo.png")
 
     assertEquals("vacation-photo.jpg", attachment.fileName)
+    assertEquals("image/jpeg", attachment.mimeType)
+    assertTrue(requireNotNull(decodeBase64Bitmap(attachment.base64)).width > 0)
   }
 
   @Test
@@ -148,6 +209,15 @@ class ChatImageCodecTest {
     val attachment = loadProviderImage(displayName = "旅-été.png")
 
     assertEquals("旅-été.jpg", attachment.fileName)
+  }
+
+  @Test
+  fun pickedImageShortensTheProviderNameWithoutSplittingASurrogatePair() {
+    val prefix = "A".repeat(127)
+    assertEquals("$prefix.jpg", loadProviderImage(displayName = "$prefix📷.png").fileName)
+
+    val fittingStem = "A".repeat(126) + "📷"
+    assertEquals("$fittingStem.jpg", loadProviderImage(displayName = "$fittingStem.png").fileName)
   }
 
   @Test
@@ -187,19 +257,58 @@ class ChatImageCodecTest {
     failQuery: Boolean = false,
   ): PendingAttachment {
     val image = createTaggedImage(ExifInterface.ORIENTATION_NORMAL)
+    val uri = registerProviderFile(image, displayName, "image/jpeg", failQuery)
+    return loadPickedMediaOrDocumentAttachment(RuntimeEnvironment.getApplication().contentResolver, uri)
+  }
+
+  @Test
+  fun pickerCanonicalizesCsvAndRejectsDisallowedProviderTypes() {
+    val resolver = RuntimeEnvironment.getApplication().contentResolver
+    val file = File.createTempFile("chat-document", ".csv", RuntimeEnvironment.getApplication().cacheDir)
+    temporaryFiles += file
+    file.writeText("a,b")
+    for (type in listOf("text/x-csv", "text/comma-separated-values", "application/octet-stream", "*/*", "text/*", null)) {
+      val uri = registerProviderFile(file, "sheet.CSV", type)
+      val attachment = loadPickedMediaOrDocumentAttachment(resolver, uri)
+      assertEquals("text/csv", attachment.mimeType)
+      assertEquals("sheet.CSV", attachment.fileName)
+      assertEquals("YSxi", attachment.base64)
+      val shared = loadSharedAttachment(resolver, SharedAttachment(uri, SharedAttachmentKind.Document, "text/csv"))
+      assertEquals(attachment.mimeType, shared.mimeType)
+      assertEquals(attachment.base64, shared.base64)
+    }
+
+    val rejected =
+      listOf(
+        "application/json" to "sheet.csv",
+        "text/plain" to "sheet.csv",
+        "application/octet-stream" to "note.txt",
+        "application/*" to "sheet.csv",
+        "text/*" to "report.pdf",
+      )
+    for ((type, name) in rejected) {
+      val uri = registerProviderFile(file, name, type)
+      assertThrows(UnsupportedSharedAttachmentException::class.java) { loadPickedMediaOrDocumentAttachment(resolver, uri) }
+      assertThrows(UnsupportedSharedAttachmentException::class.java) { loadSharedAttachment(resolver, SharedAttachment(uri, SharedAttachmentKind.Document, "text/csv")) }
+    }
+  }
+
+  private fun registerProviderFile(
+    file: File,
+    displayName: String,
+    mimeType: String?,
+    failQuery: Boolean = false,
+  ): Uri {
     val authority = "ai.openclaw.app.image-proof"
-    val provider = TestImageContentProvider(image, displayName, failQuery)
+    val provider = TestAttachmentContentProvider(file, displayName, mimeType, failQuery)
     provider.attachInfo(RuntimeEnvironment.getApplication(), ProviderInfo().apply { this.authority = authority })
     ShadowContentResolver.registerProviderInternal(authority, provider)
-    return loadSizedImageAttachment(
-      RuntimeEnvironment.getApplication().contentResolver,
-      Uri.parse("content://$authority/images/42"),
-    )
+    return Uri.parse("content://$authority/images/42")
   }
 
   private fun createTaggedImage(orientation: Int): File {
     val image = File.createTempFile("chat-image-orientation-", ".jpg", RuntimeEnvironment.getApplication().cacheDir)
-    temporaryImages += image
+    temporaryFiles += image
     val bitmap = createAsymmetricBitmap()
     image.outputStream().use { output -> assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output)) }
     bitmap.recycle()
@@ -271,9 +380,36 @@ class ChatImageCodecTest {
   }
 }
 
-private class TestImageContentProvider(
+@Implements(value = Bitmap::class, isInAndroidSdk = false, callNativeMethodsByDefault = true)
+class AttachmentEncodingBitmap : ShadowNativeBitmap() {
+  @Implementation
+  fun compress(
+    format: Bitmap.CompressFormat,
+    quality: Int,
+    stream: OutputStream,
+  ): Boolean {
+    encoded = realBitmap
+    if (failCompression) return false
+    return Shadow.directlyOn(
+      realBitmap,
+      Bitmap::class.java,
+      "compress",
+      ReflectionHelpers.ClassParameter.from(Bitmap.CompressFormat::class.java, format),
+      ReflectionHelpers.ClassParameter.from(Integer.TYPE, quality),
+      ReflectionHelpers.ClassParameter.from(OutputStream::class.java, stream),
+    )
+  }
+
+  companion object {
+    var encoded: Bitmap? = null
+    var failCompression = false
+  }
+}
+
+private class TestAttachmentContentProvider(
   private val image: File,
   private val displayName: String,
+  private val mimeType: String?,
   private val failQuery: Boolean,
 ) : ContentProvider() {
   override fun onCreate(): Boolean = true
@@ -294,7 +430,7 @@ private class TestImageContentProvider(
     mode: String,
   ): ParcelFileDescriptor = ParcelFileDescriptor.open(image, ParcelFileDescriptor.MODE_READ_ONLY)
 
-  override fun getType(uri: Uri): String = "image/jpeg"
+  override fun getType(uri: Uri): String? = mimeType
 
   override fun insert(
     uri: Uri,

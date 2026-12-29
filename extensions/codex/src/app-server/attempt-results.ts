@@ -1,38 +1,39 @@
-/**
- * Result-shaping helpers for Codex app-server attempt terminal text, replay
- * safety, startup failures, and malformed image errors.
- */
-import type {
-  AgentMessage,
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentHarnessAttemptTimeout } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexSystemPromptReport } from "./attempt-context.js";
-import type { CodexAttemptTimeout } from "./attempt-deadlines.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 
-/** Joins terminal assistant text blocks into the final attempt answer. */
 export function collectTerminalAssistantText(result: EmbeddedRunAttemptResult): string {
   return result.assistantTexts.join("\n\n").trim();
 }
 
-/** Reports the owner's deadline without guessing whether native work finished. */
 export function buildCodexAppServerPromptTimeoutOutcome(
-  timeout: CodexAttemptTimeout | undefined,
+  timeout: (AgentHarnessAttemptTimeout & { pendingStage?: string }) | undefined,
 ): EmbeddedRunAttemptResult["promptTimeoutOutcome"] {
   if (!timeout) {
     return undefined;
   }
+  const stage =
+    timeout.pendingStage === "transcript/checkpoint"
+      ? "saving conversation progress"
+      : timeout.pendingStage === "transcript/mirror"
+        ? "saving the response"
+        : timeout.pendingStage === "notification_queue"
+          ? "waiting for turn notifications"
+          : "not reported";
+  const details = `\n\nError details: ${timeout.kind === "execution" ? "Execution" : "Result processing"} time limit reached; elapsed: ${timeout.elapsedMs / 1000}s; limit: ${timeout.timeoutMs / 1000}s; pending stage: ${stage}.`;
   return {
     message:
-      timeout.kind === "execution"
+      (timeout.kind === "execution"
         ? "Codex reached the configured execution time limit. Some work may already have been performed; verify the current state before continuing."
-        : "Codex finished its turn, but OpenClaw could not finish processing the result. Some work may already have been performed; verify the current state before continuing.",
+        : "Codex finished its turn, but OpenClaw could not finish processing the result. Some work may already have been performed; verify the current state before continuing.") +
+      details,
     replayInvalid: true,
     livenessState: "abandoned",
   };
 }
 
-/** Explains why an incomplete app-server turn cannot be safely replayed. */
 export function resolveCodexAppServerReplayBlockedReason(
   result: EmbeddedRunAttemptResult,
 ):
@@ -58,9 +59,8 @@ export function resolveCodexAppServerReplayBlockedReason(
   return undefined;
 }
 
-/** Builds an attempt result for failures before the app-server turn starts. */
 export function buildCodexTurnStartFailureResult(params: {
-  params: EmbeddedRunAttemptParams;
+  params: CodexRunAttemptParams;
   message: string;
   promptError?: unknown;
   messagesSnapshot: AgentMessage[];
@@ -96,7 +96,6 @@ export function buildCodexTurnStartFailureResult(params: {
   };
 }
 
-/** Detects app-server errors caused by invalid image payload data. */
 export function isInvalidCodexImagePayloadError(message: unknown): boolean {
   if (typeof message !== "string" || !message.trim()) {
     return false;

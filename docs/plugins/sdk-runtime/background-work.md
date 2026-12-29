@@ -1,25 +1,302 @@
 ---
-summary: "Hook agent turns, subagent runs, and Task Flow record binding"
+doc-schema-version: 1
+summary: "Hook agent turns and subagent runs"
 read_when:
   - You are dispatching an agent turn for untrusted external content
   - You are launching or waiting on a background subagent run
-  - You are binding Task Flow or Task Run state to an owner session
 title: "Plugin runtime background work"
 sidebarTitle: "Background work"
 ---
 
-Start agent work in the background: hook-dispatched turns for external content, subagent runs, and the Task Flow records that track them. Part of the [Plugin runtime helpers](/plugins/sdk-runtime) reference.
+Start agent work in the background: hook-dispatched turns for external content and subagent runs. Part of the [Plugin runtime helpers](/plugins/sdk-runtime) reference.
+
+## Requester-bound native children
+
+Use optional `api.runtime.subagent.native` inside an eligible `reply_dispatch` handler when a plugin needs the same native children as `sessions_spawn`. The Gateway supplies the current request; plugins cannot choose a parent session, requester, credentials, or permission scope.
+
+```typescript
+const native = api.runtime.subagent.native;
+if (!native) throw new Error("Native children are unavailable in this runtime");
+
+const child = await native.spawn({
+  requestId: "review-implementation",
+  task: "Review the implementation and report actionable findings.",
+  context: "isolated",
+  thinking: "high",
+  fastMode: "auto",
+});
+const results = await native.collect({ ids: [child.runId], awaitResults: true });
+// The claiming handler decides how to present results and completes its reply.
+```
+
+**`spawn`** returns the accepted child IDs. Reusing a nonempty `requestId` within the same plugin and parent turn returns the same child; different arguments fail. `model`, `thinking`, and `fastMode` override the child's settings, subject to model and requester policy. `context` selects `fork` or `isolated`.
+
+**`collect`** modes:
+
+| Call                                   | Behavior                                                                   |
+| -------------------------------------- | -------------------------------------------------------------------------- |
+| `collect({ ids, timeoutSeconds: 0 })`  | Read current status. A longer wait returns on the first result or timeout. |
+| `collect({ ids, awaitResults: true })` | Wait for all results; add `timeoutSeconds` to bound it.                    |
+
+Pending IDs are not failures. Completion states are `done`, `failed`, `killed`, or `timeout`. `result` is the complete final answer up to 100 KB; `resultTruncated: true` marks a longer or no longer fully available result. Native children accept no follow-up input; spawn another child to continue.
+
+**Eligibility.** This works only on the Gateway's normal reply-dispatch path, with an existing requester session and current operator authority. Direct embedded or CLI `before_agent_reply` hooks, direct ACP dispatch, services, timers, and detached callbacks cannot use it, and it does not expose ACP. Custom runtimes may omit `native`.
+
+The requester's tool policy must allow `sessions_spawn` and `agents_wait` for spawn, and `agents_wait` for collection. Denied calls never fall back to an administrator or system actor. Collection works only for the same parent session.
+
+**Lifetime.** A handler can use these calls only until it settles or times out. Accepted children keep running and do not send a chat reply. Await results while the handler is active, or store the IDs in the plugin's own store and collect in a later eligible invocation for the same parent session.
+
+## Blind native children
+
+Hosts advertising `native-subagent-blind-v1` in `api.runtime.capabilities` accept optional `blind: true` on `spawn` and on the `sessions_spawn` tool. Use it for evaluation trials whose instructions must not tell the child which model runs it or where.
+
+A blind child's prompt omits:
+
+- the current model identity line;
+- the Runtime line's `model`, `default_model`, `agent`, `name`, `session`, `sessionUrl`, and `repo` fields;
+- the agent workspace path, shown as `<workspace>`;
+- the requester and child session keys in the task's session context.
+
+Model selection, tools, `selection` receipts, and the parent's session list still use the real model. Later turns and the child's own native children stay blind.
+
+`blind` requires `context: "isolated"`; `context: "fork"` is refused. `sessions_spawn` also refuses it with `runtime: "acp"` or `visible: true`.
+
+Blinding covers only prompts OpenClaw writes, not a CLI's own instructions or a plugin harness that writes its own. A child can still learn its model from tools such as `session_status`, and tool schemas can hint at a model family.
+
+```typescript
+if (!api.runtime.capabilities?.includes("native-subagent-blind-v1")) {
+  // Report blinding as unavailable rather than claiming a blind trial.
+}
+const trial = await native.spawn({
+  requestId: "trial-a",
+  task: "Apply the frozen rubric to the attached change.",
+  model: "anthropic/claude-opus-5-5",
+  context: "isolated",
+  blind: true,
+});
+```
+
+## Plugin-local subagent profiles
+
+A profile adds package-owned instructions and can **only remove tools** from a
+native child's inherited policy. It cannot select a model, identity, credentials,
+authentication, or sandbox. Declare local profile IDs in the plugin manifest:
+
+```json
+{
+  "contracts": {
+    "subagentProfiles": ["reviewer"],
+    "commandRuntimeCapabilities": ["subagents"]
+  }
+}
+```
+
+Check both the optional registration method and the capability string before
+registering.
+
+```typescript
+if (
+  api.runtime.capabilities?.includes("native-subagent-profiles-v1") &&
+  api.agent.registerSubagentProfile
+) {
+  api.agent.registerSubagentProfile({
+    id: "reviewer",
+    description: "Review a change without editing files",
+    instructionsFile: "agents/reviewer.md",
+    tools: { deny: ["group:fs", "group:runtime"] },
+    outputSchema: {
+      type: "object",
+      properties: { findings: { type: "array", items: { type: "string" } } },
+      required: ["findings"],
+      additionalProperties: false,
+    },
+  });
+}
+
+// Inside an eligible command or reply_dispatch invocation:
+const child = await native.spawn({
+  requestId: "review-change",
+  task: "Review the requested change.",
+  profile: "reviewer",
+});
+```
+
+| Field              | Rules                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`               | Required. Lowercase, letter first, then letters, digits, `_` or `-`; at most 64 characters. Scoped to the registering plugin.                          |
+| `description`      | Required.                                                                                                                                              |
+| `instructionsFile` | Required. Relative to the plugin package. Rejects missing files, traversal, symlink escapes, hard links, invalid UTF-8, and files larger than 256 KiB. |
+| `tools`            | Optional. Only `{ deny: string[] }`; `allow` and other widening fields are rejected.                                                                   |
+| `outputSchema`     | Optional. Enforced on collection; a spawn `outputSchema` cannot replace it and a tool hook cannot remove it.                                           |
+
+The example denies file reads as well as writes. A read-only reviewer should deny
+**every** write-capable tool it could inherit, including plugin tools. A profile
+is not a sandbox for in-process plugin code.
+
+Reload the plugin to pick up edits to the instructions file. Each child run
+records `subagentProfile` with `pluginId`, `id`, `instructionsFile`, and the hex
+SHA-256 `instructionsSha256`. The `sessions_spawn` tool does not accept `profile`.
+
+## Recover plugin-owned native children
+
+Hosts advertising `native-subagent-list-v1` support optional
+`native.list({ status? })` on eligible reply-dispatch and command runtimes. Check
+for the method before calling it.
+
+Use it when the plugin did not store child IDs. It returns at most 200 entries,
+newest first, with no pagination:
+`{ runId, childSessionKey, requestId, label?, status }`. A collected completion
+has status `done`, `failed`, `killed`, or `timeout`; otherwise the status is
+`queued`, `running`, `interrupted`, or `terminal`. `terminal` is not a result; use
+`collect` for result and error data.
+
+Only children spawned by the same plugin, requester, and parent session are
+returned. Listing requires the `agents_wait` tool policy. If the config changes
+during the call, listing rejects with a policy-changed error; retry.
+
+## Command-scoped native children
+
+A registered slash command can request the same spawn/collect runtime without a
+`reply_dispatch` hook. Declare
+`contracts.commandRuntimeCapabilities: ["subagents"]` in the manifest, then:
+
+```typescript
+api.registerCommand({
+  name: "review-pr",
+  description: "Launch a native review",
+  requireAuth: true,
+  runtimeCapabilities: ["subagents"],
+  async handler(ctx) {
+    const native = ctx.runtimeContext?.subagents;
+    if (!native) return { text: "Native review is unavailable for this request." };
+    const child = await native.spawn({
+      requestId: "review",
+      task: "Review the requested change and report actionable findings.",
+    });
+    const results = await native.collect({ ids: [child.runId], timeoutSeconds: 30 });
+    // Persist pending IDs in the plugin store and offer a resume command.
+    return {
+      text: results.pending.length ? "Review started; resume to collect it." : "Review complete.",
+    };
+  },
+});
+```
+
+The host advertises `command-native-subagents-v1` in the optional
+`api.runtime.capabilities` array. Probe `ctx.runtimeContext?.subagents` at
+invocation time; it is `undefined` for undeclared commands, unsupported hosts,
+denied tools, and ineligible callers. Both `sessions_spawn` and `agents_wait` must
+be allowed; a later spawn denial throws.
+
+Who is eligible:
+
+- Only an authorized sender's real external command with current operator
+  authority. Quoted text, foreign commands, internal suggestions, services, and
+  timers are not.
+- On Gateway chat, an authorized operator who is not an owner can spend
+  child-model budget only within their own tool limits.
+- On channels, the verified sender needs a
+  [channel identity link](/concepts/user-model#channel-identity-links) to a person
+  whose current role grants `operator.admin`, and must pass the channel's command
+  authorization. Others see `undefined` even when the channel lets them run the
+  command.
+- A native slash command that targets a session other than the current one gets no
+  capability.
+
+The capability expires when the command settles, and `/stop` aborts in-flight
+calls. Accepted children keep running; store their IDs and collect in a later
+eligible invocation for the same parent session. After a reset, old children
+return `not_owner`. Children inherit the requester's tool limits.
+
+Results may include `selection: { requested, resolved?, observed? }`: the controls
+you asked for, the child's session settings, and, only with independent evidence,
+what ran. This does not prove that a provider honored a control.
+
+## Requester-admitted scheduled commands
+
+An eligible external command can request bounded, unattended command turns with
+optional `ctx.runtimeContext?.scheduledTurns`. Declare both manifest contracts:
+
+```json
+{
+  "contracts": {
+    "commandRuntimeCapabilities": ["subagents", "scheduledTurns"],
+    "sessionScheduledTurns": ["requester-command"]
+  }
+}
+```
+
+The scheduling command must set `requireAuth: true` and
+`runtimeCapabilities: ["subagents", "scheduledTurns"]`. The target command must
+belong to the same plugin, require authentication, support the current channel,
+and declare `subagents`.
+
+Before registering, check that `api.runtime.capabilities` includes
+`command-scheduled-turns-v1`. Hosts without it reject a command that requests
+`scheduledTurns`, so register a variant without it. Then probe the capability at
+invocation time. An absent capability must not fall back to a system or
+administrator schedule.
+
+```typescript
+const schedules = ctx.runtimeContext?.scheduledTurns;
+if (!schedules) return { text: "Scheduled continuation is unavailable." };
+const accepted = await schedules.schedule({
+  requestId: "review-resume",
+  command: "review-pr", // registered command name, without a slash
+  args: "resume",
+  schedule: { kind: "every", everyMs: 60_000 },
+  deadlineAtMs: Date.now() + 30 * 60_000,
+  maxRuns: 10,
+});
+return {
+  text:
+    "Continuation scheduled: " +
+    accepted.jobId +
+    (accepted.survivesRestart ? "" : " (ends if the Gateway restarts)"),
+};
+```
+
+| Option         | Rules                                                                                                          |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `schedule`     | `{ kind: "at", at: "<ISO time>" }` for one occurrence, or `{ kind: "every", everyMs }` with `everyMs >= 1000`. |
+| `deadlineAtMs` | Every occurrence must come before it. At most seven days after the invocation.                                 |
+| `maxRuns`      | Integer from 1 to 100.                                                                                         |
+| `requestId`    | Identical calls with the same ID in one invocation return the same job; changed input is refused.              |
+
+Limits: 4 schedules per invocation, 8 active schedules per plugin and parent
+session, and 256 tool names in the requester's stored tool surface.
+
+**Attempts.** Each launched run spends an attempt, even if it is refused or
+interrupted. Queued or deferred runs do not. A schedule ends when it launches its
+last attempt, passes its deadline, or finds no matching plugin after a restart. An
+ended schedule never runs again and stays visible. Cron management can disable or
+remove a schedule but cannot edit, re-arm, or force-run it.
+
+**Permission.** Each run acts as the original requester and rechecks that person's
+access. Reset, deletion, revocation, and unloaded plugins stop the run. Scheduled
+runs can spawn and collect native children but cannot create further schedules;
+direct command `llm.complete` and `continueAgent` are refused. Output is recorded
+only in the original parent transcript, with no channel announcement.
+
+**Reload and restart.** Reloading the plugin ends the schedule at its next run.
+Hosts that advertise `command-scheduled-turns-restart-v1` keep accepted schedules
+across a Gateway restart. Check the result's `survivesRestart`: when true, do not
+re-enroll; when false or absent, re-enroll from a later eligible command.
+
+A schedule resumes only if the loaded plugin has the same ID, source, root,
+version, and code, and still registers the target command. A run that may have
+started before the restart is not replayed. For bundled plugins, upgrading,
+downgrading, or rebuilding OpenClaw ends schedules. A Gateway run from source, or
+a bundled plugin loaded from a source checkout or override directory, reports
+`survivesRestart: false`.
 
 ## Background work namespaces
 
 <AccordionGroup>
   <Accordion title="api.runtime.hooks">
-    Dispatch isolated agent turns for untrusted external-content triggers, such
-    as an email watcher. Unlike `api.runtime.subagent.run(...)`, hook dispatch
-    wraps external content, serializes runs for the same session, and reports
-    completion through the Gateway. Plugin turns share the cron execution
-    budget without requiring the HTTP hooks endpoint. When HTTP hooks are
-    enabled, one slot in that shared budget remains reserved for HTTP work.
+    Dispatch isolated agent turns for untrusted external content, such as an email
+    watcher. OpenClaw wraps the content and runs one turn at a time per session.
+    Plugin turns share the cron concurrency limit.
 
     ```typescript
     const result = await api.runtime.hooks.dispatchHookAgentTurn({
@@ -41,21 +318,19 @@ Start agent work in the background: hook-dispatched turns for external content, 
 
     `agentId` is required, and `sessionKey` must begin with `hook:` and contain
     no whitespace or control characters. `externalContentSource` currently
-    accepts only `"email"`; external-content wrapping cannot be disabled. Set
-    `deliver` to `false` to record completion without announcing it. Successful
-    admission returns `{ ok: true, runId }`; rejected admission returns
-    `{ ok: false, reason }`.
+    accepts only `"email"`; wrapping cannot be disabled. Set `deliver` to `false`
+    to record completion without announcing it. Admission returns
+    `{ ok: true, runId }` or `{ ok: false, reason }`.
 
-    This capability is available only to bundled plugins and trusted official
-    plugin installations. It does not require enabling or configuring the HTTP
-    hooks endpoint.
+    Available only to bundled plugins and trusted official plugin installations.
+    It does not require the HTTP hooks endpoint.
 
   </Accordion>
   <Accordion title="api.runtime.subagent">
     Launch and manage background subagent runs.
 
     For a tool-free completion that needs no retained session or reply delivery,
-    use `complete(...)`:
+    use `complete(...)`, which returns `{ text: string }`:
 
     ```typescript
     const { text } = await api.runtime.subagent.complete({
@@ -68,24 +343,13 @@ Start agent work in the background: hook-dispatched turns for external content, 
     });
     ```
 
-    `agentId` and `message` are required. `extraSystemPrompt`, `model`,
-    `timeoutMs`, and `signal` are optional. The selected agent supplies its
-    configured default model and credential owner when `model` is omitted.
-    The result is `{ text: string }`; no session creation, message polling,
-    deletion, or completion delivery is needed. The configured runtime must
-    support fresh, tool-free isolated inference; unsupported runtimes fail
-    before inference.
-
-    Completions use the [shared background queue](/concepts/queue#background-work),
-    with up to three runs per plugin within the three-run total budget.
-    Cancellation removes queued work immediately. Running work keeps its slot
-    until underlying runtime cleanup finishes, then rejects; late output is not
-    returned after cancellation, timeout, or runtime retirement. Calls require
-    a live Gateway binding and plugin identity. Request-scoped calls retain the
-    caller's operator scopes and agent access; completions started inside an
-    operator tool invocation are cancelled when that invocation ends.
-    Model overrides retain the
-    existing subagent authorization and `allowedModels` policy below.
+    Without `model`, the agent's configured default model and credentials are
+    used. Calls require a running Gateway and a runtime that supports tool-free
+    isolated inference. They run at background priority in the
+    [subagent queue](/concepts/queue#background-work) and share
+    `agents.defaults.subagents.maxConcurrent`. Request-scoped calls keep the
+    caller's operator scopes and agent access, and completions started inside an
+    operator tool call are cancelled when that call ends.
 
     Use `run(...)` when you need a session or an agent tool surface:
 
@@ -117,113 +381,110 @@ Start agent work in the background: hook-dispatched turns for external content, 
     });
     ```
 
-    Gateway-backed runs return the canonical accepted `sessionKey` alongside `runId`. The field is optional in the TypeScript result only so explicit custom runtimes remain compatible.
+    Gateway-backed runs return the accepted `sessionKey` with `runId`; custom runtimes may omit it.
 
-    `waitForRun(...)` returns the canonical Gateway wait result. `status` is `"ok"`, `"error"`, `"timeout"`, or `"pending"`; pending is a normal nonterminal observation, not an exception. Optional `error`, `startedAt`, `endedAt`, `stopReason`, `livenessState`, `yielded`, `pendingError`, `timeoutPhase`, `providerStarted`, and `terminalReply` metadata is preserved so callers can distinguish observation timeouts from terminal outcomes. `timeoutMs` bounds the wait call; it does not cancel the run.
+    | Run option                                | Behavior                                                                                                                                                                                                  |
+    | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `toolsAlsoAllow`                          | Adds tools registered only by the calling plugin. Core tools and shared names are rejected; profiles and operator tool policies still apply.                                                             |
+    | `promptMode: "minimal"`                   | Shorter subagent prompt; the default is the full conversation prompt.                                                                                                                                     |
+    | `disableTools: true`                      | The run has no tools.                                                                                                                                                                                     |
+    | `completionDelivery: "current-requester"` | Delivers completion to the requester's session and route. Off by default; works only while a `before_dispatch` hook handles an authenticated inbound request. Plugins cannot set the destination.      |
+    | `assertCurrent`                           | Owner-authorized command launches pass their captured assertion; the Gateway checks it when the run starts. Managed `worktrees.create({ ..., commitGuard })` accepts the same assertion.                 |
 
     <Warning>
     Outside an authorized Gateway request, model overrides require operator opt-in via `plugins.entries.<id>.subagent.allowModelOverride: true` in config. Plugins without that opt-in can use the configured model, but override requests are rejected.
     </Warning>
 
     `plugins.entries.<id>.subagent.allowedModels` can restrict overrides to
-    canonical `provider/model` targets. The same policy applies to `complete`;
-    request-scoped calls retain their authenticated client's override authority.
-    The check uses the destination agent's model configuration, including exact
-    configured model IDs, and applies to the plugin's initial override. Configured
-    defaults, operator-installed model routing hooks, and automatic model fallbacks
-    retain their own selection policies.
+    `provider/model` targets. The same policy applies to `complete`.
+    Request-scoped calls keep their authenticated client's override authority.
 
-    `toolsAlsoAllow` adds exact, uniquely owned tools registered by the calling plugin to the worker's normal tool surface. The runtime rejects core tools and names shared with another plugin. Profiles and operator tool policies still apply, including explicit allowlists and denies.
+    **Waiting.** `waitForRun(...)` returns `status` `"ok"`, `"error"`, `"timeout"`, or `"pending"`; `"pending"` is normal. Optional `error`, `startedAt`, `endedAt`, `stopReason`, `livenessState`, `yielded`, `pendingError`, `timeoutPhase`, `providerStarted`, and `terminalReply` fields tell a wait timeout apart from a finished run. `timeoutMs` bounds the wait, not the run.
 
-    `promptMode: "minimal"` selects the bounded subagent prompt instead of the full conversation prompt. The plugin runtime exposes only this mode; omission keeps the full prompt. Use `disableTools: true` as well when the run must have an exact empty tool surface.
-
-    `completionDelivery: "current-requester"` is default-off and is only available while a `before_dispatch` hook is handling an authenticated inbound request. OpenClaw captures the canonical requester session and delivery route before invoking the plugin, then delivers the subagent completion through the normal announce path. Plugins cannot provide or override requester lineage or destination fields. Calls outside that requester-bound hook context are rejected.
-
-    `deleteSession(...)` can delete sessions created by the same plugin through `api.runtime.subagent.run(...)`. Deleting arbitrary user or operator sessions still requires an admin-scoped Gateway request.
-
-  </Accordion>
-  <Accordion title="api.runtime.tasks">
-    Prefer `api.runtime.tasks.async` for reads. It has `runs`, `flows`, and
-    `managedFlows` namespaces with the same synchronous `bindSession(...)` and
-    `fromToolContext(...)` factories. Await `get`, `list`, `findLatest`, and
-    `resolve`; both flow namespaces also provide awaited `getTaskSummary`.
+    `status: "ok"` with `yielded: true` does not mean the task finished.
+    Resuming or steering a task can give it a new execution ID. Use
+    `getCurrentExecution(...)` to find the newest execution of the same task:
 
     ```typescript
-    const flows = api.runtime.tasks.async.managedFlows.fromToolContext(ctx);
-    const current = await flows.get(flowId);
+    const current = await api.runtime.subagent.getCurrentExecution?.({
+      sessionKey,
+      sessionId,
+      lifecycleRevision,
+      taskRunId: runId,
+    });
+    // undefined: this host or custom runtime does not provide the lookup.
+    // null: no matching task in this plugin-owned session incarnation.
+    // Otherwise: { runId, generation }.
     ```
 
-    Results preserve the corresponding synchronous payloads and owner scope.
-    Reads query persisted SQLite records in the shared database worker, without
-    overwriting the process registry. The first cold call still performs the
-    existing schema admission and registry restore on the main thread. Access
-    checks for bare owner keys without a persisted requester agent can also
-    require existing runtime-configuration preparation on the main thread.
-    Warmed task and flow SQL queries run in the worker. A result describes its
-    query snapshot and may be superseded by a later mutation.
+    Pass the original launch's `runId` as `taskRunId`. Read `sessionId` and
+    `lifecycleRevision` from `api.runtime.agent.session.getSessionEntryAsync(...)`;
+    pass `null` when the revision is absent. Both must match the current session.
+    Missing sessions and sessions owned by another plugin return `null`.
+    Older records return `generation` `0`.
 
-    Lists sort newest first. Equal task timestamps sort by task ID descending;
-    equal flow timestamps sort by flow ID ascending. Run-ID lookup retains its
-    runtime preference and oldest-first selection, then uses task ID ascending
-    for ties. Legacy synchronous methods
-    keep their existing insertion-order tie behavior.
+    **Reading.** With Gateway roles enabled, a local plugin's background
+    `getSessionMessages(...)` calls can read background sessions created by that same
+    plugin. This does not grant access to people's chats or other plugins'
+    sessions. Calls inside a Gateway request keep the requester's session
+    permissions. Bundled and trusted official plugins keep their existing access.
 
-    The 14 synchronous read methods remain supported but are deprecated in
-    favor of this opt-in surface. Their removal requires a supported external
-    plugin migration and an explicitly approved Plugin SDK major release.
-    Mutations and cancellation continue through the existing namespaces; the
-    async namespace does not expose replacement write methods yet. An awaited
-    read does not authorize a later write: retain revision checks and the
-    synchronous final backing-task read/link sequence described below.
+    **Input receipts.** `getSessionMessages({ sessionKey, limit, inputRunIds })`
+    also returns `inputReceipts` for 1–50 unique run IDs in the current session
+    (`sessionId`). A receipt has `runId` and either `state: "pending"` (with
+    `cancelled: true` if the queued input was cancelled) or `state: "consumed"`
+    with `consumedByEventId`. Custom runtimes may omit `inputReceipts`; a missing
+    receipt does not prove that a retry is safe.
 
-    Bind Task Flow and Task Run state to a trusted, existing OpenClaw owner session.
-
-    - `managedFlows` creates and mutates managed flow records. Bind with `fromToolContext(ctx)` or `bindSession({ sessionKey, requesterOrigin })` using host-resolved context, never raw user input.
-    - `flows` and `runs` provide owner-scoped DTO lookups (`get`, `list`, `findLatest`, `resolve`). `flows` also exposes `getTaskSummary`; `runs.cancel` cancels an existing task.
-    - `managedFlows.get(flowId)` returns the record with its revision. The read-only `flows` DTO is not the revision-bearing mutation record.
-
-    A skill file does not provide `api` or register a plugin. For operator/agent
-    workflows, use [managed Lobster execution](/automation/taskflow#run-a-managed-lobster-workflow).
-    The following contract is for actual plugin/controller code.
-
-    **Launching and linking a child**
-
-    `runTask` records a link to existing work; it never launches ACP/subagent
-    execution. The backing task must already exist with the same owner,
-    canonical run/session identities and task runtime. Arbitrary IDs or a
-    `status: "running"` declaration cannot establish that authority.
-
-    1. Create a managed flow bound to the real requester session. Handle creation failure before launching work. Binding state access does not grant subagent requester authority.
-    2. Inside an active requester-bound `before_dispatch` hook for an authenticated inbound request, call `api.runtime.subagent.run` with a unique agent-qualified child session key, the task message and `completionDelivery: "current-requester"`. The Gateway captures the requester and delivery route; retain the returned canonical `runId` and `sessionKey`. Missing identities or a rejected launch are failures, not permission to fabricate a task. Ordinary runs without `current-requester` have `not_applicable` completion delivery and lack the mirrored backing needed for this link.
-    3. Immediately before linking, resolve the canonical task with the owner-bound `runs.resolve(runId)`. Verify its owner, run id, child session key and task runtime. Use its actual `sourceId`, queued/running status and available timing facts in `managedFlows.runTask`, alongside the managed flow id and task description. Do not confuse the launch result's harness/provider metadata with the task DTO's `runtime`. Keep this final read/check and `runTask` synchronous, with no intervening `await`, and check `created` before proceeding.
-    4. Observe completion through `subagent.waitForRun` and the canonical task. A bounded wait returning `pending` or an observation timeout is not a terminal child failure and does not cancel the run. Interpret results only after actual completion. On failure, record a failed/blocked flow outcome and report it; never insert a replacement child declaration to hide launch/link refusal.
-    5. Reload the managed record after awaited work. Stop for terminal state or cancellation intent; use the latest revision for the next state transition. Check every `applied` result, including `finish`/`fail`, and check `cancelled` for cancellation. On revision conflict, reread and reconcile rather than blindly retrying side effects.
-
-    <Warning>
-    A child can finish before step 3. `runTask` does not replay terminal events
-    that preceded linkage, so never label a completed backing task as queued or
-    running. Handle its completed result directly in the controller instead of
-    creating a stale active projection. The launch/link sequence is not atomic.
-    </Warning>
-
-    `completionDelivery: "current-requester"` is available only within the
-    genuine hook invocation. Do not retain that authority after the hook ends
-    or call private requester-context/registry helpers. See `api.runtime.subagent`
-    above for the public launch and wait contract. ACP linkage likewise requires
-    an existing owner-backed ACP launch, not a standalone `runTask` declaration.
-
-    **State without a child**
-
-    For inline work, use `createManaged`, then checked `setWaiting`, `resume`,
-    `finish` or `fail` transitions as appropriate; no `runTask` is needed.
-    Keep `stateJson` and `waitJson` bounded. Waiting metadata records the reason
-    and correlation, but the controller must register the real event listener.
-
-    Records persist in SQLite; arbitrary JavaScript is not replayed after
-    restart. Reload with the same trusted owner binding and explicitly resume
-    from current state. Task Flow is not a scheduler: use Automations or
-    `api.session.workflow.scheduleSessionTurn(...)` for future wakeups. See
-    [Task Flow](/automation/taskflow) for durability and cancellation.
+    **Deleting.** `deleteSession(...)` can delete sessions created by the same plugin through `api.runtime.subagent.run(...)`. Other sessions require an admin-scoped Gateway request.
 
   </Accordion>
 </AccordionGroup>
+
+## Native harness continuation retry settings
+
+`AgentHarnessHostCapabilities.prepareContinuationRetryCount?.({ cwd })` returns
+the host's continuation retry count for a **Gateway-local** execution directory,
+never a remote or container path. Call it after permission and workspace
+resolution, before tools or inference. An explicit `retry.provider.maxRetries`
+overrides the harness result's `providerRetryMaxRetries`. A later call with a
+different `cwd` throws. Native request retries, delays, and timeouts stay with the
+harness.
+
+## Native harness completion delivery
+
+Bundled harnesses use `openclaw/plugin-sdk/agent-harness-completion` to deliver
+native child results to the requester:
+
+1. Before starting child work, await `captureAgentHarnessCompletionCustody(scope)`.
+   It rejects revoked or replaced requesters.
+2. Call `registerAgentHarnessCompletion` once per native assignment. The handle's
+   `complete`, `consume`, and `release` handle deduplication and retries;
+   `waitForDelivery` waits for an accepted attempt, and `isConsumed` and
+   `isRetiring` report state.
+3. For each assignment, call `retain()` on the custody and pass that hold as
+   `completionCustody` for delivery and
+   `createAgentHarnessCompletionEventSink(...)`. Bind `isSourceCurrent` to the
+   assignment. Release the hold when the registration or assignment ends.
+4. The delivery callback calls `deliverAgentHarnessCompletion` with a host-issued
+   `AgentHarnessCompletionScope`, the custody, and an
+   `isSourceSessionAdmissionAllowed` callback bound to the assignment and its
+   current parent.
+5. After saving the terminal result and settling the first handoff, call
+   `completionCustody.settleExecution()` before delivery retries. This permanently
+   ends execution.
+
+After restart, capture fresh custody from a live registration and validate the
+requester. Stored history grants no authority.
+
+Between retries, call `completionCustody.pauseExecution?.()` only if you can
+recover the work after exit or safely abandon it; otherwise keep the hold. If it
+returns `undefined`, nothing paused. Otherwise progress stops, delivery stays
+available, and you call the returned function as `resume()` before retrying:
+
+- `true` resumes execution once.
+- `false` means stop. Embedded Gateways and offline commands always refuse.
+- A function means admission is closed. Save it as `waiter`, call
+  `await waiter(signal)` with an optional abort signal, then retry `resume()`.
+  Stop on `AbortError`. Gateway drain, reset, or release of the hold can also
+  reject the wait.

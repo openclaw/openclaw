@@ -1,4 +1,3 @@
-/** Scans bundled plugin source/build roots and derives public/runtime artifacts from manifests. */
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
@@ -7,7 +6,7 @@ import {
   uniqueStrings,
 } from "../../packages/normalization-core/src/string-normalization.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./public-surface-runtime.js";
+import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "./package-entrypoints.js";
 
 export type BundledPluginPathPair = {
   source: string;
@@ -24,13 +23,8 @@ const RUNTIME_SIDECAR_ARTIFACTS = new Set([
 ]);
 
 export { normalizeOptionalString as trimBundledPluginString };
+export { normalizeTrimmedStringList as normalizeBundledPluginStringList };
 
-/** Normalizes string-list manifest fields found while scanning bundled plugin files. */
-export function normalizeBundledPluginStringList(value: unknown): string[] {
-  return normalizeTrimmedStringList(value);
-}
-
-/** Converts a source entry path to its built JavaScript artifact path. */
 export function rewriteBundledPluginEntryToBuiltPath(
   entry: string | undefined,
 ): string | undefined {
@@ -61,7 +55,6 @@ function isTopLevelPublicSurfaceSource(name: string): boolean {
   return !/(\.test|\.spec)(\.[cm]?[jt]s)$/u.test(name);
 }
 
-/** Derives a stable id hint for bundled plugins with one or more extension entrypoints. */
 export function deriveBundledPluginIdHint(params: {
   entryPath: string;
   manifestId: string;
@@ -82,7 +75,6 @@ export function deriveBundledPluginIdHint(params: {
   return `${unscoped}/${base}`;
 }
 
-/** Lists top-level public surface artifacts that should be copied with bundled plugin runtime. */
 export function collectBundledPluginPublicSurfaceArtifacts(params: {
   pluginDir: string;
   sourceEntry: string;
@@ -105,7 +97,6 @@ export function collectBundledPluginPublicSurfaceArtifacts(params: {
   return artifacts.length > 0 ? artifacts : undefined;
 }
 
-/** Filters public artifacts down to runtime sidecars needed by bundled plugin execution. */
 export function collectBundledPluginRuntimeSidecarArtifacts(
   publicSurfaceArtifacts: readonly string[] | undefined,
 ): readonly string[] | undefined {
@@ -118,7 +109,6 @@ export function collectBundledPluginRuntimeSidecarArtifacts(
   return artifacts.length > 0 ? artifacts : undefined;
 }
 
-/** Chooses the source or built extension directory appropriate for the current package layout. */
 export function resolveBundledPluginScanDir(params: {
   packageRoot: string;
   runningFromBuiltArtifact: boolean;
@@ -127,68 +117,41 @@ export function resolveBundledPluginScanDir(params: {
   const runtimeDir = path.join(params.packageRoot, "dist-runtime", "extensions");
   const builtDir = path.join(params.packageRoot, "dist", "extensions");
   if (params.runningFromBuiltArtifact) {
-    if (fs.existsSync(builtDir)) {
-      return builtDir;
-    }
-    if (fs.existsSync(runtimeDir)) {
-      return runtimeDir;
-    }
+    return [builtDir, runtimeDir, sourceDir].find((candidate) => fs.existsSync(candidate));
   }
   if (fs.existsSync(sourceDir)) {
     return sourceDir;
   }
-  if (fs.existsSync(runtimeDir) && fs.existsSync(builtDir)) {
-    return runtimeDir;
-  }
-  if (fs.existsSync(builtDir)) {
-    return builtDir;
-  }
-  return undefined;
+  return fs.existsSync(builtDir) ? (fs.existsSync(runtimeDir) ? runtimeDir : builtDir) : undefined;
 }
 
-function listBundledPluginEntryBaseDirs(params: {
+function listBundledPluginEntryDirectories(params: {
   rootDir: string;
   pluginDirName?: string;
   scanDir?: string;
-}): string[] {
-  const scanPluginRoot = params.scanDir
-    ? path.resolve(params.scanDir, params.pluginDirName ?? "")
-    : undefined;
-  const baseDirs = [
-    ...(scanPluginRoot ? [path.resolve(scanPluginRoot, "dist")] : []),
-    ...(scanPluginRoot ? [scanPluginRoot] : []),
-    path.resolve(params.rootDir, "dist", "extensions", params.pluginDirName ?? ""),
-    path.resolve(params.rootDir, "dist-runtime", "extensions", params.pluginDirName ?? ""),
-    path.resolve(params.rootDir, "extensions", params.pluginDirName ?? "", "dist"),
-    path.resolve(params.rootDir, "extensions", params.pluginDirName ?? ""),
-  ];
-  return uniqueStrings(baseDirs);
-}
-
-function listBundledPluginEntryRoots(params: {
-  rootDir: string;
-  pluginDirName?: string;
-  scanDir?: string;
-}): string[] {
-  const roots = [
-    ...(params.scanDir ? [path.resolve(params.scanDir, params.pluginDirName ?? "")] : []),
-    path.resolve(params.rootDir, "extensions", params.pluginDirName ?? ""),
+}) {
+  const scan = params.scanDir ? [path.resolve(params.scanDir, params.pluginDirName ?? "")] : [];
+  const source = path.resolve(params.rootDir, "extensions", params.pluginDirName ?? "");
+  const built = [
     path.resolve(params.rootDir, "dist", "extensions", params.pluginDirName ?? ""),
     path.resolve(params.rootDir, "dist-runtime", "extensions", params.pluginDirName ?? ""),
   ];
-  return uniqueStrings(roots);
+  return {
+    roots: uniqueStrings([...scan, source, ...built]),
+    baseDirs: uniqueStrings([
+      ...scan.flatMap((root) => [path.resolve(root, "dist"), root]),
+      ...built,
+      path.resolve(source, "dist"),
+      source,
+    ]),
+  };
 }
 
 function listBundledPluginEntrySearchPaths(
   entry: BundledPluginPathPair,
-  params: {
-    rootDir: string;
-    pluginDirName?: string;
-    scanDir?: string;
-  },
+  roots: readonly string[],
 ): string[] {
   const paths: string[] = [];
-  const roots = listBundledPluginEntryRoots(params);
   for (const rawEntry of [entry.built, entry.source]) {
     if (typeof rawEntry !== "string" || rawEntry.length === 0) {
       continue;
@@ -213,7 +176,6 @@ function listBundledPluginEntrySearchPaths(
   return uniqueStrings(paths);
 }
 
-/** Resolves a generated runtime path for a bundled plugin entry. */
 export function resolveBundledPluginGeneratedPath(
   rootDir: string,
   entry: BundledPluginPathPair | undefined,
@@ -223,16 +185,12 @@ export function resolveBundledPluginGeneratedPath(
   if (!entry) {
     return null;
   }
-  const entryOrder = listBundledPluginEntrySearchPaths(entry, {
+  const { roots, baseDirs } = listBundledPluginEntryDirectories({
     rootDir,
     pluginDirName,
-    ...(scanDir ? { scanDir } : {}),
+    scanDir,
   });
-  const baseDirs = listBundledPluginEntryBaseDirs({
-    rootDir,
-    pluginDirName,
-    ...(scanDir ? { scanDir } : {}),
-  });
+  const entryOrder = listBundledPluginEntrySearchPaths(entry, roots);
   for (const baseDir of baseDirs) {
     for (const entryPath of entryOrder) {
       const candidate = resolveBundledPluginEntryCandidate(baseDir, entryPath);
@@ -247,12 +205,8 @@ export function resolveBundledPluginGeneratedPath(
   return null;
 }
 
-function normalizeRelativePluginEntryPath(entryPath: string): string {
-  return entryPath.replace(/^\.\//u, "");
-}
-
 function resolveBundledPluginEntryCandidate(baseDir: string, entryPath: string): string | null {
-  const normalizedEntryPath = normalizeRelativePluginEntryPath(entryPath);
+  const normalizedEntryPath = entryPath.replace(/^\.\//u, "");
   const candidate = path.isAbsolute(normalizedEntryPath)
     ? path.normalize(normalizedEntryPath)
     : path.resolve(baseDir, normalizedEntryPath);

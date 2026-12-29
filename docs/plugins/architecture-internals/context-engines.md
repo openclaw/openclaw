@@ -8,9 +8,7 @@ title: "Context engines"
 sidebarTitle: "Context engines"
 ---
 
-How a plugin takes over session context orchestration through the
-`contextEngine` slot, and what it must still delegate. Part of the [Plugin
-architecture internals](/plugins/architecture-internals) guide.
+Part of the [Plugin architecture internals](/plugins/architecture-internals) guide.
 
 ## Context engine plugins
 
@@ -57,21 +55,27 @@ export default function (api) {
 The factory `ctx` exposes optional `config`, `agentDir`, and `workspaceDir`
 values for construction-time initialization.
 
-The host completes registered async memory prompt preparation before calling a
-non-legacy engine's `assemble()`. `buildMemorySystemPromptAddition(...)` stays
-synchronous and reads that immutable run snapshot while `assemble()` is active.
-Pass the supplied tool and citation context through unchanged so the snapshot
-cannot cross run boundaries.
+Message inputs are writable, isolated copies. Editing them does not change the
+host's transcript. Return the assembled messages from `assemble()` to use your edits
+as model context.
 
-`assemble()` may return `contextProjection` when the active harness has a
-persistent backend thread. Omit it for legacy per-turn projection. Return
-`{ mode: "thread_bootstrap", epoch }` when the assembled context should be
-injected once into a backend thread and reused until the epoch changes. Change
-the epoch after the engine's semantic context changes, such as after an
-engine-owned compaction pass. Hosts may preserve tool-call metadata, input
-shape, and redacted tool results in a thread-bootstrap projection so fresh
-backend threads retain tool continuity without copying raw secret-bearing
-payloads.
+Call `buildMemorySystemPromptAddition(...)` inside `assemble()`. It is synchronous.
+Pass the supplied tool and citation context through unchanged.
+
+`assemble()` may return `contextProjection` when the active harness has a persistent
+backend thread. Return `{ mode: "thread_bootstrap", epoch }` to inject the assembled
+context once and reuse it until the epoch changes. Change the epoch when the engine's
+semantic context changes, such as after your own compaction pass. Omit the field to
+project context on every turn.
+
+Hosts may include tool calls and results in a thread-bootstrap projection.
+Tool-result text is not secret-masked.
+
+Engines that keep their own message store follow the host transcript with
+`readSessionTranscriptVisibleMessageDelta(...)` from
+`openclaw/plugin-sdk/context-engine-transcript-runtime`. See
+[Context engine transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor)
+for the cursor and reset rules.
 
 If your engine does **not** own the compaction algorithm, keep `compact()`
 implemented and delegate it explicitly:
@@ -109,3 +113,48 @@ export default function (api) {
   }));
 }
 ```
+
+### Recovery request boundary
+
+During forced `compact()` calls with `reason: "budget"` or `reason: "overflow"`,
+`runtimeContext.requestFromEntryId?: string` identifies the original admitted user
+transcript entry for the active request. It does not identify the latest user-role
+message, which may be an inter-session notification.
+
+If you declare `info.acceptedHostParams`, include `"runtimeContext"` to receive this
+hint. The host supplies it only when the admission matches the active agent,
+session key, session ID, and transcript store, and the entry ID is nonblank. No
+admission receipt or additional storage paths are exposed by this hint.
+
+Before using the ID as a request boundary, check that it identifies a visible
+user message in the transcript snapshot your plugin is compacting. The hint is
+optional: it can be absent when there is no matching admission, including after a
+session rotation. When compaction switches transcript targets, the hint is removed
+before follow-up maintenance. Handle absence and a failed snapshot check
+explicitly; neither provides a verified request boundary.
+
+### Compaction progress
+
+Plugin-owned `compact()` calls normally have one
+`agents.defaults.compaction.timeoutSeconds` window to finish. To report progress,
+explicitly include `"onProgress"` in `info.acceptedHostParams`:
+
+```ts
+const info = {
+  id: "my-context-engine",
+  name: "My Context Engine",
+  ownsCompaction: true,
+  acceptedHostParams: ["onProgress"],
+};
+```
+
+The host then supplies `compact({ onProgress, abortSignal, ... })`. Call
+`onProgress?.()` when useful work advances, such as after a streamed summary chunk.
+Each call restarts the timeout window, up to a ceiling of 10 windows. Do not report
+keepalives as progress.
+
+Honor `abortSignal` and stop promptly when it aborts. Compaction always receives this
+signal, even when `acceptedHostParams` omits it.
+
+Without `"onProgress"`, your engine gets one timeout window.
+`delegateCompactionToRuntime(params)` reports progress for you.

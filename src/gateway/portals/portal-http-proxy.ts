@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import type {
   IncomingHttpHeaders,
   IncomingMessage,
@@ -9,20 +9,18 @@ import { request as requestHttp } from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { createLoopbackConnectOptions } from "../../infra/loopback-connect.js";
+import { safeEqualSecret } from "../../security/secret-equal.js";
+import { escapeHtml } from "../../shared/html-escape.js";
+import { openClawMascotStyles, renderOpenClawMascot } from "../../shared/openclaw-mascot.js";
+import { openClawWordmarkTextSvg } from "../../shared/openclaw-wordmark.js";
+import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 
 const PORTAL_AUTH_NAME = "openclaw_portal";
-// Browser cookie jars are hostname-scoped, so the stable listener port in the
-// auth cookie name keeps concurrently open portals from replacing each other.
 function portalAuthCookieName(listenPort: number): string {
   return `${PORTAL_AUTH_NAME}_${listenPort}`;
 }
 
-// Cookies are hostname-scoped, not port-scoped. Per-instance prefixes keep cookies
-// from sibling or closed portals out of the current agent-run application.
 const PORTAL_COOKIE_PREFIX = "oc_portal_";
-// The portal URL carries the bearer token in its query, so the browser must never
-// attach it as a Referer. The target controls its own response headers, so this is
-// forced after upstream headers are copied rather than merely defaulted.
 const PORTAL_REFERRER_POLICY = "no-referrer";
 const MAX_WEBSOCKET_RESPONSE_HEADER_BYTES = 64 * 1024;
 const HOP_BY_HOP_HEADERS = new Set([
@@ -52,6 +50,8 @@ type PortalProxyTarget = {
   target: PortalTarget;
   token: string;
   cookieNamespace: string;
+  publicOrigin?: string;
+  partitionedCookies?: boolean;
 };
 
 type PortalAuthorization =
@@ -59,14 +59,7 @@ type PortalAuthorization =
   | { kind: "unauthorized" };
 
 function tokensEqual(candidate: string | undefined, expected: string): boolean {
-  if (!candidate) {
-    return false;
-  }
-  const candidateBytes = Buffer.from(candidate);
-  const expectedBytes = Buffer.from(expected);
-  return (
-    candidateBytes.length === expectedBytes.length && timingSafeEqual(candidateBytes, expectedBytes)
-  );
+  return Boolean(candidate) && safeEqualSecret(candidate, expected);
 }
 
 function readPortalCookie(
@@ -108,7 +101,7 @@ function readTargetCookies(
   return normalized || undefined;
 }
 
-function rewriteTargetCookie(cookie: string, cookieNamespace: string): string | undefined {
+function rewriteTargetCookie(cookie: string, target: PortalProxyTarget): string | undefined {
   const [cookiePair, ...attributes] = cookie.split(";");
   const separator = cookiePair?.indexOf("=") ?? -1;
   if (!cookiePair || separator <= 0) {
@@ -119,8 +112,20 @@ function rewriteTargetCookie(cookie: string, cookieNamespace: string): string | 
     return undefined;
   }
   const retainedAttributes = attributes.filter((attribute) => !/^\s*domain\s*=/iu.test(attribute));
+  if (target.partitionedCookies) {
+    if (!retainedAttributes.some((attribute) => /^\s*samesite\s*=/iu.test(attribute))) {
+      retainedAttributes.push(" SameSite=None");
+    }
+    for (const attribute of ["Secure", "Partitioned"]) {
+      if (
+        !retainedAttributes.some((value) => value.trim().toLowerCase() === attribute.toLowerCase())
+      ) {
+        retainedAttributes.push(` ${attribute}`);
+      }
+    }
+  }
   const suffix = retainedAttributes.length > 0 ? `;${retainedAttributes.join(";")}` : "";
-  return `${portalCookiePrefix(cookieNamespace)}${name}=${cookiePair.slice(separator + 1)}${suffix}`;
+  return `${portalCookiePrefix(target.cookieNamespace)}${name}=${cookiePair.slice(separator + 1)}${suffix}`;
 }
 
 function parsePortalUrl(req: IncomingMessage): URL | undefined {
@@ -137,34 +142,31 @@ function authorizePortalRequest(
 ): PortalAuthorization {
   const url = parsePortalUrl(req);
   const queryToken = url?.searchParams.get(PORTAL_AUTH_NAME) ?? undefined;
-  if (tokensEqual(queryToken, target.token)) {
-    url?.searchParams.delete(PORTAL_AUTH_NAME);
-    return {
-      kind: "authorized",
-      requestPath: `${url?.pathname ?? "/"}${url?.search ?? ""}`,
-      setCookie: true,
-    };
+  const setCookie = tokensEqual(queryToken, target.token);
+  if (
+    !setCookie &&
+    !tokensEqual(readPortalCookie(req.headers.cookie, target.listenPort), target.token)
+  ) {
+    return { kind: "unauthorized" };
   }
-  if (tokensEqual(readPortalCookie(req.headers.cookie, target.listenPort), target.token)) {
-    url?.searchParams.delete(PORTAL_AUTH_NAME);
-    return {
-      kind: "authorized",
-      requestPath: `${url?.pathname ?? "/"}${url?.search ?? ""}`,
-      setCookie: false,
-    };
-  }
-  return { kind: "unauthorized" };
+  url?.searchParams.delete(PORTAL_AUTH_NAME);
+  return {
+    kind: "authorized",
+    requestPath: `${url?.pathname ?? "/"}${url?.search ?? ""}`,
+    setCookie,
+  };
 }
 
 function portalCookie(target: PortalProxyTarget, tls: boolean): string {
-  return `${portalAuthCookieName(target.listenPort)}=${target.token}; HttpOnly; SameSite=Lax; Path=/${tls ? "; Secure" : ""}`;
+  const sameSite = target.partitionedCookies ? "None; Partitioned" : "Lax";
+  return `${portalAuthCookieName(target.listenPort)}=${target.token}; HttpOnly; SameSite=${sameSite}; Path=/${tls ? "; Secure" : ""}`;
 }
 
 function setProxyResponseHeader(
   res: ServerResponse,
   name: string,
   value: string | string[] | number,
-  cookieNamespace: string,
+  target: PortalProxyTarget,
 ): void {
   if (name !== "set-cookie") {
     res.setHeader(name, value);
@@ -175,13 +177,89 @@ function setProxyResponseHeader(
     existing === undefined ? [] : Array.isArray(existing) ? existing : [existing];
   const targetCookies = Array.isArray(value) ? value : [String(value)];
   const rewrittenCookies = targetCookies.flatMap((cookie) => {
-    const rewritten = rewriteTargetCookie(cookie, cookieNamespace);
+    const rewritten = rewriteTargetCookie(cookie, target);
     return rewritten ? [rewritten] : [];
   });
   const cookies = [...existingCookies.map(String), ...rewrittenCookies];
   if (cookies.length > 0) {
     res.setHeader("Set-Cookie", cookies);
   }
+}
+
+const PORTAL_PAGE_STYLES = `:root{color-scheme:light;--bg:#f8f8f8;--text:#353535;--text-strong:#202020;--muted:#5e5e5e;--mascot-ground:radial-gradient(closest-side,rgb(32 32 32/.16),rgb(32 32 32/.06) 60%,transparent);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.55;letter-spacing:-.01em;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}body{margin:0;background:var(--bg)}
+.shell{display:flex;min-height:100svh}.content{position:relative;display:flex;flex-direction:column;flex:1;min-width:0}
+.topbar{display:flex;align-items:flex-start;justify-content:center;padding:14.5px 12px 0}.wordmark{display:block;width:105px;height:32px;color:var(--text-strong)}
+main{position:relative;flex:1;min-height:calc(100svh - 64px)}
+.body{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
+h1{position:relative;margin:0;color:var(--text-strong);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}
+p{margin:6px 0 0;color:var(--muted);font-size:14px;line-height:21px;text-wrap:pretty}
+@media(max-width:768px),(max-width:932px) and (max-height:500px) and (orientation:landscape){.content{padding:0 4px}.body{top:36%;left:24px;right:24px;width:auto;transform:none}h1{font-size:20px;line-height:26px}}
+${openClawMascotStyles({
+  busy: "[data-portal-waiting] .mascot",
+  error: "body:not([data-portal-waiting]) .mascot",
+  phone:
+    "@media(max-width:768px),(max-width:932px) and (max-height:500px) and (orientation:landscape)",
+})}`;
+
+const PORTAL_RECOVERY_SCRIPT = `(() => {
+  const status = document.getElementById("portal-status");
+  let timer, controller, attempts = 0, stopped = false;
+  async function check() {
+    if (controller || stopped) return;
+    clearTimeout(timer);
+    controller = new AbortController();
+    try {
+      const response = await fetch(location.href, {
+        cache: "no-store", credentials: "same-origin", redirect: "manual",
+        headers: { Accept: "text/html" }, signal: controller.signal,
+      });
+      await response.body?.cancel();
+      if (stopped) return;
+      // An app can answer with its own error or redirect; only our waiting page retries.
+      if (response.headers.get("X-OpenClaw-Portal-Status") !== "waiting") {
+        stopped = true;
+        location.reload();
+        return;
+      }
+    } catch {
+      // A failed request does not establish whether the app or its worker is still starting.
+    } finally {
+      controller = undefined;
+      if (!stopped) {
+        if (++attempts === 6) status.textContent = "The app is still unavailable. Check that it’s running on port " + document.body.dataset.portalWaiting + ".";
+        timer = setTimeout(check, Math.min(15000, 1000 * 2 ** Math.min(attempts - 1, 4)));
+      }
+    }
+  }
+  addEventListener("pageshow", () => { if (stopped) { stopped = false; void check(); } });
+  addEventListener("online", check);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) void check(); });
+  addEventListener("pagehide", () => { stopped = true; clearTimeout(timer); controller?.abort(); });
+  timer = setTimeout(check, 1000);
+})();`;
+
+const PORTAL_PAGE_CSP = [
+  "default-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  `style-src 'sha256-${createHash("sha256").update(PORTAL_PAGE_STYLES).digest("base64")}'`,
+  `script-src 'sha256-${createHash("sha256").update(PORTAL_RECOVERY_SCRIPT).digest("base64")}'`,
+  "connect-src 'self'",
+].join("; ");
+
+function portalStatusHtml(targetPort?: number): string {
+  const waiting = targetPort !== undefined;
+  const port = escapeHtml(String(targetPort));
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>${waiting ? "Waiting for app" : "Private portal"}</title><style>${PORTAL_PAGE_STYLES}</style></head>
+<body${waiting ? ` data-portal-waiting="${port}"` : ""}><div class="shell"><div class="content">
+<header class="topbar">${openClawWordmarkTextSvg}</header><main><div class="body">
+<h1>${renderOpenClawMascot("openclaw-mascot-shell")}${waiting ? "Waiting for the app" : "This portal is private"}</h1>
+<p id="portal-status"${waiting ? ' role="status" aria-live="polite"' : ""}>${waiting ? `This page opens as soon as port ${port} answers.` : "Open it from OpenClaw."}</p>
+${waiting ? "<noscript><p>Reload this page after the app starts.</p></noscript>" : ""}
+</div></main></div></div>${waiting ? `<script>${PORTAL_RECOVERY_SCRIPT}</script>` : ""}</body></html>`;
 }
 
 function htmlResponse(
@@ -196,25 +274,17 @@ function htmlResponse(
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", PORTAL_REFERRER_POLICY);
   res.setHeader("Content-Length", String(Buffer.byteLength(html)));
+  res.setHeader("Content-Security-Policy", PORTAL_PAGE_CSP);
   res.end(headOnly ? undefined : html);
 }
 
 function respondPortalUnauthorized(req: IncomingMessage, res: ServerResponse): void {
-  const html =
-    "<!doctype html><meta charset=utf-8><title>Private portal</title>" +
-    "<p>This portal is private. Open it from the OpenClaw Control UI.</p>";
-  htmlResponse(res, 401, html, req.method === "HEAD");
-}
-
-function portalWaitingHtml(targetPort: number): string {
-  return (
-    '<!doctype html><meta charset=utf-8><meta http-equiv="refresh" content="2">' +
-    `<title>Waiting for app</title><p>Waiting for the app on port ${targetPort}…</p>`
-  );
+  htmlResponse(res, 401, portalStatusHtml(), req.method === "HEAD");
 }
 
 function respondPortalWaiting(req: IncomingMessage, res: ServerResponse, targetPort: number): void {
-  htmlResponse(res, 502, portalWaitingHtml(targetPort), req.method === "HEAD");
+  res.setHeader("X-OpenClaw-Portal-Status", "waiting");
+  htmlResponse(res, 502, portalStatusHtml(targetPort), req.method === "HEAD");
 }
 
 async function connectPortalTarget(target: PortalTarget): Promise<Duplex> {
@@ -235,15 +305,39 @@ function connectionHeaderTokens(headers: IncomingHttpHeaders): Set<string> {
   );
 }
 
-function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): OutgoingHttpHeaders {
+function proxyHeaders(
+  headers: IncomingHttpHeaders,
+  cookieNamespace?: string,
+  identityHeaders?: readonly string[],
+): OutgoingHttpHeaders {
   const result: OutgoingHttpHeaders = {};
   const connectionTokens = connectionHeaderTokens(headers);
+  const configuredIdentityHeaders = new Set(
+    identityHeaders?.map((name) => name.trim().toLowerCase()),
+  );
   for (const [name, value] of Object.entries(headers)) {
     const normalized = name.toLowerCase();
     if (
       value === undefined ||
+      normalized === "x-openclaw-gateway-authorization" ||
       HOP_BY_HOP_HEADERS.has(normalized) ||
       connectionTokens.has(normalized)
+    ) {
+      continue;
+    }
+    if (
+      cookieNamespace !== undefined &&
+      (normalized === "forwarded" ||
+        normalized === "x-real-ip" ||
+        normalized === "remote-user" ||
+        normalized === "x-remote-user" ||
+        normalized === "x-occ-identity" ||
+        normalized === "x-occ-browser-key" ||
+        normalized === "x-openclaw-scopes" ||
+        configuredIdentityHeaders.has(normalized) ||
+        normalized.startsWith("x-forwarded-") ||
+        normalized.startsWith("tailscale-") ||
+        normalized.startsWith("cf-access-"))
     ) {
       continue;
     }
@@ -257,8 +351,6 @@ function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): O
       }
       continue;
     }
-    // A referrer that still carries the bearer query would hand the target the
-    // credential it is being kept away from; drop it rather than forward it.
     if (normalized === "referer" && String(value).includes(`${PORTAL_AUTH_NAME}=`)) {
       continue;
     }
@@ -267,12 +359,64 @@ function proxyHeaders(headers: IncomingHttpHeaders, cookieNamespace?: string): O
   return result;
 }
 
-/** Proxies one authorized portal request to its local or worker target. */
+function targetRequestHeaders(
+  req: IncomingMessage,
+  target: PortalProxyTarget,
+  tls: boolean,
+  identityHeaders?: readonly string[],
+): OutgoingHttpHeaders {
+  const headers = proxyHeaders(req.headers, target.cookieNamespace, identityHeaders);
+  const publicUrl = target.publicOrigin ? new URL(target.publicOrigin) : undefined;
+  const targetPort = target.target.kind === "local" ? target.target.port : target.target.remotePort;
+  headers.host = `localhost:${targetPort}`;
+  headers["x-forwarded-for"] = req.socket.remoteAddress ?? "";
+  headers["x-forwarded-proto"] = tls ? "https" : "http";
+  const publicHost = publicUrl?.host ?? req.headers.host;
+  if (publicHost) {
+    headers["x-forwarded-host"] = publicHost;
+  }
+  return headers;
+}
+
+function portalRedirect(
+  location: string,
+  req: IncomingMessage,
+  target: PortalProxyTarget,
+  tls: boolean,
+): string {
+  if (!/^https?:\/\//iu.test(location) && !location.startsWith("//")) {
+    return location;
+  }
+  const origin = target.publicOrigin ?? `${tls ? "https" : "http"}://${req.headers.host}`;
+  try {
+    const destination = new URL(location, origin);
+    const targetPort =
+      target.target.kind === "local" ? target.target.port : target.target.remotePort;
+    const port = Number(destination.port || (destination.protocol === "https:" ? 443 : 80));
+    if (
+      !["localhost", "127.0.0.1", "[::1]"].includes(destination.hostname) ||
+      port !== targetPort ||
+      destination.username ||
+      destination.password
+    ) {
+      return location;
+    }
+    const published = new URL(origin);
+    destination.protocol = published.protocol;
+    destination.host = published.host;
+    destination.port = published.port;
+    return destination.href;
+  } catch {
+    return location;
+  }
+}
+
 export function handlePortalProxyRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
   target: PortalProxyTarget;
   tls: boolean;
+  identityHeaders?: readonly string[];
 }): void {
   const { req, res, target, tls } = params;
   const authorization = authorizePortalRequest(req, target);
@@ -284,15 +428,8 @@ export function handlePortalProxyRequest(params: {
     res.setHeader("Set-Cookie", portalCookie(target, tls));
   }
 
-  const headers = proxyHeaders(req.headers, target.cookieNamespace);
-  const originalHost = req.headers.host;
+  const headers = targetRequestHeaders(req, target, tls, params.identityHeaders);
   const targetPort = target.target.kind === "local" ? target.target.port : target.target.remotePort;
-  headers.host = `localhost:${targetPort}`;
-  headers["x-forwarded-for"] = req.socket.remoteAddress ?? "";
-  headers["x-forwarded-proto"] = tls ? "https" : "http";
-  if (originalHost) {
-    headers["x-forwarded-host"] = originalHost;
-  }
   void connectPortalTarget(target.target).then(
     (targetSocket) => {
       if (req.aborted || res.destroyed) {
@@ -310,16 +447,16 @@ export function handlePortalProxyRequest(params: {
       proxyReq.once("response", (proxyRes) => {
         for (const [name, value] of Object.entries(proxyHeaders(proxyRes.headers))) {
           if (value !== undefined) {
-            setProxyResponseHeader(res, name, value, target.cookieNamespace);
+            const forwarded =
+              name === "location" && typeof value === "string"
+                ? portalRedirect(value, req, target, tls)
+                : value;
+            setProxyResponseHeader(res, name, forwarded, target);
           }
         }
-        // Overwrite, never default: a target answering with `unsafe-url` would otherwise
-        // send the token-bearing portal URL to every third-party origin it references.
         res.setHeader("Referrer-Policy", PORTAL_REFERRER_POLICY);
         res.statusCode = proxyRes.statusCode ?? 502;
         proxyRes.once("error", () => res.destroy());
-        // Streaming apps may wait for the client's open event before producing data.
-        // Preserve the upstream header boundary instead of waiting for the first chunk.
         res.flushHeaders();
         proxyRes.pipe(res);
       });
@@ -335,7 +472,6 @@ export function handlePortalProxyRequest(params: {
           respondPortalWaiting(req, res, targetPort);
         }
       });
-      // A browser can leave after its request body ended (for example during SSE).
       res.once("close", () => proxyReq.destroy());
       req.pipe(proxyReq);
     },
@@ -349,63 +485,52 @@ export function handlePortalProxyRequest(params: {
 
 function websocketHeaders(
   req: IncomingMessage,
-  targetPort: number,
-  cookieNamespace: string,
+  target: PortalProxyTarget,
+  tls: boolean,
   requestPath: string,
+  identityHeaders?: readonly string[],
 ): string {
   const lines = [`${req.method ?? "GET"} ${requestPath} HTTP/1.1`];
-  for (const [name, value] of Object.entries(req.headers)) {
-    const normalized = name.toLowerCase();
-    if (
-      value === undefined ||
-      normalized === "host" ||
-      (HOP_BY_HOP_HEADERS.has(normalized) &&
-        normalized !== "connection" &&
-        normalized !== "upgrade")
-    ) {
-      continue;
-    }
-    if (normalized === "cookie") {
-      const cookie = readTargetCookies(
-        Array.isArray(value) ? value.join("; ") : value,
-        cookieNamespace,
-      );
-      if (cookie) {
-        lines.push(`cookie: ${cookie}`);
-      }
-      continue;
-    }
-    if (normalized === "referer" && String(value).includes(`${PORTAL_AUTH_NAME}=`)) {
+  const headers = targetRequestHeaders(req, target, tls, identityHeaders);
+  headers.connection = "Upgrade";
+  headers.upgrade = req.headers.upgrade;
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) {
       continue;
     }
     for (const item of Array.isArray(value) ? value : [value]) {
-      lines.push(`${normalized}: ${item}`);
+      lines.push(`${name}: ${item}`);
     }
   }
-  lines.push(`host: localhost:${targetPort}`, "", "");
+  lines.push("", "");
   return lines.join("\r\n");
 }
 
 function rejectPortalUpgrade(socket: Duplex): void {
-  socket.end(
-    "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain; charset=utf-8\r\n" +
-      "Content-Length: 12\r\nConnection: close\r\n\r\nUnauthorized",
-  );
+  rejectWebSocketUpgrade(socket, {
+    status: 401,
+    body: { contentType: "text/plain; charset=utf-8", text: "Unauthorized" },
+  });
 }
 
 function respondUpgradeWaiting(socket: Duplex, targetPort: number): void {
-  const html = portalWaitingHtml(targetPort);
-  socket.end(
-    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\n" +
-      `Cache-Control: no-store\r\nReferrer-Policy: ${PORTAL_REFERRER_POLICY}\r\n` +
-      `Content-Length: ${Buffer.byteLength(html)}\r\nConnection: close\r\n\r\n${html}`,
-  );
+  rejectWebSocketUpgrade(socket, {
+    status: 502,
+    body: { contentType: "text/html; charset=utf-8", text: portalStatusHtml(targetPort) },
+    headers: {
+      "Cache-Control": "no-store",
+      "Referrer-Policy": PORTAL_REFERRER_POLICY,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": PORTAL_PAGE_CSP,
+      "X-OpenClaw-Portal-Status": "waiting",
+    },
+  });
 }
 
 function forwardWebSocketResponse(
   targetSocket: Duplex,
   browserSocket: Duplex,
-  cookieNamespace: string,
+  target: PortalProxyTarget,
   onResponse: () => void,
 ): void {
   let pending = Buffer.alloc(0);
@@ -427,7 +552,7 @@ function forwardWebSocketResponse(
       if (separator <= 0 || line.slice(0, separator).trim().toLowerCase() !== "set-cookie") {
         return [line];
       }
-      const rewritten = rewriteTargetCookie(line.slice(separator + 1).trimStart(), cookieNamespace);
+      const rewritten = rewriteTargetCookie(line.slice(separator + 1).trimStart(), target);
       return rewritten ? [`${line.slice(0, separator)}: ${rewritten}`] : [];
     });
     onResponse();
@@ -441,16 +566,16 @@ function forwardWebSocketResponse(
   targetSocket.on("data", onData);
 }
 
-/** Splices an authorized portal WebSocket upgrade into its local or worker target. */
 export function handlePortalProxyUpgrade(params: {
   req: IncomingMessage;
   socket: Duplex;
   head: Buffer;
   target: PortalProxyTarget;
   upgradedSockets: Set<Duplex>;
+  tls: boolean;
+  identityHeaders?: readonly string[];
 }): void {
-  const { req, socket, head, target, upgradedSockets } = params;
-  // Node releases socket errors on upgrade; own them before replies or worker attachment.
+  const { req, socket, head, target, upgradedSockets, tls } = params;
   socket.once("error", () => socket.destroy());
   const authorization = authorizePortalRequest(req, target);
   if (authorization.kind !== "authorized") {
@@ -485,11 +610,11 @@ export function handlePortalProxyUpgrade(params: {
     targetSocket.once("end", closeUpgrade);
     targetSocket.once("error", closeUpgrade);
     const spliceUpgrade = () => {
-      forwardWebSocketResponse(targetSocket, socket, target.cookieNamespace, () => {
+      forwardWebSocketResponse(targetSocket, socket, target, () => {
         responseStarted = true;
       });
       targetSocket.write(
-        websocketHeaders(req, targetPort, target.cookieNamespace, authorization.requestPath),
+        websocketHeaders(req, target, tls, authorization.requestPath, params.identityHeaders),
       );
       if (head.length > 0) {
         targetSocket.write(head);

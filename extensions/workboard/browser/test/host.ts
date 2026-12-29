@@ -86,10 +86,26 @@ export function createWorkboardTestHost() {
         `/${id}${path?.length ? `/${path.join("/")}` : params?.boardId ? `/${params.boardId}` : ""}`,
     },
     components: {
+      resolveAppearanceColor: vi.fn(() => ""),
       mountDialog: () => {
         throw new Error("This test did not install DOM components");
       },
       mountAgentPicker: () => {
+        throw new Error("This test did not install DOM components");
+      },
+      mountSelectPicker: () => {
+        throw new Error("This test did not install DOM components");
+      },
+      mountAgentAvatar: () => {
+        throw new Error("This test did not install DOM components");
+      },
+      mountAppearancePicker: () => {
+        throw new Error("This test did not install DOM components");
+      },
+      mountAppearanceGlyph: () => {
+        throw new Error("This test did not install DOM components");
+      },
+      mountSessionSummary: () => {
         throw new Error("This test did not install DOM components");
       },
       mountDashboard: () => {
@@ -97,13 +113,20 @@ export function createWorkboardTestHost() {
       },
     },
     ui: {
+      showToast: vi.fn(),
       invalidate: vi.fn(),
       registerPage: register("page"),
       registerNavigation: register("navigation"),
+      pinNavigation: vi.fn(),
+      unpinNavigation: vi.fn(),
+      isNavigationPinned: vi.fn(() => false),
       registerPanel: register("panel"),
+      openPanel: vi.fn(),
       registerAction: register("action"),
       registerAccessory: register("accessory"),
       registerWidget: register("widget"),
+      registerInlineView: register("inline"),
+      registerNoticeView: register("notice"),
       registerReplacement: register("replacement"),
       selectReplacement: vi.fn(),
     },

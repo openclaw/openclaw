@@ -6,24 +6,18 @@ read_when:
 title: "Zalo personal plugin"
 ---
 
-The zalouser plugin adds unofficial Zalo Personal support to OpenClaw. It uses
-native `zca-js` to automate a normal Zalo user account. No external
-`zca`/`openzca` CLI binary is required.
+The zalouser plugin adds unofficial Zalo Personal support to OpenClaw. It
+automates a normal Zalo user account and needs no external CLI.
 
 <Warning>
 Unofficial automation may lead to account suspension or ban. Use at your own risk.
 </Warning>
 
-## Naming
+<a id="naming" />
 
-Channel id is `zalouser` to make it explicit this automates a **personal Zalo
-user account** (unofficial). The separate `zalo` channel id is the official,
-bundled Zalo Bot/webhook integration - see [Zalo](/channels/zalo).
+For the official Zalo Bot integration, use the separate [Zalo](/channels/zalo) channel.
 
-## Where it runs
-
-This plugin runs **inside the Gateway process**. For a remote Gateway,
-install/configure it on that host, then restart the Gateway.
+<a id="where-it-runs" />
 
 ## Install
 
@@ -33,19 +27,18 @@ install/configure it on that host, then restart the Gateway.
 openclaw plugins install @openclaw/zalouser
 ```
 
-Use the bare package to follow the current official release tag; pin an exact
-version only when you need a reproducible install. Restart the Gateway
-afterwards.
+With a remote Gateway, install it on that host. Check the result with
+[Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
 ### From a local folder (dev)
 
 ```bash
-PLUGIN_SRC=./path/to/local/zalouser-plugin
-openclaw plugins install "$PLUGIN_SRC"
-cd "$PLUGIN_SRC" && pnpm install
+cd ./path/to/local/zalouser-plugin
+pnpm install
+openclaw plugins install --link .
 ```
 
-Restart the Gateway afterwards.
+After subsequent source or manifest edits, run `openclaw plugins reload zalouser`.
 
 ## Config
 
@@ -85,8 +78,7 @@ Tool name: `zalouser`
 
 Actions: `send`, `image`, `link`, `friends`, `groups`, `me`, `status`
 
-Channel message actions (not the agent tool) also support `react` for message
-reactions.
+Channel message actions also support `react` for reactions; the agent tool does not.
 
 ## Related
 

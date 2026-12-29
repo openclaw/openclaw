@@ -1,9 +1,10 @@
-import { resolveEmbeddedAgentSessionProgressState } from "../../agents/embedded-agent-runner/runs.js";
 import {
   getLatestLiveSubagentRunByChildSessionKey,
   isSubagentRunLive,
   isSubagentRunQueued,
+  listActiveSubagentSessionKeys,
 } from "../../agents/subagents/registry/subagent-registry-read.js";
+import { getSubagentRunRuntimeKey } from "../../agents/subagents/registry/subagent-run-generation.js";
 import { isSwarmRunWaitingForCapacity } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { isAgentRunWaitingForCapacity } from "../../infra/agent-run-capacity-wait.js";
 import {
@@ -11,62 +12,140 @@ import {
   buildProjectedAgentRunIndex,
   type ProjectedAgentRunIndex,
 } from "../../infra/agent-run-registry.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
-import type { GatewayRequestContext } from "./types.js";
+import {
+  listActiveSessionRunIds,
+  listActiveSessionRunKeys,
+} from "../../sessions/session-controller.queries.js";
+import {
+  getRpcSourceProjectSessionActive,
+  isRpcSourceWaitingForTurn,
+  listRpcSourceEntries,
+  listRpcSourceEntriesForOwners,
+  listRpcSourceEntriesForTarget,
+  resolveRpcSourceSessionProgressState,
+  type RpcSourceRef,
+} from "../../sessions/session-controller.rpc-sources.js";
+import {
+  findSessionControllerEntries,
+  hasReplyOperationExecutionStarted,
+  type SessionControllerEntry,
+} from "../../sessions/session-controller.state.js";
+import { chatRunBelongsToAgent, resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
+import {
+  captureGatewayScopeMatcher,
+  captureRuntimeSessionTarget,
+  type SessionRuntimeScope,
+} from "../session-runtime-scope.js";
+import type {
+  VisibleActiveSessionRunProjector,
+  VisibleActiveSessionRunSelection,
+  VisibleActiveSessionRunState,
+} from "./shared-types.js";
 
-/** Active-run matcher including hidden remote lifecycle projections. */
+export type { VisibleActiveSessionRunProjector } from "./shared-types.js";
+
 type TrackedActiveSessionRun = {
   runId: string;
-  sessionKey?: string;
-  sessionId?: string;
-  agentId?: string;
+  owner: SessionControllerEntry;
   terminalPersistence?: boolean;
+  progress?: "queued" | "running";
 };
 
-type VisibleActiveSessionRunState = {
-  active: boolean;
-  /** Complete exact active set. Omitted when another active owner exposes only liveness. */
-  runIds?: string[];
-  status?: "queued";
-};
-
-function collectTrackedActiveSessionRuns(
-  context: Partial<Pick<GatewayRequestContext, "chatAbortControllers">>,
-  includeTerminalPersistence = false,
-): TrackedActiveSessionRun[] {
-  const runs: TrackedActiveSessionRun[] = [];
-  if (!(context.chatAbortControllers instanceof Map)) {
-    return runs;
-  }
-  for (const [runId, active] of context.chatAbortControllers) {
+function forEachTrackedActiveSessionRun(
+  params: {
+    includeTerminalPersistence?: boolean;
+    captured?: Iterable<readonly [string, RpcSourceRef]>;
+    matchesGateway: (input: RpcSourceRef["input"]) => boolean;
+    trackedRpcSourceRefs?: RpcSourceRef[];
+  },
+  onEligible: (
+    runId: string,
+    ref: RpcSourceRef,
+    progress: "queued" | "running" | undefined,
+    terminalPersistence: boolean,
+  ) => void,
+): void {
+  const includeTerminalPersistence = params.includeTerminalPersistence ?? false;
+  for (const [runId, ref] of params.captured ?? listRpcSourceEntries()) {
+    if (!params.matchesGateway(ref.input)) {
+      continue;
+    }
+    params.trackedRpcSourceRefs?.push(ref);
+    const active = ref.adapter;
     const terminalPersistence =
       includeTerminalPersistence &&
-      active.projectSessionActive === false &&
+      getRpcSourceProjectSessionActive(ref) === false &&
       active.projectSessionTerminalPending === true;
-    if (
-      (active.projectSessionActive !== false || terminalPersistence) &&
-      active.controlUiVisible !== false
-    ) {
-      const sessionKey = active.sessionKey?.trim();
-      const sessionId = active.sessionId?.trim();
-      if (!sessionKey && !sessionId) {
-        continue;
-      }
-      runs.push({
-        runId,
-        ...(sessionKey ? { sessionKey } : {}),
-        ...(sessionId ? { sessionId } : {}),
-        agentId: typeof active.agentId === "string" ? normalizeAgentId(active.agentId) : undefined,
-        ...(terminalPersistence ? { terminalPersistence: true } : {}),
-      });
+    const progress = resolveRpcSourceSessionProgressState(ref);
+    if ((progress || terminalPersistence) && active.controlUiVisible !== false) {
+      onEligible(runId, ref, progress, terminalPersistence);
     }
   }
+}
+
+function collectTrackedActiveSessionRuns(
+  includeTerminalPersistence = false,
+  captured?: Iterable<readonly [string, RpcSourceRef]>,
+  matchesGateway = captureGatewayScopeMatcher(
+    getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+  ),
+  trackedRpcSourceRefs?: RpcSourceRef[],
+): TrackedActiveSessionRun[] {
+  const runs: TrackedActiveSessionRun[] = [];
+  forEachTrackedActiveSessionRun(
+    {
+      includeTerminalPersistence,
+      captured,
+      matchesGateway,
+      trackedRpcSourceRefs,
+    },
+    (runId, ref, progress, terminalPersistence) => {
+      runs.push({
+        runId,
+        owner: ref.input.mailbox.owner,
+        ...(progress ? { progress } : {}),
+        ...(terminalPersistence ? { terminalPersistence: true } : {}),
+      });
+    },
+  );
   return runs;
 }
 
+function findChatOwners(params: VisibleActiveSessionRunSelection): SessionControllerEntry[] {
+  const agentId =
+    params.agentId ??
+    parseAgentSessionKey(params.canonicalKey)?.agentId ??
+    parseAgentSessionKey(params.requestedKey)?.agentId ??
+    params.defaultAgentId;
+  if (params.storePath !== undefined) {
+    const chat = captureRuntimeSessionTarget(
+      { storePath: params.storePath, physicalPaths: params.physicalPaths },
+      {
+        sessionKey: params.canonicalKey,
+        aliases: params.requestedKey === params.canonicalKey ? undefined : [params.requestedKey],
+        agentId,
+      },
+    );
+    return findSessionControllerEntries(chat.sessionKey, chat);
+  }
+  return [
+    ...new Set(
+      [params.canonicalKey, params.requestedKey].flatMap((key) =>
+        findSessionControllerEntries(key),
+      ),
+    ),
+  ].filter(
+    (entry) =>
+      !agentId ||
+      !entry.target?.agentId ||
+      normalizeAgentId(entry.target.agentId) === normalizeAgentId(agentId),
+  );
+}
+
 function isTrackedActiveSessionRunForKey(
-  active: Pick<TrackedActiveSessionRun, "sessionKey" | "agentId">,
+  active: { sessionKey?: string; agentId?: string },
   key: string,
   agentId?: string,
   defaultAgentId?: string,
@@ -82,138 +161,84 @@ function isTrackedActiveSessionRunForKey(
   if (!requestedAgentId) {
     return false;
   }
-  const activeAgentId = resolveChatRunOwnerAgentId({
-    agentId: active.agentId,
-    sessionKey: active.sessionKey,
-    defaultAgentId,
-  });
-  return activeAgentId
-    ? normalizeAgentId(activeAgentId) === normalizeAgentId(requestedAgentId)
-    : false;
+  return chatRunBelongsToAgent(
+    { agentId: active.agentId, sessionKey: active.sessionKey, defaultAgentId },
+    requestedAgentId,
+  );
 }
 
-function isTrackedActiveSessionRunForSessionId(
-  active: TrackedActiveSessionRun,
-  sessionId: string,
-  agentId?: string,
-  defaultAgentId?: string,
+export function hasRegisteredChatRunForSessionKey(
+  params: SessionRuntimeScope & {
+    sessionKey: string;
+    agentId: string | undefined;
+    defaultAgentId?: string;
+  },
 ): boolean {
-  if (active.sessionId !== sessionId) {
-    return false;
-  }
-  const requestedAgentId = agentId ?? defaultAgentId;
-  if (!requestedAgentId) {
-    return false;
-  }
-  return (
-    resolveChatRunOwnerAgentId({
-      agentId: active.agentId,
-      sessionKey: active.sessionKey,
-      defaultAgentId,
-    }) === normalizeAgentId(requestedAgentId)
-  );
+  const matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext);
+  const chat = captureRuntimeSessionTarget(params, {
+    sessionKey: params.sessionKey,
+    agentId: params.agentId ?? params.defaultAgentId,
+  });
+  return listRpcSourceEntriesForTarget(chat).some(([, source]) => matchesGateway(source.input));
 }
 
-export function hasRegisteredChatRunForSessionKey(params: {
-  context: Partial<Pick<GatewayRequestContext, "chatAbortControllers">>;
-  sessionKey: string;
-  agentId: string | undefined;
-  defaultAgentId?: string;
-}): boolean {
-  const controllers = params.context.chatAbortControllers;
-  return (
-    controllers instanceof Map &&
-    [...controllers.values()].some((active) =>
-      isTrackedActiveSessionRunForKey(
-        active,
-        params.sessionKey,
-        params.agentId,
-        params.defaultAgentId,
-      ),
-    )
-  );
-}
-
-/** Returns true when either requested or canonical session key has a visible active run. */
-export function hasTrackedActiveSessionRun(params: {
-  context: Partial<Pick<GatewayRequestContext, "chatAbortControllers">>;
-  requestedKey: string;
-  canonicalKey: string;
-  agentId?: string;
-  defaultAgentId?: string;
-  excludeRunIds?: ReadonlySet<string>;
-}): boolean {
-  const activeRuns = collectTrackedActiveSessionRuns(params.context);
-  return activeRuns.some(
-    (active) =>
-      !params.excludeRunIds?.has(active.runId) &&
-      (isTrackedActiveSessionRunForKey(
-        active,
-        params.canonicalKey,
-        params.agentId,
-        params.defaultAgentId,
-      ) ||
-        isTrackedActiveSessionRunForKey(
-          active,
-          params.requestedKey,
-          params.agentId,
-          params.defaultAgentId,
-        )),
-  );
-}
-
-export function resolveVisibleActiveSessionRunState(params: {
-  context: Partial<Pick<GatewayRequestContext, "chatAbortControllers">>;
-  requestedKey: string;
-  canonicalKey: string;
-  sessionId?: string;
-  agentId?: string;
-  defaultAgentId?: string;
-  trackedActiveRuns?: readonly TrackedActiveSessionRun[];
-  projectedAgentRunIndex?: ProjectedAgentRunIndex;
-  includeTerminalPersistence?: boolean;
-}): VisibleActiveSessionRunState {
+export function resolveVisibleActiveSessionRunState(
+  params: VisibleActiveSessionRunSelection & {
+    trackedActiveRuns?: readonly TrackedActiveSessionRun[];
+    trackedRpcSourceRefs?: readonly RpcSourceRef[];
+    projectedAgentRunIndex?: ProjectedAgentRunIndex;
+    includeTerminalPersistence?: boolean;
+  },
+  matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext),
+  owners = findChatOwners(params),
+): VisibleActiveSessionRunState {
+  const { canonicalKey, requestedKey, defaultAgentId } = params;
   const sessionId = params.sessionId?.trim();
   const resolvedAgentId =
     params.agentId ??
-    parseAgentSessionKey(params.canonicalKey)?.agentId ??
-    parseAgentSessionKey(params.requestedKey)?.agentId;
-  const matchesRequestedSession = (active: TrackedActiveSessionRun) =>
-    isTrackedActiveSessionRunForKey(
-      active,
-      params.canonicalKey,
-      resolvedAgentId,
-      params.defaultAgentId,
-    ) ||
-    isTrackedActiveSessionRunForKey(
-      active,
-      params.requestedKey,
-      resolvedAgentId,
-      params.defaultAgentId,
-    ) ||
-    (sessionId !== undefined &&
-      isTrackedActiveSessionRunForSessionId(
-        active,
-        sessionId,
-        resolvedAgentId,
-        params.defaultAgentId,
-      ));
-  const matchingTrackedRuns = (
+    parseAgentSessionKey(canonicalKey)?.agentId ??
+    parseAgentSessionKey(requestedKey)?.agentId;
+  const ownerRpcSources =
+    params.trackedActiveRuns !== undefined || owners.length === 0
+      ? undefined
+      : listRpcSourceEntriesForOwners(owners);
+  const trackedRuns =
     params.trackedActiveRuns ??
-    collectTrackedActiveSessionRuns(params.context, params.includeTerminalPersistence)
-  ).filter(matchesRequestedSession);
-  const hasTerminalPersistence = matchingTrackedRuns.some((active) => active.terminalPersistence);
-  const runIds = matchingTrackedRuns
-    .filter((active) => !active.terminalPersistence)
-    .map((active) => active.runId);
-  const directSubagent = getLatestLiveSubagentRunByChildSessionKey(params.canonicalKey);
+    (ownerRpcSources && ownerRpcSources.length > 0
+      ? collectTrackedActiveSessionRuns(
+          params.includeTerminalPersistence,
+          ownerRpcSources,
+          matchesGateway,
+        )
+      : []);
+  const runIds: string[] = [];
+  let hasTerminalPersistence = false;
+  let trackedRunning = false;
+  let trackedQueued = false;
+  for (const active of trackedRuns) {
+    if (!owners.includes(active.owner)) {
+      continue;
+    }
+    if (active.terminalPersistence) {
+      hasTerminalPersistence = true;
+    } else {
+      runIds.push(active.runId);
+    }
+    trackedRunning ||= active.progress === "running" && !isAgentRunWaitingForCapacity(active.runId);
+    trackedQueued ||= active.progress === "queued";
+  }
+  const directSubagent = getLatestLiveSubagentRunByChildSessionKey(
+    canonicalKey,
+    undefined,
+    resolvedAgentId,
+  );
   const matchesDirectSubagentSession = Boolean(
     directSubagent &&
     isTrackedActiveSessionRunForKey(
       { sessionKey: directSubagent.childSessionKey },
-      params.canonicalKey,
+      canonicalKey,
       resolvedAgentId,
-      params.defaultAgentId,
+      defaultAgentId,
     ),
   );
   const hasLiveSubagent = matchesDirectSubagentSession && isSubagentRunLive(directSubagent);
@@ -231,27 +256,52 @@ export function resolveVisibleActiveSessionRunState(params: {
     (isAgentRunWaitingForCapacity(directSubagent.runId) ||
       isSwarmRunWaitingForCapacity(
         directSubagent.schedulerSlotId ?? directSubagent.runId,
-        directSubagent,
+        getSubagentRunRuntimeKey(directSubagent),
       ));
   const projectedRunState = resolveProjectedAgentRunProgressState({
-    sessionKeys: [params.requestedKey, params.canonicalKey],
-    ...(sessionId ? { sessionId } : {}),
-    ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-    ...(params.defaultAgentId ? { defaultAgentId: params.defaultAgentId } : {}),
-    ...(params.projectedAgentRunIndex ? { index: params.projectedAgentRunIndex } : {}),
+    sessionKeys: [requestedKey, canonicalKey],
+    sessionId: sessionId || undefined,
+    agentId: resolvedAgentId || undefined,
+    defaultAgentId: defaultAgentId || undefined,
+    index: params.projectedAgentRunIndex,
   });
+  const localOperations = owners.flatMap((entry) =>
+    entry.active &&
+    matchesGateway(entry.active) &&
+    entry.attachment?.projectSessionActive !== false &&
+    !entry.active.result
+      ? [entry.active]
+      : [],
+  );
+  const representedLocally =
+    localOperations.length > 0 &&
+    (
+      params.trackedRpcSourceRefs ??
+      (ownerRpcSources ?? listRpcSourceEntriesForOwners(owners)).map(([, ref]) => ref)
+    ).some((ref) => {
+      const operation = ref.input.claim?.operation;
+      return operation !== undefined && localOperations.some((local) => local === operation);
+    });
   const embeddedRunState =
-    sessionId === undefined
+    localOperations.length === 0 || representedLocally
       ? undefined
-      : resolveEmbeddedAgentSessionProgressState(sessionId, {
-          agentId: resolvedAgentId,
-          defaultAgentId: params.defaultAgentId,
-        });
-  // Connection, worker-lifecycle, and embedded registries are independent owners.
-  // Settlement in one must not hide live work owned by another.
+      : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
+        ? "queued"
+        : "running";
+  const quietOwnerRunning =
+    trackedQueued &&
+    owners.some(
+      (entry) =>
+        entry.active &&
+        !entry.active.result &&
+        matchesGateway(entry.active) &&
+        entry.attachment?.projectSessionActive === false &&
+        hasReplyOperationExecutionStarted(entry.active),
+    );
   const running =
+    quietOwnerRunning ||
     ((hasLiveSubagent || hasQueuedSubagent) && !subagentCapacityWait) ||
-    matchingTrackedRuns.some((active) => !isAgentRunWaitingForCapacity(active.runId)) ||
+    trackedRunning ||
     projectedRunState === "running" ||
     embeddedRunState === "running";
   const active =
@@ -260,8 +310,6 @@ export function resolveVisibleActiveSessionRunState(params: {
     runIds.length > 0 ||
     embeddedRunState === "queued" ||
     projectedRunState === "queued";
-  // Terminal persistence is history visibility, not operational run identity.
-  // Omit the exact set until the persisted terminal projection releases it.
   const identitiesComplete =
     projectedRunState !== "running" &&
     projectedRunState !== "queued" &&
@@ -272,7 +320,9 @@ export function resolveVisibleActiveSessionRunState(params: {
     ...(identitiesComplete ? { runIds: runIds.toSorted() } : {}),
     ...(active &&
     !running &&
-    (subagentCapacityWait ||
+    (embeddedRunState === "queued" ||
+      subagentCapacityWait ||
+      trackedQueued ||
       projectedRunState === "queued" ||
       projectedRunState === "capacity-wait")
       ? { status: "queued" as const }
@@ -280,41 +330,126 @@ export function resolveVisibleActiveSessionRunState(params: {
   };
 }
 
-/** Request-scoped index; candidate selection must not rescan all controllers per row. */
-export function createVisibleActiveSessionRunProjector(
-  context: Partial<Pick<GatewayRequestContext, "chatAbortControllers">>,
+export function createSessionMessageCutRunProjector(
+  resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
 ) {
-  const byKey = new Map<string, TrackedActiveSessionRun[]>();
-  const byId = new Map<string, TrackedActiveSessionRun[]>();
-  for (const run of collectTrackedActiveSessionRuns(context)) {
-    for (const [index, key] of [
-      [byKey, run.sessionKey],
-      [byId, run.sessionId],
-    ] as const) {
-      if (key) {
-        const entries = index.get(key) ?? [];
-        entries.push(run);
-        index.set(key, entries);
-      }
+  return createVisibleActiveSessionRunProjector(
+    undefined,
+    listRpcSourceEntries().filter(([, source]) => !isRpcSourceWaitingForTurn(source)),
+    resolveGatewayContext,
+  );
+}
+
+export function createVisibleActiveSessionRunProjector(
+  projectedAgentRunIndex = buildProjectedAgentRunIndex(),
+  captured?: Iterable<readonly [string, RpcSourceRef]>,
+  resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+  physicalPaths?: (locator: string, agentId?: string) => readonly string[],
+) {
+  const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
+  const trackedRpcSourceRefs: RpcSourceRef[] = [];
+  const byOwner = new Map<SessionControllerEntry, TrackedActiveSessionRun[]>();
+  const ownerRefsByOwner = new Map<SessionControllerEntry, RpcSourceRef[]>();
+  if (captured !== undefined) {
+    for (const run of collectTrackedActiveSessionRuns(
+      false,
+      captured,
+      matchesGateway,
+      trackedRpcSourceRefs,
+    )) {
+      const runs = byOwner.get(run.owner) ?? [];
+      runs.push(run);
+      byOwner.set(run.owner, runs);
     }
   }
-  const projectedAgentRunIndex = buildProjectedAgentRunIndex();
-  return (
-    params: Omit<
-      Parameters<typeof resolveVisibleActiveSessionRunState>[0],
-      "context" | "trackedActiveRuns" | "projectedAgentRunIndex" | "includeTerminalPersistence"
-    >,
-  ) =>
-    resolveVisibleActiveSessionRunState({
-      ...params,
-      context,
-      projectedAgentRunIndex,
-      trackedActiveRuns: [
-        ...new Set([
-          ...(byKey.get(params.canonicalKey) ?? []),
-          ...(byKey.get(params.requestedKey) ?? []),
-          ...(byId.get(params.sessionId?.trim() ?? "") ?? []),
-        ]),
-      ],
-    });
+  const readOwnerState = (owner: SessionControllerEntry) => {
+    let runs = byOwner.get(owner);
+    if (runs !== undefined) {
+      return { runs, refs: ownerRefsByOwner.get(owner) ?? [] };
+    }
+    if (captured !== undefined) {
+      return { runs: [], refs: ownerRefsByOwner.get(owner) ?? [] };
+    }
+    const refs: RpcSourceRef[] = [];
+    const ownerSources = listRpcSourceEntriesForOwners([owner]);
+    runs =
+      ownerSources.length > 0
+        ? collectTrackedActiveSessionRuns(false, ownerSources, matchesGateway, refs)
+        : [];
+    byOwner.set(owner, runs);
+    ownerRefsByOwner.set(owner, refs);
+    return { runs, refs };
+  };
+  const project: VisibleActiveSessionRunProjector = (params) => {
+    const owners = findChatOwners({ ...params, physicalPaths });
+    let ownerRuns: TrackedActiveSessionRun[] = [];
+    let ownerRefs: RpcSourceRef[] | undefined =
+      captured !== undefined ? trackedRpcSourceRefs : undefined;
+    if (owners.length === 1) {
+      const state = readOwnerState(owners[0]!);
+      ownerRuns = state.runs;
+      if (captured === undefined) {
+        ownerRefs = state.refs;
+      }
+    } else if (owners.length > 1) {
+      const refs: RpcSourceRef[] = [];
+      for (const owner of owners) {
+        const state = readOwnerState(owner);
+        ownerRuns.push(...state.runs);
+        refs.push(...state.refs);
+      }
+      if (captured === undefined) {
+        ownerRefs = refs;
+      }
+    } else if (captured === undefined) {
+      ownerRefs = [];
+    }
+    return resolveVisibleActiveSessionRunState(
+      {
+        ...params,
+        projectedAgentRunIndex,
+        trackedRpcSourceRefs: ownerRefs,
+        trackedActiveRuns: ownerRuns,
+      },
+      matchesGateway,
+      owners,
+    );
+  };
+  let identities: Set<string> | undefined;
+  const candidateSessionIdsOrKeys = (): ReadonlySet<string> => {
+    if (!identities) {
+      const next = new Set([
+        ...projectedAgentRunIndex.ownerlessSessionKeys.keys(),
+        ...listActiveSessionRunKeys(),
+        ...projectedAgentRunIndex.ownerlessSessionIds.keys(),
+        ...listActiveSessionRunIds(),
+        ...listActiveSubagentSessionKeys(),
+      ]);
+      for (const source of [
+        projectedAgentRunIndex.sessionKeys,
+        projectedAgentRunIndex.sessionIds,
+      ]) {
+        for (const identity of source.keys()) {
+          next.add(identity.slice(identity.indexOf("\0") + 1));
+        }
+      }
+      if (captured !== undefined) {
+        for (const owner of byOwner.keys()) {
+          for (const alias of owner.aliases) {
+            next.add(alias);
+          }
+        }
+      } else {
+        forEachTrackedActiveSessionRun({ matchesGateway }, (_runId, ref) => {
+          for (const alias of ref.input.mailbox.owner.aliases) {
+            next.add(alias);
+          }
+        });
+      }
+      next.delete("");
+      identities = next;
+    }
+    return identities;
+  };
+  return Object.assign(project, { candidateSessionIdsOrKeys });
 }

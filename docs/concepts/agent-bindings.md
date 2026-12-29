@@ -1,19 +1,20 @@
 ---
 summary: "Route channel accounts and conversations to the right OpenClaw agent"
 title: "Agent bindings"
+doc-schema-version: 1
 read_when:
   - Routing channel accounts to different agents
   - Sending one conversation to a specialized agent
-  - Deciding whether the default agent is sufficient
+  - Deciding whether one agent is sufficient
 ---
 
-When a message arrives on a channel, OpenClaw has to decide which agent answers it. By default that is easy: the agent marked `default: true` gets everything. An agent binding overrides that decision for a slice of your traffic — each binding names an `agentId` and matches channel facts such as the account, peer, guild, team, or Discord roles, and the matched agent owns the resulting session.
+An agent binding decides which agent answers a message. Each binding names an `agentId` and matches the channel, account, peer, guild, team, or Discord role that the message came from.
 
-Bindings only pick the agent. They do not create channel accounts and they do not grant access — a binding is consulted only after the channel has already accepted the message through its normal pairing, allowlist, and account rules.
+Bindings only pick the agent. They do not create channel accounts or grant access. Pairing, `dmPolicy`, group policy, and allowlists decide who can send messages; configure those separately.
 
 ## When to use a binding
 
-If every conversation can share one workspace, one model policy, and one session boundary, you do not need bindings — the default agent is the right answer. Reach for bindings when you want a stable split, for example:
+With one agent you do not need bindings. Use them to split traffic, for example:
 
 - one channel account per agent
 - a support inbox routed to a support workspace
@@ -24,14 +25,14 @@ Configure the channel account first, then bind it. A binding pointing at an acco
 
 ## Route an account to an agent
 
-This example keeps `main` as the fallback and routes the Discord account named `support` to its own agent and workspace:
+This example sends the Discord account named `support` to its own agent and workspace, and all other Discord accounts to `main`:
 
 ```json5
 {
   agents: {
+    ownership: "explicit",
     entries: {
       main: {
-        default: true,
         workspace: "~/.openclaw/workspace",
       },
       support: {
@@ -48,13 +49,22 @@ This example keeps `main` as the fallback and routes the Discord account named `
         accountId: "support",
       },
     },
+    {
+      agentId: "main",
+      match: {
+        channel: "discord",
+        accountId: "*",
+      },
+    },
   ],
 }
 ```
 
-Messages on the `support` account now resolve to `agentId: "support"`; every other Discord account and every other channel keeps using `main` unless another binding matches.
+Add bindings for your other channels too. If no binding matches and OpenClaw has no default agent to use, routing fails with `AGENT_SELECTION_REQUIRED`. Add a binding to fix it.
 
-Routing config is read at startup, so restart the Gateway, then verify the roster and channel accounts:
+An older config may have `default: true` on one agent. It cannot be combined with `agents.ownership: "explicit"`. Run [`openclaw doctor --fix`](/gateway/doctor/config-migrations) to convert it to explicit bindings.
+
+Binding changes apply without a restart, unless `gateway.reload.mode` is `off`. Check the result:
 
 ```bash
 openclaw agents list --bindings
@@ -83,36 +93,30 @@ Add `match.peer` when only one direct message, group, or channel should reach th
 }
 ```
 
-`peer.kind` accepts `direct`, `group`, or `channel`. Use the channel's canonical peer ID, not a display name.
+`peer.kind` accepts `direct`, `group`, or `channel`. Use the channel's stable peer ID, not a display name.
 
 ## Match fields and precedence
 
-Every binding requires `agentId` and `match.channel`. The optional route-match fields:
+<a id="common-mistakes" />
+<a id="omitting-accountid-to-mean-every-account" />
+<a id="binding-to-an-unknown-agent" />
+<a id="treating-bindings-as-access-control" />
 
-- `accountId`: one configured account. Omitting it matches only the channel's default account; `"*"` is an explicit channel-wide fallback.
-- `peer`: a concrete or wildcard direct, group, or channel peer
-- `guildId` and `teamId`: channel-specific group-space constraints
-- `roles`: Discord role IDs, evaluated together with the guild constraint
-- `session.dmScope`: an optional session-scoping override for matched direct messages
-- `session.groupScope`: an optional `main` or `per-group` override for matched groups and channels
+| Field                | Meaning                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `agentId`            | Required. An agent in `agents.entries`. An unknown agent fails with `AGENT_SELECTION_REQUIRED`.                    |
+| `match.channel`      | Required. The channel.                                                                                             |
+| `match.accountId`    | One channel account. If you leave it out, only the channel's default account matches. Use `"*"` for every account. |
+| `match.peer`         | One direct message, group, or channel, or a wildcard                                                               |
+| `match.guildId`      | A Discord guild                                                                                                    |
+| `match.teamId`       | A team, on channels that have them                                                                                 |
+| `match.roles`        | Discord role IDs, checked together with the guild                                                                  |
+| `session.dmScope`    | Overrides the session scope for matched direct messages                                                            |
+| `session.groupScope` | `main` or `per-group`, for matched groups and channels                                                             |
 
-Precedence is by specificity: concrete conversation and group-space matches win over account and channel fallbacks. Within the same tier, the first binding in config order wins — put narrow rules before broad ones when they share a tier.
+The most specific match wins: a conversation beats a guild or team, which beats an account, which beats a whole channel. If two bindings are equally specific, the first one in the config wins.
 
-Top-level `bindings` also accepts `type: "acp"` entries for persistent ACP conversations. Those require a concrete `match.peer.id` and follow the ACP conversation identity contract instead of ordinary route precedence; see [ACP agents](/tools/acp-agents) when that is what you need.
-
-## Common mistakes
-
-### Omitting accountId to mean every account
-
-An omitted `accountId` matches only the channel's default account. If you want a channel-wide fallback, say so explicitly with `accountId: "*"`.
-
-### Binding to an unknown agent
-
-The `agentId` must exist under `agents.entries`, and exactly one entry should be marked `default: true`. A binding that references a missing agent misroutes silently.
-
-### Treating bindings as access control
-
-Bindings choose an agent for messages that were already admitted. Pairing, `dmPolicy`, group policy, and allowlists are separate controls — configure them independently.
+Entries with `type: "acp"` are for persistent ACP conversations and need an exact `match.peer.id`. See [ACP agents](/tools/acp-agents).
 
 ## Related
 

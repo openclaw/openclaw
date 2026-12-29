@@ -1,8 +1,11 @@
-// Default test setup installs the shared test environment.
-import { ensureSqliteLibrarySelected } from "../src/infra/bun-sqlite-library.js";
+import { fileURLToPath } from "node:url";
+import { sha256File } from "@openclaw/fs-safe/durability";
+import { isSupported as isProcessIdentitySupported } from "@openclaw/proc-safe/identity";
+import { useRemovedDatabaseCleanup, useTestDatabaseDrain } from "./setup-removed-databases.js";
 import { installSharedTestSetup } from "./setup.shared.js";
 
-if (process.versions.bun) {
-  ensureSqliteLibrarySelected();
-}
-installSharedTestSetup();
+const testEnv = await installSharedTestSetup();
+useRemovedDatabaseCleanup();
+useTestDatabaseDrain(testEnv);
+await sha256File(fileURLToPath(import.meta.url));
+isProcessIdentitySupported();

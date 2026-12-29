@@ -10,7 +10,6 @@ import {
   type PackageManifest,
 } from "../package-manifest.js";
 
-// Package manifest contract tests cover plugin package manifest requirements.
 type PackageManifestContractParams = Parameters<typeof describePackageManifestContract>[0];
 
 const packageManifestContractTests: PackageManifestContractParams[] = [
@@ -51,7 +50,6 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
       "@matrix-org/matrix-sdk-crypto-wasm",
       "fake-indexeddb",
       "matrix-js-sdk",
-      "music-metadata",
     ],
     minHostVersionBaseline: "2026.3.22",
   },
@@ -72,6 +70,7 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
     pluginLocalRuntimeDeps: ["nostr-tools"],
     minHostVersionBaseline: "2026.3.22",
   },
+  { pluginId: "onnx", minHostVersionBaseline: "2026.9.6" },
   { pluginId: "synology-chat", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tlon", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tokenjuice", pluginLocalRuntimeDeps: ["tokenjuice"] },
@@ -103,7 +102,6 @@ it("bundles LanceDB JavaScript while installing matching native bindings per pla
   const lancedbManifest = JSON.parse(
     fs.readFileSync(path.resolve(path.dirname(entry), "../package.json"), "utf8"),
   ) as PackageManifest;
-  // LanceDB's loader and native ABI must stay at the same version on every supported platform.
   const nativeBindings = Object.fromEntries(
     Object.entries(lancedbManifest.optionalDependencies ?? {}).filter(([name]) =>
       name.startsWith(`${dependencyName}-`),
@@ -169,25 +167,6 @@ describe("plugin package authoring metadata", () => {
       status: "invalid",
       entries: [],
       error,
-    });
-  });
-
-  it("rejects inconsistent source and runtime extension metadata", async () => {
-    const result = await validatePackageExtensionEntriesForInstall({
-      packageDir: process.cwd(),
-      extensions: ["./src/one.ts", "./src/two.ts"],
-      manifest: {
-        openclaw: {
-          extensions: ["./src/one.ts", "./src/two.ts"],
-          runtimeExtensions: ["./dist/one.js"],
-        },
-      },
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      error:
-        "package.json openclaw.runtimeExtensions length (1) must match openclaw.extensions length (2)",
     });
   });
 

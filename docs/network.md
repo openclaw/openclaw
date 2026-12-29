@@ -3,7 +3,7 @@ summary: "Network hub: gateway surfaces, pairing, discovery, and security"
 read_when:
   - You need the network architecture + security overview
   - You are debugging local vs tailnet access or pairing
-  - You want the canonical list of networking docs
+  - You want the main list of networking docs
 title: "Network"
 ---
 
@@ -12,14 +12,12 @@ devices across localhost, LAN, and tailnet.
 
 ## Core model
 
-Most operations flow through the Gateway (`openclaw gateway`), a single long-running process that owns channel connections and the WebSocket control plane.
+The Gateway (`openclaw gateway`) owns the channel connections and serves clients over WebSocket.
 
 - **Loopback first**: the Gateway WS defaults to `ws://127.0.0.1:18789`.
-  Non-loopback binds refuse to start without a valid gateway auth path:
-  shared-secret token/password auth, or a correctly configured non-loopback
-  `trusted-proxy` deployment.
+  To listen beyond loopback, you must set a token or password, or configure `trusted-proxy` auth.
 - **One Gateway per host** is recommended. For isolation, run multiple gateways with isolated profiles and ports ([Multiple Gateways](/gateway/multiple-gateways)).
-- **Hosted widget documents and A2UI renderer assets** are served on the same port as the Gateway (`/__openclaw__/canvas/`, `/__openclaw__/a2ui/`), protected by Gateway auth when bound beyond loopback.
+- **Hosted widget documents** are served on the same port as the Gateway (`/__openclaw__/canvas/`), protected by Gateway auth when bound beyond loopback.
 - **Remote access** is typically an SSH tunnel or Tailscale VPN ([Remote Access](/gateway/remote)).
 
 Key references:
@@ -38,12 +36,8 @@ Key references:
 
 Local trust:
 
-- Direct local loopback connects (no forwarded/proxy headers) can be
-  auto-approved for pairing to keep same-host UX smooth.
-- OpenClaw also has a narrow backend/container-local self-connect path for
-  trusted shared-secret helper flows.
-- Tailnet and LAN clients, including same-host tailnet binds, still require
-  explicit pairing approval.
+- Clients that connect directly over loopback, without proxy headers, can be paired automatically.
+- Tailnet and LAN clients need your approval, even on the same machine.
 
 ## Discovery + transports
 

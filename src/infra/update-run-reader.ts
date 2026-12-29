@@ -1,96 +1,233 @@
-import type { DatabaseSync } from "node:sqlite";
-import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
+import fs from "node:fs";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import type {
+  OpenClawStateDatabaseOptions,
+  OpenClawStateSchemaReadAdmission,
+} from "../state/openclaw-state-db-contract.js";
+import { createOpenClawStateCurrentWarmReader } from "../state/openclaw-state-db-current-reader.js";
+import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import {
-  withExistingOpenClawStateDatabaseArtifactPreservingReadOnly,
-  withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync,
+  executeExistingOpenClawStateRead,
+  withArtifactPreservingStateReads,
+  readCurrentOpenClawStateDatabaseContentVersion,
+  resolveOpenClawStateReadPath,
 } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
+import { allowsMaintenanceLiveAuthorityReads } from "../state/openclaw-state-maintenance-context.js";
+import type { OpenClawStateReadOptions } from "../state/openclaw-state-read.types.js";
+import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
+import { hasVerifiedLiveSqliteOwner } from "./sqlite-live-owner.js";
+import { withUpdateRunRead } from "./update-run-read-admission.js";
 import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "./kysely-sync.js";
-import { inspectUpdateRunAbandonment } from "./update-run-activity.js";
-import { decodeRun } from "./update-run-codec.js";
-import type { UpdateFetchFailure, UpdateRunRecord } from "./update-run-record.js";
-import { hasStoredUpdateRecovery } from "./update-run-recovery-store.js";
-import { ABANDONED_UPDATE_RUN_MS } from "./update-run-timeouts.js";
+  decodeRun,
+  readActiveUpdateRun,
+  readUpdateRunRecord,
+  readUpdateRuns,
+  type UpdateRunListInput,
+} from "./update-run-read.kernel.js";
+import {
+  isAcknowledgedAbandonedUpdateRun,
+  type UpdateFetchFailure,
+  type UpdateRunRecord,
+} from "./update-run-record.js";
 
-export function readUpdateRunRecord(db: DatabaseSync, runId: string): UpdateRunRecord | undefined {
-  const query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
-    .selectFrom("update_runs")
-    .selectAll()
-    .where("run_id", "=", runId);
-  const row = executeSqliteQueryTakeFirstSync(db, query);
-  return row ? decodeRun(row) : undefined;
+export function getUpdateRun(
+  runId: string,
+  options: OpenClawStateDatabaseOptions = {},
+): UpdateRunRecord | undefined {
+  return withUpdateRunRead(
+    ({ db }) => (tableExists(db, "update_runs") ? readUpdateRunRecord(db, runId) : undefined),
+    options,
+  );
+}
+
+export function findActiveUpdateRun(
+  options: OpenClawStateDatabaseOptions = {},
+): UpdateRunRecord | undefined {
+  return withUpdateRunRead(({ db }) => readActiveUpdateRun(db), options);
+}
+
+export function readUpdateRunResolutionHistory(options: OpenClawStateDatabaseOptions = {}): {
+  failure?: UpdateRunRecord;
+  outcome?: UpdateRunRecord;
+} {
+  return (
+    withUpdateRunRead(({ db }) => {
+      if (!tableExists(db, "update_runs")) {
+        return {};
+      }
+      const latest = (failedOnly: boolean) => {
+        const query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
+          .selectFrom("update_runs")
+          .selectAll()
+          .where("status", failedOnly ? "=" : "!=", failedOnly ? "failed" : "skipped")
+          .orderBy("created_at_ms", "desc")
+          .orderBy("run_id", "desc");
+        for (const row of iterateSqliteQuerySync(db, query)) {
+          const run = decodeRun(row);
+          if (!isAcknowledgedAbandonedUpdateRun(run)) {
+            return run;
+          }
+        }
+        return undefined;
+      };
+      return { failure: latest(true), outcome: latest(false) };
+    }, options) ?? {}
+  );
 }
 
 export async function getUpdateRunAsync(
   runId: string,
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<UpdateRunRecord | undefined> {
-  return await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
-    ({ db }) => (tableExists(db, "update_runs") ? readUpdateRunRecord(db, runId) : undefined),
-    options,
+  return await withArtifactPreservingStateReads(() =>
+    readUpdateRunAsync(runId, options, { preferIndependentWarmRead: true }),
   );
 }
 
-type ListInput = { limit?: number; active?: boolean; reason?: string };
+export function getUpdateRunForProgressAsync(
+  runId: string,
+  options: OpenClawStateDatabaseOptions = {},
+  signal?: AbortSignal,
+): Promise<UpdateRunRecord | undefined> {
+  return readUpdateRunAsync(runId, options, { live: true, signal });
+}
 
-function readRuns(db: DatabaseSync, input: ListInput): UpdateRunRecord[] {
-  if (!tableExists(db, "update_runs")) {
-    return [];
+async function readUpdateRunAsync(
+  runId: string,
+  options: OpenClawStateDatabaseOptions,
+  readOptions: OpenClawStateReadOptions,
+): Promise<UpdateRunRecord | undefined> {
+  const reply = await executeExistingOpenClawStateRead(
+    options,
+    { type: "updateRuns.get", runId },
+    readOptions,
+  );
+  if (!reply) {
+    return undefined;
   }
-  let query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
-    .selectFrom("update_runs")
-    .selectAll();
-  if (input.active) {
-    query = query.where("status", "=", "running");
-  }
-  if (input.reason) {
-    query = query.where("reason", "=", input.reason);
-  }
-  return executeSqliteQuerySync(
-    db,
-    query
-      .orderBy("created_at_ms", "desc")
-      .orderBy("run_id", "desc")
-      .limit(Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20)))),
-  ).rows.map(decodeRun);
+  return reply.run;
 }
 
 export function listUpdateRuns(
-  input: ListInput = {},
-  options: OpenClawStateDatabaseOptions = {},
+  input: UpdateRunListInput = {},
+  options: OpenClawStateDatabaseOptions & { allowNativeRead?: true } = {},
+  openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission,
 ): UpdateRunRecord[] {
   return (
-    withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
-      ({ db }) => readRuns(db, input),
+    withUpdateRunRead(
+      ({ db }) => readUpdateRuns(db, input),
       options,
+      openStateSchemaReadAdmission,
     ) ?? []
   );
 }
 
-/** Doctor awaits a private snapshot while its real maintenance owner is retained. */
-export async function listUpdateRunsAsync(
-  input: ListInput = {},
-  options: OpenClawStateDatabaseOptions = {},
-): Promise<UpdateRunRecord[]> {
-  return (
-    (await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
-      ({ db }) => readRuns(db, input),
-      options,
-    )) ?? []
+export function createUpdateRunAdmissionReader(
+  input: UpdateRunListInput,
+  options: OpenClawStateDatabaseOptions,
+  openStateSchemaReadAdmission: OpenClawStateSchemaReadAdmission,
+): () => UpdateRunRecord[] {
+  const readWarm = createOpenClawStateCurrentWarmReader(
+    ({ db }) => readUpdateRuns(db, input),
+    options,
+    openStateSchemaReadAdmission,
   );
+  let previous: { version: string; runs: UpdateRunRecord[] } | undefined;
+  return () => {
+    if (isStatePostgres()) {
+      previous = undefined;
+      return listUpdateRuns(input, options, openStateSchemaReadAdmission);
+    }
+    const warm = readWarm();
+    if (warm.available) {
+      previous = undefined;
+      return warm.value;
+    }
+    const pathname = resolveOpenClawStateReadPath(options);
+    const scope = getOpenClawDatabaseMaintenanceScope();
+    if (
+      (scope && allowsMaintenanceLiveAuthorityReads(scope, pathname)) ||
+      (fs.existsSync(`${pathname}-wal`) &&
+        fs.existsSync(`${pathname}-shm`) &&
+        hasVerifiedLiveSqliteOwner(pathname, { unknownOwner: "return-false" }))
+    ) {
+      previous = undefined;
+      return listUpdateRuns(
+        input,
+        { ...options, allowNativeRead: true },
+        openStateSchemaReadAdmission,
+      );
+    }
+    const version = readCurrentOpenClawStateDatabaseContentVersion(options);
+    if (version !== undefined && previous?.version === version) {
+      return previous.runs;
+    }
+    previous = undefined;
+    const runs = listUpdateRuns(input, options, openStateSchemaReadAdmission);
+    if (
+      version !== undefined &&
+      version === readCurrentOpenClawStateDatabaseContentVersion(options)
+    ) {
+      previous = { version, runs };
+    }
+    return runs;
+  };
 }
 
-/** Only a later recorded fetch completion clears an updater fetch failure. */
+export async function getUpdateRunStatusAsync(
+  options: OpenClawStateDatabaseOptions = {},
+): Promise<{ activeRun?: UpdateRunRecord; lastRun?: UpdateRunRecord }> {
+  return readUpdateRunStatusAsync("updateRuns.status", options);
+}
+
+export async function getUpdateRunHistoryStatusAsync(
+  options: OpenClawStateDatabaseOptions = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
+): Promise<{
+  activeRun?: UpdateRunRecord;
+  lastRun?: UpdateRunRecord;
+  expiredRun?: UpdateRunRecord;
+}> {
+  return readUpdateRunStatusAsync("updateRuns.historyStatus", options, readOptions);
+}
+
+async function readUpdateRunStatusAsync(
+  type: "updateRuns.status" | "updateRuns.historyStatus",
+  options: OpenClawStateDatabaseOptions,
+  readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
+) {
+  const reply = await executeExistingOpenClawStateRead(
+    options,
+    { type },
+    { ...readOptions, preferIndependentWarmRead: true },
+  );
+  return reply?.status ?? {};
+}
+
+export async function listUpdateRunsAsync(
+  input: UpdateRunListInput = {},
+  options: OpenClawStateDatabaseOptions = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
+): Promise<UpdateRunRecord[]> {
+  const reply = await withArtifactPreservingStateReads(() =>
+    executeExistingOpenClawStateRead(
+      options,
+      { type: "updateRuns.list", input: { ...input } },
+      { ...readOptions, preferIndependentWarmRead: true },
+    ),
+  );
+  if (!reply) {
+    return [];
+  }
+  return reply.runs;
+}
+
 export function getLatestUpdateFetchFailure(
   options: OpenClawStateDatabaseOptions = {},
 ): UpdateFetchFailure | undefined {
-  return withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(({ db }) => {
+  return withUpdateRunRead(({ db }) => {
     if (!tableExists(db, "update_runs")) {
       return undefined;
     }
@@ -101,7 +238,6 @@ export function getLatestUpdateFetchFailure(
       .orderBy("run_id", "desc");
     let latestAtMs = -Infinity;
     let latestFailure: UpdateFetchFailure | undefined;
-    // Runs can overlap: creation, heartbeats, and finalization do not order fetch outcomes.
     for (const row of iterateSqliteQuerySync(db, query)) {
       const run = decodeRun(row);
       const fetchSteps = run.steps.filter(
@@ -110,7 +246,6 @@ export function getLatestUpdateFetchFailure(
           step === "git import admitted target",
       );
       const failed = fetchSteps.findLast((step) => step.status === "failed");
-      // A run can complete its branch fetch and then fail fetching tags.
       if (run.reason === "fetch-failed" || failed) {
         const failedAtMs = failed?.endedAtMs ?? run.finishedAtMs ?? run.updatedAtMs;
         if (failedAtMs < latestAtMs) {
@@ -134,12 +269,10 @@ export function getLatestUpdateFetchFailure(
         };
       } else {
         for (const step of fetchSteps) {
-          // Untimed fetches cannot borrow a timestamp from later build/heartbeat activity.
           if (step.status !== "completed" || step.endedAtMs === undefined) {
             continue;
           }
           const completedAtMs = step.endedAtMs;
-          // A same-time completion is not evidence that the failure was superseded.
           if (completedAtMs > latestAtMs) {
             latestAtMs = completedAtMs;
             latestFailure = undefined;
@@ -149,50 +282,4 @@ export function getLatestUpdateFetchFailure(
     }
     return latestFailure;
   }, options);
-}
-
-export type UpdateRunReconciliationInput = {
-  explicit?: boolean;
-  runIds?: readonly string[];
-  requireAllActive?: boolean;
-  legacyOnly?: boolean;
-};
-export type UpdateRunReconciliationCandidate = {
-  record: UpdateRunRecord;
-  rule: string | undefined;
-};
-
-export function inspectUpdateRunReconciliation(
-  db: DatabaseSync,
-  record: UpdateRunRecord,
-  input: UpdateRunReconciliationInput,
-): UpdateRunReconciliationCandidate {
-  return {
-    record,
-    rule: hasStoredUpdateRecovery(db, record.runId)
-      ? undefined
-      : inspectUpdateRunAbandonment(record, input),
-  };
-}
-
-export function readUpdateRunReconciliationCandidates(
-  db: DatabaseSync,
-  input: UpdateRunReconciliationInput,
-): UpdateRunReconciliationCandidate[] {
-  if (!tableExists(db, "update_runs")) {
-    return [];
-  }
-  let query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
-    .selectFrom("update_runs")
-    .selectAll()
-    .where("status", "=", "running");
-  if (!input.explicit) {
-    query = query.where("updated_at_ms", "<", Date.now() - ABANDONED_UPDATE_RUN_MS);
-  }
-  if (input.runIds) {
-    query = query.where("run_id", "in", [...input.runIds]);
-  }
-  return executeSqliteQuerySync(db, query.orderBy("run_id")).rows.map((row) =>
-    inspectUpdateRunReconciliation(db, decodeRun(row), input),
-  );
 }

@@ -1,23 +1,33 @@
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatAttachmentsSchema } from "./logs-chat.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
+import { SessionCommunicationPolicySchema } from "./sessions-communication.js";
 import {
+  CyberAccessProgramSchema,
+  SessionDeviceFolderSchema,
   SessionPermissionModeSchema,
   SessionRepositorySourceSchema,
   SessionToolOverridesSchema,
 } from "./sessions-row.js";
 import { SessionVisibilitySchema } from "./sessions-sharing-values.js";
 
-export const SESSION_CREATE_RETRY_WINDOW_MS = 4 * 60_000;
-export const SESSION_CREATE_IDEMPOTENCY_RETENTION_MS = 5 * 60_000;
+export {
+  SESSION_CREATE_RETRY_WINDOW_MS,
+  SESSION_CREATE_IDEMPOTENCY_RETENTION_MS,
+} from "../session-limits.js";
 
-/** Creates or adopts a session with optional model, thinking, fast mode, label, and parent linkage. */
 export const SessionsCreateParamsSchema = closedObject({
   key: Type.Optional(NonEmptyString),
   idempotencyKey: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
+  surface: Type.Optional(
+    Type.Union([Type.Literal("plugin-dock"), Type.Literal("side-chat")], {
+      description:
+        "Immutable origin for a new operator-created conversation. Side chat requires a parent fork. Preserves creator identity and permissions; ignored when adopting an existing session.",
+    }),
+  ),
   label: Type.Optional(SessionLabelString),
   displayName: Type.Optional(
     Type.String({
@@ -36,10 +46,15 @@ export const SessionsCreateParamsSchema = closedObject({
   ),
   category: Type.Optional(SessionLabelString),
   model: Type.Optional(NonEmptyString),
+  agentRuntime: Type.Optional(NonEmptyString),
   contextWindow: Type.Optional(NonEmptyString),
   thinkingLevel: Type.Optional(NonEmptyString),
-  fastMode: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("auto")])),
+  cyberAccessProgram: Type.Optional(Type.Union([CyberAccessProgramSchema, Type.Null()])),
+  fastMode: Type.Optional(
+    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
+  ),
   permissionMode: Type.Optional(SessionPermissionModeSchema),
+  communication: Type.Optional(SessionCommunicationPolicySchema),
   toolOverrides: Type.Optional(SessionToolOverridesSchema),
   incognito: Type.Optional(Type.Boolean()),
   visibility: Type.Optional(SessionVisibilitySchema),
@@ -68,10 +83,16 @@ export const SessionsCreateParamsSchema = closedObject({
         "When sessions.create creates a distinct child, whether that child succeeds its parent and emits the parent's terminal session_end. Requires parentSessionKey and emitCommandHooks. False keeps the parent active; omission preserves legacy behavior.",
     }),
   ),
-  // Applies only to the initial turn, matching chat.send (0 = no timeout).
+  sidebarRoot: Type.Optional(
+    Type.Boolean({
+      description:
+        "Place the new session at the sidebar top level while keeping its parent link for inherited settings and hooks. Refused for a hidden subagent run; ignored when adopting an existing session.",
+    }),
+  ),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   task: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   mentions: Type.Optional(HumanMentionsSchema),
   attachments: Type.Optional(ChatAttachmentsSchema),
   projectId: Type.Optional(
@@ -87,9 +108,15 @@ export const SessionsCreateParamsSchema = closedObject({
       description: "Prepare a remote project before the initial agent turn; operator.write.",
     }),
   ),
-  /** Remote-owned source; create, dispatch, then send the initial turn. */
   repository: Type.Optional(SessionRepositorySourceSchema),
+  deviceFolder: Type.Optional(SessionDeviceFolderSchema),
   worktree: Type.Optional(Type.Boolean()),
+  worktreeSource: Type.Optional(
+    Type.Literal("empty", {
+      description:
+        "Start a fresh isolated workspace without copying a repository or agent workspace. Requires worktree=true; cannot be combined with cwd, project, repository, catalog, execNode, or worktreeBaseRef.",
+    }),
+  ),
   worktreeBaseRef: Type.Optional(
     Type.String({
       minLength: 1,
@@ -117,3 +144,5 @@ export const SessionsCreateParamsSchema = closedObject({
     }),
   ),
 });
+
+export type SessionsCreateParams = Static<typeof SessionsCreateParamsSchema>;

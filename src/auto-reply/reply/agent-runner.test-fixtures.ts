@@ -1,4 +1,3 @@
-// Shared fixtures for agent runner tests and temporary session files.
 import path from "node:path";
 import { onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -9,8 +8,13 @@ import {
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  registerMemoryCapability,
+  type MemoryFlushPlanResolver,
+} from "../../plugins/memory-state.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
-import type { TemplateContext } from "../templating.js";
 import type { FollowupRun, QueueSettings } from "./queue.js";
 
 type FollowupRunFixture = Pick<FollowupRun, "prompt" | "summaryLine" | "enqueuedAt"> &
@@ -27,16 +31,15 @@ export function isModelRuntimeContextCarrier(message: { role: string; content: u
       normalizeText: (value) => value,
     }) ?? "";
   return (
-    message.role === "user" &&
+    (message.role === "developer" || message.role === "user") &&
     hasInternalRuntimeContext(text) &&
     !stripInternalRuntimeContext(text).trim()
   );
 }
 
-export function createTestTemplateContext(
-  overrides: Partial<TemplateContext> = {},
-): TemplateContext {
-  return { ...overrides };
+export function installAgentRunnerMemoryFixture(flushPlanResolver: MemoryFlushPlanResolver): void {
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  registerMemoryCapability("memory-core", { flushPlanResolver });
 }
 
 export function createTestQueueSettings(overrides: Partial<QueueSettings> = {}): QueueSettings {

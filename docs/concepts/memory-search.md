@@ -7,60 +7,50 @@ read_when:
   - You want to tune search quality
 ---
 
-`memory_search` finds relevant notes from your memory files, even when the
-wording differs from the original text. It chunks memory into small pieces and
-searches them with embeddings, keywords, or both.
+`memory_search` finds relevant notes in your memory files, even when the wording differs from the original text. It searches with embeddings, keywords, or both.
+
+The number of results is set with `maxResults` (an integer of at least 1). `max_results` and `limit` are aliases. When several are given, `maxResults` wins, then `max_results`, then `limit`.
 
 ## Quick start
 
-OpenClaw uses OpenAI embeddings by default. To use another provider, set it
-explicitly:
+OpenClaw uses OpenAI embeddings by default. To use another provider, set it:
 
 ```json5
 {
   memory: {
     search: {
-      provider: "openai", // or "gemini", "voyage", "mistral", "bedrock", "local", "ollama", "lmstudio", "github-copilot", "openai-compatible"
+      provider: "openai", // or "gemini", "voyage", "mistral", "bedrock", "local", "ollama", "omlx", "lmstudio", "github-copilot", "openai-compatible"
     },
   },
 }
 ```
 
-`provider` can also reference a custom `models.providers.<id>` entry (for
-example `ollama-5080`), as long as that entry sets `api` to `"ollama"` or
-another provider id with a memory embedding adapter.
+`provider` can also name a custom `models.providers.<id>` entry, such as `ollama-5080`. Set that entry's `api` to `"ollama"` or another provider with embedding support. Entries with `api: "openai-completions"`, `api: "openai-responses"`, or only a `baseUrl` are treated as OpenAI-compatible. For ClawRouter, see [Text embeddings for memory](/providers/clawrouter#text-embeddings-for-memory). If the agent doesn't chat with that `model` and the entry uses its own key, an environment key, or no key, the Models page access check sends an embeddings request instead of a chat request, so an embedding-only provider can pass.
 
-For local embeddings with no API key, install and configure the official
-llama.cpp provider, then set `provider: "local"`:
+For local embeddings without an API key, choose llama.cpp in interactive setup, then set `provider: "local"`. Setup installs `llama-server` and downloads the embedding model.
 
-```bash
-openclaw plugins install @openclaw/llama-cpp-provider
-```
-
-Choose llama.cpp once in interactive setup. OpenClaw installs a verified
-`llama-server`, downloads the embedding GGUF, and writes its managed service
-configuration.
-
-Some OpenAI-compatible embedding endpoints require asymmetric `input_type`
-labels, such as `"query"` for searches and `"document"`/`"passage"` for indexed
-chunks. Set these with `queryInputType` and `documentInputType`; see
-[Memory configuration reference](/reference/memory-config#provider-specific-config).
+- **Label types.** Some OpenAI-compatible endpoints need different `input_type` labels for searches and documents. Set `queryInputType` and `documentInputType`. See [Provider-specific config](/reference/memory-config#provider-specific-config).
+- **Query prefix.** Some models need a prefix on the query. Set [`memory.search.queryInstruction`](/reference/memory-config#query-instructions), for example `"search_query: "` for a Nomic model under a generic alias. You do not need to rebuild the index.
+- **EmbeddingGemma.** OpenClaw adds its task prefixes for you. Remove any proxy workaround that also adds them.
+- **Indexing speed.** `local`, Ollama, and OpenAI-compatible servers on loopback addresses index one file at a time unless batch indexing is on. Other endpoints run four indexing jobs.
 
 ## Supported providers
 
-| Provider          | ID                  | Needs API key | Notes                             |
-| ----------------- | ------------------- | ------------- | --------------------------------- |
-| Bedrock           | `bedrock`           | No            | Uses the AWS credential chain     |
-| DeepInfra         | `deepinfra`         | Yes           | Default model `BAAI/bge-m3`       |
-| Gemini            | `gemini`            | Yes           | Supports image/audio indexing     |
-| GitHub Copilot    | `github-copilot`    | No            | Uses your Copilot subscription    |
-| Local             | `local`             | No            | Managed llama.cpp GGUF, ~0.3 GB   |
-| LM Studio         | `lmstudio`          | No            | Local/self-hosted server          |
-| Mistral           | `mistral`           | Yes           | Default model `mistral-embed`     |
-| Ollama            | `ollama`            | No            | Local/self-hosted server          |
-| OpenAI            | `openai`            | Yes           | Default                           |
-| OpenAI-compatible | `openai-compatible` | Usually       | Generic `/v1/embeddings` endpoint |
-| Voyage            | `voyage`            | Yes           | Default model `voyage-4-large`    |
+See [Supported embedding providers](/concepts/memory-builtin#supported-embedding-providers) for the provider table and installation requirements. OpenAI-compatible `/v1/embeddings` endpoints also work.
+
+To move off Ollama, [llmman](/providers/llmman#advanced-configuration) serves the same `/api/embed`, so `provider: "ollama"` only needs a new `remote.baseUrl`.
+
+### When the provider is missing or fails
+
+| `memory.search.provider`      | What happens                                                                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Unset, `"auto"`, or `"local"` | Search falls back to keywords. `debug.embeddingBootstrap` in the result gives the reason.                                          |
+| `"none"`                      | Keyword search only, on purpose. Status shows `fts-only`.                                                                          |
+| Any other named provider      | `memory_search` reports that memory is unavailable. Fix the provider or its sign-in, or set `provider: "none"` for keyword search. |
+
+With `provider` unset or `"auto"`, embeddings go to the OpenAI provider's endpoint, which can be a custom `models.providers.openai.baseUrl`. If that endpoint answers its first embedding request with 404, 405, or 501, OpenClaw logs one warning and uses keyword search from then on. `openclaw memory status` shows the reason on its `Embeddings` line. To check the endpoint again, run `openclaw memory status --index`, or change the endpoint or model. Setting `memory.search.fallback` uses the fallback provider instead.
+
+If the query and the index have different embedding dimensions, search reports a mismatch. Check the provider's model, then run `openclaw memory index --force --agent <agent-id>`.
 
 ## How search works
 
@@ -71,7 +61,7 @@ flowchart LR
     Q["Query"] --> E["Embedding"]
     Q --> T["Tokenize"]
     E --> VS["Vector search"]
-    T --> BM["BM25 search"]
+    T --> BM["Text search"]
     VS --> M["Weighted merge"]
     BM --> M
     M --> D["Recency and importance"]
@@ -79,152 +69,74 @@ flowchart LR
     R --> O["Top results"]
 ```
 
-- **Vector search** matches similar meaning ("gateway host" matches "the
-  machine running OpenClaw").
-- **BM25 keyword search** matches exact terms (IDs, error strings, config
-  keys).
-- **Filename search** indexes paths separately from note bodies. Exact full
-  paths, basenames, and filename stems rank ahead of partial path matches,
-  while snippets and body keyword scores still come from note content.
+- **Vector search** matches similar meaning: "gateway host" matches "the machine running OpenClaw".
+- **Keyword search** matches exact terms such as IDs, error strings, and config keys. It first looks for notes with every query term. If nothing matches, it tries again with any term.
+- **Filename search** matches paths. Exact paths, file names, and file stems rank above partial matches.
 
-If only one path is available, the other runs alone.
+If only one of vector and keyword search is available, it runs alone. OpenClaw merges the results, then ranks them by relevance, age, and importance. A strong match in meaning usually ranks above a note that only shares a common word.
 
-The builtin engine then applies deterministic ranking:
+`minScore` applies to relevance before the age adjustment, so an older note can appear with a final `score` below `minScore`. Keyword matches can still be returned when every result is below `minScore`. Matches by meaning alone must reach it.
 
-```text
-hybrid relevance × recency decay × importance multiplier
-```
+<a id="deterministic-trigger-recall" />
 
-Importance is scored once when an entry is written by a memory workflow that
-already has a model in the loop. Missing importance is neutral, so existing
-indexes keep their previous relevance signal. Dated daily notes decay with a
-30-day half-life; curated files such as `MEMORY.md` and `USER.md` are evergreen.
-This follows the relevance, recency, and importance result in
-[Generative Agents (arXiv:2304.03442)](https://arxiv.org/abs/2304.03442) without
-adding a query-time model call.
+<a id="rule-based-trigger-recall" />
 
-MMR then reorders the scored hybrid candidate set to reduce redundant
-snippets. It does not change scores, threshold eligibility, or make another
-provider call.
+## Automatic recall by trigger phrase
 
-Search preserves keyword matches when every ranked result falls below the
-configured minimum score. Hybrid search can also fill remaining result slots
-with keyword-only matches. These rules also apply in project sessions;
-semantic-only matches still need to meet the configured minimum score.
+Some saved entries have short trigger phrases. When your message matches one strongly, OpenClaw adds up to three short entries to the agent's hidden context before it replies. No extra model call is made.
 
-## Deterministic trigger recall
-
-On eligible interactive turns, the builtin engine also compares the inbound
-message with short trigger phrases stored on indexed entries. Strong matches
-can add up to three compact entries to hidden context before the reply. The
-prefilter uses the existing keyword and vector retrieval paths and does not run
-a recall model.
-
-Automatic injection is deliberately narrower than `memory_search`: only
-promoted, trusted entries qualify. Until indexed provenance is available, that
-means entries from root `MEMORY.md` and `USER.md` only. Daily notes, imported
-transcripts, and session transcripts remain available through explicit memory
-tools or Active Memory escalation, but are never injected automatically.
-
-**FTS-only mode.** Set `provider: "none"` to intentionally disable embeddings
-and search with keywords only. Leaving `provider` unset or set to `"auto"`
-falls back to keyword-only ranking when embedding setup or a request fails, as
-does `provider: "local"` (the GGUF/llama.cpp provider). Creation-time fallback
-still indexes text for keyword search, including manual and background indexing
-before the first search. `memory_search` includes the
-redacted embedding-bootstrap reason in `debug.embeddingBootstrap` even when
-there are no matches.
-
-**Explicit provider unavailable.** If you name any other provider explicitly
-(for example `openai`, `ollama`, `gemini`) and it becomes unavailable at
-request time (bad auth, network failure), `memory_search` reports memory as
-unavailable instead of silently degrading to FTS-only results. This keeps a
-broken configured provider visible. Set `provider: "none"` for deliberate
-FTS-only recall, or fix the provider/auth configuration to restore semantic
-ranking.
+Only trusted entries from the root `MEMORY.md` and `USER.md` are added this way. Daily notes, imported transcripts, and session transcripts are available through the memory tools or [Active memory](/concepts/active-memory).
 
 ## Improving search quality
 
-Two deterministic ranking passes are enabled by default for hybrid search.
+Two ranking rules are always on for hybrid search. Neither needs configuration.
 
 ### Recency decay
 
-Old notes gradually lose ranking weight so recent information surfaces first.
-With the default 30-day half-life, a note from last month scores at 50% of its
-original weight. `MEMORY.md`, `USER.md`, and undated files under `memory/`
-remain evergreen. Dated `YYYY-MM-DD.md` and `YYYY-MM-DD-<slug>.md` files decay
-at any depth, including session-memory notes and nested dreaming reports.
-
-Session transcript hits use the source activity timestamp captured during
-indexing. Retained transcript archives use their indexed file modification
-time. Individual message timestamps remain provenance metadata and do not
-determine the source's recency weight.
+Dated notes lose ranking weight with age: a 30-day-old note keeps 50% of its weight. This covers `YYYY-MM-DD.md` and `YYYY-MM-DD-<slug>.md` files at any depth, and session transcripts by their last activity. `MEMORY.md`, `USER.md`, and undated files under `memory/` do not decay.
 
 ### MMR (diversity)
 
-Reduces redundant results. If five notes all mention the same router config,
-MMR favors a similarly relevant result with different content instead of
-repeating near-identical snippets. The fixed relevance-biased setting uses
-lambda `0.7` with Jaccard overlap over snippet tokens. Its local work is
-`O(k²)`: ordinary defaults request 200 candidates per retrieval leg, for at
-most 400 unique non-exact candidates before overlap; broader project and
-identifier searches remain separately capped.
-
-<Tip>
-No configuration is required. FTS-only and vector-only fallback paths do not
-run the hybrid MMR pass.
-</Tip>
+If several notes say nearly the same thing, search prefers a similarly relevant note with different content. This does not run for keyword-only or vector-only searches.
 
 ## Multimodal memory
 
-With `gemini-embedding-2`, you can index images and audio alongside
-Markdown. This only applies to files under `memory.search.extraPaths`; default
-memory roots (`MEMORY.md`, `memory/*.md`) stay Markdown-only. Search queries
-remain text, but they match against visual and audio content. See
-[Memory configuration reference](/reference/memory-config#multimodal-memory-gemini)
-for setup.
+With an embedding model that supports media, such as `gemini-embedding-2`, you can index images and audio alongside Markdown and find them with text queries. This applies only to files under `memory.search.extraPaths`. The model must support every configured media type unless you opt in to partial indexing. See [Multimodal memory](/reference/memory-config#multimodal-memory).
 
 ## Session memory search
 
-For exact full-text recall from session transcripts, use [`sessions_search`](/concepts/session-search)
-and then open a result with `sessions_history`. Session-memory search remains the semantic,
-experimental complement.
+For exact text from past conversations, use [`sessions_search`](/concepts/session-search), then open a result with `sessions_history`.
 
-Optionally index session transcripts so `memory_search` can recall earlier
-conversations. This is opt-in: set `experimental.sessionMemory: true` and add
-`"sessions"` to `sources` (default `sources` is `["memory"]`).
+To let `memory_search` find past conversations by meaning, turn on the experimental session index: set `memory.search.experimental.sessionMemory: true` and add `"sessions"` to `memory.search.sources` (default `["memory"]`). To search only notes, pass `corpus: "memory"`.
 
-Use `corpus: "memory"` to search only memory notes. Results containing no session
-transcripts do not load session history or perform session-visibility lookups.
+Session results follow `tools.sessions.visibility`:
 
-Session hits obey `tools.sessions.visibility`, which defaults to `"all"`.
-`memory_search` still searches the selected agent's indexed corpus; use
-[`sessions_search`](/concepts/session-search) for transcript search across agents
-on the Gateway. Visible transcripts can include other users' conversations.
-Cross-agent session access is on by default and governed by
-`tools.agentToAgent`; set `enabled: false` to block ordinary cross-agent access
-(requester-owned native subagent and ACP child sessions stay reachable under `tree` or `all`) or use `allow`
-to restrict agent pairs. A per-peer `session.dmScope`
-separates DM context but does not restrict transcript access through session
-tools. Choose explicit `"agent"` for same-agent recall, `"tree"` for current plus
-spawned scope (with an agent-wide exception for main), or `"self"` for strict
-current-session recall. Sandbox spawned-only clamps and
-incognito exclusions still apply.
+| Value             | Transcripts the agent can recall                                                |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `"all"` (default) | Every visible session, which can include other users' conversations             |
+| `"agent"`         | The same agent's sessions                                                       |
+| `"tree"`          | The current session and those it spawned. The main session sees the whole agent |
+| `"self"`          | The current session only                                                        |
+
+`memory_search` searches only the selected agent's index. For other agents' transcripts, use `sessions_search`. Cross-agent access is on by default. Set `tools.agentToAgent.enabled: false` to block it, or use `allow` to limit agent pairs. Sub-agent and ACP sessions that the requester started stay reachable under `tree` or `all`.
+
+`session.dmScope` separates DM context, but does not restrict transcript access. Sandbox limits and incognito exclusions still apply.
+
+## PostgreSQL
+
+Memory search also runs on [supported PostgreSQL versions](/gateway/postgresql#support-matrix). See [PostgreSQL memory search](/concepts/memory#postgresql-memory-search) for the extensions it needs. Scores and ordering can differ from SQLite.
+
+A query can have at most 4,096 UTF-16 code units and 128 terms. It returns at most 200 results, with snippets of up to 700 characters. A larger query returns an error.
 
 ## Troubleshooting
 
-**No results?** Run `openclaw memory status` to check the index. If empty, run
-`openclaw memory index --force`.
+**No results?** Run `openclaw memory status` to check the index. If it is empty, run `openclaw memory index --force`.
 
-**Only keyword matches?** Your embedding provider may not be configured. Check
-`openclaw memory status --deep`.
+**Only keyword matches?** Your embedding provider may not be configured or reachable. Run `openclaw memory status --deep`.
 
-**Local embeddings time out?** `ollama`, `lmstudio`, and `local` use longer
-provider-owned batch deadlines. Run `openclaw memory status --deep` to inspect
-the managed server endpoints before rebuilding the index.
+**Embeddings time out?** Run `openclaw memory status --deep` to check the server before you rebuild the index. The check waits 60 seconds for remote providers and 5 minutes for `local`, unless the provider sets its own limit, then reports `memory embedding probe timed out after Ns`.
 
-**CJK text not found?** Rebuild the FTS index with
-`openclaw memory index --force`.
+**CJK text not found?** Rebuild the index with `openclaw memory index --force`.
 
 ## Related
 

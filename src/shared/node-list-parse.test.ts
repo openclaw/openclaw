@@ -1,5 +1,3 @@
-// Node list parsing tests cover normalized node inventory records.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { parseNodeList, parsePairingList } from "./node-list-parse.js";
@@ -66,17 +64,21 @@ describe("shared/node-list-parse", () => {
   it("drops pairing rows with a non-string or empty required id instead of emitting empty-id sentinels", () => {
     const { pending, paired } = parsePairingList({
       pending: [
-        { requestId: 7, nodeId: {}, ts: 1 }, // non-string required ids -> dropped
-        { requestId: "  ", nodeId: "n0", ts: 2 }, // whitespace-only requestId -> dropped
+        null,
+        undefined,
+        42,
+        { requestId: 7, nodeId: {}, ts: 1 },
+        { requestId: "  ", nodeId: "n0", ts: 2 },
         { requestId: "r1", nodeId: "n1", displayName: 42, remoteIp: 99, platform: true, ts: 3 },
       ],
       paired: [
-        { nodeId: 5, token: 3 }, // non-string nodeId -> dropped
+        null,
+        undefined,
+        false,
+        { nodeId: 5, token: 3 },
         { nodeId: "n2", displayName: { x: 1 }, remoteIp: [], lastSeenReason: 0 },
       ],
     });
-    // A malformed required id drops the whole row (no "" sentinel a consumer would trust); the valid
-    // row survives with optional scalars normalized to undefined so renderers never trim a non-string.
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({ requestId: "r1", nodeId: "n1" });
     expect(expectDefined(pending[0], "pending[0] test invariant").displayName).toBeUndefined();

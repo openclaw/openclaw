@@ -9,9 +9,6 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
 import androidx.compose.runtime.saveable.SaverScope
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -42,27 +39,20 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun onboardingBackDestinationsMatchTheVisibleFlow() {
+  fun onboardingBackStateMatchesTheVisibleFlow() {
     assertEqualsCases(
-      null to onboardingBackDestination(OnboardingStep.Welcome),
-      OnboardingBackDestination(OnboardingStep.Welcome) to onboardingBackDestination(OnboardingStep.Gateway),
-      OnboardingBackDestination(OnboardingStep.Gateway) to onboardingBackDestination(OnboardingStep.SetupCode),
-      OnboardingBackDestination(OnboardingStep.SetupCode) to onboardingBackDestination(OnboardingStep.EnterSetupCode),
-      OnboardingBackDestination(OnboardingStep.Gateway) to onboardingBackDestination(OnboardingStep.Manual),
-      OnboardingBackDestination(OnboardingStep.Recovery) to onboardingBackDestination(OnboardingStep.NodeApproval),
-      OnboardingBackDestination(OnboardingStep.NodeApproval) to onboardingBackDestination(OnboardingStep.Permissions),
+      null to onboardingBackStateAfterBack(OnboardingStep.Welcome),
+      OnboardingBackState(OnboardingStep.Welcome) to onboardingBackStateAfterBack(OnboardingStep.Gateway),
+      OnboardingBackState(OnboardingStep.Gateway) to onboardingBackStateAfterBack(OnboardingStep.SetupCode),
+      OnboardingBackState(OnboardingStep.SetupCode) to onboardingBackStateAfterBack(OnboardingStep.EnterSetupCode),
+      OnboardingBackState(OnboardingStep.Gateway) to onboardingBackStateAfterBack(OnboardingStep.Manual),
+      OnboardingBackState(OnboardingStep.Recovery) to onboardingBackStateAfterBack(OnboardingStep.NodeApproval),
+      OnboardingBackState(OnboardingStep.NodeApproval) to onboardingBackStateAfterBack(OnboardingStep.Permissions),
     )
   }
 
   @Test
   fun directPermissionsBackReturnsToRecovery() {
-    assertEquals(
-      OnboardingBackDestination(OnboardingStep.Recovery),
-      onboardingBackDestination(
-        step = OnboardingStep.Permissions,
-        accessStage = OnboardingAccessStage.DirectPermissions,
-      ),
-    )
     assertEquals(
       OnboardingBackState(step = OnboardingStep.Recovery),
       onboardingBackStateAfterBack(
@@ -74,13 +64,6 @@ class OnboardingFlowLogicTest {
 
   @Test
   fun permissionReapprovalBackReturnsThroughPermissionsToRecovery() {
-    assertEquals(
-      OnboardingBackDestination(OnboardingStep.Permissions),
-      onboardingBackDestination(
-        step = OnboardingStep.NodeApproval,
-        accessStage = OnboardingAccessStage.PermissionReapproval,
-      ),
-    )
     assertEquals(
       OnboardingBackState(step = OnboardingStep.Permissions),
       onboardingBackStateAfterBack(
@@ -128,37 +111,26 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun onboardingBackStateClearsScannerOriginAfterBack() {
-    assertEquals(
-      OnboardingBackState(step = OnboardingStep.SetupCode, inlineQrScannerActive = true, setupCodeEntryOpenedFromScanner = false),
-      onboardingBackStateAfterBack(
-        step = OnboardingStep.EnterSetupCode,
-        setupCodeEntryOpenedFromScanner = true,
-      ),
-    )
-  }
-
-  @Test
   fun recoveryBackRestoresInlineScannerOnlyForScannerConnections() {
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.SetupCode, inlineQrScannerActive = true),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupScanner),
+      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = true),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupScanner),
     )
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupGallery),
+      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = false),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupGallery),
     )
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.SetupCode, inlineQrScannerActive = false),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupEntry),
+      OnboardingBackState(OnboardingStep.SetupCode, inlineQrScannerActive = false),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.SetupEntry),
     )
   }
 
   @Test
   fun recoveryBackReturnsToManualFormAfterManualConnection() {
     assertEquals(
-      OnboardingBackDestination(OnboardingStep.Manual),
-      onboardingBackDestination(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.Manual),
+      OnboardingBackState(OnboardingStep.Manual),
+      onboardingBackStateAfterBack(OnboardingStep.Recovery, lastGatewayInputSource = OnboardingGatewayInputSource.Manual),
     )
   }
 
@@ -211,7 +183,7 @@ class OnboardingFlowLogicTest {
   @Test
   fun deviceCapabilityRowDistinguishesAndroidPermissionFromCapabilityOptIn() {
     assertEqualsCases(
-      "Not allowed" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = false).resolveNativeText(),
+      "Allow" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = false).resolveNativeText(),
       "Off" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = true).resolveNativeText(),
       "Enabled" to deviceCapabilityRowStatusText(capabilityEnabled = true, androidPermissionGranted = true).resolveNativeText(),
     )
@@ -313,58 +285,16 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun blocksFinishWhenGatewayHasNotReportedNodeConnected() {
-    assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = false, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
+  fun operatorReadinessDoesNotWaitForOptionalNodeTransportOrCapabilityConsent() {
+    val connection = ai.openclaw.app.GatewayConnectionDisplay(true, "Connected (node offline)", null, targetStableId = "synthetic-a")
+    assertTrue(canFinishOnboarding(connection, "synthetic-a"))
+    assertFalse(canFinishOnboarding(connection, "synthetic-b"))
+    assertFalse(canFinishOnboarding(connection, null))
   }
 
   @Test
-  fun blocksFinishWhenDisconnected() {
-    assertFalse(canFinishOnboarding(isConnected = false, isNodeConnected = false, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
-  }
-
-  @Test
-  fun blocksFinishWhenOnlyNodeIsConnected() {
-    assertFalse(canFinishOnboarding(isConnected = false, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
-  }
-
-  @Test
-  fun blocksFinishWhenNodeCapabilityApprovalIsPending() {
-    listOf(
-      GatewayNodeCapabilityApproval.PendingApproval(null),
-      GatewayNodeCapabilityApproval.PendingReapproval(null),
-      GatewayNodeCapabilityApproval.Unapproved,
-    ).forEach { approval ->
-      assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = approval))
-    }
-  }
-
-  @Test
-  fun allowsFinishWhenOperatorNodeAndCapabilityApprovalAreReady() {
-    assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Approved))
-  }
-
-  @Test
-  fun blocksFinishWhileDelayedNodeListResolvesPendingApproval() =
-    runTest {
-      val delayedNodeList = CompletableDeferred<GatewayNodeCapabilityApproval>()
-      var approvalState: GatewayNodeCapabilityApproval = GatewayNodeCapabilityApproval.Loading
-      val refresh = launch { approvalState = delayedNodeList.await() }
-
-      assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = approvalState))
-
-      delayedNodeList.complete(GatewayNodeCapabilityApproval.PendingApproval(null))
-      refresh.join()
-      assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = approvalState))
-    }
-
-  @Test
-  fun allowsFinishWhenSuccessfulLegacyNodeListOmitsApprovalState() {
-    assertTrue(canFinishOnboarding(isConnected = true, isNodeConnected = true, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Unsupported))
-  }
-
-  @Test
-  fun blocksFinishForLegacyNodeListUntilNodeConnects() {
-    assertFalse(canFinishOnboarding(isConnected = true, isNodeConnected = false, nodeCapabilityApproval = GatewayNodeCapabilityApproval.Unsupported))
+  fun nodeReadinessCannotReplaceAnAdmittedOperator() {
+    assertFalse(canFinishOnboarding(ai.openclaw.app.GatewayConnectionDisplay(false, "Node connected", null, targetStableId = "synthetic-a", nodeConnected = true), "synthetic-a"))
   }
 
   @Test
@@ -452,8 +382,8 @@ class OnboardingFlowLogicTest {
   fun recoveryNodeApprovalCommandUsesRequestIdWhenAvailable() {
     assertEqualsCases(
       "openclaw nodes approve request-1" to recoveryNodeApprovalCommand(" request-1 "),
-      "openclaw nodes approve REQUEST_ID" to recoveryNodeApprovalCommand(null),
-      "openclaw nodes approve REQUEST_ID" to recoveryNodeApprovalCommand(" "),
+      "openclaw nodes pending" to recoveryNodeApprovalCommand(null),
+      "openclaw nodes pending" to recoveryNodeApprovalCommand(" "),
     )
   }
 
@@ -467,27 +397,6 @@ class OnboardingFlowLogicTest {
       false to nodeCapabilityApprovalNeedsUserAction(GatewayNodeCapabilityApproval.Loading),
       false to nodeCapabilityApprovalNeedsUserAction(GatewayNodeCapabilityApproval.Unsupported),
     )
-  }
-
-  @Test
-  fun gatewayPairingContinueOnlyRoutesToNodeApprovalWhenApprovalNeedsUserAction() {
-    listOf(
-      GatewayContinueCase(OnboardingStep.Permissions, ready = true, approval = GatewayNodeCapabilityApproval.PendingApproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.PendingApproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.PendingReapproval(null)),
-      GatewayContinueCase(OnboardingStep.NodeApproval, ready = false, approval = GatewayNodeCapabilityApproval.Unapproved),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Loading),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Approved),
-      GatewayContinueCase(null, ready = false, approval = GatewayNodeCapabilityApproval.Unsupported),
-    ).forEach { case ->
-      assertEquals(
-        case.expected,
-        gatewayPairingContinueDestination(
-          ready = case.ready,
-          nodeCapabilityApproval = case.approval,
-        ),
-      )
-    }
   }
 
   @Test
@@ -657,6 +566,15 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun unclassifiedFailureGuidesUsersBackToConnectionSetup() {
+    val state = gatewayPairingState("Failed: synthetic unclassified connection failure")
+
+    assertEquals(GatewayRecoveryUiState.Failed, state)
+    assertEquals("Check the Gateway connection and try again.", state.message.resolveNativeText())
+    assertEquals(GatewayRecoveryPrimaryAction.Back, gatewayRecoveryPrimaryAction(state))
+  }
+
+  @Test
   fun networkFailureKeepsRetryAndTailscaleHelpSeparateFromAuthRecovery() {
     val problem =
       authProblem(code = "NETWORK_UNREACHABLE", recommendedNextStep = null)
@@ -721,6 +639,24 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun verifiedUserRecoveryRequiresAuthenticatedSetupWithoutTreatingNodeAsChatAccess() {
+    for (problem in listOf(
+      authProblem(code = "AUTH_VERIFIED_USER_REQUIRED", recommendedNextStep = null),
+      authProblem(code = "AUTH_UNAUTHORIZED", recommendedNextStep = "review_auth_configuration").copy(reason = "trusted_proxy_user_missing"),
+    )) {
+      val state = gatewayPairingUiState(false, "Connected (operator: sign-in required)", problem)
+      assertEquals(GatewayRecoveryUiState.Failed, state)
+      assertEquals(GatewayRecoveryPrimaryAction.UseAuthenticatedSetup, gatewayRecoveryPrimaryAction(state, problem))
+      val detail = recoveryGatewayAuthDetail(problem)
+      assertTrue(detail.contains("openclaw qr --url"))
+      assertTrue(detail.contains("WebSocket"))
+      assertTrue(detail.contains("browser-only SSO"))
+    }
+    assertFalse(authProblem(code = "AUTH_BOOTSTRAP_TOKEN_INVALID", recommendedNextStep = null).requiresVerifiedSignIn)
+    assertFalse(authProblem(code = "AUTH_UNAUTHORIZED", recommendedNextStep = null).requiresVerifiedSignIn)
+  }
+
+  @Test
   fun recoveryGatewayAuthDetailPreservesProtocolMismatchGuidance() {
     assertEquals(
       "This app is older than the Gateway. Update OpenClaw on this device, then retry. (app protocol v4, gateway protocol v5).",
@@ -766,7 +702,6 @@ class OnboardingFlowLogicTest {
       GatewayRecoveryPrimaryAction.Finish to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Connected),
       GatewayRecoveryPrimaryAction.Back to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Failed),
       GatewayRecoveryPrimaryAction.Retry to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.ApprovalRequired),
-      null to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.NodeCapabilityApprovalPending),
       null to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Pairing),
       null to gatewayRecoveryPrimaryAction(GatewayRecoveryUiState.Finishing),
     )
@@ -791,7 +726,8 @@ class OnboardingFlowLogicTest {
       gatewayRecoveryDiagnosticText(
         statusText = "Gateway closed: token mismatch",
         gatewayName = "Home Gateway",
-        gatewayPaired = false,
+        operatorConnected = false,
+        nodeConnected = true,
         gatewayPairingCanContinue = false,
         gatewayConnectionProblem =
           GatewayConnectionProblem(
@@ -809,7 +745,8 @@ class OnboardingFlowLogicTest {
     assertTrue(diagnostic.contains("[OpenClaw Android gateway diagnostic]"))
     assertTrue(diagnostic.contains("[Gateway]: Home Gateway"))
     assertTrue(diagnostic.contains("[Status]: Gateway closed: token mismatch"))
-    assertTrue(diagnostic.contains("[Gateway paired]: false"))
+    assertTrue(diagnostic.contains("[Chat/operator connected]: false"))
+    assertTrue(diagnostic.contains("[Node connected]: true"))
     assertTrue(diagnostic.contains("[Ready to continue]: false"))
     assertTrue(diagnostic.contains("[Error code]: AUTH_TOKEN_MISMATCH"))
     assertTrue(diagnostic.contains("[Reason]: bad-token"))
@@ -825,7 +762,8 @@ class OnboardingFlowLogicTest {
       gatewayRecoveryDiagnosticText(
         statusText = status,
         gatewayName = "Gateway A",
-        gatewayPaired = false,
+        operatorConnected = false,
+        nodeConnected = true,
         gatewayPairingCanContinue = false,
         gatewayConnectionProblem = null,
         localizeLabel = { label -> "[$label]" },
@@ -873,12 +811,6 @@ class OnboardingFlowLogicTest {
     val requestedLocationMode: LocationMode = LocationMode.Off,
     val currentSmsGranted: Boolean = true,
     val requestedSmsGranted: Boolean = true,
-  )
-
-  private data class GatewayContinueCase(
-    val expected: OnboardingStep?,
-    val ready: Boolean,
-    val approval: GatewayNodeCapabilityApproval,
   )
 
   private data class PermissionContinueCase(
@@ -995,4 +927,12 @@ class OnboardingFlowLogicTest {
       clientMaxProtocol = clientMax,
       expectedProtocol = expected,
     )
+
+  @Test fun explicitNodeCapabilityConsentStillWaitsForItsOwnApproval() {
+    assertFalse(canFinishNodeCapabilityApproval(true, false, GatewayNodeCapabilityApproval.Approved))
+    assertFalse(canFinishNodeCapabilityApproval(false, true, GatewayNodeCapabilityApproval.Approved))
+    assertFalse(canFinishNodeCapabilityApproval(true, true, GatewayNodeCapabilityApproval.Loading))
+    assertFalse(canFinishNodeCapabilityApproval(true, true, GatewayNodeCapabilityApproval.Unapproved))
+    assertTrue(canFinishNodeCapabilityApproval(true, true, GatewayNodeCapabilityApproval.Approved))
+  }
 }

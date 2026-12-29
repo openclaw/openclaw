@@ -1,11 +1,35 @@
-// Gateway node inventory and explicit/default target resolution.
+import crypto from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { getAgentToolAssistantTurnId } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../packages/gateway-protocol/src/system-run-execution-context.js";
+import type { GatewayNodesConfig } from "../../config/types.gateway.js";
 import { parseNodeList } from "../../shared/node-list-parse.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { resolveNodeFromNodeList, resolveNodeIdFromNodeList } from "../../shared/node-resolve.js";
+import { matchesDeniedSshNode, visibleNodes } from "../../shared/ssh-nodes.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
 
 export type { NodeListNode };
+
+export function nodeToolIdempotencyKey(params: {
+  command: "computer.act" | "mobile.ui.act";
+  scope?: string;
+  toolCallId: string;
+  purpose?: "follow-up-observation";
+}): string {
+  const stableScope = params.scope?.trim();
+  const stableCallId = params.toolCallId.trim();
+  if (!stableScope || !stableCallId) {
+    return crypto.randomUUID();
+  }
+  const parts = [stableScope, getAgentToolAssistantTurnId() ?? "", stableCallId, params.command];
+  if (params.purpose) {
+    parts.push(params.purpose);
+  }
+  const prefix = params.purpose ? "computer.observation" : params.command;
+  return `${prefix}:v2:${sha256Hex(JSON.stringify(parts))}`;
+}
 
 type DefaultNodeFallback = "none" | "first";
 
@@ -29,19 +53,6 @@ function compareNewestTimestamp(a?: number, b?: number): number {
   return bValue - aValue;
 }
 
-function compareDefaultNodeOrder(
-  a: NodeListNode,
-  b: NodeListNode,
-  recencyField: "connectedAtMs" | "lastSeenAtMs",
-): number {
-  const recencyOrder = compareNewestTimestamp(a[recencyField], b[recencyField]);
-  if (recencyOrder !== 0) {
-    return recencyOrder;
-  }
-  return a.nodeId.localeCompare(b.nodeId);
-}
-
-/** Selects the implicit node target when a tool call omits an explicit node query. */
 export function selectDefaultNodeFromList(
   nodes: NodeListNode[],
   options: DefaultNodeSelectionOptions = {},
@@ -73,11 +84,14 @@ export function selectDefaultNodeFromList(
     return null;
   }
 
-  // Once the pool is known to be offline, stale connection timestamps must not
-  // outrank the durable last-seen signal used to choose the wake target.
   const recencyField = connected.length > 0 ? "connectedAtMs" : "lastSeenAtMs";
-  const ordered = [...candidates].toSorted((a, b) => compareDefaultNodeOrder(a, b, recencyField));
-  return ordered[0] ?? null;
+  return candidates.reduce<NodeListNode | null>((best, node) => {
+    const order = best
+      ? compareNewestTimestamp(node[recencyField], best[recencyField]) ||
+        node.nodeId.localeCompare(best.nodeId)
+      : -1;
+    return order < 0 ? node : best;
+  }, null);
 }
 
 function pickDefaultNode(nodes: NodeListNode[]): NodeListNode | null {
@@ -88,16 +102,40 @@ function pickDefaultNode(nodes: NodeListNode[]): NodeListNode | null {
   });
 }
 
-/** Lists the Gateway node inventory. */
 export async function listNodes(
   opts: GatewayCallOptions,
   signal?: AbortSignal,
+  ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode[]> {
-  const res = await callGatewayTool("node.list", opts, {}, { signal });
-  return parseNodeList(res);
+  return visibleNodes(await readNodeCatalog(opts, signal), ssh);
 }
 
-/** Resolves a node id from an already-loaded node list using shared node matching rules. */
+export async function readNodeCatalog(
+  opts: GatewayCallOptions,
+  signal?: AbortSignal,
+): Promise<NodeListNode[]> {
+  let supportsContext = true;
+  const res = await callGatewayTool(
+    "node.list",
+    opts,
+    {},
+    {
+      signal,
+      onHelloOk: (hello) => {
+        supportsContext =
+          hello.features.capabilities?.includes(SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY) === true;
+      },
+    },
+  );
+  const nodes = parseNodeList(res);
+  if (!supportsContext) {
+    for (const node of nodes) {
+      node.caps = node.caps?.filter((cap) => cap !== SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY);
+    }
+  }
+  return nodes;
+}
+
 export function resolveNodeIdFromList(
   nodes: NodeListNode[],
   query?: string,
@@ -111,24 +149,48 @@ export function resolveNodeIdFromList(
   });
 }
 
-/** Loads nodes from the Gateway and resolves the requested or default node id. */
 export async function resolveAgentNodeId(
   opts: GatewayCallOptions,
-  query?: string,
-  allowDefault = false,
+  query: string,
+  ssh?: GatewayNodesConfig["ssh"],
 ) {
-  return (await resolveAgentNode(opts, query, allowDefault)).nodeId;
+  return (await resolveAgentNode(opts, query, ssh)).nodeId;
 }
 
-/** Loads nodes from the Gateway and returns the requested or default node record. */
 export async function resolveAgentNode(
   opts: GatewayCallOptions,
-  query?: string,
-  allowDefault = false,
+  query: string,
+  ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode> {
-  const nodes = await listNodes(opts);
-  return resolveNodeFromNodeList(nodes, query, {
-    allowDefault,
-    pickDefaultNode,
-  });
+  const catalog = await readNodeCatalog(opts);
+  const nodes = visibleNodes(catalog, ssh);
+  const denied = catalog.filter((node) => node.nodeId.startsWith("ssh:") && !nodes.includes(node));
+  if (ssh && matchesDeniedSshNode(nodes, denied, query)) {
+    throw new Error("unknown node");
+  }
+  return resolveNodeFromNodeList(nodes, query);
+}
+
+export async function invokeAgentNodeCommand(params: {
+  gatewayOpts: GatewayCallOptions;
+  nodeId: string;
+  command: string;
+  commandParams: Record<string, unknown>;
+  timeoutMs?: number;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}): Promise<unknown> {
+  const raw = await callGatewayTool<{ payload: unknown }>(
+    "node.invoke",
+    params.gatewayOpts,
+    {
+      nodeId: params.nodeId,
+      command: params.command,
+      params: params.commandParams,
+      timeoutMs: params.timeoutMs,
+      idempotencyKey: params.idempotencyKey ?? crypto.randomUUID(),
+    },
+    { signal: params.signal },
+  );
+  return raw && typeof raw === "object" && Object.hasOwn(raw, "payload") ? raw.payload : raw;
 }

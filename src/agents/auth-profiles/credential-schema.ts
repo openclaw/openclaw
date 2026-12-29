@@ -2,17 +2,16 @@ import { z } from "zod";
 import { coerceSecretRef } from "../../config/types.secrets.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
-/** Provider-owned fields retained with OAuth material through storage and refresh. */
 export const oauthCredentialMetadataSchema = z.strictObject({
   idToken: z.string().optional(),
   clientId: z.string().optional(),
+  authorizationScope: z.string().optional(),
+  grantedScope: z.string().optional(),
   enterpriseUrl: z.string().optional(),
   projectId: z.string().optional(),
   accountId: z.string().optional(),
   chatgptPlanType: z.string().optional(),
-  /** Non-secret subscription plan captured from external CLI logins. */
   subscriptionType: z.string().optional(),
-  /** Non-secret rate-limit tier captured from external CLI logins. */
   rateLimitTier: z.string().optional(),
   tokenEndpoint: z.string().optional(),
   deviceAuthorizationEndpoint: z.string().optional(),
@@ -34,7 +33,6 @@ const commonCredentialFields = {
   copyToAgents: z.boolean().optional(),
 };
 
-/** Current inline credentials, without legacy aliases or host-owned secret references. */
 export const inlineAuthProfileCredentialSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...commonCredentialFields,
@@ -55,5 +53,18 @@ export const inlineAuthProfileCredentialSchema = z.discriminatedUnion("type", [
     access: literalSecretSchema,
     refresh: literalSecretSchema,
     expires: z.number().positive(),
+    dpop: z
+      .strictObject({
+        jwk: z.strictObject({
+          kty: z.literal("EC"),
+          crv: z.literal("P-256"),
+          x: z.string().min(1),
+          y: z.string().min(1),
+          d: z.string().min(1),
+        }),
+        nonce: z.string().min(1).optional(),
+      })
+      .optional(),
+    refreshExpiresAt: z.number().positive().optional(),
   }),
 ]);

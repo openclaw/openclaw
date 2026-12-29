@@ -1,25 +1,72 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
-import { resolveUiConversationIdentity, hasUiSessionDefaults } from "../sessions/session-key.ts";
+import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";
+import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 import {
-  observeOutboxRecoveryOwner,
-  outboxPayloadMatchesOwner,
-} from "./outbox-payload-store.runtime.ts";
-import { normalizeStoredSession } from "./outbox-store-codec.ts";
-import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
-import {
-  notifyStoredChatOutboxChanges,
+  hasStoredComposerDraftInput,
   readStoredOutboxStore,
-  resolvePendingComposerSessions,
-  storedChatOutboxScopeKey,
   storageTargetForGateway,
-  writeStoredOutboxStore,
+  storageTargetForComposer,
   type ChatComposerScope,
-  type StoredChatOutboxScope,
   type StoredComposerRecovery,
+  type StoredComposerState,
 } from "./outbox-store.ts";
 
-export type ChatOutboxRecoveryEntry = StoredComposerRecovery & { id: string };
-export type ChatOutboxRecoveryResult = "restored" | "conflict" | "storage-failed";
+export type ChatOutboxRecoveryEntry = StoredComposerRecovery & {
+  id: string;
+  owner: { gatewayOwner: string; recoveryScope?: string };
+};
+export const TRANSFER_PREFIX = "transfer:";
+export function readTransfer(id: string): { account: string; sourceId: string } | undefined {
+  if (!id.startsWith(TRANSFER_PREFIX)) {
+    return undefined;
+  }
+  const value: unknown = JSON.parse(id.slice(TRANSFER_PREFIX.length));
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    typeof value[0] !== "string" ||
+    !value[0] ||
+    typeof value[1] !== "string" ||
+    !value[1]
+  ) {
+    throw new Error("Invalid outbox recovery transfer");
+  }
+  return { account: value[0], sourceId: value[1] };
+}
+
+export function sameRecovery(
+  left: StoredComposerRecovery | undefined,
+  right: StoredComposerRecovery | undefined,
+): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+export function transferClaims(
+  storage: Storage,
+  target: ComposerStorageTarget,
+  legacy: StoredComposerState,
+) {
+  const stores = [legacy];
+  const prefix = target.unscopedKey + ":account:";
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (key?.startsWith(prefix)) {
+      stores.push(
+        readStoredOutboxStore(storage, {
+          ...target,
+          key,
+          recoveryScope: decodeURIComponent(key.slice(prefix.length)),
+        }),
+      );
+    }
+  }
+  return stores.flatMap((store) =>
+    Object.entries(store.recovery).flatMap(([id, entry]) => {
+      const transfer = readTransfer(id);
+      return transfer ? [{ ...transfer, entry }] : [];
+    }),
+  );
+}
 
 export function readChatOutboxRecovery(state: ChatComposerScope): {
   entries: ChatOutboxRecoveryEntry[];
@@ -29,117 +76,60 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
   if (!storage) {
     throw new Error("Browser storage is unavailable");
   }
-  const store = readStoredOutboxStore(storage, storageTargetForGateway(state.settings?.gatewayUrl));
-  return {
-    entries: Object.entries(store.recovery)
-      .filter(([, entry]) =>
-        (entry.session.queue ?? []).every((item) => outboxPayloadMatchesOwner(state, item)),
-      )
-      .map(([id, entry]) => Object.assign({}, entry, { id })),
-    blocked: store.recoveryBlocked === true,
-  };
-}
-
-export function captureChatOutboxRecoveryDestination(
-  state: ChatComposerScope,
-  scope: StoredChatOutboxScope,
-) {
-  const storage = getSafeSessionStorage();
-  if (
-    !storage ||
-    !hasUiSessionDefaults(state) ||
-    state.selectedChatSessionIncognito ||
-    (state.connected && state.client && !state.client.recoveryScopeReady)
-  ) {
-    return null;
-  }
-  const target = storageTargetForGateway(state.settings?.gatewayUrl);
+  const target = storageTargetForComposer(state);
   const store = readStoredOutboxStore(storage, target);
-  resolvePendingComposerSessions(store, state);
-  const storeSessionKey = storedChatOutboxScopeKey(
-    resolveUiConversationIdentity(state, scope.sessionKey, scope.agentId),
-  );
-  const session = store.sessions[storeSessionKey] ?? null;
-  return {
-    scope,
-    gatewayOwner: target.gatewayOwner,
-    recoveryScope: observeOutboxRecoveryOwner(state),
-    session: JSON.stringify(session),
-    revision: readDraftRevisionState(storage, target.key, storeSessionKey, session?.draftRevision)
-      .latestAttempt,
+  const legacy = target.recoveryScope
+    ? readStoredOutboxStore(storage, storageTargetForGateway(state.settings?.gatewayUrl))
+    : null;
+  const recovery: Record<string, StoredComposerRecovery> = {};
+  const add = (id: string, entry: StoredComposerRecovery, isLegacy = false) => {
+    const account = readTransfer(id)?.account;
+    if (account && account !== target.recoveryScope) {
+      return;
+    }
+    const key = isLegacy && !account ? "legacy-recovery:" + id : id;
+    if (recovery[key] && !sameRecovery(recovery[key], entry)) {
+      throw new Error("Conflicting outbox recovery transfer");
+    }
+    recovery[key] = entry;
   };
-}
-
-export function restoreChatOutboxRecovery(
-  state: ChatComposerScope,
-  entry: ChatOutboxRecoveryEntry,
-  destination: NonNullable<ReturnType<typeof captureChatOutboxRecoveryDestination>>,
-  minimumRevision = 0,
-): ChatOutboxRecoveryResult {
-  const storage = getSafeSessionStorage();
-  if (!storage) {
-    return "storage-failed";
+  for (const [id, entry] of Object.entries(store.recovery)) {
+    add(id, entry);
   }
-  try {
-    const current = captureChatOutboxRecoveryDestination(state, destination.scope);
-    if (!current || JSON.stringify(current) !== JSON.stringify(destination)) {
-      return "conflict";
-    }
-    const target = storageTargetForGateway(state.settings?.gatewayUrl);
-    const store = readStoredOutboxStore(storage, target);
-    const { id, ...expected } = entry;
-    if (
-      JSON.stringify(store.recovery[id]) !== JSON.stringify(expected) ||
-      !(entry.session.queue ?? []).every((item) => outboxPayloadMatchesOwner(state, item))
-    ) {
-      return "conflict";
-    }
-    const scope = resolveUiConversationIdentity(
-      state,
-      destination.scope.sessionKey,
-      destination.scope.agentId,
+  if (legacy) {
+    const claims = transferClaims(
+      storage,
+      storageTargetForGateway(state.settings?.gatewayUrl),
+      legacy,
     );
-    if (storedChatOutboxScopeKey(scope) !== storedChatOutboxScopeKey(destination.scope)) {
-      return "conflict";
+    const claimed = (id: string, entry: StoredComposerRecovery) =>
+      claims.some((claim) => claim.sourceId === id && sameRecovery(claim.entry, entry));
+    for (const [key, session] of Object.entries(legacy.sessions)) {
+      const id = "legacy-session:" + key;
+      const entry: StoredComposerRecovery = { sourceVersion: 4, sourceScopeKey: key, session };
+      if (!claimed(id, entry)) {
+        recovery[id] = entry;
+      }
     }
-    const key = storedChatOutboxScopeKey(scope);
-    const existing = store.sessions[key];
-    if (existing?.draft || existing?.goalMode || existing?.queue?.length) {
-      return "conflict";
+    for (const [key, entry] of Object.entries(legacy.recovery)) {
+      if (!claimed("legacy-recovery:" + key, entry)) {
+        add(key, entry, true);
+      }
     }
-    const session = entry.session;
-    store.sessions[key] = {
-      ...session,
-      awaitingDefaults: undefined,
-      // Transfer is an operator edit, and must fence every older destination writer.
-      draftRevision: nextDraftRevision(
-        Math.max(minimumRevision, destination.revision, session.draftRevision ?? 0),
-      ),
-      queue: session.queue?.map((item) =>
-        Object.assign({}, item, scope, {
-          sendState:
-            (item.sendAttempts ?? 0) > 0 || item.sendState === "unconfirmed"
-              ? "unconfirmed"
-              : "failed",
-          sendError:
-            item.sendError ??
-            "Recovered message. Review this destination and retry only if it did not arrive.",
+  }
+  return {
+    entries: Object.entries(recovery)
+      .filter(
+        ([, entry]) =>
+          (hasStoredComposerDraftInput(entry.session) || Boolean(entry.session.queue?.length)) &&
+          (entry.session.queue ?? []).every((item) => outboxPayloadCanRecover(state, item)),
+      )
+      .map(([id, entry]) =>
+        Object.assign({}, entry, {
+          id,
+          owner: { gatewayOwner: target.gatewayOwner, recoveryScope: target.recoveryScope },
         }),
       ),
-    };
-    delete store.recovery[id];
-    writeStoredOutboxStore(storage, target, store);
-    const written = readStoredOutboxStore(storage, target);
-    if (
-      written.recovery[id] ||
-      JSON.stringify(written.sessions[key]) !==
-        JSON.stringify(normalizeStoredSession(store.sessions[key]))
-    ) {
-      return "storage-failed";
-    }
-    notifyStoredChatOutboxChanges();
-    return "restored";
-  } catch {
-    return "storage-failed";
-  }
+    blocked: store.recoveryBlocked === true || legacy?.recoveryBlocked === true,
+  };
 }

@@ -1,43 +1,117 @@
-/** Builds embedded-agent run parameters from queued follow-up run state. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { findModelInCatalog, modelSupportsInput } from "../../agents/model-catalog-lookup.js";
+import { modelTransportRoutesMatch } from "../../agents/model-compat-catalog.js";
 import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
-} from "../../agents/agent-scope.js";
-import { findModelInCatalog, modelSupportsInput } from "../../agents/model-catalog-lookup.js";
-import { modelTransportRoutesMatch } from "../../agents/model-compat-catalog.js";
+} from "../../agents/model-selection-config.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
+import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
-import type { resolveProviderScopedAuthProfile } from "./agent-runner-auth-profile.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
+import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
+import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
+import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
+import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
+import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
+import {
+  hasUnansweredExecRequestUserReply,
+  resolveEffectiveRunTerminalReplyExpectation,
+  resolveFollowupReplyExpectation,
+} from "./source-reply-delivery-mode.js";
 
-/** Callback used to detect providers that require final-answer tags. */
-type ReasoningTagProviderResolver = (
-  provider: string,
-  options: {
-    config: FollowupRun["run"]["config"];
-    workspaceDir: string;
-    modelId: string;
-  },
-) => boolean;
-
-/** Builds model fallback options for an embedded follow-up run. */
-export function resolveModelFallbackOptions(
-  run: FollowupRun["run"],
-  configOverride: FollowupRun["run"]["config"] = run.config,
+export function resolveReplyScheduledToolPolicy(
+  run: Pick<FollowupRun["run"], "scheduledAutomation" | "scheduledToolPolicy"> &
+    Partial<Pick<FollowupRun["run"], "config" | "agentId">>,
 ) {
-  const config = configOverride;
-  const modelFallbackAvailability = resolveModelFallbackAvailability({
+  const automation = run.scheduledAutomation;
+  automation?.assertCurrent();
+  if (!automation) {
+    return run.scheduledToolPolicy;
+  }
+  const policy =
+    run.scheduledToolPolicy ??
+    resolveCronJobToolPolicyContext(automation.job, resolveCronRunToolsAllow(automation.job));
+  const ownerSender = automation.occurrence.ownerSender?.();
+  if (!ownerSender) {
+    return policy;
+  }
+  if (policy) {
+    return { ...policy, ownerSender };
+  }
+  const ownerLimits =
+    !run.config ||
+    configuresToolsBySender(run.config.channels) ||
+    toolPolicyRestrictsTools(
+      resolveSenderToolPolicy({
+        config: run.config,
+        agentId: run.agentId ?? automation.job.agentId,
+        ...ownerSender,
+      }),
+    );
+  return ownerLimits ? { ...createTrustedCronScheduledToolPolicy(), ownerSender } : undefined;
+}
+
+export function resolveModelSelectionFallbackPolicy(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
+) {
+  const automation =
+    run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
+  return resolveModelFallbackAvailability({
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
-    hasSessionModelOverride: run.hasSessionModelOverride === true,
-    modelOverrideSource: run.modelOverrideSource,
-    hasAutoFallbackProvenance: run.hasAutoFallbackProvenance === true,
+    selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
+    selectionContext,
+    ...(automation
+      ? {
+          hasSessionModelOverride: false,
+          modelFallbacksOverride: resolveCronFallbacksOverride({
+            cfg: config,
+            job: automation.job,
+            agentId: run.agentId,
+            selectedModel: { provider: run.provider, model: run.model },
+            ...automation.modelFallbackPolicy,
+          }),
+        }
+      : {
+          hasSessionModelOverride: run.hasSessionModelOverride === true,
+          modelOverrideSource: run.modelOverrideSource,
+          hasAutoFallbackProvenance: run.hasAutoFallbackProvenance === true,
+          subagentSpawnLineage: run.subagentSpawnLineage,
+        }),
   });
+}
+
+export function resolveModelFallbackOptions(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+) {
+  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
+    run,
+    config,
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+      ? "chat"
+      : undefined,
+  );
   return {
     cfg: config,
     provider: run.provider,
@@ -51,26 +125,22 @@ export function resolveModelFallbackOptions(
   };
 }
 
-/** Resolves whether final-answer tags should be enforced for an embedded follow-up run. */
-function resolveEnforceFinalTagWithResolver(
+export function buildRunEntrySelection(
+  selection: Parameters<typeof runEmbeddedAgentEntry>[0]["selection"],
   run: FollowupRun["run"],
-  provider: string,
-  model: string,
-  isReasoningTagProvider?: ReasoningTagProviderResolver,
-): boolean {
-  return (
-    (run.skipProviderRuntimeHints ? false : undefined) ??
-    (run.enforceFinalTag ||
-      isReasoningTagProvider?.(provider, {
-        config: run.config,
-        workspaceDir: run.workspaceDir,
-        modelId: model,
-      }) ||
-      false)
-  );
+) {
+  return {
+    cfg: selection.cfg,
+    provider: selection.provider,
+    model: selection.model,
+    requestedRouteResolution: selection.requestedRouteResolution,
+    agentDir: selection.agentDir,
+    fallbacksOverride: selection.fallbacksOverride,
+    cyberAccessProgram: run.cyberAccessProgram,
+    userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
+  };
 }
 
-/** Prepare the selected candidate's input before placement can bypass local model resolution. */
 export async function resolveRunModelHasVision(params: {
   run: FollowupRun["run"];
   provider: string;
@@ -109,85 +179,124 @@ export async function resolveRunModelHasVision(params: {
   return modelSupportsInput(findModelInCatalog(catalog, provider, model), "image");
 }
 
-/** Builds the shared embedded-agent run params from a queued follow-up run. */
-export async function buildEmbeddedRunBaseParams(params: {
-  run: FollowupRun["run"];
-  provider: string;
-  model: string;
-  runId: string;
-  promptCacheKey?: string;
-  authProfile: ReturnType<typeof resolveProviderScopedAuthProfile>;
-  allowTransientCooldownProbe?: boolean;
-  isReasoningTagProvider?: ReasoningTagProviderResolver;
-}) {
-  const config = params.run.config;
-  const modelFallbackAvailability = resolveModelFallbackAvailability({
-    cfg: config,
-    agentId: params.run.agentId,
-    sessionKey: params.run.sessionKey,
-    hasSessionModelOverride: params.run.hasSessionModelOverride === true,
-    modelOverrideSource: params.run.modelOverrideSource,
-    hasAutoFallbackProvenance: params.run.hasAutoFallbackProvenance === true,
-    modelSelectionLocked: params.run.modelSelectionLocked,
+export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
+  const { turn } = params;
+  const unansweredExecUserReply = hasUnansweredExecRequestUserReply(turn.followupRun.run);
+  const replyExpectation = resolveFollowupReplyExpectation({
+    queued: turn.followupRun,
+    config: turn.followupRun.run.config,
+    operation: turn.replyOperation,
   });
-  const modelFallbacksOverride = modelFallbackOverrideFromAvailability(modelFallbackAvailability);
-  const enforceFinalTag = resolveEnforceFinalTagWithResolver(
-    params.run,
-    params.provider,
-    params.model,
-    params.isReasoningTagProvider,
+  const prompt = isExecCompletionInputProvenance(turn.followupRun.run.inputProvenance)
+    ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
+      "Treat each completion result above as an internal continuation, not a new user request. " +
+      "Reconcile the results with the conversation and continue any outstanding authorized work. " +
+      (turn.followupRun.run.internalEventExecution?.replyOnExit
+        ? "The user is waiting for this command. Give the outcome in your final answer in your own words. Keep logs and internal notes private. "
+        : "") +
+      "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
+      (replyExpectation === "result-required"
+        ? "Do not recap routine output, duplicate or superseded results, or failures already recovered from. " +
+          (unansweredExecUserReply
+            ? "The user has not received a visible reply for this request yet. This turn must end with a visible reply or concise status update."
+            : "This turn must end with a visible result: if nothing changed since your last report, say so in one short line.")
+        : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
+          `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`)
+    : turn.commandBody;
+  const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
+    config: turn.followupRun.run.config,
+    channel:
+      turn.followupRun.run.messageProvider ?? turn.sessionCtx.Surface ?? turn.sessionCtx.Provider,
+    accountId: turn.followupRun.originatingAccountId ?? turn.sessionCtx.AccountId,
+    explicitVisibleInChat: turn.opts?.progressCardVisibleInChat,
+    inputProvenance: turn.followupRun.run.inputProvenance,
+  });
+  const effectiveTerminalReplyExpectation = resolveEffectiveRunTerminalReplyExpectation(
+    turn.followupRun.run,
   );
-  // Runtime policy keys may differ from session keys for direct-message scoped policy.
-  const runParams = {
-    sessionFile: params.run.sessionFile,
-    workspaceDir: params.run.workspaceDir,
-    cwd: params.run.cwd,
-    permissionMode: params.run.permissionMode,
-    sessionRoot: params.run.sessionRoot,
-    agentDir: params.run.agentDir,
-    config,
-    toolOverrides: params.run.toolOverrides,
-    skillsSnapshot: params.run.skillsSnapshot,
-    ownerNumbers: params.run.ownerNumbers,
-    inputProvenance: params.run.inputProvenance,
-    trustedInternalHandoff: params.run.trustedInternalHandoff,
-    scheduledToolPolicy: params.run.scheduledToolPolicy,
-    runtimePluginToolGrant: params.run.runtimePluginToolGrant,
-    senderIsOwner: params.run.senderIsOwner,
-    conversationToolPolicy: params.run.conversationToolPolicy,
-    channelContext: params.run.channelContext,
-    approvalReviewerDeviceId: params.run.approvalReviewerDeviceId,
-    enforceFinalTag,
-    silentExpected: params.run.silentExpected,
-    allowEmptyAssistantReplyAsSilent: params.run.allowEmptyAssistantReplyAsSilent,
-    terminalReplyExpectation: params.run.terminalReplyExpectation,
-    silentReplyPromptMode: params.run.silentReplyPromptMode,
-    sourceReplyDeliveryMode: params.run.sourceReplyDeliveryMode,
-    clientCaps: params.run.clientCaps,
-    toolBindings: params.run.toolBindings,
-    taskSuggestionDeliveryMode: params.run.taskSuggestionDeliveryMode,
-    skillWorkshopProposalRevision: params.run.skillWorkshopProposalRevision,
-    skillLibraryAuthoring: params.run.skillLibraryAuthoring,
-    provider: params.provider,
-    model: params.model,
-    modelHasVision: await resolveRunModelHasVision(params),
-    requestedRouteResolution: "resolved" as const,
-    modelSelectionLocked: params.run.modelSelectionLocked,
-    modelFallbackAvailability,
-    modelFallbacksOverride,
-    ...params.authProfile,
-    thinkLevel: params.run.thinkLevel,
-    fastMode: params.run.fastMode,
-    fastModeAutoOnSeconds: params.run.fastModeAutoOnSeconds,
-    verboseLevel: params.run.verboseLevel,
-    reasoningLevel: params.run.reasoningLevel,
-    execOverrides: params.run.execOverrides,
-    bashElevated: params.run.bashElevated,
-    timeoutMs: params.run.timeoutMs,
-    runTimeoutOverrideMs: params.run.runTimeoutOverrideMs,
-    runId: params.runId,
-    promptCacheKey: params.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+  return {
+    preparedTtsPreferences: turn.opts?.preparedTtsPreferences,
+    awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
+    preparedRunAdmission: params.preparedRunAdmission,
+    preparedModelProfile: params.preparedModelProfile,
+    messageActionTurnCapability: params.messageActionTurnCapability,
+    trigger: resolveReplyRunTrigger(turn),
+    lane: params.runLane,
+    fastModeStartedAtMs: params.fastModeStartedAtMs,
+    fastModeAutoProgressState: params.fastModeAutoProgressState,
+    isFinalFallbackAttempt: params.isFinalFallbackAttempt,
+    resolvedModelSelection: params.resolvedModelSelection,
+    modelRoutingProvenance: params.modelRoutingProvenance,
+    modelFallbacksOverride: params.modelFallbacksOverride,
+    prompt,
+    finalizePromptForResolvedTools:
+      turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,
+    transcriptPrompt: turn.transcriptCommandBody,
+    media: turn.followupRun.media,
+    userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+    modelWorkState: params.modelWorkState,
+    contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
+    onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
+    currentInboundEventKind: turn.followupRun.currentInboundEventKind,
+    currentInboundContext: turn.followupRun.currentInboundContext,
+    extraSystemPrompt: turn.followupRun.run.extraSystemPrompt,
+    extraSystemPromptTurnContext: turn.followupRun.run.extraSystemPromptTurnContext,
+    sourceReplyDeliveryMode: turn.followupRun.run.sourceReplyDeliveryMode,
+    ...(turn.followupRun.run.scheduledAutomation ? { requireExplicitMessageTarget: true } : {}),
+    cleanupBundleMcpOnRunEnd: turn.opts?.cleanupBundleMcpOnRunEnd,
+    silentReplyPromptMode: turn.followupRun.run.silentReplyPromptMode,
+    suppressNextUserMessagePersistence: params.suppressQueuedUserPersistenceForCandidate,
+    onUserMessagePersisted: params.notifyUserMessagePersisted,
+    prepareAssistantTranscriptMessage: turn.opts?.prepareAssistantTranscriptMessage,
+    toolsAllow: readToolGrant(turn.opts),
+    disableTools: turn.opts?.disableTools,
+    ...(progressCardVisibleInChat !== undefined ? { progressCardVisibleInChat } : {}),
+    ...(effectiveTerminalReplyExpectation !== undefined
+      ? { terminalReplyExpectation: effectiveTerminalReplyExpectation }
+      : {}),
+    bootstrapContextMode: turn.opts?.bootstrapContextMode,
+    bootstrapContextRunKind: params.bootstrapContextRunKind,
+    images: params.currentTurnImages.images,
+    imageOrder: params.currentTurnImages.imageOrder,
+    abortSignal: params.runAbortSignal,
+    replyOperation: turn.replyOperation,
+    bootstrapPromptWarningSignaturesSeen: params.bootstrapPromptWarningSignaturesSeen,
+    bootstrapPromptWarningSignature: params.bootstrapPromptWarningSignaturesSeen.at(-1),
+  } satisfies Partial<RunEmbeddedAgentInternalParams>;
+}
+
+export function buildReplyRunStateParams(run: FollowupRun["run"]) {
+  const sourceDelivery = run.scheduledAutomation?.sourceDelivery;
+  return {
+    sessionFile: run.sessionFile,
+    workspaceDir: run.workspaceDir,
+    cwd: run.cwd,
+    toolOverrides: run.toolOverrides,
+    skillsSnapshot: run.skillsSnapshot,
+    ownerNumbers: run.ownerNumbers,
+    inputProvenance: run.inputProvenance,
+    senderIsOwner: run.senderIsOwner,
+    gitContributorProfileId: run.gitContributorProfileId,
+    mcpRequesterProfileId: run.mcpRequesterProfileId,
+    conversationToolPolicy: run.conversationToolPolicy,
+    requesterOrigin: run.requesterOrigin,
+    operatorProfileId: run.operatorProfileId,
+    conversationId: run.conversationId,
+    ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
+    // Both runners can end a turn on a confirmed send. A cron delivery may have more steps.
+    ...(sourceDelivery
+      ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
+      : {}),
+    ...(run.internalEventExecution?.replyOnExit ? { finalAnswerOnly: true } : {}),
+    channelContext: run.channelContext,
+    approvalReviewerDeviceId: run.approvalReviewerDeviceId,
+    terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),
+    clientCaps: run.clientCaps,
+    pinnedWidgetAuthoring: run.internalEventExecution?.pinnedWidgetAuthoring,
+    bootstrapUserProfileId: run.bootstrapUserProfileId,
+    sessionUserProfileId: run.sessionUserProfileId,
+    gatewayUiCommandTarget: run.gatewayUiCommandTarget,
+    taskSuggestionDeliveryMode: run.taskSuggestionDeliveryMode,
+    typedInChatWindow: run.typedInChatWindow,
   };
-  return runParams;
 }

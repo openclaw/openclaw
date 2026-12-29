@@ -1,18 +1,21 @@
-// Gateway status probe helper used by `gateway status` service diagnostics.
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
   classifyGatewayConnectFailure,
   ConnectErrorDetailCodes,
   readConnectErrorDetailCode,
 } from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import type { HelloOk } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import type { OpenClawConfig } from "../../config/types.js";
+import { resolveGatewayProbeTarget } from "../../gateway/probe-target.js";
 import type { GatewayProbeAuthSummary, GatewayProbeServerSummary } from "../../gateway/probe.js";
+import { isGatewayTransportError } from "../../gateway/transport-error.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
 import { withProgress } from "../progress.js";
 
-const probeGatewayModuleLoader = createLazyImportLoader(() => import("../../gateway/probe.js"));
 const CONNECT_ERROR_DETAIL_CODE_VALUES: ReadonlySet<string> = new Set(
   Object.values(ConnectErrorDetailCodes),
 );
@@ -27,7 +30,7 @@ function resolveProbeFailureMessage(result: {
   if (closeHint && (!result.error || result.error === "timeout")) {
     return closeHint;
   }
-  return result.error ?? closeHint ?? "gateway probe failed";
+  return result.error ?? closeHint ?? "gateway check failed";
 }
 
 function projectGatewayConnectFailure(params: {
@@ -35,8 +38,6 @@ function projectGatewayConnectFailure(params: {
   message: string;
   reason?: string;
 }) {
-  // Daemon status is serialized for diagnostics, so raw gateway details must
-  // stop here; only closed classification facts may cross this boundary.
   const failure = classifyGatewayConnectFailure(params);
   const detailCode = readConnectErrorDetailCode(params.details);
   return {
@@ -45,7 +46,65 @@ function projectGatewayConnectFailure(params: {
   };
 }
 
-/** Probe Gateway connectivity or read-capability status with optional RPC verification. */
+function readRecentCrashes(payload: unknown): GatewayCrashRecord[] | undefined {
+  const crashes = asNonArrayRecord(payload).recentCrashes;
+  if (!Array.isArray(crashes)) {
+    return undefined;
+  }
+  return crashes.flatMap((value: unknown) => {
+    const {
+      bootId,
+      pid,
+      startedAtMs,
+      detectedAtMs,
+      reason,
+      signal,
+      exitCode,
+      lastHeartbeatAtMs,
+      uptimeMs,
+      systemdInvocationId,
+      version,
+      commit,
+      runtime,
+      supervisor,
+    } = asNonArrayRecord(value);
+    if (
+      typeof bootId !== "string" ||
+      typeof pid !== "number" ||
+      typeof startedAtMs !== "number" ||
+      typeof detectedAtMs !== "number" ||
+      !Number.isFinite(new Date(detectedAtMs).getTime())
+    ) {
+      return [];
+    }
+    const { kind, name } = asNonArrayRecord(supervisor);
+    return [
+      {
+        bootId,
+        pid,
+        startedAtMs,
+        detectedAtMs,
+        ...(typeof reason === "string" ? { reason } : {}),
+        ...(typeof signal === "string" ? { signal } : {}),
+        ...(typeof exitCode === "number" ? { exitCode } : {}),
+        ...(typeof lastHeartbeatAtMs === "number" ? { lastHeartbeatAtMs } : {}),
+        ...(typeof uptimeMs === "number" ? { uptimeMs } : {}),
+        ...(typeof systemdInvocationId === "string" ? { systemdInvocationId } : {}),
+        ...(typeof version === "string" ? { version } : {}),
+        ...(typeof commit === "string" ? { commit } : {}),
+        ...(typeof runtime === "string" ? { runtime } : {}),
+        ...((kind === "launchd" ||
+          kind === "systemd" ||
+          kind === "schtasks" ||
+          kind === "external") &&
+        (name === null || typeof name === "string")
+          ? { supervisor: { kind, name } }
+          : {}),
+      },
+    ];
+  });
+}
+
 export async function probeGatewayStatus(opts: {
   url: string;
   urlOverride?: string;
@@ -55,17 +114,29 @@ export async function probeGatewayStatus(opts: {
   config?: OpenClawConfig;
   tlsFingerprint?: string;
   timeoutMs: number;
+  signal?: AbortSignal;
   preauthHandshakeTimeoutMs?: number;
   json?: boolean;
   requireRpc?: boolean;
   allowRpcConfigCredentials?: boolean;
   configPath?: string;
+  onRecentCrashes?: (crashes: readonly GatewayCrashRecord[]) => void;
 }) {
   const kind = opts.requireRpc ? "read" : "connect";
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;
+  let eventLoop: HelloOk["snapshot"]["health"]["eventLoop"] | undefined;
   let gatewayReached = false;
+  const publishCrashes = (payload: unknown) => {
+    if (opts.onRecentCrashes) {
+      const crashes = readRecentCrashes(payload);
+      if (crashes) {
+        opts.onRecentCrashes(crashes);
+      }
+    }
+  };
   try {
+    opts.signal?.throwIfAborted();
     const result = await withProgress(
       {
         label: "Checking gateway status...",
@@ -80,9 +151,9 @@ export async function probeGatewayStatus(opts: {
               "gateway status RPC skipped because configured gateway credentials are disabled for this status request",
             );
           }
-          const { resolveProbeAuthSummary } = await probeGatewayModuleLoader.load();
+          const { resolveProbeAuthSummary } = await import("../../gateway/probe.js");
           const { callGateway } = await import("../../gateway/call.js");
-          await callGateway({
+          const status = await callGateway({
             ...(opts.urlOverride ? { url: opts.urlOverride } : { serviceTargetUrl: opts.url }),
             localPortOverride: opts.localPortOverride,
             token: opts.token,
@@ -92,6 +163,7 @@ export async function probeGatewayStatus(opts: {
             ...(allowRpcConfigCredentials && opts.config ? { config: opts.config } : {}),
             method: "status",
             timeoutMs: opts.timeoutMs,
+            ...(opts.signal ? { signal: opts.signal } : {}),
             sharedStateMode: "read-only",
             skipImplicitAuth: true,
             ...(opts.configPath ? { configPath: opts.configPath } : {}),
@@ -103,13 +175,26 @@ export async function probeGatewayStatus(opts: {
                 authMetadataPresent: true,
               });
               server = hello.server;
+              eventLoop = hello.snapshot?.health?.eventLoop;
             },
           });
+          publishCrashes(status);
           return { ok: true as const, auth, server };
         }
-        const { probeGateway } = await probeGatewayModuleLoader.load();
-        return await probeGateway({
+        const { probeGateway } = await import("../../gateway/probe.js");
+        const probe = await probeGateway({
           url: opts.url,
+          configuredRemote:
+            !opts.urlOverride &&
+            opts.localPortOverride === undefined &&
+            opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim() &&
+            resolveGatewayProbeTarget(opts.config ?? {}).mode === "remote",
+          ...(opts.urlOverride ||
+          (opts.localPortOverride === undefined &&
+            (resolveGatewayProbeTarget(opts.config ?? {}).mode === "remote" ||
+              opts.url === process.env.OPENCLAW_GATEWAY_URL?.trim()))
+            ? { originScopedDeviceAuth: true }
+            : {}),
           ...(opts.config ? { config: opts.config } : {}),
           auth: {
             token: opts.token,
@@ -120,10 +205,14 @@ export async function probeGatewayStatus(opts: {
             ? { preauthHandshakeTimeoutMs: opts.preauthHandshakeTimeoutMs }
             : {}),
           timeoutMs: opts.timeoutMs,
-          includeDetails: false,
+          ...(opts.signal ? { signal: opts.signal } : {}),
+          ...(opts.onRecentCrashes ? { detailLevel: "health" } : { includeDetails: false }),
         });
+        publishCrashes(probe.health);
+        return probe;
       },
     );
+    opts.signal?.throwIfAborted();
     auth = result.auth;
     server = result.server;
     const serverSummary = server ? { server } : {};
@@ -148,6 +237,7 @@ export async function probeGatewayStatus(opts: {
       ok: false,
       kind,
       ...(result.gatewayReached ? { gatewayReached: true as const } : {}),
+      ...(result.error === "timeout" && !result.close ? { timedOut: true as const } : {}),
       capability: auth?.capability,
       auth,
       ...serverSummary,
@@ -157,11 +247,12 @@ export async function probeGatewayStatus(opts: {
         message: error,
         reason: result.close?.reason,
       }),
-      // Probe failure text can echo the credential-bearing target URL (close
-      // reasons, transport errors); status renderers print it verbatim.
       error,
     } as const;
   } catch (err) {
+    if (opts.signal?.aborted && (err === opts.signal.reason || isAbortError(err))) {
+      throw opts.signal.reason;
+    }
     const error = redactSensitiveUrlLikeString(formatErrorMessage(err));
     return {
       ok: false,
@@ -169,8 +260,12 @@ export async function probeGatewayStatus(opts: {
       ...(gatewayReached || isGatewayProtocolResponseError(err)
         ? { gatewayReached: true as const }
         : {}),
+      ...(isGatewayTransportError(err) && err.kind === "timeout"
+        ? { timedOut: true as const }
+        : {}),
       ...(auth ? { auth, capability: auth.capability } : {}),
       ...(server ? { server, ...(server.version != null ? { version: server.version } : {}) } : {}),
+      ...(eventLoop ? { eventLoop } : {}),
       connectFailure: projectGatewayConnectFailure({
         message: error,
         ...(isGatewayProtocolResponseError(err) ? { details: err.details } : {}),

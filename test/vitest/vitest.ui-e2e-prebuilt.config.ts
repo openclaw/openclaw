@@ -3,33 +3,26 @@ import {
   type TestProjectInlineConfiguration,
   type TestUserConfig,
 } from "vitest/config";
-import { intersectIncludePatterns } from "./vitest.pattern-file.ts";
-import { createUiE2eVitestConfig, uiE2eRealGatewayTestFiles } from "./vitest.ui-e2e.config.ts";
-
-// New real-Gateway files stay serial until their shared readers/writers are audited.
-const parallelFiles = new Set([
-  "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-loading-performance.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-project-media.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
-  "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",
-  "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
-  "ui/src/e2e/logs-lifecycle.e2e.test.ts",
-  "ui/src/e2e/session-progress-hovercard.real-gateway.e2e.test.ts",
-  "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
-  "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
-  "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
-  "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
-  "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-]);
+import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
+import { matchesVitestGlob } from "./vitest.pattern-file.ts";
+import { createUiE2eVitestConfig } from "./vitest.ui-e2e.config.ts";
+import {
+  getUiE2ePrebuiltParallelTestFiles,
+  getUiE2eRealGatewayTestFiles,
+} from "./vitest.ui-paths.mjs";
 
 export function createPrebuiltUiE2eVitestConfig(
   env: Record<string, string | undefined> = process.env,
   argv: string[] = process.argv,
 ) {
   const base = createUiE2eVitestConfig(env, argv);
+  const parallelFiles = new Set(getUiE2ePrebuiltParallelTestFiles());
   const include =
-    intersectIncludePatterns(uiE2eRealGatewayTestFiles, base.test?.include ?? []) ?? [];
+    intersectIncludePatterns(
+      getUiE2eRealGatewayTestFiles(),
+      base.test?.include ?? [],
+      matchesVitestGlob,
+    ) ?? [];
   const project = (name: string) => {
     const selected = base.test?.projects?.find(
       (candidate): candidate is TestProjectInlineConfiguration & { test: TestUserConfig } =>
@@ -45,7 +38,8 @@ export function createPrebuiltUiE2eVitestConfig(
   };
   const projects = ["ui-e2e-serial", "ui-e2e-serial-standalone"].flatMap((name) => {
     const template = project(name);
-    const files = intersectIncludePatterns(include, template.test.include ?? []) ?? [];
+    const files =
+      intersectIncludePatterns(include, template.test.include ?? [], matchesVitestGlob) ?? [];
     const globalSetup = [
       "test/vitest/vitest.ui-e2e-prebuilt.global-setup.ts",
       ...[template.test.globalSetup ?? []].flat(),
@@ -68,8 +62,7 @@ export function createPrebuiltUiE2eVitestConfig(
           include: files.filter((file) => parallelFiles.has(file)),
           name: name.replace("serial", "real-gateway"),
           fileParallelism: true,
-          // Both later projects share Vitest's one root-bounded worker pool.
-          maxWorkers: undefined,
+          maxWorkers: base.test?.maxWorkers,
           sequence: { ...template.test.sequence, groupOrder: 2 },
         },
       },

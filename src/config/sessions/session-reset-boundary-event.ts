@@ -1,4 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import { projectPlacedBackgroundResultMessage } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import {
+  collectSessionContextEntryFact,
+  iterateSessionContextEntryFacts,
+  type SessionContextEntryFact,
+} from "../../../packages/agent-core/src/harness/session/session.js";
+import type { SessionTreeEntry } from "../../../packages/agent-core/src/harness/types.js";
 import { selectRecentUserAssistantReplayRecords } from "./transcript-replay.js";
 import { selectSessionTranscriptLeafControlledPath } from "./transcript-tree.js";
 
@@ -21,78 +30,101 @@ type SessionResetBoundaryEvent = {
 };
 
 function recordId(record: unknown): string | undefined {
-  if (!record || typeof record !== "object" || Array.isArray(record)) {
-    return undefined;
-  }
-  const id = (record as { id?: unknown }).id;
-  return typeof id === "string" && id.trim() ? id : undefined;
+  return readNonBlankString(asOptionalRecord(record)?.id);
 }
 
-function uniqueBoundaryId(records: readonly unknown[]): string {
-  const ids = new Set(records.flatMap((record) => (recordId(record) ? [recordId(record)!] : [])));
+function uniqueBoundaryId(hasEntry: (id: string) => boolean): string {
   for (;;) {
     const id = randomUUID().slice(0, 8);
-    if (!ids.has(id)) {
+    if (!hasEntry(id)) {
       return id;
     }
   }
 }
 
-function projectLatestBoundaryWindow(entries: readonly unknown[]): unknown[] {
-  const boundaryIndex = entries.findLastIndex((entry) => {
-    const type =
-      entry && typeof entry === "object" && !Array.isArray(entry)
-        ? (entry as { type?: unknown }).type
-        : undefined;
-    return type === "compaction" || type === "reset";
-  });
-  if (boundaryIndex < 0) {
-    return [...entries];
+export function createSessionResetBoundaryId(): string {
+  return randomUUID();
+}
+
+function projectLatestBoundaryWindow(
+  entries: readonly unknown[],
+  currentSessionOnly: boolean,
+): unknown[] {
+  const currentEntryIds = currentSessionOnly
+    ? new Set(
+        entries
+          .slice(entries.findLastIndex((entry) => asOptionalRecord(entry)?.type === "reset") + 1)
+          .map(recordId),
+      )
+    : undefined;
+  const rows = new Map<SessionContextEntryFact, SessionTreeEntry>();
+  for (const entry of entries) {
+    if (recordId(entry) && typeof asOptionalRecord(entry)?.type === "string") {
+      const row = entry as SessionTreeEntry;
+      rows.set(collectSessionContextEntryFact(row), row);
+    }
   }
-  const boundary = entries[boundaryIndex] as {
-    type?: unknown;
-    firstKeptEntryId?: unknown;
-  };
-  const firstKeptIndex =
-    typeof boundary.firstKeptEntryId === "string"
-      ? entries.findIndex(
-          (entry, index) => index < boundaryIndex && recordId(entry) === boundary.firstKeptEntryId,
-        )
-      : -1;
-  const kept =
-    firstKeptIndex < 0
-      ? []
-      : entries.slice(firstKeptIndex, boundaryIndex).filter((entry) => {
-          const role = (entry as { message?: { role?: unknown } } | null)?.message?.role;
-          return role === "user" || role === "assistant";
-        });
-  return [...kept, ...entries.slice(boundaryIndex + 1)];
+  const projected = Array.from(
+    iterateSessionContextEntryFacts([...rows.keys()]),
+    ({ entry, placement }) => {
+      const row = rows.get(entry)!;
+      return placement && row.type === "message"
+        ? {
+            ...rows.get(placement),
+            type: "message",
+            message: projectPlacedBackgroundResultMessage(row.message),
+          }
+        : row;
+    },
+  );
+  return currentEntryIds
+    ? projected.filter((entry) => currentEntryIds.has(recordId(entry)))
+    : projected;
 }
 
 export function buildSessionResetBoundaryEvent(
   params: {
     events: readonly unknown[];
+    boundaryId?: string;
   } & SessionResetBoundaryRequest,
 ): SessionResetBoundaryEvent {
-  const entries = params.events.filter(
-    (event) =>
-      event !== null &&
-      typeof event === "object" &&
-      !Array.isArray(event) &&
-      (event as { type?: unknown }).type !== "session",
-  );
+  const entries = params.events.filter((event) => isRecord(event) && event.type !== "session");
   const activeEntries = selectSessionTranscriptLeafControlledPath(entries) ?? entries;
   const keptEntries =
     params.context === "preserve-tail"
-      ? selectRecentUserAssistantReplayRecords(projectLatestBoundaryWindow(activeEntries))
+      ? selectRecentUserAssistantReplayRecords(
+          projectLatestBoundaryWindow(
+            activeEntries,
+            params.reason === "idle" || params.reason === "daily",
+          ),
+        )
       : [];
-  const firstKeptEntryId = recordId(keptEntries[0]);
+  return createSessionResetBoundaryEvent({
+    boundaryId: params.boundaryId,
+    reason: params.reason,
+    parentId: recordId(activeEntries.at(-1)) ?? null,
+    firstKeptEntryId: recordId(keptEntries[0]),
+    hasEntry: (id) => params.events.some((event) => recordId(event) === id),
+  });
+}
+
+export function createSessionResetBoundaryEvent(params: {
+  boundaryId?: string;
+  reason: SessionResetBoundaryReason;
+  parentId: string | null;
+  firstKeptEntryId?: string;
+  hasEntry: (id: string) => boolean;
+}): SessionResetBoundaryEvent {
+  const boundaryId = params.boundaryId?.trim() || uniqueBoundaryId(params.hasEntry);
+  if (params.hasEntry(boundaryId)) {
+    throw new Error(`Reset boundary ID already exists: ${boundaryId}`);
+  }
   return {
     type: "reset",
-    id: uniqueBoundaryId(params.events),
-    parentId: recordId(activeEntries.at(-1)) ?? null,
+    id: boundaryId,
+    parentId: params.parentId,
     timestamp: new Date().toISOString(),
     reason: params.reason,
-    ...(firstKeptEntryId ? { firstKeptEntryId } : {}),
+    ...(params.firstKeptEntryId ? { firstKeptEntryId: params.firstKeptEntryId } : {}),
   };
 }

@@ -1,7 +1,10 @@
-import { isSilentReplyText } from "../../auto-reply/tokens.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { normalizeAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
-import { resolveFinalAssistantVisibleText } from "../embedded-agent-runner/run/helpers.js";
-import { EmptySettledTurnFinalizationError } from "./settled-turn-finalization-outcome.js";
+import { prepareTerminalAssistantReply } from "../assistant-terminal-reply.js";
+import {
+  EmptySettledTurnFinalizationError,
+  type PreparedSettledTurnFinalizationResult,
+} from "./settled-turn-finalization-outcome.js";
 import type {
   AgentHarnessAttemptResult,
   AgentHarnessSettledTurnFinalizationResult,
@@ -9,6 +12,7 @@ import type {
 
 const ALLOWED_SETTLED_FINALIZATION_RESULT_KEYS = new Set([
   "assistant",
+  "preparedTerminalReply",
   "usage",
   "assistantTranscriptOwned",
   "assistantTranscriptIdempotencyKey",
@@ -24,13 +28,9 @@ function assistantContainsToolCall(
   );
 }
 
-/**
- * Validates the deliberately narrow finalizer result before core turns it into
- * a terminal reply. Capability and delivery fields cannot cross this contract.
- */
 export function assertSettledTurnFinalizationResult(
   result: AgentHarnessSettledTurnFinalizationResult,
-): AgentHarnessSettledTurnFinalizationResult {
+): PreparedSettledTurnFinalizationResult {
   const unknownKey = Object.keys(result).find(
     (key) => !ALLOWED_SETTLED_FINALIZATION_RESULT_KEYS.has(key),
   );
@@ -54,24 +54,18 @@ export function assertSettledTurnFinalizationResult(
   ) {
     throw new Error("Settled-turn finalization returned an invalid assistant message index");
   }
-  resolveSettledTurnFinalizationText(result);
-  return result;
-}
-
-export function resolveSettledTurnFinalizationText(
-  result: AgentHarnessSettledTurnFinalizationResult,
-): string {
-  const text = resolveFinalAssistantVisibleText(result.assistant);
-  if (!text || isSilentReplyText(text)) {
-    throw new EmptySettledTurnFinalizationError(result);
+  const preparedTerminalReply =
+    result.preparedTerminalReply ?? prepareTerminalAssistantReply(result.assistant);
+  const hasMedia =
+    preparedTerminalReply.terminalReply.disposition !== "silent" &&
+    Boolean(parseReplyDirectives(preparedTerminalReply.text).mediaUrls?.length);
+  const preparedResult = { ...result, preparedTerminalReply };
+  if (preparedTerminalReply.terminalReply.disposition !== "visible" && !hasMedia) {
+    throw new EmptySettledTurnFinalizationError(preparedResult);
   }
-  return text;
+  return preparedResult;
 }
 
-/**
- * Projects a harness-owned full attempt engine into the narrow finalization
- * contract, rejecting canonical failure or capability evidence first.
- */
 export function projectSettledTurnFinalizationAttemptResult(
   result: AgentHarnessAttemptResult,
 ): AgentHarnessSettledTurnFinalizationResult {
@@ -81,7 +75,7 @@ export function projectSettledTurnFinalizationAttemptResult(
     terminal.kind !== "ok" ||
     (result.compactionCount ?? 0) > 0 ||
     result.promptTimeoutOutcome ||
-    result.preflightRecovery ||
+    result.requestBoundaryCompacted ||
     result.beforeAgentFinalizeRevisionReason ||
     result.codexAppServerFailure ||
     result.cloudCodeAssistFormatError
@@ -106,7 +100,6 @@ export function projectSettledTurnFinalizationAttemptResult(
     result.messagingToolSentMediaUrls.length > 0 ||
     result.messagingToolSentTargets.length > 0 ||
     (result.messagingToolSourceReplyPayloads?.length ?? 0) > 0 ||
-    result.heartbeatToolResponse ||
     (result.toolMediaUrls?.length ?? 0) > 0 ||
     (result.hostOwnedToolMediaUrls?.length ?? 0) > 0 ||
     result.toolAudioAsVoice ||
@@ -124,6 +117,7 @@ export function projectSettledTurnFinalizationAttemptResult(
   }
   return assertSettledTurnFinalizationResult({
     assistant,
+    preparedTerminalReply: result.preparedTerminalReply,
     ...(result.attemptUsage ? { usage: result.attemptUsage } : {}),
     ...(result.assistantTranscriptOwned
       ? {

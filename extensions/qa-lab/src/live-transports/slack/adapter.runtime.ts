@@ -1,28 +1,33 @@
-// Qa Lab plugin module implements Slack live transport adapter behavior.
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
-import {
-  createDebugProxyCaptureReader,
-  type DebugProxyCaptureReader,
-} from "openclaw/plugin-sdk/proxy-capture";
+import * as proxyCapture from "openclaw/plugin-sdk/proxy-capture";
+import type { AsyncDebugProxyCaptureReader } from "openclaw/plugin-sdk/proxy-capture";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
+import { createQaPollingErrorState, type QaTransportAdapter } from "../../qa-transport.js";
+import { releaseQaCredentialLease } from "../shared/credential-lease-cleanup.js";
 import {
   acquireQaCredentialLease,
   startQaCredentialLeaseHeartbeat,
 } from "../shared/credential-lease.runtime.js";
+import { createSlackChannelE2e, type SlackChannelE2eSession } from "./channel-e2e.js";
 import { createSlackQaScenarioEnvironment } from "./scenario-environment.js";
-import { getSlackQaMessageWriteCursor, readSlackQaMessageWrites } from "./slack-live.capture.js";
+import {
+  getSlackQaMessageWriteCursor,
+  getSlackQaNativeWriteCursor,
+  readSlackQaNativeWrites,
+  readSlackQaMessageWrites,
+  type SlackNativeWrite,
+} from "./slack-live.capture.js";
 import {
   buildSlackQaConfig,
   parseSlackQaCredentialPayload,
   resolveSlackQaRuntimeEnv,
 } from "./slack-live.config.js";
-import type {
-  SlackMessage,
-  SlackQaFetchFunction,
-  SlackQaRuntimeEnv,
+import {
+  SLACK_QA_WEB_API_TIMEOUT_MS,
+  type SlackMessage,
+  type SlackQaFetchFunction,
+  type SlackQaRuntimeEnv,
 } from "./slack-live.contracts.js";
 import { waitForSlackChannelStable } from "./slack-live.message-observations.js";
 import {
@@ -31,11 +36,14 @@ import {
   listSlackThreadMessages,
   sendSlackChannelMessage,
 } from "./slack-live.observations.js";
+import {
+  slackQaCodexApprovalExecNativeScenario,
+  slackQaCodexApprovalPluginNativeScenario,
+} from "./slack-live.scenario-implementations.js";
 import { loadSlackQaRuntime } from "./slack-plugin.runtime.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
 type FactoryContext = Parameters<AdapterFactory["create"]>[0];
-type FetchFunction = SlackQaFetchFunction;
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 const SLACK_POLL_INTERVAL_MS = 500;
@@ -62,9 +70,9 @@ async function waitForSlackPoll(delayMs: number, signal: AbortSignal) {
 }
 
 function withSlackLifecycleSignal(
-  fetchImpl: FetchFunction,
+  fetchImpl: SlackQaFetchFunction,
   lifecycleSignal: AbortSignal,
-): FetchFunction {
+): SlackQaFetchFunction {
   return async (url, init) =>
     await fetchImpl(url, {
       ...init,
@@ -115,7 +123,8 @@ async function recordSlackObservedMessage(params: {
 
 export async function createSlackQaTransportAdapter(
   context: FactoryContext,
-): Promise<AdapterDefinition> {
+): Promise<AdapterDefinition & Pick<QaTransportAdapter, "configureScenarioGateway">> {
+  const { createDebugProxyCaptureReaderAsync } = proxyCapture;
   const { createSlackWebClient, createSlackWriteClient, resolveSlackWebClientOptions } =
     loadSlackQaRuntime();
   const options = context.adapterOptions ?? {};
@@ -123,6 +132,7 @@ export async function createSlackQaTransportAdapter(
     kind: "slack",
     source: options.credentialSource,
     role: options.credentialRole,
+    cwd: options.repoRoot,
     resolveEnvPayload: () => resolveSlackQaRuntimeEnv(),
     parsePayload: parseSlackQaCredentialPayload,
   });
@@ -130,27 +140,51 @@ export async function createSlackQaTransportAdapter(
   const runtimeEnv = lease.payload;
   let driverIdentity: Awaited<ReturnType<typeof getSlackIdentity>>;
   let sutIdentity: Awaited<ReturnType<typeof getSlackIdentity>>;
-  let captureReader: DebugProxyCaptureReader | undefined;
+  let captureReader: AsyncDebugProxyCaptureReader | undefined;
+  const captureFinalWrites: Array<() => Promise<void>> = [];
   const captureSessionId = `qa-slack-${randomUUID()}`;
   try {
+    heartbeat.throwIfFailed();
     [driverIdentity, sutIdentity] = await Promise.all([
       getSlackIdentity(runtimeEnv.driverBotToken),
       getSlackIdentity(runtimeEnv.sutBotToken),
     ]);
+    heartbeat.throwIfFailed();
     if (driverIdentity.userId === sutIdentity.userId) {
       throw new Error("Slack QA requires two distinct bots for driver and SUT.");
     }
   } catch (error) {
-    try {
-      await heartbeat.stop();
-    } finally {
-      await lease.release();
-    }
+    await releaseQaCredentialLease(lease, heartbeat);
     throw error;
   }
-  const driverClient = createSlackWriteClient(runtimeEnv.driverBotToken);
-  const sutClient = createSlackWebClient(runtimeEnv.sutBotToken);
-  const sutWriteClient = createSlackWriteClient(runtimeEnv.sutBotToken);
+  let stopped = false;
+  let flowSignal: AbortSignal | undefined;
+  const assertNativeActive = () => {
+    heartbeat.throwIfFailed();
+    if (stopped) {
+      throw new Error("Slack QA adapter is stopped");
+    }
+    flowSignal?.throwIfAborted();
+  };
+  const assertHandoff = options.agentE2e ? assertNativeActive : undefined;
+  const nativeOptions = options.agentE2e
+    ? {
+        rejectRateLimitedCalls: true,
+        retryConfig: { retries: 0 },
+        timeout: SLACK_QA_WEB_API_TIMEOUT_MS,
+      }
+    : {};
+  const driverClient = createSlackWriteClient(
+    runtimeEnv.driverBotToken,
+    nativeOptions,
+    assertHandoff,
+  );
+  const sutClient = createSlackWebClient(runtimeEnv.sutBotToken, nativeOptions, assertHandoff);
+  const sutWriteClient = createSlackWriteClient(
+    runtimeEnv.sutBotToken,
+    nativeOptions,
+    assertHandoff,
+  );
   const pollingAbort = new AbortController();
   const pollingOptions = resolveSlackWebClientOptions({
     rejectRateLimitedCalls: true,
@@ -163,15 +197,27 @@ export async function createSlackQaTransportAdapter(
   );
   const pollingClient = createSlackWebClient(runtimeEnv.sutBotToken, pollingOptions);
   const accountId = options.sutAccountId?.trim() || "sut";
+  const waitReady: AdapterDefinition["waitReady"] = async ({ gateway }) =>
+    await waitForSlackChannelStable(gateway as never, accountId, "connected");
   let oldestTs = `${Math.floor(Date.now() / 1_000)}.000000`;
-  let stopped = false;
-  let pollingError: Error | undefined;
+  const pollingError = createQaPollingErrorState(() => stopped);
   let logicalConversationId = runtimeEnv.channelId;
   const observedText = new Map<string, string>();
   const nativeMessageIds = new Map<string, string>();
   const busMessageIds = new Map<string, string>();
   const activeThreadRoots = new Set<string>();
   let polling: Promise<void> | undefined;
+  const e2eSessions: SlackChannelE2eSession[] = [];
+  const recordMessage = (message: SlackMessage) =>
+    recordSlackObservedMessage({
+      accountId,
+      busMessageIds,
+      logicalConversationId,
+      message,
+      messages: context.messages,
+      observedText,
+      sutUserId: sutIdentity.userId,
+    });
   const startPolling = () => {
     polling ??= (async () => {
       while (!pollingAbort.signal.aborted) {
@@ -182,15 +228,7 @@ export async function createSlackQaTransportAdapter(
             oldestTs,
           });
           for (const message of messages.toReversed()) {
-            const observedTs = await recordSlackObservedMessage({
-              accountId,
-              busMessageIds,
-              logicalConversationId,
-              message,
-              messages: context.messages,
-              observedText,
-              sutUserId: sutIdentity.userId,
-            });
+            const observedTs = await recordMessage(message);
             if (observedTs) {
               oldestTs = observedTs;
             }
@@ -202,15 +240,7 @@ export async function createSlackQaTransportAdapter(
               threadTs,
             });
             for (const message of threadMessages) {
-              await recordSlackObservedMessage({
-                accountId,
-                busMessageIds,
-                logicalConversationId,
-                message,
-                messages: context.messages,
-                observedText,
-                sutUserId: sutIdentity.userId,
-              });
+              await recordMessage(message);
             }
           }
         } catch (error) {
@@ -226,21 +256,31 @@ export async function createSlackQaTransportAdapter(
         }
         await waitForSlackPoll(SLACK_POLL_INTERVAL_MS, pollingAbort.signal);
       }
-    })().catch((error: unknown) => {
-      if (!stopped) {
-        pollingError = toStringifiedError(error);
-      }
-    });
+    })().catch(pollingError.capture);
   };
 
+  const scenarioId = options.scenarioIds?.length === 1 ? options.scenarioIds[0] : undefined;
+  const approvalScenario =
+    scenarioId === "slack-codex-approval-exec-native"
+      ? slackQaCodexApprovalExecNativeScenario
+      : scenarioId === "slack-codex-approval-plugin-native"
+        ? slackQaCodexApprovalPluginNativeScenario
+        : undefined;
+  const slackConfig = {
+    channelId: runtimeEnv.channelId,
+    driverBotUserId: driverIdentity.userId,
+    sutAccountId: accountId,
+    sutAppToken: runtimeEnv.sutAppToken,
+    sutBotToken: runtimeEnv.sutBotToken,
+  };
   const scenarioEnvironment = createSlackQaScenarioEnvironment({
     accountId,
     channelId: runtimeEnv.channelId,
     driverBotUserId: driverIdentity.userId,
     driverClient,
-    getMessageWriteCursor: () =>
+    getMessageWriteCursor: async () =>
       captureReader
-        ? getSlackQaMessageWriteCursor({
+        ? await getSlackQaMessageWriteCursor({
             sessionId: captureSessionId,
             store: captureReader,
           })
@@ -266,11 +306,13 @@ export async function createSlackQaTransportAdapter(
     accountId,
     requiredPluginIds: ["slack"],
     supportedActions: [],
+    whenUnhealthy: options.agentE2e ? heartbeat.whenFailed : undefined,
     assertTransportHealthy() {
-      if (pollingError) {
-        throw pollingError;
-      }
+      pollingError.assertHealthy();
       heartbeat.throwIfFailed();
+      if (stopped) {
+        throw new Error("Slack QA adapter is stopped");
+      }
     },
     async sendInbound(input) {
       heartbeat.throwIfFailed();
@@ -291,8 +333,6 @@ export async function createSlackQaTransportAdapter(
       nativeMessageIds.set(message.id, sent.ts);
       busMessageIds.set(sent.ts, message.id);
       activeThreadRoots.add(nativeThreadTs ?? sent.ts);
-      // Native Slack scenarios observe their own messages. Start the shared bus
-      // observer only when a generic transport flow actually needs it.
       startPolling();
       return message;
     },
@@ -302,26 +342,87 @@ export async function createSlackQaTransportAdapter(
       busMessageIds.clear();
       activeThreadRoots.clear();
     },
-    createGatewayConfig: () =>
-      buildSlackQaConfig({} as OpenClawConfig, {
-        channelId: runtimeEnv.channelId,
-        driverBotUserId: driverIdentity.userId,
-        sutAccountId: accountId,
-        sutAppToken: runtimeEnv.sutAppToken,
-        sutBotToken: runtimeEnv.sutBotToken,
-      }),
+    createGatewayConfig: () => buildSlackQaConfig({}, slackConfig),
+    // A first config write can reload busy plugins even when only approval routing changed.
+    configureScenarioGateway: approvalScenario
+      ? (cfg, primaryModel) =>
+          buildSlackQaConfig(cfg, {
+            ...slackConfig,
+            primaryModel,
+            overrides: approvalScenario.configOverrides,
+          })
+      : undefined,
     createRuntimeEnvPatch: () => ({
       OPENCLAW_DEBUG_PROXY_ENABLED: "1",
       OPENCLAW_DEBUG_PROXY_SESSION_ID: captureSessionId,
     }),
     prepareFlow: async (input) => {
-      captureReader ??= createDebugProxyCaptureReader({
-        env: (input.gateway as { runtimeEnv: NodeJS.ProcessEnv }).runtimeEnv,
-      });
+      const gateway = input.gateway as typeof input.gateway & { runtimeEnv: NodeJS.ProcessEnv };
+      const captureEnv = gateway.runtimeEnv;
+      captureReader = {
+        getSessionEvents: (sessionId, limit) =>
+          createDebugProxyCaptureReaderAsync({ env: captureEnv }).getSessionEvents(
+            sessionId,
+            limit,
+          ),
+        readBlob: (blobId) =>
+          createDebugProxyCaptureReaderAsync({ env: captureEnv }).readBlob(blobId),
+      };
+      if (options.agentE2e) {
+        flowSignal = input.signal;
+        assertNativeActive();
+        const flowWriteCursor = await getSlackQaNativeWriteCursor({
+          sessionId: captureSessionId,
+          store: captureReader,
+        });
+        const readWrites = () =>
+          readSlackQaNativeWrites({
+            afterRequestEventId: flowWriteCursor,
+            sessionId: captureSessionId,
+            store: captureReader!,
+          });
+        let finalWrites: SlackNativeWrite[] | undefined;
+        captureFinalWrites.push(async () => {
+          finalWrites = await readWrites();
+          if (finalWrites.some((write) => write.evidence === "uncertain")) {
+            throw new Error(
+              "Slack Gateway mutation outcome is uncertain; preserve runtime capture",
+            );
+          }
+        });
+        const e2e = createSlackChannelE2e({
+          channelId: runtimeEnv.channelId,
+          driverIdentity,
+          sutIdentity,
+          driverClient,
+          sutClient,
+          sutWriteClient,
+          assertActive: assertNativeActive,
+          cleanupDriverClient: createSlackWriteClient(
+            runtimeEnv.driverBotToken,
+            nativeOptions,
+            () => heartbeat.throwIfFailed(),
+          ),
+          cleanupSutClient: createSlackWriteClient(runtimeEnv.sutBotToken, nativeOptions, () =>
+            heartbeat.throwIfFailed(),
+          ),
+          assertLease: () => heartbeat.throwIfFailed(),
+          signal: input.signal,
+          waitReady: async () => await waitReady({ gateway: input.gateway }),
+          outputDir: input.outputDir,
+          scenarioId: input.scenarioId,
+          readNativeWrites: async () => finalWrites ?? readWrites(),
+        });
+        e2eSessions.push(e2e);
+        await e2e.driver.doctor();
+        return {
+          ...(await scenarioEnvironment.prepareFlow(input, e2e.driver, e2e.recordScenarioMessages)),
+          channelE2e: e2e.driver,
+        };
+      }
       return await scenarioEnvironment.prepareFlow(input);
     },
-    waitReady: async ({ gateway }) =>
-      await waitForSlackChannelStable(gateway as never, accountId, "connected"),
+    waitReady,
     buildAgentDelivery: () => ({
       channel: "slack",
       to: `channel:${runtimeEnv.channelId}`,
@@ -331,18 +432,48 @@ export async function createSlackQaTransportAdapter(
     async handleAction() {
       throw new Error("Slack live QA adapter does not implement transport actions");
     },
-    createReportNotes: () => ["Runs through the Slack live adapter and shared QA suite host."],
+    createReportNotes: () => [
+      "Runs through the Slack live adapter and shared QA suite host.",
+      ...(options.agentE2e
+        ? [
+            "Agent E2E fixtures use exact native receipts; private *-slack-e2e.json artifacts distinguish API acceptance, stored state, and uncertain cleanup. No bot/API result proves client rendering.",
+          ]
+        : []),
+    ],
     async cleanup() {
       stopped = true;
-      // The observer owns its rejection handler, so cancellation must not hold the
-      // Gateway shutdown boundary open if the Slack SDK never settles its request.
       pollingAbort.abort();
+    },
+    async captureBeforeGatewayCleanup() {
+      const failures: unknown[] = [];
+      for (const capture of captureFinalWrites) {
+        try {
+          await capture();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      if (failures.length) {
+        throw new AggregateError(
+          failures,
+          "Slack final capture is incomplete; retain runtime evidence",
+        );
+      }
     },
     async cleanupAfterGatewayStop() {
       try {
-        await heartbeat.stop();
+        const results = await Promise.allSettled(e2eSessions.map((session) => session.cleanup()));
+        const failures = results.flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        if (failures.length) {
+          throw new AggregateError(
+            failures,
+            "Slack E2E fixture cleanup failed; preserve private evidence",
+          );
+        }
       } finally {
-        await lease.release();
+        await releaseQaCredentialLease(lease, heartbeat);
       }
     },
   };

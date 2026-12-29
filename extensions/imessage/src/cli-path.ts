@@ -1,5 +1,4 @@
-// Imessage plugin module classifies CLI and Messages database locality.
-import { constants, accessSync, readFileSync, realpathSync } from "node:fs";
+import { constants, accessSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -22,7 +21,6 @@ export function resolveIMessageHomeDir(): string | undefined {
     return home;
   }
   try {
-    // On POSIX, os.homedir() echoes a defined blank HOME instead of querying the account.
     const systemHome = configuredHome === undefined ? os.homedir() : os.userInfo().homedir;
     return systemHome.trim() || undefined;
   } catch {
@@ -51,16 +49,14 @@ function resolveIMessageExecutable(cliPath: string): string | undefined {
     try {
       accessSync(candidate, constants.X_OK);
       return candidate;
-    } catch {
-      // Continue through PATH until an executable candidate is found.
-    }
+    } catch {}
   }
   return undefined;
 }
 
 function isMachOExecutable(filePath: string): boolean {
   try {
-    return MACH_O_MAGICS.has(readFileSync(realpathSync(filePath)).subarray(0, 4).toString("hex"));
+    return MACH_O_MAGICS.has(readFileSync(filePath).subarray(0, 4).toString("hex"));
   } catch {
     return false;
   }
@@ -80,7 +76,7 @@ function isProvenLocalIMessageCliPath(params: { cliPath: string; remoteHost?: st
   let local = executable ? isMachOExecutable(executable) : false;
   if (executable && !local) {
     try {
-      const wrapper = readFileSync(realpathSync(executable), "utf8");
+      const wrapper = readFileSync(executable, "utf8");
       const match = wrapper.match(
         /^#![^\r\n]+\r?\n\s*exec\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+"\$@"\s*$/u,
       );
@@ -90,16 +86,12 @@ function isProvenLocalIMessageCliPath(params: { cliPath: string; remoteHost?: st
       local = false;
     }
   }
-  // CLI installation is process-stable channel metadata; avoid repeated file reads.
   localCliPathCache.set(cacheKey, local);
   return local;
 }
 
-function isLikelyLocalIMessageCliPath(params: { cliPath: string; remoteHost?: string }): boolean {
-  if (params.remoteHost?.trim()) {
-    return false;
-  }
-  const cliPath = params.cliPath.trim();
+function isLikelyLocalIMessageCliPath(rawCliPath: string): boolean {
+  const cliPath = rawCliPath.trim();
   if (cliPath === "imsg") {
     return true;
   }
@@ -130,8 +122,7 @@ export function resolveIMessageChatDbLookupPath(params: {
   if (configured) {
     return expandIMessageUserPath(configured);
   }
-  // Receipt recovery is best effort and preserves the shipped wrapper heuristic.
-  if (!isLikelyLocalIMessageCliPath({ cliPath: params.cliPath, remoteHost: params.remoteHost })) {
+  if (!isLikelyLocalIMessageCliPath(params.cliPath)) {
     return undefined;
   }
   return defaultMessagesDbPath();
@@ -142,7 +133,6 @@ export function resolveLocalIMessageChatDbPath(params: {
   dbPath?: string;
   remoteHost?: string;
 }): string | undefined {
-  // Authorization may use chat.db only after positively attesting a local imsg executable.
   if (!isProvenLocalIMessageCliPath({ cliPath: params.cliPath, remoteHost: params.remoteHost })) {
     return undefined;
   }

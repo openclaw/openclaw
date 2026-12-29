@@ -1,57 +1,163 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SessionDiscussionState } from "../../../../packages/gateway-protocol/src/index.js";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { sidebarPanelFixtureParams } from "../../test-helpers/chat-pane-embedded-panels.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
+import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import {
-  createGatewayBrowserClientFixture,
-  createSessionCapabilityFixture,
+  createPaneHeaderWorkspaceFixture,
   createTestChatPane,
-  type TestChatPane,
+  getPaneTestRuntime,
 } from "./chat-pane.test-support.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
-import { isSidebarSlotVisible, openSlot } from "./sidebar-layout.ts";
+import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import {
+  ensureSidebarConversation,
+  isSidebarSlotVisible,
+  openSlot,
+  promoteSidebarPanel,
+  sidebarMainPanel,
+} from "./sidebar-layout.ts";
+import { insertPane, singlePaneLayout } from "./split-layout.ts";
 
 const panelCases = [
   { key: "b", slot: "workspace", altKey: false },
   { key: "s", slot: "companion", altKey: false },
   { key: "u", slot: "browser", altKey: true },
-  { key: "k", slot: "tasks", altKey: true },
   { key: "d", slot: "desktop", altKey: true },
   { key: "j", slot: "discussion", altKey: true },
   { key: "g", slot: "dashboard", altKey: true },
   { key: "e", slot: "detail", altKey: true },
 ] as const;
 
-function dispatchPanelShortcut(
-  pane: TestChatPane,
-  shortcut: (typeof panelCases)[number],
-  modifiers: KeyboardEventInit = {},
-) {
-  const event = new KeyboardEvent("keydown", {
+function panelShortcut(shortcut: (typeof panelCases)[number], modifiers: KeyboardEventInit = {}) {
+  return new KeyboardEvent("keydown", {
+    bubbles: true,
+    composed: true,
     cancelable: true,
-    key: shortcut.altKey ? shortcut.key.toUpperCase() : "ж",
+    key: shortcut.altKey ? "¨" : "ж",
     code: `Key${shortcut.key.toUpperCase()}`,
     metaKey: true,
     shiftKey: true,
     altKey: shortcut.altKey,
     ...modifiers,
   });
-  pane.handleDocumentKeydown(event);
-  return event;
+}
+
+function shortcutPane() {
+  const result = createTestChatPane({
+    client: createGatewayBrowserClientFixture(),
+    sessions: createSessionCapabilityFixture(),
+  });
+  result.pane.active = true;
+  result.state.browserPanelAvailable = true;
+  result.state.hello!.features!.methods!.push("sessions.create");
+  result.pane.context.gateway.snapshot.hello = result.state.hello;
+  return {
+    ...result,
+    visible: (slot: Parameters<typeof isSidebarSlotVisible>[1]) =>
+      isSidebarSlotVisible(result.state.sidebarLayout, slot),
+    slots: () => result.state.sidebarLayout.columns[0]?.panels.map((panel) => panel.slot),
+    dispatch: (
+      shortcut: (typeof panelCases)[number],
+      modifiers?: KeyboardEventInit,
+      target?: HTMLElement,
+    ) => {
+      const event = panelShortcut(shortcut, modifiers);
+      if (target) {
+        target.dispatchEvent(event);
+      } else {
+        result.pane.handleDocumentKeydown(event);
+      }
+      return event.defaultPrevented;
+    },
+  };
 }
 
 afterEach(() => document.body.replaceChildren());
 
 describe("chat pane sidebar toggles", () => {
+  it("keeps native mobile restoration chat-first without changing saved layouts or explicit dashboard routes", () => {
+    Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "pad" } });
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+    });
+    const { pane } = shortcutPane();
+    pane.routeFace = "chat";
+    const layout = ensureSidebarConversation(openSlot({ columns: [] }, "dashboard"));
+    const dashboard = layout.columns[0]!.panels.find((panel) => panel.slot === "dashboard")!;
+    const saved = { ...promoteSidebarPanel(layout, dashboard.id), open: true, expanded: true };
+    const restored = pane.restorePaneSidebarLayout(saved);
+    expect(restored).toMatchObject({ open: false, expanded: false });
+    expect(sidebarMainPanel(restored)?.slot).toBe("conversation");
+    expect(saved.expanded).toBe(true);
+    pane.routeFace = "dashboard";
+    expect(pane.restorePaneSidebarLayout(saved)).toBe(saved);
+  });
+
+  it("does not open Side Chat with session-only permission", () => {
+    const { pane, state, dispatch, visible } = shortcutPane();
+    const menuActions = () =>
+      pane
+        .renderPaneHeader(
+          createPaneHeaderWorkspaceFixture(state),
+          undefined,
+          false,
+          undefined,
+          false,
+          null,
+          state.sidebarLayout,
+          sidebarPanelDefinitions(sidebarPanelFixtureParams(state)),
+        )
+        .header.panelMenuActions?.map((action) => action.id);
+    expect(menuActions()).toContain("session-companion");
+    state.hello!.auth!.scopes = ["operator.sessions.write"];
+    expect(dispatch(panelCases[1])).toBe(false);
+    expect(visible("companion")).toBe(false);
+    expect(menuActions()).not.toContain("session-companion");
+  });
+  it("opens a draft Side chat pane and leaves the fork for the first message", async () => {
+    const { pane, state, dispatch, visible } = shortcutPane();
+    const createResult = vi.fn();
+    state.sessions.createResult = createResult;
+    const onPaneSessionChange = vi.fn(
+      (_paneId: string, key: string, options?: PaneSessionChangeOptions) => {
+        const next = insertPane(singlePaneLayout("c1", "p1", state.sessionKey), "p1", key, "right");
+        let layout = next;
+        return options?.splitRight?.({
+          context: () => pane.context,
+          paneId: "p1",
+          sourceSessionKey: state.sessionKey,
+          sessionKey: key,
+          next,
+          sources: new Map(),
+          layout: () => layout,
+          narrow: () => false,
+          navigable: () => true,
+          routeSessionKey: () => state.sessionKey,
+          persist: (saved) => {
+            layout = saved;
+          },
+          navigate: vi.fn(),
+          close: vi.fn(),
+        });
+      },
+    );
+    pane.onPaneSessionChange = onPaneSessionChange;
+    expect(dispatch(panelCases[1])).toBe(true);
+    await vi.waitFor(() => expect(onPaneSessionChange).toHaveBeenCalledTimes(1));
+    const key = onPaneSessionChange.mock.calls[0]![1];
+    expect(key).toMatch(/^agent:main:dashboard:/u);
+    expect(pane.context.chatSubmissions.readCreateFor(key)?.draft).toBeDefined();
+    expect(createResult).not.toHaveBeenCalled();
+    expect(visible("companion")).toBe(false);
+  });
   it("activates a stored Workspace tab from the rail", () => {
     const sidebarLayout = openSlot(openSlot({ columns: [] }, "workspace"), "terminal");
-    const state = makeChatHost({ connected: false }) as unknown as ChatPageHost;
-    const updateSidebarLayout = vi.fn((layout) => {
-      state.sidebarLayout = layout;
-    });
+    const { state } = shortcutPane();
+    state.connected = false;
 
     const rails = createChatPaneRails({
       state,
@@ -59,8 +165,9 @@ describe("chat pane sidebar toggles", () => {
       presentationId: "pane-left",
       presented: true,
       gatewaySnapshot: { hello: null } as never,
-      setObserverVisibility: vi.fn(),
-      updateSidebarLayout,
+      updateSidebarLayout: (layout) => {
+        state.sidebarLayout = layout;
+      },
     });
 
     expect(rails.sessionWorkspace.collapsed).toBe(true);
@@ -73,158 +180,53 @@ describe("chat pane sidebar toggles", () => {
     expect(isSidebarSlotVisible(state.sidebarLayout, "workspace")).toBe(true);
   });
 
-  it.each([
-    {
-      name: "macOS Option symbol in the composer",
-      key: "¨",
-      code: "KeyU",
-      slot: "browser",
-      metaKey: true,
-      ctrlKey: false,
-      altKey: true,
-      accepted: true,
-    },
-    {
-      name: "AltGr text in the composer",
-      key: "Ę",
-      code: "KeyE",
-      slot: "detail",
-      metaKey: false,
-      ctrlKey: true,
-      altKey: true,
-      accepted: false,
-    },
-    {
-      name: "US Ctrl+Alt review chord in the composer",
-      key: "E",
-      code: "KeyE",
-      slot: "detail",
-      metaKey: false,
-      ctrlKey: true,
-      altKey: true,
-      accepted: true,
-    },
-    {
-      name: "plain workspace chord in the composer",
-      key: "B",
-      code: "KeyB",
-      slot: "workspace",
-      metaKey: true,
-      ctrlKey: false,
-      altKey: false,
-      accepted: true,
-    },
-  ] as const)(
-    "handles $name without consuming ordinary text",
-    ({ name: _name, slot, accepted, ...keyboard }) => {
-      const { pane, state } = createTestChatPane({
-        client: createGatewayBrowserClientFixture(),
-        sessions: createSessionCapabilityFixture(),
-      });
-      pane.active = true;
-      state.browserPanelAvailable = true;
-      state.sidebarLayout = { columns: [] };
-      const target = document.body.appendChild(document.createElement("textarea"));
-      target.addEventListener("keydown", pane.handleDocumentKeydown);
-      target.focus();
-      const event = new KeyboardEvent("keydown", {
-        ...keyboard,
-        shiftKey: true,
-        bubbles: true,
-        composed: true,
-        cancelable: true,
-      });
+  it.each(panelCases.filter((item) => item.slot !== "companion"))(
+    "toggles the available $slot in the active pane",
+    (shortcut) => {
+      const { slot } = shortcut;
+      const { pane, state, dispatch, visible, slots } = shortcutPane();
+      state.connected = true;
+      pane.context.gateway.snapshot.phase = "connected";
+      pane.context.gateway.snapshot.hello = gatewayHelloForMethods([
+        "desktop.observe",
+        "board.get",
+        "sessions.create",
+      ]);
+      pane.sessionDiscussion.record(state.sessionKey.trim(), "available");
+      state.sidebarLayout = openSlot(openSlot({ columns: [] }, slot), "terminal");
+      const input = document.body.appendChild(document.createElement("textarea"));
+      input.addEventListener("keydown", pane.handleDocumentKeydown);
+      input.focus();
+      const press = (modifiers?: KeyboardEventInit) => dispatch(shortcut, modifiers, input);
+      if (slot === "detail") {
+        expect(press({ key: "Ę", metaKey: false, ctrlKey: true })).toBe(false);
+      }
 
-      target.dispatchEvent(event);
+      expect(visible(slot)).toBe(false);
+      expect(press()).toBe(true);
+      expect(slots()).toEqual([slot, "terminal"]);
+      expect(visible(slot)).toBe(true);
+      expect(press({ key: shortcut.key.toUpperCase(), metaKey: false, ctrlKey: true })).toBe(true);
+      expect(slots()).toEqual(["terminal"]);
 
-      expect(event.defaultPrevented).toBe(accepted);
-      expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(accepted);
+      if (slot === "dashboard") {
+        getPaneTestRuntime(pane).compact = true;
+        expect(press()).toBe(false);
+        getPaneTestRuntime(pane).compact = false;
+      }
+      if (slot === "discussion") {
+        state.connected = false;
+        expect(press()).toBe(false);
+        state.connected = true;
+      }
+
+      state.browserPanelAvailable = false;
+      pane.context.gateway.snapshot.hello = gatewayHelloForMethods([], ["operator.read"]);
+      pane.sessionDiscussion.record(state.sessionKey.trim(), "none");
+      if (["browser", "desktop", "discussion", "dashboard"].some((gated) => gated === slot)) {
+        expect(press()).toBe(false);
+        expect(visible(slot)).toBe(false);
+      }
     },
   );
-
-  it.each(panelCases)("toggles the available $slot in the active pane", (shortcut) => {
-    const { slot } = shortcut;
-    const { pane, state } = createTestChatPane({
-      client: createGatewayBrowserClientFixture(),
-      sessions: createSessionCapabilityFixture(),
-    });
-    pane.active = true;
-    state.connected = true;
-    state.browserPanelAvailable = true;
-    pane.context.gateway.snapshot.phase = "connected";
-    pane.context.gateway.snapshot.hello = gatewayHelloForMethods(["desktop.observe", "board.get"]);
-    // The provider has resolved Discussion availability for this session.
-    const discussionPane = pane as TestChatPane & {
-      sessionDiscussionStates: Map<string, SessionDiscussionState>;
-      compact: boolean;
-    };
-    discussionPane.sessionDiscussionStates.set(state.sessionKey.trim(), "available");
-    state.sidebarLayout = openSlot(openSlot({ columns: [] }, slot), "terminal");
-
-    expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(false);
-    expect(dispatchPanelShortcut(pane, shortcut).defaultPrevented).toBe(true);
-    expect(state.sidebarLayout.columns[0]?.panels.map((panel) => panel.slot)).toEqual([
-      slot,
-      "terminal",
-    ]);
-    expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(true);
-    // Ctrl is also supported; visible panels close, retaining their sibling.
-    expect(
-      dispatchPanelShortcut(pane, shortcut, { metaKey: false, ctrlKey: true }).defaultPrevented,
-    ).toBe(true);
-    expect(state.sidebarLayout.columns[0]?.panels.map((panel) => panel.slot)).toEqual(["terminal"]);
-
-    for (const gate of ["inactive", "hidden", "consumed", "composing", "modal"] as const) {
-      pane.active = gate !== "inactive";
-      pane.presented = gate !== "hidden";
-      const modal = document.createElement("nav");
-      modal.className = "shell-nav";
-      if (gate === "modal") {
-        modal.setAttribute("aria-modal", "true");
-        document.body.append(modal);
-      }
-      const event = new KeyboardEvent("keydown", {
-        cancelable: true,
-        key: shortcut.key,
-        code: `Key${shortcut.key.toUpperCase()}`,
-        metaKey: true,
-        shiftKey: true,
-        altKey: shortcut.altKey,
-        isComposing: gate === "composing",
-      });
-      if (gate === "consumed") {
-        event.preventDefault();
-      }
-      pane.handleDocumentKeydown(event);
-      expect(isSidebarSlotVisible(state.sidebarLayout, slot), gate).toBe(false);
-      modal.remove();
-    }
-    pane.active = true;
-    pane.presented = true;
-    // Existing panel chords work from the composer; the new chords keep that contract.
-    const input = document.body.appendChild(document.createElement("textarea"));
-    input.focus();
-    expect(dispatchPanelShortcut(pane, shortcut).defaultPrevented).toBe(true);
-    expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(true);
-    dispatchPanelShortcut(pane, shortcut);
-
-    if (slot === "dashboard") {
-      discussionPane.compact = true;
-      expect(dispatchPanelShortcut(pane, shortcut).defaultPrevented).toBe(false);
-      discussionPane.compact = false;
-    }
-    if (slot === "discussion") {
-      state.connected = false;
-      expect(dispatchPanelShortcut(pane, shortcut).defaultPrevented).toBe(false);
-      state.connected = true;
-    }
-
-    state.browserPanelAvailable = false;
-    pane.context.gateway.snapshot.hello = gatewayHelloForMethods([], ["operator.read"]);
-    discussionPane.sessionDiscussionStates.set(state.sessionKey.trim(), "none");
-    if (["browser", "desktop", "discussion", "dashboard"].some((gated) => gated === slot)) {
-      expect(dispatchPanelShortcut(pane, shortcut).defaultPrevented).toBe(false);
-      expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(false);
-    }
-  });
 });

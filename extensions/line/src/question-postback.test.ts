@@ -1,4 +1,3 @@
-// Line tests cover the postback encoding for ask_user question controls.
 import { describe, expect, it } from "vitest";
 import {
   buildLineQuestionPostbackData,
@@ -18,8 +17,6 @@ describe("LINE question postback data", () => {
   });
 
   it("renders no control when the option index is unresolved", () => {
-    // -1 is what an unresolved Gateway option index looks like; a button that cannot
-    // name its option must not be offered at all.
     expect(
       buildLineQuestionPostbackData({ questionId: QUESTION_ID, optionIndex: -1 }),
     ).toBeUndefined();
@@ -40,6 +37,12 @@ describe("LINE question postback data", () => {
     expect(parseLineQuestionPostbackData(`line.question=${QUESTION_ID}`)).toBeUndefined();
     expect(
       parseLineQuestionPostbackData(`line.question=${QUESTION_ID}&line.option=abc`),
+    ).toBeUndefined();
+  });
+
+  it("ignores an option index outside the safe integer range", () => {
+    expect(
+      parseLineQuestionPostbackData(`line.question=${QUESTION_ID}&line.option=9007199254740992`),
     ).toBeUndefined();
   });
 });

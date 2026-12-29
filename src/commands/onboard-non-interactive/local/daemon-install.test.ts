@@ -1,9 +1,24 @@
-// Non-interactive daemon install tests cover gateway service planning, token resolution, and systemd handling.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { removeProviderAuthProfilesWithLock } from "../../../agents/auth-profiles/profiles.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../../../state/openclaw-agent-db-lease-inspection.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../../../test-utils/vitest-spies.js";
+import { resolveOnboardingAgentTarget } from "../../onboard-agent-target.js";
+import { createThrowingRuntime } from "../../onboard-non-interactive.test-helpers.js";
+import { finishNonInteractiveLocalSetup } from "../local.js";
 import { installGatewayDaemonNonInteractive } from "./daemon-install.js";
+
+const readDaemonRuntimePinForInstall = vi.hoisted(() =>
+  vi.fn<typeof import("../../../daemon/runtime-pin-state.js").readDaemonRuntimePinForInstall>(),
+);
+// mock-isolation: Service-planning fixtures replace pin admission without opening stores or native locks.
+vi.mock("../../../daemon/runtime-pin-state.js", () => ({
+  readDaemonRuntimePinForInstall,
+  withDaemonRuntimePinMigration: async <T>(_env: NodeJS.ProcessEnv, read: () => T): Promise<T> =>
+    read(),
+}));
 
 const buildGatewayInstallPlan = vi.hoisted(() => vi.fn());
 const gatewayInstallErrorHint = vi.hoisted(() => vi.fn(() => "hint"));
@@ -12,6 +27,12 @@ const serviceInstall = vi.hoisted(() => vi.fn(async () => {}));
 const serviceReadCommand = vi.hoisted(() => vi.fn());
 const ensureSystemdUserLingerNonInteractive = vi.hoisted(() => vi.fn(async () => {}));
 const isSystemdUserServiceAvailable = vi.hoisted(() => vi.fn(async () => true));
+
+// mock-isolation: Onboarding fixtures do not publish host launchers or edit host PATH.
+vi.mock("../../../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli: vi.fn(async () => {}),
+}));
 
 vi.mock("../../daemon-install-helpers.js", () => ({
   buildGatewayInstallPlan,
@@ -35,7 +56,6 @@ vi.mock("../../../daemon/systemd.js", () => ({
 
 vi.mock("../../daemon-runtime.js", () => ({
   DEFAULT_GATEWAY_DAEMON_RUNTIME: "node",
-  isGatewayDaemonRuntime: vi.fn(() => true),
 }));
 
 vi.mock("../../systemd-linger.js", () => ({
@@ -45,6 +65,7 @@ vi.mock("../../systemd-linger.js", () => ({
 describe("installGatewayDaemonNonInteractive", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    readDaemonRuntimePinForInstall.mockReturnValue({ revision: "empty", stored: false });
     serviceReadCommand.mockResolvedValue(null);
     isSystemdUserServiceAvailable.mockResolvedValue(true);
     resolveGatewayInstallToken.mockResolvedValue({
@@ -54,6 +75,25 @@ describe("installGatewayDaemonNonInteractive", () => {
       programArguments: ["openclaw", "gateway", "run"],
       workingDirectory: "/tmp",
       environment: {},
+    });
+  });
+
+  it("releases the provider setup database before the service starts Gateway Doctor", async () => {
+    await withOpenClawTestState({ scenario: "empty" }, async (state) => {
+      await removeProviderAuthProfilesWithLock({
+        agentDir: state.agentDir(),
+        provider: "llama-cpp",
+        profileIds: ["llama-cpp:default"],
+      });
+      serviceInstall.mockImplementationOnce(() => assertNoOpenClawAgentDatabaseLeasesReadOnly());
+
+      await installGatewayDaemonNonInteractive({
+        nextConfig: {},
+        opts: { installDaemon: true },
+        runtime: createThrowingRuntime(),
+        port: 18789,
+      });
+      expect(serviceInstall).toHaveBeenCalledOnce();
     });
   });
 
@@ -129,6 +169,72 @@ describe("installGatewayDaemonNonInteractive", () => {
     expect(runtime.error).not.toHaveBeenCalled();
   });
 
+  async function jsonInstallFailure() {
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: createThrowingRuntime().exit };
+    await expect(
+      finishNonInteractiveLocalSetup({
+        opts: { installDaemon: true, json: true, skipHealth: true },
+        runtime,
+        mode: "local",
+        nextConfig: {},
+        gatewayResult: {
+          nextConfig: {},
+          port: 18789,
+          bind: "loopback",
+          authMode: "token",
+          tailscaleMode: "off",
+        },
+        authChoice: "skip",
+        finalTarget: resolveOnboardingAgentTarget({}, "main"),
+      }),
+    ).rejects.toThrow("exit:1");
+    expect(runtime.log).toHaveBeenCalledOnce();
+    const result: unknown = JSON.parse(String(runtime.log.mock.calls[0]?.[0]));
+    expect(result).toMatchObject({
+      ok: false,
+      phase: "daemon-install",
+      daemonInstall: { requested: true, installed: false },
+    });
+    return { result, runtime };
+  }
+
+  it("reports a lost systemd session in one JSON result", async () => {
+    isSystemdUserServiceAvailable.mockResolvedValue(false);
+    const { result } = await withMockedPlatform("linux", jsonInstallFailure);
+    expect(result).toMatchObject({ daemonInstall: { skippedReason: "systemd-user-unavailable" } });
+  });
+
+  it("reports the unresolved token and recovery hint before exiting in JSON mode", async () => {
+    resolveGatewayInstallToken.mockResolvedValue({
+      warnings: [],
+      unavailableReason: "unresolved token",
+    });
+    const { result } = await jsonInstallFailure();
+    expect(result).toMatchObject({
+      message: "Gateway install blocked: unresolved token",
+      hints: ["Fix gateway auth config/token input and rerun setup."],
+    });
+    expect(serviceInstall).not.toHaveBeenCalled();
+  });
+
+  it("keeps service output, warnings and install hints off JSON stdout", async () => {
+    resolveGatewayInstallToken.mockResolvedValue({ warnings: ["token warning"] });
+    buildGatewayInstallPlan.mockImplementationOnce(
+      ({ warn }: { warn: (message: string) => void }) => {
+        warn("plan warning");
+        return { programArguments: ["openclaw", "gateway"], environment: {} };
+      },
+    );
+    serviceInstall.mockRejectedValueOnce(new Error("install failed"));
+    const { runtime } = await jsonInstallFailure();
+    expect(serviceInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ stdout: process.stderr }),
+    );
+    for (const message of ["token warning", "plan warning", "hint"]) {
+      expect(runtime.error).toHaveBeenCalledWith(message);
+    }
+  });
+
   it("aborts with actionable error when SecretRef is unresolved", async () => {
     resolveGatewayInstallToken.mockResolvedValue({
       unavailableReason: "gateway.auth.token SecretRef is configured but unresolved (boom).",
@@ -189,4 +295,37 @@ describe("installGatewayDaemonNonInteractive", () => {
       });
     }
   });
+  it.each([undefined, "node", "bun"] as const)(
+    "carries installed pin intent through setup (explicit=%s)",
+    async (daemonRuntime) => {
+      const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+      const pin = { runtime: "bun", path: "/opt/pinned/bun" } as const;
+      const expected = { revision: "installed-pin", stored: true, pin };
+      const existingCommand = {
+        programArguments: [pin.path, "/app/openclaw.mjs", "gateway"],
+        environment: { OPENCLAW_WRAPPER: "/opt/wrapper" },
+      };
+      serviceReadCommand.mockResolvedValue(existingCommand);
+      readDaemonRuntimePinForInstall.mockReturnValue(expected);
+      await installGatewayDaemonNonInteractive({
+        nextConfig: {},
+        opts: { installDaemon: true, daemonRuntime },
+        runtime,
+        port: 18789,
+      });
+      expect(buildGatewayInstallPlan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runtime: daemonRuntime ?? "bun",
+          pinnedRuntimePath: daemonRuntime ? undefined : pin.path,
+          existingCommand,
+          env: expect.objectContaining({ OPENCLAW_WRAPPER: "/opt/wrapper" }),
+        }),
+      );
+      expect(serviceInstall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runtimePinUpdate: { expected, pin: daemonRuntime ? undefined : pin },
+        }),
+      );
+    },
+  );
 });

@@ -2,82 +2,77 @@
 summary: "CLI reference for `openclaw system` (system events, heartbeat, presence)"
 read_when:
   - You want to enqueue a system event without creating a cron job
-  - You need to enable or disable heartbeats
+  - You need the compatibility controls for migrated heartbeat jobs
   - You want to inspect system presence entries
 title: "System"
 ---
 
 # `openclaw system`
 
-System-level helpers for the Gateway: enqueue system events, control
-heartbeats, and view presence.
-
-All `system` subcommands use Gateway RPC and accept the shared client flags:
-
-| Flag                    | Default                              | Description                                                                                                                                                                                            |
-| ----------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--url <url>`           | `gateway.remote.url` when configured | Gateway WebSocket URL.                                                                                                                                                                                 |
-| `--port <port>`         | none                                 | Local Gateway port.                                                                                                                                                                                    |
-| `--token <token>`       | none                                 | Gateway token (if required).                                                                                                                                                                           |
-| `--password <password>` | none                                 | Gateway password (if required).                                                                                                                                                                        |
-| `--timeout <ms>`        | `30000`                              | RPC timeout in milliseconds.                                                                                                                                                                           |
-| `--expect-final`        | off                                  | Wait for final response (agent).                                                                                                                                                                       |
-| `--json`                | off                                  | Output JSON. `heartbeat last/enable/disable` and `system presence` always print the raw RPC JSON payload regardless of this flag; `system event` uses it to switch between JSON and a plain `ok` line. |
-
-## Common commands
+Send system events to an agent, control migrated heartbeat jobs, and view presence.
+All commands need a running Gateway.
 
 ```bash
 openclaw system event --text "Check for urgent follow-ups" --mode now
-openclaw system event --text "Check for urgent follow-ups" --url ws://127.0.0.1:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
+openclaw system event --text "Deploy finished" --session-key agent:ops:main --mode now
 openclaw system heartbeat enable
 openclaw system heartbeat last
 openclaw system presence
 ```
 
+All subcommands accept these flags:
+
+| Flag                    | Default                       | Description                                                           |
+| ----------------------- | ----------------------------- | --------------------------------------------------------------------- |
+| `--url <url>`           | configured Gateway connection | Gateway WebSocket URL. `gateway.remote.url` applies in remote mode.   |
+| `--port <port>`         | none                          | Local Gateway port.                                                   |
+| `--token <token>`       | none                          | Gateway token (if required).                                          |
+| `--password <password>` | none                          | Gateway password (if required).                                       |
+| `--timeout <ms>`        | `30000`                       | RPC timeout in milliseconds.                                          |
+| `--expect-final`        | off                           | Accepted, but has no effect here.                                     |
+| `--json`                | off                           | JSON output for `system event`. The other commands always print JSON. |
+
 ## `system event`
 
-Enqueue a system event on the **main** session by default. The next
-heartbeat injects it as a `System:` line in the prompt. Use `--mode now` to
-trigger the heartbeat immediately; `next-heartbeat` (default) waits for the
-next scheduled tick.
+| Flag                         | Description                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `--text <text>`              | Event text. Required.                                                                                        |
+| `--mode <mode>`              | `now`, or `next-heartbeat` (default).                                                                        |
+| `--session-key <sessionKey>` | Target session, such as `agent:ops:main`. Default: the agent's main session. Subagent sessions are rejected. |
 
-Pass `--session-key` to target a specific session, for example to relay an
-async-task completion back to the channel that started it.
+The command returns when the Gateway accepts the event. It does not wait for the
+agent to finish. Ordinary system events are not saved across Gateway restarts.
 
-<Note>
-**Timing exception with `--session-key`:** when `--session-key` is supplied,
-`--mode next-heartbeat` collapses to an immediate targeted wake instead of
-waiting for the next scheduled tick. Targeted wakes use heartbeat intent
-`immediate` so they bypass the runner's not-due gate that would otherwise
-defer (and effectively drop) an `event`-intent wake. If you want delayed
-delivery, omit `--session-key` so the event lands on the main session and
-rides the next regular heartbeat.
-</Note>
+- **`--mode now`** runs the event after any work already in progress. Use this for
+  most cases.
+- **`--mode next-heartbeat`** holds the event until a scheduled automation of that
+  session is due, then runs it as a separate turn with your permissions. The
+  command fails if no suitable automation exists. With `--session-key`, the event
+  runs immediately instead.
 
-Flags:
+A held event can be lost or delayed:
 
-- `--text <text>`: required system event text.
-- `--mode <mode>`: `now` or `next-heartbeat` (default).
-- `--session-key <sessionKey>`: optional; target a specific agent session
-  instead of the agent's main session. Keys that do not belong to the
-  resolved agent fall back to the agent's main session.
+- Disabling or removing the automation discards it.
+- An automation whose runs fall outside its active hours can delay it.
+- After a Gateway restart, or if your sign-in or permissions end, the Gateway can
+  refuse the event. The conversation then shows a notice asking you to send it
+  again.
+
+To run work at a set time, create an [automation](/automation/cron-jobs) instead.
 
 ## `system heartbeat last|enable|disable`
 
 - `last`: show the last heartbeat event.
-- `enable`: turn heartbeats back on (use this if they were disabled).
-- `disable`: pause heartbeats.
+- `enable` / `disable`: turn on or off the proactive jobs that setup or Doctor
+  created from heartbeat settings.
+
+These commands do not affect other automations or recreate deleted jobs. If no
+such job remains, use `openclaw automations`, or run Doctor to finish a pending
+migration.
 
 ## `system presence`
 
-List the current system presence entries the Gateway knows about (nodes,
-instances, and similar status lines).
-
-## Notes
-
-- Requires a running Gateway reachable by your current config (local or
-  remote).
-- System events are ephemeral and not persisted across restarts.
+List the presence entries the Gateway knows about, such as nodes and instances.
 
 ## Related
 

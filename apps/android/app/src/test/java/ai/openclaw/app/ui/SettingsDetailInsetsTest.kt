@@ -15,6 +15,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.text.InputType
 import android.view.View
@@ -27,8 +28,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -38,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -48,21 +48,26 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -105,6 +110,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAccessibilityNodeInfo
 import org.robolectric.util.ReflectionHelpers
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -122,11 +128,12 @@ class SettingsDetailInsetsTest {
 
   @Test
   @Config(qualifiers = "w360dp-h800dp-420dpi")
-  fun gatewayCredentialsAreMaskedWhileHostAndPortRemainOrdinary() {
+  fun gatewayCredentialsAreMaskedWhileGatewayUrlRemainsOrdinary() {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val prefs = SecurePrefs(app, app.getSharedPreferences("gateway-input-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     prefs.setManualHost("127.0.0.1")
     prefs.setManualPort(18789)
+    prefs.setManualTls(true)
     val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     val models = ViewModelStore()
     try {
@@ -139,8 +146,9 @@ class SettingsDetailInsetsTest {
         }
       }
 
-      assertGatewayInputPresentation("127.0.0.1", "192.168.0.25", secret = false)
-      assertGatewayInputPresentation("18789", "18790", secret = false)
+      composeRule.onNodeWithText("Manual Gateway").performScrollTo().performClick()
+      assertGatewayInputPresentation("https://127.0.0.1:18789", "https://192.168.0.25:18790", secret = false)
+      composeRule.onNodeWithContentDescription("Port").assertDoesNotExist()
       assertGatewayInputPresentation("Setup code", "synthetic-setup-code", secret = true)
       assertGatewayInputPresentation("Token", "synthetic-token", secret = true)
       assertGatewayInputPresentation("Bootstrap", "synthetic-bootstrap", secret = true)
@@ -151,6 +159,113 @@ class SettingsDetailInsetsTest {
       } finally {
         closeNodeRuntimeTestFixture(runtime)
       }
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp-420dpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun systemAgentApprovalAppearsOnceAndRemainsAfterSkip() {
+    val question = "Apply this operation: set config agents.defaults.userTimezone to UTC?"
+    val reply = "Review this change.\n\n$question"
+    val approvalReply =
+      buildJsonObject {
+        put("reply", reply)
+        put("action", "none")
+        put(
+          "question",
+          buildJsonObject {
+            put("id", "operation-approval")
+            put("header", "Apply change")
+            put("question", question)
+            put(
+              "options",
+              buildJsonArray {
+                add(
+                  buildJsonObject {
+                    put("label", "Yes")
+                    put("reply", "yes")
+                  },
+                )
+                add(
+                  buildJsonObject {
+                    put("label", "No")
+                    put("reply", "no")
+                  },
+                )
+              },
+            )
+          },
+        )
+      }
+    withSystemAgentConversation(listOf({ approvalReply }, { systemAgentReply("Skipped.") })) {
+      fun capture(name: String) {
+        System.getenv("OPENCLAW_SYSTEM_AGENT_APPROVAL_PROOF_DIR")?.let { directory ->
+          File(directory).mkdirs()
+          val bitmap =
+            composeRule
+              .onRoot()
+              .captureToImage()
+              .asAndroidBitmap()
+          File(directory, "$name.png").outputStream().use {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+          }
+        }
+      }
+      awaitReply(reply)
+      composeRule.onNodeWithText("Skip for now").performScrollTo()
+      capture("approval-active")
+      composeRule.onAllNodesWithText(question, substring = true).assertCountEquals(1)
+      composeRule.onNodeWithText("Review this change.").assertIsDisplayed()
+      composeRule.onNodeWithText("Skip for now").performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 2 }
+      assertEquals("Skip for now", requests[1]["message"]?.jsonPrimitive?.content)
+      releaseReplies[1].countDown()
+      awaitReply("Skipped.")
+      composeRule.onNodeWithText(question).performScrollTo().assertIsDisplayed()
+      composeRule.onAllNodesWithText(question, substring = true).assertCountEquals(1)
+      composeRule.onNodeWithText("Yes").assertIsNotEnabled()
+      composeRule.onNodeWithText("No").assertIsNotEnabled()
+      composeRule.onNode(hasText("Skip for now") and hasClickAction()).assertIsNotEnabled()
+      capture("approval-skipped")
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h800dp-420dpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun systemAgentQuestionsRetireOnSkipAndAnswerAndReturnAfterRestart() {
+    withSystemAgentConversation(
+      listOf(
+        { systemAgentReply("First question", question = true) },
+        { systemAgentReply("Second question", question = true) },
+        { error("Synthetic answer failure") },
+        { systemAgentReply("Fresh question", question = true) },
+      ),
+    ) {
+      awaitReply("First question")
+      composeRule.onNodeWithText("Skip for now").performScrollTo().performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 2 && runtime.systemAgentChatController.state.value.sending }
+      assertEquals("Skip for now", requests[1]["message"]?.jsonPrimitive?.content)
+      composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
+      composeRule.onNodeWithText("Continue configuration").assertDoesNotExist()
+
+      releaseReplies[1].countDown()
+      awaitReply("Second question")
+      composeRule.onNodeWithText("Continue configuration").performScrollTo().performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 3 && runtime.systemAgentChatController.state.value.sending }
+      assertEquals("Continue configuration", requests[2]["message"]?.jsonPrimitive?.content)
+      composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
+
+      releaseReplies[2].countDown()
+      composeRule.waitUntil(timeoutMillis = 5_000) { runtime.systemAgentChatController.state.value.errorText != null }
+      composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
+      composeRule.onNodeWithText("Restart").performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 4 }
+      releaseReplies[3].countDown()
+      awaitReply("Fresh question")
+      composeRule.onNodeWithText("NEXT STEP").assertIsDisplayed()
+      composeRule.onNodeWithText("Skip for now").assertIsDisplayed()
     }
   }
 
@@ -236,7 +351,7 @@ class SettingsDetailInsetsTest {
 
         fun awaitReply(index: Int) {
           composeRule.waitUntil(timeoutMillis = 5_000) {
-            val state = runtime.systemAgentChatState.value
+            val state = runtime.systemAgentChatController.state.value
             state.messages.lastOrNull()?.text == replies[index] && !state.sending && state.expectsSensitiveReply == (index == 1)
           }
           composeRule.onNodeWithText(replies[index]).assertIsDisplayed()
@@ -249,7 +364,7 @@ class SettingsDetailInsetsTest {
           sendPrepared(expectedMessage, replyIndex)
           input.assertIsNotEnabled()
           send.assertIsNotEnabled()
-          assertEquals("", runtime.systemAgentChatState.value.input)
+          assertEquals("", runtime.systemAgentChatController.state.value.input)
           composeRule.runOnIdle { editorInfo.set(null) }
           releaseReplies[replyIndex].countDown()
         }
@@ -276,7 +391,7 @@ class SettingsDetailInsetsTest {
         }
 
         awaitReply(0)
-        val sessionId = runtime.systemAgentChatState.value.sessionId
+        val sessionId = runtime.systemAgentChatController.state.value.sessionId
         input.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Password))
         input.performClick().performTextReplacement("  ordinary request  ")
         sendAndReleaseReply("ordinary request", 1)
@@ -287,7 +402,7 @@ class SettingsDetailInsetsTest {
         input.performClick()
         composeRule.runOnIdle { clipboard.setPrimaryClip(ClipData.newPlainText("synthetic credential", pasted)) }
         input.performSemanticsAction(SemanticsActions.PasteText) { assertTrue(it()) }
-        composeRule.waitUntil(timeoutMillis = 5_000) { runtime.systemAgentChatState.value.input == pasted }
+        composeRule.waitUntil(timeoutMillis = 5_000) { runtime.systemAgentChatController.state.value.input == pasted }
         assertInputPresentation(pasted, secret = true)
         sendAndReleaseReply(pasted, 2)
 
@@ -427,7 +542,7 @@ class SettingsDetailInsetsTest {
     withSystemAgentConversation(listOf({ systemAgentReply(greeting) }, { systemAgentReply(reply) })) {
       awaitReply(greeting)
       val retainedMessage =
-        runtime.systemAgentChatState.value.messages
+        runtime.systemAgentChatController.state.value.messages
           .single()
       send("Continue", requestIndex = 1)
       keyboard(0)
@@ -454,7 +569,7 @@ class SettingsDetailInsetsTest {
           userBounds.bottom < workingBounds.top && workingBounds.top < viewport.bottom && workingBounds.bottom > viewport.bottom,
       )
       assertEquals("Only one pixel of the working row may extend below the viewport: $geometry", onePixel, (workingBounds.bottom - viewport.bottom).value, onePixel)
-      assertTrue("The actual request must remain held before the witness: $geometry", runtime.systemAgentChatState.value.sending && requests.size == 2)
+      assertTrue("The actual request must remain held before the witness: $geometry", runtime.systemAgentChatController.state.value.sending && requests.size == 2)
       if (jumpToLatest) {
         val clock = composeRule.mainClock
         val previousAutoAdvance = clock.autoAdvance
@@ -498,7 +613,7 @@ class SettingsDetailInsetsTest {
       composeRule.onNodeWithText("OpenClaw is working…").assertDoesNotExist()
       assertEquals(
         retainedMessage,
-        runtime.systemAgentChatState.value.messages
+        runtime.systemAgentChatController.state.value.messages
           .first { it.id == retainedMessage.id },
       )
       // Read the new row's actual layout without scrolling; its height alone must exceed the
@@ -579,21 +694,21 @@ class SettingsDetailInsetsTest {
       ),
     ) {
       awaitReply(greeting)
-      val previousSession = runtime.systemAgentChatState.value.sessionId
+      val previousSession = runtime.systemAgentChatController.state.value.sessionId
       scrollToLatestQuestion()
       send("Exercise restart", requestIndex = 1)
       releaseReplies[1].countDown()
       composeRule.waitUntil(timeoutMillis = 5_000) {
-        runtime.systemAgentChatState.value.errorText != null && !runtime.systemAgentChatState.value.sending
+        runtime.systemAgentChatController.state.value.errorText != null && !runtime.systemAgentChatController.state.value.sending
       }
       history.performTouchInput { swipeDown(durationMillis = 500) }
       composeRule.waitForIdle()
       assertAwayFromLatest()
       composeRule.onNodeWithText("Restart").performClick()
-      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 3 && runtime.systemAgentChatState.value.sending }
-      assertNotEquals(previousSession, runtime.systemAgentChatState.value.sessionId)
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size == 3 && runtime.systemAgentChatController.state.value.sending }
+      assertNotEquals(previousSession, runtime.systemAgentChatController.state.value.sessionId)
       assertEquals(previousSession, requests[1]["sessionId"]?.jsonPrimitive?.content)
-      assertEquals(runtime.systemAgentChatState.value.sessionId, requests[2]["sessionId"]?.jsonPrimitive?.content)
+      assertEquals(runtime.systemAgentChatController.state.value.sessionId, requests[2]["sessionId"]?.jsonPrimitive?.content)
       assertTrue("Restart must request a new greeting, not resend the old input", "message" !in requests[2])
       composeRule.onNodeWithText("Jump to latest").assertDoesNotExist()
       releaseReplies[2].countDown()
@@ -615,7 +730,13 @@ class SettingsDetailInsetsTest {
 
   @Test
   @Config(qualifiers = "w320dp-h800dp-mdpi")
-  fun appearanceSwatchesKeepAccessibleTouchTargetsInANarrowWindow() {
+  fun appearanceSwatchesKeepAccessibleTouchTargetsInANarrowWindow() = verifyAppearanceSwatches()
+
+  @Test
+  @Config(qualifiers = "w393dp-h800dp-mdpi")
+  fun appearanceSwatchesKeepTheirSizeInAWiderWindow() = verifyAppearanceSwatches()
+
+  private fun verifyAppearanceSwatches() {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     app
       .getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
@@ -644,6 +765,9 @@ class SettingsDetailInsetsTest {
       accents.forEach { accent ->
         val swatch = composeRule.onNodeWithContentDescription(appearanceAccentSwatchDescription(accent))
         swatch.assertIsDisplayed()
+        val bounds = swatch.fetchSemanticsNode().boundsInRoot
+        assertEquals("Accent layout must remain 48dp wide", 48 * density, bounds.width, 1f)
+        assertEquals("Accent layout must remain 48dp high", 48 * density, bounds.height, 1f)
         val touchBounds = swatch.fetchSemanticsNode().touchBoundsInRoot
         assertTrue("Accent target must remain at least 48dp wide: $touchBounds", touchBounds.width >= 48 * density - 1)
         assertTrue("Accent target must remain at least 48dp high: $touchBounds", touchBounds.height >= 48 * density - 1)
@@ -710,13 +834,13 @@ class SettingsDetailInsetsTest {
       }
       awaitReply(current)
       val questionMessage =
-        runtime.systemAgentChatState.value.messages
+        runtime.systemAgentChatController.state.value.messages
           .last()
       assertTrue("The newest assistant reply must have a live question", questionMessage.question != null)
       val readingText = if (readOlderMessage) older else current
       if (readOlderMessage) {
         val olderMessage =
-          runtime.systemAgentChatState.value.messages
+          runtime.systemAgentChatController.state.value.messages
             .single { it.text == older }
         assertTrue("The older control must be a different, immutable message", olderMessage.id != questionMessage.id && olderMessage.question == null)
       }
@@ -790,11 +914,11 @@ class SettingsDetailInsetsTest {
         composeRule.onNodeWithText("NEXT STEP").assertIsNotDisplayed()
       }
       composeRule.onNodeWithText("Skip for now").assertIsNotDisplayed()
-      val prepared = runtime.systemAgentChatState.value
+      val prepared = runtime.systemAgentChatController.state.value
       assertEquals(draft, prepared.input)
       assertTrue(
         "Reading must be established before Send retires the newest question",
-        !prepared.sending && questionMessage.id !in prepared.retiredQuestionIds && questionMessage.id !in prepared.dismissedQuestionIds,
+        !prepared.sending && questionMessage.id !in prepared.retiredQuestionIds,
       )
 
       val before = readLine(reading)
@@ -802,7 +926,7 @@ class SettingsDetailInsetsTest {
       val requestIndex = replies.lastIndex
       // Do not use send(): the draft and reading position must already be settled at admission.
       sendPrepared(draft, requestIndex)
-      assertTrue("The real controller must retire the question before the held reply", questionMessage.id in runtime.systemAgentChatState.value.retiredQuestionIds)
+      assertTrue("The real controller must retire the question before the held reply", questionMessage.id in runtime.systemAgentChatController.state.value.retiredQuestionIds)
       composeRule.onNodeWithText("NEXT STEP").assertDoesNotExist()
       assertReadingPreserved(reading, before, "Question retirement and working-row insertion")
 
@@ -915,7 +1039,9 @@ class SettingsDetailInsetsTest {
 
     fun awaitReply(text: String) {
       composeRule.waitUntil(timeoutMillis = 5_000) {
-        val completed = runtime.systemAgentChatState.value.let { !it.sending && it.messages.lastOrNull()?.text == text }
+        val completed =
+          runtime.systemAgentChatController.state.value
+            .let { !it.sending && it.messages.lastOrNull()?.text == text }
         // Publication can precede downstream collection; observe the real composer before geometry.
         // Frozen-clock callers deliberately inspect publication before advancing their next frame.
         if (!completed || !composeRule.mainClock.autoAdvance) return@waitUntil completed
@@ -940,7 +1066,7 @@ class SettingsDetailInsetsTest {
       requestIndex: Int,
     ) {
       composeRule.onNodeWithText("Send").performClick()
-      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size > requestIndex && runtime.systemAgentChatState.value.sending }
+      composeRule.waitUntil(timeoutMillis = 5_000) { requests.size > requestIndex && runtime.systemAgentChatController.state.value.sending }
       assertEquals(expectedMessage, requests[requestIndex]["message"]?.jsonPrimitive?.content)
     }
 
@@ -1079,7 +1205,7 @@ class SettingsDetailInsetsTest {
                 drawerState = rememberDrawerState(initialValue = DrawerValue.Closed),
                 drawerContent = {},
               ) {
-                SettingsDetailFrame(title = "Gateway", subtitle = "", icon = Icons.Default.Settings, onBack = {}) {
+                SettingsDetailFrame(route = SettingsRoute.Gateway, title = "Gateway", subtitle = "", onBack = {}) {
                   repeat(20) { index -> ClawTextField("Field $index", {}, "") }
                   ClawTextField("Unsubmitted draft", {}, "Password", modifier = Modifier.testTag("last-field"))
                   ClawPrimaryButton(text = "Save", onClick = {})

@@ -1,25 +1,36 @@
-// Base64 mime sniffing helpers infer media types from encoded payload bytes.
-import { canonicalizeBase64 } from "@openclaw/media-core/base64";
-import { detectMime } from "@openclaw/media-core/mime";
+import { inspectBase64, type Base64Facts } from "@openclaw/media-core/base64";
+import { detectMimeWithSniff } from "@openclaw/media-core/mime";
 
 const BASE64_SNIFF_PREFIX_CHARS = 256;
 
-/** Detects MIME from a bounded base64 prefix and optional caller metadata. */
+type SniffHints = Pick<
+  Parameters<typeof detectMimeWithSniff>[0],
+  "headerMime" | "filePath" | "additionalMimeHints"
+>;
+
 export async function sniffMimeFromBase64(
-  base64: string,
-  hints: Pick<
-    Parameters<typeof detectMime>[0],
-    "headerMime" | "filePath" | "additionalMimeHints"
-  > = {},
+  base64: string | (Base64Facts & { buffer?: Buffer }),
+  hints: SniffHints = {},
 ): Promise<string | undefined> {
-  const canonical = canonicalizeBase64(base64);
-  if (!canonical) {
+  return (await sniffMimeDetailsFromBase64(base64, hints))?.mime;
+}
+
+export async function sniffMimeDetailsFromBase64(
+  base64: string | (Base64Facts & { buffer?: Buffer }),
+  hints: SniffHints = {},
+): Promise<{ mime?: string; sniffed?: string } | undefined> {
+  const facts = typeof base64 === "string" ? inspectBase64(base64, "canonical") : base64;
+  if (!facts?.canonicalPadBits) {
     return undefined;
   }
 
-  const take = Math.min(BASE64_SNIFF_PREFIX_CHARS, canonical.length);
+  const take = Math.min(BASE64_SNIFF_PREFIX_CHARS, facts.base64.length);
   const sliceLength = take - (take % 4);
-  // Keep the existing minimum so short magic-byte prefixes are not treated as complete media.
-  const head = sliceLength < 8 ? undefined : Buffer.from(canonical.slice(0, sliceLength), "base64");
-  return await detectMime({ ...hints, buffer: head });
+  const decoded = typeof base64 === "string" ? undefined : base64.buffer;
+  const head =
+    sliceLength < 8
+      ? undefined
+      : (decoded?.subarray(0, (sliceLength / 4) * 3) ??
+        Buffer.from(facts.base64.slice(0, sliceLength), "base64"));
+  return await detectMimeWithSniff({ ...hints, buffer: head });
 }

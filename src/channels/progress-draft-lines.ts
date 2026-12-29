@@ -1,13 +1,27 @@
-// Small progress-draft line helpers shared by streaming renderers.
-import type { ChannelProgressDraftLine } from "./streaming.js";
+import { isShellToolDisplayName } from "../agents/tool-display.js";
+export type ChannelProgressDraftLine = {
+  id?: string;
+  kind:
+    | "tool"
+    | "item"
+    | "plan"
+    | "approval"
+    | "command-output"
+    | "patch"
+    | "operation-status"
+    | "subagent-status";
+  text: string;
+  label: string;
+  icon?: string;
+  detail?: string;
+  status?: string;
+  complete?: boolean;
+  toolName?: string;
+  prefix?: boolean;
+};
 
-/** Progress draft state can mix legacy plain text lines with keyed structured lines. */
 type ProgressDraftLine = string | ChannelProgressDraftLine;
 
-/**
- * Removes a keyed structured progress line while preserving plain text draft lines.
- * Returns the original array when no line is removed so renderers can use identity as a no-op signal.
- */
 export function removeChannelProgressDraftLine<TLine extends ProgressDraftLine>(
   lines: TLine[],
   id: string,
@@ -17,6 +31,68 @@ export function removeChannelProgressDraftLine<TLine extends ProgressDraftLine>(
     return lines;
   }
   const next = lines.filter((line) => typeof line !== "object" || line.id?.trim() !== lineId);
-  // Reference equality is part of the caller contract; redraw/delete work only runs after a real removal.
   return next.length === lines.length ? lines : next;
+}
+
+export function isChannelProgressAttentionLine(line: string | ChannelProgressDraftLine): boolean {
+  if (typeof line === "string") {
+    return false;
+  }
+  const status = line.status?.toLowerCase();
+  return (
+    line.kind === "approval" ||
+    status === "failed" ||
+    status === "error" ||
+    status === "blocked" ||
+    (status?.startsWith("exit ") === true && status !== "exit 0")
+  );
+}
+
+export function isChannelProgressPriorityLine(line: string | ChannelProgressDraftLine): boolean {
+  if (typeof line === "string") {
+    return false;
+  }
+  const status = line.status?.toLowerCase();
+  if (line.kind === "item" && status === "failed" && Boolean(line.toolName?.trim())) {
+    return false;
+  }
+  return (
+    line.kind === "approval" || status === "failed" || status === "error" || status === "blocked"
+  );
+}
+
+export function getProgressDraftLineText(line: string | ChannelProgressDraftLine): string {
+  if (typeof line === "string") {
+    return line;
+  }
+  const icon = line.icon?.trim();
+  const prefix = icon ? `${icon} ` : "";
+  const label = line.label.trim();
+  const detail = line.detail?.trim();
+  const status = line.status?.trim();
+  const displayStatus = status === "completed" ? undefined : status;
+  if (detail) {
+    const compactCommandLine = isShellToolDisplayName(line.toolName);
+    const showStatus =
+      displayStatus &&
+      detail !== displayStatus &&
+      (line.kind === "command-output" || isChannelProgressAttentionLine(line));
+    const text =
+      showStatus && !detail.startsWith(`${displayStatus};`)
+        ? `${displayStatus}; ${detail}`
+        : detail;
+    return label && !compactCommandLine && (showStatus || line.kind !== "patch")
+      ? `${prefix}${label}: ${text}`
+      : `${prefix}${text}`;
+  }
+  if (displayStatus) {
+    return label
+      ? `${prefix}${label}: ${displayStatus}`
+      : line.text.trim() || `${prefix}${displayStatus}`;
+  }
+  const text = line.text.trim();
+  if (!icon && text && text !== label) {
+    return text;
+  }
+  return `${prefix}${label}`.trim();
 }

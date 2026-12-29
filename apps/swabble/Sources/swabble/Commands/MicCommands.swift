@@ -1,32 +1,27 @@
-import AVFoundation
 import Commander
 import Foundation
 import Swabble
 
 @MainActor
-struct MicList: ParsableCommand {
+struct MicList: CLICommand {
     static var commandDescription: CommandDescription {
         CommandDescription(commandName: "list", abstract: "List input devices")
     }
 
     mutating func run() async throws {
-        let session = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.microphone, .external],
-            mediaType: .audio,
-            position: .unspecified)
-        let devices = session.devices
+        let devices = AudioInputDevices.list()
         if devices.isEmpty {
             print("no audio inputs found")
             return
         }
         for (idx, device) in devices.enumerated() {
-            print("[\(idx)] \(device.localizedName)")
+            print("[\(idx)] \(device.name)")
         }
     }
 }
 
 @MainActor
-struct MicSet: ParsableCommand {
+struct MicSet: CLICommand {
     @Argument(help: "Device index from list") var index: Int = 0
     @Option(name: .long("config"), help: "Path to config JSON") var configPath: String?
 

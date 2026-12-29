@@ -1,19 +1,17 @@
-/** Process-local identity for the non-secret config that an owner may use with a credential. */
-import { createHash } from "node:crypto";
 import { stableStringify } from "@openclaw/normalization-core";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { coerceSecretRef } from "../config/types.secrets.js";
+import { parseSecretRef } from "../config/types.secrets.js";
 import { secretRefKey } from "./ref-contract.js";
 import { isRecord } from "./shared.js";
 
 type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
 
-/** Normalizes equivalent SecretRef input forms before hashing owner config. */
 export function canonicalizeSecretRefsForOwnerContract(
   value: unknown,
   defaults: SecretDefaults | undefined,
 ): unknown {
-  const ref = coerceSecretRef(value, defaults);
+  const ref = parseSecretRef(value, defaults);
   if (ref) {
     return { secretRef: secretRefKey(ref) };
   }
@@ -31,21 +29,15 @@ export function canonicalizeSecretRefsForOwnerContract(
   );
 }
 
-/**
- * Binds last-known-good credentials to their complete owner config. The digest is
- * process-local metadata only; raw config and credential-bearing values are never logged.
- */
 export function digestSecretOwnerContract(value: unknown): string {
-  return createHash("sha256").update(stableStringify(value)).digest("hex");
+  return sha256Hex(stableStringify(value));
 }
 
-/** Combines assignment fragments into one deterministic owner contract. */
 export function combineSecretOwnerContractDigests(digests: readonly string[]): string | undefined {
   const unique = [...new Set(digests)].toSorted();
   return unique.length > 0 ? digestSecretOwnerContract(unique) : undefined;
 }
 
-/** Binds a web credential to both tool selection and its owning plugin config. */
 export function digestRuntimeWebOwnerContract(params: {
   scopePath: string;
   configuredProvider?: string;

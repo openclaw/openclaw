@@ -18,7 +18,6 @@ export function resolveStructuredProgressLines(
       .replace(/^_(.*)_$/su, "$1")
       .trim();
     return {
-      // Reasoning snapshots replace one rolling row; text-based ids would orphan it each delta.
       ...(reasoning ? { id: "reasoning" } : {}),
       kind: "item",
       text,
@@ -28,12 +27,45 @@ export function resolveStructuredProgressLines(
   });
 }
 
+const isCommentaryLine = (line: ChannelProgressDraftLine) =>
+  line.id?.startsWith("commentary:") === true;
+
+function plainCommentaryText(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => line.trim().replace(/^_(.*)_$/su, "$1"))
+    .join("\n")
+    .trim();
+}
+
 export function resolveNativeProgressLines(
   snapshot: ChannelProgressDraftCompositorSnapshot,
+  options: { commentaryRows: boolean },
 ): ChannelProgressDraftLine[] {
-  const lines = resolveStructuredProgressLines(snapshot.lines).filter(
-    (line) => line.id !== "reasoning" && line.id?.startsWith("commentary:") !== true,
+  const structured = resolveStructuredProgressLines(snapshot.lines).filter(
+    (line) => line.id !== "reasoning" && (options.commentaryRows || !isCommentaryLine(line)),
   );
+  const newestCommentary = structured.findLast(isCommentaryLine);
+  const lines = options.commentaryRows
+    ? structured.flatMap((line): ChannelProgressDraftLine[] => {
+        if (!isCommentaryLine(line)) {
+          return [line];
+        }
+        const text = plainCommentaryText(line.text).replace(/\s+/gu, " ");
+        return text
+          ? [
+              {
+                id: line.id,
+                kind: "item",
+                label: "Commentary",
+                text,
+                prefix: false,
+                ...(line === newestCommentary ? {} : { status: "completed" }),
+              },
+            ]
+          : [];
+      })
+    : structured;
   if (snapshot.plan?.length || !snapshot.planExplanation) {
     return lines;
   }
@@ -45,16 +77,16 @@ export function resolveNativeProgressLines(
   return explanationLine ? [...lines, explanationLine] : lines;
 }
 
-// The card title already displays the status headline and plan explanation and
-// keeps updating them in place, so narration carries only authored commentary
-// and reasoning. Including them here streamed every headline a second time as
-// static text above the card.
 export function resolveNativeProgressNarration(
   snapshot: ChannelProgressDraftCompositorSnapshot,
+  options: { commentaryRows: boolean },
 ): string | undefined {
+  if (options.commentaryRows) {
+    return undefined;
+  }
   const paragraphs = resolveStructuredProgressLines(snapshot.lines)
-    .filter((line) => line.id === "reasoning" || line.id?.startsWith("commentary:") === true)
-    .map((line) => line.text.trim())
+    .filter(isCommentaryLine)
+    .map((line) => plainCommentaryText(line.text))
     .filter((text, index, values) => Boolean(text) && values.indexOf(text) === index);
   return paragraphs.length > 0 ? paragraphs.join("\n\n") : undefined;
 }
@@ -66,4 +98,27 @@ export function combineProgressHeadlineAndExplanation(
   return headline && explanation && headline !== explanation
     ? `${headline} — ${explanation}`
     : (headline ?? explanation);
+}
+
+function normalizeProgressText(text: string | undefined): string {
+  return text?.replace(/\s+/gu, " ").trim() ?? "";
+}
+
+export function isSlackProgressTitleText(
+  text: string | undefined,
+  snapshot: ChannelProgressDraftCompositorSnapshot,
+  explicitTitle: string | undefined,
+): boolean {
+  const candidate = normalizeProgressText(text);
+  if (!candidate) {
+    return false;
+  }
+  const title = normalizeProgressText(
+    combineProgressHeadlineAndExplanation(
+      explicitTitle ??
+        (snapshot.statusHeadlineFormat === "plain" ? undefined : snapshot.statusHeadline),
+      snapshot.planExplanationFormat === "plain" ? undefined : snapshot.planExplanation,
+    ),
+  );
+  return title.length > 0 && title.includes(candidate);
 }

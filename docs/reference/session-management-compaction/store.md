@@ -8,29 +8,30 @@ title: "Session state on disk"
 
 ## Two persistence layers
 
-1. **Session rows (per-agent SQLite)** - key/value map `sessionKey -> SessionEntry`. Mutable runtime state owned by the Gateway. Tracks metadata: current session id, last activity, toggles, token counters.
-2. **Transcript events (per-agent SQLite)** - append-only, tree-structured (entries have `id` + `parentId`). Stores the conversation, tool calls, and compaction summaries; rebuilds model context for future turns. Compaction checkpoints are metadata over the compacted successor transcript - a new compaction does not write a second `.checkpoint.*.jsonl` copy.
+Each agent has one SQLite database on the Gateway host. It holds:
 
-Older installs may still have `sessions.json` files under the agent `sessions/`
-directory. Treat those files as legacy session-row migration inputs or explicit
-offline-maintenance targets. Gateway startup does not import them. Stop the
-Gateway, back up its state, and use `openclaw doctor --fix` to import legacy rows
-and transcript history into the per-agent SQLite store. Run
-`openclaw doctor --session-sqlite inspect --session-sqlite-all-agents`, then
-follow the [Doctor migration sequence](/cli/doctor#session-sqlite-migration)
-for inspection and validation. If a migration fails after legacy transcript
-artifacts were archived, use the Doctor recovery mode from that sequence.
-Recovery uses migration manifests, restores only the affected archived support
-artifacts, prepares a sanitized GitHub issue report when requested, and does not
-make active runtime read JSONL files again.
+1. **Session rows**: one entry per `sessionKey` with the current session id, last activity, toggles, and token counters.
+2. **Transcript events**: the conversation, tool calls, and compaction summaries. The Gateway rebuilds model context from them.
 
-Gateway history readers avoid materializing the whole transcript unless the surface needs arbitrary historical access. First-page history, embedded chat history, restart recovery, and token/usage checks use bounded tail reads from SQLite. Full transcript scans go through the async transcript index and are shared across concurrent readers.
+The fields and event types are in [Session keys, ids, and transcript events](/reference/session-management-compaction/schema).
+
+If a chat is refused because its session is ambiguous, two stored keys, such as `global` and `agent:main:global`, name the same session. Choose another session. OpenClaw does not merge or rename them.
 
 ## On-disk locations
 
-Per agent, on the Gateway host (resolved via `src/config/sessions.ts`):
+| Data                                       | Path                                                       |
+| ------------------------------------------ | ---------------------------------------------------------- |
+| Session rows and transcripts               | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` |
+| Transcript archives and legacy transcripts | `~/.openclaw/agents/<agentId>/sessions/`                   |
+| Legacy session rows, for migration only    | `~/.openclaw/agents/<agentId>/sessions/sessions.json`      |
 
-- Runtime session row store: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
-- Runtime transcript rows: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
-- Legacy/archive transcript artifacts: `~/.openclaw/agents/<agentId>/sessions/`
-- Legacy row migration input: `~/.openclaw/agents/<agentId>/sessions/sessions.json`
+## Migrate legacy session files
+
+The Gateway does not import an older `sessions.json` when it starts. Stop the Gateway, back up its state, and run:
+
+```bash
+openclaw doctor --fix
+openclaw doctor --session-sqlite inspect --session-sqlite-all-agents
+```
+
+The first command imports legacy rows and transcripts into SQLite. The second checks the result. Follow the [Doctor migration sequence](/cli/doctor#session-sqlite-migration) to validate it or to recover from a failed migration.

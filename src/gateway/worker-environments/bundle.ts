@@ -1,47 +1,53 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, type Dirent } from "node:fs";
+import { createReadStream, createWriteStream, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as tar from "tar";
+import { pipeline } from "node:stream/promises";
+import { constants, createGzip, createZstdDecompress } from "node:zlib";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import * as tar from "tar/raw";
 import { resolveStateDir } from "../../config/paths.js";
+import { sha256File } from "../../infra/directory-durability.js";
+import { FsSafeError, root } from "../../infra/fs-safe.js";
 import { isExactSemverVersion, resolveNpmJsonEntries } from "../../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { createLazyPromise } from "../../shared/lazy-promise.js";
 import {
   DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
+  MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO,
   readWorkerBundleArchiveManifest,
 } from "../../shared/worker-bundle-archive.js";
 import {
   compareWorkerBundlePaths,
   hashWorkerBundleManifest,
   WORKER_BUNDLE_ARTIFACT_MODE,
-  WORKER_BUNDLE_MANIFEST_VERSION,
+  WORKER_BUNDLE_ARTIFACT_PATHS,
+  WORKER_BUNDLE_CHUNK_PATH_PATTERN,
+  WORKER_BUNDLE_ENTRY_PATH,
+  type WorkerBundleHashEntry,
 } from "../../shared/worker-bundle-hash.js";
+import { WORKER_BUNDLE_ZSTD_WINDOW_LOG } from "../../shared/worker-bundle-limits.js";
+import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { VERSION } from "../../version.js";
-import { collectWorkerBundleManifest, type WorkerBundleManifestEntry } from "./bundle-staging.js";
+import type { ExpectedWorkerBuild } from "../../worker/worker-build-identity.js";
+import type {
+  WorkerBundleArtifact,
+  WorkerBundleBuildOptions,
+} from "./node-bootstrap-artifact-contract.js";
+import { prepareNodeArtifactInWorker } from "./node-bootstrap-artifact-worker.js";
 
-export { WORKER_BUNDLE_MANIFEST_VERSION };
 const OPENCLAW_NPM_REGISTRY = "https://registry.npmjs.org/";
 const NPM_RELEASE_PROOF_TIMEOUT_MS = 60_000;
 const NPM_SHA512_INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/u;
 const BUNDLE_TARBALL_NAME_PATTERN = /^([a-f0-9]{64})\.tgz$/u;
 const BUNDLE_STAGING_NAME_PATTERN = /^\.staging-[A-Za-z0-9_-]+$/u;
 const BUNDLE_TEMP_NAME_PATTERN = /^[a-f0-9]{64}\.tgz\.[0-9]+\.[0-9a-f-]{36}\.tmp$/u;
-type WorkerInstallationArtifactBase = {
-  bundleHash: string;
-  openclawVersion: string;
-  protocolFeatures: readonly string[];
-};
-
-type WorkerBundleArtifact = WorkerInstallationArtifactBase & {
-  install: "bundle";
-  tarballBytes: number;
-  tarballSha256: string;
-  tarballPath: string;
-};
-
-export type WorkerNpmArtifact = WorkerInstallationArtifactBase & {
+const PACKAGED_BUNDLE_NAME_PATTERN = /^([a-f0-9]{64})\.tar\.(gz|zst)$/u;
+const PACKAGED_BUNDLE_DIRECTORY = "dist/worker-artifacts";
+export type WorkerNpmArtifact = ExpectedWorkerBuild & {
   install: "npm";
   packageIntegrity: string;
   packageSpec: string;
@@ -51,7 +57,9 @@ export type WorkerInstallationArtifact = WorkerBundleArtifact | WorkerNpmArtifac
 
 export type WorkerBundleProducer = {
   prepare: () => Promise<WorkerBundleArtifact>;
-  prune: (retainedBundleHashes: readonly string[]) => Promise<void>;
+  prune: (
+    readRetainedBundleHashes: () => readonly string[] | Promise<readonly string[]>,
+  ) => Promise<void>;
 };
 
 type WorkerBundleProducerOptions = {
@@ -59,16 +67,13 @@ type WorkerBundleProducerOptions = {
   cacheDir?: string;
   openclawVersion?: string;
   protocolFeatures?: readonly string[];
-  cacheOwnership?: "exclusive";
   onCacheCleanupError?: (error: unknown) => void;
 };
 
-type WorkerNpmPackageInstallCheck = (packageRoot: string) => Promise<boolean>;
 type WorkerNpmReleaseVerifier = (params: {
   bundleHash: string;
   version: string;
 }) => Promise<string>;
-type WorkerNpmProofCommandRunner = typeof runCommandWithTimeout;
 
 function normalizeProtocolFeatures(features: readonly string[]): string[] {
   const normalized = features.map((feature) => feature.trim());
@@ -99,16 +104,6 @@ function resolvePackageRoot(packageRoot: string | undefined): string {
   return resolved;
 }
 
-async function isReleasedPackageInstall(packageRoot: string): Promise<boolean> {
-  const entries = new Set(await fs.readdir(packageRoot));
-  return (
-    !entries.has(".git") &&
-    !entries.has("pnpm-lock.yaml") &&
-    !entries.has("bun.lock") &&
-    !entries.has("bun.lockb")
-  );
-}
-
 type NpmPackageIdentity = {
   filename?: string;
   name: string;
@@ -116,39 +111,25 @@ type NpmPackageIdentity = {
   integrity: string;
 };
 
-function readNonEmptyString(record: Record<string, unknown>, key: string): string | undefined {
-  const value = record[key];
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
 function parseNpmPackageIdentity(value: unknown): NpmPackageIdentity | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return undefined;
   }
-  const record = value as Record<string, unknown>;
-  const name = readNonEmptyString(record, "name");
-  const version = readNonEmptyString(record, "version");
+  const name = normalizeOptionalString(value.name);
+  const version = normalizeOptionalString(value.version);
   const integrity =
-    readNonEmptyString(record, "integrity") ?? readNonEmptyString(record, "dist.integrity");
-  const filename = readNonEmptyString(record, "filename");
+    normalizeOptionalString(value.integrity) ?? normalizeOptionalString(value["dist.integrity"]);
+  const filename = normalizeOptionalString(value.filename);
   return name && version && integrity ? { name, version, integrity, filename } : undefined;
-}
-
-// Single-spec view/pack proofs return exactly one entry; npm 12 shape drift is
-// normalized by the shared resolver so identity verification survives upgrades.
-function unwrapNpmJsonEntry(value: unknown): unknown {
-  return resolveNpmJsonEntries(value)[0];
 }
 
 async function runNpmProofCommand(params: {
   argv: string[];
   cwd: string;
   failureMessage: string;
-  runCommand: WorkerNpmProofCommandRunner;
 }): Promise<unknown> {
-  let result;
   try {
-    result = await params.runCommand(params.argv, {
+    const result = await runCommandWithTimeout(params.argv, {
       cwd: params.cwd,
       timeoutMs: NPM_RELEASE_PROOF_TIMEOUT_MS,
       env: {
@@ -156,52 +137,33 @@ async function runNpmProofCommand(params: {
         NPM_CONFIG_IGNORE_SCRIPTS: "true",
       },
     });
-  } catch {
-    throw new Error(params.failureMessage);
-  }
-  if (result.code !== 0 || result.stdoutTruncatedBytes) {
-    throw new Error(params.failureMessage);
-  }
-  try {
+    if (result.code !== 0 || result.stdoutTruncatedBytes) {
+      throw new Error(params.failureMessage);
+    }
     return JSON.parse(result.stdout.trim()) as unknown;
   } catch {
     throw new Error(params.failureMessage);
   }
 }
 
-async function updateHashFromFile(
-  hash: ReturnType<typeof createHash>,
-  filePath: string,
-): Promise<void> {
-  for await (const chunk of createReadStream(filePath)) {
-    hash.update(chunk);
-  }
-}
-
 async function hashNpmTarballIntegrity(tarballPath: string): Promise<string> {
   const hash = createHash("sha512");
-  await updateHashFromFile(hash, tarballPath);
+  for await (const chunk of createReadStream(tarballPath)) {
+    hash.update(chunk);
+  }
   return `sha512-${hash.digest("base64")}`;
-}
-
-async function hashWorkerBundleTarball(tarballPath: string): Promise<string> {
-  const hash = createHash("sha256");
-  await updateHashFromFile(hash, tarballPath);
-  return hash.digest("hex");
 }
 
 async function verifyPublishedNpmRelease(params: {
   bundleHash: string;
   version: string;
-  runCommand?: WorkerNpmProofCommandRunner;
 }): Promise<string> {
-  const runCommand = params.runCommand ?? runCommandWithTimeout;
   const temporaryRoot = await fs.mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-worker-npm-proof-"),
   );
   try {
     const published = parseNpmPackageIdentity(
-      unwrapNpmJsonEntry(
+      resolveNpmJsonEntries(
         await runNpmProofCommand({
           argv: [
             "npm",
@@ -215,9 +177,8 @@ async function verifyPublishedNpmRelease(params: {
           ],
           cwd: temporaryRoot,
           failureMessage: `OpenClaw ${params.version} is not published; use the worker bundle install`,
-          runCommand,
         }),
-      ),
+      )[0],
     );
     if (
       published?.name !== "openclaw" ||
@@ -242,9 +203,8 @@ async function verifyPublishedNpmRelease(params: {
       cwd: temporaryRoot,
       failureMessage:
         "Unable to verify the installed OpenClaw package; use the worker bundle install",
-      runCommand,
     });
-    const packed = parseNpmPackageIdentity(unwrapNpmJsonEntry(packedValue));
+    const packed = parseNpmPackageIdentity(resolveNpmJsonEntries(packedValue)[0]);
     if (!packed?.filename || path.basename(packed.filename) !== packed.filename) {
       throw new Error("npm pack returned incomplete worker package metadata");
     }
@@ -276,10 +236,11 @@ async function verifyPublishedNpmRelease(params: {
       strict: true,
       strip: 1,
     });
-    const packedBundle = await prepareWorkerBundle({
+    const packedBundle = await prepareNodeArtifactInWorker("bundle", {
       packageRoot: extractedRoot,
       cacheDir: path.join(temporaryRoot, "bundle-cache"),
       openclawVersion: params.version,
+      protocolFeatures: [],
     });
     if (packedBundle.bundleHash !== params.bundleHash) {
       throw new Error(
@@ -288,27 +249,10 @@ async function verifyPublishedNpmRelease(params: {
     }
     return published.integrity;
   } finally {
-    await fs.rm(temporaryRoot, { recursive: true, force: true });
+    const { nativeWorktreeFilesystem } =
+      await import("../../agents/worktrees/filesystem-native.js");
+    await nativeWorktreeFilesystem.remove(temporaryRoot, { commitGuard: () => {} });
   }
-}
-
-function manifestsMatch(
-  left: readonly WorkerBundleManifestEntry[],
-  right: readonly WorkerBundleManifestEntry[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((entry, index) => {
-      const other = right[index];
-      return (
-        other !== undefined &&
-        entry.path === other.path &&
-        entry.mode === other.mode &&
-        entry.size === other.size &&
-        entry.sha256 === other.sha256
-      );
-    })
-  );
 }
 
 async function isCachedTarball(filePath: string): Promise<boolean> {
@@ -326,64 +270,97 @@ async function isCachedTarball(filePath: string): Promise<boolean> {
   }
 }
 
-async function cachedTarballMatches(
-  tarballPath: string,
-  manifest: readonly WorkerBundleManifestEntry[],
-): Promise<boolean> {
+async function cachedTarballMatches(tarballPath: string, bundleHash: string): Promise<boolean> {
   if (!(await isCachedTarball(tarballPath))) {
     return false;
   }
   try {
-    return manifestsMatch(
-      await readWorkerBundleArchiveManifest(tarballPath, DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS),
-      manifest,
+    await using handle = await fs.open(tarballPath, "r");
+    const header = Buffer.alloc(2);
+    await handle.read(header);
+    return (
+      header.readUInt16BE() === 0x1f8b &&
+      hashWorkerBundleManifest(
+        await readWorkerBundleArchiveManifest(tarballPath, DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS),
+      ) === bundleHash
     );
   } catch {
     return false;
   }
 }
 
-async function writeTarball(params: {
-  stagingRoot: string;
-  entries: readonly WorkerBundleManifestEntry[];
-  tarballPath: string;
-}): Promise<void> {
+async function writeTarball(
+  params: { tarballPath: string; bundleHash: string } & (
+    | { entries: readonly (WorkerBundleHashEntry & { buffer: Buffer })[] }
+    | { zstdPath: string }
+  ),
+): Promise<void> {
   const temporaryPath = `${params.tarballPath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await tar.create(
-      {
-        cwd: params.stagingRoot,
-        file: temporaryPath,
-        gzip: true,
-        noDirRecurse: true,
-        noMtime: true,
-        portable: true,
-        strict: true,
-        onWriteEntry: ({ stat }) => {
-          if (stat) {
-            stat.mode = (stat.mode & ~0o777) | WORKER_BUNDLE_ARTIFACT_MODE;
+    if ("zstdPath" in params) {
+      const source = createReadStream(params.zstdPath, { highWaterMark: 16 * 1024 * 1024 });
+      await pipeline(
+        source,
+        createZstdDecompress({
+          params: { [constants.ZSTD_d_windowLogMax]: WORKER_BUNDLE_ZSTD_WINDOW_LOG },
+        }),
+        async function* boundedTar(chunks: AsyncIterable<Buffer>) {
+          let bytes = 0;
+          for await (const chunk of chunks) {
+            bytes += chunk.length;
+            if (bytes > source.bytesRead * MAX_WORKER_BUNDLE_DECOMPRESSION_RATIO) {
+              throw new Error("Worker bundle archive exceeds its decompression ratio limit");
+            }
+            if (bytes > DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS.maxExpandedBytes) {
+              throw new Error("Worker bundle archive exceeds its expanded byte limit");
+            }
+            yield chunk;
           }
         },
-      },
-      params.entries.map((entry) => entry.path),
-    );
+        createGzip(),
+        async function* portableGzip(chunks: AsyncIterable<Buffer>) {
+          let offset = 0;
+          for await (const chunk of chunks) {
+            if (offset <= 9 && offset + chunk.length > 9) {
+              chunk[9 - offset] = 255;
+            }
+            offset += chunk.length;
+            yield chunk;
+          }
+        },
+        createWriteStream(temporaryPath, { flags: "wx", mode: 0o600 }),
+      );
+      await verifyPackagedWorkerArchive(temporaryPath, params.bundleHash);
+    } else {
+      await tar.create(
+        {
+          file: temporaryPath,
+          gzip: true,
+          noDirRecurse: true,
+          noMtime: true,
+          portable: true,
+          strict: true,
+        },
+        params.entries.map(
+          ({ path: archivePath, mode, buffer }) =>
+            new tar.WriteEntry({ path: archivePath, mode }, buffer),
+        ),
+      );
+    }
     try {
       await fs.rename(temporaryPath, params.tarballPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw error;
       }
-      // Another gateway process may have published the same content-addressed artifact.
-      if (!(await cachedTarballMatches(params.tarballPath, params.entries))) {
-        // Windows cannot replace an existing file with rename. The complete temp artifact
-        // remains the publication source after the corrupt cache entry is removed.
+      if (!(await cachedTarballMatches(params.tarballPath, params.bundleHash))) {
         await fs.rm(params.tarballPath, { force: true });
         try {
           await fs.rename(temporaryPath, params.tarballPath);
         } catch (publishError) {
           if (
             (publishError as NodeJS.ErrnoException).code !== "EEXIST" ||
-            !(await cachedTarballMatches(params.tarballPath, params.entries))
+            !(await cachedTarballMatches(params.tarballPath, params.bundleHash))
           ) {
             throw publishError;
           }
@@ -398,14 +375,9 @@ async function writeTarball(params: {
 async function pruneWorkerBundleCache(params: {
   cacheDir: string;
   currentBundleHash: string;
-  retainedBundleHashes: readonly string[];
+  readRetainedBundleHashes: () => readonly string[] | Promise<readonly string[]>;
   onError?: (error: unknown) => void;
 }): Promise<void> {
-  const retained = new Set(
-    [params.currentBundleHash, ...params.retainedBundleHashes].filter((hash) =>
-      /^[a-f0-9]{64}$/u.test(hash),
-    ),
-  );
   let entries: Dirent[];
   try {
     entries = await fs.readdir(params.cacheDir, { withFileTypes: true });
@@ -415,14 +387,30 @@ async function pruneWorkerBundleCache(params: {
     }
     return;
   }
-  for (const entry of entries.toSorted((left, right) =>
+  const candidates = entries
+    .map(({ name }) => ({
+      name,
+      bundleHash: BUNDLE_TARBALL_NAME_PATTERN.exec(name)?.[1],
+      staging: BUNDLE_STAGING_NAME_PATTERN.test(name),
+    }))
+    .filter(
+      ({ name, bundleHash, staging }) =>
+        (bundleHash !== undefined && bundleHash !== params.currentBundleHash) ||
+        staging ||
+        BUNDLE_TEMP_NAME_PATTERN.test(name),
+    );
+  if (candidates.length === 0) {
+    return;
+  }
+  const retained = new Set(
+    [params.currentBundleHash, ...(await params.readRetainedBundleHashes())].filter((hash) =>
+      /^[a-f0-9]{64}$/u.test(hash),
+    ),
+  );
+  for (const entry of candidates.toSorted((left, right) =>
     compareWorkerBundlePaths(left.name, right.name),
   )) {
-    const tarball = BUNDLE_TARBALL_NAME_PATTERN.exec(entry.name);
-    const removableTarball = tarball && !retained.has(tarball[1]!);
-    const removableStaging = BUNDLE_STAGING_NAME_PATTERN.test(entry.name);
-    const removableTemp = BUNDLE_TEMP_NAME_PATTERN.test(entry.name);
-    if (!removableTarball && !removableStaging && !removableTemp) {
+    if (entry.bundleHash !== undefined && retained.has(entry.bundleHash)) {
       continue;
     }
     const target = path.join(params.cacheDir, entry.name);
@@ -431,10 +419,16 @@ async function pruneWorkerBundleCache(params: {
       if (stats.isSymbolicLink()) {
         continue;
       }
-      if (removableStaging ? !stats.isDirectory() : !stats.isFile()) {
+      if (entry.staging ? !stats.isDirectory() : !stats.isFile()) {
         continue;
       }
-      await fs.rm(target, { recursive: removableStaging, force: true });
+      if (entry.staging) {
+        const { nativeWorktreeFilesystem } =
+          await import("../../agents/worktrees/filesystem-native.js");
+        await nativeWorktreeFilesystem.remove(target, { commitGuard: () => {} });
+      } else {
+        await fs.rm(target, { force: true });
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         params.onError?.(error);
@@ -443,76 +437,188 @@ async function pruneWorkerBundleCache(params: {
   }
 }
 
-async function prepareWorkerBundle(
-  options: WorkerBundleProducerOptions,
+export async function prepareWorkerBundle(
+  options: WorkerBundleBuildOptions,
 ): Promise<WorkerBundleArtifact> {
-  const packageRoot = resolvePackageRoot(options.packageRoot);
-  const cacheDir = resolveBundleCacheDir(options.cacheDir);
-  const openclawVersion = (options.openclawVersion ?? VERSION).trim();
-  if (!openclawVersion) {
-    throw new Error("Worker bundle requires a non-empty OpenClaw version");
+  const { packageRoot, cacheDir, openclawVersion, protocolFeatures } = options;
+  const packaged = await resolvePackagedWorkerBundle({
+    packageRoot,
+    cacheDir,
+    openclawVersion,
+    protocolFeatures,
+  });
+  if (packaged) {
+    return packaged;
   }
-  const protocolFeatures = normalizeProtocolFeatures(options.protocolFeatures ?? []);
   await fs.mkdir(cacheDir, { recursive: true });
-  const stagingRoot = await fs.mkdtemp(path.join(cacheDir, ".staging-"));
-  try {
-    // Stage the exact bytes and modes first so a concurrent dev rebuild cannot make the
-    // archived payload diverge from its content hash.
-    const manifest = await collectWorkerBundleManifest(packageRoot, stagingRoot);
-    const bundleHash = hashWorkerBundleManifest(manifest);
-    const tarballPath = path.join(cacheDir, `${bundleHash}.tgz`);
-    if (!(await cachedTarballMatches(tarballPath, manifest))) {
-      await writeTarball({ stagingRoot, entries: manifest, tarballPath });
-    }
-    return {
-      install: "bundle",
-      bundleHash,
-      openclawVersion,
-      protocolFeatures,
-      tarballBytes: (await fs.stat(tarballPath)).size,
-      tarballSha256: await hashWorkerBundleTarball(tarballPath),
-      tarballPath,
-    };
-  } finally {
-    await fs.rm(stagingRoot, { recursive: true, force: true });
+  const [source, artifacts] = await Promise.all([
+    root(packageRoot, { maxBytes: Infinity }),
+    fs.readdir(path.join(packageRoot, "dist/worker")),
+  ]).catch((error: unknown) => {
+    throw new Error(
+      `OpenClaw worker deploy artifact is missing; build the running package at ${packageRoot}`,
+      { cause: error },
+    );
+  });
+  const chunks = artifacts.filter((name) => WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name));
+  const { results, hasError, firstError } = await runTasksWithConcurrency({
+    tasks: [...WORKER_BUNDLE_ARTIFACT_PATHS, ...chunks].map((artifactPath) => async () => {
+      const relativeSourcePath = `dist/worker/${artifactPath}`;
+      const { buffer } = await source
+        .read(relativeSourcePath, { symlinks: "reject", hardlinks: "allow" })
+        .catch((error: unknown) => {
+          if (error instanceof FsSafeError && error.category === "policy") {
+            throw new Error(`Unsafe worker deploy artifact: ${relativeSourcePath}`, {
+              cause: error,
+            });
+          }
+          throw new Error(
+            `OpenClaw worker deploy artifact is missing; build the running package at ${packageRoot}`,
+            { cause: error },
+          );
+        });
+      return {
+        path: artifactPath,
+        mode: WORKER_BUNDLE_ARTIFACT_MODE,
+        size: buffer.byteLength,
+        sha256: createHash("sha256").update(buffer).digest("hex"),
+        buffer,
+      };
+    }),
+    limit: 16,
+    errorMode: "stop",
+  });
+  if (hasError) {
+    throw firstError;
+  }
+  const manifest = results.toSorted((left, right) =>
+    compareWorkerBundlePaths(left.path, right.path),
+  );
+  const bundleHash = hashWorkerBundleManifest(manifest);
+  const tarballPath = path.join(cacheDir, `${bundleHash}.tgz`);
+  if (!(await cachedTarballMatches(tarballPath, bundleHash))) {
+    await writeTarball({ entries: manifest, tarballPath, bundleHash });
+  }
+  await using handle = await fs.open(tarballPath, "r");
+  return {
+    install: "bundle",
+    bundleHash,
+    openclawVersion,
+    protocolFeatures,
+    tarballBytes: (await fs.stat(tarballPath)).size,
+    tarballSha256: (await sha256File(handle)).digest,
+    tarballPath,
+  };
+}
+
+async function verifyPackagedWorkerArchive(
+  archivePath: string,
+  expectedHash: string,
+): Promise<void> {
+  const manifest = await readWorkerBundleArchiveManifest(
+    archivePath,
+    DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS,
+  );
+  const paths = new Set(manifest.map((entry) => entry.path));
+  const requiredPaths = new Set<string>(WORKER_BUNDLE_ARTIFACT_PATHS);
+  if (
+    WORKER_BUNDLE_ARTIFACT_PATHS.some((artifactPath) => !paths.has(artifactPath)) ||
+    manifest.some(
+      (entry) =>
+        !requiredPaths.has(entry.path) && !WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(entry.path),
+    )
+  ) {
+    throw new Error("Packaged worker bundle archive does not match the worker artifact contract");
+  }
+  const bundleHash = hashWorkerBundleManifest(manifest);
+  if (bundleHash !== expectedHash) {
+    throw new Error("Packaged worker bundle archive name does not match its manifest hash");
   }
 }
 
-/** Creates a process-lifecycle bundle producer that scans the running build at most once. */
+async function resolvePackagedWorkerBundle(params: {
+  packageRoot: string;
+  cacheDir: string;
+  openclawVersion: string;
+  protocolFeatures: string[];
+}): Promise<WorkerBundleArtifact | null> {
+  try {
+    await fs.access(path.join(params.packageRoot, "dist/worker", WORKER_BUNDLE_ENTRY_PATH));
+    return null;
+  } catch (error) {
+    if (!isRecord(error) || error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const archiveDirectory = path.join(params.packageRoot, PACKAGED_BUNDLE_DIRECTORY);
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(archiveDirectory, { withFileTypes: true });
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  if (entries.length !== 1 || !entries[0]!.isFile()) {
+    throw new Error("Packaged worker bundle must contain exactly one regular archive");
+  }
+  const match = PACKAGED_BUNDLE_NAME_PATTERN.exec(entries[0]!.name);
+  if (!match) {
+    throw new Error("Packaged worker bundle archive name is invalid");
+  }
+  const archivePath = path.join(archiveDirectory, entries[0]!.name);
+  const bundleHash = match[1]!;
+  const tarballPath =
+    match[2] === "zst" ? path.join(params.cacheDir, `${bundleHash}.tgz`) : archivePath;
+  if (match[2] === "zst" && !(await cachedTarballMatches(tarballPath, bundleHash))) {
+    await fs.mkdir(params.cacheDir, { recursive: true });
+    await writeTarball({ bundleHash, tarballPath, zstdPath: archivePath });
+  } else {
+    await verifyPackagedWorkerArchive(archivePath, bundleHash);
+  }
+  await using handle = await fs.open(tarballPath, "r");
+  return {
+    install: "bundle",
+    bundleHash,
+    openclawVersion: params.openclawVersion,
+    protocolFeatures: params.protocolFeatures,
+    tarballBytes: (await handle.stat()).size,
+    tarballSha256: (await sha256File(handle)).digest,
+    tarballPath,
+  };
+}
+
 export function createWorkerBundleProducer(
   options: WorkerBundleProducerOptions = {},
 ): WorkerBundleProducer {
-  let prepared: Promise<WorkerBundleArtifact> | undefined;
   let currentArtifact: WorkerBundleArtifact | undefined;
   let pruning = Promise.resolve();
   return {
-    prepare() {
-      if (!prepared) {
-        const pending = prepareWorkerBundle(options)
-          .then((artifact) => {
-            currentArtifact = artifact;
-            return artifact;
-          })
-          .catch((error: unknown) => {
-            if (prepared === pending) {
-              prepared = undefined;
-            }
-            throw error;
-          });
-        prepared = pending;
+    prepare: createLazyPromise(async () => {
+      const openclawVersion = (options.openclawVersion ?? VERSION).trim();
+      if (!openclawVersion) {
+        throw new Error("Worker bundle requires a non-empty OpenClaw version");
       }
-      return prepared;
-    },
-    async prune(retainedBundleHashes) {
+      currentArtifact = await prepareNodeArtifactInWorker("bundle", {
+        packageRoot: resolvePackageRoot(options.packageRoot),
+        cacheDir: resolveBundleCacheDir(options.cacheDir),
+        openclawVersion,
+        protocolFeatures: normalizeProtocolFeatures(options.protocolFeatures ?? []),
+      });
+      return currentArtifact;
+    }),
+    async prune(readRetainedBundleHashes) {
       const artifact = currentArtifact;
-      if (options.cacheOwnership !== "exclusive" || !artifact) {
+      if (!artifact) {
         return;
       }
       const operation = pruning.then(async () => {
         await pruneWorkerBundleCache({
           cacheDir: resolveBundleCacheDir(options.cacheDir),
           currentBundleHash: artifact.bundleHash,
-          retainedBundleHashes,
+          readRetainedBundleHashes,
           onError: options.onCacheCleanupError,
         });
       });
@@ -522,14 +628,9 @@ export function createWorkerBundleProducer(
   };
 }
 
-/**
- * Selects the exact npm package only after the public tarball's canonical worker manifest proves
- * parity with the running gateway bundle.
- */
 export async function resolveWorkerNpmInstallationArtifact(params: {
   bundle: WorkerBundleArtifact;
   packageRoot?: string;
-  isPackageInstall?: WorkerNpmPackageInstallCheck;
   verifyRelease?: WorkerNpmReleaseVerifier;
 }): Promise<WorkerNpmArtifact> {
   const version = params.bundle.openclawVersion.trim();
@@ -539,10 +640,10 @@ export async function resolveWorkerNpmInstallationArtifact(params: {
     );
   }
   const packageRoot = resolvePackageRoot(params.packageRoot);
-  const packageInstall = params.isPackageInstall
-    ? await params.isPackageInstall(packageRoot)
-    : await isReleasedPackageInstall(packageRoot);
-  if (!packageInstall) {
+  const entries = await fs.readdir(packageRoot);
+  if (
+    [".git", "pnpm-lock.yaml", "bun.lock", "bun.lockb"].some((marker) => entries.includes(marker))
+  ) {
     throw new Error(
       "Worker npm install requires the gateway to run from a packaged release install",
     );

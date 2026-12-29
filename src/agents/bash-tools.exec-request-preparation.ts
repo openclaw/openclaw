@@ -1,9 +1,10 @@
-/** Prepares exec workdir and environment facts before policy and host dispatch. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeChatChannelId } from "../channels/ids.js";
+import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
 import {
+  isBlockedHostRequestOverride,
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
   normalizeHostOverrideEnvVarKey,
@@ -14,14 +15,19 @@ import {
   installationTargetEnv,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../infra/installation-target-context.js";
-import { OPENCLAW_CLI_ENV_VAR } from "../infra/openclaw-exec-env.js";
+import { omitGatewayAgentCliPath, omitGatewayIdentityEnv } from "../infra/openclaw-cli-shim.js";
+import { OPENCLAW_CLI_ENV_VAR, buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
+import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
 import {
   getShellPathFromLoginShell,
   resolveShellEnvFallbackTimeoutMs,
 } from "../infra/shell-env.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
-import { safeJsonStringify } from "../utils/safe-json.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
+import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
+import type { SkillEnv } from "../skills/runtime/env-overrides.js";
+import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js";
 import { DEFAULT_PATH, applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
@@ -29,8 +35,14 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { type ExecWorkdirResolution, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { buildSandboxEnv, coerceEnv } from "./bash-tools.shared.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
+import { EXEC_NODE_PATH_PREPEND_WARNING } from "./exec-node-path-prepend.js";
+import { prepareAgentExecScratch } from "./exec-scratch.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
 import { sanitizeEnvVars } from "./sandbox/sanitize-env-vars.js";
+import {
+  isSubagentEnvelopeSession,
+  isVisibleSpawnedSession,
+} from "./subagents/spawn/subagent-capabilities.js";
 import { ToolInputError } from "./tools/common.js";
 
 export type ExecToolArgs = Record<string, unknown> & {
@@ -39,9 +51,12 @@ export type ExecToolArgs = Record<string, unknown> & {
   env?: Record<string, string>;
   yieldMs?: number;
   background?: boolean;
+  replyOnExit?: boolean;
+  awaitResults?: boolean;
   timeoutSeconds?: number;
   pty?: boolean;
   elevated?: boolean;
+  secretProxy?: boolean;
   host?: string;
   ask?: string;
   node?: string;
@@ -57,51 +72,68 @@ type ResolvedExecWorkdirPreparedState = {
   resolution: ExecWorkdirResolution;
 };
 
-const CHANNEL_CONTEXT_ENV_KEY = "OPENCLAW_CHANNEL_CONTEXT";
 const resolvedExecEnvPreparedStates = new WeakMap<ExecToolArgs, ResolvedExecEnvPreparedState>();
-const execHookContexts = new WeakMap<ExecToolArgs, HookContext | undefined>();
+const execCallStates = new WeakMap<ExecToolArgs, { hookContext?: HookContext; note?: string }>();
 const resolvedExecWorkdirPreparedStates = new WeakMap<
   ExecToolArgs,
   ResolvedExecWorkdirPreparedState
 >();
 const XML_ARG_VALUE_EXEC_PARAM_KEYS = ["command", "workdir", "host", "ask", "node"] as const;
 
+function convertExecParameterNames(args: unknown): { args: unknown; note?: string } {
+  if (!isRecord(args) || (args.cwd === undefined && args.timeout === undefined)) {
+    return { args };
+  }
+  const { cwd, timeout, ...converted } = args;
+  if (cwd !== undefined) {
+    const matches = typeof cwd === "string" && (converted.workdir ?? cwd) === cwd;
+    converted[matches ? "workdir" : "cwd"] = cwd;
+  }
+  const ignored = timeout !== undefined && converted.timeoutSeconds === undefined;
+  return {
+    args: converted,
+    note: ignored ? "timeout was ignored; use timeoutSeconds (in seconds)." : undefined,
+  };
+}
+
 export function assertSupportedExecParams(args: unknown): void {
-  if (isRecord(args) && Object.hasOwn(args, "timeout")) {
+  if (!isRecord(args)) {
+    return;
+  }
+  if (typeof args.command === "string" && args.command.includes("\0")) {
+    throw new ToolInputError(
+      "Execution command must not contain NUL bytes. Remove them and retry.",
+    );
+  }
+  if (args.awaitResults !== undefined && typeof args.awaitResults !== "boolean") {
+    throw new ToolInputError("exec awaitResults must be a boolean");
+  }
+  if (args.awaitResults === true && args.background === true) {
+    throw new ToolInputError("exec with awaitResults=true cannot be detached with background=true");
+  }
+  if (args.secretProxy !== undefined && typeof args.secretProxy !== "boolean") {
+    throw new ToolInputError("exec secretProxy must be a boolean");
+  }
+  if (Object.hasOwn(args, "timeout")) {
     throw new ToolInputError(
       'exec parameter "timeout" is unsupported; use "timeoutSeconds" instead',
     );
   }
-}
-
-function buildSubprocessChannelContext(
-  channelContext: PluginHookChannelContext | undefined,
-): PluginHookChannelContext | undefined {
-  const senderId = normalizeOptionalString(channelContext?.sender?.id);
-  const chatId = normalizeOptionalString(channelContext?.chat?.id);
-  const subprocessContext: PluginHookChannelContext = {
-    ...(senderId ? { sender: { id: senderId } } : {}),
-    ...(chatId ? { chat: { id: chatId } } : {}),
-  };
-  return subprocessContext.sender || subprocessContext.chat ? subprocessContext : undefined;
-}
-
-function buildChannelContextEnv(
-  channelContext: PluginHookChannelContext | undefined,
-): Record<string, string> | undefined {
-  const subprocessContext = buildSubprocessChannelContext(channelContext);
-  if (!subprocessContext) {
-    return undefined;
+  if (Object.hasOwn(args, "cwd")) {
+    throw new ToolInputError('exec parameter "cwd" is unsupported; use "workdir" instead');
   }
-  const serialized = safeJsonStringify(subprocessContext);
-  return serialized ? { [CHANNEL_CONTEXT_ENV_KEY]: serialized } : undefined;
 }
 
 function isExecToolArgsObject(value: unknown): value is ExecToolArgs {
   return isRecord(value);
 }
 
-function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, string> | undefined {
+function filterPluginExecEnv(
+  rawEnv: Record<string, string>,
+  host: ExecHost,
+): Record<string, string> | undefined {
+  const blocksOverride =
+    host === "sandbox" ? isDangerousHostEnvOverrideVarName : isBlockedHostRequestOverride;
   const env: Record<string, string> = {};
   for (const [rawKey, value] of Object.entries(rawEnv)) {
     const key = normalizeHostOverrideEnvVarKey(rawKey);
@@ -113,7 +145,7 @@ function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, str
       upperKey === "PATH" ||
       upperKey === OPENCLAW_CLI_ENV_VAR ||
       isDangerousHostEnvVarName(upperKey) ||
-      isDangerousHostEnvOverrideVarName(upperKey)
+      blocksOverride(upperKey)
     ) {
       continue;
     }
@@ -122,55 +154,55 @@ function filterPluginExecEnv(rawEnv: Record<string, string>): Record<string, str
   return Object.keys(env).length > 0 ? env : undefined;
 }
 
-function markResolveExecEnvPrepared<T extends ExecToolArgs>(
-  params: T,
-  state: ResolvedExecEnvPreparedState = {},
-): T {
-  resolvedExecEnvPreparedStates.set(params, state);
-  return params;
-}
-
-function getResolvedExecEnvPreparedState(
-  params: ExecToolArgs,
-): ResolvedExecEnvPreparedState | undefined {
-  return resolvedExecEnvPreparedStates.get(params);
-}
-
-function isResolveExecEnvPrepared(params: ExecToolArgs): boolean {
-  return Boolean(getResolvedExecEnvPreparedState(params));
-}
-
-function retainExecHookContext<T extends ExecToolArgs>(
-  params: T,
-  hookContext: HookContext | undefined,
-): T {
-  execHookContexts.set(params, hookContext);
-  return params;
-}
-
-function getExecHookContext(params: ExecToolArgs): HookContext | undefined {
-  return execHookContexts.get(params);
-}
-
-function markResolvedExecWorkdirPrepared<T extends ExecToolArgs>(
-  params: T,
-  state: ResolvedExecWorkdirPreparedState,
-): T {
-  resolvedExecWorkdirPreparedStates.set(params, state);
-  return params;
-}
-
-function getResolvedExecWorkdirPreparedState(
-  params: ExecToolArgs,
-): ResolvedExecWorkdirPreparedState | undefined {
-  return resolvedExecWorkdirPreparedStates.get(params);
-}
-
-export function resolveNotifyOnExitEmptySuccess(defaults?: ExecToolDefaults): boolean {
-  if (typeof defaults?.notifyOnExitEmptySuccess === "boolean") {
-    return defaults.notifyOnExitEmptySuccess;
-  }
-  return normalizeChatChannelId(defaults?.messageProvider) !== null;
+export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
+  const notifyOnExit = defaults?.notifyOnExit !== false;
+  const notifyOnExitEmptySuccess = defaults?.notifyOnExitEmptySuccess !== false;
+  const notifySessionKey = normalizeOptionalString(
+    defaults?.notifySessionKey ?? defaults?.runSessionKey ?? defaults?.sessionKey,
+  );
+  const notifyAgentSession = parseAgentSessionKey(notifySessionKey);
+  let subagentSession: Promise<boolean | undefined> | undefined;
+  const resolveSubagentSession = () =>
+    (subagentSession ??= (async () => {
+      if (
+        !notifySessionKey ||
+        !defaults?.config ||
+        !notifyAgentSession?.rest.startsWith("dashboard:")
+      ) {
+        return isSubagentEnvelopeSession(notifySessionKey);
+      }
+      const { readSessionEntriesFromStoreInWorker } =
+        await import("../config/sessions/session-entry-read-runtime.js");
+      const read = await readSessionEntriesFromStoreInWorker({
+        agentId: notifyAgentSession.agentId,
+        sessionKeys: [notifySessionKey],
+        snapshotFields: [],
+        storePath: resolveSessionStorePathCore(defaults.config.session?.store, {
+          agentId: notifyAgentSession.agentId,
+        }),
+      });
+      const entry = read.entries.find(({ sessionKey }) => sessionKey === notifySessionKey)?.entry;
+      return (
+        isSubagentEnvelopeSession(notifySessionKey, { entry }) &&
+        !isVisibleSpawnedSession(notifySessionKey, { entry })
+      );
+    })().catch(() => {
+      subagentSession = undefined;
+      return undefined;
+    }));
+  const notifyDeliveryContext = normalizeDeliveryContext({
+    channel: defaults?.messageProvider,
+    to: defaults?.currentMessagingTarget ?? defaults?.currentChannelId,
+    accountId: defaults?.accountId,
+    threadId: defaults?.currentThreadTs,
+  });
+  return {
+    notifyOnExit,
+    notifyOnExitEmptySuccess,
+    notifySessionKey,
+    resolveSubagentSession,
+    notifyDeliveryContext,
+  };
 }
 
 export function resolveExecPreparedRunEnvironment(defaults?: ExecToolDefaults) {
@@ -178,9 +210,11 @@ export function resolveExecPreparedRunEnvironment(defaults?: ExecToolDefaults) {
     ...(defaults?.preparedRunEnvironment ??
       prepareGitHubToolEnvironment({
         config: defaults?.config ?? {},
-        agentId: defaults?.agentId ?? "main",
+        sourceConfig: getActiveSecretsRuntimeConfigSnapshot()?.sourceConfig,
+        agentId: defaults?.executionAgentId ?? defaults?.agentId ?? "main",
       })),
     localProcessEnv: installationTargetEnv(getInstallationTarget()),
+    localToolEnv: defaults?.preparedLocalToolEnv,
   };
 }
 
@@ -213,14 +247,16 @@ export function createExecRequestPreparation(params: {
       host,
       workdir: execParams.workdir,
       defaultCwd: params.defaults?.cwd,
+      participationRoot: params.defaults?.participationRoot,
       nodeCwd: params.defaults?.nodeCwd,
       sandbox: params.defaults?.sandbox,
     });
-    return markResolvedExecWorkdirPrepared(execParams, {
+    resolvedExecWorkdirPreparedStates.set(execParams, {
       host,
       inputWorkdir: execParams.workdir,
       resolution,
     });
+    return execParams;
   };
 
   const shouldDeferResolveExecEnvUntilWorkdirValidated = (execParams: ExecToolArgs): boolean => {
@@ -242,15 +278,16 @@ export function createExecRequestPreparation(params: {
     if (!execParams.command) {
       return execParams;
     }
-    if (isResolveExecEnvPrepared(execParams)) {
-      return markResolveExecEnvPrepared(execParams);
+    if (resolvedExecEnvPreparedStates.has(execParams)) {
+      return execParams;
     }
     const hookRunner = getGlobalHookRunner();
     if (
       !hookRunner?.hasHooks("resolve_exec_env") ||
       typeof hookRunner.runResolveExecEnv !== "function"
     ) {
-      return markResolveExecEnvPrepared(execParams);
+      resolvedExecEnvPreparedStates.set(execParams, {});
+      return execParams;
     }
     let host: ExecHost;
     try {
@@ -276,25 +313,27 @@ export function createExecRequestPreparation(params: {
           : {}),
       },
     );
-    const pluginEnv = filterPluginExecEnv(rawPluginEnv);
-    return markResolveExecEnvPrepared(execParams, {
+    const pluginEnv = filterPluginExecEnv(rawPluginEnv, host);
+    resolvedExecEnvPreparedStates.set(execParams, {
       host,
       ...(pluginEnv ? { pluginEnv } : {}),
     });
+    return execParams;
   };
 
   const prepareBeforeToolCallParams = async (
     args: unknown,
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
-    assertSupportedExecParams(args);
-    const execParams = await prepareParamsWithResolvedExecWorkdir(args);
+    const { args: converted, note } = convertExecParameterNames(args);
+    assertSupportedExecParams(converted);
+    const execParams = await prepareParamsWithResolvedExecWorkdir(converted);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;
     }
     const hookContext = context.hookContext as HookContext | undefined;
-    retainExecHookContext(execParams, hookContext);
-    const workdirState = getResolvedExecWorkdirPreparedState(execParams);
+    execCallStates.set(execParams, { hookContext, note });
+    const workdirState = resolvedExecWorkdirPreparedStates.get(execParams);
     if (
       workdirState?.resolution.kind === "unavailable" ||
       shouldDeferResolveExecEnvUntilWorkdirValidated(execParams)
@@ -305,18 +344,21 @@ export function createExecRequestPreparation(params: {
   };
 
   const finalizeBeforeToolCallParams = (rawParams: unknown, preparedParams: unknown) => {
-    const envState = getResolvedExecEnvPreparedState(preparedParams as ExecToolArgs);
-    const hookContext = getExecHookContext(preparedParams as ExecToolArgs);
-    const workdirState = getResolvedExecWorkdirPreparedState(preparedParams as ExecToolArgs);
-    if (!envState && !hookContext && !workdirState) {
+    const envState = resolvedExecEnvPreparedStates.get(preparedParams as ExecToolArgs);
+    const callState = execCallStates.get(preparedParams as ExecToolArgs);
+    const workdirState = resolvedExecWorkdirPreparedStates.get(preparedParams as ExecToolArgs);
+    if (!envState && !callState && !workdirState) {
       return rawParams;
     }
     if (!isExecToolArgsObject(rawParams)) {
       return rawParams;
     }
     const execParams = rawParams;
-    // Host/workdir rewrites invalidate cached facts, not the bound execution identity.
-    const invalidatePreparedParams = () => retainExecHookContext({ ...execParams }, hookContext);
+    const invalidatePreparedParams = () => {
+      const invalidated = { ...execParams };
+      execCallStates.set(invalidated, callState ?? {});
+      return invalidated;
+    };
     let host: ExecHost | undefined;
     const resolveFinalHost = () => {
       host ??= params.resolveHostForParams(execParams);
@@ -337,13 +379,13 @@ export function createExecRequestPreparation(params: {
       return invalidatePreparedParams();
     }
     if (envState) {
-      markResolveExecEnvPrepared(execParams, envState);
+      resolvedExecEnvPreparedStates.set(execParams, envState);
     }
-    if (hookContext) {
-      retainExecHookContext(execParams, hookContext);
+    if (callState) {
+      execCallStates.set(execParams, callState);
     }
     if (workdirState) {
-      markResolvedExecWorkdirPrepared(execParams, workdirState);
+      resolvedExecWorkdirPreparedStates.set(execParams, workdirState);
     }
     return execParams;
   };
@@ -353,10 +395,18 @@ export function createExecRequestPreparation(params: {
     prepareBeforeToolCallParams,
     finalizeBeforeToolCallParams,
     prepareParamsWithResolvedExecEnv,
-    isResolveExecEnvPrepared,
-    getExecHookContext,
-    getResolvedExecWorkdirPreparedState,
-    getResolvedExecEnvPreparedState,
+    isResolveExecEnvPrepared: (args: ExecToolArgs) => resolvedExecEnvPreparedStates.has(args),
+    prepareScratchEnv: (host: ExecHost) =>
+      host === "gateway" && params.defaults?.cwd
+        ? prepareAgentExecScratch(params.defaults.scratchRoot ?? params.defaults.cwd, {
+            allowMissingWorkspace: true,
+          })
+        : undefined,
+    getExecCallState: (args: ExecToolArgs) => execCallStates.get(args),
+    getResolvedExecWorkdirPreparedState: (args: ExecToolArgs) =>
+      resolvedExecWorkdirPreparedStates.get(args),
+    getResolvedExecEnvPreparedState: (args: ExecToolArgs) =>
+      resolvedExecEnvPreparedStates.get(args),
   };
 }
 
@@ -364,37 +414,51 @@ export function resolvePreparedExecEnvironment(params: {
   execParams: ExecToolArgs;
   host: ExecHost;
   sandbox?: BashSandboxConfig;
-  containerWorkdir?: string | null;
   channelContext?: PluginHookChannelContext;
+  subagentExecution?: boolean;
   defaultPathPrepend: string[];
   pluginEnv?: Record<string, string>;
   storeEnv?: Record<string, string>;
   storeSecretEnv?: Record<string, string>;
-  secretEgressEnv?: Record<string, string>;
   credentialScrubEnv?: Readonly<Record<string, string>>;
   localIdentityEnv?: Readonly<Record<string, string>>;
+  localGitConfigParameters?: string;
   managedLocalIdentity?: boolean;
   localProcessEnv?: Readonly<Record<string, string>>;
+  localToolEnv?: Readonly<Record<string, string>>;
+  scratchEnv?: Record<string, string>;
+  skillEnv?: SkillEnv;
   warnings: string[];
-}): { env: Record<string, string>; requestedEnv?: Record<string, string> } {
+}): {
+  env: Record<string, string>;
+  shellPathBaseline?: string;
+  requestedEnv?: Record<string, string>;
+  hostAddedEnvKeys?: string[];
+  legacyScratchRequestedEnv?: Record<string, string>;
+  executionContext?: SystemRunExecutionContext;
+} {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const inheritedBaseEnv = coerceEnv(process.env);
-  if (params.secretEgressEnv) {
-    Object.assign(inheritedBaseEnv, params.secretEgressEnv);
-  }
-  const channelContextEnv = buildChannelContextEnv(params.channelContext);
+  const hostEnv = mergeProcessEnv([params.skillEnv, process.env]);
+  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(hostEnv));
+  const executionContext: SystemRunExecutionContext = {
+    senderId: normalizeOptionalString(params.channelContext?.sender?.id),
+    chatId: normalizeOptionalString(params.channelContext?.chat?.id),
+    ...(params.subagentExecution ? { subagent: true } : {}),
+  };
+  const routingEnv = buildExecRoutingEnv(executionContext);
   const explicitEnv: Record<string, string> | undefined =
-    params.execParams.env !== undefined ||
-    params.pluginEnv !== undefined ||
-    channelContextEnv !== undefined
-      ? { ...params.execParams.env, ...params.pluginEnv, ...channelContextEnv }
+    params.execParams.env !== undefined || params.pluginEnv !== undefined
+      ? { ...params.execParams.env, ...params.pluginEnv }
       : undefined;
+  const executionOverrides = params.scratchEnv
+    ? { ...params.scratchEnv, ...explicitEnv }
+    : explicitEnv;
   const storeEnvResult = params.storeEnv
     ? sanitizeHostExecEnvWithDiagnostics({
         baseEnv: {},
-        overrides: params.storeEnv,
+        configuredOverrides: params.storeEnv,
         blockPathOverrides: true,
       })
     : undefined;
@@ -425,23 +489,25 @@ export function resolvePreparedExecEnvironment(params: {
     );
   }
   const hasStoreEnv = storeEnv && Object.keys(storeEnv).length > 0;
-  const untrustedRequestedEnv: Record<string, string> | undefined = hasStoreEnv
-    ? { ...storeEnv, ...explicitEnv }
-    : explicitEnv;
-  const requestedEnv: Record<string, string> | undefined = params.storeSecretEnv
-    ? { ...storeEnv, ...params.storeSecretEnv, ...explicitEnv }
-    : untrustedRequestedEnv;
+  const untrustedExecutionEnv: Record<string, string> | undefined = hasStoreEnv
+    ? { ...storeEnv, ...executionOverrides }
+    : executionOverrides;
+  const requestedEnv: Record<string, string> | undefined =
+    hasStoreEnv || params.storeSecretEnv || explicitEnv
+      ? { ...storeEnv, ...params.storeSecretEnv, ...explicitEnv }
+      : undefined;
   const hostEnvResult =
     params.host === "sandbox"
       ? null
       : sanitizeHostExecEnvWithDiagnostics({
           baseEnv: inheritedBaseEnv,
-          overrides: untrustedRequestedEnv,
+          configuredOverrides: storeEnv,
+          overrides: executionOverrides,
           blockPathOverrides: true,
         });
   if (
     hostEnvResult &&
-    untrustedRequestedEnv &&
+    untrustedExecutionEnv &&
     (hostEnvResult.rejectedOverrideBlockedKeys.length > 0 ||
       hostEnvResult.rejectedOverrideInvalidKeys.length > 0)
   ) {
@@ -477,65 +543,103 @@ export function resolvePreparedExecEnvironment(params: {
   const env =
     params.sandbox && params.host === "sandbox"
       ? buildSandboxEnv({
-          defaultPath: DEFAULT_PATH,
-          paramsEnv: untrustedRequestedEnv,
+          // A placed node keeps its own PATH; it receives only the configured prefixes.
+          defaultPath: params.sandbox.placementNodeId ? "" : DEFAULT_PATH,
+          paramsEnv: untrustedExecutionEnv,
           sandboxEnv: params.sandbox.env,
-          containerWorkdir: params.containerWorkdir ?? params.sandbox.containerWorkdir,
+          containerWorkdir: params.sandbox.containerWorkdir,
         })
       : (hostEnvResult?.env ?? inheritedBaseEnv);
 
+  let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
     const shellPath = getShellPathFromLoginShell({
       env: process.env,
       timeoutMs: resolveShellEnvFallbackTimeoutMs(process.env),
     });
     applyShellPath(env, shellPath);
+    shellPathBaseline = env.PATH;
   }
 
-  // `tools.exec.pathPrepend` is only meaningful when exec runs locally (gateway) or in the sandbox.
-  // Node hosts intentionally ignore request-scoped PATH overrides, so don't pretend this applies.
-  if (params.host === "node" && params.defaultPathPrepend.length > 0) {
-    params.warnings.push(
-      "Warning: tools.exec.pathPrepend is ignored for host=node. Configure PATH on the node host/service instead.",
-    );
+  if (params.host === "node") {
+    if (omitGatewayAgentCliPath(params.defaultPathPrepend).length > 0) {
+      params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
+    }
   } else {
-    applyPathPrepend(env, params.defaultPathPrepend);
+    // A placed node never receives the Gateway's own agent-cli/agent-git directories.
+    applyPathPrepend(
+      env,
+      params.sandbox?.placementNodeId
+        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+        : params.defaultPathPrepend,
+    );
   }
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {
-    // Native GitHub identity is the explicit exception to the generic host-secret filter.
-    // Exact service-owner scrubs below still win; non-local hosts receive neither value.
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
-      const value = process.env[name];
+      const value = resolveEnvironmentValue(hostEnv, name);
       if (typeof value === "string") {
         env[name] = value;
       }
     }
   }
   if (params.storeSecretEnv) {
-    // Secret-kind entries are authenticated ciphertext, not active credentials.
-    // Inject them after ordinary env filtering so names such as GH_TOKEN remain usable.
     for (const [key, value] of Object.entries(params.storeSecretEnv)) {
-      if (!explicitEnv || !Object.hasOwn(explicitEnv, key)) {
+      if (!executionOverrides || !Object.hasOwn(executionOverrides, key)) {
         env[key] = value;
       }
     }
   }
-  if (params.secretEgressEnv) {
-    Object.assign(env, params.secretEgressEnv);
-  }
-  const preparedEnv = {
+  const preparedEnv: Record<string, string> = {
     ...params.localProcessEnv,
     ...params.credentialScrubEnv,
     ...(params.host === "gateway" ? params.localIdentityEnv : undefined),
   };
-  // Prepared values win locally; nodes sanitize their own base env and reject scrub override keys.
-  Object.assign(env, preparedEnv);
+  const gitPolicyEnv =
+    params.host === "gateway" && params.localGitConfigParameters
+      ? {
+          GIT_CONFIG_PARAMETERS: [
+            resolveEnvironmentValue(preparedEnv, "GIT_CONFIG_PARAMETERS") ??
+              resolveEnvironmentValue(env, "GIT_CONFIG_PARAMETERS"),
+            params.localGitConfigParameters,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        }
+      : undefined;
+  const executionEnv = mergeProcessEnv([
+    env,
+    params.host === "gateway" ? params.localToolEnv : undefined,
+    preparedEnv,
+    routingEnv,
+    gitPolicyEnv,
+  ]);
+  const forwardedEnv =
+    params.host === "node" || !routingEnv ? requestedEnv : { ...requestedEnv, ...routingEnv };
 
   return {
-    env,
+    env: executionEnv,
+    shellPathBaseline,
+    hostAddedEnvKeys:
+      params.host === "gateway"
+        ? Object.keys({ ...routingEnv, ...preparedEnv }).filter(
+            (key) => !requestedEnv || !Object.hasOwn(requestedEnv, key),
+          )
+        : undefined,
+    ...(params.host === "gateway" && params.scratchEnv
+      ? {
+          legacyScratchRequestedEnv: {
+            ...storeEnv,
+            ...params.storeSecretEnv,
+            ...executionOverrides,
+            ...routingEnv,
+            ...preparedEnv,
+          },
+        }
+      : {}),
+    ...(params.host === "node" && routingEnv ? { executionContext } : {}),
     ...(params.host !== "node" && Object.keys(preparedEnv).length > 0
-      ? { requestedEnv: { ...requestedEnv, ...preparedEnv } }
-      : { requestedEnv }),
+      ? { requestedEnv: { ...forwardedEnv, ...preparedEnv } }
+      : { requestedEnv: forwardedEnv }),
   };
 }

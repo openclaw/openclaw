@@ -1,5 +1,3 @@
-// Gateway request context factory.
-// Wires live runtime state into method handlers and client management helpers.
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
@@ -7,31 +5,42 @@ import {
   type GatewayClientId,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { getRuntimeConfig } from "../config/io.js";
-import { resolveUserProfileId } from "../state/user-profiles.js";
+import { isInsideGatewayShutdownCleanupChain } from "../process/gateway-work-admission.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { NODE_DESKTOP_SERVICE_CONTEXT } from "./desktop/node-source-context.js";
+import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
 import { ScopeUpgradeCoordinator } from "./device-scope-upgrade.js";
+import { participationExecApprovalRecipient } from "./exec-approval-delivery.js";
+import type { ExecApprovalRecord } from "./exec-approval-manager.js";
+import { canResolveParticipationExecApproval } from "./exec-approval-participation.js";
+import { prepareGatewayRecipientProfile } from "./expected-profile.js";
+import { currentOwnerDevicePrincipal } from "./openclaw-id/tunnel-principal.js";
+import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { WEBSOCKET_OPEN_READY_STATE } from "./server-constants.js";
 import type { startGatewayCoreRuntime } from "./server-core-runtime.js";
+import {
+  canAccessInvitedApprovalSession,
+  readApprovalRequestSource,
+  prepareProjectedApprovalSessionAccess,
+} from "./server-methods/approval-record-lookup.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import {
-  disconnectAllSharedGatewayAuthClients,
+  disconnectStaleSharedGatewayAuthClients,
   enforceSharedGatewaySessionGenerationForConfigWrite,
 } from "./server-shared-auth-generation.js";
-import { recordClientPresenceActivity, refreshClientPresence } from "./server/client-presence.js";
 import {
-  getHealthCache,
-  getHealthVersion,
-  incrementPresenceVersion,
-} from "./server/health-state.js";
-import { broadcastPresenceSnapshot } from "./server/presence-events.js";
-import type { GatewayWsClient } from "./server/ws-types.js";
-
-type GatewayRequestContextClient = GatewayClient & {
-  socket: { close: (code: number, reason: string) => void };
-  usesSharedGatewayAuth?: boolean;
-  invalidated?: boolean;
-  invalidatedReason?: string;
-};
+  recordClientPresenceActivity,
+  refreshClientPresence,
+  snapshotClientPresence,
+} from "./server/client-presence.js";
+import type { GatewayClientRegistry } from "./server/client-registry.js";
+import { getHealthCache } from "./server/health-state.js";
+import { disconnectDisallowedGatewayPolicyClients } from "./server/ws-origin-policy.js";
+import { invalidateGatewayPolicyClient } from "./server/ws-policy-close.js";
+import { resolveSessionRequestTargets } from "./session-request-targets.js";
+import { bindSessionRowProjection } from "./session-row-projection-access.js";
 
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 
@@ -42,7 +51,12 @@ type GatewayRequestContextRuntime = Pick<
   | "execApprovalManager"
   | "questionManager"
   | "forwardPluginApprovalRequest"
+  | "forwardExecApprovalRequest"
+  | "forwardSystemAgentApprovalRequest"
+  | "forwardSystemAgentApprovalResolved"
+  | "execApprovalIosPushDelivery"
   | "approvalWebPushDelivery"
+  | "approvalChannelDelivery"
   | "pluginApprovalIosPushDelivery"
   | "pluginApprovalManager"
   | "placementStandingGrants"
@@ -50,9 +64,12 @@ type GatewayRequestContextRuntime = Pick<
   | "loadGatewayModelCatalog"
   | "loadGatewayModelCatalogSnapshot"
   | "readPreparedGatewayModelCatalog"
+  | "readPreparedGatewayModelCatalogBatch"
   | "getRuntimeSnapshot"
   | "broadcast"
+  | "publishPresence"
   | "broadcastToConnIds"
+  | "captureChatHistoryEventSeq"
   | "nodeSendToSession"
   | "nodeSendToAllSubscribed"
   | "nodeSubscribe"
@@ -61,12 +78,11 @@ type GatewayRequestContextRuntime = Pick<
   | "nodeRegistry"
   | "workerEnvironmentService"
   | "hostDesktopService"
+  | "openclawIdService"
+  | "gatewayComputerService"
   | "githubPublicationService"
   | "validateAgentRuntimeApprovalAuthority"
-  | "terminalSessions"
   | "agentRunSeq"
-  | "chatAbortControllers"
-  | "chatQueuedTurns"
   | "chatRunState"
   | "addChatRun"
   | "removeChatRun"
@@ -88,17 +104,23 @@ type GatewayRequestContextRuntime = Pick<
 > &
   Pick<
     GatewayCoreRuntime,
+    | "scheduler"
+    | "getSessionRowProjection"
+    | "forgetConnectionAncestors"
     | "refreshGatewayHealthSnapshotWithRuntime"
     | "hasTalkNodeConnected"
     | "sharedGatewaySessionGenerationState"
     | "resolveSharedGatewaySessionGenerationForRuntimeSnapshot"
     | "workerPlacementControlAvailable"
     | "getAttachedGatewayMethodRegistry"
+    | "getReadiness"
   > & {
     sessionObserver: NonNullable<GatewayRequestContext["sessionObserver"]>;
+    sessionActivitySummaries?: GatewayRequestContext["sessionActivitySummaries"];
+    channelAdmissionAudit?: GatewayRequestContext["channelAdmissionAudit"];
     sessionCompanion: NonNullable<GatewayRequestContext["sessionCompanion"]>;
     isConnectionActive: NonNullable<GatewayRequestContext["isConnectionActive"]>;
-    clients: Set<GatewayWsClient>;
+    clients: GatewayClientRegistry;
     gatewayTls: Pick<GatewayCoreRuntime["gatewayTls"], "enabled" | "fingerprintSha256">;
     nodeDesktopService?: GatewayCoreRuntime["nodeDesktopService"];
     cancelRunBoundApprovals?: GatewayCoreRuntime["cancelRunBoundApprovals"];
@@ -109,13 +131,17 @@ type GatewayRequestContextRuntime = Pick<
     > & {
       configReloader: Pick<
         GatewayCoreRuntime["runtimeState"]["configReloader"],
-        "isConfigReloadSettled" | "getDeferredChannelReloads"
+        "getCommittedRuntimeConfig" | "isConfigReloadSettled" | "getDeferredChannelReloads"
       >;
     };
     lifecycle: Pick<GatewayCoreRuntime["lifecycle"], "closePreludeStarted">;
     transportBridge: Pick<
       GatewayCoreRuntime["transportBridge"],
       "getPortalService" | "getMcpAppSandboxPort" | "ensureSandboxHostPort"
+    >;
+    terminalSessions?: Pick<
+      GatewayCoreRuntime["terminalSessions"],
+      "current" | "gatewayLocalTerminalBlockReason"
     >;
     terminalLaunchPolicy: Pick<GatewayCoreRuntime["terminalLaunchPolicy"], "resolve" | "isEnabled">;
     approvalSessionEvents: { replay: GatewayRequestContext["listSessionPendingApprovals"] };
@@ -129,14 +155,22 @@ type GatewayRequestContextRuntime = Pick<
     >;
     sessionMessageSubscribers: Pick<
       GatewayCoreRuntime["sessionMessageSubscribers"],
-      "unsubscribeAll"
+      "get" | "unsubscribeAll"
     >;
-    toolEventRecipients: Pick<GatewayCoreRuntime["toolEventRecipients"], "add">;
+    toolEventRecipients: Pick<
+      GatewayCoreRuntime["toolEventRecipients"],
+      "add" | "removeConnection"
+    >;
     readinessEventLoopHealth: Pick<GatewayCoreRuntime["readinessEventLoopHealth"], "snapshot">;
     kernel: Pick<
       GatewayCoreRuntime["kernel"],
       "applyPluginLifecycleChange" | "getConfigReloaderHotReloadStatus"
-    >;
+    > & {
+      pluginRuntimeGeneration: Pick<
+        GatewayCoreRuntime["kernel"]["pluginRuntimeGeneration"],
+        "getReloadStatus"
+      >;
+    };
     workerEnvironmentStartup:
       | Pick<NonNullable<GatewayCoreRuntime["workerEnvironmentStartup"]>, "placementStore">
       | undefined;
@@ -144,6 +178,7 @@ type GatewayRequestContextRuntime = Pick<
       | {
           diskSpace: GatewayRequestContext["workerPlacementDiskSpaceReader"];
           runnerAvailability: GatewayRequestContext["workerPlacementRunnerAvailabilityReader"];
+          runtimeInstall?: GatewayRequestContext["workerPlacementRuntimeInstallReader"];
           repositoryWorkspaceMutationService: GatewayRequestContext["workerRepositoryWorkspaceMutationService"];
         }
       | undefined;
@@ -154,15 +189,12 @@ type GatewayRequestContextParams = {
   configRevisionProjector: GatewayRequestContext["configRevisionProjector"];
   chatMetadataLifecycle: {
     read: GatewayRequestContext["readChatMetadata"];
+    readModelsList?: GatewayRequestContext["readPreparedModelsList"];
     readStartup: GatewayRequestContext["readChatStartupProjection"];
   };
   log: GatewayRequestContext["logGateway"];
   logHealth: GatewayRequestContext["logHealth"];
 };
-
-const ALL_APPROVAL_CLIENT_IDS: ReadonlySet<GatewayClientId> = new Set([
-  GATEWAY_CLIENT_IDS.CONTROL_UI,
-]);
 
 const EXEC_APPROVAL_CLIENT_IDS: ReadonlySet<GatewayClientId> = new Set([
   GATEWAY_CLIENT_IDS.MACOS_APP,
@@ -170,32 +202,30 @@ const EXEC_APPROVAL_CLIENT_IDS: ReadonlySet<GatewayClientId> = new Set([
   GATEWAY_CLIENT_IDS.ANDROID_APP,
 ]);
 
-const PLUGIN_APPROVAL_CLIENT_IDS: ReadonlySet<GatewayClientId> = new Set([GATEWAY_CLIENT_IDS.TUI]);
-
 function canDeliverApprovals(
-  gatewayClient: GatewayRequestContextClient,
+  gatewayClient: GatewayClient,
   approvalKind: "exec" | "plugin" | "system-agent",
+  record?: Pick<ExecApprovalRecord, "participation">,
 ): boolean {
   if (gatewayClient.invalidated) {
     return false;
   }
-  const scopes = Array.isArray(gatewayClient.connect.scopes) ? gatewayClient.connect.scopes : [];
+  const scopes = gatewayClient.connect.scopes ?? [];
   const hasApprovalScope =
-    scopes.includes("operator.admin") || scopes.includes("operator.approvals");
+    canResolveParticipationExecApproval(record, gatewayClient) ??
+    (scopes.includes("operator.admin") || scopes.includes("operator.approvals"));
   if (!hasApprovalScope) {
     return false;
   }
-  // Scope grants approval access; it does not prove the client renders this approval kind.
-  // Stable ids preserve shipped clients while explicit caps describe newer non-UI bridges.
   return (
     gatewayClient.internal?.approvalRuntime === true ||
-    ALL_APPROVAL_CLIENT_IDS.has(gatewayClient.connect.client.id) ||
+    gatewayClient.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI ||
     hasGatewayClientCap(gatewayClient.connect.caps, GATEWAY_CLIENT_CAPS.APPROVALS) ||
     (approvalKind === "exec" &&
       (EXEC_APPROVAL_CLIENT_IDS.has(gatewayClient.connect.client.id) ||
         hasGatewayClientCap(gatewayClient.connect.caps, GATEWAY_CLIENT_CAPS.EXEC_APPROVALS))) ||
     (approvalKind === "plugin" &&
-      (PLUGIN_APPROVAL_CLIENT_IDS.has(gatewayClient.connect.client.id) ||
+      (gatewayClient.connect.client.id === GATEWAY_CLIENT_IDS.TUI ||
         hasGatewayClientCap(gatewayClient.connect.caps, GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS)))
   );
 }
@@ -204,6 +234,7 @@ export function createGatewayRequestContext(
   params: GatewayRequestContextParams,
 ): GatewayRequestContext {
   const { runtime } = params;
+  const agentDatabaseStartup = getAgentDatabaseStartupAdmission();
   const {
     connectionWork,
     runtimeState,
@@ -217,25 +248,46 @@ export function createGatewayRequestContext(
     sessionEventSubscribers,
     sessionMessageSubscribers,
     sessionObserver,
+    sessionActivitySummaries,
   } = runtime;
   const { getPortalService } = runtime.transportBridge;
   const workerSessionPlacementService = runtime.workerEnvironmentStartup?.placementStore;
   const workerPlacementDiskSpaceReader = runtime.workerPlacementRuntime?.diskSpace;
   const workerPlacementRunnerAvailabilityReader =
     runtime.workerPlacementRuntime?.runnerAvailability;
+  const workerPlacementRuntimeInstallReader = runtime.workerPlacementRuntime?.runtimeInstall;
   const workerRepositoryWorkspaceMutationService =
     runtime.workerPlacementRuntime?.repositoryWorkspaceMutationService;
   const {
     invalidateSessionsForDevice: invalidateDeviceTransports,
     disconnectSessionsForDevice: disconnectDeviceTransports,
   } = runtime.watchNodeHttpRuntime;
-  const scopeUpgradeCoordinator = new ScopeUpgradeCoordinator();
+  const scopeUpgradeCoordinator = new ScopeUpgradeCoordinator(runtime.scheduler);
+  const getClientConnIds: NonNullable<GatewayRequestContext["getClientConnIds"]> = (filter) => {
+    const connIds = new Set<string>();
+    for (const gatewayClient of clients) {
+      if (
+        gatewayClient.connId &&
+        !gatewayClient.invalidated &&
+        (!filter || filter(gatewayClient))
+      ) {
+        connIds.add(gatewayClient.connId);
+      }
+    }
+    return connIds;
+  };
+  function* deviceClients(deviceId: string, role?: string) {
+    for (const client of clients) {
+      if (client.connect.device?.id === deviceId && (!role || client.connect.role === role)) {
+        yield client;
+      }
+    }
+  }
   const context: GatewayRequestContext = {
-    trackExecution: (run) => connectionWork.track(run),
+    trackExecution: (run) =>
+      isInsideGatewayShutdownCleanupChain() ? trackAsyncWork(run) : connectionWork.track(run),
     deps: runtime.deps,
     configRevisionProjector: params.configRevisionProjector,
-    // Keep cron reads live so config hot reload can swap cron/store state without rebuilding
-    // every handler closure that already holds this request context.
     get cron() {
       return runtimeState.cronState.cron;
     },
@@ -243,6 +295,15 @@ export function createGatewayRequestContext(
       return runtimeState.cronState.storePath;
     },
     getRuntimeConfig,
+    ...(agentDatabaseStartup
+      ? {
+          agentDatabaseStartup: agentDatabaseStartup.observation,
+        }
+      : {}),
+    resolveSessionRequestTargets: (request) =>
+      resolveSessionRequestTargets({ ...request, context }),
+    getCommittedRuntimeConfig: () =>
+      runtimeState.configReloader.getCommittedRuntimeConfig?.() ?? getRuntimeConfig(),
     isConfigReloadSettled: () =>
       !lifecycle.closePreludeStarted && runtimeState.configReloader.isConfigReloadSettled(),
     getDeferredChannelReloads: () =>
@@ -250,13 +311,15 @@ export function createGatewayRequestContext(
         ? []
         : (runtimeState.configReloader.getDeferredChannelReloads?.() ?? []),
     getGatewayMethodRegistry: runtime.getAttachedGatewayMethodRegistry,
-    gatewayTlsFingerprint: runtime.gatewayTls.enabled
-      ? runtime.gatewayTls.fingerprintSha256
-      : undefined,
+    get gatewayTlsFingerprint() {
+      return runtime.gatewayTls.enabled ? runtime.gatewayTls.fingerprintSha256 : undefined;
+    },
     controlUiSessionPullRequests: runtimeState.controlUiSessionPullRequests,
     sessionViewerPresence: runtimeState.sessionViewerPresence,
     sessionCompanion: runtime.sessionCompanion,
     sessionObserver,
+    sessionActivitySummaries,
+    channelAdmissionAudit: runtime.channelAdmissionAudit,
     mentionInbox: runtime.mentionInbox,
     applyPluginLifecycleChange: runtime.kernel.applyPluginLifecycleChange,
     getMcpAppSandboxPort: runtime.transportBridge.getMcpAppSandboxPort,
@@ -273,7 +336,12 @@ export function createGatewayRequestContext(
       ? (runId) => cancelRunBoundApprovals(runId, context)
       : undefined,
     forwardPluginApprovalRequest: runtime.forwardPluginApprovalRequest,
+    forwardExecApprovalRequest: runtime.forwardExecApprovalRequest,
+    forwardSystemAgentApprovalRequest: runtime.forwardSystemAgentApprovalRequest,
+    forwardSystemAgentApprovalResolved: runtime.forwardSystemAgentApprovalResolved,
+    execApprovalIosPushDelivery: runtime.execApprovalIosPushDelivery,
     approvalWebPushDelivery: runtime.approvalWebPushDelivery,
+    approvalChannelDelivery: runtime.approvalChannelDelivery,
     pluginApprovalIosPushDelivery: runtime.pluginApprovalIosPushDelivery,
     pluginApprovalManager: runtime.pluginApprovalManager,
     placementStandingGrants: runtime.placementStandingGrants,
@@ -284,18 +352,43 @@ export function createGatewayRequestContext(
     ...(runtime.readPreparedGatewayModelCatalog
       ? { readPreparedGatewayModelCatalog: runtime.readPreparedGatewayModelCatalog }
       : {}),
+    ...(runtime.readPreparedGatewayModelCatalogBatch
+      ? { readPreparedGatewayModelCatalogBatch: runtime.readPreparedGatewayModelCatalogBatch }
+      : {}),
     readChatMetadata: params.chatMetadataLifecycle.read,
+    readPreparedModelsList: params.chatMetadataLifecycle.readModelsList,
     ...(params.chatMetadataLifecycle.readStartup
       ? { readChatStartupProjection: params.chatMetadataLifecycle.readStartup }
       : {}),
     getHealthCache,
+    getReadiness: runtime.getReadiness,
     refreshHealthSnapshot: runtime.refreshGatewayHealthSnapshotWithRuntime,
     logHealth: params.logHealth,
     logGateway: params.log,
-    incrementPresenceVersion,
-    getHealthVersion,
     broadcast,
-    broadcastToConnIds: runtime.broadcastToConnIds,
+    publishPresence: runtime.publishPresence,
+    captureChatHistoryEventSeq: runtime.captureChatHistoryEventSeq,
+    getPresenceSnapshot: () => snapshotClientPresence(clients),
+    broadcastToConnIds: (event, payload, connIds, opts) => {
+      const manager =
+        event === "exec.approval.requested" || event === "exec.approval.resolved"
+          ? runtime.execApprovalManager
+          : event === "plugin.approval.requested" || event === "plugin.approval.resolved"
+            ? runtime.pluginApprovalManager
+            : undefined;
+      const id =
+        manager && payload && typeof payload === "object" && "id" in payload
+          ? payload.id
+          : undefined;
+      const participationApprovalRecipient =
+        typeof id === "string" ? participationExecApprovalRecipient(manager, id) : undefined;
+      runtime.broadcastToConnIds(
+        event,
+        payload,
+        connIds,
+        participationApprovalRecipient ? { ...opts, participationApprovalRecipient } : opts,
+      );
+    },
     nodeSendToSession: runtime.nodeSendToSession,
     nodeSendToAllSubscribed: runtime.nodeSendToAllSubscribed,
     nodeSubscribe: runtime.nodeSubscribe,
@@ -305,11 +398,7 @@ export function createGatewayRequestContext(
     isConnectionActive: runtime.isConnectionActive,
     recordClientActivity: (client) => {
       if (recordClientPresenceActivity(clients, client)) {
-        broadcastPresenceSnapshot({
-          broadcast,
-          incrementPresenceVersion,
-          getHealthVersion,
-        });
+        runtime.publishPresence();
       }
     },
     hasExecApprovalClients: (excludeConnId?: string) => {
@@ -323,38 +412,31 @@ export function createGatewayRequestContext(
       }
       return false;
     },
-    getApprovalClientConnIds: (opts = {}) => {
-      const connIds = new Set<string>();
-      for (const gatewayClient of clients) {
-        if (!gatewayClient.connId) {
-          continue;
-        }
-        if (opts.excludeConnId && gatewayClient.connId === opts.excludeConnId) {
-          continue;
-        }
-        if (!canDeliverApprovals(gatewayClient, opts.approvalKind ?? "exec")) {
-          continue;
-        }
-        if (opts.filter && !opts.filter(gatewayClient, opts.record)) {
-          continue;
-        }
-        connIds.add(gatewayClient.connId);
-      }
-      return connIds;
-    },
-    getClientConnIds: (filter) => {
-      const connIds = new Set<string>();
-      for (const gatewayClient of clients) {
-        if (!gatewayClient.connId || gatewayClient.invalidated) {
-          continue;
-        }
-        if (filter && !filter(gatewayClient)) {
-          continue;
-        }
-        connIds.add(gatewayClient.connId);
-      }
-      return connIds;
-    },
+    getApprovalClientConnIds: (opts = {}) =>
+      getClientConnIds(
+        (gatewayClient) =>
+          (!opts.excludeConnId || gatewayClient.connId !== opts.excludeConnId) &&
+          (!opts.record?.participation ||
+            (opts.approvalKind === "plugin"
+              ? runtime.pluginApprovalManager
+              : runtime.execApprovalManager
+            )?.getLiveSnapshot(opts.record.id) === opts.record) &&
+          canDeliverApprovals(gatewayClient, opts.approvalKind ?? "exec", opts.record) &&
+          (!opts.record ||
+            (canResolveParticipationExecApproval(opts.record, gatewayClient) ??
+              canAccessInvitedApprovalSession({
+                ...readApprovalRequestSource(opts.record),
+                client: gatewayClient,
+                cfg: getRuntimeConfig(),
+                prepared: prepareProjectedApprovalSessionAccess({
+                  cfg: getRuntimeConfig(),
+                  client: gatewayClient,
+                  projection: runtime.getSessionRowProjection(),
+                }),
+              }))) &&
+          (!opts.filter || opts.filter(gatewayClient, opts.record)),
+      ),
+    getClientConnIds,
     hasConnectedClientsForDevice: (deviceId: string) => {
       for (const gatewayClient of clients) {
         if (gatewayClient.connect.device?.id === deviceId && !gatewayClient.invalidated) {
@@ -366,6 +448,9 @@ export function createGatewayRequestContext(
     refreshConnectedUserProfile: (profile) => {
       let presenceChanged = false;
       for (const gatewayClient of clients) {
+        prepareGatewayRecipientProfile(gatewayClient);
+      }
+      for (const gatewayClient of clients) {
         if (
           gatewayClient.invalidated ||
           gatewayClient.socket.readyState !== WEBSOCKET_OPEN_READY_STATE
@@ -376,41 +461,49 @@ export function createGatewayRequestContext(
         if (!authenticatedUserProfile) {
           continue;
         }
-        const canonicalProfileId =
-          authenticatedUserProfile.profileId === profile.id
-            ? profile.id
-            : resolveUserProfileId(authenticatedUserProfile.profileId);
-        if (canonicalProfileId !== profile.id) {
-          continue;
+        const canonicalProfileId = gatewayClient.preparedRecipientProfileId;
+        try {
+          const currentProfile = profile
+            ? authenticatedUserProfile.profileId === profile.id || canonicalProfileId === profile.id
+              ? profile
+              : undefined
+            : canonicalProfileId
+              ? getResidentUserProfileDisplay(canonicalProfileId)
+              : undefined;
+          if (
+            !currentProfile ||
+            (profile === undefined &&
+              authenticatedUserProfile.profileId === currentProfile.id &&
+              authenticatedUserProfile.displayName === currentProfile.displayName &&
+              authenticatedUserProfile.avatarRevision === currentProfile.avatarRevision &&
+              authenticatedUserProfile.hasAvatar === currentProfile.hasAvatar)
+          ) {
+            continue;
+          }
+          Object.assign(authenticatedUserProfile, {
+            profileId: currentProfile.id,
+            displayName: currentProfile.displayName,
+            avatarRevision: currentProfile.avatarRevision,
+            hasAvatar: currentProfile.hasAvatar,
+            updatedAt: profile?.updatedAt ?? authenticatedUserProfile.updatedAt,
+          });
+          presenceChanged = refreshClientPresence(clients, gatewayClient) || presenceChanged;
+        } catch {
+          gatewayClient.preparedRecipientProfileId = undefined;
         }
-        Object.assign(authenticatedUserProfile, {
-          profileId: canonicalProfileId,
-          displayName: profile.displayName,
-          avatarRevision: profile.avatarRevision,
-          hasAvatar: profile.hasAvatar,
-          updatedAt: profile.updatedAt,
-        });
-        presenceChanged = refreshClientPresence(clients, gatewayClient) || presenceChanged;
       }
       if (presenceChanged) {
-        broadcastPresenceSnapshot({
-          broadcast,
-          incrementPresenceVersion,
-          getHealthVersion,
-        });
+        runtime.publishPresence();
       }
+      disconnectDisallowedGatewayPolicyClients(
+        clients.authorityClients,
+        context.getCommittedRuntimeConfig?.() ?? getRuntimeConfig(),
+      );
     },
     invalidateClientsForDevice: (deviceId: string, opts?: { role?: string; reason?: string }) => {
       const reason = opts?.reason ?? "device-invalidated";
-      for (const gatewayClient of clients) {
-        if (gatewayClient.connect.device?.id !== deviceId) {
-          continue;
-        }
-        if (opts?.role && gatewayClient.connect.role !== opts.role) {
-          continue;
-        }
-        // Retire node-owned projections and pending invokes synchronously; socket
-        // close remains separate so already-buffered requests fail authorization.
+      invalidateGatewayDeviceRevocation(context, deviceId, opts?.role);
+      for (const gatewayClient of deviceClients(deviceId, opts?.role)) {
         if (gatewayClient.connId) {
           nodeRegistry.invalidateConnectionForPairingChange(gatewayClient.connId, reason);
         }
@@ -420,51 +513,48 @@ export function createGatewayRequestContext(
       invalidateDeviceTransports?.(deviceId, opts);
     },
     disconnectClientsForDevice: (deviceId: string, opts?: { role?: string }) => {
-      for (const gatewayClient of clients) {
-        if (gatewayClient.connect.device?.id !== deviceId) {
-          continue;
-        }
-        if (opts?.role && gatewayClient.connect.role !== opts.role) {
-          continue;
-        }
-        // Mark before closing so any RPCs already pipelined in the WS buffer
-        // are rejected at the per-request dispatch check, regardless of
-        // whether socket.close() takes effect synchronously.
-        gatewayClient.invalidated = true;
-        gatewayClient.invalidatedReason ??= "device-removed";
-        try {
-          gatewayClient.socket.close(4001, "device removed");
-        } catch {
-          /* ignore */
-        }
+      invalidateGatewayDeviceRevocation(context, deviceId, opts?.role);
+      for (const gatewayClient of deviceClients(deviceId, opts?.role)) {
+        invalidateGatewayPolicyClient(gatewayClient, {
+          reason: "device-removed",
+          code: 4001,
+          message: "device removed",
+        });
       }
       disconnectDeviceTransports?.(deviceId, opts);
     },
-    disconnectClientsForUserProfile: (profileId: string) => {
-      for (const gatewayClient of clients) {
+    disconnectClientsForUserProfile: (profileId: string, opts?: { roleOnly?: boolean }) => {
+      for (const gatewayClient of clients.authorityClients) {
         if (gatewayClient.authenticatedUserProfile?.profileId !== profileId) {
           continue;
         }
-        // Invalidate before closing so buffered requests cannot retain revoked role scopes.
-        gatewayClient.invalidated = true;
-        gatewayClient.invalidatedReason = "operator-role-changed";
-        try {
-          gatewayClient.socket.close(4001, "operator role changed");
-        } catch {
-          /* ignore */
+        if (opts?.roleOnly && currentOwnerDevicePrincipal(gatewayClient)) {
+          continue;
         }
+        invalidateGatewayPolicyClient(gatewayClient, {
+          reason: "operator-role-changed",
+          code: 4001,
+          message: "operator role changed",
+        });
       }
     },
+    sharedGatewaySessionGenerationState,
     disconnectClientsUsingSharedGatewayAuth: () => {
-      disconnectAllSharedGatewayAuthClients(clients);
+      disconnectStaleSharedGatewayAuthClients({
+        clients,
+        expectedGeneration: null,
+        state: sharedGatewaySessionGenerationState,
+      });
     },
-    enforceSharedGatewayAuthGenerationForConfigWrite: (nextConfig) => {
+    enforceSharedGatewayAuthGenerationForConfigWrite: (nextConfig, previousConfig) => {
       enforceSharedGatewaySessionGenerationForConfigWrite({
         state: sharedGatewaySessionGenerationState,
         nextConfig,
         resolveRuntimeSnapshotGeneration: resolveSharedGatewaySessionGenerationForRuntimeSnapshot,
         clients,
+        transition: { previous: previousConfig, next: getRuntimeConfig() },
       });
+      publishOperatorRoleConfigChange(context);
     },
     nodeRegistry,
     ...(runtime.nodeDesktopService
@@ -474,9 +564,14 @@ export function createGatewayRequestContext(
       ? { workerEnvironmentService: runtime.workerEnvironmentService }
       : {}),
     ...(runtime.hostDesktopService ? { hostDesktopService: runtime.hostDesktopService } : {}),
+    ...(runtime.openclawIdService ? { openclawIdService: runtime.openclawIdService } : {}),
+    ...(runtime.gatewayComputerService
+      ? { gatewayComputerService: runtime.gatewayComputerService }
+      : {}),
     ...(workerSessionPlacementService ? { workerSessionPlacementService } : {}),
     ...(workerPlacementDiskSpaceReader ? { workerPlacementDiskSpaceReader } : {}),
     ...(workerPlacementRunnerAvailabilityReader ? { workerPlacementRunnerAvailabilityReader } : {}),
+    ...(workerPlacementRuntimeInstallReader ? { workerPlacementRuntimeInstallReader } : {}),
     ...(workerRepositoryWorkspaceMutationService
       ? { workerRepositoryWorkspaceMutationService }
       : {}),
@@ -487,26 +582,29 @@ export function createGatewayRequestContext(
     ...(runtime.githubPublicationService
       ? { githubPublicationService: runtime.githubPublicationService }
       : {}),
-    terminalSessions: runtime.terminalSessions,
+    get terminalSessions() {
+      return runtime.terminalSessions?.current;
+    },
+    gatewayLocalTerminalBlockReason: runtime.terminalSessions?.gatewayLocalTerminalBlockReason,
     agentRunSeq: runtime.agentRunSeq,
-    chatAbortControllers: runtime.chatAbortControllers,
-    chatQueuedTurns: runtime.chatQueuedTurns,
     chatRunState: runtime.chatRunState,
     addChatRun: runtime.addChatRun,
     removeChatRun: runtime.removeChatRun,
     subscribeSessionEvents: sessionEventSubscribers.subscribe,
     unsubscribeSessionEvents: sessionEventSubscribers.unsubscribe,
+    forgetConnectionAncestors: runtime.forgetConnectionAncestors,
     subscribeSessionMessageEvents: runtime.subscribeSessionMessageEvents,
     unsubscribeSessionMessageEvents: runtime.unsubscribeSessionMessageEvents,
     unsubscribeAllSessionEvents: (connId) => {
       sessionEventSubscribers.unsubscribe(connId);
       sessionMessageSubscribers.unsubscribeAll(connId);
+      runtime.toolEventRecipients.removeConnection(connId);
       sessionObserver.removeConnection(connId);
-      // PR replace-sets share this websocket cleanup boundary with session events.
       runtimeState.controlUiSessionPullRequests?.unsubscribe(connId);
       runtimeState.sessionViewerPresence?.unsubscribe(connId);
     },
     getSessionEventSubscriberConnIds: sessionEventSubscribers.getAll,
+    getSessionMessageSubscriberConnIds: sessionMessageSubscribers.get,
     registerToolEventRecipient: runtime.toolEventRecipients.add,
     dedupe: runtime.dedupe,
     wizardSessions: runtime.wizardSessions,
@@ -516,6 +614,7 @@ export function createGatewayRequestContext(
     getRuntimeSnapshot: runtime.getRuntimeSnapshot,
     getEventLoopHealth: runtime.readinessEventLoopHealth.snapshot,
     getConfigReloaderHotReloadStatus: runtime.kernel.getConfigReloaderHotReloadStatus,
+    getPluginReloadStatus: runtime.kernel.pluginRuntimeGeneration.getReloadStatus,
     startChannel: runtime.startChannel,
     stopChannel: runtime.stopChannel,
     markChannelLoggedOut: runtime.markChannelLoggedOut,
@@ -525,5 +624,5 @@ export function createGatewayRequestContext(
     broadcastVoiceWakeRoutingChanged: runtime.broadcastVoiceWakeRoutingChanged,
     unavailableGatewayMethods: runtime.unavailableGatewayMethods,
   };
-  return context;
+  return bindSessionRowProjection(context, runtime.getSessionRowProjection);
 }

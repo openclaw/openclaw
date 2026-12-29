@@ -1,9 +1,17 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { theme } from "./theme.js";
 
-// Styles the status word in health output lines.
+const HEALTH_STATUS_COLORS = [
+  ["failed", "error"],
+  ["degraded", "warn"],
+  ["ok", "success"],
+  ["linked", "success"],
+  ["configured", "success"],
+  ["not linked", "warn"],
+  ["not configured", "muted"],
+  ["unknown", "warn"],
+] as const;
 
-/** Highlight known health status prefixes in a "label: detail" line. */
 export function styleHealthChannelLine(line: string, rich: boolean): string {
   if (!rich) {
     return line;
@@ -15,35 +23,12 @@ export function styleHealthChannelLine(line: string, rich: boolean): string {
   }
 
   const detail = line.slice(colon + 1).trimStart();
-  // Only the longest recognized status prefix needs case normalization.
   const normalized = normalizeLowercaseStringOrEmpty(detail.slice(0, "not configured".length));
 
-  const applyPrefix = (prefix: string, color: (value: string) => string) =>
-    `${line.slice(0, colon + 1)} ${color(detail.slice(0, prefix.length))}${detail.slice(prefix.length)}`;
-
-  if (normalized.startsWith("failed")) {
-    return applyPrefix("failed", theme.error);
-  }
-  if (normalized.startsWith("degraded")) {
-    return applyPrefix("degraded", theme.warn);
-  }
-  if (normalized.startsWith("ok")) {
-    return applyPrefix("ok", theme.success);
-  }
-  if (normalized.startsWith("linked")) {
-    return applyPrefix("linked", theme.success);
-  }
-  if (normalized.startsWith("configured")) {
-    return applyPrefix("configured", theme.success);
-  }
-  if (normalized.startsWith("not linked")) {
-    return applyPrefix("not linked", theme.warn);
-  }
-  if (normalized.startsWith("not configured")) {
-    return applyPrefix("not configured", theme.muted);
-  }
-  if (normalized.startsWith("unknown")) {
-    return applyPrefix("unknown", theme.warn);
+  for (const [prefix, color] of HEALTH_STATUS_COLORS) {
+    if (normalized.startsWith(prefix)) {
+      return `${line.slice(0, colon + 1)} ${theme[color](detail.slice(0, prefix.length))}${detail.slice(prefix.length)}`;
+    }
   }
 
   return line;

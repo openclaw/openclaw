@@ -6,76 +6,110 @@ read_when:
   - Doctor reported a check you do not recognise
 ---
 
-These are the remaining checks and repairs `openclaw doctor` performs, beyond the
-postures and maintenance modes documented on the other pages.
+What Doctor's findings mean and what to do about them. For how to run Doctor, see [Run doctor](/cli/doctor/running).
 
 <a id="notes" />
 
 ## Modes and prompting
 
-- In Nix mode (`OPENCLAW_NIX_MODE=1`), read-only doctor checks still work, but `doctor --fix`, `doctor --repair`, `doctor --yes`, and `doctor --generate-gateway-token` are disabled because `openclaw.json` is immutable. Edit the Nix source for this install instead; for nix-openclaw, use the agent-first [Quick Start](https://github.com/openclaw/nix-openclaw#quick-start).
-- Interactive prompts (keychain/OAuth fixes, etc.) only run when stdin is a TTY and `--non-interactive` is **not** set. Headless runs (cron, Telegram, no terminal) skip prompts.
-- Non-interactive mode skips prompts, not full provider-catalog or runtime-tool validation. Built checkout runs reuse available compiled plugin entries for these checks; intentional source overrides still execute source. See [Development debugging](</help/debugging#dev-profile-%2B-dev-gateway-(--dev)>).
-- `--lint` is stricter than `--non-interactive`: always read-only, never prompts, never applies safe migrations. Use `doctor --fix` or `doctor --repair` when you want doctor to make changes.
-- Doctor does not execute `exec` SecretRefs while checking secrets by default. Use `--allow-exec` (with or without `--lint`) only when you intentionally want doctor to run those configured secret resolvers.
+- **Nix** (`OPENCLAW_NIX_MODE=1`): checks work, but `--fix`, `--yes`, and `--generate-gateway-token` are disabled. Edit the Nix source instead; see the [nix-openclaw Quick Start](https://github.com/openclaw/nix-openclaw#quick-start).
+- **No terminal, or `--non-interactive`:** Doctor does not ask questions, but it can still update old state.
+- **`exec` secrets:** Doctor does not run these commands unless you pass `--allow-exec`.
+
+## Choosing which findings to address
+
+**Fix now** needs action. **Recommended improvements** do not require stopping a healthy Gateway.
+
+| Finding                                                 | Next step                                                                                                                                                                  |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gateway mode or authentication is incomplete            | Set them as described in [Gateway configuration](/gateway/configuration), then run Doctor again.                                                                           |
+| A workspace alias points to a different folder          | Restore the original link. Use `openclaw doctor --fix` and confirm only if the same workspace moved.                                                                       |
+| Device auth or a pairing record is inconsistent         | Reconnect the device, then review and approve its request. See [Devices](/cli/devices#doctor-pairing-findings).                                                            |
+| A new device or access upgrade is waiting               | Approve it if you recognize it. Reject it if not.                                                                                                                          |
+| A Gmail hook model cannot be resolved                   | Choose a model from `openclaw models list` for `hooks.gmail.model`, or remove the setting to use the agent's default. See [Gmail automation](/automation/cron-jobs/gmail). |
+| A project clone has shallow history                     | Run `openclaw doctor --fix` to fetch the full history. A private repository that needs a sign-in must be repaired by hand.                                                 |
+| Bootstrap files are too large                           | Shorten them, because the agent does not see the part that is cut off. See [Agent workspace](/concepts/agent-workspace).                                                   |
+| Old plugin installations remain                         | Run `openclaw doctor --fix`, then restart the Gateway.                                                                                                                     |
+| WhatsApp pressure and local terminal clients were found | Export [Gateway diagnostics](/gateway/diagnostics) before you act. The clients are not proven to be the cause.                                                             |
+| **Secret runtime degradation**                          | Fix the listed secret source, then run `openclaw secrets reload`.                                                                                                          |
+| Failed incoming channel messages                        | Inspect them with [`openclaw channels dead-letters list`](/cli/channels#inbound-dead-letters).                                                                             |
+| Session usage cost could not be refreshed               | Totals can be too low. Check the Gateway logs and request the usage again.                                                                                                 |
+
+## Gmail watcher dependency
+
+Doctor checks whether your Gog version can keep the Gmail token hidden from other users on the machine. An older Gog still works, but other local users can see its token arguments. `openclaw doctor --repair` can upgrade Gog from Homebrew. Upgrade other installations yourself, then restart the watcher or the Gateway. See [Gog compatibility and upgrades](/cli/webhooks#webhooks-gmail-run).
 
 ## Config writes and backups
 
-- Any config write (including a `--fix` repair) rotates a backup to `~/.openclaw/openclaw.json.bak` (with a numbered `.bak.1`..`.bak.4` ring). `--fix` also drops unknown config keys reported by schema validation, listing each removal; it skips this while an update is in progress so partially written upgrade state is not stripped before its migration finishes.
-- If `openclaw.json` cannot be parsed and no last-known-good config can be recovered, `doctor --fix` leaves the file unchanged and exits with an error instead of writing a partial replacement. The error points to `openclaw config validate` for the exact parse position and explains how to edit or regenerate the config.
+- Every config change keeps a backup in `~/.openclaw/openclaw.json.bak`, with four older ones in `.bak.1` to `.bak.4`.
+- `--fix` removes unknown config keys and lists each one.
+- If `openclaw.json` cannot be read and no good copy exists, Doctor leaves it alone. Run `openclaw config validate` to find the error.
+- For old update backups next to an npm installation (`.openclaw.package-backup-*.databases`), Doctor prints a removal command. Make sure that no update or recovery needs them before you run it.
+- Old updater files stay while a process uses them. Doctor names the process; let it finish, then run `openclaw doctor --fix` again.
 
 ## Gateway and service repairs
 
-- Set `OPENCLAW_SERVICE_REPAIR_POLICY=external` when another supervisor owns the gateway lifecycle. Have that owner stop the Gateway, run Doctor as the state-owning account, then restart through the owner. Doctor skips native maintenance inspection and service mutations, including install/start/restart/bootstrap and legacy service cleanup; it keeps Gateway/state coordinators and agent-database lease checks, reports service health, and applies non-service repairs. See [Existing system LaunchDaemons](/gateway#existing-system-launchdaemons).
-- Doctor and `gateway status --deep` distinguish an unavailable launchd domain, a missing systemd user bus, and native probe access denial. See [Gateway and service recovery](/cli/doctor/recovery) for runtime-environment, `dbus-user-session`, and external-supervisor guidance.
-- Doctor reports the managed Gateway's applied heap limit and the adaptive derivation used for the current host or container memory limit. Use `openclaw gateway status` for the same report outside a repair pass.
-- Doctor and `openclaw gateway status` skip systemd content repair advice when the manager reports a masked or otherwise unloaded unit. Loaded-unit checks, readable-file fallback after a failed manager query, and unrelated backup or credential diagnostics remain active.
-- On Linux, doctor ignores inactive extra gateway-like systemd units and does not rewrite command/entrypoint metadata for a running systemd gateway service during repair. Stop the service first, or use `openclaw gateway install --force` to rewrite the managed base unit. If a systemd drop-in overrides `ExecStart=` or `WorkingDirectory=`, inspect it with `systemctl --user cat <unit>.service` and update or remove that drop-in yourself; reinstalling the base does not replace it. `Environment=` drop-ins remain supported.
-- `doctor --fix --non-interactive` preserves the installed gateway service definition, including during update repair. Run `openclaw gateway install` for a missing service, or `openclaw gateway install --force` from the intended installation to replace its launcher and managed environment.
+"Gateway restarted and verified" means that the Gateway is healthy, not that every repair worked. Check the remaining findings.
+
+- **Another supervisor runs the Gateway:** set `OPENCLAW_SERVICE_REPAIR_POLICY=external`. Stop the Gateway there, run Doctor as the account that owns the state, then start the Gateway again. See [Existing system LaunchDaemons](/gateway#existing-system-launchdaemons).
+- **The service uses another Node version:** stop the service and run `openclaw gateway install --runtime-path <path> --force`.
+- **A systemd drop-in overrides `ExecStart=` or `WorkingDirectory=`:** inspect it with `systemctl --user cat <unit>.service` and change it yourself. A reinstall does not replace it.
+- **Install policy errors:** correct `security.installPolicy.exec`, then run `openclaw doctor --deep`. Installs stay blocked until the policy works. See [install policy](/gateway/security/tool-permissions#plugins).
+
+For other service problems, see [Gateway and service recovery](/cli/doctor/recovery).
 
 ## Session state and cron
 
-- State integrity checks detect orphan transcript files in the sessions directory. Archiving them as `.deleted.<timestamp>` requires interactive confirmation; `--fix`, `--yes`, and headless runs leave them in place.
-- Doctor scans historical `~/.openclaw/cron/jobs.json` stores and previously configured legacy store locations for old cron job shapes, imports jobs and quarantine records into SQLite, and archives the migrated JSON files.
-- Doctor reports cron jobs with an explicit `payload.model` override, including provider-namespace counts and mismatches against `agents.defaults.model`, so scheduled jobs that do not inherit the default model are visible during auth or billing investigations.
-- Doctor reports cron jobs still marked in-flight (`state.runningAtMs`), which can make `openclaw cron list` show them as `running`. This check is read-only: if no Gateway is currently executing a marked job, the next cron service startup records the interrupted run and clears the marker.
+- Transcript files without a session can be archived, but only after you confirm.
+- Old `~/.openclaw/cron/jobs.json` files are imported into the database.
+- Doctor lists cron jobs with their own `payload.model`. Check these when scheduled jobs use another provider or account than your chats.
+- A cron job that is still marked as running after a crash is cleared when the Gateway starts.
 
 ## Tool and channel policy
 
-- Doctor reports legacy image-inspection policy entries named `image`. `openclaw doctor --fix` rewrites supported config allow/deny surfaces and persisted automation `toolsAllow` entries to `view_image`; old-only wildcard patterns such as `image*` are preserved and gain an explicit `view_image`, while patterns that already cover both names remain unchanged. Runtime exposes only the canonical name.
-- On Linux, doctor warns when the user's crontab still runs the unmaintained legacy `~/.openclaw/bin/ensure-whatsapp.sh`, which can misreport `Gateway inactive` when cron lacks the systemd user-bus environment.
-- When WhatsApp is enabled, doctor can report Gateway pressure and detected local TUI clients. These observations do not identify the cause or connect a client to that Gateway. Inspect [Gateway diagnostics](/gateway/diagnostics) before deciding whether to close clients; Doctor does not stop them.
-- When HTTP(S) proxy environment variables are present but `tools.web.fetch.useTrustedEnvProxy` is disabled, doctor explains that `web_fetch` still uses direct routing, runs a short direct TLS connectivity probe, and names the explicit opt-in. It never enables proxy trust automatically.
+- `--fix` changes the old tool name `image` to `view_image` in tool policies and cron jobs.
+- For older configs, `--fix` adds `skill_library` to policies that name `skill_workshop`. See [Skill library tool split](/gateway/doctor/config-migrations#skill-library-tool-split).
+- On Linux, remove `~/.openclaw/bin/ensure-whatsapp.sh` from your crontab if Doctor finds it. It can wrongly report `Gateway inactive`.
+- If proxy variables are set but `tools.web.fetch.useTrustedEnvProxy` is off, `web_fetch` still connects directly. Doctor tells you how to change this.
+- **No channel command owner:** set `commands.ownerAllowFrom` to your own channel account. Only owners can run owner commands and approve dangerous actions; pairing alone does not give that right. You do not need this for the Control UI. For administrator access there, run `openclaw dashboard`, or see [Control UI pairing](/web/control-ui/connect-and-pair).
 
 ## Models and auth
 
-- Doctor rewrites legacy `codex/*` and `openai-codex/*` model refs to canonical `openai/*` refs across primary models, fallbacks, model allowlists, image/video generation models, heartbeat/subagent/compaction overrides, hooks, channel model overrides, cron payloads, and stale session/transcript route pins. `--fix` also merges legacy `models.providers.codex` and `models.providers.openai-codex` config when safe, migrates legacy `openai-codex:*` auth profiles and `auth.order.openai-codex` entries to `openai:*`, moves Codex intent onto provider/model-scoped `agentRuntime.id: "codex"` entries, removes stale whole-agent/session runtime pins, and keeps repaired OpenAI agent refs on Codex auth routing instead of direct OpenAI API-key auth.
-- Doctor also repairs retired model names in preferred media selections and converts CLI-encoded model references across fallback lists, model maps, media slots, and session provider/model pairs. Migrated agent selections keep per-model runtime choices; explicit canonical runtimes and session runtime overrides win. Canonical entries win collisions while missing nested settings are retained. These reference repairs preserve account pins, custom namespaced model IDs, and session bindings.
-- `doctor --fix` moves the old Claude-only conversation ID into the provider-keyed session binding before removing the old field. Existing bindings and their resume metadata take precedence. Empty or ambiguous bindings stay saved with a reconciliation warning while safe sessions migrate. When Doctor clears stale Claude routing state outside the configured route, it also clears the old field so migration cannot restore that conversation. Run this repair after upgrading before resuming sessions that only have the old field; runtime lookup and normal saves use provider-keyed bindings.
-- `doctor --fix` migrates retired auth provider and profile identifiers in existing shared and agent SQLite stores, as well as legacy JSON imports. It preserves credentials and account metadata, uses unused profile IDs for collisions, and updates config references and rotation state together. Existing migration receipts retain verified account mappings across an interrupted store pass or failed config write; a changed account is not adopted on retry. Explicit empty config orders stay empty. Unreadable stores and unresolved credential realms remain unchanged with diagnostics; independent safe stores can still migrate.
-- Doctor reports nonempty `auth.order.<provider>` lists whose referenced profiles are all gone while compatible stored credentials exist. `doctor --fix` deletes only those stale overrides, restoring automatic per-agent credential selection; explicit empty orders, partially live lists, and orders without a compatible stored credential stay unchanged. If an active SQLite auth store is unreadable or malformed, doctor explains why it skipped this repair. Restart a running Gateway before rechecking auth status if its config reload mode does not apply the write automatically.
+- `--fix` changes old `codex/*` and `openai-codex/*` models and sign-ins to `openai/*`, and keeps your Codex sign-in. It also repairs renamed and retired model names.
+- A model that is missing from its provider's catalog can be a typing error. Check it with `openclaw models list`.
+- If `auth.order.<provider>` lists only profiles that no longer exist, and you have other credentials for that provider, `--fix` removes the list. Restart the Gateway if it does not reload config by itself.
+- Run `--fix` after an upgrade, before you resume old Claude sessions.
+
+For sign-in findings, see [Auth and browser findings](/cli/doctor/running#auth-and-browser-findings).
 
 ## Plugins and skills
 
-- Doctor preserves legacy shared plugin-runtime caches that another installation or profile may still use and removes only genuinely dangling plugin-runtime symlinks. It relinks the host `openclaw` package for managed npm plugins that declare it as a peer dependency. It also repairs missing downloadable plugins referenced by config (`plugins.entries`, configured channels, configured provider/search settings, configured agent runtimes). During package updates, doctor skips package-manager plugin repair until the package swap completes; rerun `openclaw doctor --fix` afterward if a configured plugin still needs recovery. If a download fails, doctor reports the install error and preserves the configured plugin entry for the next repair attempt.
-- Doctor repairs stale plugin config by removing missing plugin ids from `plugins.allow`/`plugins.deny`/`plugins.entries`, plus matching dangling channel config, heartbeat targets, and channel model overrides, when plugin discovery is healthy.
-- Doctor quarantines invalid plugin config by disabling the affected `plugins.entries.<id>` entry and removing its invalid `config` payload. Gateway startup already skips only that bad plugin so other plugins and channels keep running.
-- Doctor removes the retired `plugins.entries.codex.config.codexDynamicToolsProfile`; the Codex app-server always keeps Codex-native workspace tools native.
-- Doctor auto-migrates legacy flat Talk config (`talk.voiceId`, `talk.modelId`, and friends) into `talk.provider` + `talk.providers.<provider>`. Repeat `doctor --fix` runs no longer report/apply Talk normalization when the only difference is object key order.
-- Doctor includes a memory-search readiness check and can recommend `openclaw configure --section model` when embedding credentials are missing.
-- Doctor warns when no command owner is configured. The command owner is the human operator account allowed to run owner-only commands and approve dangerous actions. DM pairing only lets someone talk to the bot; if you approved a sender before first-owner bootstrap existed, set `commands.ownerAllowFrom` explicitly.
-- Doctor reports an info note when Codex-mode agents are configured and personal Codex CLI assets exist in the operator's Codex home. Local Codex app-server launches use isolated per-agent homes; install the Codex plugin first if needed, then use `openclaw migrate plan codex` to inventory assets that should be promoted deliberately.
-- Doctor warns when skills allowed for the default agent are unavailable in the current runtime environment (missing bins, env vars, config, or OS requirements). `doctor --fix` can disable those unavailable skills with `skills.entries.<skill>.enabled=false` and lists the changes without asking you to repeat the repair. Updater-driven repair leaves optional skill enablement unchanged. Install/configure the missing requirement instead if you want to keep the skill active.
+- **A bundled plugin's path is missing:** run `openclaw plugins install --bundled <id>`.
+- **A configured plugin is missing or outdated:** `--fix` installs missing plugins and updates official ones. Update other plugins yourself. Restart the Gateway if Doctor tells you to.
+- **A plugin is no longer available:** `--fix` removes it from your config, including its channel settings.
+- **A plugin has invalid settings:** `--fix` turns it off and removes its settings. Other plugins keep working.
+- **A plugin manifest is not UTF-8:** keep the original, convert a copy to UTF-8, and try again.
+- **Codex was turned on by OpenClaw 2026.9.3 or 2026.9.4:** if you did not want this, set `plugins.entries.codex.enabled` to `false` and remove `codex` from `plugins.allow`.
+- **Memory search has no credentials:** run `openclaw configure --section model`.
+- **You have Codex CLI files of your own:** OpenClaw does not use them. Run `openclaw migrate plan codex` to see what you can move.
+- **A skill is unavailable:** install what it needs, or let `--fix` turn it off. To turn it on again, run `openclaw config set skills.entries.<skill>.enabled true`.
 
 ## Sandbox
 
-- If sandbox mode is enabled but Docker is unavailable, doctor reports a high-signal warning with remediation (`install Docker` or `openclaw config set agents.defaults.sandbox.mode off`).
-- Doctor identifies per-agent `agents.entries.<id>.sandbox` Docker, browser, and prune overrides ignored under shared scope. It also warns when an agent's explicit primary model omits fallbacks and therefore disables the defaults' fallback chain; both diagnostics use canonical agent paths after legacy roster normalization.
-- If legacy sandbox registry files or shard directories are present (`~/.openclaw/sandbox/containers.json`, `~/.openclaw/sandbox/browsers.json`, `~/.openclaw/sandbox/containers/`, or `~/.openclaw/sandbox/browsers/`), doctor reports them; `--fix` migrates valid entries into SQLite and quarantines invalid legacy files.
+- **Docker is not available:** install it, or run `openclaw config set agents.defaults.sandbox.mode off`.
+- **The default Docker image is missing:** run `openclaw doctor --fix`.
+- **Codex tools fail on Ubuntu 24.04:** Doctor offers to [load an AppArmor profile](/plugins/codex-harness/approval-and-sandbox#linux-codex-tools-fail-before-the-command-starts). It does this only after you confirm.
+- **Sandbox settings of one agent are ignored:** with shared scope, `agents.entries.<id>.sandbox` Docker, browser, and prune settings have no effect.
+- **An agent has its own model but no fallbacks:** the default fallbacks do not apply to it. Add fallbacks to the agent if you want them.
+- **Old sandbox registry files:** `--fix` archives them. Check the archives for container names before you remove unused containers. See [legacy state migration](/cli/doctor/state-migrations).
 
 ## Secrets and channel credentials
 
-- If `gateway.auth.token`/`gateway.auth.password` are SecretRef-managed and unavailable in the current command path, doctor reports a read-only warning and does not write plaintext fallback credentials. For exec-backed SecretRefs, doctor skips execution unless `--allow-exec` is present.
-- If channel SecretRef inspection fails in a fix path, doctor continues and reports a warning instead of exiting early.
-- After state-directory migrations, doctor warns when enabled default Telegram or Discord accounts depend on env fallback and `TELEGRAM_BOT_TOKEN` or `DISCORD_BOT_TOKEN` is unavailable to the doctor process.
-- Telegram `allowFrom` username auto-resolution (`doctor --fix`) requires a resolvable Telegram token in the current command path. If token inspection is unavailable, doctor reports a warning and skips auto-resolution for that pass.
+- If a SecretRef for `gateway.auth.token` or `gateway.auth.password` cannot be read, Doctor warns and never writes the value in plain text.
+- If Telegram or Discord uses `TELEGRAM_BOT_TOKEN` or `DISCORD_BOT_TOKEN`, Doctor must have the same variable.
+- `--fix` can change Telegram usernames in `allowFrom` to IDs. It needs a working Telegram token for this.
+
+## Related
+
+- [Doctor CLI](/cli/doctor)
+- [Gateway doctor](/gateway/doctor)

@@ -1,4 +1,3 @@
-// Strict integer parsing is dependency-free so native Node TypeScript scripts can reuse it.
 export function parseStrictIntegerOption(params: {
   fallback: number;
   label: string;

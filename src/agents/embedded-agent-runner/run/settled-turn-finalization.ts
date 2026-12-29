@@ -1,22 +1,28 @@
 import {
+  getReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
   type ReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
-import {
-  SessionTranscriptWriterClaimReboundError,
-  withOwnedSessionTranscriptWrites,
-  type SessionTranscriptWriterFence,
-} from "../../../config/sessions/transcript-write-context.js";
+import type { SessionTranscriptWriterFence } from "../../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { appendAssistantMirrorMessageByIdentity } from "../../../plugin-sdk/session-transcript-runtime.js";
+import { captureModelCostPricing } from "../../../model-catalog/usage-pricing.js";
+import { estimateAggregateUsageCostAsync } from "../../../utils/usage-format.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
-import { resolveSettledTurnFinalizationText } from "../../harness/settled-turn-finalization-result.js";
-import type {
-  AgentHarness,
-  AgentHarnessSettledTurnFinalizationResult,
-} from "../../harness/types.js";
-import { resolveAgentRunSessionTarget } from "../../run-session-target.js";
+import {
+  buildAgentRunTerminalOutcome,
+  classifyAgentRunTerminalOutcome,
+} from "../../agent-run-terminal-outcome.js";
+import { runAgentHarnessSettledTurnFinalization } from "../../harness/selection.js";
+import type { AgentHarnessImplementation } from "../../harness/types.js";
+import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
+  observeReplyDelivery,
+  resolveReplyExpectation,
+} from "../../reply-completion.js";
+import { prepareSessionPlacementSandbox } from "../../session-placement-admission.js";
+import { withSessionManagerWriteAssertion } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -27,29 +33,32 @@ import {
   mergeAttemptRunStatsIntoAccumulator,
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
+import { resolveUncheckedFileChanges } from "./attempt-completion-check.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
+import { resolveRuntimeModelAttempt } from "./backend.js";
+import { normalizeAssistantUsageForContext, resolveLatestCallUsage } from "./helpers.js";
 import {
-  resolveRuntimeModelAttempt,
-  runEmbeddedSettledTurnFinalizationWithBackend,
-} from "./backend.js";
-import { resolveSettledToolBatchEvidence } from "./incomplete-turn-recovery.js";
+  isSettledTurnCutOffByLengthLimit,
+  resolveSettledTurnFinalizationRequest,
+  shouldTreatEmptyAssistantReplyAsSilent,
+} from "./incomplete-turn-recovery.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
+import { preparePlacementReplyMedia } from "./placement-reply-media.js";
+import { createCutOffSummaryNotice } from "./terminal-notices.js";
 import {
+  isEmbeddedRunTerminalTimeout,
   resolveEmbeddedRunAttemptTerminalOutcome,
   type EmbeddedRunTerminalState,
 } from "./terminal-outcome.js";
 import { prepareEmbeddedRunTerminal } from "./terminal-preparation.js";
-import { resolveSettledTurnFinalizationRequest } from "./terminal-resolution.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 type TerminalPreparationInput = Parameters<typeof prepareEmbeddedRunTerminal>[0];
 type CreateAttemptControls = ReturnType<
   typeof createEmbeddedRunLaneController
 >["createAttemptControls"];
 const MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS = 2;
-const SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT =
-  "The tool run finished, but no final summary was produced. I did not repeat any completed actions.";
 type TerminalPreparationBase = Omit<
   TerminalPreparationInput,
   | "attempt"
@@ -59,6 +68,101 @@ type TerminalPreparationBase = Omit<
   | "lastRunPromptUsage"
   | "terminalState"
 >;
+
+type SettledTurnFinalizationOptions = {
+  harness: AgentHarnessImplementation;
+  modelApi: string | undefined;
+  executionContract: string | undefined;
+  hasTerminalToolPresentation: boolean;
+};
+
+async function prepareSettledTurnFinalization(
+  input: TerminalPreparationInput,
+  options: SettledTurnFinalizationOptions,
+) {
+  const { attempt } = input;
+  let pricing: ReturnType<typeof captureModelCostPricing> | undefined;
+  const priceTerminalUsage = async (prepared: ReturnType<typeof prepareEmbeddedRunTerminal>) => {
+    const meta = prepared.agentMeta;
+    if (meta.costUsd !== undefined || meta.usage?.costStatus === "partial") {
+      return;
+    }
+    const costUsd = await estimateAggregateUsageCostAsync({
+      usage: meta.usage,
+      prepareCost: async () => {
+        pricing ??= captureModelCostPricing(input.runParams.config, input.runParams.agentDir);
+        return (await pricing).resolve(meta.provider, meta.model);
+      },
+    });
+    if (costUsd !== undefined) {
+      meta.costUsd = costUsd;
+      if (meta.usage) {
+        meta.usage.cost = { ...meta.usage.cost, total: costUsd };
+      }
+    } else if (meta.usage) {
+      delete meta.usage.cost;
+    }
+  };
+  const minimumAssistantMessageIndex = (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1;
+  const observeSourceDelivery = async () => {
+    let sourceReplyDeliveryState: TerminalPreparationInput["sourceReplyDeliveryState"];
+    const resolveFacts = input.runParams.resolveReplyDeliveryFacts;
+    const replyDeliveryState = await observeReplyDelivery(
+      resolveFacts
+        ? async (minimum) => {
+            const facts = await resolveFacts(minimum);
+            sourceReplyDeliveryState = facts.source;
+            return facts.terminal;
+          }
+        : input.runParams.resolveReplyDelivery,
+      minimumAssistantMessageIndex,
+      (error) =>
+        log.warn(
+          `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
+        ),
+    );
+    return {
+      replyDeliveryState,
+      sourceReplyDeliveryState: sourceReplyDeliveryState ?? replyDeliveryState,
+    };
+  };
+  const delivery = await observeSourceDelivery();
+  const prepared = prepareEmbeddedRunTerminal({
+    ...input,
+    ...delivery,
+  });
+  await priceTerminalUsage(prepared);
+  const prompt = resolveSettledTurnFinalizationRequest({
+    runParams: input.runParams,
+    attempt,
+    activeErrorContext: input.activeErrorContext,
+    modelApi: options.modelApi,
+    executionContract: options.executionContract,
+    payloadsWithToolMedia: prepared.payloadsWithToolMedia,
+    recoveredFinalAssistantPayloadsAfterPromptTimeout:
+      prepared.recoveredFinalAssistantPayloadsAfterPromptTimeout,
+    hasTerminalToolPresentation: options.hasTerminalToolPresentation,
+    terminalState: input.terminalState,
+    replyDeliveryState: prepared.replyDeliveryState,
+    settledTurnFinalizationAvailable:
+      !input.runParams.providerReviewAcknowledgment &&
+      typeof options.harness.finalizeSettledTurn === "function",
+  });
+  return { prepared, prompt, observeSourceDelivery, priceTerminalUsage };
+}
+
+export async function requestSettledTurnFinalizationContext(
+  input: TerminalPreparationInput,
+  options: SettledTurnFinalizationOptions,
+  captureContext: () => Promise<
+    EmbeddedRunAttemptWithReceiptEvidence["settledTurnFinalizationContext"]
+  >,
+): Promise<void> {
+  const { prompt } = await prepareSettledTurnFinalization(input, options);
+  if (prompt) {
+    input.attempt.settledTurnFinalizationContext = await captureContext();
+  }
+}
 
 export async function prepareTerminalWithSettledTurnFinalization(input: {
   initial: {
@@ -73,204 +177,181 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   terminalBase: TerminalPreparationBase;
   lastRunPromptUsage: TerminalPreparationInput["lastRunPromptUsage"];
   finalization: {
-    preparedAttempt: EmbeddedRunAttemptParams;
-    sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
+    preparedAttempt: NativeAwareEmbeddedRunAttemptParams;
+    sessionTarget?: NativeAwareEmbeddedRunAttemptParams["sessionTarget"];
     sessionWriterFence?: SessionTranscriptWriterFence;
-    harness: AgentHarness;
-    modelApi: Parameters<typeof resolveSettledTurnFinalizationRequest>[0]["modelApi"];
-    executionContract: Parameters<
-      typeof resolveSettledTurnFinalizationRequest
-    >[0]["executionContract"];
+    harness: AgentHarnessImplementation;
+    modelApi: string | undefined;
+    executionContract: string | undefined;
     hasTerminalToolPresentation: boolean;
     createAttemptControls: CreateAttemptControls;
     abortSignal: AbortSignal;
   };
 }) {
   const initial = input.initial;
+  const { preparedAttempt, sessionTarget, sessionWriterFence } = input.finalization;
+  const committedSessionTarget =
+    preparedAttempt.sessionTarget || sessionTarget || sessionWriterFence
+      ? { ...preparedAttempt.sessionTarget, ...sessionTarget, ...sessionWriterFence }
+      : undefined;
+  const finalizationParams = {
+    ...preparedAttempt,
+    sessionTarget: committedSessionTarget,
+    sessionId: committedSessionTarget?.sessionId ?? initial.sessionIdUsed,
+    sessionFile: initial.sessionFileUsed ?? preparedAttempt.sessionFile,
+  };
+  const sessionWriterDeliveryAuthority = resolveSessionWriterDeliveryAuthority(finalizationParams);
   let attempt = initial.attempt;
   let lastRunPromptUsage = input.lastRunPromptUsage;
-  let prepared = prepareEmbeddedRunTerminal({
-    ...input.terminalBase,
-    attempt,
-    currentAttemptCompletedAssistant: initial.currentAttemptCompletedAssistant,
-    sessionIdUsed: initial.sessionIdUsed,
-    sessionFileUsed: initial.sessionFileUsed,
+  const preparation = await prepareSettledTurnFinalization(
+    { ...input.terminalBase, ...initial, attempt, lastRunPromptUsage },
+    input.finalization,
+  );
+  let { prepared } = preparation;
+  const { observeSourceDelivery } = preparation;
+  const preserveInitial = (finalizationOutcome: "not-attempted" | "failed") => ({
+    ...initial,
+    prepared,
     lastRunPromptUsage,
-    terminalState: initial.terminalState,
+    finalizationOutcome,
   });
-  const prompt = resolveSettledTurnFinalizationRequest({
-    runParams: input.terminalBase.runParams,
-    attempt,
-    activeErrorContext: input.terminalBase.activeErrorContext,
-    modelApi: input.finalization.modelApi,
-    executionContract: input.finalization.executionContract,
-    payloadsWithToolMedia: prepared.payloadsWithToolMedia,
-    recoveredFinalAssistantPayloadsAfterPromptTimeout:
-      prepared.recoveredFinalAssistantPayloadsAfterPromptTimeout,
-    hasTerminalToolPresentation: input.finalization.hasTerminalToolPresentation,
-    terminalState: initial.terminalState,
-    settledTurnFinalizationAvailable:
-      typeof input.finalization.harness.finalizeSettledTurn === "function",
-  });
-  if (!prompt) {
-    return {
-      ...initial,
-      prepared,
-      lastRunPromptUsage,
-      finalizationOutcome: "not-attempted" as const,
-    };
+  if (!preparation.prompt) {
+    return preserveInitial("not-attempted");
   }
+  const notice = resolveUncheckedFileChanges(preparedAttempt)?.takeNotice(false);
+  const prompt = notice ? `${preparation.prompt}\n\n${notice}` : preparation.prompt;
   const assertFinalizationActive = resolveAdmittedRunActiveAssertion(
     input.finalization.preparedAttempt.admittedRunContext,
     input.finalization.abortSignal,
   );
   if (!assertFinalizationActive) {
-    throw new Error("admitted run authority is no longer active");
+    throw new Error("This agent run is no longer active. Start a new turn to retry.");
   }
-  const settledFailureSignal = prepared.failureSignal;
-  const settledTerminalToolFailure = prepared.terminalToolFailure;
-  const committedSessionTarget = resolveCommittedSessionTarget({
-    preparedAttempt: input.finalization.preparedAttempt,
-    sessionTarget: input.finalization.sessionTarget,
-    sessionWriterFence: input.finalization.sessionWriterFence,
-  });
-  const sessionWriterDeliveryAuthority = resolveSessionWriterDeliveryAuthority({
-    attempt: input.finalization.preparedAttempt,
-    sessionId: committedSessionTarget?.sessionId ?? initial.sessionIdUsed,
-    sessionTarget: committedSessionTarget,
-  });
-
   const runParams = input.terminalBase.runParams;
   const errorContext = input.terminalBase.activeErrorContext;
-  // A host summary cannot replace a tool failure. Keep its original warning
-  // when recovery produces no answer, including for silent helper runs.
-  const terminalFallbackAllowed =
-    input.finalization.preparedAttempt.silentExpected !== true && !initial.attempt.lastToolError;
+  const describeRun = () =>
+    `runId=${runParams.runId} sessionId=${runParams.sessionId} provider=${errorContext.provider}/${errorContext.model}`;
+  const preserveOriginalTerminal =
+    Boolean(initial.attempt.lastToolError) ||
+    isEmbeddedRunTerminalTimeout(initial.terminalState.outcome) ||
+    classifyAgentRunTerminalOutcome(initial.terminalState.outcome) === "failure";
   log.warn(
-    `settled post-tool turn lacked a final answer: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-      `provider=${errorContext.provider}/${errorContext.model} — running isolated finalization`,
+    `settled post-tool turn lacked a final answer: ${describeRun()} — running isolated finalization`,
   );
   let finalizationOutcome: "answered" | "empty" | "failed" = "failed";
+  let finalizerAnswered = false;
   try {
     let finalization: Awaited<ReturnType<typeof runPreparedSettledTurnFinalization>>;
     let finalizationAttempt = 0;
-    do {
+    for (;;) {
       finalizationAttempt += 1;
       assertFinalizationActive();
-      finalization = await runPreparedSettledTurnFinalization({
-        attempt: {
-          ...input.finalization.preparedAttempt,
-          // The first transcript append may have committed the writer after
-          // dispatch preparation. The summary must retain that original fence.
-          ...(committedSessionTarget ? { sessionTarget: committedSessionTarget } : {}),
-          sessionId: committedSessionTarget?.sessionId ?? initial.sessionIdUsed,
-          sessionFile: initial.sessionFileUsed ?? input.finalization.preparedAttempt.sessionFile,
-        },
-        settledAttempt: initial.attempt,
-        harness: input.finalization.harness,
-        prompt,
-        createAttemptControls: input.finalization.createAttemptControls,
-        abortSignal: input.finalization.abortSignal,
-      });
+      const runFinalization = () =>
+        runPreparedSettledTurnFinalization({
+          attempt: finalizationParams,
+          settledAttempt: initial.attempt,
+          harness: input.finalization.harness,
+          prompt,
+          createAttemptControls: input.finalization.createAttemptControls,
+          abortSignal: input.finalization.abortSignal,
+        });
+      finalization = finalizationParams.sessionManager
+        ? await withSessionManagerWriteAssertion(
+            finalizationParams.sessionManager,
+            assertFinalizationActive,
+            runFinalization,
+          )
+        : await runFinalization();
       assertFinalizationActive();
+      finalizerAnswered = finalization.outcome === "answered";
       attempt = finalization.attempt;
       mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, attempt.attemptUsage);
       mergeAttemptRunStatsIntoAccumulator(input.terminalBase.usageAccumulator, attempt);
-      lastRunPromptUsage = attempt.attemptUsage ?? lastRunPromptUsage;
+      lastRunPromptUsage = resolveLatestCallUsage({
+        currentAttemptCandidates: [
+          attempt.attemptUsage?.contextUsage ? attempt.attemptUsage : undefined,
+          normalizeAssistantUsageForContext(attempt.currentAttemptCompletedAssistant),
+        ],
+        carriedUsage: lastRunPromptUsage,
+        transcriptFallback: undefined,
+      }).latest;
       if (
         finalization.outcome === "empty" &&
-        finalizationAttempt < MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS
+        shouldTreatEmptyAssistantReplyAsSilent({
+          terminalReplyExpectation: resolveReplyExpectation(runParams),
+          payloadCount: 0,
+          aborted: input.finalization.abortSignal.aborted,
+          timedOut: isEmbeddedRunTerminalTimeout(initial.terminalState.outcome),
+          attempt,
+        })
       ) {
-        log.warn(
-          `settled-turn finalization completed without a visible answer: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-            `provider=${errorContext.provider}/${errorContext.model} — retrying ${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS - 1} with tools disabled`,
-        );
+        if (!preserveOriginalTerminal) {
+          finalization.outcome = "answered";
+        }
+        break;
       }
-    } while (
-      finalization.outcome === "empty" &&
-      finalizationAttempt < MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS
-    );
+      if (
+        finalization.outcome !== "empty" ||
+        finalizationAttempt >= MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS
+      ) {
+        break;
+      }
+      log.warn(
+        `settled-turn finalization completed without a visible answer: ${describeRun()} — retrying ${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS - 1} with tools disabled`,
+      );
+    }
     finalizationOutcome = finalization.outcome;
     if (finalization.outcome === "empty") {
       log.warn(
-        `settled-turn finalization completed without a visible answer: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-          `provider=${errorContext.provider}/${errorContext.model} attempts=${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS} — ${terminalFallbackAllowed ? "using terminal fallback reply" : "preserving original failure"}`,
+        `settled-turn finalization completed without a visible answer: ${describeRun()} attempts=${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS} — preserving failed recovery`,
       );
     }
   } catch (error) {
     if (input.finalization.abortSignal.aborted) {
       log.warn(
-        `settled-turn finalization was cancelled: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-          `provider=${errorContext.provider}/${errorContext.model} error=${formatErrorMessage(error)} — preserving cancellation`,
+        `settled-turn finalization was cancelled: ${describeRun()} error=${formatErrorMessage(error)} — preserving cancellation`,
       );
-      return {
-        ...initial,
-        prepared,
-        lastRunPromptUsage,
-        finalizationOutcome: "failed" as const,
-      };
+      return preserveInitial("failed");
     }
+    assertFinalizationActive();
     log.warn(
-      `settled-turn finalization failed: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-        `provider=${errorContext.provider}/${errorContext.model} error=${formatErrorMessage(error)} — ${terminalFallbackAllowed ? "using terminal fallback reply" : "preserving original failure"}`,
+      `settled-turn finalization failed: ${describeRun()} error=${formatErrorMessage(error)} — preserving failed recovery`,
     );
   }
   if (finalizationOutcome !== "answered" && input.finalization.abortSignal.aborted) {
     log.warn(
-      `settled-turn finalization was cancelled before terminal delivery: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-        `provider=${errorContext.provider}/${errorContext.model} — preserving cancellation`,
+      `settled-turn finalization was cancelled before terminal delivery: ${describeRun()} — preserving cancellation`,
     );
-    return {
-      ...initial,
-      prepared,
-      lastRunPromptUsage,
-      finalizationOutcome: "failed" as const,
-    };
+    return preserveInitial("failed");
   }
-  if (finalizationOutcome !== "answered" && terminalFallbackAllowed) {
-    const transcriptIdempotencyKey = await persistSettledToolFallbackTranscript({
-      attempt: input.finalization.preparedAttempt,
-      abortSignal: input.finalization.abortSignal,
-      assertActive: assertFinalizationActive,
-      sessionId: committedSessionTarget?.sessionId ?? initial.sessionIdUsed,
-      sessionTarget: committedSessionTarget,
-    });
-    if (input.finalization.abortSignal.aborted) {
-      log.warn(
-        `settled-turn fallback was cancelled during transcript persistence: runId=${runParams.runId} sessionId=${runParams.sessionId} ` +
-          `provider=${errorContext.provider}/${errorContext.model} — preserving cancellation`,
-      );
-      return {
-        ...initial,
-        prepared,
-        lastRunPromptUsage,
-        finalizationOutcome: "failed" as const,
-      };
-    }
-    attempt = buildSettledToolFallbackAttemptResult({
-      settledAttempt: initial.attempt,
-      sourceAttempt: attempt,
-      prompt,
-      agentHarnessId: input.finalization.preparedAttempt.agentHarnessId,
-      runtimePlan: input.finalization.preparedAttempt.runtimePlan,
-      transcriptIdempotencyKey,
-    });
-  }
-  // Only an actual recovery replaces a failed tool turn's terminal ownership.
+
+  const recoveredLengthStop =
+    finalizerAnswered &&
+    finalizationOutcome === "answered" &&
+    initial.terminalState.outcome.stopReason === "length";
   const completion =
-    finalizationOutcome !== "answered" && initial.attempt.lastToolError
+    finalizationOutcome !== "answered" && preserveOriginalTerminal
       ? initial
       : {
           attempt,
           attemptAssistant: attempt.currentAttemptAssistant,
           currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
-          terminalState: {
-            outcome: resolveEmbeddedRunAttemptTerminalOutcome({
-              attempt,
-              assistant: attempt.currentAttemptAssistant,
-            }),
-            signalOwnedInterruption: false,
-          },
+          terminalState:
+            finalizationOutcome !== "answered"
+              ? initial.terminalState
+              : {
+                  outcome: recoveredLengthStop
+                    ? buildAgentRunTerminalOutcome({
+                        ...initial.terminalState.outcome,
+                        status: "error",
+                        error: CUT_OFF_SUMMARY_NOTICE_TEXT,
+                      })
+                    : resolveEmbeddedRunAttemptTerminalOutcome({
+                        attempt,
+                        assistant: attempt.currentAttemptAssistant,
+                      }),
+                  signalOwnedInterruption: false,
+                },
           attemptCompactionCount: 0,
           sessionIdUsed: attempt.sessionIdUsed,
           sessionFileUsed: attempt.sessionFileUsed,
@@ -278,50 +359,71 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   const finalizedPrepared = prepareEmbeddedRunTerminal({
     ...input.terminalBase,
     ...completion,
+    ...(await observeSourceDelivery()),
     lastRunPromptUsage,
   });
-  // Only a real finalizer answer may cross source-reply suppression. The
-  // synthetic fallback remains a private diagnostic on message-tool-only runs.
+  await preparation.priceTerminalUsage(finalizedPrepared);
+  if (
+    finalizationOutcome === "answered" &&
+    finalizedPrepared.payloadsWithToolMedia?.length &&
+    isSettledTurnCutOffByLengthLimit(initial.attempt)
+  ) {
+    finalizedPrepared.payloadsWithToolMedia.push(createCutOffSummaryNotice());
+  }
   finalizedPrepared.payloadsWithToolMedia?.forEach((payload) => {
-    if (finalizationOutcome === "answered") {
+    if (
+      finalizationOutcome === "answered" &&
+      getReplyPayloadMetadata(payload)?.precedingInputAnswer !== true
+    ) {
       markReplyPayloadForSourceSuppressionDelivery(payload);
     }
     if (sessionWriterDeliveryAuthority) {
       setReplyPayloadMetadata(payload, { sessionWriterDeliveryAuthority });
     }
   });
-  // A failure-honest final answer cannot turn a settled cron denial into success.
   prepared = {
     ...finalizedPrepared,
-    // Do not offer the private diagnostic to stranded-reply recovery as an
-    // undelivered model answer. Automatic-delivery callers retain their fallback.
+    payloadsWithToolMedia:
+      finalizedPrepared.sourceReplyDeliveryState === "missing"
+        ? finalizedPrepared.payloadsWithToolMedia
+        : finalizedPrepared.payloadsWithToolMedia?.filter(
+            (payload) =>
+              getReplyPayloadMetadata(payload)?.precedingInputAnswer === true ||
+              !isReplyPayloadTerminalContent(payload),
+          ),
     ...(finalizationOutcome !== "answered" &&
     runParams.sourceReplyDeliveryMode === "message_tool_only"
-      ? { finalAssistantVisibleText: "", finalAssistantRawText: "" }
+      ? {
+          finalAssistantVisibleText: "",
+          finalAssistantRawText: "",
+          finalAssistantMessageRawText: "",
+        }
       : {}),
-    failureSignal: settledFailureSignal,
-    terminalToolFailure: settledTerminalToolFailure,
+    attemptToolSummary: prepared.attemptToolSummary,
+    runToolSummary: prepared.runToolSummary,
+    failureSignal: prepared.failureSignal,
+    terminalToolFailure: prepared.terminalToolFailure,
   };
+  if (finalizerAnswered && finalizationOutcome === "answered") {
+    assertFinalizationActive();
+    if (!recoveredLengthStop) {
+      runParams.onAttemptTerminalReplaced?.();
+    }
+  }
   return {
     ...completion,
     prepared,
     lastRunPromptUsage,
     finalizationOutcome:
-      completion === initial
-        ? ("failed" as const)
-        : finalizationOutcome === "empty"
-          ? ("completed-empty" as const)
-          : finalizationOutcome,
+      finalizationOutcome === "answered" ? ("answered" as const) : ("failed" as const),
   };
 }
 
-function resolveSessionWriterDeliveryAuthority(input: {
-  attempt: EmbeddedRunAttemptParams;
-  sessionId: string;
-  sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
-}): ReplyPayloadMetadata["sessionWriterDeliveryAuthority"] {
-  const target = input.sessionTarget ?? input.attempt.sessionTarget;
-  const sessionKey = target?.sessionKey ?? input.attempt.sessionKey;
+function resolveSessionWriterDeliveryAuthority(
+  attempt: NativeAwareEmbeddedRunAttemptParams,
+): ReplyPayloadMetadata["sessionWriterDeliveryAuthority"] {
+  const target = attempt.sessionTarget;
+  const sessionKey = target?.sessionKey ?? attempt.sessionKey;
   const expectedLifecycleRevision = target?.expectedLifecycleRevision;
   const expectedWriterRunId = target?.expectedWriterRunId;
   if (
@@ -331,10 +433,8 @@ function resolveSessionWriterDeliveryAuthority(input: {
     return undefined;
   }
   return {
-    ...(target?.agentId || input.attempt.agentId
-      ? { agentId: target?.agentId ?? input.attempt.agentId }
-      : {}),
-    expectedSessionId: input.sessionId,
+    ...(target?.agentId || attempt.agentId ? { agentId: target?.agentId ?? attempt.agentId } : {}),
+    expectedSessionId: attempt.sessionId,
     ...(expectedLifecycleRevision !== undefined ? { expectedLifecycleRevision } : {}),
     ...(expectedWriterRunId !== undefined ? { expectedWriterRunId } : {}),
     sessionKey,
@@ -342,32 +442,14 @@ function resolveSessionWriterDeliveryAuthority(input: {
   };
 }
 
-function resolveCommittedSessionTarget(input: {
-  preparedAttempt: EmbeddedRunAttemptParams;
-  sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
-  sessionWriterFence?: SessionTranscriptWriterFence;
-}): EmbeddedRunAttemptParams["sessionTarget"] {
-  const preparedTarget = input.preparedAttempt.sessionTarget;
-  if (!preparedTarget && !input.sessionTarget && !input.sessionWriterFence) {
-    return undefined;
-  }
-  return {
-    ...preparedTarget,
-    ...input.sessionTarget,
-    ...input.sessionWriterFence,
-  };
-}
-
 async function runPreparedSettledTurnFinalization(input: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: NativeAwareEmbeddedRunAttemptParams;
   settledAttempt: EmbeddedRunAttemptWithReceiptEvidence;
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   prompt: string;
   createAttemptControls: CreateAttemptControls;
   abortSignal: AbortSignal;
 }): Promise<{ outcome: "answered" | "empty"; attempt: EmbeddedRunAttemptWithReceiptEvidence }> {
-  // The original attempt is closed. Each tool-free retry owns its own deadline
-  // and Stop callbacks, while queue cancellation remains authoritative throughout.
   const controls = input.createAttemptControls({
     admittedRunContext: input.attempt.admittedRunContext,
     abortSignal: input.abortSignal,
@@ -377,18 +459,18 @@ async function runPreparedSettledTurnFinalization(input: {
     }),
   });
   try {
-    // The original attempt scope has closed. Rebind this same admitted child,
-    // rather than retaining the launching parent's expired tool registration.
     const callerIdentity = createAdmittedGatewayToolCallerIdentity({
       admittedRunContext: input.attempt.admittedRunContext,
       agentId: input.attempt.agentId,
       sessionKey: input.attempt.sessionKey,
+      runtimePolicySessionKey: input.attempt.sandboxSessionKey,
     });
     const finalization = await withGatewayToolCallerIdentity(callerIdentity, () =>
-      runEmbeddedSettledTurnFinalizationWithBackend(
+      runAgentHarnessSettledTurnFinalization(
         {
           ...input.attempt,
           abortSignal: controls.abortSignal,
+          bindWatchdogAttempt: controls.bindWatchdogAttempt,
           onAttemptDeadlineChanged: controls.onAttemptDeadlineChanged,
           onAttemptTimeout: controls.onAttemptTimeout,
           onAttemptAbort: controls.onAttemptAbort,
@@ -404,204 +486,80 @@ async function runPreparedSettledTurnFinalization(input: {
         input.harness,
       ),
     );
-    return {
-      outcome: finalization.outcome,
-      attempt: buildSettledTurnFinalizationAttemptResult({
-        outcome: finalization.outcome,
-        result: finalization.result,
-        settledAttempt: input.settledAttempt,
-        prompt: input.prompt,
-        agentHarnessId: input.attempt.agentHarnessId,
-        runtimePlan: input.attempt.runtimePlan,
-      }),
+    const { outcome, result } = finalization;
+    const { settledAttempt, prompt } = input;
+    const { agentHarnessId, runtimePlan } = input.attempt;
+    const { preparedTerminalReply } = result;
+    const precedingSegments = settledAttempt.answerSegments;
+    const precedingTextEnd = precedingSegments?.at(-1)?.textEnd ?? 0;
+    const precedingAssistantTexts =
+      precedingTextEnd > 0 ? settledAttempt.assistantTexts.slice(0, precedingTextEnd) : [];
+    const attempt: EmbeddedRunAttemptWithReceiptEvidence = {
+      terminal: { kind: "ok" },
+      preparedTerminalReply,
+      sessionIdUsed: settledAttempt.sessionIdUsed,
+      sessionFileUsed: settledAttempt.sessionFileUsed,
+      ...(agentHarnessId ? { agentHarnessId } : {}),
+      modelAttempt: resolveRuntimeModelAttempt(runtimePlan),
+      ...(settledAttempt.runtimeModelSelection
+        ? { runtimeModelSelection: settledAttempt.runtimeModelSelection }
+        : {}),
+      contextTokens: settledAttempt.contextTokens,
+      contextTokensSource: settledAttempt.contextTokensSource,
+      authBindingFingerprint: settledAttempt.authBindingFingerprint,
+      runtimeArtifact: settledAttempt.runtimeArtifact,
+      systemPromptReport: settledAttempt.systemPromptReport,
+      finalPromptText: prompt,
+      ...copyAttemptDeliveryState(settledAttempt),
+      ...(precedingSegments?.length ? { answerSegments: precedingSegments } : {}),
+      messagesSnapshot: [...settledAttempt.messagesSnapshot, result.assistant],
+      assistantTexts: [
+        ...precedingAssistantTexts,
+        ...(preparedTerminalReply.text ? [preparedTerminalReply.text] : []),
+      ],
+      assistantTranscriptOwned: result.assistantTranscriptOwned,
+      assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey,
+      lastAssistantTextMessageIndex: result.assistantMessageIndex,
+      lastAssistant: result.assistant,
+      currentAttemptAssistant: result.assistant,
+      currentAttemptCompletedAssistant: result.assistant,
+      toolMetas: settledAttempt.toolMetas,
+      lastToolError: settledAttempt.lastToolError,
+      successfulNestedToolNames: settledAttempt.successfulNestedToolNames,
+      hasToolMediaBlockReply: false,
+      cloudCodeAssistFormatError: false,
+      attemptUsage: result.usage,
+      codeModeEngaged: settledAttempt.codeModeEngaged,
+      assistantTurns: 1,
+      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+      itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
+      diagnosticTrace: result.diagnosticTrace,
     };
+    const placed = input.attempt.nativePlacementSandbox;
+    if (placed && input.attempt.agentId) {
+      using placement = await prepareSessionPlacementSandbox({
+        agentId: input.attempt.agentId,
+        config: input.attempt.config,
+        sessionId: input.attempt.sessionId,
+        sessionKey: input.attempt.sessionKey,
+        workspaceDir: placed.workspaceDir,
+        nativeTools: true,
+      });
+      await preparePlacementReplyMedia({
+        attempt: input.attempt,
+        config: input.attempt.config,
+        result: attempt,
+        sandbox: placement.sandbox,
+        assertCurrent: () => {
+          placement.assertCurrent();
+          controls.abortSignal.throwIfAborted();
+        },
+        signal: controls.abortSignal,
+      });
+    }
+    return { outcome, attempt };
   } finally {
     controls.close();
-  }
-}
-
-function buildSettledTurnFinalizationAttemptResult(input: {
-  outcome: "answered" | "empty";
-  result: AgentHarnessSettledTurnFinalizationResult;
-  settledAttempt: EmbeddedRunAttemptWithReceiptEvidence;
-  prompt: string;
-  agentHarnessId?: string;
-  runtimePlan?: EmbeddedRunAttemptParams["runtimePlan"];
-}): EmbeddedRunAttemptWithReceiptEvidence {
-  const { result, settledAttempt } = input;
-  const text = input.outcome === "empty" ? "" : resolveSettledTurnFinalizationText(result);
-  // Finalization replaces terminal ownership, not host-private facts from settled tools.
-  // Its response model does not replace the original runtime-owned selection.
-  // Replay, abort, and lifecycle state remain finalizer-local.
-  return {
-    terminal: { kind: "ok" },
-    sessionIdUsed: settledAttempt.sessionIdUsed,
-    sessionFileUsed: settledAttempt.sessionFileUsed,
-    ...(input.agentHarnessId ? { agentHarnessId: input.agentHarnessId } : {}),
-    modelAttempt: resolveRuntimeModelAttempt(input.runtimePlan),
-    ...(settledAttempt.runtimeModelSelection
-      ? { runtimeModelSelection: settledAttempt.runtimeModelSelection }
-      : {}),
-    contextTokens: settledAttempt.contextTokens,
-    contextTokensSource: settledAttempt.contextTokensSource,
-    authBindingFingerprint: settledAttempt.authBindingFingerprint,
-    runtimeArtifact: settledAttempt.runtimeArtifact,
-    systemPromptReport: settledAttempt.systemPromptReport,
-    finalPromptText: input.prompt,
-    ...copyAttemptDeliveryState(settledAttempt),
-    messagesSnapshot: [...settledAttempt.messagesSnapshot, result.assistant],
-    assistantTexts: [text],
-    assistantTranscriptOwned: result.assistantTranscriptOwned,
-    assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey,
-    lastAssistantTextMessageIndex: result.assistantMessageIndex,
-    lastAssistant: result.assistant,
-    currentAttemptAssistant: result.assistant,
-    currentAttemptCompletedAssistant: result.assistant,
-    toolMetas: settledAttempt.toolMetas,
-    successfulNestedToolNames: settledAttempt.successfulNestedToolNames,
-    hasToolMediaBlockReply: false,
-    cloudCodeAssistFormatError: false,
-    attemptUsage: result.usage,
-    codeModeEngaged: settledAttempt.codeModeEngaged,
-    assistantTurns: 1,
-    replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-    currentAttemptReplayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-    itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
-    diagnosticTrace: result.diagnosticTrace,
-  };
-}
-
-function buildSettledToolFallbackAttemptResult(input: {
-  settledAttempt: EmbeddedRunAttemptWithReceiptEvidence;
-  sourceAttempt: EmbeddedRunAttemptWithReceiptEvidence;
-  prompt: string;
-  agentHarnessId?: string;
-  runtimePlan?: EmbeddedRunAttemptParams["runtimePlan"];
-  transcriptIdempotencyKey?: string;
-}): EmbeddedRunAttemptWithReceiptEvidence {
-  // Command-only harnesses retain assistant identity in the settled tool batch,
-  // even when neither visible-assistant field exists.
-  const sourceAssistant =
-    input.sourceAttempt.currentAttemptAssistant ??
-    input.sourceAttempt.lastAssistant ??
-    input.settledAttempt.currentAttemptAssistant ??
-    input.settledAttempt.lastAssistant ??
-    resolveSettledToolBatchEvidence(input.settledAttempt).assistant;
-  if (!sourceAssistant) {
-    throw new Error("Settled-turn fallback has no assistant identity");
-  }
-  const assistant = {
-    ...sourceAssistant,
-    content: [{ type: "text" as const, text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT }],
-    openclawDelivery: undefined,
-    stopReason: "stop" as const,
-    errorMessage: undefined,
-    errorCode: undefined,
-    errorType: undefined,
-    errorBody: undefined,
-    timestamp: Date.now(),
-  };
-  return buildSettledTurnFinalizationAttemptResult({
-    outcome: "answered",
-    result: {
-      assistant,
-      usage: input.sourceAttempt.attemptUsage,
-      diagnosticTrace: input.sourceAttempt.diagnosticTrace,
-      ...(input.transcriptIdempotencyKey
-        ? {
-            assistantTranscriptOwned: true,
-            assistantTranscriptIdempotencyKey: input.transcriptIdempotencyKey,
-          }
-        : {}),
-    },
-    settledAttempt: input.settledAttempt,
-    prompt: input.prompt,
-    agentHarnessId: input.agentHarnessId,
-    runtimePlan: input.runtimePlan,
-  });
-}
-
-async function persistSettledToolFallbackTranscript(input: {
-  attempt: EmbeddedRunAttemptParams;
-  abortSignal: AbortSignal;
-  assertActive: () => void;
-  sessionId: string;
-  sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
-}): Promise<string | undefined> {
-  input.assertActive();
-  const target = input.sessionTarget ?? input.attempt.sessionTarget;
-  const sessionKey = target?.sessionKey ?? input.attempt.sessionKey;
-  const hasWriterFence =
-    target?.expectedLifecycleRevision !== undefined || target?.expectedWriterRunId !== undefined;
-  if (!sessionKey) {
-    if (hasWriterFence) {
-      throw new SessionTranscriptWriterClaimReboundError();
-    }
-    return undefined;
-  }
-  const idempotencyKey = `${input.attempt.runId}:settled-finalization-fallback`;
-  try {
-    const resolvedTarget = await resolveAgentRunSessionTarget({
-      agentId: target?.agentId ?? input.attempt.agentId,
-      config: input.attempt.config,
-      missingSessionKey: "resolve-existing",
-      sessionId: input.sessionId,
-      sessionKey,
-      sessionTarget: target,
-    });
-    if (input.abortSignal.aborted) {
-      return undefined;
-    }
-    input.assertActive();
-    const fencedTarget = {
-      ...resolvedTarget,
-      sessionId: input.sessionId,
-      expectedLifecycleRevision: target?.expectedLifecycleRevision,
-      expectedWriterRunId: target?.expectedWriterRunId,
-    };
-    // A completed parent is irrelevant, but this child must still own the
-    // fallback at the synchronous commit edge, including after queued writes.
-    const result = await withOwnedSessionTranscriptWrites(
-      {
-        sessionTarget: fencedTarget,
-        assertCommitAllowed: input.assertActive,
-        withTranscriptWrite: async (write) => await write(),
-      },
-      () =>
-        appendAssistantMirrorMessageByIdentity({
-          ...fencedTarget,
-          config: input.attempt.config,
-          idempotencyKey,
-          signal: input.abortSignal,
-          text: SETTLED_TOOL_FINALIZATION_FALLBACK_TEXT,
-        }),
-    );
-    if (input.abortSignal.aborted) {
-      return undefined;
-    }
-    input.assertActive();
-    if (!result.ok) {
-      if (hasWriterFence || result.code === "session-rebound") {
-        throw new SessionTranscriptWriterClaimReboundError();
-      }
-      log.warn(
-        `settled-turn fallback transcript append skipped: runId=${input.attempt.runId} sessionId=${input.sessionId} reason=${result.reason}`,
-      );
-      return undefined;
-    }
-    return idempotencyKey;
-  } catch (error) {
-    // The caller preserves queue cancellation instead of synthesizing a reply.
-    if (input.abortSignal.aborted) {
-      return undefined;
-    }
-    input.assertActive();
-    if (error instanceof SessionTranscriptWriterClaimReboundError) {
-      throw error;
-    }
-    log.warn(
-      `settled-turn fallback transcript append failed: runId=${input.attempt.runId} sessionId=${input.sessionId} error=${formatErrorMessage(error)}`,
-    );
-    return undefined;
   }
 }

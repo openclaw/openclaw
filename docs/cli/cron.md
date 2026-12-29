@@ -8,24 +8,24 @@ title: "Automations (cron)"
 
 # `openclaw automations`
 
-Manage automation jobs for the Gateway scheduler. The command registers as `openclaw cron` with `openclaw automations` as an alias. Every subcommand below works with either spelling.
+Create, run, and inspect scheduled jobs. `openclaw cron` is the same command. For concepts and guides, see [Automations](/automation/cron-jobs).
 
-<Tip>
-Run `openclaw automations --help` for the full command surface. See [Automations](/automation/cron-jobs) for the conceptual guide.
-</Tip>
+The Gateway must be running. All subcommands accept the usual connection flags, such as `--token` and either `--port <port>` or `--url <url>`.
 
-<Note>
-All automation mutations (`add`/`create`, `edit`, `remove`, `run`) require `operator.admin`. Command-payload runs execute directly in the Gateway process, not as an agent `tools.exec` tool call. `tools.exec.*` and exec approvals still govern model-visible exec tools.
-</Note>
+## Permissions
 
-Every automation subcommand accepts the shared Gateway connection options. Use
-`--port <port>` for a Gateway on a non-default local port, or `--url <url>` for
-an explicit WebSocket URL. Do not combine them. Connection options such as
-`--port`, `--url`, and `--token` may appear before or after the subcommand.
+| Action                                                           | Needs                                  |
+| ---------------------------------------------------------------- | -------------------------------------- |
+| Edit, pause, resume, run, or delete your own jobs                | `operator.write` as the verified owner |
+| Create jobs, or manage other people's jobs                       | `operator.admin`                       |
+| Change, enable, or run command, on-exit, and Gateway stream jobs | `operator.admin`                       |
+| Use `scratch` from the CLI                                       | `operator.admin`                       |
+
+A shared profile does not prove that you own a job. See [Operator scopes](/gateway/operator-scopes#automations).
 
 ## Create jobs quickly
 
-`openclaw automations create` is an alias for `openclaw automations add`. For new jobs, put the schedule first and the prompt second:
+Put the schedule first and the prompt second. `create` and `add` are the same.
 
 ```bash
 openclaw automations create "0 7 * * *" \
@@ -34,13 +34,7 @@ openclaw automations create "0 7 * * *" \
   --agent ops
 ```
 
-For agent or command jobs, `--timeout-seconds` accepts non-negative whole seconds.
-Set `--timeout-seconds 0` on `add`/`create` or `edit` to disable the scheduler's
-wall-clock ceiling. Omitting the flag on creation keeps the default timeout;
-omitting it on edit leaves the stored timeout unchanged. Agent/provider timeouts,
-startup watchdogs, and command-runner limits still apply.
-
-Use `--webhook <url>` when the job should POST the finished payload instead of delivering to a chat target:
+Send the result to a webhook instead of a chat:
 
 ```bash
 openclaw automations create "0 18 * * 1-5" \
@@ -49,11 +43,11 @@ openclaw automations create "0 18 * * 1-5" \
   --webhook "https://example.invalid/openclaw/cron"
 ```
 
-Use `--command` for deterministic shell-style jobs that run inside the OpenClaw scheduler without starting an isolated agent/model run:
+Run a shell command without a model:
 
 ```bash
 openclaw automations create "*/15 * * * *" \
-  --name "Queue depth probe" \
+  --name "Queue depth check" \
   --command "scripts/check-queue.sh" \
   --command-cwd "/srv/app" \
   --announce \
@@ -61,278 +55,245 @@ openclaw automations create "*/15 * * * *" \
   --to "-1001234567890"
 ```
 
-`--command <shell>` stores `argv: ["sh", "-lc", <shell>]`. Use `--command-argv '["node","scripts/report.mjs"]'` for exact argv execution. Command jobs capture stdout/stderr, record normal run history, and route output through the same `announce`, `webhook`, or `none` delivery modes as isolated jobs. A command that prints only `NO_REPLY` is suppressed.
+Set `--agent` for agent and script jobs. Without it, the job belongs to the agent in `--session-key`, then to the default agent. If there is neither, creation fails.
 
-Use `--display-name <name>` when the list and detail views should show a
-human-readable label distinct from the automation's stable name. Set or update
-that label with `automations add|edit --display-name`. Use
-`automations edit <job-id> --clear-display-name` to remove the label and restore
-the stable name in list and detail views. The set and clear options cannot be
-combined.
+### What the job does
+
+Choose one:
+
+| Flag                    | Job                                                                                |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| `--message <text>`      | Agent turn. Same as the prompt in second position.                                 |
+| `--command <shell>`     | Shell command on the Gateway host. Windows uses `cmd.exe` syntax, such as `%VAR%`. |
+| `--command-argv <json>` | Command without a shell, such as `'["node","scripts/report.mjs"]'`.                |
+| `--script <path>`       | [Script](/automation/cron-jobs/payloads#script-payloads). `-` reads stdin.         |
+| `--system-event <text>` | Event for the main session.                                                        |
+
+Options for command jobs: `--command-cwd <path>`, `--command-env KEY=VALUE`, `--command-input <text>`, `--no-output-timeout-seconds <n>`, and `--output-max-bytes <n>`. Exit code 0 is a success; anything else is an error.
+
+`--timeout-seconds <n>` limits agent and command jobs. `0` removes the scheduler's limit, but model and command limits still apply. Script jobs use `--script-timeout-seconds`.
+
+If a Windows job fails with `spawn sh ENOENT`, save it again with `openclaw cron edit <job-id> --command <shell>`.
+
+`--display-name <name>` sets the label in lists. `edit --clear-display-name` removes it.
 
 ## Schedule types
 
-As an alternative to positional creation syntax, `automations add|create`
-accepts one of these schedule flags. `automations edit` uses the same flags
-to replace a job's schedule:
+In first position, use a cron expression or `every <duration>`, such as `"every 10m"`. Phrases such as `"every day at 9am"` do not work; use `"0 9 * * *"`.
 
-- `--at <when>` schedules one run from an ISO timestamp or a duration such
-  as `20m`. Offset-less timestamps use UTC unless `--tz <iana>` is supplied.
-- `--every <duration>` sets a recurring interval such as `10m`, `1h`, or
-  `1d`.
-- `--cron <expression>` sets a five- or six-field cron schedule. Use
-  `--tz <iana>` for the evaluation timezone, `--exact` to disable staggering,
-  or `--stagger <duration>` to set a stagger window.
-- `--on-exit <shell>` starts a watched command and fires the job once when it
-  exits. `--on-exit-cwd <path>` sets that command's working directory and
-  requires `--on-exit`.
-- `--stream-command <json>` takes a nonempty JSON array of nonempty strings as the
-  arguments for a supervised long-lived command and fires the job from its
-  batched output. `--stream-cwd <path>` sets the source's working directory.
-  `--stream-mode line|match` selects every line or only matching lines.
-  Match mode requires `--stream-match <regex>`, which is invalid in line mode.
-  `--stream-batch-ms <n>` sets the quiet-window delay in milliseconds, and
-  `--stream-max-batch-bytes <n>` sets the maximum UTF-8 bytes per batch.
+Or use one of these flags. `edit` accepts the same flags.
 
-`--tz` applies to cron schedules and offset-less `--at` timestamps, while
-`--exact` and `--stagger` apply only to cron schedules. None of these three
-flags is valid with exit or stream schedules. See
-[Automation schedules](/automation/cron-jobs/schedules#schedule-types) for stream lifecycle,
-batching limits, and trigger details.
+| Flag                      | Schedule                                                                                                                                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--at <when>`             | Once, at an ISO time or after a duration such as `20m`. Times without an offset are UTC unless you add `--tz`.                                                                                                 |
+| `--every <duration>`      | Repeated, such as `10m`, `1h`, or `1d`.                                                                                                                                                                        |
+| `--cron <expression>`     | Cron with five or six fields. Options: `--tz <iana>`, `--exact` to run exactly on time, `--stagger <duration>` for the delay window. Without them, jobs at the top of the hour can start up to 5 minutes late. |
+| `--on-exit <shell>`       | Once, when this command exits. Option: `--on-exit-cwd <path>`.                                                                                                                                                 |
+| `--stream-command <json>` | Each time this long-running command prints output. Options: `--stream-cwd`, `--stream-mode line\|match`, `--stream-match <regex>`, `--stream-batch-ms`, `--stream-max-batch-bytes`.                            |
+
+See [Automation schedules](/automation/cron-jobs/schedules#schedule-types) for time zones, streams, and catch-up after downtime. To run a job only when a condition is met, add `--trigger-script <path>` (`-` reads stdin). Add `--trigger-once` to disable the job after the first successful run. `edit --clear-trigger` removes the condition.
+
+### Monitoring policies
+
+| Flag                                                         | Effect                                                                                              |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `--active-hours-start <HH:MM>`, `--active-hours-end <HH:MM>` | Run only in this window. The end is not included and can be `24:00`. The window can cross midnight. |
+| `--active-hours-timezone <zone>`                             | IANA zone, `user` (default), or `local` for the Gateway host. Separate from `--tz`.                 |
+| `--idle-only`                                                | Let your own chats go first.                                                                        |
+| `--skip-if-scratch-empty`                                    | Skip an agent turn when its [scratch](#scratch) exists but is empty.                                |
+| `--include-reasoning`                                        | Add the model's reasoning to the result.                                                            |
+
+The last three have a `--no-` form. `edit --clear-active-hours` and `edit --clear-idle-only` remove those policies. Manual runs also respect the time window. See [Monitoring policies](/automation/cron-jobs/schedules#monitoring-policies).
 
 ## Sessions
 
-`--session` accepts `main`, `isolated`, `current`, or `session:<id>`.
+| `--session`    | The job runs in                                                       |
+| -------------- | --------------------------------------------------------------------- |
+| `isolated`     | A new session for each run. Default for jobs created in a terminal.   |
+| `current`      | The conversation where you create the job. Default when there is one. |
+| `main`         | The agent's main session.                                             |
+| `session:<id>` | One fixed session.                                                    |
 
-Agent-turn jobs default to the creating conversation when session context is available. Without a session key, including ordinary CLI calls and API calls that omit one, the target falls back to `isolated`.
+`--light-context` runs an isolated agent job without the workspace bootstrap files. On `add` or `create`, pass a message with `--message` or as a positional argument; `--light-context` is rejected with `--system-event`, `--command`, `--command-argv`, or `--script` before reading script input.
 
-<AccordionGroup>
-  <Accordion title="Session keys">
-    - `main` binds to the agent's main session.
-    - `isolated` creates a fresh transcript and session id for each run.
-    - `current` binds to the active session at creation time.
-    - `session:<id>` pins to an explicit persistent session key.
+### Binding older jobs to their conversation
 
-  </Accordion>
-  <Accordion title="Isolated session semantics">
-    Isolated runs reset ambient conversation context. Channel and group routing, send/queue policy, elevation, origin, and ACP runtime binding are reset for the new run. Safe preferences and explicit user-selected model or auth overrides can carry across runs.
-  </Accordion>
-</AccordionGroup>
+Older jobs can know their conversation only by session key. They still use its memory. To also give them the conversation's resources, ask the agent in that conversation to bind the job. You must be a Control UI administrator or the channel owner. `openclaw automations bind` does not work from a terminal.
 
-Removing an isolated automation stops future runs and cleans up its reusable session after active work stops. The JSON removal response includes `sessionCleanup: "pending"` while that cleanup is deferred. Run history is retained.
+### Remove a job
 
-If session cleanup fails, the error is logged. A removal with no active run also returns the cleanup error to the caller. Use `openclaw sessions list --json` to find the remaining session, then `openclaw sessions delete <key> --yes` to retry cleanup after the Gateway or worker recovers.
+Removing a job cancels its active run. Run history is kept. If session cleanup fails, find the session with `openclaw sessions list --json` and run `openclaw sessions delete <key> --yes`.
 
 ## Delivery
 
-`openclaw automations add`, `openclaw automations list`, and `openclaw automations show <job-id>` preview the resolved delivery route. For `channel: "last"`, the preview shows whether the route resolved from the main or current session, or will fail closed.
+`add`, `list`, and `show` tell you where the result will go, or why it cannot be delivered.
 
-Provider-prefixed targets can disambiguate unresolved announce channels. For example, `to: "telegram:123"` selects Telegram when `delivery.channel` is omitted or `last`. Only prefixes advertised by the loaded plugin are provider selectors. If `delivery.channel` is explicit, the prefix must match that channel. `channel: "whatsapp"` with `to: "telegram:123"` is rejected. Service prefixes such as `imessage:` and `sms:` remain channel-owned target syntax.
+| Flag                             | Effect                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `--announce`                     | Send the final result to a chat. Default for isolated jobs. `--deliver` is an old name.                 |
+| `--no-deliver`                   | Do not send the result. The agent can still use its `message` tool.                                     |
+| `--webhook <url>`                | POST the result. Not with the chat flags.                                                               |
+| `--channel <channel>`            | Chat channel.                                                                                           |
+| `--to <dest>`                    | Chat or recipient. A prefix such as `telegram:123` also selects the channel. IDs can be case-sensitive. |
+| `--thread-id <id>`               | Topic or thread. Pass it again when you change `--to`.                                                  |
+| `--account <id>`                 | Channel account.                                                                                        |
+| `--delivery-target owner`        | Send to the owner's direct messages. Not with `--to`, `--thread-id`, or `--webhook`.                    |
+| `--direct-policy <allow\|block>` | Allow direct messages. Default: `allow`.                                                                |
+| `--best-effort-deliver`          | Do not fail the job when delivery fails. `--no-best-effort-deliver` turns this off.                     |
 
-<Note>
-Isolated `automations add` jobs default to `--announce` delivery. Use `--no-deliver` to keep output internal. `--deliver` remains as a deprecated alias for `--announce`, which replaced it in 2026.2.3.
-</Note>
+A main-chat reminder (`--system-event`) can still reply to the last chat saved for that session, even with `--webhook`. To skip automatic chat replies, use `--message` with `--session isolated` and `--no-deliver`.
 
-### Delivery ownership
+If you do not set a destination, the result goes to the conversation that created the job. A job created in a terminal needs a chat, a webhook, or `--no-deliver`. If that conversation is deleted, delivery fails; set a destination or create the job again.
 
-Isolated automation chat delivery is shared between the agent and the runner:
+`edit` removes single settings with `--clear-channel`, `--clear-to`, `--clear-thread-id`, `--clear-account`, `--clear-delivery-target`, and `--clear-direct-policy`.
 
-- The agent can send directly using the `message` tool when a chat route is available.
-- `announce` fallback-delivers the final reply only when the agent did not send directly to the resolved target.
-- `webhook` posts the finished payload to a URL.
-- `none` disables runner fallback delivery.
+See [Automation delivery](/automation/cron-jobs/delivery).
 
-Use `automations add|create --webhook <url>` or `automations edit <job-id> --webhook <url>` to set webhook delivery. Do not combine `--webhook` with chat delivery flags such as `--announce`, `--no-deliver`, `--channel`, `--to`, `--thread-id`, or `--account`.
+### Failure alerts
 
-`automations edit <job-id>` can unset individual delivery routing fields with `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` (each is rejected when combined with its matching set flag). Unlike `--no-deliver`, which only disables runner fallback delivery, these remove the stored field so the job resolves that part of its route from defaults again.
+`openclaw automations edit <job-id>` sets alerts for a job:
 
-`--announce` is runner fallback delivery for the final reply. `--no-deliver` disables that fallback but does not remove the agent's `message` tool when a chat route is available.
+| Flag                                                                          | Effect                                               |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `--failure-alert`, `--no-failure-alert`                                       | Turn alerts on or off.                               |
+| `--failure-alert-after <n>`                                                   | Alert after this many errors in a row.               |
+| `--failure-alert-cooldown <duration>`                                         | Shortest time between alerts. Default: 1 hour.       |
+| `--failure-alert-mode <mode>`                                                 | `announce` or `webhook`.                             |
+| `--failure-alert-channel`, `--failure-alert-to`, `--failure-alert-account-id` | Alert destination.                                   |
+| `--failure-alert-thread-id <id>`                                              | Alert topic. Pass it again when you change the chat. |
+| `--failure-alert-include-skipped`, `--failure-alert-exclude-skipped`          | Count skipped runs or not.                           |
 
-Reminders created from an active chat preserve the live chat delivery target for fallback announce delivery. Internal session keys may be lowercase. Do not use them as a source of truth for case-sensitive provider IDs such as Matrix room IDs.
+Alerts go to the job's alert destination, then to the one in `cron.failureAlert`, then to the job's own chat. The same unresolved failure repeats at most once a day. See [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 
-### Failure delivery
+<a id="silent-token-suppression" />
 
-Failure notifications resolve in this order:
+### Quiet results
 
-1. Route fields in the job's `failureAlert` object.
-2. `delivery.failureDestination` on the job, layered over the global destination fields on `cron.failureAlert` (`mode`, `channel`, `to`, `accountId`). The `cron.failureDestination` block, retired in 2026.8.1, is merged into them by `openclaw doctor --fix`.
-3. The job's primary announce target (when neither of the above resolves to a concrete destination).
+If the whole final reply is `NO_REPLY`, in capitals, nothing is sent:
 
-Jobs with one of those routes default to an execution-failure alert after 2 consecutive failures and a 1-hour cooldown. A per-job or global `failureAlert` object explicitly activates/tunes the policy even without an existing route. `failureAlert: false` disables execution and required-delivery failure alerts for the job, but not the auto-disable safety notification. Global `enabled: false` disables inheritance unless the job has its own `failureAlert` object. `delivery.bestEffort: true` suppresses inherited/default execution alerts, but not an explicit per-job policy.
+```text
+NO_REPLY
+```
 
-<Note>
-Main-session jobs may only use `delivery.failureDestination` when primary delivery mode is `webhook`. Isolated jobs accept it in all modes.
-</Note>
+If `NO_REPLY` is the first line and more text follows, only that line is removed. Other spellings, such as `no_reply` or `NO_REPLY.`, are sent as text. A command that prints only `NO_REPLY` also sends nothing.
 
-Chat failure notifications include the run start time in the agent's configured user timezone. Webhook message text stays stable and exposes the instant as `runAtMs`.
+## Run and inspect jobs
 
-Isolated automation runs treat run-level agent failures as job errors, even when no reply payload is produced. Model and provider failures still increment error counters and trigger failure notifications.
+```bash
+openclaw automations list
+openclaw automations list --all --agent ops --query backup --json
+openclaw automations show <job-id>
+openclaw automations get <job-id>
+openclaw automations status
+openclaw automations enable <job-id>
+openclaw automations disable <job-id>
+openclaw automations remove <job-id>
+openclaw automations run <job-id>
+openclaw automations run <job-id> --wait --wait-timeout 10m --poll-interval 2s
+openclaw automations runs <job-id> --run-id <run-id>
+openclaw automations runs <job-id> --status error --query timeout
+openclaw automations runs --all --status error --limit 20
+```
 
-Command jobs do not start an isolated agent turn. A zero exit code records `ok`. Non-zero exit, signal, timeout, or no-output timeout records `error`, and can trigger the same failure notification path.
-
-Required completion delivery is separate: `status: "ok"` with `completionStatus: "failed"` does not increment the execution streak or backoff. Delivery-failure alerts use a resolved alternate failure destination without the `after` threshold. Every alert honors the shared job/global `failureAlert.cooldownMs` (default 1 hour). This includes the first delivery failure after an execution alert. An alert never retries the primary route that just failed.
-
-If an isolated run times out before the first model request, `openclaw automations show` and `openclaw automations runs` include a phase-specific error. Examples are `setup timed out before runner start`, or a stall message naming the last-known startup phase such as `context-engine`. For CLI-backed providers, the pre-model watchdog stays active until the external CLI turn starts. Session lookup, hook, auth, prompt, and CLI setup stalls are therefore reported as pre-model automation failures.
-
-## Scheduling
-
-### One-shot jobs
-
-`--at <datetime>` schedules a one-shot run. Offset-less datetimes are treated as UTC unless you also pass `--tz <iana>`, which interprets the wall-clock time in the given timezone.
-
-<Note>
-One-shot jobs delete only after `completionStatus: "succeeded"`. Required-delivery failure or unknown completion keeps the job disabled, with no next run, so restarts do not replay payload side effects. Intentional silence and successful executions with explicit `delivery.bestEffort: true` complete and delete normally. Use `--keep-after-run` to preserve successful jobs too.
-</Note>
-
-### Recurring jobs
-
-Configured intervals and stagger windows retain millisecond precision in human-readable output: `--every 90s` appears as `every 1m 30s`, and `--stagger 1001ms` as `stagger 1s 1ms`. Use `automations show <job-id>` for the full duration when the list column is truncated. Relative next-run and last-run labels remain rounded.
-
-Recurring jobs use exponential retry backoff after consecutive errors: 30s, 1m, 5m, 15m, 60m. The schedule returns to normal after the next successful run.
-
-Skipped runs are tracked separately from execution errors. They do not affect retry backoff, but `openclaw automations edit <job-id> --failure-alert-include-skipped` can opt failure alerts into repeated skipped-run notifications.
-
-A local configured model provider has a base URL on loopback, on a private network, or on `.local`. For isolated jobs that target such a provider, the scheduler runs a lightweight provider preflight before it starts the agent turn. The scheduler probes `api: "ollama"` providers at `/api/tags`. It probes other local OpenAI-compatible providers (`api: "openai-completions"`, for example vLLM, SGLang, and LM Studio) at `/models`. If the endpoint is unreachable, the scheduler records the run as `skipped` and retries it on a later schedule. It caches the reachability result per endpoint for 5 minutes, so many jobs against the same local server do not send repeated probes.
-
-Automation jobs, pending runtime state, and run history live in the shared SQLite state database. The file store it replaced in 2026.6.1 is still imported once: legacy `jobs.json`, `<name>-state.json`, and `runs/*.jsonl` files are read and then renamed with a `.migrated` suffix. After import, edit schedules with `openclaw automations add|edit|remove` instead of editing JSON files.
+- `list` shows enabled jobs of all agents. `--all` adds disabled jobs. `--query` searches IDs, names, descriptions, and agents, but not prompts.
+- `show` accepts a job ID, an exact job name, or the full display name from `list`. Name matching ignores case. IDs take precedence. If several jobs match, retry with one of the listed IDs.
+- `show` prints a readable view. `get` prints the stored job as JSON.
+- `list`, `show`, and `scratch` need `--json` for JSON. Most other commands always print JSON.
 
 ### Manual runs
 
-Manually running a disabled job does not enable its schedule or create automatic retries. Use `openclaw automations enable <job-id>` to resume scheduled runs.
+`run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
 
-`openclaw automations run <job-id>` force-runs by default and returns as soon as the manual run is queued. Successful responses include `{ ok: true, enqueued: true, runId }`. Use the returned `runId` to inspect the later result:
+| Flag                         | Effect                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------- |
+| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.  |
+| `--wait-timeout <duration>`  | Default: `10m`.                                                           |
+| `--poll-interval <duration>` | Default: `2s`.                                                            |
+| `--due`                      | Run only if the job is due. Both modes check the condition trigger first. |
 
-```bash
-openclaw automations run <job-id>
-openclaw automations runs <job-id> --run-id <run-id>
-```
+### Run history
 
-Add `--wait` when a script should block until that exact queued run records a terminal status:
+| Flag                          | Values                                                   |
+| ----------------------------- | -------------------------------------------------------- |
+| `--all`                       | History of all jobs. Do not add a job ID.                |
+| `--status <status>`           | `all`, `ok`, `error`, `skipped`                          |
+| `--delivery-status <status>`  | `delivered`, `not-delivered`, `unknown`, `not-requested` |
+| `--query <text>`              | Search summaries and errors.                             |
+| `--sort <order>`              | `asc`, `desc`                                            |
+| `--limit <n>`, `--offset <n>` | Paging.                                                  |
 
-```bash
-openclaw automations run <job-id> --wait --wait-timeout 10m --poll-interval 2s
-```
+### Read the status
 
-With `--wait`, the CLI calls `cron.run` first, then polls the durable `cron.runs` row for the returned `runId`. It does not reread mutable job delivery settings. JSON reports payload execution as `status` and whole-run completion as `completionStatus`. The command exits `0` only for `completionStatus: "succeeded"`. `failed`, `unknown`, execution errors or skips, a missing `runId`, and timeout expiry exit non-zero (default `10m`, polled every `2s` by default). `--poll-interval` must be greater than zero. Completed JSON output, including the run summary, is flushed before the command exits, so it can be piped to a JSON reader.
+| Status                        | Meaning                                                                                                     |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `idle`, `running`, `disabled` | Current state.                                                                                              |
+| `ok`                          | The job ran.                                                                                                |
+| `ok (suppressed)`             | It ran and chose to send nothing. `show` gives the reason.                                                  |
+| `ok (not delivered)`          | It ran, but the result was not sent. Check the destination.                                                 |
+| `delivery unknown`            | It ran, but delivery is not confirmed, for example after a webhook timeout. Check before you send it again. |
+| `error`                       | It failed. A refused command also counts as an error.                                                       |
+| `skipped`                     | It did not run. See `state.lastError`.                                                                      |
+| `waiting`                     | It will try again at `Next`, or later.                                                                      |
 
-<Note>
-Use `--due` when you want the manual command to run only if the job is currently due. If `--due --wait` does not enqueue a run, the command returns the normal non-run response instead of polling.
-</Note>
+If a job is skipped because it has no owner, run `openclaw doctor --fix`, set `agents.defaults.systemAgent.agentId`, or run `openclaw cron edit <job-id> --agent <id>`.
+
+### Retries and one-time jobs
+
+- A repeated job that fails waits longer before each new try: 30s, 1m, 5m, 15m, then 60m. After a success it returns to its schedule. Temporary provider errors are first retried after 30s, 1m, and 5m, without an alert.
+- An `--at` job is deleted after it succeeds. Use `--keep-after-run` to keep it. If the run or a required delivery fails, it stays disabled.
+- An `--on-exit` job is not retried after an error.
+- If a local model server is not reachable, the run is skipped. Start the server and run the job.
+
+Run history is kept for 7 days, up to 2,000 runs per job. Sessions of isolated runs are deleted after `cron.sessionRetention` (default `24h`; `false` keeps them).
 
 ## Models
 
-`automations add|edit --model <ref>` selects an allowed model for the job. `automations add|edit --fallbacks <list>` sets per-job fallback models, for example `--fallbacks openrouter/gpt-4.1-mini,openai/gpt-5`. Pass `--fallbacks ""` for a strict run with no fallbacks. `automations edit <job-id> --clear-fallbacks` removes the per-job fallback override. `automations edit <job-id> --clear-model` removes the per-job model override. The job then follows normal automation model-selection precedence: a stored automation-session override if present, otherwise the agent or default model. You cannot combine it with `--model`. `automations add|edit --thinking <level>` sets a per-job thinking override. `automations edit <job-id> --clear-thinking` removes it, so the job follows normal automation thinking precedence. You cannot combine it with `--thinking`.
+| Flag                 | Remove with         | Effect                                                                                                      |
+| -------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--model <ref>`      | `--clear-model`     | Model for the job. If it is not allowed or not found, the run fails.                                        |
+| `--fallbacks <list>` | `--clear-fallbacks` | Models to try next, separated by commas. `""` means none. Default: configured fallbacks.                    |
+| `--thinking <level>` | `--clear-thinking`  | Thinking level.                                                                                             |
+| `--access <program>` | `--clear-access`    | `standard`, `daybreak_blue`, or `daybreak_red`. See [Per-job Access](/automation/cron-jobs#per-job-access). |
 
-<Warning>
-If the model is not allowed or cannot be resolved, the scheduler fails the run with an explicit validation error. It does not fall back to the job's agent or default model selection.
-</Warning>
+An isolated job uses the Gmail-hook model, then `--model`, then the model saved in its session, then the agent's default. Fast mode follows the session, then `agents.entries.*.fastModeDefault`, `agents.defaults.fastModeDefault`, and the model's `params.fastMode`.
 
-The automation `--model` is a **job primary**, not a chat-session `/model` override. That means:
+If a job uses another provider or account than your chats, run `openclaw doctor`. It lists jobs with their own model.
 
-- Configured model fallbacks still apply when the selected job model fails.
-- Per-job payload `fallbacks` replaces the configured fallback list when present.
-- An empty per-job fallback list (`--fallbacks ""` or `fallbacks: []` in the job payload/API) makes the run strict.
-- When a job has `--model` but no fallback list is configured, OpenClaw passes an explicit empty fallback override. The agent primary is therefore not appended as a hidden retry target.
-- Local-provider preflight checks walk configured fallbacks before marking a run `skipped`.
+## Scratch
 
-`openclaw doctor` reports jobs that already have `payload.model` set, including provider namespace counts and mismatches against `agents.defaults.model`. Use that check when auth, provider, or billing behavior looks different between live chat and scheduled jobs.
+Each job can keep private notes, such as a checklist, which the agent sees on every run:
 
-### Isolated automation model precedence
+```bash
+openclaw automations scratch <job-id>                  # print
+openclaw automations scratch <job-id> --json           # print with the revision
+openclaw automations scratch <job-id> --set "text"     # replace
+openclaw automations scratch <job-id> --file notes.md  # replace from a file (- for stdin)
+openclaw automations scratch <job-id> --unset          # remove
+```
 
-Isolated automation runs resolve the active model in this order:
-
-1. Gmail-hook override.
-2. Per-job `--model`.
-3. Stored automation-session model override (when the user selected one).
-4. Agent or default model selection.
-
-### Fast mode
-
-Isolated automation fast mode follows the resolved live model selection. It resolves stored session `fastMode`, per-agent `agents.entries.*.fastModeDefault`, global `agents.defaults.fastModeDefault`, then selected-model `params.fastMode`. When the resolved mode is `auto`, the cutoff uses the selected model's `params.fastAutoOnSeconds` value, defaulting to 60 seconds.
-
-### Live model switch retries
-
-If an isolated run throws `LiveSessionModelSwitchError`, the scheduler persists the switched provider and model for the active run before it retries. It also persists the switched auth profile override when one is present. The outer retry loop is bounded to two switch retries after the initial attempt, then aborts instead of looping forever.
-
-## Run output and denials
-
-### Stale acknowledgement suppression
-
-Isolated automation turns suppress stale acknowledgement-only replies. If the first result is only an interim status update, the scheduler re-prompts once for the real result before delivery. It does not re-prompt when a descendant subagent run is responsible for the eventual answer.
-
-### Silent token suppression
-
-If an isolated automation run returns only the silent token (`NO_REPLY` or `no_reply`), the scheduler suppresses direct outbound delivery and the fallback queued summary path. Nothing is posted back to chat.
-
-Human-readable `automations list` and `automations show` label successful intentional suppression as `ok (suppressed)`, not a delivery warning. `automations show` includes `last delivery suppression` with the recorded reason (`empty`, `silent`, `heartbeat`, or `channel_transform`). JSON keeps `deliveryStatus: "not-delivered"` and the separate `deliverySuppressionReason`. Genuine delivery failures without an intentional reason still show `ok (not delivered)` when execution succeeded.
-
-### Structured denials
-
-Isolated automation runs use structured execution-denial metadata from the embedded run (fatal exec-tool errors coded `SYSTEM_RUN_DENIED` or `INVALID_REQUEST`) as the authoritative denial signal. They also honor node-host `UNAVAILABLE` wrappers around a nested structured error carrying one of those codes.
-
-The scheduler classifies final-output prose or approval-looking refusal phrases as denials only when the embedded run also provides structured denial metadata. Ordinary assistant text is therefore not treated as a blocked command.
-
-`automations list` and run history surface the denial reason instead of reporting a blocked command as `ok`.
-
-## Retention
-
-Retention behavior:
-
-- `cron.sessionRetention` prunes completed isolated run sessions. The default is `24h`. Set `false`, or a zero duration such as `"0h"`, to disable it.
-- Terminal run history is retained for 7 days, and `lost` rows for 24 hours. An additional ceiling keeps only the newest 2000 rows per job and history class.
-
-## Migrating older jobs
-
-<Note>
-If you have automation jobs from before the current delivery and store format, run `openclaw doctor --fix`. Doctor normalizes legacy job fields: `jobId`, `schedule.cron`, top-level delivery fields including legacy `threadId`, and payload `provider` delivery aliases. It also migrates `notify: true` webhook fallback jobs from the retired raw `cron.webhook` value to explicit webhook delivery. It removes that config key afterwards. Jobs that already announce to a chat keep that delivery and get a completion webhook destination. Without a legacy webhook, Doctor removes the inert top-level `notify` marker for jobs with no migration target. The existing delivery is preserved unchanged. `doctor --fix` therefore stops re-warning about them.
-</Note>
+The limit is 256 KiB. **Do not store secrets in it**, because it is sent to the model. If someone else changed it, the write fails; use `--expected-revision <n>` to be strict. See [Job scratch](/automation/cron-jobs/payloads#job-scratch-and-quiet-results).
 
 ## Common edits
 
-Update delivery settings without changing the message:
-
 ```bash
-openclaw automations edit <job-id> --announce --channel telegram --to "123456789"
-```
+# Send to another chat or topic
+openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
+openclaw automations edit <job-id> --announce --channel telegram --to "-1001234567890" --thread-id 42
 
-Disable delivery for an isolated job:
-
-```bash
+# Send an agent job to a webhook or turn off automatic delivery
+openclaw automations edit <job-id> --webhook "https://example.invalid/openclaw/cron"
 openclaw automations edit <job-id> --no-deliver
-```
 
-Enable lightweight bootstrap context for an isolated job:
+# Change the agent or the session
+openclaw automations edit <job-id> --agent ops
+openclaw automations edit <job-id> --clear-agent
+openclaw automations edit <job-id> --session "session:daily-brief"
 
-```bash
+# Use a small context
 openclaw automations edit <job-id> --light-context
 ```
 
-Announce to a specific channel:
-
-```bash
-openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
-```
-
-Announce to a Telegram forum topic:
-
-```bash
-openclaw automations edit <job-id> --announce --channel telegram --to "-1001234567890" --thread-id 42
-```
-
-Create an isolated job with lightweight bootstrap context:
-
-```bash
-openclaw automations create "0 7 * * *" \
-  "Summarize overnight updates." \
-  --name "Lightweight morning brief" \
-  --session isolated \
-  --light-context \
-  --no-deliver
-```
-
-`--light-context` applies to isolated agent-turn jobs only. For automation runs, lightweight mode keeps bootstrap context empty instead of injecting the full workspace bootstrap set.
-
-Create a command job with exact argv, cwd, env, stdin, and output limits:
+Command job with all limits:
 
 ```bash
 openclaw automations create "*/30 * * * *" \
@@ -347,86 +308,13 @@ openclaw automations create "*/30 * * * *" \
   --webhook "https://example.invalid/openclaw/cron"
 ```
 
-## Common admin commands
+## Migrating older jobs
 
-Manual run and inspection:
+Run `openclaw doctor --fix`. It updates old job fields, `cron.webhook` settings, and heartbeat jobs. See [Heartbeat migration](/gateway/heartbeat).
 
-```bash
-openclaw automations list
-openclaw automations list --agent ops
-openclaw automations get <job-id>
-openclaw automations get <job-id> --json
-openclaw automations show <job-id>
-openclaw automations run <job-id>
-openclaw automations run <job-id> --due
-openclaw automations run <job-id> --wait --wait-timeout 10m
-openclaw automations run <job-id> --wait --wait-timeout 10m --poll-interval 2s
-openclaw automations runs <job-id> --limit 50
-openclaw automations runs <job-id> --limit 50 --json
-openclaw automations runs <job-id> --run-id <run-id>
-openclaw automations runs <job-id> --status error --query timeout
-openclaw automations runs <job-id> --delivery-status not-delivered
-openclaw automations runs <job-id> --sort asc --offset 200 --limit 50
-```
+`openclaw doctor --fix` imports old `jobs.json` and `jobs-state.json` files and archives `runs/*.jsonl` history.
 
-`automations runs` is the preferred spelling. `cron runs` and the leaf-local
-`--id <job-id>` form remain supported compatibility aliases.
-
-Run-history filters are applied by the Gateway before paging. Use `--status`
-with `all`, `ok`, `error`, or `skipped`; use `--delivery-status` with
-`delivered`, `not-delivered`, `unknown`, or `not-requested`. `--query <text>`
-searches run summaries and errors. `--sort asc|desc` selects oldest-first or
-newest-first order, and `--offset <n>` advances through the result set using the
-page metadata returned by the previous command.
-
-`openclaw automations list` shows enabled jobs across agents by default, including jobs whose owner cannot be resolved. Pass `--all` to include disabled jobs, or `--agent <id>` to filter by the effective normalized agent ID. Ownership resolves from the job's declared agent, its agent-scoped session key, then the configured system-agent owner. Unresolved jobs do not match an agent filter. The `cron list` alias has the same behavior.
-
-The human-readable Agent ID column shows the effective owner. JSON list rows preserve the declared `agentId` and include `effectiveAgentId`, which is `null` when ownership is unresolved.
-
-Existing main-session jobs can still be renamed, disabled, or rescheduled after their agent stops being the system default. Creating a main-session job or explicitly setting its agent, session target, or payload kind revalidates the current main-session rules.
-
-An unresolved owner does not stop the scheduler: that job is skipped with an explanation in `state.lastError`, while other jobs continue. Run `openclaw doctor --fix` to repair unresolved multi-agent legacy ownership, set `agents.defaults.systemAgent.agentId`, or use `openclaw cron edit <job-id> --agent <id>` to repair the job. Sole-agent rosters and legacy default markers honored by the runtime already resolve an owner and need no owner migration. The explanation stays on the job. No agent run-history entry is created, because no agent run starts.
-
-`--json` always requests JSON output. Commands whose product is already a machine-readable result emit JSON results by default: `add`/`create`, `status`, `enable`, `disable`, `rm`/`remove`/`delete`, `run`, `edit`, `get`, and `runs`. They accept `--json` as the explicit machine-output spelling. `openclaw automations get <job-id>` returns the stored job JSON directly. Use `automations show <job-id>` when you want the human-readable view with delivery-route preview.
-
-`list` and `show` use human-readable output by default and switch to JSON with `--json`. `scratch` reads raw scratch content by default. With `--json` it prints the scratch plus revision metadata. Scratch writes return the revision result as JSON by default, and accept `--json` as the explicit machine-output spelling.
-
-`automations list --json` and `automations show <job-id> --json` include a top-level `status` field on each job, computed from `enabled`, `state.runningAtMs`, and `state.lastRunStatus`. Values: `disabled`, `running`, `ok`, `error`, `skipped`, or `idle`. JSON status stays canonical and undecorated, so external tooling can read job state without re-deriving it. Human output may decorate repeated `error` statuses with a failure count.
-
-`automations runs` entries include delivery diagnostics with the intended automation target, the resolved target, message-tool sends, fallback use, and delivered state.
-
-Private per-job scratch (heartbeat checklists and similar monitor context):
-
-```bash
-openclaw automations scratch <job-id>                  # print current scratch content
-openclaw automations scratch <job-id> --json           # scratch plus revision metadata
-openclaw automations scratch <job-id> --set "text"     # replace scratch with exact text
-openclaw automations scratch <job-id> --file notes.md  # replace scratch from a file (- for stdin)
-openclaw automations scratch <job-id> --unset          # remove the scratch row
-```
-
-Scratch is stored in the shared state database, capped at 256 KiB, and never included in `automations list`/`automations get`/`automations runs` output. Writes are compare-and-swap guarded against the revision read at command start. Pass `--expected-revision <n>` to pin an explicit revision instead. See [Heartbeat](/gateway/heartbeat#monitor-scratch-optional) for how heartbeat monitors use scratch.
-
-Agent and session retargeting:
-
-```bash
-openclaw automations edit <job-id> --agent ops
-openclaw automations edit <job-id> --clear-agent
-openclaw automations edit <job-id> --session current
-openclaw automations edit <job-id> --session "session:daily-brief"
-```
-
-`openclaw automations add` warns when `--agent` is omitted on agent-turn jobs and falls back to the default agent (`main`). Pass `--agent <id>` at create time to pin a specific agent.
-
-Delivery tweaks:
-
-```bash
-openclaw automations edit <job-id> --announce --channel slack --to "channel:C1234567890"
-openclaw automations edit <job-id> --webhook "https://example.invalid/openclaw/cron"
-openclaw automations edit <job-id> --best-effort-deliver
-openclaw automations edit <job-id> --no-best-effort-deliver
-openclaw automations edit <job-id> --no-deliver
-```
+`--wake` and `wakeMode` have no effect on scheduled jobs. For direct wakes, see [system events](/cli/system#system-event).
 
 ## Related
 

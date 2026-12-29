@@ -5,14 +5,11 @@ import type { NativeLinkMenu } from "../components/native-link-menu.runtime.ts";
 import { startNativeLinkRouting } from "./native-link-routing.ts";
 
 const menuLoad = vi.hoisted(() => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
+  const { promise, resolve } = Promise.withResolvers<void>();
   return { started: vi.fn(), ready: { promise, resolve } };
 });
 
-vi.mock("../components/native-link-menu.runtime.ts", async (importOriginal) => {
+vi.mock("../components/native-link-menu.runtime.tsx", async (importOriginal) => {
   menuLoad.started();
   await menuLoad.ready.promise;
   return importOriginal();
@@ -58,8 +55,6 @@ it("loads the native menu only on demand and opens only the latest right-click w
   expect(document.querySelector("openclaw-native-link-menu")).toBeNull();
   menuLoad.ready.resolve();
   await vi.dynamicImportSettled();
-  // showMenu appends in the continuation after its awaited import; that microtask can run
-  // after dynamicImportSettled resolves, so wait for the element instead of assuming it.
   await vi.waitFor(() =>
     expect(document.querySelector("openclaw-native-link-menu")).not.toBeNull(),
   );

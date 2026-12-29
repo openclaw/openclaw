@@ -1,0 +1,209 @@
+import type { GatewaySessionRow } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import type {
+  SidebarSessionMutationResult,
+  SidebarSessionMutationScope,
+} from "../../components/app-sidebar-session-types.ts";
+import type { SessionGroupActionHost } from "../../components/session-organizer-catalog.ts";
+import type * as SessionOperations from "../../components/session-organizer-operations.runtime.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import { resolveSessionRenameValue } from "../../lib/session-rename.ts";
+import { resolveChatAgentId } from "./chat-agent-id.ts";
+import type {
+  HeaderMenuAction,
+  HeaderSessionOperation,
+} from "./chat-pane-session-menu-contract.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
+
+function headerSessionMetadataPatch(
+  action: Extract<
+    HeaderMenuAction,
+    { kind: "toggle-unread" | "set-icon" | "set-color" | "set-communication" | "reset-appearance" }
+  >,
+  session: Pick<GatewaySessionRow, "unread">,
+) {
+  switch (action.kind) {
+    case "toggle-unread":
+      return { unread: !session.unread };
+    case "set-icon":
+      return { icon: action.icon };
+    case "set-color":
+      return { color: action.color };
+    case "set-communication":
+      return { communication: action.communication };
+    case "reset-appearance":
+      return { icon: null, color: null };
+  }
+  return action satisfies never;
+}
+
+type HeaderSessionRenameAttempt = {
+  scope: SidebarSessionMutationScope;
+  isCurrent(): boolean;
+  publishError(error: unknown): void;
+};
+
+export async function runHeaderSessionOperation(
+  action: HeaderSessionOperation,
+  row: GatewaySessionRow,
+  scope: SidebarSessionMutationScope,
+  callbacks: {
+    host: SessionGroupActionHost;
+    session: SessionOperations.SessionActionRow;
+    resolveCurrentSession: (
+      notify?: boolean,
+    ) => (SessionOperations.SessionActionRow & Pick<GatewaySessionRow, "unread">) | null;
+    state(): ChatPageHost | undefined;
+    draftSignal: AbortSignal;
+    beginRename(state: ChatPageHost): {
+      scope: SidebarSessionMutationScope;
+      isCurrent(): boolean;
+      publishError(error: unknown): void;
+    } | null;
+  },
+): Promise<SidebarSessionMutationResult | void> {
+  const { host, session, resolveCurrentSession, draftSignal } = callbacks;
+  const {
+    archiveSessionWithUndo,
+    assignSessionCategory,
+    assignSessionOwner,
+    deleteSession,
+    createChildSession,
+    patchSession,
+    promoteSession,
+    renameSession,
+    setSessionInvolvement,
+    snoozeSessionWithUndo,
+  } = await retryControlUiImport(
+    () => import("../../components/session-organizer-operations.runtime.ts"),
+  );
+  if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
+    return;
+  }
+  const assignCategory = (category: string | null) =>
+    assignSessionCategory(host, session, category, scope, {
+      resolveSession: resolveCurrentSession,
+    });
+  switch (action.kind) {
+    case "rename": {
+      const state = callbacks.state();
+      if (!state) {
+        return;
+      }
+      if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
+        return;
+      }
+      const access = readSessionMethodAccess(scope.gateway.snapshot, {
+        method: "sessions.patch",
+        params: { key: row.key, label: null },
+        sessionScope: true,
+        session: row,
+        allowDeferred: true,
+      });
+      if (!access.allowed) {
+        host.sessionData.publishSessionMutationError(scope, access.reason);
+        return;
+      }
+      let attempt: HeaderSessionRenameAttempt = {
+        scope,
+        isCurrent: () => host.sessionData.isSessionMutationScopeCurrent(scope),
+        publishError: (error) => host.sessionData.publishSessionMutationError(scope, error),
+      };
+      const isCurrent = (candidate: SidebarSessionMutationScope) =>
+        !draftSignal.aborted && candidate === attempt.scope && attempt.isCurrent();
+      const renameHost: SessionOperations.SessionRenameHost = {
+        ...host,
+        sessionData: {
+          ...host.sessionData,
+          sessionDraftSignal: draftSignal,
+          get sessionMutationError() {
+            return state.chatError;
+          },
+          beginSessionMutation: () => {
+            if (draftSignal.aborted) {
+              return null;
+            }
+            const next = callbacks.beginRename(state);
+            if (!next) {
+              return null;
+            }
+            attempt = next;
+            state.chatError = state.lastError = null;
+            return next.scope;
+          },
+          isSessionMutationScopeCurrent: isCurrent,
+          publishSessionMutationError: (candidate, error) => {
+            if (isCurrent(candidate)) {
+              attempt.publishError(error);
+            }
+          },
+        },
+      };
+      await renameSession(
+        renameHost,
+        {
+          key: row.key,
+          sessionId: row.sessionId,
+          sharingRole: row.sharingRole,
+          agentId: resolveChatAgentId(state),
+          label: row.label ?? "",
+          renameValue: resolveSessionRenameValue(row),
+          userLabel: row.label,
+          pinned: row.pinned === true,
+          active: true,
+        },
+        scope,
+      );
+      return;
+    }
+    case "toggle-involving-me":
+      await setSessionInvolvement(host, session, !row.hiddenFromInvolvingMe, scope);
+      break;
+    case "toggle-unread":
+    case "set-icon":
+    case "set-color":
+    case "set-communication":
+    case "reset-appearance": {
+      const currentSession = resolveCurrentSession(true);
+      if (currentSession) {
+        const patch = headerSessionMetadataPatch(action, currentSession);
+        await patchSession(host, currentSession, patch, scope, {
+          sessionScope: action.kind !== "set-communication",
+        });
+      }
+      break;
+    }
+    case "assign-owner":
+      await assignSessionOwner(host, session, action.owner, scope);
+      break;
+    case "fork":
+      return createChildSession(host, session, scope, { fork: true, title: action.title });
+    case "move-to-top-level":
+      await promoteSession(host, session, scope);
+      break;
+    case "move-to-group":
+      return await assignCategory(action.category);
+    case "snooze":
+      await snoozeSessionWithUndo(host, session, action, scope);
+      break;
+    case "wake":
+      await patchSession(host, session, { snoozedUntil: null }, scope, {
+        sessionScope: true,
+      });
+      break;
+    case "toggle-archived":
+      if (session.archived) {
+        await patchSession(host, session, { archived: false }, scope, {
+          sessionScope: true,
+        });
+      } else {
+        await archiveSessionWithUndo(host, session, scope);
+      }
+      break;
+    case "delete":
+      await deleteSession(host, session, scope);
+      break;
+    default:
+      action satisfies never;
+  }
+}

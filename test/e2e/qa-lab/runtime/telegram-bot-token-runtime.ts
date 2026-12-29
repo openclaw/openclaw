@@ -1,9 +1,11 @@
-// Telegram startup evidence launches the real Gateway product path through getMe.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  acquireQaCredentialLease,
+  startQaCredentialLeaseHeartbeat,
+} from "../../../../extensions/qa-lab/src/live-transports/shared/credential-lease.runtime.js";
 import { formatErrorMessage } from "../../../../src/infra/errors.js";
-import { loadQaRuntimeModule } from "../../../../src/plugin-sdk/qa-runtime.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -55,7 +57,7 @@ type TelegramCredentialLeaseHeartbeat = {
 const defaultDependencies: TelegramRuntimeDependencies = {
   acquireCredential: async (env) => {
     const directCredential = resolveLeasedToken(env);
-    return await loadQaRuntimeModule().acquireQaCredentialLease({
+    return await acquireQaCredentialLease({
       env,
       kind: "telegram",
       source: directCredential ? "env" : env.OPENCLAW_QA_CREDENTIAL_SOURCE,
@@ -69,7 +71,7 @@ const defaultDependencies: TelegramRuntimeDependencies = {
     });
   },
   createInstance: createOpenClawTestInstance,
-  startCredentialHeartbeat: (lease) => loadQaRuntimeModule().startQaCredentialLeaseHeartbeat(lease),
+  startCredentialHeartbeat: (lease) => startQaCredentialLeaseHeartbeat(lease),
 };
 
 const wait = (durationMs: number) =>
@@ -230,8 +232,6 @@ export async function runTelegramBotTokenRuntime(
             },
           },
         },
-        // The isolated Gateway inherits VITEST, where bundled plugins are not
-        // implicitly enabled. Activate the product plugin this proof exercises.
         plugins: {
           allow: ["telegram"],
           entries: { telegram: { enabled: true } },
@@ -241,7 +241,7 @@ export async function runTelegramBotTokenRuntime(
         OPENCLAW_SKIP_CHANNELS: undefined,
         OPENCLAW_SKIP_PROVIDERS: undefined,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-        TELEGRAM_BOT_TOKEN: "qa-invalid-precedence-decoy",
+        TELEGRAM_BOT_TOKEN: undefined,
       },
       startTimeoutMs: options.startupTimeoutMs,
     });
@@ -286,10 +286,7 @@ export async function runTelegramBotTokenRuntime(
 }
 
 export const testing = {
-  parseOptions,
-  parseTelegramCredentialPayload,
   resolveLeasedToken,
-  sanitizeRuntimeLogs,
   waitForProductStartup,
 };
 

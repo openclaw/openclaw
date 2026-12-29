@@ -1,35 +1,24 @@
-/** POSIX shell option handling for mutable file operand detection. */
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { splitShellArgs } from "../utils/shell-argv.js";
+import { isEnvAssignmentToken } from "./command-carriers.js";
+import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
+import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
+import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
+  createShellOptionScanner,
+  hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
-import { POSIX_SHELL_WRAPPERS } from "./shell-wrapper-resolution.js";
+import {
+  POSIX_SHELL_WRAPPERS,
+  POSIX_SHELLS_WITH_PLUS_OPTIONS,
+} from "./shell-wrapper-resolution.js";
 
-const POSIX_SHELL_WRAPPER_SET: ReadonlySet<string> = POSIX_SHELL_WRAPPERS;
-const POSIX_SHELL_OPTIONS_WITH_VALUE = new Set([
-  "--init-file",
-  "--rcfile",
-  "--startup-script",
-  "-O",
-  "-o",
-  "+O",
-  "+o",
-]);
 const POSIX_SHELL_CODE_LOADING_OPTIONS = new Set(["--init-file", "--rcfile", "--startup-script"]);
-const POSIX_SHELLS_WITH_PLUS_OPTIONS = new Set([
-  "ash",
-  "bash",
-  "dash",
-  "ksh",
-  "mksh",
-  "osh",
-  "sh",
-  "yash",
-  "zsh",
-]);
 
 function normalizeOptionFlag(token: string): string {
   return normalizeLowercaseStringOrEmpty(parseInlineOptionToken(token).name);
@@ -39,70 +28,168 @@ function isPosixShellOptionToken(token: string, supportsPlusOptions: boolean): b
   return token.startsWith("-") || (supportsPlusOptions && token.startsWith("+"));
 }
 
-export function resolvePosixShellScriptOperandIndex(
+function isPosixShellStdinOption(token: string, enabledOption?: string): boolean {
+  if (token === "--stdin" || enabledOption === "stdin" || enabledOption === "shinstdin") {
+    return true;
+  }
+  return (
+    token.startsWith("-") && !token.startsWith("--") && !token.includes("=") && token.includes("s")
+  );
+}
+
+export function isLookupPreservingAssignment(word: string): boolean {
+  return isEnvAssignmentToken(word) && !word.startsWith("PATH=");
+}
+
+export function hasLiteralShellWords(
+  segment: Pick<ExecCommandSegment, "raw" | "argv" | "sourceArgv" | "shellWrapper">,
+  shell?: { argv: string[]; executable: string },
+): boolean {
+  if (segment.shellWrapper && !hasLiteralShellWords(segment.shellWrapper)) {
+    return false;
+  }
+  const source = segment.sourceArgv;
+  const homeIndex =
+    source?.findIndex(
+      (word, i) => i > 0 && word.startsWith("~/") && path.isAbsolute(segment.argv[i] ?? ""),
+    ) ?? -1;
+  let firstGlob = Number.POSITIVE_INFINITY;
+  let unverifiedHome = false;
+  const words = splitShellArgs(segment.raw, {
+    rejectShellSyntax: true,
+    allowLiteralTilde: true,
+    onUnquotedTilde: (index) => {
+      unverifiedHome ||= index !== homeIndex;
+    },
+    onUnquotedGlob: (index) => {
+      firstGlob = Math.min(firstGlob, index);
+    },
+  });
+  if (!words || unverifiedHome || words.length < segment.argv.length) {
+    return false;
+  }
+  const offset = words.length - segment.argv.length;
+  if (offset) {
+    const prefix = words.slice(0, offset);
+    if (
+      !shell ||
+      !prefix.every(isLookupPreservingAssignment) ||
+      hasPosixShellStartupEnvironment({ argv: prefix, executable: shell.executable })
+    ) {
+      return false;
+    }
+  }
+  const operand = shell && resolvePosixShellOperand(shell.argv, shell.executable);
+  const count =
+    shell && operand
+      ? segment.argv.length - shell.argv.length + operand.index + 1
+      : segment.argv.length;
+  return (
+    firstGlob >= offset + count &&
+    segment.argv.every(
+      (word, index) =>
+        index >= count || (index === homeIndex ? source?.[index] : word) === words[offset + index],
+    )
+  );
+}
+
+export async function isAmbiguousShellScriptPath(token: string, cwd?: string): Promise<boolean> {
+  if (token !== token.trim()) {
+    return true;
+  }
+  const parts = token.split("/");
+  const parent = parts.lastIndexOf("..");
+  if (
+    parent <= 0 ||
+    !parts.slice(0, parent).some((part) => part && part !== "." && part !== "..")
+  ) {
+    return false;
+  }
+  const raw = path.isAbsolute(token) ? token : `${cwd ?? process.cwd()}/${token}`;
+  const physical = await resolveExecutableRealPath(raw);
+  return !physical || physical !== (await resolveExecutableRealPath(path.resolve(raw)));
+}
+
+export function resolvePosixShellScriptOperand(
   argv: string[],
   executable: string,
-): number | null {
+  rejectOption?: (token: string) => boolean,
+): { index: number; terminator?: string } | null {
+  const operand = resolvePosixShellOperand(argv, executable, rejectOption);
+  return operand?.inline ? null : operand;
+}
+
+export function resolvePosixShellOperand(
+  argv: string[],
+  executable: string,
+  rejectOption?: (token: string) => boolean,
+): { index: number; inline?: boolean; terminator?: string } | null {
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
-  if (
-    resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
-      allowCombinedC: true,
-      isOptionToken: (token) => isPosixShellOptionToken(token, supportsPlusOptions),
-      stopAtFirstNonOption: true,
-    }).valueTokenIndex !== null
-  ) {
-    return null;
+  const { valueTokenIndex } = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+    isOptionToken: (token) => isPosixShellOptionToken(token, supportsPlusOptions),
+    stopAtFirstNonOption: true,
+  });
+  if (valueTokenIndex !== null) {
+    return { index: valueTokenIndex, inline: true };
   }
-  let afterDoubleDash = false;
-  for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim() ?? "";
-    if (!token) {
-      continue;
+  const scan = createShellOptionScanner(argv, supportsPlusOptions);
+  for (let i = 1; i < argv.length;) {
+    const { token, terminator, enabledOption } = scan(i);
+    if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
+      return { index: i };
     }
-    if (token === "-" || (!afterDoubleDash && token === "-s")) {
+    if (isPosixShellStdinOption(token, enabledOption) || rejectOption?.(token)) {
       return null;
     }
-    if (!afterDoubleDash && token === "--") {
-      afterDoubleDash = true;
-      continue;
+    const next = i + advancePosixInlineOptionScan(token, executable);
+    if (terminator) {
+      return next < argv.length ? { index: next, terminator: token } : null;
     }
-    if (!afterDoubleDash && isPosixShellOptionToken(token, supportsPlusOptions)) {
-      const flag = normalizeOptionFlag(token);
-      if (POSIX_SHELL_OPTIONS_WITH_VALUE.has(flag)) {
-        if (!token.includes("=")) {
-          i += 1;
-        }
-        continue;
-      }
-      i += advancePosixInlineOptionScan(token) - 1;
-      continue;
+    if (token === "-") {
+      return null;
     }
-    return i;
+    i = next;
   }
   return null;
 }
 
 export function hasPosixShellCodeLoadingOption(argv: string[], executable: string): boolean {
-  if (!POSIX_SHELL_WRAPPER_SET.has(executable)) {
+  if (!POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
-  for (const token of argv.slice(1)) {
-    if (token === "--") {
+  const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
+  const scan = createShellOptionScanner(argv, supportsPlusOptions);
+  for (let i = 1; i < argv.length; i += 1) {
+    const { token, terminator, enabledOption } = scan(i);
+    if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return false;
     }
     if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(normalizeOptionFlag(token))) {
       return true;
     }
-    if (token === "-s" || token === "--stdin") {
+    if (isPosixShellStdinOption(token, enabledOption)) {
       return true;
     }
     if (
+      enabledOption === "interactive" ||
       token === "--interactive" ||
       token === "-i" ||
       (/^-[^-]*i/u.test(token) && !token.includes("="))
     ) {
       return true;
     }
+    if (terminator) {
+      if (
+        executable === "zsh" &&
+        hasPosixLoginStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS)
+      ) {
+        const script = resolvePosixShellScriptOperand(argv, executable);
+        return script !== null && !path.isAbsolute(argv[script.index] ?? "");
+      }
+      return false;
+    }
+    i += advancePosixInlineOptionScan(token, executable) - 1;
   }
   return false;
 }
@@ -111,12 +198,19 @@ export function hasPosixShellStartupEnvironment(params: {
   argv: string[];
   executable: string;
   env?: NodeJS.ProcessEnv;
+  parsedPayload?: boolean;
 }): boolean {
-  if (!POSIX_SHELL_WRAPPER_SET.has(params.executable)) {
+  if (!POSIX_SHELL_WRAPPERS.has(params.executable)) {
     return false;
   }
   if (params.env?.BASH_ENV?.trim() || params.env?.ENV?.trim()) {
     return true;
   }
-  return params.argv.some((token) => /^(?:BASH_ENV|ENV)=/u.test(token.trim()));
+  return (
+    (!params.parsedPayload &&
+      params.argv.some((token) => /^(?:BASH_ENV|ENV)=/u.test(token.trim()))) ||
+    extractEnvAssignmentKeysFromDispatchWrappers(params.argv).some(
+      (key) => key === "BASH_ENV" || key === "ENV",
+    )
+  );
 }

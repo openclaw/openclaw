@@ -1,0 +1,92 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
+import type { TranslationMap } from "../lib/types.ts";
+import { en } from "./en.ts";
+
+const enModelControls = {
+  chat: {
+    modelControls: {
+      subscription: "Subscription",
+      api: "API",
+      nativeLogin: "Native login",
+      default: "Default",
+      defaultModel: "Default model",
+      effort: "Effort",
+      fastMode: "Speed",
+      speed: "Speed",
+      standard: "Standard",
+      daybreak: "Daybreak",
+      daybreakBlueShort: "Blue",
+      daybreakRedShort: "Red",
+      daybreakBlue: "Daybreak Blue",
+      daybreakRed: "Daybreak Red",
+      access: "Access",
+      daybreakRequired: "Required by this model",
+      fast: "Fast",
+      ultrafast: "Ultrafast",
+      ultrafastUnavailable: "Ultrafast isn’t available for this model.",
+      tierDowngrade: "A recent request used {served} instead of {requested}.",
+      tierRejected: "A recent request didn’t confirm {requested} speed.",
+      switchTitle: "Switch to {new}?",
+      switchWarning:
+        "Switching re-sends the whole conversation to {new} with your next message, which uses more tokens. Long conversations may be summarized.",
+      switchConfirm: "Switch model",
+      dontAskAgain: "Don’t ask again",
+      searchModels: "Search models",
+      selectionScopeSession: "Applies to this session only.",
+      selectionScopeAgent: "Changes the default for this agent.",
+      selectionScopeGlobal: "Changes the default for all agents.",
+      defaultWithModel: "Default ({model})",
+      defaultWithLevel: "Default ({level})",
+      contextWindowAria: "Context window: {state}",
+      chatOnly: "No tools",
+      refreshingSettings: "Refreshing session settings…",
+      thinkingPermissionDenied: "You need write access to this session to change Effort.",
+      refreshingProviderModels: "Refreshing models for {providers}…",
+      modelPending: "Model pending",
+      modelsUnavailable: "Models unavailable",
+      runtimeUnavailable: "This harness is unavailable for this model.",
+      noModelsAvailable: "No models available",
+      noPermittedModels: "No models are permitted by your admin.",
+      selectionRequired: "Choose a model",
+      lockedSelection:
+        "This session is locked to an unavailable model. Start a new session with a permitted model.",
+      restrictedModelsHelp: "Your admin chooses which models are available.",
+    },
+    nativeRuntimeRecovery: {
+      failed: "Couldn’t change this session’s execution permissions. Try again.\n{error}",
+    },
+    permissionControls: {
+      label: "Permissions",
+      help: "Choose what the agent can read, edit, and run in this session.",
+      default: "Default",
+      defaultWithMode: "Default ({mode})",
+      changePermissionDenied: "You don’t have permission to change this session’s permissions.",
+      updateFailed:
+        "Couldn’t confirm the permissions change. Check the selection before trying again.",
+      refreshFailed:
+        "OpenClaw saved your permissions change but couldn’t refresh this session. Reload to see the saved permissions.",
+      appliesNextTurn: "Applies from the next turn.",
+      modes: {
+        "read-only": {
+          label: "Read only",
+        },
+        guarded: {
+          label: "Ask me",
+        },
+        workspace: {
+          label: "Auto-review",
+        },
+        full: {
+          label: "Full access",
+        },
+      },
+    },
+  },
+} satisfies TranslationMap;
+
+export const registerModelControlsEnglish = Object.assign(
+  () => {
+    mergeCatalog(en, enModelControls);
+  },
+  { catalog: enModelControls },
+);

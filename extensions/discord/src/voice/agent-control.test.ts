@@ -1,10 +1,12 @@
-// Discord tests cover agent control plugin behavior.
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { maybeControlDiscordVoiceAgentRun } from "./agent-control.js";
 
 const mocks = vi.hoisted(() => ({
   controlRealtimeVoiceAgentRun: vi.fn(),
   shouldAutoControlRealtimeVoiceAgentText: vi.fn(),
+  getSessionEntryAsync: vi.fn(),
 }));
 
 vi.mock("openclaw/plugin-sdk/realtime-voice", () => ({
@@ -12,11 +14,32 @@ vi.mock("openclaw/plugin-sdk/realtime-voice", () => ({
   shouldAutoControlRealtimeVoiceAgentText: mocks.shouldAutoControlRealtimeVoiceAgentText,
 }));
 
+// mock-isolation: Isolate the plugin's speaker lifetime from storage and the shared control owner.
+vi.mock("../runtime.js", () => ({
+  getDiscordRuntime: () => ({
+    agent: { session: { getSessionEntryAsync: mocks.getSessionEntryAsync } },
+  }),
+}));
+
 function createEntry() {
-  return { route: { sessionKey: "discord:g1:c1" } } as Parameters<
-    typeof maybeControlDiscordVoiceAgentRun
-  >[0]["entry"];
+  return {
+    route: { sessionKey: "discord:g1:c1" },
+    agentSessionContext: { groupId: "c1", groupSpace: "g1", groupChannel: "#target" },
+    sessionLifecycle: { status: "active" },
+  } as Parameters<typeof maybeControlDiscordVoiceAgentRun>[0]["entry"];
 }
+
+const authority = {
+  accountId: "default",
+  userId: "speaker",
+  context: {
+    senderIsOwner: true,
+    speakerLabel: "Speaker",
+    senderName: "Display",
+    senderUsername: "speaker-user",
+  },
+  isCurrent: () => true,
+};
 
 describe("maybeControlDiscordVoiceAgentRun", () => {
   beforeEach(() => {
@@ -38,6 +61,7 @@ describe("maybeControlDiscordVoiceAgentRun", () => {
 
     await expect(
       maybeControlDiscordVoiceAgentRun({
+        ...authority,
         entry: createEntry(),
         text: "cancel my meeting tomorrow",
       }),
@@ -58,6 +82,7 @@ describe("maybeControlDiscordVoiceAgentRun", () => {
 
     await expect(
       maybeControlDiscordVoiceAgentRun({
+        ...authority,
         entry: createEntry(),
         text: "cancel that",
       }),
@@ -66,6 +91,16 @@ describe("maybeControlDiscordVoiceAgentRun", () => {
       result,
       speakText: "Cancelled the active OpenClaw run.",
     });
+    const overlay =
+      await mocks.controlRealtimeVoiceAgentRun.mock.calls[0]![0].getToolAuthorityOverlayAsync();
+    expect(overlay).toMatchObject({
+      groupId: "c1",
+      groupSpace: "g1",
+      groupChannel: "#target",
+      senderId: "speaker",
+      senderName: "Display",
+      senderUsername: "speaker-user",
+    });
   });
 
   it("ignores non-control phrases", async () => {
@@ -73,10 +108,53 @@ describe("maybeControlDiscordVoiceAgentRun", () => {
 
     await expect(
       maybeControlDiscordVoiceAgentRun({
+        ...authority,
         entry: createEntry(),
         text: "what is next",
       }),
     ).resolves.toEqual({ handled: false });
     expect(mocks.controlRealtimeVoiceAgentRun).not.toHaveBeenCalled();
   });
+
+  it.each(["speaker-revoked", "session-closed", "worker-failed"] as const)(
+    "refuses control when %s while caller policy is being read",
+    async (scenario) => {
+      const entered = createDeferred<void>();
+      const resume = createDeferred<void>();
+      const effect = vi.fn();
+      let current = true;
+      const entry = createEntry();
+      mocks.getSessionEntryAsync.mockImplementationOnce(async () => {
+        entered.resolve();
+        await resume.promise;
+        if (scenario === "worker-failed") {
+          throw new Error("Session worker failed");
+        }
+        return undefined;
+      });
+      mocks.controlRealtimeVoiceAgentRun.mockImplementationOnce(async (params) => {
+        await params.getToolAuthorityOverlayAsync();
+        params.assertCurrent();
+        effect();
+      });
+      const pending = maybeControlDiscordVoiceAgentRun({
+        ...authority,
+        entry,
+        text: "cancel that",
+        isCurrent: () => current,
+      });
+      await awaitGateBeforeSettlement(entered.promise, pending, "Control skipped its worker read");
+      if (scenario === "speaker-revoked") {
+        current = false;
+      }
+      if (scenario === "session-closed") {
+        entry.sessionLifecycle.status = "stopped";
+      }
+      resume.resolve();
+      await expect(pending).rejects.toThrow(
+        scenario === "worker-failed" ? "Session worker failed" : "authorization changed",
+      );
+      expect(effect).not.toHaveBeenCalled();
+    },
+  );
 });

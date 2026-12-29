@@ -1,5 +1,5 @@
 import type { RequirementConfigCheck, Requirements } from "../../shared/requirements.js";
-import type { ClawHubSkillStatusLink, LocalSkillCardStatus } from "../lifecycle/clawhub.js";
+import type { ClawHubSkillStatusLink, LocalSkillCardStatus } from "../lifecycle/workspace-types.js";
 import type { SkillInstallSpec } from "../types.js";
 
 export type SkillInstallOption = {
@@ -25,12 +25,6 @@ export type SkillStatusEntry = {
   blockedByAllowlist: boolean;
   blockedByAgentFilter: boolean;
   eligible: boolean;
-  /**
-   * True when the skill declares an OS requirement that does not include the
-   * current platform (e.g. a macOS-only skill on Linux/Windows). Such skills are
-   * inapplicable by design rather than broken installs, so callers can surface
-   * them separately from genuine "missing requirements".
-   */
   platformIncompatible: boolean;
   modelVisible: boolean;
   userInvocable: boolean;
@@ -41,6 +35,7 @@ export type SkillStatusEntry = {
   install: SkillInstallOption[];
   clawhub?: ClawHubSkillStatusLink;
   skillCard?: LocalSkillCardStatus;
+  missingFiles?: { count: number; first: { target: string; line: number } };
 };
 
 export type SkillStatusReport = {
@@ -49,4 +44,16 @@ export type SkillStatusReport = {
   agentId?: string;
   agentSkillFilter?: string[];
   skills: SkillStatusEntry[];
+};
+
+export type WorkspaceSkillStatusFacts = {
+  workspaceDir: string;
+  managedSkillsDir: string;
+  files: Array<{
+    name: string;
+    filePath: string;
+    clawhub?: ClawHubSkillStatusLink;
+    skillCard?: LocalSkillCardStatus & { content?: string };
+    missingFiles?: SkillStatusEntry["missingFiles"];
+  }>;
 };

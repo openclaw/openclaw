@@ -4,28 +4,46 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { workerImportRuntimeEntrypoints } from "./worker-import-runtime.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const runtimeUrl = resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.runtime);
 
 describe("worker runtime imports during admission", () => {
   it.each([
-    ["rejected", "preserves rejected hello and joins both imports after one rejects"],
-    ["cancelled", "preserves cancellation and joins both imports after one rejects"],
-    ["import-error", "surfaces import failure after accepted hello and joins the pending import"],
-    ["accepted", "waits for accepted hello before constructing the stream or running the turn"],
+    ["rejected", "joins imports without running a rejected turn"],
+    ["cancelled", "joins imports without running a cancelled turn"],
+    ["import-error", "surfaces import failure and joins pending imports and workspace reads"],
+    ["accepted", "imports during hello and runs the turn only after admission"],
+    ["prepared", "loads the turn runtime without the Gateway model-profile registry"],
   ])("%s: %s", async (mode) => {
     const root = tempDirs.make("worker-runtime-imports-");
     const workspace = path.join(root, "workspace");
     await mkdir(workspace);
     const result = await runNodeScript(
-      [
+      (workerArgv) => [
         "--unhandled-rejections=strict",
-        "--import",
-        path.join(repoRoot, "scripts/tsx.mjs"),
-        fileURLToPath(new URL("./worker.runtime-imports.test-support.mjs", import.meta.url)),
-        mode,
-        workspace,
+        ...workerArgv(runtimeUrl).slice(0, -1),
+        fileURLToPath(
+          new URL(
+            mode === "prepared"
+              ? "./worker-turn-imports.test-support.mjs"
+              : "./worker.runtime-imports.test-support.mjs",
+            import.meta.url,
+          ),
+        ),
+        ...(mode === "prepared"
+          ? [runtimeUrl.href]
+          : [
+              mode,
+              workspace,
+              runtimeUrl.href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.launchDescriptor).href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.admission).href,
+              resolveRuntimeWorkerUrl(workerImportRuntimeEntrypoints.websocketData).href,
+            ]),
       ],
       {
         PATH: process.env.PATH,
@@ -45,5 +63,20 @@ describe("worker runtime imports during admission", () => {
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ mode, passed: true });
+    if (mode === "accepted") {
+      const phases = result.stderr
+        .split("\n")
+        .filter((line) => line.startsWith('{"level":"debug","type":"worker-startup"'))
+        .map((line) => JSON.parse(line).phase);
+      expect(phases).toEqual([
+        "connect-start",
+        "socket-open",
+        "hello-sent",
+        "hello-frame-received",
+        "hello-ok-received",
+        "turn-runtime-imported",
+        "github-ready",
+      ]);
+    }
   });
 });

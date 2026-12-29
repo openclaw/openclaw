@@ -1,0 +1,111 @@
+import type { SessionActorOperations } from "../config/sessions/session-actor-contract.js";
+import type {
+  SqliteWalPeriodicRequest,
+  SqliteWalPeriodicResult,
+} from "../infra/sqlite-wal-write-admission.js";
+import type { SqliteWorkerStore } from "../infra/sqlite-worker-contract.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
+import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
+import type { AgentCreationClaimWitness } from "./agent-creation-claim.js";
+import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
+import type {
+  AgentDatabaseGenerationClaim,
+  AgentDatabaseRequestExecutionSource,
+  OpenClawAgentDatabaseAdmissionExecution,
+} from "./openclaw-agent-execution-admission-contract.js";
+import type { AgentDatabaseDomainOperations } from "./openclaw-agent-execution-domain.js";
+import type { AgentDatabaseExecutionFileIdentity } from "./openclaw-agent-execution-identity.types.js";
+import type { RegisteredAgentWorkerOperations } from "./openclaw-agent-execution-operations.js";
+
+export type {
+  AgentDatabaseFileExecutionIdentity,
+  AgentDatabaseExecutionFileIdentity,
+} from "./openclaw-agent-execution-identity.types.js";
+
+export type AgentDatabaseNativeStore = SqliteWorkerStore<AgentDatabaseOperations>;
+export type AgentDatabaseExecutionScope = Pick<AgentDatabaseNativeStore, "execute">;
+
+export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecution & {
+  onTerminal(listener: (reason: Error) => void): () => void;
+  readonly fileIdentity: AgentDatabaseExecutionFileIdentity | undefined;
+  adoptNativeDatabase(database: OpenClawAgentDatabase): Promise<void>;
+  capturePreparedGenerationClaim(): AgentDatabaseGenerationClaim | undefined;
+  runExisting<T>(
+    source: AgentDatabaseRequestExecutionSource,
+    operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
+    options?:
+      | { retireNativeOnFailure: true; withAdmission?: never }
+      | {
+          retireNativeOnFailure?: never;
+          withAdmission: <Result>(
+            run: () => Promise<Result>,
+            signal: AbortSignal,
+          ) => Promise<Result>;
+        },
+  ): Promise<T | undefined>;
+  release(): Promise<void>;
+};
+
+export type AgentDatabaseFileExecutionOwner = {
+  readonly kind: "file";
+  readonly agentId: string;
+  readonly sharedDatabaseKey: string;
+  readonly creationIdentity?: DatabasePathIdentity;
+  readonly fileIdentity?: AgentDatabaseExecutionFileIdentity;
+  getPendingPreparation(): Promise<void> | undefined;
+  retain(): () => Promise<void>;
+  getOpeningIdentity(): Readonly<DatabasePathIdentity> | undefined;
+  borrow(
+    pathname: string,
+    expectedIdentity?: AgentDatabaseExecutionFileIdentity,
+    expectedCreationIdentity?: DatabasePathIdentity,
+    requestedPath?: string,
+    observedIdentity?: DatabasePathIdentity,
+  ): OpenClawAgentDatabaseExecution;
+  closeIdle(): Promise<void>;
+  retireForCleanup(): Promise<void>;
+  close(): Promise<void>;
+};
+
+export type AgentDatabaseNativeGeneration = {
+  failure(): "open-refused" | "native" | "lost" | undefined;
+  isPrepared(): boolean;
+  getPendingNativeOpen(): Promise<void> | undefined;
+  getPendingPreparation(): Promise<void> | undefined;
+  captureClaim(assertBorrowed: () => void): AgentDatabaseGenerationClaim;
+  run<T>(
+    source: AgentDatabaseRequestExecutionSource,
+    operation: (scope: AgentDatabaseExecutionScope) => Promise<T>,
+    assertCallerCurrent?: (identity?: AgentDatabaseExecutionFileIdentity) => void,
+    createIfMissing?: boolean,
+    signal?: AbortSignal,
+  ): Promise<T | undefined>;
+  close(onClose?: (incomplete?: AgentDatabaseExecutionFileIdentity) => void): Promise<void>;
+};
+
+export type AgentDatabaseFileExecutionOpen = {
+  kind?: "file";
+  leaseId: string;
+  agentId: string;
+  databasePath: string;
+  stateDatabasePath: string;
+  environment: SqliteWorkerStateContext["environment"];
+  expectedIdentity?: AgentDatabaseExecutionFileIdentity;
+  shutdownCheckpoint?: true;
+  creatingIdentity?: DatabasePathIdentity;
+  creationClaim?: AgentCreationClaimWitness;
+};
+
+export type AgentDatabaseExecutionOpen = AgentDatabaseFileExecutionOpen;
+
+export type AgentDatabaseOperations = AgentDatabaseDomainOperations &
+  SessionActorOperations &
+  RegisteredAgentWorkerOperations & {
+    "database.walMaintenance": { input: SqliteWalPeriodicRequest; output: SqliteWalPeriodicResult };
+    "database.prepareWrite": { input: undefined; output: void };
+  };
+
+export type AgentDatabaseExecutionState = {
+  owners: Map<string, AgentDatabaseFileExecutionOwner>;
+  idle: Set<AgentDatabaseFileExecutionOwner>;
+};

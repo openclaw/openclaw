@@ -1,8 +1,9 @@
-// Vitest unit fast isolated config wires audited stateful tests out of shared module caches.
+import type { UserConfig } from "vite";
 import { defineConfig } from "vitest/config";
+import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
 import {
-  intersectIncludePatterns,
   loadPatternListFromEnv,
+  matchesVitestGlob,
   narrowIncludePatternsForCli,
 } from "./vitest.pattern-file.ts";
 import { resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
@@ -18,15 +19,18 @@ export function createUnitFastIsolatedVitestConfig(
   const discoveryPatterns =
     selectedPatterns ?? narrowIncludePatternsForCli(unitTestIncludePatterns, options.argv);
   const isolatedTestFiles = getUnitFastIsolatedTestFiles(discoveryPatterns);
-  const includeFromEnv = intersectIncludePatterns(isolatedTestFiles, selectedPatterns);
+  const includeFromEnv = intersectIncludePatterns(
+    isolatedTestFiles,
+    selectedPatterns,
+    matchesVitestGlob,
+  );
   const cliInclude = narrowIncludePatternsForCli(isolatedTestFiles, options.argv);
 
-  return defineConfig({
+  return {
     ...sharedVitestConfig,
     test: {
       ...sharedTest,
       name: "unit-fast-isolated",
-      // Forced stateful tests can mock modules imported by later files, so each gets a fresh graph.
       isolate: true,
       runner: undefined,
       setupFiles: [resolveRepoRootPath("test/setup.env.ts")],
@@ -34,7 +38,7 @@ export function createUnitFastIsolatedVitestConfig(
       exclude: sharedTest.exclude ?? [],
       passWithNoTests: true,
     },
-  });
+  } satisfies UserConfig;
 }
 
-export default createUnitFastIsolatedVitestConfig();
+export default defineConfig(createUnitFastIsolatedVitestConfig());

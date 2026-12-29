@@ -1,7 +1,12 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import type { SessionCleanupSummary } from "../config/sessions.js";
+import type { runSessionsCleanup as runSessionsCleanupOperation } from "../config/sessions.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
 import { directSessionReq } from "./test/server-sessions.test-helpers.js";
+
+type SessionCleanupSummary = Awaited<
+  ReturnType<typeof runSessionsCleanupOperation>
+>["appliedSummaries"][number];
 
 const runSessionsCleanup = vi.hoisted(() => vi.fn());
 
@@ -61,19 +66,16 @@ test.each([
       },
     );
 
-    expect(result).toMatchObject({
-      ok: false,
-      error: {
-        code: "INVALID_REQUEST",
-        details: {
-          allAgents: true,
-          stores: [expect.objectContaining({ agentId: "main", applied: true })],
-          partialError: expect.objectContaining({
-            failingAgentId: "work",
-            lifecycleCommitted,
-            message: expect.stringContaining("injected failure"),
-          }),
-        },
+    expectRpcFailure(result, {
+      code: "INVALID_REQUEST",
+      details: {
+        allAgents: true,
+        stores: [expect.objectContaining({ agentId: "main", applied: true })],
+        partialError: expect.objectContaining({
+          failingAgentId: "work",
+          lifecycleCommitted,
+          message: expect.stringContaining("injected failure"),
+        }),
       },
     });
     expect(broadcastToConnIds).toHaveBeenCalledWith(
@@ -82,7 +84,7 @@ test.each([
       expect.any(Set),
       expect.objectContaining({ dropIfSlow: true }),
     );
-    flushPendingSessionsChangedEvents();
+    await flushPendingSessionsChangedEvents();
     expect(broadcastToConnIds).toHaveBeenCalledTimes(expectedBroadcasts);
   },
 );

@@ -10,7 +10,11 @@ import {
   parseUpgradeSurvivorScenarios,
 } from "./lib/upgrade-survivor-policy.mjs";
 
-const FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA = "openclaw.full-release-candidate-request/v2";
+const RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS = new Set([
+  "openclaw.full-release-candidate-request/v1",
+  "openclaw.full-release-candidate-request/v2",
+]);
+const FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA = "openclaw.full-release-candidate-request/v3";
 const FULL_RELEASE_CANDIDATE_MANIFEST_SCHEMA = "openclaw.full-release-candidate/v2";
 const FULL_RELEASE_CANDIDATE_BINDING_SCHEMA = "openclaw.full-release-candidate-binding/v2";
 const FULL_RELEASE_CANDIDATE_ARTIFACT_PREFIX = "full-release-candidate-v2-";
@@ -135,6 +139,11 @@ export function buildFullReleaseCandidateRequest(input) {
   );
   const effectiveBaselines =
     explicitBaselines.length > 0 ? explicitBaselines : defaultBaseline ? [defaultBaseline] : [];
+  if (!defaultBaseline || !effectiveBaselines.includes(defaultBaseline)) {
+    fail(
+      "full release candidate request upgradeSurvivorBaseline must be included in upgradeSurvivorBaselines",
+    );
+  }
   const effectiveScenarios = parseUpgradeSurvivorScenarios(
     typeof input.upgradeSurvivorScenarios === "string" ? input.upgradeSurvivorScenarios : undefined,
   );
@@ -145,10 +154,12 @@ export function buildFullReleaseCandidateRequest(input) {
     toolingSha: input.toolingSha,
     releaseProfile: input.releaseProfile,
     releaseSoak: input.releaseSoak,
+    upgradeBaseline: defaultBaseline,
     upgradeSurvivorBaselines: effectiveBaselines.toSorted(compareAscii),
     upgradeSurvivorScenarios: effectiveScenarios.toSorted(compareAscii),
     allowFrozenTargetScenarioOmissions: input.allowFrozenTargetScenarioOmissions,
     allowUnreleasedChangelog: input.allowUnreleasedChangelog,
+    ...(input.packageOnly === true ? { packageOnly: true } : {}),
     packagePublished: input.packagePublished,
     sharedImagePolicy: input.sharedImagePolicy,
     contractVersions: {
@@ -160,13 +171,35 @@ export function buildFullReleaseCandidateRequest(input) {
 }
 
 export function validateFullReleaseCandidateRequest(value) {
+  const request = validateRecordedFullReleaseCandidateRequest(value);
+  if (request.schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA) {
+    fail("full release candidate request schema is invalid");
+  }
+  parseUpgradeSurvivorScenarios(request.upgradeSurvivorScenarios.join(" "));
+  return request;
+}
+
+export function validateRecordedFullReleaseCandidateRequest(value) {
+  if (!isRecord(value)) {
+    fail("full release candidate request must be an object");
+  }
+  const schema = value.schema;
+  if (
+    !RETAINED_FULL_RELEASE_CANDIDATE_REQUEST_SCHEMAS.has(schema) &&
+    schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
+  ) {
+    fail("full release candidate request schema is invalid");
+  }
+  const packageOnly =
+    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA && value.packageOnly === true;
   exactKeys(
     value,
     [
+      ...(packageOnly ? ["packageOnly"] : []),
       "allowFrozenTargetScenarioOmissions",
       "allowUnreleasedChangelog",
       "contractVersions",
-      "packagePublished",
+      ...(schema !== "openclaw.full-release-candidate-request/v1" ? ["packagePublished"] : []),
       "releaseProfile",
       "releaseSoak",
       "repository",
@@ -174,6 +207,7 @@ export function validateFullReleaseCandidateRequest(value) {
       "sharedImagePolicy",
       "targetSha",
       "toolingSha",
+      ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? ["upgradeBaseline"] : []),
       "upgradeSurvivorBaselines",
       "upgradeSurvivorScenarios",
     ],
@@ -224,31 +258,49 @@ export function validateFullReleaseCandidateRequest(value) {
       fail("full release candidate request upgradeSurvivorBaselines are not normalized");
     }
   }
+  const upgradeBaseline =
+    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA
+      ? ascii(value.upgradeBaseline, "full release candidate request upgradeBaseline")
+      : undefined;
+  if (
+    upgradeBaseline !== undefined &&
+    (normalizeUpgradeSurvivorBaselineSpec(upgradeBaseline) !== upgradeBaseline ||
+      !baselines.includes(upgradeBaseline))
+  ) {
+    fail(
+      "full release candidate request upgradeBaseline must be normalized and included in upgradeSurvivorBaselines",
+    );
+  }
   const scenarios = stringArray(
     value.upgradeSurvivorScenarios,
     "full release candidate request upgradeSurvivorScenarios",
   );
+  const activeScenarios = scenarios.filter((scenario) => scenario !== "msteams-polls");
   if (
     new Set(scenarios).size !== scenarios.length ||
     scenarios.some((entry, index) => index > 0 && compareAscii(scenarios[index - 1], entry) >= 0) ||
-    JSON.stringify(parseUpgradeSurvivorScenarios(scenarios.join(" "))) !== JSON.stringify(scenarios)
+    JSON.stringify(parseUpgradeSurvivorScenarios(activeScenarios.join(" "))) !==
+      JSON.stringify(activeScenarios)
   ) {
     fail("full release candidate request upgradeSurvivorScenarios are not normalized");
   }
-  if (value.schema !== FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA) {
-    fail("full release candidate request schema is invalid");
-  }
   return {
-    schema: value.schema,
+    schema,
     repository: repository(value.repository, "full release candidate request repository"),
     targetSha: sha(value.targetSha, "full release candidate request targetSha"),
     toolingSha: sha(value.toolingSha, "full release candidate request toolingSha"),
     releaseProfile,
+    ...(packageOnly ? { packageOnly: true } : {}),
     releaseSoak: boolean(value.releaseSoak, "full release candidate request releaseSoak"),
-    packagePublished: boolean(
-      value.packagePublished,
-      "full release candidate request packagePublished",
-    ),
+    ...(schema !== "openclaw.full-release-candidate-request/v1"
+      ? {
+          packagePublished: boolean(
+            value.packagePublished,
+            "full release candidate request packagePublished",
+          ),
+        }
+      : {}),
+    ...(schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA ? { upgradeBaseline } : {}),
     upgradeSurvivorBaselines: baselines,
     upgradeSurvivorScenarios: scenarios,
     allowFrozenTargetScenarioOmissions: boolean(
@@ -269,7 +321,7 @@ export function validateFullReleaseCandidateRequest(value) {
 }
 
 export function canonicalFullReleaseCandidateRequestJson(value) {
-  return canonicalAsciiJson(validateFullReleaseCandidateRequest(value));
+  return canonicalAsciiJson(validateRecordedFullReleaseCandidateRequest(value));
 }
 
 export function candidateRequestSha256(value) {
@@ -319,6 +371,12 @@ function validatePackage(value, request) {
 }
 
 function validateRegistry(value, request, requiredPackages) {
+  if (request.packageOnly) {
+    if (value !== null || requiredPackages.length !== 0) {
+      fail("package-only release candidate must not include a plugin registry");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["artifact", "manifestSha256", "sourceSha"],
@@ -344,7 +402,13 @@ function validateRegistry(value, request, requiredPackages) {
   };
 }
 
-function validateSharedImage(value, packageSha256) {
+function validateSharedImage(value, packageSha256, request) {
+  if (request.packageOnly) {
+    if (value !== null) {
+      fail("package-only release candidate must not include a shared image");
+    }
+    return null;
+  }
   exactKeys(
     value,
     ["archiveSha256", "artifact", "packageSha256"],
@@ -375,9 +439,12 @@ function assertProducedInSameAttempt(manifest) {
   }
   for (const [label, artifact] of [
     ["package", manifest.package.artifact],
-    ["prepublish plugin registry", manifest.prepublishPluginRegistry.artifact],
-    ["shared image", manifest.sharedImage.artifact],
+    ["prepublish plugin registry", manifest.prepublishPluginRegistry?.artifact],
+    ["shared image", manifest.sharedImage?.artifact],
   ]) {
+    if (!artifact) {
+      continue;
+    }
     if (artifact.runId !== expectedRunId || artifact.runAttempt !== expectedRunAttempt) {
       fail(`full release candidate ${label} artifact was not produced by the declared attempt`);
     }
@@ -405,6 +472,17 @@ function validateCandidateJobIdentity(value, label, request) {
   return identity;
 }
 
+function validatePreparation(value, label) {
+  exactKeys(value, ["planSha256", "requiredPrepublishPluginPackages"], label);
+  return {
+    planSha256: sha256(value.planSha256, `${label} planSha256`),
+    requiredPrepublishPluginPackages: sortedUniquePackages(
+      value.requiredPrepublishPluginPackages,
+      `${label} requiredPrepublishPluginPackages`,
+    ),
+  };
+}
+
 function validateFullReleaseCandidateManifest(value) {
   exactKeys(
     value,
@@ -424,7 +502,7 @@ function validateFullReleaseCandidateManifest(value) {
   if (value.schema !== FULL_RELEASE_CANDIDATE_MANIFEST_SCHEMA) {
     fail("full release candidate manifest schema is invalid");
   }
-  const request = validateFullReleaseCandidateRequest(value.request);
+  const request = validateRecordedFullReleaseCandidateRequest(value.request);
   const requestSha256 = sha256(value.requestSha256, "full release candidate requestSha256");
   if (requestSha256 !== candidateRequestSha256(request)) {
     fail("full release candidate requestSha256 does not match the request");
@@ -439,21 +517,7 @@ function validateFullReleaseCandidateManifest(value) {
     "full release candidate publisher",
     request,
   );
-  exactKeys(
-    value.preparation,
-    ["planSha256", "requiredPrepublishPluginPackages"],
-    "full release candidate preparation",
-  );
-  const preparation = {
-    planSha256: sha256(
-      value.preparation.planSha256,
-      "full release candidate preparation planSha256",
-    ),
-    requiredPrepublishPluginPackages: sortedUniquePackages(
-      value.preparation.requiredPrepublishPluginPackages,
-      "full release candidate preparation requiredPrepublishPluginPackages",
-    ),
-  };
+  const preparation = validatePreparation(value.preparation, "full release candidate preparation");
   const packageValue = validatePackage(value.package, request);
   const manifest = {
     schema: value.schema,
@@ -468,7 +532,7 @@ function validateFullReleaseCandidateManifest(value) {
       request,
       preparation.requiredPrepublishPluginPackages,
     ),
-    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256),
+    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256, request),
   };
   assertProducedInSameAttempt(manifest);
   return manifest;
@@ -478,6 +542,7 @@ function buildFullReleaseCandidateManifest(input) {
   if (!isRecord(input)) {
     fail("full release candidate manifest input must be an object");
   }
+  validateFullReleaseCandidateRequest(input.request);
   return validateFullReleaseCandidateManifest({
     schema: FULL_RELEASE_CANDIDATE_MANIFEST_SCHEMA,
     ...input,
@@ -510,17 +575,10 @@ export function buildFullReleaseCandidateBinding({ artifact, manifest }) {
     fail("full release candidate evidence artifact does not match its manifest");
   }
   return validateFullReleaseCandidateBinding({
+    ...validatedManifest,
     schema: FULL_RELEASE_CANDIDATE_BINDING_SCHEMA,
-    request: validatedManifest.request,
-    requestSha256: validatedManifest.requestSha256,
-    producer: validatedManifest.producer,
-    publisher: validatedManifest.publisher,
     evidenceArtifact,
     manifestSha256: fullReleaseCandidateManifestSha256(validatedManifest),
-    preparation: validatedManifest.preparation,
-    package: validatedManifest.package,
-    prepublishPluginRegistry: validatedManifest.prepublishPluginRegistry,
-    sharedImage: validatedManifest.sharedImage,
   });
 }
 
@@ -545,7 +603,7 @@ export function validateFullReleaseCandidateBinding(value) {
   if (value.schema !== FULL_RELEASE_CANDIDATE_BINDING_SCHEMA) {
     fail("full release candidate binding schema is invalid");
   }
-  const request = validateFullReleaseCandidateRequest(value.request);
+  const request = validateRecordedFullReleaseCandidateRequest(value.request);
   const requestSha256 = sha256(value.requestSha256, "full release candidate binding requestSha256");
   if (requestSha256 !== candidateRequestSha256(request)) {
     fail("full release candidate binding requestSha256 does not match the request");
@@ -571,28 +629,17 @@ export function validateFullReleaseCandidateBinding(value) {
   ) {
     fail("full release candidate binding evidence artifact is invalid");
   }
-  exactKeys(
+  const preparation = validatePreparation(
     value.preparation,
-    ["planSha256", "requiredPrepublishPluginPackages"],
     "full release candidate binding preparation",
   );
-  const preparation = {
-    planSha256: sha256(
-      value.preparation.planSha256,
-      "full release candidate binding preparation planSha256",
-    ),
-    requiredPrepublishPluginPackages: sortedUniquePackages(
-      value.preparation.requiredPrepublishPluginPackages,
-      "full release candidate binding preparation requiredPrepublishPluginPackages",
-    ),
-  };
   const packageValue = validatePackage(value.package, request);
   const prepublishPluginRegistry = validateRegistry(
     value.prepublishPluginRegistry,
     request,
     preparation.requiredPrepublishPluginPackages,
   );
-  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256);
+  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256, request);
   const manifestSha256 = sha256(
     value.manifestSha256,
     "full release candidate binding manifestSha256",
@@ -640,13 +687,13 @@ function option(args, name) {
 }
 
 function readJson(path, label) {
-  let value;
   try {
-    value = JSON.parse(readFileSync(path, "utf8"));
+    return JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
-    fail(`${label} is invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    return fail(
+      `${label} is invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
-  return value;
 }
 
 function runCli() {

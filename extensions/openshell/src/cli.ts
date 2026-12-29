@@ -1,17 +1,11 @@
-// Openshell plugin module implements cli behavior.
 import {
   createSshSandboxSessionFromConfigText,
+  disposeSshSandboxSession,
   runPluginCommandWithTimeout,
   shellEscape,
   type SshSandboxSession,
 } from "openclaw/plugin-sdk/sandbox";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
-
-export {
-  buildRemoteCommand,
-  buildRemoteWorkdirValidationCommand,
-  buildValidatedExecRemoteCommand,
-} from "openclaw/plugin-sdk/sandbox";
 
 export type OpenShellExecContext = {
   config: ResolvedOpenShellPluginConfig;
@@ -19,7 +13,7 @@ export type OpenShellExecContext = {
   timeoutMs?: number;
 };
 
-function buildOpenShellBaseArgv(config: ResolvedOpenShellPluginConfig): string[] {
+export function buildOpenShellBaseArgv(config: ResolvedOpenShellPluginConfig): string[] {
   const argv = [config.command];
   if (config.gateway) {
     argv.push("--gateway", config.gateway);
@@ -57,29 +51,45 @@ export async function runOpenShellCli(params: {
   args: string[];
   cwd?: string;
   timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 }): Promise<{ code: number; stdout: string; stderr: string }> {
   return await runPluginCommandWithTimeout({
     argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
     cwd: params.cwd,
     timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
-    env: process.env,
+    env: params.env ?? process.env,
+    signal: params.signal,
   });
 }
 
 export async function createOpenShellSshSession(params: {
   context: OpenShellExecContext;
+  signal?: AbortSignal;
 }): Promise<SshSandboxSession> {
+  params.signal?.throwIfAborted();
   const result = await runOpenShellCli({
     context: params.context,
     args: ["sandbox", "ssh-config", params.context.sandboxName],
+    signal: params.signal,
   });
+  params.signal?.throwIfAborted();
   if (result.code !== 0) {
     throw new Error(result.stderr.trim() || "openshell sandbox ssh-config failed");
   }
-  return await createSshSandboxSessionFromConfigText({
+  const session = await createSshSandboxSessionFromConfigText({
     configText: applyGatewayEndpointToSshConfig({
       configText: result.stdout,
       gatewayEndpoint: params.context.config.gatewayEndpoint,
     }),
   });
+  try {
+    params.signal?.throwIfAborted();
+    return session;
+  } catch (error) {
+    try {
+      await disposeSshSandboxSession(session);
+    } catch {}
+    throw error;
+  }
 }

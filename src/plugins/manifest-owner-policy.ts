@@ -1,6 +1,8 @@
-/** Applies manifest owner policy for plugin availability and activation decisions. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
+import {
+  resolveEffectivePluginActivationState,
+  type NormalizedPluginsConfig,
+} from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
@@ -11,21 +13,16 @@ type OwnerPlugin = Pick<
 > &
   Partial<Pick<PluginManifestRecord, "channels">>;
 
-type NormalizedPluginsConfig = ReturnType<typeof normalizePluginsConfig>;
-
-/** Reasons a manifest owner plugin can fail the base activation policy. */
 export type ManifestOwnerBasePolicyBlockReason =
   | "plugins-disabled"
   | "blocked-by-denylist"
   | "plugin-disabled"
   | "not-in-allowlist";
 
-/** True when a manifest owner comes from a bundled plugin. */
 export function isBundledManifestOwner(plugin: Pick<PluginManifestRecord, "origin">): boolean {
   return plugin.origin === "bundled";
 }
 
-/** True when config explicitly trusts a plugin as a manifest owner. */
 export function hasExplicitManifestOwnerTrust(params: {
   plugin: Pick<PluginManifestRecord, "id">;
   normalizedConfig: NormalizedPluginsConfig;
@@ -37,21 +34,17 @@ export function hasExplicitManifestOwnerTrust(params: {
   );
 }
 
-/** True when a plugin passes global enablement, allowlist, denylist, and disabled checks. */
 export function passesManifestOwnerBasePolicy(params: {
   plugin: Pick<PluginManifestRecord, "id">;
   normalizedConfig: NormalizedPluginsConfig;
-  allowExplicitlyDisabled?: boolean;
   allowRestrictiveAllowlistBypass?: boolean;
 }): boolean {
   return resolveManifestOwnerBasePolicyBlock(params) === null;
 }
 
-/** Resolves the base policy block reason for a manifest owner plugin. */
 export function resolveManifestOwnerBasePolicyBlock(params: {
   plugin: Pick<PluginManifestRecord, "id">;
   normalizedConfig: NormalizedPluginsConfig;
-  allowExplicitlyDisabled?: boolean;
   allowRestrictiveAllowlistBypass?: boolean;
 }): ManifestOwnerBasePolicyBlockReason | null {
   if (!params.normalizedConfig.enabled) {
@@ -61,10 +54,7 @@ export function resolveManifestOwnerBasePolicyBlock(params: {
   if (params.normalizedConfig.deny.includes(policyId)) {
     return "blocked-by-denylist";
   }
-  if (
-    params.normalizedConfig.entries[policyId]?.enabled === false &&
-    params.allowExplicitlyDisabled !== true
-  ) {
+  if (params.normalizedConfig.entries[policyId]?.enabled === false) {
     return "plugin-disabled";
   }
   if (
@@ -77,7 +67,6 @@ export function resolveManifestOwnerBasePolicyBlock(params: {
   return null;
 }
 
-/** Resolves whether a manifest owner plugin is effectively activated. */
 export function isActivatedManifestOwner(params: {
   plugin: OwnerPlugin;
   normalizedConfig: NormalizedPluginsConfig;
@@ -91,4 +80,10 @@ export function isActivatedManifestOwner(params: {
     rootConfig: params.rootConfig,
     enabledByDefault: isPluginEnabledByDefaultForPlatform(params.plugin),
   }).activated;
+}
+
+export function isManifestOwnerTrustedForInspection(
+  params: Parameters<typeof isActivatedManifestOwner>[0],
+): boolean {
+  return params.plugin.origin !== "workspace" || isActivatedManifestOwner(params);
 }

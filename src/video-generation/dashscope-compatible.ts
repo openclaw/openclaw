@@ -1,7 +1,8 @@
-import { kindFromMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-// DashScope-compatible video provider adapts DashScope-style generation APIs.
+import { toImageDataUrl } from "../image-generation/image-assets.js";
+import { readGeneratedVideoAsset } from "../media-generation/provider-assets.js";
 import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
 import {
   assertOkOrThrowHttpError,
@@ -9,165 +10,34 @@ import {
   createProviderOperationTimeoutResolver,
   executeProviderOperationWithRetry,
   fetchWithTimeoutGuarded,
-  postJsonRequest,
-  readProviderBinaryResponse,
+  postJsonResponse,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
+  type postJsonRequest,
+  type ProviderOperationDeadline,
   type ProviderOperationTimeoutMs,
 } from "../plugin-sdk/provider-http.js";
+import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
+import {
+  DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
+  DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY,
+} from "./dashscope-wan-models.js";
+import { normalizeVideoGenerationDuration } from "./duration-support.js";
+import type { VideoGenerationRequest } from "./provider-types.js";
 import type {
   GeneratedVideoAsset,
-  VideoGenerationCatalogModelEntry,
   VideoGenerationProviderCapabilities,
-  VideoGenerationRequest,
   VideoGenerationResult,
   VideoGenerationSourceAsset,
 } from "./types.js";
 
-// DashScope-compatible video helper for Wan-style async task APIs: submit JSON,
-// poll task status, then download generated video URLs with byte limits.
-export const DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL = "wan2.6-t2v";
-export const DASHSCOPE_WAN_VIDEO_MODELS = [
+export {
+  DASHSCOPE_WAN_VIDEO_CAPABILITIES,
+  DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL,
+  DASHSCOPE_WAN_VIDEO_MODELS,
   DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
-  "wan2.6-i2v",
-  "wan2.6-r2v",
-  "wan2.6-r2v-flash",
-  "wan2.7-r2v",
-];
-
-const DASHSCOPE_WAN_VIDEO_RESOLUTIONS = ["720P", "1080P"] as const;
-const DASHSCOPE_WAN_VIDEO_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;
-const DASHSCOPE_WAN_LONG_VIDEO_DURATIONS = [
-  2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-] as const;
-const DASHSCOPE_WAN_SHORT_VIDEO_DURATIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
-const DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY: Readonly<
-  Record<string, Readonly<Record<string, string>>>
-> = {
-  "480P": {
-    "16:9": "832*480",
-    "9:16": "480*832",
-    "1:1": "624*624",
-  },
-  "720P": {
-    "16:9": "1280*720",
-    "9:16": "720*1280",
-    "1:1": "960*960",
-    "4:3": "1088*832",
-    "3:4": "832*1088",
-  },
-  "1080P": {
-    "16:9": "1920*1080",
-    "9:16": "1080*1920",
-    "1:1": "1440*1440",
-    "4:3": "1632*1248",
-    "3:4": "1248*1632",
-  },
-};
-const DASHSCOPE_WAN_VIDEO_SIZES = DASHSCOPE_WAN_VIDEO_RESOLUTIONS.flatMap((resolution) =>
-  Object.values(DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY[resolution] ?? {}),
-);
-
-export const DASHSCOPE_WAN_VIDEO_CAPABILITIES = {
-  generate: {
-    maxVideos: 1,
-    maxDurationSeconds: 15,
-    supportedDurationSeconds: DASHSCOPE_WAN_LONG_VIDEO_DURATIONS,
-    sizes: DASHSCOPE_WAN_VIDEO_SIZES,
-    aspectRatios: DASHSCOPE_WAN_VIDEO_ASPECT_RATIOS,
-    resolutions: DASHSCOPE_WAN_VIDEO_RESOLUTIONS,
-    supportsSize: true,
-    supportsAspectRatio: true,
-    supportsResolution: true,
-    supportsAudio: true,
-    supportsWatermark: true,
-  },
-  imageToVideo: {
-    enabled: true,
-    maxVideos: 1,
-    maxInputImages: 1,
-    maxDurationSeconds: 15,
-    supportedDurationSeconds: DASHSCOPE_WAN_LONG_VIDEO_DURATIONS,
-    resolutions: DASHSCOPE_WAN_VIDEO_RESOLUTIONS,
-    supportsSize: false,
-    supportsAspectRatio: false,
-    supportsResolution: true,
-    supportsAudio: true,
-    supportsWatermark: true,
-  },
-  videoToVideo: {
-    enabled: true,
-    maxVideos: 1,
-    maxInputImages: 5,
-    maxInputVideos: 3,
-    maxDurationSeconds: 10,
-    supportedDurationSeconds: DASHSCOPE_WAN_SHORT_VIDEO_DURATIONS,
-    sizes: DASHSCOPE_WAN_VIDEO_SIZES,
-    aspectRatios: DASHSCOPE_WAN_VIDEO_ASPECT_RATIOS,
-    resolutions: DASHSCOPE_WAN_VIDEO_RESOLUTIONS,
-    supportsSize: true,
-    supportsAspectRatio: true,
-    supportsResolution: true,
-    supportsAudio: true,
-    supportsWatermark: true,
-  },
-} satisfies VideoGenerationProviderCapabilities;
-
-const disabledVideoTransform = { enabled: false } as const;
-const dashscopeWanR2vCapabilities = {
-  ...DASHSCOPE_WAN_VIDEO_CAPABILITIES,
-  imageToVideo: {
-    ...DASHSCOPE_WAN_VIDEO_CAPABILITIES.videoToVideo,
-    enabled: true,
-  },
-};
-
-// One model catalog drives both agent-visible modes and request-local runtime
-// capability overlays, so the tool cannot advertise a mode the model rejects.
-export const DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL: Readonly<
-  Record<string, VideoGenerationCatalogModelEntry>
-> = {
-  "wan2.6-t2v": {
-    modes: ["generate"],
-    capabilities: {
-      generate: DASHSCOPE_WAN_VIDEO_CAPABILITIES.generate,
-      imageToVideo: disabledVideoTransform,
-      videoToVideo: disabledVideoTransform,
-    },
-  },
-  "wan2.6-i2v": {
-    modes: ["imageToVideo"],
-    capabilities: {
-      imageToVideo: DASHSCOPE_WAN_VIDEO_CAPABILITIES.imageToVideo,
-      videoToVideo: disabledVideoTransform,
-    },
-  },
-  "wan2.6-r2v": {
-    modes: ["imageToVideo", "videoToVideo"],
-    capabilities: dashscopeWanR2vCapabilities,
-  },
-  "wan2.6-r2v-flash": {
-    modes: ["imageToVideo", "videoToVideo"],
-    capabilities: dashscopeWanR2vCapabilities,
-  },
-  "wan2.7-r2v": {
-    modes: ["imageToVideo", "videoToVideo"],
-    capabilities: {
-      ...dashscopeWanR2vCapabilities,
-      imageToVideo: {
-        ...dashscopeWanR2vCapabilities.imageToVideo,
-        supportsAspectRatio: true,
-        supportsAudio: false,
-      },
-      videoToVideo: {
-        ...dashscopeWanR2vCapabilities.videoToVideo,
-        supportsAspectRatio: true,
-        supportsAudio: false,
-      },
-    },
-  },
-};
+} from "./dashscope-wan-models.js";
 
 export const DEFAULT_VIDEO_GENERATION_DURATION_SECONDS = 5;
 export const DEFAULT_VIDEO_GENERATION_TIMEOUT_MS = 120_000;
@@ -180,7 +50,7 @@ export const DEFAULT_VIDEO_RESOLUTION_TO_SIZE: Record<string, string> = {
 const DEFAULT_VIDEO_GENERATION_POLL_INTERVAL_MS = 2_500;
 const DEFAULT_VIDEO_GENERATION_MAX_POLL_ATTEMPTS = 120;
 
-export type DashscopeVideoGenerationResponse = {
+type DashscopeVideoGenerationResponse = {
   output?: {
     task_id?: string;
     task_status?: string;
@@ -201,8 +71,27 @@ export type DashscopeVideoGenerationResponse = {
 
 type DashscopeWanVideoMode = "t2v" | "i2v" | "r2v";
 
-function resolveDashscopeWanVideoMode(req: VideoGenerationRequest): DashscopeWanVideoMode {
-  const model = req.model.trim().toLowerCase();
+function resolveDashscopeWanVideoModel(
+  requestedModel: string,
+  inputImageCount: number,
+  inputVideoCount: number,
+): string {
+  const model = requestedModel.trim();
+  if (/^wan[^/]*-t2v(?:-|$)/u.test(model) && inputImageCount === 1 && !inputVideoCount) {
+    const sibling = model.replace("-t2v", "-i2v");
+    if (DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[sibling]?.modes?.includes("imageToVideo")) {
+      return sibling;
+    }
+  }
+  return model;
+}
+
+function resolveDashscopeWanVideoMode(
+  requestedModel: string,
+  inputImageCount: number,
+  inputVideoCount: number,
+): DashscopeWanVideoMode {
+  const model = requestedModel.trim().toLowerCase();
   if (model.includes("-i2v")) {
     return "i2v";
   }
@@ -212,14 +101,41 @@ function resolveDashscopeWanVideoMode(req: VideoGenerationRequest): DashscopeWan
   if (model.includes("-t2v")) {
     return "t2v";
   }
-  if ((req.inputVideos?.length ?? 0) > 0 || (req.inputImages?.length ?? 0) > 1) {
+  if (inputVideoCount > 0 || inputImageCount > 1) {
     return "r2v";
   }
-  return (req.inputImages?.length ?? 0) === 1 ? "i2v" : "t2v";
+  return inputImageCount === 1 ? "i2v" : "t2v";
 }
 
 function isDashscopeWan27Model(model: string): boolean {
   return model.trim().toLowerCase().startsWith("wan2.7");
+}
+
+export function resolveDashscopeWanVideoModelCapabilities(
+  model: string,
+  inputImageCount = 1,
+): VideoGenerationProviderCapabilities {
+  const declared = DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model.trim()]?.capabilities;
+  if (declared) {
+    return declared;
+  }
+  const imageRoles = (inputVideoCount: number): readonly string[] => {
+    const resolvedModel = resolveDashscopeWanVideoModel(model, inputImageCount, inputVideoCount);
+    const mode = resolveDashscopeWanVideoMode(resolvedModel, inputImageCount, inputVideoCount);
+    if (mode === "i2v") {
+      return ["first_frame"];
+    }
+    if (mode === "r2v") {
+      return isDashscopeWan27Model(resolvedModel)
+        ? ["first_frame", "reference_image"]
+        : ["reference_image"];
+    }
+    return [];
+  };
+  return {
+    imageToVideo: { enabled: true, supportedImageRoles: imageRoles(0) },
+    videoToVideo: { enabled: true, supportedImageRoles: imageRoles(1) },
+  };
 }
 
 function assertDashscopeWanVideoInputs(params: {
@@ -253,32 +169,61 @@ export function buildDashscopeVideoGenerationInput(params: {
   providerLabel: string;
   req: VideoGenerationRequest;
 }): Record<string, unknown> {
-  const unsupported = [...(params.req.inputImages ?? []), ...(params.req.inputVideos ?? [])].some(
-    (asset) => !asset.url?.trim(),
-  );
-  // DashScope accepts remote references in this path; buffer uploads require a
-  // different provider-specific flow, so fail before silently dropping refs.
-  if (unsupported) {
+  if (
+    (params.req.inputVideos ?? []).some((asset) => !/^https?:\/\//iu.test(asset.url?.trim() ?? ""))
+  ) {
     throw new Error(
-      `${params.providerLabel} video generation currently requires remote http(s) URLs for reference images/videos.`,
+      `${params.providerLabel} video generation requires remote http(s) URLs for reference videos.`,
     );
   }
   const input: Record<string, unknown> = {
     prompt: params.req.prompt,
   };
-  const mode = resolveDashscopeWanVideoMode(params.req);
-  assertDashscopeWanVideoInputs({ ...params, mode });
-  const referenceUrls = resolveVideoGenerationReferenceUrls(
-    params.req.inputImages,
-    params.req.inputVideos,
+  const mode = resolveDashscopeWanVideoMode(
+    params.req.model,
+    params.req.inputImages?.length ?? 0,
+    params.req.inputVideos?.length ?? 0,
   );
+  assertDashscopeWanVideoInputs({ ...params, mode });
+  const wan27 = isDashscopeWan27Model(params.req.model);
+  const maxImageMb = /^wan2\.[567](?:-|$)/iu.test(params.req.model) ? 20 : 10;
+  const assertImageWithinLimit = (bytes: number) => {
+    if (bytes > maxImageMb * 1024 * 1024) {
+      throw new Error(
+        `${params.providerLabel} reference image exceeds the ${maxImageMb} MB limit.`,
+      );
+    }
+  };
+  const imageUrls = (params.req.inputImages ?? []).map((asset) => {
+    const url = asset.url?.trim();
+    if (mode === "r2v" && !wan27) {
+      if (!url || !/^https?:\/\//iu.test(url)) {
+        throw new Error(
+          `${params.providerLabel} model ${params.req.model} requires remote http(s) URLs for reference images; use an i2v or Wan 2.7 model for local images.`,
+        );
+      }
+      return url;
+    }
+    if (url) {
+      const inline = /^data:[^,]*;base64,/iu.exec(url);
+      if (inline) {
+        assertImageWithinLimit(Buffer.byteLength(url.slice(inline[0].length), "base64"));
+      }
+      return url;
+    }
+    if (!asset.buffer?.length) {
+      throw new Error(`${params.providerLabel} image-to-video input is missing image data.`);
+    }
+    assertImageWithinLimit(asset.buffer.length);
+    return toImageDataUrl({ ...asset, buffer: asset.buffer, defaultMimeType: "image/png" });
+  });
   if (mode === "i2v") {
-    input.img_url = referenceUrls[0];
-  } else if (mode === "r2v" && isDashscopeWan27Model(params.req.model)) {
+    input.img_url = imageUrls[0];
+  } else if (mode === "r2v" && wan27) {
     input.media = [
-      ...(params.req.inputImages ?? []).map((asset) => ({
+      ...(params.req.inputImages ?? []).map((asset, index) => ({
         type: asset.role?.trim() || "reference_image",
-        url: asset.url?.trim() ?? "",
+        url: imageUrls[index],
       })),
       ...(params.req.inputVideos ?? []).map((asset) => ({
         type: asset.role?.trim() || "reference_video",
@@ -286,7 +231,10 @@ export function buildDashscopeVideoGenerationInput(params: {
       })),
     ];
   } else if (mode === "r2v") {
-    input.reference_urls = referenceUrls;
+    input.reference_urls = [
+      ...imageUrls,
+      ...resolveVideoGenerationReferenceUrls(undefined, params.req.inputVideos),
+    ];
   }
   return input;
 }
@@ -305,14 +253,16 @@ export function buildDashscopeVideoGenerationParameters(
   resolutionToSize: Record<string, string> = DEFAULT_VIDEO_RESOLUTION_TO_SIZE,
 ): Record<string, unknown> | undefined {
   const parameters: Record<string, unknown> = {};
-  const mode = resolveDashscopeWanVideoMode(req);
+  const mode = resolveDashscopeWanVideoMode(
+    req.model,
+    req.inputImages?.length ?? 0,
+    req.inputVideos?.length ?? 0,
+  );
   const wan27 = isDashscopeWan27Model(req.model);
   const requestedSize = req.size?.trim();
   const sizeGeometry = requestedSize
     ? resolveDashscopeWanVideoSizeGeometry(requestedSize)
     : undefined;
-  // Wan 2.6 I2V and all Wan 2.7 models use resolution tiers. Wan 2.6 T2V/R2V
-  // use exact dimensions in `size`; folding these together causes API rejection.
   if (wan27 || mode === "i2v") {
     const resolution = req.resolution?.trim() || sizeGeometry?.resolution;
     if (resolution) {
@@ -336,8 +286,9 @@ export function buildDashscopeVideoGenerationParameters(
       parameters.size = size;
     }
   }
-  if (typeof req.durationSeconds === "number" && Number.isFinite(req.durationSeconds)) {
-    parameters.duration = Math.max(1, Math.round(req.durationSeconds));
+  const duration = normalizeVideoGenerationDuration({ durationSeconds: req.durationSeconds });
+  if (duration !== undefined) {
+    parameters.duration = duration;
   }
   if (typeof req.audio === "boolean" && !wan27) {
     parameters.audio = req.audio;
@@ -362,8 +313,6 @@ function resolveDashscopeWanVideoSizeGeometry(
   return undefined;
 }
 
-// DashScope may return videos in results[] or a top-level output.video_url.
-// De-dupe so downstream downloads produce one asset per unique URL.
 export function extractDashscopeVideoUrls(payload: DashscopeVideoGenerationResponse): string[] {
   const urls = [
     ...(payload.output?.results?.map((entry) => entry.video_url).filter(Boolean) ?? []),
@@ -372,27 +321,90 @@ export function extractDashscopeVideoUrls(payload: DashscopeVideoGenerationRespo
   return uniqueStrings(urls);
 }
 
-// Successful response bodies stay caller-owned and are never replayed by request retries.
-function fetchDashscopeVideoResponse(params: {
-  provider: string;
+function createDashscopeBodyReadOptions(params: {
+  label: string;
+  timeoutMs: () => number;
+  totalTimeoutMs?: number;
+}) {
+  return {
+    timeoutMs: params.timeoutMs,
+    onTimeout: ({ timeoutMs }: { timeoutMs: number }) =>
+      new Error(`${params.label} timed out after ${params.totalTimeoutMs ?? timeoutMs}ms`),
+  };
+}
+
+async function fetchDashscopeGuardedResponse(params: {
+  providerLabel: string;
   stage: "poll" | "download";
-  requestFailedMessage: string;
-  request: () => ReturnType<typeof fetchWithTimeoutGuarded>;
-}): ReturnType<typeof fetchWithTimeoutGuarded> {
-  return executeProviderOperationWithRetry({
-    provider: params.provider,
-    stage: params.stage,
-    operation: async () => {
-      const result = await params.request();
-      try {
-        await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
-        return result;
-      } catch (error) {
-        await result.release();
-        throw error;
-      }
-    },
+  url: string;
+  headers?: Headers;
+  bodyReadOptions: ReturnType<typeof createDashscopeBodyReadOptions>;
+  failureLabel: string;
+  fetchFn: typeof fetch;
+  allowPrivateNetwork?: boolean;
+  dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
+}) {
+  const retryController = new AbortController();
+  const initialTimeoutMs = params.bodyReadOptions.timeoutMs();
+  const { signal, cleanup } = buildTimeoutAbortSignal({
+    timeoutMs: initialTimeoutMs,
+    signal: retryController.signal,
+    operation: `${params.providerLabel} ${params.stage}`,
+    url: params.url,
   });
+  let nextTimeoutMs: number | undefined = initialTimeoutMs;
+
+  try {
+    return await executeProviderOperationWithRetry({
+      provider: params.providerLabel,
+      stage: params.stage,
+      signal,
+      operation: async () => {
+        let timeoutMs: number;
+        try {
+          timeoutMs = nextTimeoutMs ?? params.bodyReadOptions.timeoutMs();
+          nextTimeoutMs = undefined;
+        } catch (error) {
+          retryController.abort(error);
+          throw error;
+        }
+        const guarded = await fetchWithTimeoutGuarded(
+          params.url,
+          {
+            method: "GET",
+            ...(params.headers ? { headers: params.headers } : {}),
+          },
+          timeoutMs,
+          params.fetchFn,
+          {
+            ...(params.allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
+            ...(params.dispatcherPolicy ? { dispatcherPolicy: params.dispatcherPolicy } : {}),
+          },
+        );
+        try {
+          await assertOkOrThrowHttpError(guarded.response, params.failureLabel, {
+            bodyTimeoutMs: params.bodyReadOptions.timeoutMs,
+            onBodyTimeout: (timeout) => {
+              const error = params.bodyReadOptions.onTimeout(timeout);
+              retryController.abort(error);
+              return error;
+            },
+          });
+          return guarded;
+        } catch (error) {
+          await guarded.release();
+          throw error;
+        }
+      },
+    });
+  } catch (error) {
+    if (signal?.aborted && !retryController.signal.aborted) {
+      throw params.bodyReadOptions.onTimeout({ timeoutMs: initialTimeoutMs });
+    }
+    throw error;
+  } finally {
+    cleanup();
+  }
 }
 
 export async function pollDashscopeVideoTaskUntilComplete(params: {
@@ -400,6 +412,7 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
   taskId: string;
   headers: Headers;
   timeoutMs?: number;
+  deadline?: ProviderOperationDeadline;
   fetchFn: typeof fetch;
   baseUrl: string;
   allowPrivateNetwork?: boolean;
@@ -407,35 +420,35 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
   defaultTimeoutMs?: number;
 }): Promise<DashscopeVideoGenerationResponse> {
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
-  const deadline = createProviderOperationDeadline({
-    timeoutMs: params.timeoutMs,
-    label: `${params.providerLabel} video generation task ${params.taskId}`,
+  const deadline =
+    params.deadline ??
+    createProviderOperationDeadline({
+      timeoutMs: params.timeoutMs ?? defaultTimeoutMs,
+      label: `${params.providerLabel} video generation task ${params.taskId}`,
+    });
+  const bodyReadOptions = createDashscopeBodyReadOptions({
+    label: deadline.label,
+    timeoutMs: createProviderOperationTimeoutResolver({ deadline, defaultTimeoutMs }),
+    totalTimeoutMs: deadline.timeoutMs,
   });
   for (let attempt = 0; attempt < DEFAULT_VIDEO_GENERATION_MAX_POLL_ATTEMPTS; attempt += 1) {
-    const pollResult = await fetchDashscopeVideoResponse({
-      provider: params.providerLabel,
+    const pollResult = await fetchDashscopeGuardedResponse({
+      providerLabel: params.providerLabel,
       stage: "poll",
-      requestFailedMessage: `${params.providerLabel} video-generation task poll failed`,
-      request: () =>
-        fetchWithTimeoutGuarded(
-          `${params.baseUrl}/api/v1/tasks/${params.taskId}`,
-          {
-            method: "GET",
-            headers: params.headers,
-          },
-          createProviderOperationTimeoutResolver({ deadline, defaultTimeoutMs })(),
-          params.fetchFn,
-          {
-            ...(params.allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
-            ...(params.dispatcherPolicy ? { dispatcherPolicy: params.dispatcherPolicy } : {}),
-          },
-        ),
+      url: `${params.baseUrl}/api/v1/tasks/${params.taskId}`,
+      headers: params.headers,
+      bodyReadOptions,
+      failureLabel: `${params.providerLabel} video-generation task poll failed`,
+      fetchFn: params.fetchFn,
+      allowPrivateNetwork: params.allowPrivateNetwork,
+      dispatcherPolicy: params.dispatcherPolicy,
     });
     let payload: DashscopeVideoGenerationResponse;
     try {
       payload = await readProviderJsonResponse<DashscopeVideoGenerationResponse>(
         pollResult.response,
         `${params.providerLabel} video-generation task poll`,
+        bodyReadOptions,
       );
     } finally {
       await pollResult.release();
@@ -444,8 +457,6 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
     if (status === "SUCCEEDED") {
       return payload;
     }
-    // DashScope reports missing or expired task IDs as UNKNOWN, not PENDING;
-    // waiting cannot recover them and hides the actionable provider outcome.
     if (status === "UNKNOWN") {
       const reason = payload.output?.message?.trim() || payload.message?.trim();
       throw new Error(
@@ -454,8 +465,6 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
         }`,
       );
     }
-    // Terminal failure statuses carry provider messages; nonterminal statuses
-    // continue until the shared operation deadline or max poll attempts wins.
     if (status === "FAILED" || status === "CANCELED") {
       throw new Error(
         payload.output?.message?.trim() ||
@@ -486,23 +495,34 @@ export async function runDashscopeVideoGenerationTask(params: {
   dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
   defaultTimeoutMs?: number;
 }): Promise<VideoGenerationResult> {
+  const model = resolveDashscopeWanVideoModel(
+    params.model,
+    params.req.inputImages?.length ?? 0,
+    params.req.inputVideos?.length ?? 0,
+  );
+  const req = { ...params.req, model };
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const deadline = createProviderOperationDeadline({
-    timeoutMs: params.timeoutMs,
+    timeoutMs: params.timeoutMs ?? defaultTimeoutMs,
     label: `${params.providerLabel} video generation`,
   });
-  const { response, release } = await postJsonRequest({
+  const bodyReadOptions = createDashscopeBodyReadOptions({
+    label: deadline.label,
+    timeoutMs: createProviderOperationTimeoutResolver({ deadline, defaultTimeoutMs }),
+    totalTimeoutMs: deadline.timeoutMs,
+  });
+  const submitted = await postJsonResponse<DashscopeVideoGenerationResponse>({
     url: params.url,
     headers: params.headers,
     body: {
-      model: params.model,
+      model,
       input: buildDashscopeVideoGenerationInput({
         providerLabel: params.providerLabel,
-        req: params.req,
+        req,
       }),
       parameters: buildDashscopeVideoGenerationParameters(
         {
-          ...params.req,
+          ...req,
           durationSeconds: params.req.durationSeconds ?? DEFAULT_VIDEO_GENERATION_DURATION_SECONDS,
         },
         DEFAULT_VIDEO_RESOLUTION_TO_SIZE,
@@ -512,28 +532,25 @@ export async function runDashscopeVideoGenerationTask(params: {
     fetchFn: params.fetchFn,
     allowPrivateNetwork: params.allowPrivateNetwork,
     dispatcherPolicy: params.dispatcherPolicy,
+    errorLabel: `${params.providerLabel} video generation failed`,
+    responseLabel: `${params.providerLabel} video generation`,
+    errorOptions: {
+      bodyTimeoutMs: bodyReadOptions.timeoutMs,
+      onBodyTimeout: bodyReadOptions.onTimeout,
+    },
+    readOptions: bodyReadOptions,
   });
-
-  let submitted: DashscopeVideoGenerationResponse;
-  try {
-    await assertOkOrThrowHttpError(response, `${params.providerLabel} video generation failed`);
-    submitted = await readProviderJsonResponse<DashscopeVideoGenerationResponse>(
-      response,
-      `${params.providerLabel} video generation`,
-    );
-  } finally {
-    await release();
-  }
 
   const taskId = submitted.output?.task_id?.trim();
   if (!taskId) {
     throw new Error(`${params.providerLabel} video generation response missing task_id`);
   }
+  deadline.label = `${params.providerLabel} video generation task ${taskId}`;
   const completed = await pollDashscopeVideoTaskUntilComplete({
     providerLabel: params.providerLabel,
     taskId,
+    deadline,
     headers: params.headers,
-    timeoutMs: resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs }),
     fetchFn: params.fetchFn,
     baseUrl: params.baseUrl,
     allowPrivateNetwork: params.allowPrivateNetwork,
@@ -547,7 +564,7 @@ export async function runDashscopeVideoGenerationTask(params: {
   const videos = await downloadDashscopeGeneratedVideos({
     providerLabel: params.providerLabel,
     urls,
-    timeoutMs: createProviderOperationTimeoutResolver({ deadline, defaultTimeoutMs }),
+    deadline,
     fetchFn: params.fetchFn,
     allowPrivateNetwork: params.allowPrivateNetwork,
     dispatcherPolicy: params.dispatcherPolicy,
@@ -556,7 +573,7 @@ export async function runDashscopeVideoGenerationTask(params: {
   });
   return {
     videos,
-    model: params.model,
+    model,
     metadata: {
       requestId: submitted.request_id,
       taskId,
@@ -583,88 +600,72 @@ function resolveDashscopeVideoDownloadTimeoutMs(
   return downloadTimeoutMs;
 }
 
-// Downloads task result URLs into generated video assets. The byte limit comes
-// from OpenClaw media config so provider URLs cannot overfill memory.
 export async function downloadDashscopeGeneratedVideos(params: {
   providerLabel: string;
   urls: string[];
   timeoutMs?: ProviderOperationTimeoutMs;
+  deadline?: ProviderOperationDeadline;
   fetchFn: typeof fetch;
   allowPrivateNetwork?: boolean;
   dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
   defaultTimeoutMs?: number;
   maxBytes: number;
 }): Promise<GeneratedVideoAsset[]> {
-  const videos: GeneratedVideoAsset[] = [];
+  if (params.urls.length === 0) {
+    return [];
+  }
+  const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const downloadLabel = `${params.providerLabel} generated video download`;
+  let deadline = params.deadline;
+  const resolveTimeoutMs = () => {
+    const timeoutMs = resolveDashscopeVideoDownloadTimeoutMs(
+      params.providerLabel,
+      params.timeoutMs,
+      defaultTimeoutMs,
+    );
+    deadline ??= createProviderOperationDeadline({ timeoutMs, label: downloadLabel });
+    return resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: timeoutMs });
+  };
+  const bodyReadOptions = createDashscopeBodyReadOptions({
+    label: downloadLabel,
+    timeoutMs: resolveTimeoutMs,
+    totalTimeoutMs: deadline?.timeoutMs,
+  });
+  const videos: GeneratedVideoAsset[] = [];
   for (const [index, url] of params.urls.entries()) {
-    const result = await fetchDashscopeVideoResponse({
-      provider: params.providerLabel,
+    const result = await fetchDashscopeGuardedResponse({
+      providerLabel: params.providerLabel,
       stage: "download",
-      requestFailedMessage: `${params.providerLabel} generated video download failed`,
-      request: () => {
-        const downloadTimeoutMs = resolveDashscopeVideoDownloadTimeoutMs(
-          params.providerLabel,
-          params.timeoutMs,
-          params.defaultTimeoutMs,
-        );
-        return fetchWithTimeoutGuarded(url, { method: "GET" }, downloadTimeoutMs, params.fetchFn, {
-          ...(params.allowPrivateNetwork ? { ssrfPolicy: { allowPrivateNetwork: true } } : {}),
-          ...(params.dispatcherPolicy ? { dispatcherPolicy: params.dispatcherPolicy } : {}),
-        });
-      },
+      url,
+      bodyReadOptions,
+      failureLabel: `${params.providerLabel} generated video download failed`,
+      fetchFn: params.fetchFn,
+      allowPrivateNetwork: params.allowPrivateNetwork,
+      dispatcherPolicy: params.dispatcherPolicy,
     });
-    let buffer: Buffer;
-    let mimeType: string;
     try {
-      try {
-        const contentType = normalizeMimeType(result.response.headers.get("content-type"));
-        if (
-          contentType &&
-          contentType !== "application/octet-stream" &&
-          kindFromMime(contentType) !== "video"
-        ) {
-          throw new Error(`${downloadLabel}: malformed video response`);
-        }
-      } catch (error) {
-        // A capture tee can retain cancellation until the guarded transport is released.
+      const contentType = normalizeMimeType(result.response.headers.get("content-type"));
+      if (contentType === "binary/octet-stream") {
+        const error = new Error(`${downloadLabel}: malformed video response`);
         void result.response.body?.cancel(error).catch(() => undefined);
         throw error;
       }
 
-      // Re-resolve after headers so the body uses the remaining operation budget.
-      let downloadTimeoutMs: number;
-      try {
-        downloadTimeoutMs = resolveDashscopeVideoDownloadTimeoutMs(
-          params.providerLabel,
-          params.timeoutMs,
-          params.defaultTimeoutMs,
-        );
-      } catch (error) {
-        // A capture tee must not delay releasing the expired request.
-        void result.response.body?.cancel(error).catch(() => undefined);
-        throw error;
-      }
-      buffer = await readProviderBinaryResponse(result.response, downloadLabel, "video", {
+      const asset = await readGeneratedVideoAsset(result.response, {
+        label: downloadLabel,
         maxBytes: params.maxBytes,
-        chunkTimeoutMs: downloadTimeoutMs,
-        onOverflow: ({ maxBytes }) =>
-          new Error(`${params.providerLabel} generated video download exceeds ${maxBytes} bytes`),
-        onIdleTimeout: ({ chunkTimeoutMs }) =>
-          new Error(
-            `${params.providerLabel} generated video download stalled: no data received for ${chunkTimeoutMs}ms`,
-          ),
+        validateBinaryResponse: true,
+        overflowUrl: url,
+        readOptions: { ...bodyReadOptions, chunkTimeoutMs: defaultTimeoutMs },
       });
-      mimeType = result.response.headers.get("content-type")?.trim() || "video/mp4";
+      videos.push({
+        ...asset,
+        fileName: `video-${index + 1}.mp4`,
+        metadata: { sourceUrl: url },
+      });
     } finally {
       await result.release();
     }
-    videos.push({
-      buffer,
-      mimeType,
-      fileName: `video-${index + 1}.mp4`,
-      metadata: { sourceUrl: url },
-    });
   }
   return videos;
 }

@@ -1,92 +1,7 @@
 import { extractShellWrapperInlineCommand } from "../infra/shell-wrapper-resolution.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 
-// Codex 0.144.6 retains at most 1 MiB per exec stream. Leave headroom so this
-// soak measures compaction behavior instead of the dependency's output boundary.
 export const CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES = 800_000;
-
-/**
- * Text matchers shared by live Codex harness tests.
- *
- * The live CLI can answer with model lists, status cards, or sandbox fallback
- * text depending on the host, so tests assert accepted response families here.
- */
-export const EXPECTED_CODEX_MODELS_COMMAND_TEXT = [
-  "Codex models:",
-  "Available Codex models",
-  "Available Codex agent model",
-  "Available Codex agent models",
-  "Available models:",
-  "Available models, local cache:",
-  "Available agent target:",
-  "Available agent targets:",
-  "Available agent IDs in this session:",
-  "opened an interactive trust prompt",
-  "opened an interactive model-selection prompt",
-  "running as Codex on `openai/",
-  "running as Codex on `codex/",
-  "currently running on `openai/",
-  "currently running on `codex/",
-  "stdin is not a terminal",
-  "The local `codex models` entrypoint is interactive in this environment",
-  "`codex models` did not run in this environment.",
-  "`codex models` failed in this sandbox",
-  "`codex models` could not be run in this sandbox.",
-  "`codex models` is not runnable in this sandboxed session.",
-  "`codex` is not installed on the shell PATH in this environment.",
-  "`codex` is not installed in the shell environment",
-  "`codex models` didn’t return a plain list in this environment",
-  "I couldn’t get a direct `codex models` CLI listing because the local sandbox blocked that command.",
-  "I couldn’t get `/codex models` from the shell here.",
-  "I couldn’t list all installed/available Codex models from the local CLI because the sandboxed `codex` command failed to start in this environment.",
-  "I couldn’t get `codex models` from the CLI because the sandbox blocks the namespace setup it needs",
-  "I can only see the current session model from this environment",
-  "Available in this session:",
-  "Available here:",
-  "Available models in this session:",
-  "Available models in this environment:",
-  "Available models in this Codex environment:",
-  "Available models in this Codex install",
-  "Available model overrides:",
-  "Available model overrides exposed in this session",
-  "Available model overrides here:",
-  "Available model overrides listed for this session:",
-  "Available model overrides listed in this session:",
-  "Available model overrides shown in this session:",
-  "Available model overrides in this session:",
-  "Available agent models:",
-  "Visible options in this session:",
-  "Current: `openai/",
-  "Current: `codex/",
-  "Current model:",
-  "Current model: `openai/",
-  "Current model: `codex/",
-  "Current model is `openai/",
-  "Current model is `codex/",
-  "Current session model: `openai/",
-  "Current session model: `codex/",
-  "Current session model is `openai/",
-  "Current session model is `codex/",
-  "Visible session model:",
-  "The current session is using `openai/",
-  "The current session is using `codex/",
-  "current session is using `openai/",
-  "current session is using `codex/",
-  "Configured model from `~/.codex/config.toml`:",
-  "Configured models in this session:",
-  "Default model:",
-  "This harness is configured with a single Codex model: `openai/",
-  "This harness is configured with a single Codex model: `codex/",
-  "Primary model: `openai/",
-  "Primary model: `codex/",
-  "Registered models: `openai/",
-  "Registered models: `codex/",
-  "Active model: `openai/",
-  "Active model: `codex/",
-  "Current active model is `openai/",
-  "Current active model is `codex/",
-  "Current OpenClaw session status reports the active model as:",
-] as const;
 
 export function shouldUseCodexHarnessSubagentOnlyFastPath(params: {
   chatImageProbe: boolean;
@@ -191,7 +106,6 @@ export function buildCodexHarnessLargeOutputCommand(params: {
   return `node -e 'const p="${filler}";process.stdout.write(("${params.commandMarker}|"+p.repeat(Math.ceil(${params.outputBytes}/p.length))).slice(0,${params.outputBytes}))'`;
 }
 
-/** Requires one successful native bash execution carrying the per-turn command marker. */
 export function requireSuccessfulNativeCommandExecution(
   events: readonly unknown[],
   params: { commandMarker: string; expectedCommand: string },
@@ -232,8 +146,6 @@ export function requireSuccessfulNativeCommandExecution(
         data.isError === false &&
         result !== null &&
         typeof result === "object" &&
-        // App-server commandExecution.exitCode is optional and nullable. Completed +
-        // !isError is authoritative when Codex omits it; a present nonzero code still fails.
         ((result as { exitCode?: unknown }).exitCode === undefined ||
           (result as { exitCode?: unknown }).exitCode === null ||
           (result as { exitCode?: unknown }).exitCode === 0)
@@ -333,7 +245,6 @@ const HEALTHY_CODEX_MODELS_COMMAND_TEXT = [
   "Current OpenClaw session status reports the active model as:",
 ] as const;
 
-/** Accepted `/codex status` response fragments for live harness probes. */
 export const EXPECTED_CODEX_STATUS_COMMAND_TEXT = [
   "Codex app-server:",
   "Model: `codex/",
@@ -355,7 +266,6 @@ export const EXPECTED_CODEX_STATUS_COMMAND_TEXT = [
   "Ready.",
 ] as const;
 
-/** Returns true when text matches a known healthy Codex status response shape. */
 export function isExpectedCodexStatusCommandText(text: string): boolean {
   const normalized = text.toLowerCase();
   const mentionsOpenClawStatus =
@@ -416,7 +326,6 @@ export function isExpectedCodexStatusCommandText(text: string): boolean {
   );
 }
 
-/** Returns true when text matches a known Codex model-list or fallback shape. */
 export function isExpectedCodexModelsCommandText(text: string): boolean {
   const normalized = text.toLowerCase();
   const mentionsCodexModelsCommand =
@@ -599,12 +508,10 @@ function isUnavailableCodexModelsCommandText(text: string): boolean {
   );
 }
 
-/** Returns true only for live `/codex models` proof that produced usable model evidence. */
 export function isStrictExpectedCodexModelsCommandText(text: string): boolean {
   return isExpectedCodexModelsCommandText(text) && !isUnavailableCodexModelsCommandText(text);
 }
 
-/** Identifies transient live harness errors that are worth retrying, not skipping. */
 export function isRetryableCodexHarnessLiveError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -612,7 +519,6 @@ export function isRetryableCodexHarnessLiveError(error: unknown): boolean {
   return error.message.includes("gateway request timeout for sessions.list");
 }
 
-/** Matches the terminal snapshot emitted when a native subagent parent yields for delivery. */
 export function isExpectedYieldedAgentTimeout(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") {
     return false;

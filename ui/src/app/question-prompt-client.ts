@@ -1,9 +1,36 @@
-// A browser Gateway client owns authoritative question outcomes across live UI projections.
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   type GatewayProtocolRequestOptions,
 } from "@openclaw/gateway-client/browser";
-import type { QuestionResolvedEvent } from "@openclaw/gateway-protocol";
+import type {
+  QuestionGetParams,
+  QuestionGetResult,
+  QuestionListParams,
+  QuestionListResult,
+  QuestionResolveParams,
+  QuestionResolveResult,
+  QuestionResolvedEvent,
+} from "@openclaw/gateway-protocol";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import type { ApplicationGatewaySnapshot } from "./gateway.ts";
+import { isRemoteControlUiIngress } from "./remote-ingress.ts";
+
+export function canUseQuestionPrompts(
+  snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello" | "phase" | "selfUser">,
+): boolean {
+  return (
+    canCallGatewayMethod(snapshot, "question.list", "operator.questions", {
+      requireAdvertisement: false,
+    }) ||
+    (canCallGatewayMethod(snapshot, "question.list", "operator.sessions.write", {
+      requireAdvertisement: false,
+    }) &&
+      (!isRemoteControlUiIngress() ||
+        (snapshot.selfUser?.identity?.type === "profile" &&
+          snapshot.selfUser.id !== GATEWAY_OWNER_PROFILE_ID)))
+  );
+}
 
 export type QuestionClient = {
   request: (
@@ -18,6 +45,12 @@ export type QuestionClientResolutionOwner = {
   clientGeneration: number;
   onQuestionResolution: (resolution: QuestionResolvedEvent) => void;
 };
+
+const questionLists = new WeakMap<QuestionClient, Promise<unknown>>();
+
+export function invalidateQuestionList(client: QuestionClient): void {
+  questionLists.delete(client);
+}
 
 const resolutionOwnersByClient = new WeakMap<QuestionClient, Set<QuestionClientResolutionOwner>>();
 
@@ -38,12 +71,10 @@ export function unregisterQuestionClientOwner(
   owner: QuestionClientResolutionOwner,
 ): void {
   const owners = resolutionOwnersByClient.get(client);
-  if (!owners) {
-    return;
-  }
-  owners.delete(owner);
-  if (owners.size === 0) {
+  owners?.delete(owner);
+  if (owners?.size === 0) {
     resolutionOwnersByClient.delete(client);
+    invalidateQuestionList(client);
   }
 }
 
@@ -51,12 +82,11 @@ export function publishQuestionClientResolution(
   client: QuestionClient,
   resolution: QuestionResolvedEvent,
 ): void {
+  invalidateQuestionList(client);
   const owners = resolutionOwnersByClient.get(client);
   if (!owners) {
     return;
   }
-  // A listener can synchronously reconnect another pane. Snapshot its original
-  // generation so an old answer never crosses into the new connection lifecycle.
   const publication = Array.from(owners, (owner) => ({
     owner,
     generation: owner.clientGeneration,
@@ -70,15 +100,42 @@ export function publishQuestionClientResolution(
 
 export function requestQuestionGateway(
   client: QuestionClient,
+  method: "question.list",
+  params: QuestionListParams,
+): Promise<QuestionListResult>;
+export function requestQuestionGateway(
+  client: QuestionClient,
+  method: "question.get",
+  params: QuestionGetParams,
+): Promise<QuestionGetResult>;
+export function requestQuestionGateway(
+  client: QuestionClient,
+  method: "question.resolve",
+  params: QuestionResolveParams,
+  expiresAtMs?: number,
+): Promise<QuestionResolveResult>;
+export function requestQuestionGateway(
+  client: QuestionClient,
   method: "question.list" | "question.get" | "question.resolve",
   params: unknown,
   expiresAtMs?: number,
 ): Promise<unknown> {
-  // Browser RPCs are otherwise unbounded; decisions must also stop once their
-  // prompt can no longer be settled so its interaction never remains locked.
   const timeoutMs =
     expiresAtMs === undefined
       ? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
       : Math.min(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, Math.max(0, expiresAtMs - Date.now()));
-  return client.request(method, params, { timeoutMs });
+  if (method !== "question.list") {
+    return client.request(method, params, { timeoutMs });
+  }
+  let pending = questionLists.get(client);
+  if (!pending) {
+    pending = client.request(method, params, { timeoutMs });
+    questionLists.set(client, pending);
+    void pending.catch(() => {
+      if (questionLists.get(client) === pending) {
+        questionLists.delete(client);
+      }
+    });
+  }
+  return pending;
 }

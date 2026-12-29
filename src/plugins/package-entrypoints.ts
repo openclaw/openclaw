@@ -1,12 +1,18 @@
-// Standalone build scripts load this before workspace packages are available.
 import path from "node:path";
 
-/** True when a package entrypoint needs built JavaScript candidates. */
+export const PUBLIC_SURFACE_SOURCE_EXTENSIONS = [
+  ".ts",
+  ".mts",
+  ".js",
+  ".mjs",
+  ".cts",
+  ".cjs",
+] as const;
+
 export function isTypeScriptPackageEntry(entryPath: string): boolean {
   return [".ts", ".tsx", ".mts", ".cts"].includes(path.extname(entryPath).toLowerCase());
 }
 
-/** Lists built runtime entry candidates for a TypeScript package entrypoint. */
 export function listBuiltRuntimeEntryCandidates(entryPath: string): string[] {
   if (!isTypeScriptPackageEntry(entryPath)) {
     return [];
@@ -18,14 +24,12 @@ export function listBuiltRuntimeEntryCandidates(entryPath: string): string[] {
     ? `./dist/${normalizedRelative.slice("src/".length)}`
     : `./dist/${normalizedRelative}`;
   const sourceExtension = path.extname(normalized).toLowerCase();
-  // TypeScript preserves module format for .mts/.cts, and rootDir can retain src/ in dist/.
   const outputExtensions =
     sourceExtension === ".mts"
       ? [".mjs", ".js", ".cjs"]
       : sourceExtension === ".cts"
         ? [".cjs", ".js", ".mjs"]
         : [".js", ".mjs", ".cjs"];
-  // Dist/source bases and JS suffixes form unique candidates, never the TS source.
   return [
     distWithoutExtension,
     ...(normalizedRelative.startsWith("src/") ? [`./dist/${normalizedRelative}`] : []),

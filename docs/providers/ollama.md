@@ -7,33 +7,28 @@ read_when:
 title: "Ollama"
 ---
 
-OpenClaw talks to Ollama's native API (`/api/chat`), not the OpenAI-compatible
-`/v1` endpoint. Three modes are supported:
+OpenClaw talks to Ollama's native API (`/api/chat`). Three setups are supported:
 
-| Mode          | What it uses                                                                     |
+| Setup         | What it uses                                                                     |
 | ------------- | -------------------------------------------------------------------------------- |
 | Cloud + Local | A reachable Ollama host, serving local models and (if signed in) `:cloud` models |
-| Cloud only    | `https://ollama.com` directly, no local daemon                                   |
 | Local only    | A reachable Ollama host, local models only                                       |
+| Ollama Cloud  | `https://ollama.com` directly through the `ollama-cloud` provider, no daemon     |
 
-For cloud-only setup with the dedicated `ollama-cloud` provider id, see
-[Ollama Cloud](/providers/ollama-cloud). Use `ollama-cloud/<model>` refs when
-you want cloud routing kept separate from a local `ollama` provider.
+For hosted-only access, see [Ollama Cloud](/providers/ollama-cloud).
 
 <Warning>
 Do not use the `/v1` OpenAI-compatible URL (`http://host:11434/v1`). It breaks tool calling and models can emit raw tool-call JSON as plain text. Use the native URL: `baseUrl: "http://host:11434"` (no `/v1`).
 </Warning>
 
-The canonical config key is `baseUrl`. `baseURL` is also accepted for
-OpenAI-SDK-style examples, but new config should use `baseUrl`.
+In `openclaw.json`, spell the key `baseUrl`. Config validation rejects `baseURL`.
 
-This page is an index. Ollama is documented on nine pages, one per reader
-job. Open the page that matches your task.
+Open the page that matches your task:
 
 | Page                                                                  | Read it when                                                                                                                |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | [Ollama setup](/providers/ollama/setup)                               | You are connecting an account: auth rules per host type, onboarding and manual setup, and the hybrid cloud-plus-local flow. |
-| [Ollama model discovery](/providers/ollama/model-discovery)           | You want to know how models are found: the implicit-discovery table, capability detection, and smoke-test probes.           |
+| [Ollama model discovery](/providers/ollama/model-discovery)           | You want to know how models are found: the implicit-discovery table, capability detection, and smoke-test checks.           |
 | [Ollama node-local inference](/providers/ollama/node-local-inference) | You are running models on a paired node: setup steps, model filtering, and direct verification commands.                    |
 | [Ollama vision and image description](/providers/ollama/vision)       | You are describing or understanding images through a local or hosted Ollama vision model.                                   |
 | [Ollama configuration](/providers/ollama/configuration)               | You are writing the provider entry: implicit discovery, an explicit model list, or a custom base URL.                       |
@@ -42,11 +37,15 @@ job. Open the page that matches your task.
 | [Ollama advanced configuration](/providers/ollama/advanced)           | You are tuning behavior: context windows, thinking control, reasoning, costs, embeddings, and streaming.                    |
 | [Ollama troubleshooting](/providers/ollama/troubleshooting)           | Something is broken: detection, connection, tool-JSON, garbled output, timeouts, and WSL2 crash loops.                      |
 
+## Pull a model from the Control UI
+
+In **Settings > Models** → **Pull a model**, pick **Ollama**, type a model such as `gemma4:e4b`, and press **Pull**. The model downloads to the server in `models.providers.ollama.baseUrl`. **Cancel**, closing the browser, or losing the Gateway connection stops the download. See [Pull a model from the Control UI](/providers/llmman#pull-a-model-from-the-control-ui).
+
+On a fresh install, your first local download connects OpenClaw to Ollama. Choose the downloaded chat model in **Model** under **Defaults for all agents**. Downloading a model leaves your current selection unchanged. **Ollama Cloud** is for hosted models.
+
 ## Where each section moved
 
-Every anchor the single-page version published still resolves here, so an
-existing link such as `/providers/ollama#node-local-inference` keeps working.
-Each entry points at the page that now holds the content.
+Links to sections of the former single page resolve here.
 
 **[Ollama setup](/providers/ollama/setup)**
 
@@ -125,7 +124,7 @@ Each entry points at the page that now holds the content.
 - <a id="no-models-available" />[No models available](/providers/ollama/troubleshooting#no-models-available)
 - <a id="connection-refused" />[Connection refused](/providers/ollama/troubleshooting#connection-refused)
 - <a id="remote-host-works-with-curl-but-not-openclaw" />[Remote host works with curl but not OpenClaw](/providers/ollama/troubleshooting#remote-host-works-with-curl-but-not-openclaw)
-- <a id="model-outputs-tool-json-as-text" />[Model outputs tool JSON as text](/providers/ollama/troubleshooting#model-outputs-tool-json-as-text)
+- <a id="model-outputs-tool-json-as-text" />[Model outputs tool calls as text](/providers/ollama/troubleshooting#model-outputs-tool-calls-as-text)
 - <a id="kimi-or-glm-returns-garbled-symbols" />[Kimi or GLM returns garbled symbols](/providers/ollama/troubleshooting#kimi-or-glm-returns-garbled-symbols)
 - <a id="cold-local-model-times-out" />[Cold local model times out](/providers/ollama/troubleshooting#cold-local-model-times-out)
 - <a id="large-context-model-is-too-slow-or-runs-out-of-memory" />[Large-context model is too slow or runs out of memory](/providers/ollama/troubleshooting#large-context-model-is-too-slow-or-runs-out-of-memory)

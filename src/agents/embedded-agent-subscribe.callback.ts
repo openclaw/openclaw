@@ -1,14 +1,42 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types.js";
 
-type CallbackLogger = {
-  warn(message: string): void;
-};
+export function serializeAgentEventCallback(
+  callback: ((event: EmbeddedAgentEvent) => void | Promise<void>) | undefined,
+) {
+  return callback && serializeAgentCallback(callback);
+}
 
-/** Contains callback failures and tracks completion for delivery owners that join it. */
+export function serializeAgentCallback<Args extends unknown[]>(
+  callback: (...args: Args) => void | Promise<void>,
+) {
+  let pending: Promise<void> | undefined;
+  return (...args: Args) => {
+    const result = pending ? pending.then(() => callback(...args)) : callback(...args);
+    if (!isPromiseLike(result)) {
+      return undefined;
+    }
+    const task = Promise.resolve(result);
+    const settled = task.then(
+      () => {},
+      () => {},
+    );
+    pending = settled;
+    void settled.then(() => {
+      if (pending === settled) {
+        pending = undefined;
+      }
+    });
+    return task;
+  };
+}
+
 export function runBestEffortCallback(params: {
   callback: () => unknown;
   label: string;
-  log: CallbackLogger;
+  log: {
+    warn(message: string): void;
+  };
   pending?: Set<Promise<void>>;
   onSuccess?: () => void;
   onError?: (error: unknown) => void;

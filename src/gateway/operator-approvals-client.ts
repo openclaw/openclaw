@@ -11,19 +11,11 @@ import { GatewayClient, type GatewayClientOptions } from "./client.js";
 import { getOperatorApprovalRuntimeToken } from "./operator-approval-runtime-token.js";
 
 function shouldSendApprovalRuntimeToken(urlSource: string): boolean {
-  // This token is process-local authority; loopback alone may be a tunnel or another gateway.
   return (
     urlSource === "local loopback" || urlSource === "missing gateway.remote.url (fallback local)"
   );
 }
 
-function shouldOmitApprovalRuntimeDeviceIdentity(params: {
-  sendsApprovalRuntimeToken: boolean;
-}): boolean {
-  return params.sendsApprovalRuntimeToken;
-}
-
-/** Create a Gateway client authorized for operator approval event handling. */
 export async function createOperatorApprovalsGatewayClient(
   params: Pick<
     GatewayClientOptions,
@@ -47,23 +39,21 @@ export async function createOperatorApprovalsGatewayClient(
 
   return new GatewayClient({
     url: bootstrap.url,
+    deviceAuthScope: bootstrap.deviceAuthScope,
+    ...(bootstrap.sshTunnel ? { sshTunnel: bootstrap.sshTunnel } : {}),
     token: bootstrap.auth.token,
     password: bootstrap.auth.password,
     ...(sendsApprovalRuntimeToken
-      ? { approvalRuntimeToken: getOperatorApprovalRuntimeToken() }
+      ? { approvalRuntimeToken: await getOperatorApprovalRuntimeToken() }
       : {}),
     preauthHandshakeTimeoutMs: bootstrap.preauthHandshakeTimeoutMs,
     tlsFingerprint: bootstrap.tlsFingerprint,
     clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
     clientDisplayName: params.clientDisplayName,
     mode: GATEWAY_CLIENT_MODES.BACKEND,
-    caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+    caps: [GATEWAY_CLIENT_CAPS.APPROVALS, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
     scopes: ["operator.approvals"],
-    deviceIdentity: shouldOmitApprovalRuntimeDeviceIdentity({
-      sendsApprovalRuntimeToken,
-    })
-      ? null
-      : undefined,
+    deviceIdentity: sendsApprovalRuntimeToken ? null : undefined,
     onEvent: params.onEvent,
     onHelloOk: params.onHelloOk,
     onConnectError: params.onConnectError,
@@ -72,7 +62,6 @@ export async function createOperatorApprovalsGatewayClient(
   });
 }
 
-/** Run a callback with a started operator-approvals Gateway client and close it after. */
 export async function withOperatorApprovalsGatewayClient<T>(
   params: {
     config: OpenClawConfig;

@@ -10,7 +10,7 @@ read_when:
 
 ## Agent run failed with a storage error
 
-An error naming the **Gateway state database** identifies a storage failure observed during the run. The chat banner, recorded assistant error, and `embedded_run_agent_end` log show the same diagnosis. Provider response bodies remain redacted.
+An error that names the **Gateway state database** means OpenClaw could not read or write its own storage.
 
 | SQLite message                                     | Next step                                                                                                      |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -19,9 +19,28 @@ An error naming the **Gateway state database** identifies a storage failure obse
 | `attempt to write a readonly database`             | Check the Gateway service user's storage permissions and filesystem mount mode.                                |
 | `disk I/O error`                                   | Check storage health and filesystem access before retrying. This message alone does not prove disk exhaustion. |
 
-A transcript writer ownership error means the run lost its session write claim. Retry in the current session and inspect Gateway logs if it recurs. Storage failures do not trigger provider credential rotation or automatic replay of the run.
+- **Transcript writer ownership error:** retry in the same session. If it repeats, check the Gateway logs.
+- **`UNAVAILABLE` with `details.code: "SQLITE_FULL"`:** the disk is full. Free space first. If `retryable` is false, check whether the session or change already exists before you retry, because it may have been saved.
+- **Conversation is blocked after a storage error:** let current work finish and reopen the conversation. If it is still blocked, restart OpenClaw.
+- **`Session entry committed`:** OpenClaw saved a session entry, but the turn may not have finished. Reopen the conversation and check any tool or command results before retrying.
 
-Use `openclaw logs --follow` to correlate the run with storage activity. SQLite can contend between connections or worker threads in one Gateway process; seeing only one process with the database open does not rule out contention. See [database concurrency notes](/reference/database-schemas#integrity-checks). Avoid full database compaction while runs are active.
+OpenClaw does not rerun the failed run for you. To see what happened, use `openclaw logs --follow`. Do not run full database compaction while agents are working.
+
+## Provider rejected the request
+
+A reply that starts with `LLM request rejected:` shows the provider's own error message, with credentials removed.
+
+For `Invalid service_tier argument`, the model does not support the selected speed. Use `/fast off`, or choose a model that supports it. See [OpenAI Fast mode](/providers/openai/advanced#fast-mode).
+
+## Connection to the AI service failed
+
+Check the connection to the provider. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
+
+## Unreadable conversation history
+
+If a reply says OpenClaw could not read the conversation's history, run `openclaw doctor --fix` on the Gateway host, with the same profile. Doctor cannot repair every case. If the error stays, keep the state directory and restore from a backup, or contact support with the Gateway logs. `/new` and `/compact` do not repair the history.
+
+See [Doctor's session repairs](/gateway/doctor/state-and-sessions) and [running Doctor](/gateway/doctor/running).
 
 ## No replies
 
@@ -46,6 +65,10 @@ Common signatures:
 - `drop guild message (mention required` → group message ignored until mention.
 - `pairing request` → sender needs approval.
 - `blocked` / `allowlist` → sender/channel was filtered by policy.
+- `Session delivery: entry <id> was dead-lettered and moved to failed` → a saved message was not delivered and will not be retried. Check the conversation before you send it again, because it may have been partly processed.
+- `Session delivery endpoint was replaced` → the target session was reset, replaced, or archived. Send the update again if you still need it.
+
+If the model picker shows **Models unavailable**, open it again or send a new message to retry. You do not need to restart the Gateway. Messages sent earlier are not replayed.
 
 Related:
 
@@ -67,11 +90,11 @@ openclaw gateway status --json
 
 Look for:
 
-- Correct probe URL and dashboard URL.
+- Correct check URL and dashboard URL.
 - Auth mode/token mismatch between client and gateway.
-- Clients that connect without the required device identity. The current Control UI can create and sign identity over plain HTTP; see [Insecure HTTP](/web/control-ui#insecure-http).
+- Clients that connect without a device identity. Plain HTTP is not the cause; see [Insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
 
-If a local browser cannot connect to `127.0.0.1:18789` after an update, first recover the local Gateway service and confirm it is serving the dashboard:
+If a local browser cannot connect to `127.0.0.1:18789` after an update, restart the Gateway and check that it serves the dashboard:
 
 ```bash
 openclaw gateway restart
@@ -79,22 +102,21 @@ lsof -i :18789
 curl http://127.0.0.1:18789
 ```
 
-If `curl` returns OpenClaw HTML, the Gateway is working and the remaining issue is likely browser cache, an old deep link, or stale tab state. Open `http://127.0.0.1:18789` directly and navigate from the dashboard. If restart does not leave the service running, run `openclaw gateway start` and recheck `openclaw gateway status`.
+If `curl` returns OpenClaw HTML, the Gateway works and the problem is in the browser. Open `http://127.0.0.1:18789` in a new tab. If the service is not running, run `openclaw gateway start` and recheck `openclaw gateway status`.
 
 <AccordionGroup>
   <Accordion title="Connect / auth signatures">
-    - `device identity required` → the client did not provide the identity required by its role and auth policy. Plain HTTP alone is not the cause. In token/password mode, the Control UI still requires browser device identity; the shared secret does not replace it.
-    - `origin not allowed` → the browser `Origin` is not allowed and is not a private same-origin load. Private same-origin loads, including private LAN/Tailscale addresses and `.local` or `.ts.net` hosts, do not need an allowlist entry. Public or cross-origin browser deployments need an entry in `gateway.controlUi.allowedOrigins`.
-    - `device nonce required` / `device nonce mismatch` → client is not completing the challenge-based device auth flow (`connect.challenge` + `device.nonce`).
-    - `device signature invalid` / `device signature expired` → client signed the wrong payload (or stale timestamp) for the current handshake.
-    - `AUTH_TOKEN_MISMATCH` with `canRetryWithDeviceToken=true` → client can do one trusted retry with cached device token.
-    - That cached-token retry reuses the cached scope set stored with the paired device token. Explicit `deviceToken` / explicit `scopes` callers keep their requested scope set instead.
-    - `AUTH_SCOPE_MISMATCH` → the device token was recognized, but its approved scopes do not cover this connect request; re-pair or approve the requested scope contract instead of rotating a shared gateway token.
-    - Outside that retry path, connect auth precedence is explicit shared token/password first, then explicit `deviceToken`, then stored device token, then bootstrap token.
-    - On the async Tailscale Serve Control UI path, failed attempts for the same `{scope, ip}` are serialized before the limiter records the failure. Two bad concurrent retries from the same client can therefore surface `retry later` on the second attempt instead of two plain mismatches.
-    - `too many failed authentication attempts (retry later)` from a browser-origin loopback client → repeated failures from that same normalized `Origin` are locked out temporarily; another localhost origin uses a separate bucket.
-    - Repeated `unauthorized` after that retry → shared token/device token drift; refresh token config and re-approve/rotate device token if needed.
-    - `gateway connect failed:` → wrong host/port/url target.
+    - `device identity required` → the client sent no device identity. In token or password mode, the Control UI needs one as well as the shared secret.
+    - `origin not allowed` → add the page's origin to `gateway.controlUi.allowedOrigins`. Private addresses, `.local`, and `.ts.net` hosts that serve the UI themselves do not need an entry.
+    - `device nonce required` / `device nonce mismatch` → the client did not complete the `connect.challenge` step. Update the client.
+    - `device signature invalid` / `device signature expired` → the client signed the wrong data, or its timestamp is old. Update the client and check its clock.
+    - `AUTH_TOKEN_MISMATCH` with `canRetryWithDeviceToken=true` → the client can retry once with its stored device token, which uses the scopes already approved for it.
+    - `AUTH_SCOPE_MISMATCH` → the device is known but lacks the requested scopes. Approve the scopes or pair again. Do not rotate the shared token.
+    - `too many failed authentication attempts (retry later)` → wait for the lockout to end. See [Rate limiting](/gateway/security/rate-limiting#authentication-attempts-pre-auth).
+    - Repeated `unauthorized` → the shared token or device token is out of date. Update the token, then approve or rotate the device token.
+    - `gateway connect failed:` → wrong host, port, or URL.
+
+    Credentials are tried in this order: shared token or password, explicit `deviceToken`, stored device token, bootstrap token.
 
   </Accordion>
 </AccordionGroup>
@@ -103,27 +125,19 @@ If `curl` returns OpenClaw HTML, the Gateway is working and the remaining issue 
 
 Use `error.details.code` from the failed `connect` response to pick the next action:
 
-| Detail code                  | Meaning                                                                                                                                                                                      | Recommended action                                                                                                                                                                                                                                                                       |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AUTH_TOKEN_MISSING`         | Client did not send a required shared token.                                                                                                                                                 | On the Gateway host, run `openclaw gateway auth-token --show` in an interactive terminal, paste the output into the client, and retry.                                                                                                                                                   |
-| `AUTH_TOKEN_MISMATCH`        | Shared token did not match gateway auth token.                                                                                                                                               | If `canRetryWithDeviceToken=true`, allow one trusted retry. Cached-token retries reuse stored approved scopes; explicit `deviceToken` / `scopes` callers keep requested scopes. If still failing, run the [token drift recovery checklist](/cli/devices#token-drift-recovery-checklist). |
-| `AUTH_DEVICE_TOKEN_MISMATCH` | Cached per-device token is stale or revoked.                                                                                                                                                 | Rotate/re-approve device token using [devices CLI](/cli/devices), then reconnect.                                                                                                                                                                                                        |
-| `AUTH_SCOPE_MISMATCH`        | Device token is valid, but its approved role/scopes do not cover this connect request.                                                                                                       | Re-pair the device or approve the requested scope contract; do not treat this as shared-token drift.                                                                                                                                                                                     |
-| `PAIRING_REQUIRED`           | Device identity needs approval. Check `error.details.reason` for `not-paired`, `scope-upgrade`, `role-upgrade`, or `metadata-upgrade`, and use `requestId` / `remediationHint` when present. | Approve pending request: `openclaw devices list` then `openclaw devices approve <requestId>`. Scope/role upgrades use the same flow after you review the requested access.                                                                                                               |
+| Detail code                  | Meaning                                                                                                                                                                                      | Recommended action                                                                                                                                                                |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AUTH_TOKEN_MISSING`         | Client did not send a required shared token.                                                                                                                                                 | On the Gateway host, run `openclaw gateway auth-token --show` in an interactive terminal, paste the output into the client, and retry.                                            |
+| `AUTH_TOKEN_MISMATCH`        | Shared token did not match gateway auth token.                                                                                                                                               | If `canRetryWithDeviceToken=true`, retry once with the stored device token. If that fails, run the [token drift recovery checklist](/cli/devices#token-drift-recovery-checklist). |
+| `AUTH_DEVICE_TOKEN_MISMATCH` | Cached per-device token is stale or revoked.                                                                                                                                                 | Rotate/re-approve device token using [devices CLI](/cli/devices), then reconnect.                                                                                                 |
+| `AUTH_SCOPE_MISMATCH`        | Device token is valid, but its approved role/scopes do not cover this connect request.                                                                                                       | Approve the requested scopes or pair the device again. Do not rotate the shared token.                                                                                            |
+| `PAIRING_REQUIRED`           | Device identity needs approval. Check `error.details.reason` for `not-paired`, `scope-upgrade`, `role-upgrade`, or `metadata-upgrade`, and use `requestId` / `remediationHint` when present. | Approve pending request: `openclaw devices list` then `openclaw devices approve <requestId>`. Scope/role upgrades use the same flow after you review the requested access.        |
 
 <Note>
-Direct loopback backend RPCs authenticated with the shared gateway token/password should not depend on the CLI's paired-device scope baseline. If subagents or other internal calls still fail with `scope-upgrade`, verify the caller is using `client.id: "gateway-client"` and `client.mode: "backend"` and is not forcing an explicit `deviceIdentity` or device token.
+If a local backend client that uses the shared token or password fails with `scope-upgrade`, check that it sends `client.id: "gateway-client"` and `client.mode: "backend"`, and no `deviceIdentity` or device token.
 </Note>
 
-Device auth v2 migration check:
-
-```bash
-openclaw --version
-openclaw doctor
-openclaw gateway status
-```
-
-If logs show nonce/signature errors, update the connecting client and verify it:
+If logs show nonce or signature errors, update the client. A client must do these steps in order:
 
 <Steps>
   <Step title="Wait for connect.challenge">

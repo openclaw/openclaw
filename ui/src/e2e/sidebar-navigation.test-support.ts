@@ -1,0 +1,30 @@
+import type { Page } from "playwright";
+import { expect } from "vitest";
+import { controlUiSessionPath, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { openProgressHomeDock } from "./session-progress-home.test-support.ts";
+
+export async function openHomeFullPage(page: Page, agentId = "main"): Promise<void> {
+  const pathname = controlUiSessionPath("agent:" + agentId + ":main");
+  const pageAction = page.locator(".assistant-panel").getByRole("link", {
+    name: /^Open .+ chat$/,
+  });
+  if (!(await pageAction.isVisible())) {
+    await openProgressHomeDock(page, { waitForSession: false });
+  }
+  await expect
+    .poll(async () => new URL(page.url()).pathname === pathname || (await pageAction.isVisible()))
+    .toBe(true);
+  if (new URL(page.url()).pathname === pathname) {
+    await waitForControlUiRoute(page, { pathname, routeId: "chat" });
+    return;
+  }
+  if (await pageAction.isVisible()) {
+    await pageAction.click();
+  }
+  await waitForControlUiRoute(page, { pathname, routeId: "chat" });
+}
+
+export async function selectAllSidebarSessions(page: Page): Promise<void> {
+  await page.locator("#sidebar-session-owner-title").click();
+  await page.locator('.sidebar-session-owner-filter [role="option"][data-value="all"]').click();
+}

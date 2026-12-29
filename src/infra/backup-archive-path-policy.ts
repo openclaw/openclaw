@@ -1,7 +1,39 @@
 import path from "node:path";
-import { isWindowsDrivePath } from "./archive-path.js";
+import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 
-// Creation and verification must agree on which archive paths can be restored.
+export function normalizeWindowsNamespaceAlias(sourcePath: string): string {
+  const slashed = sourcePath.replaceAll("\\", "/");
+  const device = slashed.match(/^\/\/[?.]\/(.*)$/i);
+  if (!device) {
+    return sourcePath;
+  }
+  const rest = device[1] ?? "";
+  const unc = /^UNC\/(.*)$/i.exec(rest);
+  const portable = unc ? `//${unc[1] ?? ""}` : /^[A-Za-z]:\//.test(rest) ? rest : undefined;
+  if (!portable) {
+    return sourcePath;
+  }
+  return sourcePath.includes("\\") ? portable.replaceAll("/", "\\") : portable;
+}
+
+function encodeAbsolutePathForBackupArchive(sourcePath: string): string {
+  const normalized = normalizeWindowsNamespaceAlias(sourcePath).replaceAll("\\", "/");
+  const windowsMatch = normalized.match(/^([A-Za-z]):\/(.*)$/);
+  if (windowsMatch) {
+    const drive = windowsMatch[1]?.toUpperCase() ?? "UNKNOWN";
+    const rest = windowsMatch[2] ?? "";
+    return path.posix.join("windows", drive, rest);
+  }
+  if (normalized.startsWith("/")) {
+    return path.posix.join("posix", normalized.slice(1));
+  }
+  return path.posix.join("relative", normalized);
+}
+
+export function buildBackupArchivePath(archiveRoot: string, sourcePath: string): string {
+  return path.posix.join(archiveRoot, "payload", encodeAbsolutePathForBackupArchive(sourcePath));
+}
+
 function assertPortableRelativePathSyntax(
   value: string,
   label: string,
@@ -15,12 +47,8 @@ function assertPortableRelativePathSyntax(
   }
 }
 
-function stripTrailingSlashes(value: string): string {
-  return value.replace(/\/+$/u, "");
-}
-
 export function normalizeArchivePath(entryPath: string, label: string): string {
-  const filename = stripTrailingSlashes(entryPath);
+  const filename = entryPath.replace(/\/+$/u, "");
   if (!filename) {
     throw new Error(`${label} is empty.`);
   }
@@ -29,11 +57,7 @@ export function normalizeArchivePath(entryPath: string, label: string): string {
     throw new Error(`${label} contains path traversal segments: ${entryPath}`);
   }
 
-  const normalized = stripTrailingSlashes(path.posix.normalize(filename));
-  if (!normalized || normalized === "." || normalized === ".." || normalized.startsWith("../")) {
-    throw new Error(`${label} resolves outside the archive root: ${entryPath}`);
-  }
-  return normalized;
+  return path.posix.normalize(filename);
 }
 
 export function normalizeArchiveRoot(rootName: string): string {
@@ -47,6 +71,25 @@ export function normalizeArchiveRoot(rootName: string): string {
 export function isArchivePathWithin(child: string, parent: string): boolean {
   const relative = path.posix.relative(parent, child);
   return relative === "" || (!relative.startsWith("../") && relative !== "..");
+}
+
+export function resolvePortableArchivePathKey(value: string): string {
+  return value.normalize("NFC").toLowerCase();
+}
+
+export function findPortableArchiveEntryPathCollision(
+  entries: Array<{ normalized: string }>,
+): { first: string; second: string } | undefined {
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    const key = resolvePortableArchivePathKey(entry.normalized);
+    const first = seen.get(key);
+    if (first && first !== entry.normalized) {
+      return { first, second: entry.normalized };
+    }
+    seen.set(key, entry.normalized);
+  }
+  return undefined;
 }
 
 export type BackupSymbolicLink = { entryPath: string; linkpath: string };
@@ -72,7 +115,6 @@ export function recordArchiveSymbolicLink(params: {
       `Archive symbolic link is outside the declared backup assets: ${params.entryPath} -> ${params.linkpath}`,
     );
   }
-  // Archives predating link reports only stored portable links to declared assets.
   if (!params.hasExternalLinkReport) {
     assertPortableRelativePathSyntax(params.linkpath, "Archive symbolic link target");
     const target = path.posix.join(path.posix.dirname(entryPath), params.linkpath);
@@ -82,7 +124,6 @@ export function recordArchiveSymbolicLink(params: {
   } else if (!params.state) {
     throw new Error("Backup manifest is missing the symbolic-link state boundary.");
   }
-  // Classify the recorded first hop without opening its target or collapsing a chain.
   const sourcePaths = params.platform === "win32" ? path.win32 : path.posix;
   const absolute = sourcePaths.isAbsolute(params.linkpath);
   const targetPaths = absolute ? sourcePaths : path.posix;

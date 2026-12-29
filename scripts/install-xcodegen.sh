@@ -17,13 +17,15 @@ trap 'rm -rf "$temp_dir"' EXIT
 archive="$temp_dir/xcodegen.zip"
 extract_dir="$temp_dir/extract"
 
-# Bound individual transfers and the retry window. curl resets --max-time for
-# each retry, while a started retry can outlive --retry-max-time.
-curl --fail --location --silent --show-error \
+
+
+
+curl --fail --location --no-progress-meter --show-error \
   --connect-timeout 10 --max-time 120 \
-  --retry 3 --retry-max-time 120 \
+  --retry 3 --retry-all-errors --retry-max-time 120 \
   --output "$archive" \
-  "https://github.com/yonaskolb/XcodeGen/releases/download/$xcodegen_version/xcodegen.zip"
+  "https://github.com/yonaskolb/XcodeGen/releases/download/$xcodegen_version/xcodegen.zip" \
+  2> >(sed 's/^Warning: /::warning::/' >&2)
 if [[ "$(shasum -a 256 "$archive" | awk '{print $1}')" != "$xcodegen_checksum" ]]; then
   echo "xcodegen archive checksum mismatch" >&2
   exit 1
@@ -39,6 +41,6 @@ mkdir -p "$(dirname "$share_dir")"
 cp -R "$extract_dir/xcodegen/share/xcodegen" "$share_dir"
 install -m 0755 "$extract_dir/xcodegen/bin/xcodegen" "$install_dir/xcodegen"
 
-# XcodeGen resolves SettingPresets relative to its executable, so keep the
-# release archive's bin/../share layout intact or project generation will fail.
+
+
 [[ "$("$install_dir/xcodegen" --version)" == "Version: $xcodegen_version" ]]

@@ -4,11 +4,13 @@ import { afterEach, assert, beforeEach, describe, expect, it } from "vitest";
 import { resolveApiKeyForProfile } from "../agents/auth-profiles/oauth.js";
 import { loadAuthProfileStoreForSecretsRuntime } from "../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { ensureMemoryIndexSchema } from "../plugin-sdk/memory-core-host-engine-storage.js";
+import {
+  encodeMemoryEmbedding,
+  ensureMemoryIndexSchema,
+} from "../plugin-sdk/memory-core-host-engine-storage.js";
 import { createPluginStateKeyedStoreForTests } from "../plugin-sdk/plugin-state-test-runtime.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
-import { loadBundledPluginPublicSurface } from "../plugin-sdk/test-helpers/public-surface-loader.js";
 import {
   coercePluginDoctorContractModule,
   type PluginDoctorContractModule,
@@ -28,12 +30,12 @@ import {
   prepareSecretsRuntimeSnapshot,
 } from "../secrets/runtime.js";
 import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 beforeEach(async () => {
   setActivePluginRegistry(createEmptyPluginRegistry());
-  // The shared loader resolves manifest-owned public artifacts from checkout source, never dist.
-  const { default: openaiPlugin } = await loadBundledPluginPublicSurface<{
+  const { default: openaiPlugin } = await loadBundledPluginFacade<{
     default: OpenClawPluginDefinition;
   }>({ pluginId: "openai", artifactBasename: "index.js" });
   assert(openaiPlugin.register);
@@ -70,7 +72,7 @@ describe("Memory Core cold startup migrations", () => {
           profiles: { [profileId]: { type: "api_key", provider: "openai", keyRef: ref } },
         });
         if (entryState === "stored") {
-          writeSecretStoreEntry({
+          await writeSecretStoreEntry({
             scope: { kind: "team" },
             name: ref.id,
             value,
@@ -99,7 +101,7 @@ describe("Memory Core cold startup migrations", () => {
             "chunk-hash",
             "text-embedding-3-small",
             "Keep this semantic memory.",
-            "[1,0,0]",
+            encodeMemoryEmbedding([1, 0, 0]),
             1,
           );
           const readSemanticData = () => ({
@@ -113,7 +115,6 @@ describe("Memory Core cold startup migrations", () => {
             profileId,
             agentDir: state.agentDir(),
           };
-          // Even a valid stored ref is unavailable until the runtime publishes it.
           await expect(resolveApiKeyForProfile(authParams)).rejects.toMatchObject({
             code: "SECRET_SURFACE_UNAVAILABLE",
           });
@@ -140,7 +141,7 @@ describe("Memory Core cold startup migrations", () => {
             context,
           };
           const { stateMigrations } = coercePluginDoctorContractModule(
-            await loadBundledPluginPublicSurface<PluginDoctorContractModule>({
+            await loadBundledPluginFacade<PluginDoctorContractModule>({
               pluginId: "memory-core",
               artifactBasename: "doctor-contract-api.js",
             }),
@@ -153,7 +154,6 @@ describe("Memory Core cold startup migrations", () => {
             }
           }
           expect(readSemanticData()).toEqual(before);
-          // Startup refuses migration warnings before it can activate auth profiles.
           expect(warnings).toEqual([]);
 
           const snapshot = await prepareSecretsRuntimeSnapshot({

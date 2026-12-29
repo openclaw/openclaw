@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "Which SQLite database holds what, and the tables behind individual features"
 read_when:
   - "Locating the global state database or a per-agent database on disk"
@@ -8,350 +9,271 @@ title: "Database layout"
 
 ## Database layout
 
-| Scope                | Default path                                               | Contents                                                                                              |
-| -------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Global control plane | `~/.openclaw/state/openclaw.sqlite`                        | Shared configuration state, registries, approvals, plugin state, and shared runtime state             |
-| Per-agent data plane | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` | Sessions, transcripts, memory indexes, auth state, conversation state, and agent-scoped runtime state |
+| Scope                    | Default path                                               | Contents                                                                                     |
+| ------------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Shared state             | `~/.openclaw/state/openclaw.sqlite`                        | Shared configuration state, registries, approvals, plugin state, and shared runtime state    |
+| One database per agent   | `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` | Sessions, transcripts, memory indexes, auth state, conversation state, and other agent state |
+| Local client credentials | `<resolved-client-root>/client/credentials.sqlite`         | Client private identities, token caches, and native socket secrets                           |
 
-The task registry uses the shared state database. Runtime trajectory events live with their sessions in the per-agent database or a configured shared session SQLite store.
+The client root is local even when the Gateway uses PostgreSQL or runs remotely. CLI clients normally use the selected state directory. The macOS app uses `~/Library/Application Support/OpenClaw`. iOS apps use their application containers. See [client migration and recovery](/reference/database-schemas/versioning#local-client-credentials).
+
+OpenClaw creates many of the tables below only when you first use the feature. Older builds ignore them.
+
+### Local daemon service intent
+
+`<state-root>/control/services.sqlite` keeps the Gateway service's runtime pins and records when you stop a launchd service on purpose.
+
+If status reports `migrationPending`, run `openclaw doctor`. If the old and new records conflict, the migration stops and keeps both.
+
+#### Damaged service database
+
+`control/services.sqlite` holds the runtime choices for Gateway and node services. On macOS it also records that you turned a Gateway off with `gateway stop --disable`. Without that record, Doctor can start the Gateway again.
+
+If OpenClaw reports that this file is damaged, follow these steps. Use the same `--profile`, `--dev`, or `--container` option in every command. Without it, a command changes the default profile instead. If the Gateway is the main process of its container, follow [Gateway in its own container](#gateway-in-its-own-container) instead of these steps.
+
+Before you change anything, find a [verified backup](/cli/backup#restore-a-full-archive) that contains this file. You can continue without one only if this profile has no Gateway or node service installed. Otherwise, stop here and leave the damaged file in place: without the file, Doctor creates a new database that does not know that you turned the Gateway off.
+
+1. Stop the Gateway.
+2. Move `services.sqlite` and any `services.sqlite-wal`, `-shm`, or `-journal` files together to another folder. Do this before you restore a backup, and keep them until the repair is done.
+3. Put the backup of the file in the same place. On macOS and Linux, the account that runs the Gateway must own the file, with mode `0600`. If you continue without a backup, skip this step. Doctor then creates a new database.
+4. On macOS, if you had turned this Gateway off, turn it off again, because the backup can be older than that choice. For a named profile, run `openclaw --profile <name> gateway stop --disable`. For the dev profile, use `--dev` instead of `--profile <name>`. For the default profile, leave both out. Continue only after the command succeeds.
+5. Run `openclaw doctor --fix` for the same profile or container.
+6. Check that the Gateway is running. If Doctor says it was explicitly disabled but you want it to run, the backup restored an old choice. Run the `gateway start` command that Doctor prints.
+
+##### Gateway in its own container
+
+Stopping this Gateway also stops its container, so repair the file from one-off containers. Keep the Gateway container until the repair is done.
+
+1. Check that you have a backup or can continue without one, as described above.
+2. Create each one-off container with the image ID, mounts, environment, user, and network that `docker inspect` shows for the Gateway container. `docker compose run` can differ, because it reads the current Compose file and image tag. If it does, use `docker run`.
+3. While the Gateway still runs, run `node dist/index.js --version` in a one-off container and list the folder that Doctor named. Continue only if both work and you see the damaged file.
+4. Stop the Gateway container.
+5. In one-off containers, do steps 2 and 3 of the list above: move the damaged files away, then put the backup in place.
+6. In a one-off container, run `node dist/index.js doctor --fix`. If the Gateway's own command has `--profile <name>`, or `--dev` before `gateway`, put that option before `doctor`. Ignore `--dev` after `gateway`; it does not select a profile.
+7. After Doctor succeeds, start the same Gateway container with `docker start`. If Doctor says that the restored file is damaged too, repeat steps 5 and 6 with another backup.
+
+### Retired Tasks and TaskFlow rows
+
+OpenClaw no longer has a Tasks or TaskFlow feature. Old rows in `task_runs`, `task_delivery_state`, and `flow_runs` stay in place, unused. Cron uses only the `runtime = 'cron'` rows in `task_runs`.
+
+If you replace the binary by hand, run Doctor before you start the new Gateway. It carries over [Codex recovery data](/gateway/doctor/config-migrations#native-codex-recovery-after-tasks-removal). See also [upgrading very old versions](/install/updating#upgrading-very-old-versions).
+
+### Transcript and memory payloads
+
+On SQLite, `transcript_events` stores each event as `event_json` text or compressed in `event_zstd`. Reading `event_json` alone misses compressed events, so use a supported export to read history. PostgreSQL stores plain text in `event_json`.
+
+### Durable background processes
+
+The shared `durable_background_processes` table tracks [durable background commands](/gateway/background-process), which need Linux with systemd 250 or newer. It stores a command summary, working directory, log path, how much of the log a `process poll` has already returned, times, exit code, and the session that started the command. It never stores environment values, command arguments, output, or credentials. Output goes to a separate log file in the state directory.
+
+After a restart, the Gateway checks each command and reports its real outcome, or reports it as lost. It never runs a command again automatically.
+
+Before you roll back to a build without durable background commands, stop them. That build cannot stop them.
+
+### Session inbox
+
+The shared `session_inbox` table is reserved for later use. OpenClaw does not write to it yet.
+
+### Linux database page cache
+
+On Linux, the Gateway reads recent sessions and messages into the file cache in the background, so they load faster. Look for `database page-cache residency` in the journal to see how much is cached. This needs write permission to the database file. Older history can still need disk reads.
+
+### Session reactions
+
+The per-agent `session_reactions` table stores message reactions. Reactions never change transcripts, and are deleted with their session. A downgrade keeps the table but disables Control UI reactions.
+
+### Session run outcomes and liveness
+
+The stored session `status` is `done`, `failed`, `killed`, `timeout`, or `interrupted`. `running` and `queued` come from live state and are not stored. An interrupted status does not mean that the run will resume. See [Restart recovery](/gateway/restart-recovery).
+
+### Activity session recaps
+
+[Activity](/web/control-ui/settings#activity-tab) stores the latest recap of each session. It survives a restart and archiving, and is removed with the session. Incognito sessions have no recaps. To stop new recaps, disable the utility model route.
+
+### Scheduled run parent receipts
+
+A scheduled run placed under a parent session uses that parent's memory, as do the sessions it starts.
+
+### User-turn model prompt projections
+
+A stored user message may include `__openclaw.modelPromptProjection`: the exact text sent to the model, including text that prompt hooks added. `content` keeps the user's original text.
+
+**This text is stored without secret masking.** Compaction removes it with its message.
+
+If OpenClaw refuses a session because of an unsupported or malformed projection, use a compatible version or start a new session.
+
+<a id="transcript-search-row-ownership" />
 
 ### Cold transcript archives
 
-The per-agent `session_transcript_cold_archives` table records cold transcript
-locations alongside `session_windows` and `transcript_events`. Each row belongs
-to a retained session window and identifies its generation, archive name, hash,
-counts, and sizes. The payload lives in an immutable compressed JSONL file, or
-in the row's blob when embedded by a supported backup.
+By default, archives are in `~/.openclaw/agents/<agentId>/sessions/cold/<sha256>.jsonl.zst`. If the agent database is not in a directory named `agent`, they are in `cold/` beside it. **These files are your only copy of that history. Do not delete them.**
 
-The default archive directory is
-`~/.openclaw/agents/<agentId>/sessions/cold/`, with filenames
-`<sha256>.jsonl.zst`. A database in a directory named `agent` uses its sibling
-`sessions/cold/` directory; other store layouts use `cold/` beside the database.
-These files contain authoritative history. See
-[cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage)
-for retention and restoration, and
-[agent schema 20](/reference/database-schemas/agent-schema-history#cold-transcript-storage)
-for the schema and update contract.
+See [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage) for retention and restoration.
 
 ### Plugin state listing index
 
-Plugin keyed stores use the shared `plugin_state_entries` table. Its listing
-index includes `expires_at` after the existing plugin, namespace, creation-time,
-and entry-key columns, so live-row counts can read the index without fetching
-stored values. Quotas, TTL cutoffs, ordering, and row contents are unchanged.
-
-Writable startup and `openclaw doctor --fix` replace the older four-column
-definition through canonical index repair, without a schema-version bump. The
-repair builds temporary indexes and runs the existing table and full-file
-integrity checks; allow for extra disk space and work proportional to stored
-entries during the first repair.
-
-An older build can rebuild the same index back to its expected definition.
-Full-schema read-only validation rejects a mismatched definition until a
-writable owner repairs it; lightweight readers that validate only the numeric
-schema version may read either shape. See the
-[accepted index design](https://github.com/openclaw/openclaw/issues/142244) for
-upgrade, reverse-repair, and performance proof requirements.
+Plugins that keep keyed data share the `plugin_state_entries` table. The first Gateway start or `openclaw doctor --fix` after an upgrade can rebuild its index, which needs extra time and disk space.
 
 ### Mentions Inbox
 
-The [mentions Inbox](/concepts/multi-user#temporary-mentions-inbox) uses existing
-`config_machine_state` rows in `state/openclaw.sqlite`.
-`notifications.mentions.source.*` records retain typed source identities,
-recipients, mention identifiers, expiry times, and dismissal bookkeeping;
-`notifications.mentions.head` records the revision and sequence. Writes use the
-existing table and primary key, with no new tables, columns, indexes, or schema
-version change.
-
-Retention remains seven days from creation, capped at 100 entries per profile,
-10,000 entries globally, and 10,000 source identities for duplicate suppression.
-Restarts preserve retained entries, dismissals, and their original expiry times.
-Loading stored state does not replay browser notifications or scan transcripts
-to reconstruct old mentions.
+The [mentions Inbox](/concepts/multi-user#temporary-mentions-inbox) keeps entries for seven days from creation, up to 100 per profile and 10,000 in total. A restart keeps entries and dismissals, and does not repeat browser notifications.
 
 ### ACP replay accounting
 
-The shared `acp_replay_sessions` and `acp_replay_events` tables retain bridge
-replay history. Their `estimated_bytes` columns count the UTF-8 bytes of each
-persisted text field, plus 32 bytes per row. Session totals include their events.
-This is a retained-content estimate, not a limit on SQLite file, page, or WAL size.
+The shared `acp_replay_sessions` and `acp_replay_events` tables keep ACP bridge history. `estimated_bytes` estimates the content size, not the file size.
 
-Older releases counted characters inconsistently, undercounting Unicode and
-allowing unchanged metadata writes to drift. The existing app-version upgrade
-repair and explicit shared-state schema repair rebuild all derived totals
-atomically, preserving event JSON text, identifiers, timestamps, and sequence.
-Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
-
-A current-app-version reopen skips this repair. Replacing code without changing
-the app version does not repair an already-open or current-version database;
-explicit schema repair remains the repair owner for that case. Accounting repair
-cannot recover history already evicted by an older writer. See [ACP CLI](/cli/acp).
+After an upgrade from an old release, run `openclaw doctor --fix` to correct the totals. Corrected history can reach its size limit sooner, so older entries may be trimmed. See [ACP CLI](/cli/acp).
 
 ### Meeting transcript tables
 
-Meeting captures use three `STRICT` tables in the shared
-`state/openclaw.sqlite` database, separate from per-agent conversation transcripts.
-The transcript store (`src/transcripts/store.ts`) owns their reads and writes;
-`src/transcripts/sqlite-schema.ts` ensures the tables on first use. Markdown and
-JSON files under the transcripts directory are explicit exports, not runtime
-storage. See [Transcripts CLI](/cli/transcripts).
+Meeting captures use three tables in the shared database, separate from conversation transcripts. Markdown and JSON files in the transcripts directory are exports. See [Transcripts CLI](/cli/transcripts).
 
 #### `meeting_transcript_sessions`
 
-One row per capture identity. The primary key is `(session_id, started_at)`;
-`selector` is unique. Indexes support start-time, session-ID, slug, and export-key
-lookups.
+One row per capture. The primary key is `(session_id, started_at)`.
 
-| Columns                                  | Type                                        | Purpose                                                                 |
-| ---------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------------- |
-| `session_id`, `started_at`               | `TEXT NOT NULL`                             | Capture ID and original start time.                                     |
-| `selector`, `export_key`, `session_slug` | `TEXT NOT NULL`                             | Canonical selector and derived export identity.                         |
-| `provider_id`, `source_json`             | `TEXT NOT NULL`                             | Source provider and locator.                                            |
-| `title`, `stopped_at`, `metadata_json`   | Nullable `TEXT`                             | Display title, terminal time, and session metadata including ownership. |
-| `export_manifest_json`                   | `TEXT NOT NULL`, default `{}`               | Export artifact ownership manifest.                                     |
-| `export_pending_json`                    | `TEXT NOT NULL`, default `[]`               | Pending export artifacts.                                               |
-| `next_utterance_seq`                     | Nonnegative `INTEGER NOT NULL`, default `0` | Next append sequence.                                                   |
-| `created_at_ms`, `updated_at_ms`         | Nonnegative `INTEGER NOT NULL`              | Store timestamps.                                                       |
+| Columns                                                                                                                 | Purpose                                                   |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `session_id`, `started_at`                                                                                              | Capture ID and original start time                        |
+| `selector`, `export_key`, `session_slug`                                                                                | Unique selector and export names                          |
+| `provider_id`, `source_json`                                                                                            | Source provider and locator                               |
+| `source_account_id`, `source_guild_id`, `source_channel_id`, `source_meeting_url`, `source_thread_ts`, `source_file_id` | Source fields, for queries                                |
+| `title`, `stopped_at`, `metadata_json`, `metadata_agent_id`                                                             | Title, end time, and session metadata including the owner |
+| `export_manifest_json`, `export_pending_json`                                                                           | Exported files and pending exports                        |
+| `next_utterance_seq`, `created_at_ms`, `updated_at_ms`                                                                  | Next utterance number and timestamps                      |
 
-Reopening an occupancy-driven capture clears `stopped_at` without changing the
-primary key, so the same meeting retains its utterances.
-New transcript admissions record `sessionIdOrigin` (`generated` or `supplied`)
-in `metadata_json`. The store preserves that value, including its absence or
-invalidity in legacy rows, on later writes to the same primary key. Occupancy
-reopening requires an explicitly generated origin; an unknown origin starts a
-fresh capture and leaves the old record intact. The existing newest-candidate
-query and ten-minute window are unchanged.
-
-This adds no schema, index, version, or backfill. Doctor metadata restoration
-preserves an explicitly recorded origin and leaves unknown origins unknown.
-Older runtimes do not enforce this rule, so downgrading also removes the fixed-ID
-history protection. See the [accepted ID-origin decision](https://github.com/openclaw/openclaw/pull/130860).
+When people rejoin a meeting, OpenClaw continues the same capture only if it generated the session ID. With an ID you supplied, it starts a new capture and keeps the old one. A downgrade removes that protection.
 
 #### `meeting_transcript_utterances`
 
-Append-ordered speech records. The primary key is
-`(session_id, session_started_at, sequence)`; the session pair references
-`meeting_transcript_sessions(session_id, started_at)` with `ON DELETE CASCADE`.
+Speech records in order. The primary key is `(session_id, session_started_at, sequence)`. Rows are deleted with their capture.
 
-| Columns                                  | Type                           | Purpose                                          |
-| ---------------------------------------- | ------------------------------ | ------------------------------------------------ |
-| `session_id`, `session_started_at`       | `TEXT NOT NULL`                | Owning capture identity.                         |
-| `sequence`                               | Nonnegative `INTEGER NOT NULL` | Stable append order within the capture.          |
-| `utterance_id`, `started_at`, `ended_at` | Nullable `TEXT`                | Provider utterance identity and timing.          |
-| `speaker_id`, `speaker_label`            | Nullable `TEXT`                | Provider speaker identity and display label.     |
-| `text`                                   | `TEXT NOT NULL`                | Captured transcript text.                        |
-| `final`                                  | Nullable `INTEGER`, `0` or `1` | Whether the provider marked the utterance final. |
-| `metadata_json`                          | Nullable `TEXT`                | Provider utterance metadata.                     |
+| Columns                                  | Purpose                                     |
+| ---------------------------------------- | ------------------------------------------- |
+| `session_id`, `session_started_at`       | The capture                                 |
+| `sequence`                               | Order within the capture                    |
+| `utterance_id`, `started_at`, `ended_at` | Provider ID and timing                      |
+| `speaker_id`, `speaker_label`            | Provider speaker ID and display name        |
+| `text`                                   | Transcript text                             |
+| `final`                                  | `1` when the provider marked the text final |
+| `metadata_json`                          | Provider metadata                           |
 
 #### `meeting_transcript_summaries`
 
-One current summary per capture. The primary key is
-`(session_id, session_started_at)` and references the session primary key with
-`ON DELETE CASCADE`. At least one of `summary_json` or `markdown` must be non-null.
+One current summary per capture, deleted with it.
 
-| Columns                            | Type                           | Purpose                                                                                                     |
-| ---------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `session_id`, `session_started_at` | `TEXT NOT NULL`                | Owning capture identity.                                                                                    |
-| `generated_at`                     | Nullable `TEXT`                | Summary generation time.                                                                                    |
-| `summary_json`                     | Nullable `TEXT`                | Free-form summary, including participants, `source` (`model` or `heuristic`), and optional model reference. |
-| `markdown`                         | Nullable `TEXT`                | Rendered meeting notes.                                                                                     |
-| `utterance_count`                  | Nonnegative `INTEGER NOT NULL` | Number of utterances covered by the stored summary.                                                         |
-
-These are existing feature-local tables. Occupancy episodes and model-backed
-notes do not change their schema or database version.
+| Columns                            | Purpose                                                                             |
+| ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `session_id`, `session_started_at` | The capture                                                                         |
+| `generated_at`                     | When the summary was generated                                                      |
+| `summary_json`, `overview`         | Summary with participants, `source` (`model` or `heuristic`), and an optional model |
+| `markdown`                         | Meeting notes                                                                       |
+| `utterance_count`                  | Number of utterances the summary covers                                             |
 
 ### Update run ledger
 
-`update_runs` stores one durable record per update in the shared
-`state/openclaw.sqlite` database. `src/infra/update-run-ledger.ts` owns writes
-from the admitting Gateway, orchestrator CLI, and restarted Gateway. The table
-is additive at shared schema version 15: the canonical schema declares it and
-first use ensures it inside the same write transaction. Existing tables and the
-schema version stay unchanged; older readers ignore the new table.
+The shared `update_runs` table stores one record per update, with secrets redacted. History is never deleted automatically. See [Run history and reports](/cli/update#run-history-and-reports).
 
-`run_id` is the UUID primary key. Rows retain creation/update timestamps,
-trigger, phase, status, reason, origin, target, before/after versions, steps,
-verification facts, repair attempts, confirmation/finish timestamps, and known
-downtime. Each JSON column has a 16 KiB hard limit with deterministic truncation
-and redaction. The ledger stores bounded diagnostic summaries, not raw logs or
-credentials. There is no automatic history deletion.
+OpenClaw closes a stuck update in these cases, and keeps its history:
 
-New drivers store optional `origin.driver` fields `host` (the hostname), `pid`,
-and `startIdentity` (the operating system's process-start identity as a decimal
-string) in the existing `origin_json` column. Each adopter becomes the current
-driver and retains distinct earlier identities in `origin.previousDrivers`.
-There are at most eight identities in total. Only positively dead identities
-are pruned; adoption is refused rather than dropping a live or uninspectable
-driver at capacity. If local process identity cannot be captured, adoption
-continues with one warning and a retained `driver:identity-unavailable` step.
-That marker permanently excludes the run from automatic reconciliation, even
-if known parents later exit; existing recorded identities remain protected.
-A fresh run without identity follows the legacy explicit repair/supersession
-rules below.
-This is additive JSON metadata;
-there are no new columns, tables, or schema versions. The separate
-`verification.pid` still identifies the Gateway service, not the updater.
-Adoption records a retained `driver:adopted` step. Detached children can outlive
-their parent, so either lifetime can prevent reconciliation. Adopting a terminal
-run is refused. Long command and finalization phases renew `updated_at_ms`
-every 30 seconds; only current or retained identities may renew a row. Heartbeat
-write failures warn once per driver run and do not abort commands or finalization;
-step and outcome writes retain their existing failure behavior. Encoding
-reserves space for exact identity bytes before bounding and redacting other
-origin diagnostics.
+| Case                                                                                 | Result                            |
+| ------------------------------------------------------------------------------------ | --------------------------------- |
+| No activity for more than 30 minutes, and its updater process on this host has ended | `failed`, `abandoned`             |
+| No recorded updater and no progress for more than 24 hours                           | `failed`, `legacy-driver-expired` |
+| You start a new update while an inactive run has no recorded updater                 | `failed`, `superseded`            |
 
-The ledger owns abandonment classification and terminalization. Automatic
-recovery requires more than 30 minutes since both `updated_at_ms` and the latest
-step timestamp, plus positive evidence that every recorded driver is dead on the
-same host: its PID is gone or its process-start identity differs. Unreadable and
-foreign-host identities are inconclusive. The Gateway performs reconciliation
-at startup and on active-run polls, rechecking the current row and process
-identity in the terminal write transaction. The shared 30-minute constant also
-owns the older-updater schema-publication bound described under
-[Schema bumps and older updaters](/reference/database-schemas/versioning#schema-bumps-and-older-updaters).
-
-Reconciliation writes status `failed`, reason `abandoned`, and a retained
-`reconcile:abandoned` step whose detail names `inactive-driver-dead` or
-`operator-reconciled-inactive-run`. All unfinished steps become terminal, and
-history is retained. Explicit `update repair` can reconcile inactive identityless
-rows when the current Gateway generation is healthy and no post-core repair is
-pending. When every recorded driver is positively dead and no
-`driver:identity-unavailable` marker exists, explicit recovery does not require
-the inactivity window. It cannot override a live or inconclusive recorded driver. The
-[2026.9.2 updater](https://github.com/openclaw/openclaw/blob/v2026.9.2/src/cli/update-cli/update-command.ts#L465)
-does not record adoption: package-manager and registry preflight can
-leave a live updater at its single `requested/in_progress` step. Older writers
-may drop unknown driver JSON fields; identityless rows normally require explicit recovery.
-
-An untouched legacy admission expires automatically after more than 24 hours:
-it is still `requested` / `running`, has identical creation and update timestamps,
-no finish timestamp, no recorded driver, and only its initial `requested` step.
-The ledger retains it as `failed` with reason `legacy-driver-expired` and a
-`reconcile:abandoned` step. Startup, `update status`, `status`, and the Control UI's
-update reads reconcile this shape through the same transaction. Status and failure
-reports explain that the update never progressed and recommend `openclaw update`
-to retry. Status retains the latest such advisory even after a newer update finishes.
-This fixed legacy expiry does not establish process death. It is the bounded
-recovery policy for 2026.9.2-era orphan admissions. Younger rows, progressed rows,
-recorded drivers, and retained recovery descriptors keep their existing protections.
-Recording `driver:identity-unavailable` is itself a mutation, so that adoption
-cannot match an untouched admission. All other `update status` history remains
-read-only; the existing 30-minute inactivity window is unchanged.
-Gateway update reads also run the existing automatic dead-driver reconciliation,
-so Control UI admission uses the same recovery decision as its startup watcher.
-
-Explicit new CLI update admission can supersede a legacy row only when it is
-the sole running row, has no current or previous driver identity, and exceeds
-the same inactivity bound. The transaction finishes it as `failed` with reason
-`superseded` and a retained `reconcile:superseded` step whose detail is
-`operator-started-update-supersedes-inactive-identityless-run`, then creates the
-new row. This includes dry-run admission, but excludes inherited continuations
-and campaigns. `abandoned` and `superseded` are additive values in the existing
-free-text reason contract. Neither recovery path deletes history.
-
-Successful ledger-only repair records a retained `reconcile:acknowledged` step.
-A terminal abandoned row can substitute for full repair only once, within
-30 minutes of its finish time; later repair invocations keep normal plugin
-convergence behavior.
-Repair also inspects newer failed/abandoned history for unacknowledged post-core
-work, regardless of its age. An older active row cannot hide that work. If the
-bounded history prefix does not reach the selected recovery rows, repair uses
-full finalization rather than claiming that no post-core work remains.
-When full finalization is required, the selected inactive rows are rechecked
-and reconciled only after successful convergence, before success output.
-Explicit recovery validates and commits its selected rows in one transaction;
-renewed activity in any selected run preserves the entire selection. Ledger-only
-repair also refuses the write if another active run falls outside that selection.
-Finalization (`finalize:*`) and post-update verification markers survive step-count
-and diagnostic-byte eviction because repair relies on that history. If retained
-metadata alone exceeds a hard limit, the write fails without changing the row.
-
-The CLI and Gateway share WAL-backed transactions, including while the Gateway
-is stopped. The first terminal outcome wins; subsequent verification can enrich
-its observed facts without rewriting success, failure, skip, or rollback status.
-The restart sentinel carries `stats.runId` and remains the continuation owner;
-consuming it does not delete the run row. Chat, CLI, and status reports read that
-row. See [Run history and reports](/cli/update#run-history-and-reports).
+OpenClaw does not close a run whose updater is alive or on another host. For an inactive run that stays open, run `openclaw update repair` when the Gateway is healthy.
 
 ### Update installation control
 
-Managed update leases use a separate machine-local `managed-update-handoffs.sqlite`
-database under the secure OpenClaw temporary directory. This owner must remain
-available while an update replaces an installation or changes its runtime state.
-The update history above remains in the profile's shared state database.
-
-First creation exclusively creates a private file with one filesystem link.
-Concurrent initializers use that same file without replacing it. SQLite commits
-the existing schema atomically; ordinary lease inspection reports no lease while
-the first-use schema is empty. Reads of an absent database create no state.
-Existing lease rows, claim transactions, and the rule that one updater owns an
-installation are unchanged.
-
-The normal handoff parent prepares this database before launching its sealed
-helper. The helper receives the captured database identity and operates only on
-that existing database, without resolving installation packages or recreating
-missing or empty state.
-
-File creation applies private permissions before SQLite opens the file, including
-a protected ACL on Windows. Initialization follows the existing directory-durability
-policy and does not require the optional fs-safe native binding. Failure stops
-lease admission before its operation runs. After an interrupted first creation,
-the normal owner can finish initialization through its existing empty-database
-recovery path; committed rows remain governed by SQLite's normal transactions.
-This change requires no schema migration. See the
-[accepted initialization design](https://github.com/openclaw/openclaw/pull/144155).
+Only one updater at a time can change an installation. If an update reports that another update or Doctor holds the lease, wait for it to finish, then rerun the command. `openclaw update repair` clears cancelled leases from an earlier Gateway.
 
 ### Managed worktree acceleration templates
 
-[Managed worktree acceleration](/concepts/managed-worktrees#filesystem-acceleration) uses the first-use `worktree_templates` table in the shared state database. Each row records a reconstructible source template: repository and Git common directory, destination root, filesystem backend, artifact path, source commit, checkout content key, preparation status, and creation and last-use timestamps. The cache key allows one template per repository and destination root. The template contains no provisioned ignored files or repository setup output.
+[Managed worktree acceleration](/concepts/managed-worktrees#filesystem-acceleration) keeps one reusable source copy per repository and destination. It contains no ignored files or setup output, and is removed after seven days without use.
 
-The worktree service owns template creation, reuse, invalidation, and cleanup under its existing allocation lease. It reserves a `preparing` row before creating the artifact and publishes `ready` only after preparation completes. Durable mutations recheck the lease inside synchronous state transactions; filesystem work runs outside those transactions. Cleanup uses the reserved template ID so an old operation cannot delete its replacement. Templates are replaced when the commit or checkout policy changes and retired after seven days without use.
+### Conversation environments
 
-The additive table is ensured on first use and does not change the numeric database schema version. Existing worktree and snapshot records retain their meaning; no existing checkout is migrated or moved. Template artifacts are reconstructible, while registered worktree contents and recovery snapshots retain their existing preservation rules.
+Desktops and app previews attached to a conversation stop when you reset or delete the session, or after the profile's `suspendAfter` idle time. Closing a sidebar panel only disconnects the viewer.
+
+**Stop attached machines before you downgrade.** Older builds do not clean them up, so they keep running.
+
+### Guest worker tickets
+
+Only a configured internal guest runner uses `worker_guest_tickets`. This
+first-use table grants no access. One outstanding ticket per person reserves
+runtime on its UTC grant day, not while waiting. Retries and cancellations must
+match the original session ID, lifecycle revision, and canonical chat address.
+The table stores only their combined digest. Older address-only tickets can
+still reconcile or expire, but cannot be rebound to a session.
+Unconfirmed launches hold capacity across restarts and session deletion until
+reconciled. The queue prunes settled tickets after seven days.
+
+**Before downgrading a store that has used guest tickets:** stop new guest
+admissions, stop the guest workers, and reconcile every launch and teardown
+with the provider. Do not roll back while a hold is unresolved. Draining the
+queue does not remove its table. Even when the table is empty, the pre-feature
+schema-43 database port rejects it as unknown.
+
+Keep a verified backup of the current state. To roll back, restore a verified
+backup from before the ticket table was installed, using its matching older
+binary. Test the restore on a copy first. Reconcile or replay later writes
+from the retained current state only where their owners can do so safely. If
+there is no matching backup or later writes cannot be preserved, stay on the
+new version. Do not drop the table to force the port.
 
 ### Cloud repository workspaces
 
-Repository-only [cloud sessions](/gateway/cloud-workers#dispatching-a-session) use the first-use `session_repository_workspaces` table in the shared state database. The existing session entry carries only `repositoryWorkspaceId`; the shared row owns the canonical agent/session key, repository URL, requested ref, session branch, setup intent, pinned base commit and manifest, accepted checkpoint pointer, and revision. Session reset preserves this owner; a fork receives a distinct owner.
+Repository-only [cloud sessions](/gateway/cloud-workers#dispatching-a-session) keep checkpoints as bare Git repositories at `state/repository-workspaces/<workspace-id>.git`. They hold only changed files, so restoring a full checkout also needs the original upstream commit. **Back them up together with the shared and per-agent databases.**
 
-`github_repository_publication_requests` records shared and personal publication against an immutable accepted checkpoint and the session's admitted lifecycle revision. Reset preserves the session ID and repository checkpoint but invalidates publication authorized before that reset. Personal requests also retain the selected profile and connection generation and require same-owner confirmation after an interrupted publication. Pending publication keeps its original source even after an explicit move materializes a Gateway worktree.
+Checkpoints stay until you delete the session. They do not expire.
 
-Both tables are additive, lazily ensured on first use, and leave the numeric database schema version unchanged. That is not a compatibility promise for older cloud-session implementations: run a build that understands repository-only sessions when using this state. Existing local managed-worktree sessions keep their existing representation.
-
-Checkpoint Git artifacts live under `state/repository-workspaces/<workspace-id>.git`, next to the shared database. These are bare repositories containing complete file manifests, cumulative changed-file blobs, and publication snapshots; they are not working checkouts or a backup of upstream Git history. Restoring an entire checkout still requires access to the pinned upstream commit. Back up these artifacts together with the shared and per-agent databases.
-
-Accepted checkpoint history and publication source artifacts remain until explicit session deletion, including after Stop, archive, reset, or Gateway restart. There is no timed checkpoint expiry. Deletion retires publication requests and source ownership before removing their artifact repository; failed cleanup is reported. The managed-worktree idle cleanup and snapshot retention rules do not apply to these checkpoints.
+After a reset, publications authorized before it are no longer valid. An interrupted personal publication needs confirmation from the same person.
 
 ## Sandbox runtime reservations
 
-The existing `sandbox_registry_entries` table owns runtime identity and cleanup.
-Backends that opt into reservation persist a generation before provider allocation.
-The entry payload retains the original `workspaceDir` and records `runtimeState`
-as `pending`, `ready`, `removing`, or `removing-pending`;
-no schema version, table, or column is added. Older entries are adopted on first
-use, and backends without reservation keep their existing registry behavior.
-Factories receive the reserved workspace on replay and shared-scope reuse, rather
-than the latest caller's local workspace. Provider execution and repository-scoped
-cleanup therefore use the same original owner.
+Some sandbox backends record a sandbox in `sandbox_registry_entries` before they create it. Do not delete a record to clear a provider error: the provider resource may still exist, and OpenClaw uses the record to clean it up.
 
-Reservation and publication use synchronous SQLite transactions. Provider work
-runs outside the transaction under a per-runtime file lock beside the shared
-database. Lock contenders wait up to 15 minutes, covering the backend's warmup
-and inspection budgets. Concurrent creators reuse the same generation. Failed
-provisioning retains its pending ID for replay after restart. Recreate and prune
-record removal intent before waiting for provisioning, then remove the provider runtime before
-deleting the row. Cleanup failures retain that intent for retry; stale handles
-cannot publish readiness or start new operations after removal begins.
+Before you downgrade to a version without sandbox reservations, disable the backend and let the current version finish its pending cleanup.
 
-`removing-pending` preserves the fact that provisioning never published readiness.
-If ordinary cleanup fails, the Crabbox adapter can replay that same fixed ID from
-its original workspace and then release it. This also covers a failure before
-Crabbox recorded the request: recovery may allocate and immediately release the
-reserved runtime. Unknown outcomes retain the recovery row; an absent local claim
-or an error message is not proof that provider resources are absent.
+## Package-publication recovery receipt
 
-The reservation is canonical recovery state. Do not delete it to clear a provider
-error. Before downgrading to a version without reservation support, disable the
-backend and reconcile its pending leases using the current version. Older readers
-can open the database but do not implement this lifecycle.
+A package update keeps a recovery record in `<installation-parent>/.openclaw.package-activation-<install-key-hash>.control/`, next to its `recovery.mjs` helper. This is not the shared state database.
+
+## Immutable installation preparation
+
+Immutable installations use the same control directory. It is owned by root: the service account can read it, but only the updater can write it. OpenClaw refuses to adopt an installation that already has package control. See the [immutable update design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md#detect-and-adopt-an-immutable-installation).
+
+### Immutable release-retention inventory
+
+An optional `releaseRetention` policy lists old releases without deleting them. **It deletes nothing**; `inspect` is the only mode.
+
+```json
+{
+  "releaseRetention": {
+    "version": 1,
+    "mode": "inspect",
+    "keepVerifiedGenerations": 3,
+    "pins": []
+  }
+}
+```
+
+| Key                       | Meaning                                                                  |
+| ------------------------- | ------------------------------------------------------------------------ |
+| `keepVerifiedGenerations` | How many of the most recently verified releases to keep                  |
+| `pins`                    | Releases to keep, each with a full commit `sha` and directory `identity` |
+
+This needs an installed build whose `package.json` declares `openclaw.immutableInstallDescriptorVersion: 3`. Current packages do not declare it, and you must not add it by hand. With such a build, pass `--inspect-release-retention` with `--enable-activation --previous-updater-stopped` and the original installation bindings. Status then shows the policy and a `generations` list.
+
+### Session usage totals
+
+SQLite agent databases keep usage in `session_usage_sources`, `session_usage_quarters`, `session_usage_models`, and `session_usage_tools`. Deleting a SQLite session keeps its past spend.
+
+### Usage-ranked tool index
+
+The opt-in `agent_tool_usage` table stores a success score per tool, with no call details. Unused entries expire after 90 days, and incognito sessions are never counted. See [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index).
+
+<a id="pending-input-endings" />
+
+A pending input that a user stopped or dismissed is marked `user-stop` in `session_pending_inputs.end_cause`.

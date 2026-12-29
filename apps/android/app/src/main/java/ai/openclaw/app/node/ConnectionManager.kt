@@ -1,7 +1,9 @@
 package ai.openclaw.app.node
 
 import ai.openclaw.app.BuildConfig
+import ai.openclaw.app.GatewayCredentials
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.gateway.GatewayClientInfo
 import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayEndpoint
@@ -20,6 +22,7 @@ class ConnectionManager internal constructor(
   private val inlineWidgetsAvailable: () -> Boolean,
   private val permissionSnapshot: () -> AndroidPermissionSnapshot,
   private val manualTls: (GatewayEndpoint) -> Boolean,
+  private val credentials: (String) -> GatewayCredentials = prefs::loadGatewayCredentials,
 ) {
   companion object {
     internal val legacyOperatorScopes: List<String> =
@@ -44,6 +47,7 @@ class ConnectionManager internal constructor(
     internal const val AGENT_KIND_CLIENT_CAPABILITY = "agent-kind"
     internal const val INLINE_WIDGETS_CLIENT_CAPABILITY = "inline-widgets"
     internal const val USAGE_REFRESHING_CLIENT_CAPABILITY = "usage-refreshing"
+    internal const val MODEL_SELECTION_POLICY_CLIENT_CAPABILITY = "model-selection-policy"
 
     internal fun operatorScopesForStoredDeviceToken(storedScopes: List<String>): List<String> {
       val normalized =
@@ -82,15 +86,11 @@ class ConnectionManager internal constructor(
 
       // TXT may require TLS, but only a stored pin is authoritative.
       return GatewayTlsParams(
-        required = true,
         expectedFingerprint = stored,
-        allowTOFU = false,
-        stableId = stableId,
       )
     }
   }
 
-  /** Builds the current independently grantable Android permission surface. */
   fun buildPermissions(): Map<String, Boolean> = permissionSnapshot().gatewayPermissions()
 
   /**
@@ -105,16 +105,6 @@ class ConnectionManager internal constructor(
     }
   }
 
-  /** Human-readable Android device model used in gateway client metadata. */
-  fun resolveModelIdentifier(): String? =
-    listOfNotNull(Build.MANUFACTURER, Build.MODEL)
-      .joinToString(" ")
-      .trim()
-      .ifEmpty { null }
-
-  /**
-   * User-Agent used for gateway telemetry and troubleshooting.
-   */
   fun buildUserAgent(): String {
     val version = resolvedVersionName()
     val release =
@@ -126,22 +116,18 @@ class ConnectionManager internal constructor(
   }
 
   /** Client identity block shared by node and operator gateway sessions. */
-  fun buildClientInfo(
-    clientId: String,
-    clientMode: String,
-  ): GatewayClientInfo =
+  fun buildClientInfo(clientMode: String): GatewayClientInfo =
     GatewayClientInfo(
-      id = clientId,
+      id = "openclaw-android",
       displayName = prefs.displayName.value,
       version = resolvedVersionName(),
       platform = "android",
       mode = clientMode,
       instanceId = prefs.instanceId.value,
       deviceFamily = "Android",
-      modelIdentifier = resolveModelIdentifier(),
+      modelIdentifier = listOfNotNull(Build.MANUFACTURER, Build.MODEL).joinToString(" ").trim().ifEmpty { null },
     )
 
-  /** Connect options for the Android node session that exposes phone capabilities. */
   fun buildNodeConnectOptions(): GatewayConnectOptions =
     GatewayConnectOptions(
       role = "node",
@@ -149,11 +135,10 @@ class ConnectionManager internal constructor(
       caps = advertisedCapabilities(),
       commands = advertisedCommands(),
       permissions = buildPermissions(),
-      client = buildClientInfo(clientId = "openclaw-android", clientMode = "node"),
+      client = buildClientInfo(clientMode = "node"),
       userAgent = buildUserAgent(),
     )
 
-  /** Connect options for the Android operator session that drives approvals and UI actions. */
   fun buildOperatorConnectOptions(
     scopes: List<String> = nativeClientOperatorScopes,
   ): GatewayConnectOptions =
@@ -162,19 +147,32 @@ class ConnectionManager internal constructor(
       scopes = scopes,
       caps =
         buildList {
+          add("ui-desktop-commands")
           add(AGENT_KIND_CLIENT_CAPABILITY)
           if (inlineWidgetsAvailable()) add(INLINE_WIDGETS_CLIENT_CAPABILITY)
           add(USAGE_REFRESHING_CLIENT_CAPABILITY)
+          add(MODEL_SELECTION_POLICY_CLIENT_CAPABILITY)
+          // Android does not consume presence rosters; accept deltas to avoid unused full snapshots.
+          add("presence-deltas")
+          add("health-summary")
+          add("question-form-message")
+          add(PERSONAL_SESSION_PINS_CAPABILITY)
         },
       commands = emptyList(),
       permissions = emptyMap(),
-      client = buildClientInfo(clientId = "openclaw-android", clientMode = "ui"),
+      client = buildClientInfo(clientMode = "ui"),
       userAgent = buildUserAgent(),
     )
 
-  /** Resolves persisted TLS pin policy for a concrete gateway endpoint. */
   fun resolveTlsParams(endpoint: GatewayEndpoint): GatewayTlsParams? {
-    val stored = prefs.loadGatewayTlsFingerprint(endpoint.stableId)
-    return resolveTlsParamsForEndpoint(endpoint, storedFingerprint = stored, manualTlsEnabled = manualTls(endpoint))
+    val setup = credentials(endpoint.stableId).setupTlsFingerprint
+    val expected = setup ?: prefs.loadGatewayTlsFingerprint(endpoint.stableId)
+    val tls =
+      if (prefs.hasGatewayProxyCredentials(endpoint.stableId)) {
+        GatewayTlsParams(expectedFingerprint = expected, requireSystemTrust = true)
+      } else {
+        resolveTlsParamsForEndpoint(endpoint, storedFingerprint = expected, manualTlsEnabled = manualTls(endpoint))
+      }
+    return if (setup != null) tls?.copy(expectedFromSetupCode = true) else tls
   }
 }

@@ -1,7 +1,7 @@
-// Agent binding test support centralizes mocked channel plugin registries and lazy imports.
 import type { Mock } from "vitest";
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { defaultRuntime } from "../runtime.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -13,7 +13,7 @@ export const readConfigFileSnapshotMock: Mock<(...args: unknown[]) => Promise<un
 export const writeConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi
   .fn()
   .mockResolvedValue(undefined);
-const replaceConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi.fn(
+export const replaceConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi.fn(
   async (params: { sourceConfig: OpenClawConfig }): Promise<ReplaceConfigFileResult> => {
     await writeConfigFileMock(params.sourceConfig);
     return {
@@ -34,11 +34,8 @@ vi.mock("../config/config.js", () => ({
   replaceConfigFile: (...args: unknown[]) => replaceConfigFileMock(...args),
 }));
 
-vi.mock("./agents.command-shared.js", () => ({
-  createQuietRuntime: <T>(runtime: T) => runtime,
-}));
-
-vi.mock("./config-validation.js", () => ({
+vi.mock("./config-validation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./config-validation.js")>()),
   requireValidConfig: async (_runtime: unknown, opts?: unknown) => {
     const snapshot = (await readConfigFileSnapshotMock(opts)) as
       | { config?: OpenClawConfig; sourceConfig?: OpenClawConfig }
@@ -52,7 +49,7 @@ vi.mock("./config-validation.js", () => ({
     };
     return {
       snapshot: { ...snapshot, sourceConfig: snapshot.sourceConfig ?? snapshot.config },
-      writeOptions: {},
+      writeOptions: { unsetPaths: [["legacy"]] },
     };
   },
 }));
@@ -68,6 +65,9 @@ export async function loadFreshAgentsBindCommandModuleForTest() {
 }
 
 export function resetAgentsBindTestHarness(): void {
+  vi.spyOn(defaultRuntime, "log").mockImplementation(runtime.log);
+  vi.spyOn(defaultRuntime, "error").mockImplementation(runtime.error);
+  vi.spyOn(defaultRuntime, "exit").mockImplementation(runtime.exit);
   readConfigFileSnapshotMock.mockClear();
   writeConfigFileMock.mockClear();
   replaceConfigFileMock.mockClear();

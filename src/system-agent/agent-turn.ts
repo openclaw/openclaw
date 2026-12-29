@@ -1,45 +1,36 @@
-// OpenClaw agent turns run the real embedded agent loop with the ring-zero tool.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
-import {
-  extractAgentRunTerminalError,
-  extractAgentRunText,
-  type AgentRunResultView,
-} from "../agents/agent-run-result.js";
+import { extractAgentRunTerminalError, extractAgentRunText } from "../agents/agent-run-result.js";
+import { resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import { resolveCliBackendConfig, type ResolvedCliBackend } from "../agents/cli-backends.js";
 import { normalizeCliModel } from "../agents/cli-runner/helpers.js";
+import type { EmbeddedAgentRunResult } from "../agents/embedded-agent.js";
 import { SessionManager } from "../agents/sessions/index.js";
+import { resolveAgentTimeoutMs } from "../agents/timeout.js";
+import type { SystemAgentToolDirectiveRef } from "../agents/tools/system-agent-tool.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { CliSessionBinding } from "../config/sessions.js";
+import { CommandLane } from "../process/lanes.js";
 import { buildAgentMainSessionKey, toAgentStoreSessionKey } from "../routing/session-key.js";
 import { SYSTEM_AGENT_ID } from "./agent-id.js";
-import { SYSTEM_AGENT_SYSTEM_PROMPT } from "./assistant-prompts.js";
+import { buildSystemAgentSystemPrompt } from "./assistant-prompts.js";
 import { SystemAgentInferenceUnavailableError } from "./inference-error.js";
+import { requireSystemAgentInferenceRoute } from "./inference-guard.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
+import {
+  systemAgentRuntimeFailureGuidance,
+  systemAgentTerminalFailureGuidance,
+} from "./inference-run-errors.js";
 import type { SystemAgentProposalRef } from "./operator-approval.js";
-import type { SystemAgentOverview } from "./overview.js";
+import { createSystemAgentUserTurnRecorder } from "./user-turn-transcript.js";
 import {
   resolveSystemAgentExpectedAgentHarnessRuntimeArtifact,
   resolveSystemAgentVerifiedInferenceRoute,
   type SystemAgentVerifiedInferenceBinding,
-  type SystemAgentVerifiedInferenceDeps,
 } from "./verified-inference.js";
 
-/**
- * OpenClaw is a real agent: same loop, session transcript, and tool pipeline
- * as regular agents — restricted to the single ring-zero `openclaw` tool.
- * Embedded runtimes enforce that restriction with toolsAllow. CLI harnesses
- * must explicitly support per-run native-tool selection, then receive the tool
- * over a dedicated stdio MCP server that replaces the normal bundle surface.
- * Turns share one persistent session so the conversation has genuine
- * multi-turn memory. Inference setup must succeed before this runner is entered.
- */
-// Flat budget for both route classes: agent-loop turns run multi-step tool
-// calls, so even metered external routes need the full window, and 120s
-// already covers local startup + generation (planner evidence).
-const AGENT_TURN_TIMEOUT_MS = 120_000;
 const SYSTEM_AGENT_TOOL_NAME = "openclaw";
 
 export type SystemAgentTurnDirective =
@@ -47,34 +38,26 @@ export type SystemAgentTurnDirective =
 
 type SystemAgentTurnReply = {
   text: string;
-  modelLabel?: string;
-  /** Interactive handoff the tool requested; the host chat executes it. */
   directive?: SystemAgentTurnDirective;
 };
 
 export type SystemAgentTurnRunner = (params: {
   input: string;
-  overview: SystemAgentOverview;
   surface: "cli" | "gateway";
-  /** Host-verified: the user's current message is an explicit approval. */
   approvalArmed: boolean;
-  /** The host authorizes delegated proposals; chat replies cannot self-approve. */
   operatorApprovalOnly?: boolean;
   session: SystemAgentSession;
 }) => Promise<SystemAgentTurnReply | null>;
 
 export type SystemAgentSession = {
   sessionId: string;
-  /** Exact live-tested inference owner for this ephemeral conversation. */
   verifiedInference: SystemAgentVerifiedInferenceBinding;
-  /** Host-owned pending-proposal fingerprint; see system-agent-tool.ts. */
   proposalRef: SystemAgentProposalRef;
-  /** Native CLI continuity, bound to the exact configured model/auth owner route. */
+  templateResult?: string;
   cliSession?: {
     routeKey: string;
     binding: CliSessionBinding;
   };
-  /** Process-lifetime transcript shared by embedded and CLI-backed turns. */
   sessionManager?: SessionManager;
 };
 
@@ -82,7 +65,7 @@ export function createSystemAgentSession(
   verifiedInference: SystemAgentVerifiedInferenceBinding,
 ): SystemAgentSession {
   if (!verifiedInference) {
-    throw new SystemAgentInferenceUnavailableError("agent-turn");
+    throw new SystemAgentInferenceUnavailableError("agent-turn", [], "setup");
   }
   return {
     sessionId: `openclaw-${randomUUID()}`,
@@ -91,63 +74,27 @@ export function createSystemAgentSession(
   };
 }
 
-type SystemAgentRunEmbeddedAgent = (
-  params: Parameters<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>[0] & {
-    systemAgentTool?: import("../agents/tools/system-agent-tool.js").SystemAgentToolOptions;
-  },
-) => ReturnType<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>;
-
-type SystemAgentRunCliAgent = (
-  params: Parameters<typeof import("../agents/cli-runner.js").runCliAgent>[0] & {
-    systemAgentTool?: import("../agents/tools/system-agent-tool.js").SystemAgentToolOptions;
-  },
-) => ReturnType<typeof import("../agents/cli-runner.js").runCliAgent>;
-
-type SystemAgentTurnDeps = SystemAgentVerifiedInferenceDeps & {
-  runEmbeddedAgent?: SystemAgentRunEmbeddedAgent;
-  runCliAgent?: SystemAgentRunCliAgent;
-  readConfigFileSnapshot?: typeof import("../config/config.js").readConfigFileSnapshot;
-};
-
-type EmbeddedRunResult = AgentRunResultView & {
-  meta?: {
-    agentMeta?: {
-      cliSessionBinding?: CliSessionBinding;
-      clearCliSessionBinding?: boolean;
-    };
-  };
-};
-
-async function ensureSystemAgentDirs(): Promise<{ workspaceDir: string }> {
-  const base = path.join(resolveStateDir(), "openclaw");
-  const workspaceDir = path.join(base, "workspace");
-  await fs.mkdir(workspaceDir, { recursive: true });
-  return { workspaceDir };
-}
-
 export async function cleanupSystemAgentSession(session: SystemAgentSession): Promise<void> {
   delete session.cliSession;
   delete session.sessionManager;
+  delete session.templateResult;
 }
 
 type SystemAgentTurnParams = Parameters<SystemAgentTurnRunner>[0];
 
-function clearSystemAgentCliSession(session: SystemAgentSession): void {
-  delete session.cliSession;
-}
-
 function clearFailedSystemAgentSessionState(session: SystemAgentSession): void {
   session.proposalRef.current = undefined;
   session.proposalRef.operation = undefined;
-  clearSystemAgentCliSession(session);
+  delete session.cliSession;
 }
 
 function throwSystemAgentInferenceUnavailable(params: {
   session: SystemAgentSession;
   failures?: unknown[];
+  guidance?: ConstructorParameters<typeof SystemAgentInferenceUnavailableError>[2];
 }): never {
   clearFailedSystemAgentSessionState(params.session);
-  throw new SystemAgentInferenceUnavailableError("agent-turn", params.failures);
+  throw new SystemAgentInferenceUnavailableError("agent-turn", params.failures, params.guidance);
 }
 
 function cliRouteKey(
@@ -162,9 +109,6 @@ function cliRouteKey(
     model: backend ? normalizeCliModel(route.model, backend.config) : route.model,
     authProfileId: route.authProfileId ?? "",
     agentDir: path.resolve(route.agentDir),
-    // Native resume arguments and the backend command are not represented in
-    // CliSessionBinding. Bind them here so config changes cannot revive a
-    // transcript owned by a different executable or resume protocol.
     backend: backend
       ? {
           pluginId: backend.pluginId,
@@ -184,10 +128,6 @@ function cliRouteKey(
 function resolveSystemAgentCliBackend(
   route: SystemAgentConfiguredRoute,
 ): ResolvedCliBackend | null {
-  // The helper owns the executable/session identity even though its model and
-  // auth come from the configured default agent. OpenClaw also forces a
-  // process per turn so each approval gets fresh MCP authority; fingerprint
-  // that effective execution identity rather than the configured live mode.
   const backend = resolveCliBackendConfig(route.provider, route.runConfig, {
     agentId: SYSTEM_AGENT_ID,
   });
@@ -215,18 +155,10 @@ function resolveSystemAgentCliToolAvailability(
   throw new Error(`CLI backend ${backendId} cannot enforce OpenClaw's exact tool availability`);
 }
 
-/**
- * CLI harnesses run the openclaw tool in a stdio MCP subprocess, so the
- * in-process proposalRef/directiveRef cannot be shared with the host. Mirror
- * the tool's transitions from the harness tool events instead: a denial
- * registers the exact-operation hash, a mismatch voids it, an executed
- * mutation consumes it, and directive actions replay the interactive handoff —
- * same lifecycle as system-agent-tool.ts enforces.
- */
 async function mirrorSystemAgentToolStateFromEvents(params: {
   runId: string;
   proposalRef: SystemAgentProposalRef;
-  directiveRef: { current?: SystemAgentTurnDirective };
+  directiveRef: SystemAgentToolDirectiveRef;
 }): Promise<() => void> {
   const [
     { onAgentEventForRun },
@@ -242,7 +174,6 @@ async function mirrorSystemAgentToolStateFromEvents(params: {
       return;
     }
     const name = typeof evt.data.name === "string" ? evt.data.name : "";
-    // CLI harnesses report MCP tools with transport prefixes (mcp__openclaw__openclaw).
     if (name !== "openclaw" && !name.endsWith("__openclaw")) {
       return;
     }
@@ -251,7 +182,11 @@ async function mirrorSystemAgentToolStateFromEvents(params: {
         ? (evt.data.args as Record<string, unknown>)
         : {};
     const resultText = extractToolResultText(evt.data.result) ?? "";
-    const transition = resolveSystemAgentProposalTransition({ args, resultText });
+    const transition = resolveSystemAgentProposalTransition({
+      args,
+      resultText,
+      directiveRef: params.directiveRef,
+    });
     if (transition) {
       params.proposalRef.current = transition.proposal;
       params.proposalRef.operation = transition.operation;
@@ -263,47 +198,27 @@ async function mirrorSystemAgentToolStateFromEvents(params: {
   });
 }
 
-/**
- * Run one OpenClaw turn through the embedded agent loop. Route, runner, and
- * output failures are typed so callers may try another inference path without
- * mistaking the failure for deterministic setup authority.
- */
-async function runSystemAgentTurnWithDeps(
+export async function runSystemAgentTurn(
   params: SystemAgentTurnParams,
-  deps: SystemAgentTurnDeps = {},
 ): Promise<SystemAgentTurnReply | null> {
   const binding = params.session.verifiedInference;
-  if (!binding) {
-    return throwSystemAgentInferenceUnavailable({ session: params.session });
-  }
-  let plan: SystemAgentConfiguredRoute | null;
-  try {
-    plan = await resolveSystemAgentVerifiedInferenceRoute(binding, deps);
-  } catch (error) {
-    return throwSystemAgentInferenceUnavailable({
-      session: params.session,
-      failures: [error],
-    });
-  }
-  if (!plan) {
-    return throwSystemAgentInferenceUnavailable({ session: params.session });
-  }
+  const plan = await requireSystemAgentInferenceRoute(binding, "agent-turn", () =>
+    clearFailedSystemAgentSessionState(params.session),
+  );
   let expectedAgentHarnessRuntimeArtifact: ReturnType<
     typeof resolveSystemAgentExpectedAgentHarnessRuntimeArtifact
   >;
+  let workspaceDir: string;
   try {
     expectedAgentHarnessRuntimeArtifact =
       resolveSystemAgentExpectedAgentHarnessRuntimeArtifact(binding);
-  } catch (error) {
-    return throwSystemAgentInferenceUnavailable({ session: params.session, failures: [error] });
-  }
-  let workspaceDir: string;
-  try {
-    ({ workspaceDir } = await ensureSystemAgentDirs());
+    workspaceDir = path.join(resolveStateDir(), "openclaw", "workspace");
+    await fs.mkdir(workspaceDir, { recursive: true });
   } catch (error) {
     return throwSystemAgentInferenceUnavailable({
       session: params.session,
       failures: [error],
+      guidance: "retry",
     });
   }
 
@@ -316,10 +231,15 @@ async function runSystemAgentTurnWithDeps(
     SYSTEM_AGENT_ID,
     "system-agent.turn",
   );
-  // Conversation identity owns runner continuity; the main key remains policy-only.
-  // Sharing the runner key lets another conversation replace its generation.
   const policySessionKey = buildAgentMainSessionKey({ agentId: SYSTEM_AGENT_ID });
+  const systemPrompt = buildSystemAgentSystemPrompt(
+    plan.modelTarget === "utility" &&
+      !resolveAgentEffectiveModelPrimary(plan.sourceConfig, plan.agentId)
+      ? plan.modelLabel
+      : undefined,
+  );
   const shared = {
+    preparedRunAdmission,
     sessionId: params.session.sessionId,
     sessionKey: toAgentStoreSessionKey({
       agentId: SYSTEM_AGENT_ID,
@@ -331,17 +251,22 @@ async function runSystemAgentTurnWithDeps(
     sessionManager,
     workspaceDir,
     config: plan.runConfig,
+    provider: plan.provider,
+    model: plan.model,
+    agentDir: plan.agentDir,
+    extraSystemPrompt: systemPrompt,
+    ...(plan.authProfileId ? { authProfileId: plan.authProfileId } : {}),
     prompt: params.input,
-    timeoutMs: AGENT_TURN_TIMEOUT_MS,
+    userTurnTranscriptRecorder: createSystemAgentUserTurnRecorder(params.input),
+    timeoutMs: resolveAgentTimeoutMs({ cfg: plan.runConfig }),
     thinkLevel: "off" as const,
     runId,
     messageChannel: "openclaw",
     messageProvider: "openclaw",
+    terminalReplyExpectation: "result-required" as const,
     disableTrajectory: true,
   };
-  // Directives are per-turn: the tool records at most one interactive handoff
-  // and the engine executes it after the reply.
-  const directiveRef: { current?: SystemAgentTurnDirective } = {};
+  const directiveRef: SystemAgentToolDirectiveRef = {};
   const systemAgentTool = {
     agentId: plan.agentId,
     surface: params.surface,
@@ -350,119 +275,112 @@ async function runSystemAgentTurnWithDeps(
     proposalRef: params.session.proposalRef,
     directiveRef,
   };
+  let failureGuidance: ConstructorParameters<typeof SystemAgentInferenceUnavailableError>[2] =
+    "retry";
   try {
-    let result: EmbeddedRunResult;
+    let result: EmbeddedAgentRunResult;
     if (plan.runner === "cli") {
       const backend = resolveSystemAgentCliBackend(plan);
+      failureGuidance = "compatible-route";
       const cliToolAvailability = resolveSystemAgentCliToolAvailability(backend);
+      failureGuidance = "retry";
       const routeKey = cliRouteKey(plan, backend);
       const previousBinding =
         params.session.cliSession?.routeKey === routeKey
           ? params.session.cliSession.binding
           : undefined;
       if (!previousBinding) {
-        clearSystemAgentCliSession(params.session);
+        delete params.session.cliSession;
       }
-      const runCli = deps.runCliAgent ?? (await import("../agents/cli-runner.js")).runCliAgent;
+      const { runCliAgent: runCli } = await import("../agents/cli-runner.js");
       const stopToolStateMirror = await mirrorSystemAgentToolStateFromEvents({
         runId,
         proposalRef: params.session.proposalRef,
         directiveRef,
       });
       try {
-        result = (await runCli({
+        const cliParams: Parameters<typeof runCli>[0] & {
+          systemAgentTool: typeof systemAgentTool;
+        } = {
           ...shared,
-          preparedRunAdmission,
-          provider: plan.provider,
-          model: plan.model,
-          agentDir: plan.agentDir,
-          ...(plan.authProfileId ? { authProfileId: plan.authProfileId } : {}),
-          extraSystemPrompt: SYSTEM_AGENT_SYSTEM_PROMPT,
-          extraSystemPromptStatic: SYSTEM_AGENT_SYSTEM_PROMPT,
+          extraSystemPromptStatic: systemPrompt,
           systemAgentTool,
           ...(cliToolAvailability ? { cliToolAvailability } : {}),
           ...(previousBinding ? { cliSessionBinding: previousBinding } : {}),
           runtimePolicySessionKey: policySessionKey,
           disableCliLiveSession: true,
           cleanupCliLiveSessionOnRunEnd: true,
-        })) as EmbeddedRunResult;
+        };
+        result = await runCli(cliParams);
       } finally {
         stopToolStateMirror();
       }
-      // Thread the harness's own session forward so the next turn resumes the
-      // native CLI transcript instead of reseeding from scratch.
       const agentMeta = result.meta?.agentMeta;
       if (agentMeta?.clearCliSessionBinding || !agentMeta?.cliSessionBinding?.sessionId) {
-        clearSystemAgentCliSession(params.session);
-      } else if (agentMeta?.cliSessionBinding?.sessionId) {
+        delete params.session.cliSession;
+      } else {
         params.session.cliSession = {
           routeKey,
           binding: agentMeta.cliSessionBinding,
         };
       }
     } else {
-      // An intervening embedded turn cannot be represented in the CLI's native
-      // transcript. A later CLI route must reseed instead of reviving stale context.
-      clearSystemAgentCliSession(params.session);
-      const runEmbedded =
-        deps.runEmbeddedAgent ?? (await import("../agents/embedded-agent.js")).runEmbeddedAgent;
-      result = (await runEmbedded({
+      delete params.session.cliSession;
+      const { runEmbeddedAgent: runEmbedded } = await import("../agents/embedded-agent.js");
+      result = await runEmbedded({
         ...shared,
-        preparedRunAdmission,
-        extraSystemPrompt: SYSTEM_AGENT_SYSTEM_PROMPT,
+        lane: CommandLane.SystemAgentInference,
         toolsAllow: ["openclaw"],
+        toolExecutionAllow: ["openclaw"],
         systemAgentTool,
         disableMessageTool: true,
-        provider: plan.provider,
-        model: plan.model,
-        agentDir: plan.agentDir,
         agentHarnessRuntimeOverride: plan.agentHarnessRuntimeOverride,
         sandboxSessionKey: policySessionKey,
         ...(expectedAgentHarnessRuntimeArtifact ? { expectedAgentHarnessRuntimeArtifact } : {}),
-        ...(plan.authProfileId
-          ? { authProfileId: plan.authProfileId, authProfileIdSource: "user" as const }
-          : {}),
-      })) as EmbeddedRunResult;
+        ...(plan.authProfileId ? { authProfileIdSource: "user" as const } : {}),
+      });
     }
-    // Failed runs can retain partial text; it must not publish a reply or a tool directive.
     const terminalError = extractAgentRunTerminalError(result);
     if (terminalError) {
+      failureGuidance = systemAgentTerminalFailureGuidance(result);
       throw new Error(terminalError);
     }
+    failureGuidance = "route-changed";
     if (params.session.verifiedInference !== binding) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
-    // A completed model turn is still untrusted until the exact route owner is
-    // revalidated. This also rejects directives produced while config changed.
-    const currentRoute = await resolveSystemAgentVerifiedInferenceRoute(binding, deps);
+    const currentRoute = await resolveSystemAgentVerifiedInferenceRoute(binding);
     if (!currentRoute) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
-    const text = extractAgentRunText(result)?.trim();
+    failureGuidance = "retry";
+    const text = extractAgentRunText(result);
     if (!text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
+    let reply = text;
+    if (directiveRef.rejectedConfig?.credential === "corrected" && !directiveRef.current) {
+      reply = "The corrected change is pending approval. Review it before saving.";
+    } else if (directiveRef.rejectedConfig?.credential) {
+      reply =
+        "A credential request could not be proposed. Check any pending change before retrying. Use `configure model provider <id>` for sign-in or `config set-ref` for a saved key. Keep keys out of chat.";
+    } else if (directiveRef.rejectedConfig) {
+      reply =
+        "OpenClaw rejected the flagged edit. Use `config set <path> <value>` for one change at a time, without CLI flags.";
+      if (params.session.proposalRef.current && !directiveRef.current) {
+        reply += " A change is pending approval. Review it before saving.";
+      }
+    }
     return {
-      text,
-      modelLabel: plan.modelLabel,
+      text: reply,
       ...(directiveRef.current ? { directive: directiveRef.current } : {}),
     };
   } catch (error) {
-    // A failed run may have registered a proposal or returned a CLI session id
-    // before rejecting. Neither is safe to arm or resume on a later attempt.
     const failures =
       error instanceof SystemAgentInferenceUnavailableError ? [...error.failures] : [error];
-    return throwSystemAgentInferenceUnavailable({ session: params.session, failures });
+    const guidance = systemAgentRuntimeFailureGuidance(error) ?? failureGuidance;
+    return throwSystemAgentInferenceUnavailable({ session: params.session, failures, guidance });
   } finally {
     preparedRunAdmission.close();
   }
-}
-
-export const runSystemAgentTurn: SystemAgentTurnRunner = (params) =>
-  runSystemAgentTurnWithDeps(params);
-
-if (process.env.VITEST || process.env.NODE_ENV === "test") {
-  (globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.systemAgentTurnTestApi")] = {
-    runSystemAgentTurnWithDeps,
-  };
 }

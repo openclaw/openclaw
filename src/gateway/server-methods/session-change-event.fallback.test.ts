@@ -1,0 +1,464 @@
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  createSessionCapabilityHarness,
+  sessionsResult,
+} from "../../../ui/src/lib/sessions/session-capability.test-support.js";
+import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
+import { createPluginServiceGatewayEvents } from "../../plugins/gateway-events.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
+import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { SerializedGatewayFrame } from "../serialized-json.js";
+import { createGatewayBroadcaster } from "../server-broadcast.js";
+import { createGatewayConnectionState } from "../server-connection-state.js";
+import { createLifecycleEventBroadcastHandler } from "../server-session-lifecycle-events.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { GatewayClientRegistry } from "../server/client-registry.js";
+import { createInertGatewayTestSocket } from "../server/inert-socket.test-support.js";
+import type { GatewayWsClient } from "../server/ws-types.js";
+import {
+  bindSessionRowProjection,
+  captureIncognitoEventOwner,
+} from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
+import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { emitSessionsChanged, flushPendingSessionsChangedEvents } from "./session-change-event.js";
+
+function pluginNotices(pluginId: string) {
+  const lease = createPluginRuntimeCapabilityLease(pluginId);
+  const notices = vi.fn();
+  createPluginServiceGatewayEvents({ pluginId, broadcast: vi.fn(), lease })!.onSessionsChanged(
+    notices,
+  );
+  return { lease, notices };
+}
+
+function expectFrame(frames: unknown[], payload: unknown) {
+  expect(frames).toEqual([expect.objectContaining({ event: "sessions.changed", payload })]);
+}
+
+afterEach(async () => {
+  await flushPendingSessionsChangedEvents();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it.each(["ready", "preparation", "presentation"] as const)(
+  "publishes private repository facts or refreshes subscribers when the row reaches %s",
+  async (failure) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+      const cfg = { agents: { entries: { main: {} } } };
+      const sessionKey = "agent:main:dashboard:incognito-fallback";
+      const repository = await getSessionRepositoryWorkspaceStore().create({
+        agentId: "main",
+        sessionKey,
+        url: "https://github.com/synthetic/private-event.git",
+        branch: "private-event",
+        assertCurrent: () => {},
+      });
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: "private-session",
+          updatedAt: 1,
+          incognito: true,
+          label: "Private label",
+          repositoryWorkspaceId: repository.workspaceId,
+        },
+      );
+      const projection = await createSessionRowProjection({ cfg });
+      const connection = createGatewayConnectionState({
+        scheduler: createTestGatewayScheduler(vi.isFakeTimers() ? "fake-timers" : undefined),
+        bootId: "fallback-proof",
+        cfg,
+      });
+      const detach = connection.attachSessionRowProjection(projection);
+      const request = vi.fn(async () => sessionsResult([], 1));
+      const client = createTestGatewayClient(request);
+      const { sessions, emitEvent } = createSessionCapabilityHarness(client.request.bind(client));
+      const frames: unknown[] = [];
+      const send = vi.fn((frame: string | Buffer | SerializedGatewayFrame) => {
+        const decoded = JSON.parse(frame.toString());
+        frames.push(decoded);
+        emitEvent(decoded);
+      });
+      const recipient = {
+        connId: "conn-1",
+        usesSharedGatewayAuth: false,
+        connect: gatewayConnect(["operator.admin"], { id: "test", mode: "test", version: "1" }, 4),
+        socket: createInertGatewayTestSocket(send),
+      } satisfies GatewayWsClient;
+      connection.clients.add(recipient);
+      const noRead = vi.fn();
+      connection.clients.add({
+        ...recipient,
+        connId: "no-read",
+        connect: { ...recipient.connect, scopes: [] },
+        socket: { ...recipient.socket, send: noRead },
+      });
+      const { lease, notices } = pluginNotices("fallback-proof");
+      const reads: { describe: number; snapshot: number; sql: number }[] = [];
+      const describe = vi.spyOn(projection, "describe");
+      const snapshot = vi.spyOn(projection, "snapshot");
+      const sql = [
+        vi.spyOn(DatabaseSync.prototype, "exec"),
+        ...(["all", "get", "iterate", "run"] as const).map((method) =>
+          vi.spyOn(StatementSync.prototype, method),
+        ),
+      ];
+      const broadcast = vi.fn((...args: Parameters<typeof connection.broadcastToConnIds>) => {
+        describe.mockClear();
+        snapshot.mockClear();
+        sql.forEach((statement) => statement.mockClear());
+        connection.broadcastToConnIds(...args);
+        reads.push({
+          describe: describe.mock.calls.length,
+          snapshot: snapshot.mock.calls.length,
+          sql: sql.reduce((count, statement) => count + statement.mock.calls.length, 0),
+        });
+      });
+      const currentSubscribers = new Set(["conn-1", "no-read"]);
+      let subscribers = currentSubscribers;
+      const context = {
+        ...bindSessionRowProjection({}, () => projection),
+        broadcastToConnIds: broadcast,
+        getRuntimeConfig: () => cfg,
+        getSessionEventSubscriberConnIds: () => subscribers,
+      };
+      try {
+        await sessions.refresh({ agentId: "main", force: true });
+        const initialReads = request.mock.calls.length;
+        if (failure === "preparation") {
+          vi.spyOn(projection, "withPreparedExactRows").mockRejectedValueOnce(
+            new Error("synthetic preparation failure"),
+          );
+          vi.useFakeTimers();
+        } else if (failure === "presentation") {
+          subscribers = new Set(["departed"]);
+          const prepare = projection.withPreparedExactRows.bind(projection);
+          vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(
+            (select, consume, options) =>
+              prepare(
+                select,
+                (read) => {
+                  subscribers = currentSubscribers;
+                  vi.spyOn(read, "present").mockImplementationOnce(() => {
+                    vi.useFakeTimers();
+                    throw new Error("synthetic row presentation failure");
+                  });
+                  return consume(read);
+                },
+                options,
+              ),
+          );
+        }
+        emitSessionsChanged(context, {
+          sessionKey,
+          sessionId: "private-session",
+          reason: "patch",
+          compacted: true,
+          catalogChanged: true,
+        });
+        await flushPendingSessionsChangedEvents(context);
+        if (failure === "ready") {
+          expect(reads).toMatchObject([{ describe: 0, snapshot: 0 }]);
+          expectFrame(
+            frames,
+            expect.objectContaining({
+              sessionKey,
+              reason: "patch",
+              session: expect.objectContaining({
+                sessionId: "private-session",
+                repository: { url: repository.url, branch: repository.branch },
+              }),
+            }),
+          );
+          expect(noRead).not.toHaveBeenCalled();
+          expect(projection.selectEntries()).toEqual([]);
+          return;
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(reads).toEqual([
+          { describe: 0, snapshot: 0, sql: 0 },
+          { describe: 0, snapshot: 0, sql: 0 },
+        ]);
+        expect(notices).toHaveBeenCalledExactlyOnceWith({
+          sessionKey,
+          agentId: "main",
+          reason: "patch",
+        });
+        expectFrame(frames, {
+          reason: "update",
+          agentId: "main",
+          catalogChanged: true,
+          ts: expect.any(Number),
+        });
+        expect(noRead).not.toHaveBeenCalled();
+        expect(broadcast.mock.calls[0]?.[2]).toEqual(new Set());
+        expect(broadcast.mock.calls[1]?.[2]).toEqual(new Set(["conn-1", "no-read"]));
+        expect(broadcast.mock.calls[1]?.[3]).toEqual({ agentId: "main", dropIfSlow: true });
+        expect(request).toHaveBeenCalledTimes(initialReads + 1);
+      } finally {
+        await flushPendingSessionsChangedEvents(context);
+        sql.forEach((statement) => statement.mockRestore());
+        describe.mockRestore();
+        snapshot.mockRestore();
+        sessions.dispose();
+        lease.revoke();
+        detach();
+        await connection.mentionInbox.dispose();
+        projection.dispose();
+        memorySessionActorOwners.closeDatabase({
+          agentId: "main",
+          path: resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env }),
+        });
+        vi.useRealTimers();
+      }
+    });
+  },
+);
+
+it.each(["current", "closed", "replaced", "reset"] as const)(
+  "checks the %s private owner before a failed settlement read notifies plugins or subscribers",
+  async (lifetime) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const agentId = "main";
+      const sessionKey = "agent:main:dashboard:incognito-settled";
+      const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
+      const write = (lifecycleRevision: string) =>
+        replaceSessionEntry(
+          { agentId, sessionKey, storePath: path },
+          { sessionId: "same-id", lifecycleRevision, updatedAt: 1, incognito: true },
+        );
+      using cleanup = new DisposableStack();
+      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path }));
+      await write("before");
+      const projection = await createSessionRowProjection({ cfg });
+      cleanup.defer(() => projection.dispose());
+      const original = captureIncognitoEventOwner(cfg, projection, { agentId, key: sessionKey });
+      expect(original?.record?.entry?.sessionId).toBe("same-id");
+      const connection = createGatewayConnectionState({
+        scheduler: createTestGatewayScheduler(),
+        bootId: "settlement-proof",
+        cfg,
+      });
+      const detach = connection.attachSessionRowProjection(projection);
+      const frames: unknown[] = [];
+      const send = (frame: string | Buffer | SerializedGatewayFrame) => {
+        frames.push(JSON.parse(frame.toString()));
+      };
+      connection.clients.add({
+        connId: "recipient",
+        usesSharedGatewayAuth: false,
+        connect: gatewayConnect(["operator.admin"], { id: "test", mode: "test", version: "1" }, 4),
+        socket: createInertGatewayTestSocket(send),
+      });
+      const { lease, notices } = pluginNotices("settlement-proof");
+      const broadcast = vi.fn(connection.broadcastToConnIds);
+      const handler = createLifecycleEventBroadcastHandler({
+        broadcastToConnIds: broadcast,
+        sessionEventSubscribers: { getAll: () => new Set(["recipient"]) },
+        getSessionRowProjection: () => projection,
+      });
+      const failure = new Error("synthetic settlement read failed");
+      const prepare = vi
+        .spyOn(projection, "withPreparedExactRows")
+        .mockImplementationOnce(async () => {
+          if (lifetime === "closed" || lifetime === "replaced") {
+            memorySessionActorOwners.read({ agentId, path })!.closeSession(sessionKey);
+          }
+          if (lifetime === "replaced" || lifetime === "reset") {
+            await write(lifetime === "reset" ? "after" : "before");
+          }
+          throw failure;
+        });
+      try {
+        const event = { agentId, sessionKey, reason: "agent.input.settled" } as const;
+        await expect(handler(event, original)).rejects.toBe(failure);
+        expect(prepare).toHaveBeenCalledOnce();
+        if (lifetime === "current") {
+          expect(notices).toHaveBeenCalledExactlyOnceWith(event);
+          expectFrame(frames, { ...event, ts: expect.any(Number) });
+          expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+            "sessions.changed",
+            { ...event, ts: expect.any(Number) },
+            new Set(["recipient"]),
+            expect.objectContaining({
+              dropIfSlow: false,
+              prepareSessionProjection: expect.any(Function),
+            }),
+          );
+        } else {
+          expect(notices).not.toHaveBeenCalled();
+          expect(broadcast).not.toHaveBeenCalled();
+          expect(frames).toEqual([]);
+        }
+      } finally {
+        lease.revoke();
+        detach();
+        await connection.mentionInbox.dispose();
+      }
+    });
+  },
+);
+
+it.each(["main", "global"])(
+  "keeps fallback plugin notices bound to the configured %s owner",
+  async (sessionKey) => {
+    const canonicalKey = sessionKey === "main" ? "agent:ops:inbox" : "global";
+    const cfg: OpenClawConfig =
+      sessionKey === "main"
+        ? { session: { mainKey: "inbox" }, agents: { entries: { ops: {} } } }
+        : {
+            session: { scope: "global", store: "/stores/shared.sqlite" },
+            agents: {
+              ownership: "explicit",
+              defaults: { sessionStore: { agentId: "ops" } },
+              entries: { ops: {}, research: {} },
+            },
+          };
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const projection = createSessionRowProjectionFixture({ cfg, agentId: "ops", store: {} });
+      vi.spyOn(projection, "withPreparedExactRows").mockRejectedValue(
+        new Error("synthetic preparation failure"),
+      );
+      const broadcaster = createGatewayBroadcaster({ clients: new GatewayClientRegistry() });
+      const broadcast = vi.fn(broadcaster.broadcastToConnIds);
+      const { lease, notices } = pluginNotices("fallback-scope");
+      const context = {
+        ...bindSessionRowProjection({}, () => projection),
+        broadcastToConnIds: broadcast,
+        getRuntimeConfig: () => cfg,
+        getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
+      };
+      try {
+        emitSessionsChanged(context, { sessionKey, reason: "patch" });
+        await flushPendingSessionsChangedEvents(context);
+        expect(notices).toHaveBeenCalledExactlyOnceWith({
+          sessionKey: canonicalKey,
+          agentId: "ops",
+          reason: "patch",
+        });
+        expect(broadcast.mock.calls[1]?.slice(1)).toEqual([
+          { reason: "update", agentId: "ops", ts: expect.any(Number) },
+          new Set(["conn-1"]),
+          { agentId: "ops", dropIfSlow: true },
+        ]);
+        emitSessionsChanged(context, {
+          sessionKey: "agent:research:wrong-owner",
+          agentId: "ops",
+          reason: "patch",
+        });
+        await flushPendingSessionsChangedEvents(context);
+        expect(notices).toHaveBeenCalledOnce();
+        expect(broadcast).toHaveBeenCalledTimes(2);
+      } finally {
+        await flushPendingSessionsChangedEvents(context);
+        lease.revoke();
+        projection.dispose();
+      }
+    });
+  },
+);
+
+it("reuses shared payload segment buffers across distinct audiences in emitSessionsChanged and fallback broadcasts", async () => {
+  const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+  const sessionKey = "agent:main:dashboard:reuse-envelope";
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    agentId: "main",
+    store: { [sessionKey]: { sessionId: "reuse-session", updatedAt: 1, label: "Shared" } },
+  });
+  const connection = createGatewayConnectionState({
+    scheduler: createTestGatewayScheduler(),
+    bootId: "reuse-proof",
+    cfg,
+  });
+  const detach = connection.attachSessionRowProjection(projection);
+  const deliveredA: Array<string | Buffer | SerializedGatewayFrame> = [];
+  const deliveredB: Array<string | Buffer | SerializedGatewayFrame> = [];
+  const clientA = {
+    connId: "conn-a",
+    preparedRecipientProfileId: "user-a",
+    usesSharedGatewayAuth: false,
+    connect: {
+      ...gatewayConnect(
+        ["operator.admin"],
+        { id: "openclaw-control-ui", mode: "ui", version: "1" },
+        4,
+      ),
+      caps: ["session-row-deltas"],
+    },
+    socket: createInertGatewayTestSocket((frame) => {
+      deliveredA.push(frame);
+    }),
+  } satisfies GatewayWsClient;
+  const clientB = {
+    connId: "conn-b",
+    preparedRecipientProfileId: "user-b",
+    usesSharedGatewayAuth: false,
+    connect: {
+      ...gatewayConnect(
+        ["operator.admin"],
+        { id: "openclaw-control-ui", mode: "ui", version: "1" },
+        4,
+      ),
+      caps: [],
+    },
+    socket: createInertGatewayTestSocket((frame) => {
+      deliveredB.push(frame);
+    }),
+  } satisfies GatewayWsClient;
+  connection.clients.add(clientA);
+  connection.clients.add(clientB);
+  const connIds = new Set(["conn-a", "conn-b"]);
+  const context = {
+    broadcastToConnIds: connection.broadcastToConnIds,
+    getRuntimeConfig: () => cfg,
+    ...bindSessionRowProjection({}, () => projection),
+    getSessionEventSubscriberConnIds: () => connIds,
+  };
+  try {
+    // 1. emitSessionsChanged (session-change-event.ts:239)
+    emitSessionsChanged(context, { sessionKey, reason: "rename" });
+    await flushPendingSessionsChangedEvents(context);
+    expect(deliveredA).toHaveLength(1);
+    expect(deliveredB).toHaveLength(1);
+    const changeA = deliveredA[0];
+    const changeB = deliveredB[0];
+    expect(changeA).toBeInstanceOf(SerializedGatewayFrame);
+    expect(changeB).toBeInstanceOf(SerializedGatewayFrame);
+    expect((changeA as SerializedGatewayFrame).segments[1]).toBe(
+      (changeB as SerializedGatewayFrame).segments[1],
+    );
+
+    // 2. Fallback broadcastToConnIds without explicit prepareSessionProjection (server-connection-state.ts:190)
+    connection.broadcastToConnIds(
+      "sessions.changed",
+      { sessionKey, agentId: "main", reason: "patch", ts: 2 },
+      connIds,
+    );
+    expect(deliveredA).toHaveLength(2);
+    expect(deliveredB).toHaveLength(2);
+    const fallbackA = deliveredA[1];
+    const fallbackB = deliveredB[1];
+    expect(fallbackA).toBeInstanceOf(SerializedGatewayFrame);
+    expect(fallbackB).toBeInstanceOf(SerializedGatewayFrame);
+    expect((fallbackA as SerializedGatewayFrame).segments[1]).toBe(
+      (fallbackB as SerializedGatewayFrame).segments[1],
+    );
+  } finally {
+    await flushPendingSessionsChangedEvents(context);
+    detach();
+    projection.dispose();
+  }
+});

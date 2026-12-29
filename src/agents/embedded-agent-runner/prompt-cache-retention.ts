@@ -1,15 +1,37 @@
-/**
- * Resolves provider/model prompt-cache retention behavior.
- */
-import { resolveOpenAIPromptCacheKeySupport } from "@openclaw/ai/transports";
+import { isOpenAIResponsesApi, resolveOpenAIPromptCacheKeySupport } from "@openclaw/ai/transports";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveAnthropicCacheRetentionFamily } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { OpenAICompletionsCompat } from "../../llm/types.js";
 
 type CacheRetention = "none" | "short" | "long";
 
-export function parseCacheRetention(value: unknown): CacheRetention | undefined {
+export function resolveExplicitCachedContent(extraParams: Record<string, unknown> | undefined) {
+  const raw =
+    typeof extraParams?.cachedContent === "string"
+      ? extraParams.cachedContent
+      : typeof extraParams?.cached_content === "string"
+        ? extraParams.cached_content
+        : undefined;
+  return raw?.trim() || undefined;
+}
+
+function parseCacheRetention(value: unknown): CacheRetention | undefined {
   return value === "none" || value === "short" || value === "long" ? value : undefined;
+}
+
+export function resolvePromptCacheInputs(extraParams: Record<string, unknown> | undefined) {
+  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const promptCacheTtl = extraParams?.promptCacheTtl;
+  const streamPromptCacheTtl =
+    promptCacheTtl === "30m" || promptCacheTtl === "12h" ? promptCacheTtl : undefined;
+  return {
+    retention,
+    promptCacheTtl,
+    streamPromptCacheTtl,
+    allowsProfileDefault:
+      (extraParams?.cacheRetention === undefined || retention !== undefined) &&
+      (promptCacheTtl === undefined || streamPromptCacheTtl !== undefined),
+  } as const;
 }
 
 export function isGooglePromptCacheEligible(params: {
@@ -40,25 +62,20 @@ export function resolveCacheRetention(
     hasExplicitCacheConfig,
   });
   const openAIEligible =
-    (modelApi === "openai-responses" ||
-      modelApi === "openai-chatgpt-responses" ||
-      modelApi === "openai-completions") &&
+    (isOpenAIResponsesApi(modelApi) || modelApi === "openai-completions") &&
     resolveOpenAIPromptCacheKeySupport({ provider, api: modelApi, baseUrl, compat });
   const googleEligible = isGooglePromptCacheEligible({ modelApi, modelId });
-  // Marker-based caches accept retention without accepting OpenAI cache-key fields.
-  // Keep these capabilities independent so explicit "none" can suppress markers.
   const compatEligible =
     compat?.supportsPromptCacheKey === true || compat?.cacheControlFormat === "anthropic";
 
-  // Bedrock's provider owner decides model eligibility and checkpoint TTLs.
   const bedrockEligible = modelApi === "bedrock-converse-stream";
   if (!family && !googleEligible && !openAIEligible && !compatEligible && !bedrockEligible) {
     return undefined;
   }
 
-  const newVal = parseCacheRetention(extraParams?.cacheRetention);
-  if (newVal) {
-    return newVal;
+  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  if (retention) {
+    return retention;
   }
 
   const legacy = extraParams?.cacheControlTtl;

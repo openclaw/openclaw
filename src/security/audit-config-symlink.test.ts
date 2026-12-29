@@ -1,4 +1,3 @@
-// Verifies config symlink security audit findings.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -35,7 +34,7 @@ describe("security audit config symlink findings", () => {
     await fs.symlink(targetConfigPath, configPath);
 
     const findings = await collectSecurityAuditFindings(
-      { agents: { list: [{ id: "main", default: true }] } },
+      { agents: { entries: { main: {} } } },
       {
         stateDir,
         configPath,

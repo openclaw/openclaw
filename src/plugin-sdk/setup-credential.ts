@@ -42,11 +42,6 @@ type TokenCredentialParams<TAccount extends ResolvedCredentialAccount> = Omit<
   };
 };
 
-function hasConfiguredCredentialField(value: unknown): boolean {
-  return hasConfiguredSecretInput(value);
-}
-
-/** Build a declarative token/secret setup step while preserving channel-owned patch semantics. */
 export function defineTokenCredential<TAccount extends ResolvedCredentialAccount>(
   params: TokenCredentialParams<TAccount>,
 ): ChannelSetupWizardCredential {
@@ -71,7 +66,7 @@ export function defineTokenCredential<TAccount extends ResolvedCredentialAccount
       const config = account.config as Record<string, unknown>;
       const hasConfiguredValue =
         resolveHasConfiguredValue?.(account) ??
-        configuredFields.some((field) => hasConfiguredCredentialField(config[field]));
+        configuredFields.some((field) => hasConfiguredSecretInput(config[field]));
       const inspectedResolvedValue = resolvedValue?.(account);
       return {
         accountConfigured:
@@ -133,7 +128,6 @@ type BaseUrlTextInputParams<TAccount> = Omit<
   }) => OpenClawConfig | Promise<OpenClawConfig>;
 };
 
-/** Build a base-URL setup input with shared read, validation, normalization, and patch wiring. */
 export function baseUrlTextInput<TAccount>(
   params: BaseUrlTextInputParams<TAccount>,
 ): ChannelSetupWizardTextInput {

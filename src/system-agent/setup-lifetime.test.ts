@@ -6,6 +6,7 @@ import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../agents/admitted-run-context.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
@@ -16,8 +17,14 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { executeSystemAgentOperation } from "./operations-execute.js";
 import type { SystemAgentOverview } from "./overview.js";
+import { verifySetupInferenceConfig } from "./setup-inference.js";
 import { createSystemAgentTestRuntime } from "./system-agent.runtime.test-support.js";
 import { createSystemAgentPluginMetadataTestSnapshot } from "./system-agent.test-helpers.js";
+
+vi.mock("./setup-inference.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./setup-inference.js")>()),
+  verifySetupInferenceConfig: vi.fn(),
+}));
 
 const preparation = vi.hoisted(() => ({
   gateway: undefined as (() => Promise<void>) | undefined,
@@ -53,8 +60,6 @@ afterEach(() => {
   resetAgentRunRegistryForTest();
 });
 
-// The approval queue has its own tests; exercise its synchronous admission contract through
-// the real setup dispatcher and disk owners, substituting only inference and paused reads.
 it.each([
   { phase: "config", loss: "close" },
   { phase: "config", loss: "replace" },
@@ -74,10 +79,9 @@ it.each([
   const admitted = await admission.admit("embedded");
   const abort = new AbortController();
   const beforePersistentApply = resolveAdmittedRunActiveAssertion(admitted, abort.signal)!;
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const resume = createDeferred();
   let paused = false;
-  let metadata: ReturnType<typeof createSystemAgentPluginMetadataTestSnapshot> | undefined;
   let completion: Promise<unknown> | undefined;
   const { runtime, lines } = createSystemAgentTestRuntime();
   const workspace = state.workspaceDir;
@@ -92,12 +96,7 @@ it.each([
       },
       ...(phase === "first-agent" ? {} : { entries: { main: { workspace } } }),
     },
-    gateway: {
-      mode: "local",
-      bind: "loopback",
-      tailscale: { mode: "off" },
-      auth: { mode: "token", token: "synthetic-setup-token" },
-    },
+    gateway: { mode: "local", auth: { token: "synthetic-setup-token" } },
   };
   const pause = async () => {
     if (paused) {
@@ -110,7 +109,9 @@ it.each([
   };
   try {
     await state.writeConfig(config);
-    metadata = createSystemAgentPluginMetadataTestSnapshot((await readConfigFileSnapshot()).config);
+    const metadata = createSystemAgentPluginMetadataTestSnapshot(
+      (await readConfigFileSnapshot()).config,
+    );
     const beforeRaw = await fs.readFile(state.configPath, "utf8");
     if (phase === "config") {
       preparation.gateway = pause;
@@ -135,8 +136,6 @@ it.each([
       });
     }
     if (phase === "exec-approval") {
-      // Resolve the real mutation export after the awaited import, revoking its caller
-      // before invocation. The real synchronous SQLite updater must never be entered.
       preparation.execImport = () => {
         beforePersistentApply();
         admission.close();
@@ -144,6 +143,11 @@ it.each([
         entered.resolve();
       };
     }
+    vi.mocked(verifySetupInferenceConfig).mockResolvedValue({
+      ok: true,
+      modelRef: model,
+      latencyMs: 1,
+    });
     completion = metadata
       .run(() =>
         executeSystemAgentOperation({ kind: "setup", workspace }, runtime, {
@@ -152,7 +156,6 @@ it.each([
           deps: {
             setupSurface: "gateway",
             loadOverview: async () => ({ defaultModel: model }) as SystemAgentOverview,
-            verifyInferenceConfig: async () => ({ ok: true, modelRef: model, latencyMs: 1 }),
           },
         }),
       )
@@ -161,14 +164,7 @@ it.each([
         (error: unknown) => ({ error }),
       );
     await withTestTimeout(
-      Promise.race([
-        entered.promise,
-        completion.then((result) => {
-          if (!paused) {
-            throw new Error(`setup ended before pause: ${JSON.stringify(result)}`);
-          }
-        }),
-      ]),
+      entered.waitBefore(completion, "setup ended before pause"),
       10_000,
       "setup did not reach preparation pause",
     );
@@ -198,15 +194,15 @@ it.each([
     }
     const closed = loss !== "live" && loss !== "direct";
     if (closed) {
-      expect(beforePersistentApply).toThrow("authority is no longer active");
+      expect(beforePersistentApply).toThrow("This agent run is no longer active");
     }
     resume.resolve();
     const outcome = await completion;
     const afterRaw = await fs.readFile(state.configPath, "utf8");
     if (closed) {
-      expect
-        .soft(outcome)
-        .toMatchObject({ error: new Error("admitted run authority is no longer active") });
+      expect.soft(outcome).toMatchObject({
+        error: new Error("This agent run is no longer active. Start a new turn to retry."),
+      });
       expect.soft(afterRaw).toBe(pauseRaw);
       expect.soft((await fs.readdir(workspace)).toSorted()).toEqual(pauseFiles);
       if (phase !== "exec-approval") {

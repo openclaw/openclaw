@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements image preview behavior.
 import type { AnyMessageContent } from "baileys";
 import { getImageMetadata, resizeToJpeg } from "openclaw/plugin-sdk/media-runtime";
 
@@ -20,8 +19,6 @@ export async function addWhatsAppImagePreviewFields<T extends AnyMessageContent>
   }
 
   const metadata = hasDimensions ? null : await getImageMetadata(image).catch(() => null);
-  // Baileys treats undefined as a request to generate a thumbnail. Empty base64
-  // keeps a failed preview optional without invoking another image processor.
   const jpegThumbnail = hasThumbnail
     ? content.jpegThumbnail
     : await resizeToJpeg({

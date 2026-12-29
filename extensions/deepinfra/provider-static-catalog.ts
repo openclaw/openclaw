@@ -16,13 +16,6 @@ export const DEEPINFRA_DEFAULT_MODEL_REF = `deepinfra/${DEEPINFRA_DEFAULT_MODEL_
 
 export const DEEPINFRA_MODEL_CATALOG: ModelDefinitionConfig[] = DEEPINFRA_MANIFEST_PROVIDER.models;
 
-// DeepInfra serves every model family over one OpenAI-compatible endpoint, so
-// core's endpoint-based attribution resolves all of them to thinkingFormat
-// "openai". DeepSeek models emit DSML tool-call markup (`<|DSML|tool_calls>`)
-// and reasoning_content that core only strips/recovers when thinkingFormat is
-// "deepseek"; without this tag the markup leaks into user channels and the tool
-// calls are lost. Declare the dialect per family like opencode-go does for Qwen
-// (extensions/opencode-go/provider-catalog.ts).
 function resolveDeepInfraThinkingFormat(modelId: string | undefined): "deepseek" | undefined {
   const vendor = (modelId ?? "").toLowerCase().split("/")[0];
   return vendor === "deepseek-ai" ? "deepseek" : undefined;

@@ -1,9 +1,12 @@
-import { safeFileURLToPath } from "../../../infra/local-file-access.js";
+import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import {
+  asOrdinaryAudioUpload,
   isImageMediaFact,
   normalizeMediaFacts,
   type MediaFact,
 } from "../../../media/media-facts.js";
+import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
 import { resolveUserPath } from "../../../utils.js";
 
 const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
@@ -35,18 +38,17 @@ export function isOpenClawCliImageCachePath(filePath: string): boolean {
 }
 
 export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefined {
-  const mediaUri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+  const mediaUri =
+    (fact.staged || fact.workspaceDir) && fact.path && !fact.path.startsWith("media://")
+      ? undefined
+      : [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
   const identity = mediaUri ?? fact.path ?? fact.url;
   if (!identity) {
     return undefined;
   }
   let resolved = mediaUri;
   if (!resolved && /^file:/i.test(identity)) {
-    try {
-      resolved = safeFileURLToPath(identity);
-    } catch {
-      return undefined;
-    }
+    resolved = trySafeFileURLToPath(identity);
   } else if (
     !resolved &&
     (!URL_SCHEME_PATTERN.test(identity) || WINDOWS_DRIVE_PATH_PATTERN.test(identity))
@@ -63,62 +65,47 @@ export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefi
   };
 }
 
-function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaImageRef | undefined {
+export function audioUploadText(
+  fact: MediaFact,
+  transcripts?: ReadonlyMap<string, string>,
+): string | undefined {
+  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
+  if (!ref || ref.type !== "media-uri") {
+    return undefined;
+  }
+  const transcript = transcripts?.get(ref.raw);
+  return transcript
+    ? formatAudioTranscriptForAgent(transcript)
+    : buildInboundMediaNoteProjection({
+        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
+      }).text;
+}
+
+export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaImageRef | undefined {
   if (!isImageMediaFact(fact)) {
     return undefined;
   }
-  const mediaUri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-  const identity = mediaUri ?? fact.path ?? fact.url;
-  if (!identity) {
-    return fact.hydrationSuppressed === true
-      ? {
-          aliases: [],
-          detect: false,
-          factIndex,
-          raw: "",
-          type: "path",
-          resolved: "",
-          hydrate: false,
-          ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
-        }
-      : undefined;
-  }
   const localRef = resolveMediaFactLocalRef(fact);
-  const hydrate = fact.hydrationSuppressed !== true;
-  if (!localRef || isOpenClawCliImageCachePath(localRef.resolved)) {
-    return {
-      aliases: [fact.path, fact.url].filter((value): value is string => Boolean(value)),
-      detect: false,
-      factIndex,
-      raw: identity,
-      type: "path",
-      resolved: identity,
-      hydrate: false,
-      ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
-    };
+  const identity = localRef?.raw ?? fact.path ?? fact.url;
+  if (!identity && fact.hydrationSuppressed !== true) {
+    return undefined;
   }
+  const usableRef =
+    localRef && !isOpenClawCliImageCachePath(localRef.resolved) ? localRef : undefined;
   return {
-    ...localRef,
-    aliases: [fact.path, fact.url, localRef.resolved].filter((value): value is string =>
+    ...(usableRef ?? { raw: identity ?? "", type: "path", resolved: identity ?? "" }),
+    aliases: [fact.path, fact.url, usableRef?.resolved].filter((value): value is string =>
       Boolean(value),
     ),
+    ...(!usableRef ? { detect: false } : {}),
     factIndex,
-    hydrate,
+    hydrate: Boolean(usableRef) && fact.hydrationSuppressed !== true,
     ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
   };
 }
 
-export function collectMediaImageRefs(
-  media?: readonly MediaFact[],
-): Array<MediaImageRef | undefined> {
-  return normalizeMediaFacts(media).flatMap((fact, factIndex) =>
-    isImageMediaFact(fact) ? [mediaFactToImageRef(fact, factIndex)] : [],
-  );
-}
-
-// Guards for transports that cannot carry attachments (paired-node CLI): only
-// facts that will actually hydrate an image count; described/remote-only facts
-// whose hydration is suppressed must not block text-only prompts.
 export function hasHydratableMediaImages(media?: readonly MediaFact[]): boolean {
-  return collectMediaImageRefs(media).some((ref) => ref?.hydrate === true);
+  return normalizeMediaFacts(media)
+    .map(mediaFactToImageRef)
+    .some((ref) => ref?.hydrate === true);
 }

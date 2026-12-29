@@ -1,0 +1,154 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, assert, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createApplyPatchTool } from "./apply-patch.js";
+import { createMemoryPatchSandbox } from "./apply-patch.test-support.js";
+import { isHostRootEscapeError } from "./sandbox-paths.js";
+import { readToolOperatorHint, withToolOperatorHint } from "./tool-operator-hint.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const configHint = "tools.exec.applyPatch.workspaceOnly";
+const containedHint = "workspace-contained by configuration";
+const sandboxEscape = "Path escapes sandbox root (/local/workspace): escaped.md";
+type PatchTool = ReturnType<typeof createApplyPatchTool>;
+
+async function makeWorkspace(withOutside = false) {
+  const dir = tempDirs.make("openclaw-patch-hint-");
+  const root = path.join(dir, "workspace");
+  const outside = path.join(dir, "outside");
+  await fs.mkdir(root);
+  if (withOutside) {
+    await fs.mkdir(outside);
+  }
+  return { root, outside };
+}
+
+function addFilePatch(target: string): string {
+  return `*** Begin Patch\n*** Add File: ${target}\n+escaped\n*** End Patch`;
+}
+
+async function captureFailure(tool: PatchTool, input: string): Promise<unknown> {
+  return tool.execute("call-hint", { input }).then(
+    () => assert.fail("expected apply_patch to reject"),
+    (error: unknown) => error,
+  );
+}
+
+function expectFailure(error: unknown, message: string | RegExp, hint?: string) {
+  const expected =
+    typeof message === "string" ? expect.stringContaining(message) : expect.stringMatching(message);
+  expect(error).toHaveProperty("message", expected);
+  if (hint) {
+    expect(readToolOperatorHint(error)).toContain(hint);
+  } else {
+    expect(readToolOperatorHint(error)).toBeUndefined();
+  }
+}
+
+it.each(["config", "session", undefined, "invalid patch"] as const)(
+  "hints only the governing containment source: %s",
+  async (source) => {
+    const { root, outside } = await makeWorkspace();
+    const tool = createApplyPatchTool({
+      cwd: root,
+      root,
+      workspaceOnly: true,
+      containmentSource: source === "invalid patch" ? "config" : source,
+    });
+    const error = await captureFailure(
+      tool,
+      source === "invalid patch"
+        ? "*** Begin Patch\nnot a real hunk\n*** End Patch"
+        : addFilePatch(path.join(outside, "note.md")),
+    );
+    const hint = readToolOperatorHint(error);
+    if (source === "config") {
+      expectFailure(error, /Path escapes sandbox root/, configHint);
+      expect(hint).toContain("tools.fs.workspaceOnly");
+      expect(error).not.toMatchObject({ message: expect.stringContaining("workspaceOnly") });
+    } else if (source === "session") {
+      expect(hint).toContain("full permission mode");
+      expect(hint).not.toContain(configHint);
+    } else {
+      expect(hint).toBeUndefined();
+    }
+  },
+);
+
+it.each(["host path", "bridge", "declared mapping"] as const)(
+  "distinguishes the sandbox rejection owner: %s",
+  async (boundary) => {
+    const sandbox = createMemoryPatchSandbox();
+    const bridge = { ...sandbox.bridge };
+    if (boundary === "declared mapping") {
+      bridge.pathMappings = [];
+    } else {
+      bridge.resolvePath = ({ filePath }) => {
+        if (boundary === "bridge") {
+          throw new Error(sandboxEscape);
+        }
+        return {
+          relativePath: filePath,
+          containerPath: `/sandbox/${filePath}`,
+          hostPath: "/etc/escaped.md",
+        };
+      };
+    }
+    const tool = createApplyPatchTool({
+      ...sandbox.options,
+      containmentSource: "config",
+      sandbox: { ...sandbox.options.sandbox, bridge, workspaceMounts: [] },
+    });
+    const error = await captureFailure(tool, addFilePatch("escaped.md"));
+    expect(isHostRootEscapeError(error)).toBe(boundary !== "bridge");
+    expect(error).not.toMatchObject({ message: expect.stringContaining("sessions_spawn") });
+    if (boundary === "bridge") {
+      expectFailure(error, /Path escapes sandbox root/);
+    } else {
+      expect(readToolOperatorHint(error)).toContain(configHint);
+      if (boundary === "declared mapping") {
+        expectFailure(error, sandboxEscape, containedHint);
+        expect(sandbox.createFileExclusive).not.toHaveBeenCalled();
+        expect(sandbox.files.size).toBe(0);
+      }
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "hints host symlink escapes without treating in-root hardlinks as escapes",
+  async () => {
+    const { root, outside } = await makeWorkspace(true);
+    await fs.writeFile(path.join(outside, "note.md"), "original\n");
+    const link = path.join(root, "link");
+    await fs.symlink(outside, link, "dir");
+    const tool = createApplyPatchTool({
+      cwd: root,
+      workspaceOnly: true,
+      containmentSource: "config",
+    });
+    const update = (target: string) =>
+      `*** Begin Patch\n*** Update File: ${target}\n@@\n-original\n+changed\n*** End Patch`;
+    const escaped = await captureFailure(tool, update("link/note.md"));
+
+    expectFailure(escaped, `Symlink escapes sandbox root (${root}): ${link}`, containedHint);
+    await expect(fs.readFile(path.join(outside, "note.md"), "utf8")).resolves.toBe("original\n");
+
+    await fs.writeFile(path.join(root, "source.md"), "original\n");
+    await fs.link(path.join(root, "source.md"), path.join(root, "linked.md"));
+    const hardlink = await captureFailure(tool, update("linked.md"));
+    expectFailure(hardlink, /hardlink/i);
+    await expect(fs.readFile(path.join(root, "source.md"), "utf8")).resolves.toBe("original\n");
+  },
+);
+
+it.each([false, true])("preserves the first failure and hint (frozen=%s)", (frozen) => {
+  const error = new Error("Path escapes sandbox root (/w): /outside/note.md");
+  if (frozen) {
+    Object.freeze(error);
+  }
+  expect(withToolOperatorHint(error, "first")).toBe(error);
+  withToolOperatorHint(error, "second");
+  expect(readToolOperatorHint(error)).toBe(frozen ? undefined : "first");
+});

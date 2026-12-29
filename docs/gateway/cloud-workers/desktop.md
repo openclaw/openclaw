@@ -1,37 +1,106 @@
 ---
 summary: "Watch or control a desktop-capable cloud worker from the Control UI"
-title: "Cloud Worker Desktop"
+title: "Cloud device desktop"
 read_when: "You want to observe or drive a cloud worker's desktop, or you are enabling the desktop lab."
 ---
 
-Enabling the interactive desktop on a Linux Crabbox profile, what Crabbox provisions for it, and how the viewer reaches it without public ingress.
+View or control a cloud worker's desktop in the Control UI, or ask the agent to open an app there and show you.
 
 ## Desktop (interactive)
 
-Cloud Worker Desktop lets an administrator watch or control a capable worker from the Control UI without exposing its cloud node as an ordinary paired node. Enable the **Cloud Worker Desktop** lab, then set `settings.desktop: true` on a Linux Crabbox profile. Desktop setup is Linux only. Desktop capability is fixed at warm time: changing the setting affects newly provisioned workers, while an existing non-desktop lease must be stopped and reprovisioned.
+An admin can watch or control the desktop. To turn it on:
 
-The bundled Crabbox plugin supports direct AWS and Azure profiles. Coordinator-backed AWS, Azure, and Hetzner profiles are supported when the selected coordinator advertises Desktop and Browser capability. OpenClaw keeps worker execution node-only: `openclaw worker`, workspace transfer, desktop observation, and app launch all use the authenticated outbound node connection. It does not restore SSH execution, a reverse tunnel, or rsync. Direct Hetzner rejects OpenClaw's fixed lease ID, so desktop profiles fail before allocation unless Hetzner uses a capable managed coordinator.
+1. Enable the **Cloud device desktop** lab. It applies without a restart.
+2. Set `settings.desktop: true` on a Crabbox profile.
+3. Start a new session on that profile. An existing machine does not gain a desktop; stop it and create a new one.
+4. Open **Desktop** from the session.
 
-Crabbox provisions XFCE on display `:99`, an authenticated RFB server on `127.0.0.1:5900`, a fresh lease-scoped browser profile with CDP on `127.0.0.1:9222`, and fixed zero-argument Browser and Terminal launchers. The provider also installs an OpenClaw worker wallpaper so the disposable desktop is easy to identify. Setup is idempotent and runs before node enrollment on every provisioning replay.
+| Operating system | Requirements                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| Linux            | None. This is the only system that supports warm images.                                         |
+| Native Windows   | Use `windows/normal` and a [prepared image](#native-windows-prerequisites). WSL2 has no desktop. |
+| macOS            | A [prepared image](#macos-image-prerequisites).                                                  |
 
-The enrolled node starts CUA inside that same XFCE session. A vision-capable agent whose tool policy permits `computer` controls this desktop through the session's exact placement; it cannot select another node. This works for both OpenClaw workers and Codex remote execution. See [Desktop and computer control](/gateway/cloud-sessions#desktop-and-computer-control) for tool enablement and manual-control guidance.
+Direct AWS and Azure profiles work. AWS, Azure, and Hetzner also work through a coordinator that supports the desktop. Direct Hetzner does not.
 
-The desktop never gains public ingress. The node reads `/var/lib/crabbox/vnc.password` locally, inspects the loopback RFB security offer, and keeps that same connection for the viewer. It redeems a single-use Gateway broker ticket over the node's already-connected origin. Opening viewers therefore creates no extra unauthenticated probe connections. TLS deployments pin the same Gateway certificate used by the node connection. The Gateway revalidates the durable environment, lease, node, owner epoch, desktop descriptor, connection, and pairing both before dispatch and after attach; drain, replacement, or teardown aborts the stream and any pending app launch. The shared desktop session owner performs RFB preauthentication, view-only input filtering, and single-controller arbitration.
+The desktop is never exposed to the internet. It has a browser and a terminal. You do not enter the worker's password.
 
-The Gateway sends WebSocket keepalives on desktop observer and node desktop or portal streams while idle, so an unchanged screen or quiet preview does not go silent behind a proxy. Backpressure may delay pong replies without revoking the stream; the owning session and control connection still govern teardown.
+- If the screen does not appear within 30 seconds, choose **Reconnect**.
+- When someone else takes control, your viewer becomes view-only and shows their name.
+- Turning off the lab closes viewers. Workers and their apps keep running.
 
-When another operator takes control, your viewer reconnects in view-only mode. The notice identifies the new controller by their authenticated profile name, or their authenticated user ID when no profile name is set. Connections without an authenticated user identity show a generic takeover notice.
+To let the agent control the desktop, see [Desktop and computer control](/gateway/cloud-sessions#desktop-and-computer-control).
+
+## Ask the agent to open an app
+
+With a Crabbox profile configured, ask **"Open this in Crabbox and show me."** The agent attaches a temporary machine to the conversation, runs the app there, and opens it in the side panel. Your session's own workspace does not move.
+
+- **Native app:** needs a profile with `settings.desktop: true` for that operating system, and the desktop lab. The Desktop panel opens.
+- **Web app:** the agent starts a server and opens a [portal](/gateway/portals). The worker's own browser has separate cookies from your portal view.
+
+What to expect:
+
+- The machine starts without your files. The agent copies what it needs.
+- Later requests in the conversation reuse the same machine. Closing the panel leaves apps running.
+- Ask the agent to stop one app or the whole machine when you finish.
+- The machine is disposable. Save outputs before you stop it or before its [lease ends](/gateway/cloud-workers#lease-lifetime).
+- This is not available in sandboxed sessions.
+- Remote commands follow the conversation's `exec` and `process` policy. An executable allowlist with approval disabled blocks them.
+
+If stopping a machine fails, OpenClaw retries for up to an hour, then shows an error with the lease ID. Check it with `crabbox inspect --id <lease> --json`, run `crabbox stop <lease>` if needed, then choose Stop again. A 404 from Crabbox does not prove that the machine is gone.
 
 ## Desktop size
 
-The **Desktop size** menu is available in the panel and the standalone desktop view:
+You can also open a worker's desktop from **Systems** in the sidebar.
 
-- **Fit** is the default. It scales the existing framebuffer to the viewer without changing the worker's display resolution.
-- **Actual** shows the framebuffer without local scaling or remote resizing.
-- **Match** requests the viewer's dimensions as the worker's display resolution. It also scales locally while the request is pending or unsupported.
+| Desktop size      | Effect                                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------------------------- |
+| **Fit** (default) | Scales the picture to your viewer.                                                                       |
+| **Actual**        | Shows the picture at full size.                                                                          |
+| **Match**         | Changes the worker's resolution to match your viewer. Needs control and a Linux desktop that can resize. |
 
-Match appears only after a controlling connection authenticates and the worker provider permits virtual-display resizing. View-only connections cannot request resizing. Direct host desktops do not gain this permission.
+If an older Linux worker does not offer **Match**, update Crabbox and create a new worker.
 
-The Crabbox plugin permits requests for its dedicated Linux XFCE desktop. This permission does not prove server support. Match requires a VNC server that negotiates desktop resizing, such as Crabbox's dynamic TigerVNC desktop. Older fixed-size Xvfb/x11vnc workers remain usable with Fit and Actual. To resize those workers, update Crabbox to a build with dynamic XFCE support and reprovision the desktop worker. Changing the menu alone does not upgrade an existing worker.
+<a id="native-desktops" />
 
-A controlled reconnect to the same source retains the sizing choice. Changing sources resets it to Fit. Losing control or resize permission also resets Match to Fit.
+## macOS image prerequisites
+
+Prepare an image with macOS 15 or later:
+
+1. Build the worker app from a source checkout on macOS:
+
+   ```bash
+   OPENCLAW_MAC_CLOUD_WORKER_HOST=1 scripts/package-mac-app.sh
+   ```
+
+2. Install `dist/OpenClawCloudWorker.app` as `/Applications/OpenClawCloudWorker.app`. It must be signed with a Developer ID Application identity. The ordinary OpenClaw app does not work here.
+3. Grant **OpenClaw Cloud Worker** Accessibility and Screen Recording access for the worker account.
+4. Install Google Chrome, and sign in to an unlocked desktop.
+5. Keep passwordless `sudo` enabled for the worker account.
+
+If the desktop locks or becomes unavailable, fix the image and create a new worker.
+
+<Warning>
+Any process running as the worker account can use its desktop. Desktop and tool settings do not sandbox shell code. Use a separate account or image if you need isolation. See the [trust model](/nodes/computer-use#trust-model).
+</Warning>
+
+AWS macOS needs an available EC2 Mac Dedicated Host and On-Demand allocation. Configure the image and host in Crabbox on the Gateway host. See [Crabbox provider support](/gateway/cloud-workers#crabbox-provider-support).
+
+## Native Windows prerequisites
+
+- Use a managed Windows desktop image with Crabbox's **CrabboxDesktopLauncher** service and an active desktop for the worker account.
+- Permit TightVNC application mode.
+- For workspaces with symbolic links, turn on Windows Developer Mode or grant the **Create symbolic links** privilege.
+- See also [Windows runtime prerequisites](/gateway/cloud-workers/setup-and-bundle-installation#native-windows-prerequisites).
+
+You cannot sign in, send Ctrl+Alt+Delete, or control secure desktop prompts. If the Windows session ends, create a new worker.
+
+## Before you downgrade OpenClaw
+
+Stop every desktop worker and attached machine first, and wait until the release is confirmed. Closing the viewer is not enough. Older versions may not read the desktop records, and do not clean up attached machines. If you already downgraded, return to the newer version to stop them. See [conversation environment storage](/reference/database-schemas/layout#conversation-environments).
+
+## Related
+
+- [Cloud workers](/gateway/cloud-workers)
+- [Computer use](/nodes/computer-use)
+- [Portals](/gateway/portals)

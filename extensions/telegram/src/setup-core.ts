@@ -1,5 +1,5 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
-// Telegram plugin module implements setup core behavior.
+import { DEFAULT_ACCOUNT_ID, patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
 import {
   createEnvPatchedAccountSetupAdapter,
   patchChannelConfigForAccount,
@@ -11,25 +11,22 @@ import {
   type WizardPrompter,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
-import { resolveDefaultTelegramAccountId, resolveTelegramAccount } from "./accounts.js";
-import { isNumericTelegramSenderUserId } from "./allow-from.js";
+import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
+import { isNumericTelegramSenderUserId, normalizeTelegramAllowFromEntry } from "./allow-from.js";
 import { namedAccountPromotionKeys, singleAccountKeysToMove } from "./setup-contract.js";
 
 const t = createSetupTranslator();
 
 const channel = "telegram" as const;
 
+export const TELEGRAM_BOTFATHER_URL = "https://t.me/BotFather?startapp";
+
 export function getTelegramTokenHelpLines(): string[] {
   return [
-    t("wizard.telegram.tokenHelpOpenBotFather"),
+    t("wizard.telegram.tokenHelpOpenBotFather", { url: TELEGRAM_BOTFATHER_URL }),
+    t("wizard.telegram.tokenHelpCreate"),
     t("wizard.telegram.tokenHelpNewBot"),
-    t("wizard.telegram.tokenHelpCopyToken"),
-    // Telegram's documented BotFather Mini App deep link (core.telegram.org/bots/features);
-    // web-based alternative to the /newbot chat flow, also works on web.telegram.org.
-    t("wizard.telegram.tokenHelpWebApp", { url: "https://t.me/BotFather?startapp" }),
-    t("wizard.telegram.tokenEnvTip"),
-    t("wizard.channels.docs", { link: formatDocsLink("/telegram") }),
-    t("wizard.telegram.website", { url: "https://openclaw.ai" }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
   ];
 }
 
@@ -40,20 +37,13 @@ export function getTelegramUserIdHelpLines(): string[] {
     }),
     t("wizard.telegram.userIdHelpGetUpdates"),
     t("wizard.telegram.userIdHelpThirdParty"),
-    t("wizard.channels.docs", { link: formatDocsLink("/telegram") }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
     t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
 
-function normalizeTelegramAllowFromInput(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^(telegram|tg):/i, "")
-    .trim();
-}
-
 export function parseTelegramAllowFromId(raw: string): string | null {
-  const stripped = normalizeTelegramAllowFromInput(raw);
+  const stripped = normalizeTelegramAllowFromEntry(raw);
   return isNumericTelegramSenderUserId(stripped) ? stripped : null;
 }
 
@@ -63,14 +53,14 @@ export async function promptTelegramAllowFromForAccount(params: {
   accountId?: string;
 }) {
   const accountId = params.accountId ?? resolveDefaultTelegramAccountId(params.cfg);
-  const resolved = resolveTelegramAccount({ cfg: params.cfg, accountId });
+  const { allowFrom } = mergeTelegramAccountConfig(params.cfg, accountId);
   await params.prompter.note(
     getTelegramUserIdHelpLines().join("\n"),
     t("wizard.telegram.userIdTitle"),
   );
   const unique = await promptResolvedAllowFrom({
     prompter: params.prompter,
-    existing: resolved.config.allowFrom ?? [],
+    existing: allowFrom ?? [],
     message: t("wizard.telegram.allowFromPrompt"),
     placeholder: "123456789",
     label: t("wizard.telegram.allowlistTitle"),
@@ -78,18 +68,52 @@ export async function promptTelegramAllowFromForAccount(params: {
     parseId: parseTelegramAllowFromId,
     invalidWithoutTokenNote: t("wizard.telegram.allowFromInvalid"),
     resolveEntries: async ({ entries }) =>
-      entries.map((entry) => {
-        const id = parseTelegramAllowFromId(entry);
-        return { input: entry, resolved: Boolean(id), id };
+      entries.map((input) => {
+        const id = parseTelegramAllowFromId(input);
+        return { input, resolved: Boolean(id), id };
       }),
   });
-  return patchChannelConfigForAccount({
-    cfg: params.cfg,
-    channel,
-    accountId,
-    patch: { dmPolicy: "allowlist", allowFrom: unique },
-    setupSurface: telegramSetupAdapter,
-  });
+  return applyTelegramAllowFrom(params.cfg, accountId, unique);
+}
+
+function usesTelegramAccounts(cfg: OpenClawConfig) {
+  return cfg.channels?.telegram?.accounts !== undefined;
+}
+
+export function telegramAccountConfigPath(cfg: OpenClawConfig, accountId: string) {
+  return accountId === DEFAULT_ACCOUNT_ID && !usesTelegramAccounts(cfg)
+    ? "channels.telegram"
+    : `channels.telegram.accounts.${accountId}`;
+}
+
+export function patchTelegramAccountAccess(
+  cfg: OpenClawConfig,
+  accountId: string,
+  patch: Record<string, unknown>,
+) {
+  return usesTelegramAccounts(cfg)
+    ? patchScopedAccountConfig({
+        cfg,
+        channelKey: channel,
+        accountId,
+        patch,
+        scopeDefaultToAccounts: true,
+      })
+    : patchChannelConfigForAccount({
+        cfg,
+        channel,
+        accountId,
+        patch,
+        setupSurface: telegramSetupAdapter,
+      });
+}
+
+export function applyTelegramAllowFrom(
+  cfg: OpenClawConfig,
+  accountId: string,
+  allowFrom: string[],
+) {
+  return patchTelegramAccountAccess(cfg, accountId, { dmPolicy: "allowlist", allowFrom });
 }
 
 export const telegramSetupAdapter: ChannelSetupAdapter = {

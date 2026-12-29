@@ -1,23 +1,25 @@
 ---
-summary: "Provider, worker-provider, and embedding registration on OpenClawPluginApi"
+summary: "Provider, storage, worker, and embedding registration on OpenClawPluginApi"
 title: "Plugin SDK capability registration"
 sidebarTitle: "Capability registration"
 read_when:
   - You are registering an inference, media, search, or transcript provider
   - You are implementing the cloud-worker provider lifecycle
   - You are registering an embedding provider
+  - You are implementing a storage location transport
 ---
 
-The capability registrars on `OpenClawPluginApi`, and the runtime contracts a
-worker or embedding provider must satisfy. Part of the
-[Plugin SDK overview](/plugins/sdk-overview).
+How to register providers, and the contract each worker, storage, embedding, or
+decision provider must meet. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Capability registration
 
 | Method                                           | What it registers                                                                 |
 | ------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `api.registerDecisionProvider(...)`              | Typed decision inference with V1 or prepared V2 execution                         |
 | `api.registerProvider(...)`                      | Text inference (LLM)                                                              |
 | `api.registerWorkerProvider(...)`                | Cloud-worker lifecycle leases                                                     |
+| `api.registerStorageProvider(...)`               | Opaque object storage for named locations                                         |
 | `api.registerModelCatalogProvider(...)`          | Model catalog rows for text and media generation                                  |
 | `api.registerAgentHarness(...)`                  | [Experimental](/plugins/sdk-agent-harness) native agent executor (Codex, Copilot) |
 | `api.registerCliBackend(...)`                    | Local CLI inference backend                                                       |
@@ -33,83 +35,450 @@ worker or embedding provider must satisfy. Part of the
 | `api.registerVideoGenerationProvider(...)`       | Video generation                                                                  |
 | `api.registerWebFetchProvider(...)`              | Web fetch / scrape provider                                                       |
 | `api.registerWebSearchProvider(...)`             | Web search                                                                        |
-| `api.registerCompactionProvider(...)`            | Pluggable transcript-compaction backend                                           |
 
-Transcript source providers that share an account namespace with an inbound
-channel declare an `accountOwnership` descriptor with that channel id and a
-canonical account resolver. OpenClaw then
-ignores model-selected account ids for same-channel capture, binds the trusted
-inbound account, and records it as the session owner for later lifecycle
-actions. The resolver also selects an omitted account before OpenClaw starts or
-persists live capture. It validates an already-bound trusted account without
-redirecting it and returns an actionable typed error when no unique capable
-account exists. Configured auto-start must supply a nonempty source account or
-resolve one with this descriptor. OpenClaw rejects ambiguous or unresolved ownership before it
-persists the start or invokes the provider. Provider aliases are lookup names
-only and must not be used for this declaration.
+For native Gradium speech, `openclaw/plugin-sdk/speech-provider` exports
+`buildGradiumSpeechRequestBody`, `DEFAULT_GRADIUM_VOICE_ID`, and
+`resolveGradiumSpeechPlaybackFormat`.
+
+Model-specific generation limits:
+
+| Field or helper                                                               | Effect                                                                                                                                                         |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Music `durationConstraintsByModel`                                            | `false` rejects an explicit duration. `{ minSeconds, maxSeconds, integer? }` requires a value within inclusive bounds. Models without an entry are normalized. |
+| `validateMusicGenerationDuration` from `openclaw/plugin-sdk/music-generation` | Enforces the same constraint for direct calls before network I/O. Returns whether the model has an exact constraint.                                           |
+| Image `supportsGeometryByModel[model]: false`                                 | Rejects explicit size, aspect-ratio, and resolution overrides, and omits inferred resolution.                                                                  |
+
+A transcript source provider that shares accounts with an inbound channel declares
+an `accessControl` descriptor. OpenClaw then uses the inbound account instead of one
+the model selects.
+
+- `channelId`: the channel's id, not a provider alias.
+- `resolveAccountId({ cfg, source })`: picks an omitted account, checks an
+  already-bound one, and returns an error when no single account fits. Configured
+  auto-start fails when no account can be resolved.
+- `authorize({ action, caller, cfg, source })`: decides whether the caller may run each
+  transcript action. An error result refuses it.
+
+### Storage providers
+
+Import `StorageProvider`, `StorageProviderOpenParams`, `StorageBackend`, and
+`StorageObjectInfo` from `openclaw/plugin-sdk/plugin-entry`. Register with
+`api.registerStorageProvider(provider)` and declare its `id` in
+`contracts.storageProviders`. Undeclared IDs, duplicate IDs, and the core-owned
+`filesystem` ID are rejected. A configured `storage.locations.<name>.provider`
+enables its bundled owner unless the plugin is disabled or denied. External
+plugins must be enabled explicitly.
+
+| Provider member              | Contract                                                                                                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`, `label`                | Required.                                                                                                                                                      |
+| `validateSettings(settings)` | Optional, synchronous. Returns a user-facing error.                                                                                                            |
+| `describeTarget(settings)`   | Optional, pure, synchronous. Returns a non-secret display target or `undefined`, without I/O or secret resolution.                                             |
+| `open(params)`               | Asynchronous. Receives the location name, read-only settings, optional abort signal, and `resolveSecret(ref)`. Resolve credentials only through that callback. |
+
+Secret-bearing settings must contain SecretRefs. `open` returns a backend with a
+non-secret `displayTarget` and these methods:
+
+| Method                                        | Contract                                                                                                  |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `probe({ signal }?)`                          | Return optional `freeBytes` and `totalBytes`.                                                             |
+| `putObject(key, body, { sizeBytes, signal })` | Consume an `AsyncIterable<Uint8Array>` and return the stored byte count. Never overwrite an existing key. |
+| `getObject(key, { signal }?)`                 | Return a byte stream, or `undefined` for an absent object.                                                |
+| `statObject(key, { signal }?)`                | Return `{ key, sizeBytes, modifiedAt? }`, or `undefined`. Timestamps use milliseconds.                    |
+| `listObjects(prefix, { signal }?)`            | Stream object metadata beneath the prefix.                                                                |
+| `deleteObject(key, { signal }?)`              | Delete the object.                                                                                        |
+| `close()`                                     | Optional asynchronous resource cleanup.                                                                   |
+
+`sizeBytes`, when provided, is exact. Use atomic conditional creation when the
+backend supports it; otherwise check for an existing object first and document
+the race. Honor abort signals throughout streaming and keep memory bounded. Keys
+are at most 512 bytes: slash-separated segments of ASCII letters, digits, `.`,
+`_`, and `-`, with no `.`, `..`, or empty segments, leading slash, or backslash.
+
+Providers store opaque bytes. Do not create or interpret location markers, or expose
+credentials in `displayTarget` or errors. See
+[Storage locations](/concepts/storage-locations).
+
+### Repository preparation integrations
+
+`gateway.repositoryIntegration` selects a plugin that decides which repositories a
+worker may prepare. The plugin declares
+`contracts.repositoryIntegrations: ["repository"]` and calls
+`api.registerRepositoryIntegration(...)` with the version 1 `RepositoryIntegration`
+contract from `openclaw/plugin-sdk/plugin-entry`. If the selected plugin is missing,
+disabled, or unloaded, repository access is blocked.
+
+- The policy covers native, GitHub App, and managed OAuth or PAT credentials. It
+  receives public App facts, never signing keys.
+- `withIdentity` receives the original caller, session and request binding, current
+  profile reader, and a live `assertCurrent` guard. Check the guard after awaited
+  work and immediately before effects.
+- Returned credential callbacks work only for that request.
+- `preparedCapacity` is `"image"` or `"repository"`.
 
 ### Worker providers
 
-Worker providers must also declare their id in `contracts.workerProviders`.
-Providers may implement `maintain({ profiles, signal, assertCurrent })` for bounded cleanup that must continue with no active leases. The Gateway invokes it for enabled, configured providers from its existing periodic worker sweep, separately from allocation and reconciliation waits. `profiles` contains cloned settings for the provider's current configured profiles. Call `assertCurrent()` immediately before external effects and after awaited work before durable mutations; authority ends when the invocation settles, its configuration or registration changes, or the Gateway stops. Honor `signal` and settle only after owned commands stop. A provider's plugin service must also cancel and drain maintenance during generation replacement. The hook must not allocate running capacity or treat maintenance as user demand; retention and cleanup policy remain provider-owned.
+Declare the provider id in `contracts.workerProviders`. Each call receives the
+profile settings from when the worker was created, even after the profile changes. In
+every hook, forward `signal`, recheck `assertCurrent()` after awaits and immediately
+before effects, and wait for your commands to finish before you reject.
 
-Core persists durable intent before `provision(profile, operationId, options?)`. Providers validate settings and any optional `options.machineClass`, `options.os`, and `options.executionMode` before external allocation and throw `WorkerProviderError` for permanent profile rejection. `provision` must adopt the same lease for the same operation id and selected execution mode; a retry cannot silently change modes. If provider-owned setup fails after allocation and cleanup is indeterminate, throw `WorkerProviderError.cleanupIndeterminate(leaseId, provisionError, cleanupError)` so core persists the known lease and reconciles teardown instead of replaying provision. If the provider confirms cleanup completed, throw `WorkerProviderError.cleanupComplete(leaseId, provisionError)`. Core finishes local teardown, including node enrollment retirement, and reports the original error as `provider_failure`. The provisioning intent becomes terminal. Report confirmed cleanup only after the operation’s allocation release or authoritative absence is proven and its lease-cleanup commands have settled. Separately retained checkpoint, image-retirement, and capture-recovery obligations remain provider-owned; this signal does not clear them. Ordinary errors preserve uncertain allocations for replay with the same operation ID. Providers may expose process-stable picker metadata with asynchronous `listMachineOptions(profile)`; omit the hook when the profile has no meaningful machine choice. Machine options contain `id`, `label`, optional `os`, optional positive-integer `cpu` and `memoryGb`, and optional `default`. An option without `os` applies to every advertised operating system. The optional asynchronous `listOperatingSystems(profile)` hook returns provider-owned `{ id, label, default?, disabledReason? }` choices. An optional `disabledReason` keeps an unavailable target visible but unselectable and supplies a repair hint (1–256 characters, without surrounding whitespace). Providers still validate target availability before allocation; picker metadata does not authorize provisioning. Plugin authors can derive the item type from `Awaited<ReturnType<NonNullable<WorkerProvider["listOperatingSystems"]>>>[number]` or declare a local structural type; there is no public `WorkerOperatingSystem` export. Core treats OS ids as opaque strings; plugins own their meaning and validation. `environments.list` exposes up to 64 machine options and up to eight operating systems per profile, omitting the operating-system list when there is only one choice. Session-placement providers declare one or both current `supportedExecutionModes` values in deterministic canonical order: `["worker-turn"]`, `["remote-exec"]`, or `["worker-turn", "remote-exec"]`. Empty lists, duplicate values, unknown modes, and noncanonical order are rejected. `worker-turn` requires a node lease; `remote-exec` accepts either a node lease or an existing SSH lease. Omission advertises no placement modes while preserving direct environment lifecycle calls. Direct environment creation without a session supplies no execution mode, so providers retain their intentional default setup; the bundled Crabbox provider defaults to `worker-turn`. Providers whose provisioning can legitimately exceed core's five-minute default may return a positive millisecond budget from `resolveProvisionTimeoutMs(profile)`; include acquisition, provider-owned setup, and cleanup in that bound. `resolveDestroyTimeoutMs(profile)` declares the equivalent budget for teardown, including snapshot capture or other provider-owned work before confirmed release. Core uses that budget for both requested teardown and bootstrap-failure cleanup; an explicit service timeout override takes precedence. Budgets must be positive safe integers within the platform timer limit.
-Core supplies the optional `options.profileId` to both `provision` and `prepareProvision` from the persisted environment record. It identifies the configured profile for display, including replay after that profile changes or is removed; it does not change allocation identity or replace the frozen settings snapshot.
+| Hook                                                                                                                | Contract                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provision(profile, operationId, options?)`                                                                         | Validate settings before allocating. Adopt the same lease for the same operation id and execution mode.                                                                                                                                                                                                                           |
+| `prepareProvision(profile, operationId, options?)`                                                                  | Optional. Return `() => Promise<WorkerLease>`. Preparation may validate settings and read configuration, but must not allocate, renew, modify, enroll, or prepare a project. Do not reread configuration in the returned function. Have `provision` use the same flow.                                                            |
+| `resolveAllocation(profile, operationId)`                                                                           | Required. Return `{ leaseId: string; sharedHost: boolean }` for the exact operation without allocating, starting, renewing, running setup, or waiting. Throw if the identity cannot be resolved safely.                                                                                                                           |
+| `destroy({ leaseId, profile, signal?, onCleanupAccepted? })`                                                        | Must be safe to repeat. Resolve only after physical teardown is proven.                                                                                                                                                                                                                                                           |
+| `inspect({ leaseId, profile, signal })`                                                                             | Return `active`, `dormant`, `destroyed`, or `unknown`. Throw on transient or indeterminate failures; return `unknown` only for authoritative absence.                                                                                                                                                                             |
+| `renew(leaseId)`                                                                                                    | Optional, for renewable leases.                                                                                                                                                                                                                                                                                                   |
+| `maintain({ profiles, signal, assertCurrent })`                                                                     | Optional bounded cleanup that runs periodically even with no active leases. Must not allocate running capacity or count as user demand. The plugin's service must also cancel and drain it on replacement.                                                                                                                        |
+| `resumeNode({ leaseId, profile, deviceId, nodeBootstrapSha256, openclawVersion, platform, signal, assertCurrent })` | Optional same-machine process recovery for a dedicated lease. `platform` is the saved target. Verify the retained runtime and device, and restart only when the matching process is absent. Never allocate, reinstall, pair, run setup, change workspace files, or replay input. Failure keeps the lease and workspace for retry. |
+| `resolveProvisionTimeoutMs(profile, options?)`                                                                      | Optional budget when provisioning can exceed the five-minute default. Include acquisition, setup, and cleanup.                                                                                                                                                                                                                    |
+| `resolveDestroyTimeoutMs(profile)`                                                                                  | Optional teardown budget, including snapshot capture. An explicit service timeout override wins.                                                                                                                                                                                                                                  |
+| `resolveDisplayId(profile)`                                                                                         | Optional, synchronous. Nonsecret backend display ID such as `aws`: 1–64 lowercase ASCII letters, digits, or hyphens, starting with a letter. No commands, credentials, or network calls. Shown as `providerDisplayId` in `environments.list`.                                                                                     |
+| `listMachineOptions(profile)`                                                                                       | Optional, asynchronous. Options have `id`, `label`, and optional `os`, `cpu`, `memoryGb`, and `default`. `cpu` and `memoryGb` are positive integers. An option without `os` applies to every OS.                                                                                                                                  |
+| `listOperatingSystems(profile)`                                                                                     | Optional, asynchronous. Return `{ id, label, default?, disabledReason? }`. `disabledReason` (1–256 characters, no surrounding whitespace) keeps the target visible but unselectable.                                                                                                                                              |
+| `resolveNodeRuntimeTarget(profile, machineClass?, os?)`                                                             | Optional, synchronous. Return `platform` (`linux`, `darwin`, or `win32`) and optional `arch` (`x64` or `arm64`) from local facts. Omit an unknown architecture.                                                                                                                                                                   |
+| `resolveSshIdentity({ leaseId, profile, keyRef })`                                                                  | Optional, for a dynamic `keyRef`. Authoritative when present; otherwise core uses the configured secret resolver. Core supplies optional `request.assertCurrent`.                                                                                                                                                                 |
 
-An optional `options.signal` cancels the current provisioning attempt. Forward it to acquisition, project preparation, setup, readiness, and enrollment waits, and settle active commands before rejecting; a caller-visible timeout or abort is not proof that a provider child exited or a lease was released. Compose it with project, runtime-preparation, and enrollment signals instead of replacing it with a narrower grant's signal. Keep cleanup on its independent, uncancelled lifecycle authority. Core records destroy intent for the exact operation and resolves its allocation before canonical teardown; providers that cannot cancel promptly remain owned until their real operation settles. Gateway shutdown is distinct: enrollment closure alone retains a fixed allocation for restart adoption, while an aborted provisioning signal means explicit cancellation.
+Timeout budgets must be positive safe integers of milliseconds within the
+platform timer limit. `environments.list` shows up to 64 machine options and
+eight operating systems per profile. Picker metadata does not authorize
+provisioning, so validate availability again before allocating. There is no
+public `WorkerOperatingSystem` export; derive it from
+`Awaited<ReturnType<NonNullable<WorkerProvider["listOperatingSystems"]>>>[number]`
+or declare a local structural type.
 
-Providers can implement `prepareProvision(profile, operationId, options?)`, returning an allocation function `() => Promise<WorkerLease>`. Preparation may validate local settings and read configuration, but must not allocate, renew, modify resources, enroll nodes, or call project preparation. Core keeps a fresh environment in `requested` during preparation and records `provisioning` immediately before invoking the returned function. Prepared facts remain in that invocation; do not reread configuration inside the allocation function. A fresh preparation failure needs no provider teardown. A replay preparation failure remains uncertain because a previous invocation may already have allocated. Cancellation or timeout discards the prepared function. Providers without this hook retain the existing `provision` contract; providers implementing it should delegate their direct `provision` entry point to the same preparation and allocation flow.
+#### Provisioning options and errors
 
-Every worker provider must implement `resolveAllocation(profile, operationId)`, returning `{ leaseId: string; sharedHost: boolean }` for the exact operation. Core passes the frozen settings snapshot, even after the named profile changes or is removed. The handle identifies the cleanup target; it does not prove a machine was created or a transport is ready. Resolution must not allocate, start, renew, run setup, read setup secrets, enroll nodes, or wait for availability. Throw if the identity cannot be resolved safely. When destruction is requested before a provision result is recorded, core persists this handle with the existing teardown state and calls `destroy`, without replaying `provision`. `destroy` still must prove release or authoritative absence. Both calls remain serialized behind any earlier provider operation until it actually settles, including after a caller-visible timeout.
+`provision` receives optional `options.machineClass`, `options.os`,
+`options.executionMode`, `options.profileId` (display only), and `options.signal`.
 
-Providers that enroll cloud nodes set `requiresNodeEnrollment: true` and call `options.beginNodeEnrollment()` after allocating the machine. The returned `WorkerNodeEnrollment` supplies `displayName`, `openclawVersion`, an optional enrollment-lifetime `signal`, `waitForDeviceId()`, and either `mode: "connect"` with `setupCode` and `setupId`, or `mode: "resume"` with the bound `deviceId`. Its required `nodeBootstrap` contains the Gateway-prepared runtime archive's `url`, secret bearer `token`, `sha256`, `bytes`, `openclawVersion`, `enabledPluginIds`, and optional `tlsFingerprint`. Download that exact archive, verify its size and digest, install its target-platform dependencies, and enable the listed plugins in the node's isolated state before connecting. Do not substitute a global or registry package based only on a matching version. Keep download and enrollment credentials out of command arguments, logs, npm, and the launched node's environment; cancel work when `signal` aborts. Download authority belongs to the live enrollment attempt, not the URL or digest alone. After connection, return the device identity from `waitForDeviceId()` in the node lease. See [Bundle installation](/gateway/cloud-workers#bundle-installation) for source builds, artifact reuse, and proxy requirements. Bootstrap installation does not authorize node commands or replace invocation policy.
+`supportedExecutionModes` must be exactly `["worker-turn"]`, `["remote-exec"]`,
+or `["worker-turn", "remote-exec"]`. `worker-turn` needs a node lease;
+`remote-exec` accepts a node or SSH lease. Omission advertises no placement
+modes.
 
-Providers that capture reusable project images can declare `supportsProjectPreparation(profile, machineClass?, os?)`. The optional placement overrides are strings; the machine-class argument retains its existing position so older providers remain compatible. Use those overrides when deciding whether preparation is supported. For eligible Git placements, core persists a project identity and pinned base commit before allocation, then supplies `options.project`. Call its `prepare({ runScript, upload })` adapter on the allocated machine; core owns the bounded Git transfer, clean checkout verification, and cache layout, while the provider owns command and file transport. Honor `project.signal` and call `project.assertCurrent()` around awaited provider work. Retained callbacks reject after the provision attempt closes. Project keys are scoped to the Gateway and repository, including linked worktrees. Repository-only sources also bind the repository instance and current shared read identity; core revalidates visibility and access. Public sources fetch without worker credentials. Private sources use a Gateway-owned authenticated temporary object store and transfer only a verified Git pack through the same adapter; provider scripts and uploads never receive the GitHub credential. Public and private sources have separate project keys without changing their persisted source fields. Providers without project preparation retain ordinary checkout after enrollment. Session edits and Git credentials are excluded from the prepared base.
+| Situation                                                   | Throw                                                                             |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Permanent profile rejection                                 | `WorkerProviderError`                                                             |
+| Setup failed after allocation, cleanup uncertain            | `WorkerProviderError.cleanupIndeterminate(leaseId, provisionError, cleanupError)` |
+| Setup failed, release or absence proven and cleanup settled | `WorkerProviderError.cleanupComplete(leaseId, provisionError)`                    |
+| Anything else                                               | An ordinary error; core replays with the same operation ID                        |
 
-The optional `project.label` is display metadata and does not affect the project key. Local snapshots preserve the normalized `host/owner/repo` from their `origin` remote, or the project root basename when no repository label can be resolved; this label is preserved on replay. Repository projects derive the same normalized label from their admitted canonical URL when core passes the project to the provider.
+After `cleanupComplete`, core reports the original error as `provider_failure`
+and does not replay. An aborted signal does not request machine destruction: keep
+the allocation for replay with the same operation ID. A timeout or abort never
+proves that a child process exited or a lease was released.
 
-Providers that can retain completed setup on dedicated nodes also implement `resolvePreparationTarget(profile, machineClass?, os?)`, returning the effective machine class and platform, plus architecture when known. Core fingerprints those target facts, setup recipe, project commit, and current runtime artifacts before allocation. When `options.project.preparation` is present, call `prepare` with `runScriptWithBudget(createScript, signal)` as well as the existing transport methods; pass the command's remaining millisecond budget to the renderer before running repository code. Honor a returned `captureRequired: true` even when an older image has the same commit and runtime, while preserving the selected image generation's capture authority. The node lease returned by `provision` must include `sharedHost: false` to attest dedicated ownership; `true` or an omitted field is rejected before prepared-workspace registration. Core preserves the supplied boolean through lease validation. Core registers the returned workspace and manifest identities after enrollment, then binds them once to the exact session. On an already enrolled provision retry, call `project.inspectPreparedWorkspace({ runScript })` to recover the existing completion facts without transferring, executing setup, or capturing. Missing or changed completion fails visibly; it cannot become a new pristine baseline.
+#### Teardown
 
-Core supplies `options.nodeRuntimeIdentity` as a grant-free prepared fact: the node archive SHA-256, execution mode, and worker archive SHA-256 when project preparation retains that archive. Compare this identity when deciding whether captured runtime content is current; a version string is insufficient. Core checks the later runtime and enrollment descriptors against these prepared bytes and closes their grants if the identity changes.
+`destroy` keeps the environment in `destroying` until it confirms teardown. To let
+the Gateway finish earlier, set `supportsCleanupAcceptance: true` and call
+`onCleanupAccepted()` once cleanup no longer needs the session. A later rejection is
+recorded as a cleanup failure and retried.
 
-Providers participating in prepared-project ready capacity implement
-`resolvePreparedIdleTimeoutMs(profile)`, returning a positive safe millisecond
-duration from their existing idle policy, or `undefined` when reserves are
-unsupported. `options.project.preparation` also carries `purpose` (`"session"`
-or `"reserve"`) and the originating `demandAtMs`; repeated allocation must
-preserve both. Reserve preparation and refill do not create fresh demand. After
-successful activation, core can call
-`notePreparedDemand({ leaseId, profile }, { preparationKey, demandAtMs })`.
-Update only the exact image generation selected or produced by that lease;
-timestamps and matching digests do not authorize changing another generation.
-This hook records metadata only; it must not allocate, capture, or renew a worker.
-Successful foreground demand is still recorded when ready capacity is disabled.
-Allocation and fork timestamps do not establish successful foreground demand.
-Keep a newly captured foreground image's demand unset until activation, while
-retaining its producer's actual generation receipt until confirmed source stop.
+#### Node enrollment
 
-Before capturing, call `options.prepareNodeRuntime()` to obtain artifact access without creating a node identity or enrollment code. The result includes `nodeBootstrap`, `workerBundle`, and the operation's cancellation `signal`. The worker archive descriptor supplies `url`, secret `token`, `sha256`, `bytes`, optional `tlsFingerprint`, and the core-owned `packageRelativePath` within the installed node package. Download and verify both archives, install the runtime, and publish the compressed worker archive at that exact contained location before capture. Keep one published worker archive per runtime package, exclude credentials and receipts, and never add the standalone payload to the slim runtime archive. The normal authenticated installer validates the prepared bytes and creates a fresh installation after enrollment; the raw archive grants no admission authority. Finish capture before calling `beginNodeEnrollment()`. Beginning enrollment, cancellation, replacement, or closure revokes both preparation grants. A native capture with an uncertain outcome must settle or be explicitly recovered before enrollment can introduce credentials into its source machine. Persist the original cold/checkpoint allocation decision before contacting the provider, retain checkpoint references until confirmed release, and never switch images when replaying the same operation.
+1. Set `requiresNodeEnrollment: true`.
+2. Call `options.prepareNodeRuntime()` to get `nodeBootstrap`, `workerBundle`,
+   and a cancellation `signal` without creating a node identity. `workerBundle`
+   supplies `url`, secret `token`, `sha256`, `bytes`, optional `tlsFingerprint`,
+   and `packageRelativePath`. Download and verify both archives, install the
+   runtime, and place the compressed worker archive at that exact path.
+3. Finish any snapshot capture. Beginning enrollment, cancellation, or closure
+   revokes both preparation grants.
+4. Call `options.beginNodeEnrollment()`. The `WorkerNodeEnrollment` has
+   `displayName`, `openclawVersion`, optional `signal`, `waitForDeviceId()`, and
+   either `mode: "connect"` with `setupCode` and `setupId`, or `mode: "resume"`
+   with `deviceId`. Its `nodeBootstrap` has `url`, secret bearer `token`,
+   `sha256`, `bytes`, `openclawVersion`, `enabledPluginIds`, and optional
+   `tlsFingerprint`.
+5. Install that exact archive with target-platform dependencies and enable the
+   listed plugins in the node's isolated state. Do not substitute a registry
+   package because its version matches.
+6. Connect, and return the identity from `waitForDeviceId()` in the node lease.
 
-Core persists the validated profile settings with the lease and supplies that snapshot to `destroy({ leaseId, profile })`, which must be idempotent, and `inspect({ leaseId, profile })`, which returns `active`, `dormant`, `destroyed`, or `unknown`. This lets providers route lifecycle calls after a gateway restart or named-profile removal. SSH endpoints use a `SecretRef` for `keyRef`, never inline key material, and include a `hostKey` from trusted provisioning output as exactly `algorithm base64`, without a hostname or comment. Core pins `hostKey` and never trusts a key from the first connection. Providers may also return up to 10 ordered, unique `fallbackPorts` (integer ports from 1 through 65535, excluding the primary `port`); core validates and persists those advertised candidates for idempotent probes, content-addressed transfers, receipt/lock-guarded artifact installation, convergent managed-worktree mirroring, and tunnel reconnects. Ambiguous unguarded stateful commands fail closed and are not replayed across candidates. A lease may set `sharedHost: true` when the SSH account also owns unrelated processes; core then avoids host-wide process freezing during workspace reconciliation. For ordinary leases, omission retains the legacy dedicated-host behavior; prepared-workspace registration requires an explicit `sharedHost: false` in the provision result. Active inspection repeats this fact so core can reconcile provider-owned isolation for leases persisted before the field existed; tunnel startup waits for that first authoritative inspection. A provider that mints a dynamic `keyRef` can implement `resolveSshIdentity({ leaseId, profile, keyRef })`; when present, that resolver is authoritative, while providers without it use the configured generic secret resolver.
-`WorkerLease.desktop` is optional and has the shape `{ protocol: "rfb"; port: number; passwordFilePath?: string; apps?: WorkerDesktopApp[] }`; `passwordFilePath`, when present, must be absolute. Providers report this warm-time capability from `provision`; it cannot be retrofitted onto a live lease. The owning SSH or node carrier reads the password on the worker when needed and never persists it in the Gateway store. `WorkerDesktopApp` is a closed union: `{ id: "browser"; executablePath: string; cdpPort: number }` or `{ id: "terminal"; executablePath: string }`. App ids must be unique, executable paths must be absolute, browser CDP ports must be integers from 1 through 65535, and the list accepts at most eight entries. Core rejects unknown ids and fields.
-Providers with renewable leases can also implement `renew(leaseId)`.
-`inspect` must throw on transient or indeterminate failures; return `unknown` only for authoritative absence. Core fences the environment and invokes canonical teardown; shared or unknown host isolation still requires acknowledgment that the exact worker stopped. A shared host must not be stopped or unpaired merely to release its logical lease.
+<Warning>
+Keep download and enrollment credentials out of command arguments, logs, npm,
+captured images, and the launched node's environment.
+</Warning>
 
-Embedding providers registered with `api.registerEmbeddingProvider(...)` must
-also be listed in `contracts.embeddingProviders` in the plugin manifest. This
-is the generic embedding surface for reusable vector generation. Memory search
-consumes this generic provider surface. The older memory-specific registrar and
-manifest contract were removed after their August 2026 migration window.
+`options.nodeBootstrapTimeoutMs` is the maximum for each runtime-preparation or
+enrollment phase; reserve it once per phase in `resolveProvisionTimeoutMs`. Each
+grant's optional `bootstrapTimeoutMs` is the window for its command.
+`options.nodeRuntimeIdentity` holds the node archive SHA-256, execution mode, and
+worker archive SHA-256 when retained. Compare it, not the version string, to
+decide whether a captured runtime is current. See
+[Bundle installation](/gateway/cloud-workers#bundle-installation).
 
-Embedding providers can type their asynchronous `batchEmbed(...)` capability with
-`EmbeddingProviderBatchRuntime` from
-`openclaw/plugin-sdk/embedding-provider-runtime-contract`. The public contract
-contains batch chunks and execution options, without host cache or identity metadata.
-Batches remain per-file unless the runtime sets `sourceWideBatchEmbed: true`.
-That opt-in lets the memory host submit chunks from
-multiple dirty memory files and enabled sources in one `batchEmbed(...)` call up
-to the host batch limits. Batch adapters that upload JSONL request files must
-split provider jobs before their upload-size cap as well as their request-count
-cap. The provider must return one embedding per input chunk in the same order as
-`batch.chunks`; omit the flag when the provider expects file-local batches or
-cannot preserve input ordering across a larger source-wide job.
+#### Project preparation
+
+| Member                                                                                        | Contract                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportsProjectPreparation(profile, machineClass?, os?)`                                     | Declare that the provider can capture reusable project images.                                                                                                                                                                                     |
+| `options.project`                                                                             | Call `prepare({ runScript, upload })` on the allocated machine. Core owns the Git transfer, checkout, and cache layout; you own command and file transport. Honor `project.signal` and `project.assertCurrent()`. `project.label` is display only. |
+| `resolvePreparationTarget(profile, machineClass?, os?)`                                       | For dedicated nodes that retain setup. Return the effective machine class, platform, and architecture when known. Optional `profileKey` is a SHA-256 digest of disk and boot settings.                                                             |
+| `options.project.preparation`                                                                 | When present, also pass `runScriptWithBudget(createScript, signal)` to `prepare`, giving the renderer the remaining milliseconds. Carries `purpose` (`"session"` or `"reserve"`) and `demandAtMs`; keep both unchanged on replay.                  |
+| `project.inspectPreparedWorkspace({ runScript })`                                             | On a retry of an enrolled provision, recover completion facts without transfer, setup, or capture.                                                                                                                                                 |
+| `refreshPreparedProject({ leaseId, profile }, project)`                                       | Optional. Reuse a ready worker whose commit differs. Do not allocate, capture, or enroll. Failure retires the reserve and falls back to ordinary provisioning.                                                                                     |
+| `resolvePreparedIdleTimeoutMs(profile)`                                                       | Positive milliseconds to support ready reserves, or `undefined`.                                                                                                                                                                                   |
+| `notePreparedDemand({ leaseId, profile }, { preparationKey, demandAtMs })`                    | Record demand for the exact image generation that lease used. Metadata only. Leave a newly captured image's demand unset until this call.                                                                                                          |
+| `resolvePreparedRepositorySnapshot(leaseId, baseCommit)`, `listPreparedRepositorySnapshots()` | Optional. Match prepared repository artifacts to snapshots. Listing includes snapshots and outstanding allocation holds; unreferenced artifacts are retired.                                                                                       |
+
+- Scripts and uploads never receive the GitHub credential. Private sources are
+  transferred as a verified Git pack.
+- Honor a returned `captureRequired: true` even when an older image has the same
+  commit, except during `refreshPreparedProject`. `captureSkipped` is not fatal.
+- A prepared-workspace lease must return `sharedHost: false`; `true` or omission
+  is rejected.
+- Never switch images when replaying an operation, and keep checkpoint references
+  until release is confirmed. Settle or recover an uncertain capture before enrollment.
+- Declared setup failures reject a refresh. A failed detected dependency install
+  is best effort.
+
+#### SSH and desktop leases
+
+SSH endpoints use a `SecretRef` for `keyRef`, never inline key material, and a
+`hostKey` from trusted provisioning output as exactly `algorithm base64`, without
+a hostname or comment. Core pins `hostKey` and never trusts a key from the first
+connection. `fallbackPorts` lists up to 10 ordered, unique ports from 1 through
+65535, excluding the primary `port`. Set `sharedHost: true` when the SSH account
+also owns unrelated processes, and repeat it from `inspect`. A shared host must not be stopped or unpaired just
+to release its lease.
+
+`WorkerLease.desktop` is optional, reported from `provision`, and cannot be added
+to a live lease:
+
+```ts
+{ protocol: "rfb"; port: number; passwordFilePath?: string; username?: string; allowsResize?: boolean; apps?: WorkerDesktopApp[] }
+```
+
+- `passwordFilePath` is an absolute POSIX or Windows path on the worker. The
+  password is never stored on the Gateway. `username` names a lease-owned ARD
+  account and requires a node lease.
+- `allowsResize: false` prevents virtual-display resizing.
+- `WorkerDesktopApp` is `{ id: "browser"; executablePath: string; args?: string[]; cdpPort: number }`
+  or `{ id: "terminal"; executablePath: string; args?: string[] }`. Use at most
+  eight entries with unique ids, absolute paths, and CDP ports from 1 through 65535. Unknown ids and fields are rejected.
+- `args` run without a shell: at most 32 arguments, 4 KiB each, 8 KiB total, NUL-free.
+
+#### Retained worker disks
+
+The optional retained lifecycle uses the `WorkerRetentionPolicy`,
+`WorkerRetentionOperation`, and `WorkerRetentionObservation` types from
+`openclaw/plugin-sdk/plugin-entry`. Provision, inspect, and destroy inputs carry
+`retention?: WorkerRetentionPolicy`: version `1`, an immutable `ownerBinding`, and
+finite positive `computeWindowSeconds`. Keep the policy unchanged on every retry.
+Retention requires the original `WorkerResourceReceipt` and cannot adopt a
+replacement disk.
+
+Providers may implement `setRetainedState({ leaseId, profile, resourceReceipt,
+retention, operation, assertCurrent, signal? })`. The operation has `id`, `action`
+(`pause` or `resume`), and `expectedClaimRevision`. Return an observation with
+`claimRevision`, `state`, `computeExpiresAtMs`, and an optional operation with phase
+`pending` or `observed`. After an uncertain reply, retry the same operation.
+
+`inspect` returns `retention?: WorkerRetentionObservation`. Report `active` only for a
+verified `running` observation inside the compute window. `suspended`,
+`transitioning`, `expired`, and `unavailable` are `dormant`. Throw on malformed or
+mismatched evidence. Activity never extends the compute window, and compute expiry
+never authorizes disk deletion.
+
+### Embedding providers
+
+List providers registered with `api.registerEmbeddingProvider(...)` in
+`contracts.embeddingProviders`. Memory search uses the same providers.
+
+Bundled providers can receive an optional `acquireLocalService` hook. Forward the
+caller's signal, observe readiness through `onReadinessWait`, and release the lease
+when the request settles.
+
+Type `batchEmbed(...)` with `EmbeddingProviderBatchRuntime` from
+`openclaw/plugin-sdk/embedding-provider-runtime-contract`. Batches are per file
+unless the runtime sets `sourceWideBatchEmbed: true`, which lets the host combine
+chunks from several files and sources. Return one embedding per input chunk in
+`batch.chunks` order, or omit the flag if you cannot preserve order. Adapters that
+upload JSONL must split jobs before both their upload-size and request-count caps.
+
+## Versioned decision data
+
+`openclaw/plugin-sdk/decisions` provides V2 data types and pure validation and
+conversion helpers. A validated result is never permission to act.
+
+`DecisionContentV2` accepts text, JSON, stable-ID lists, or one inline attachment.
+For `image`, `audio`, `video`, or `document`, send a base64 `dataUri` and optional
+`text`. PDFs use `type: "document"` with MIME type `application/pdf`. The host
+accepts up to 4 MiB of decoded media, subject to any stricter provider limit.
+Declare text and image in `inference.decision.input`. For other attachments, set
+the `audio`, `video`, or `document` flag in `inference.decision.mediaInput`.
+Answers keep explicit Boolean decisions separate from P(true), and can carry
+nullable choices, fractional scores, sort/tag results, per-question errors, and
+reported usage. Missing estimates and costs stay missing.
+
+| Helper                                                                                       | Use                                                                                                                                                             |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validateDecisionBatchV2`, `validateDecisionResultV2`                                        | Check bounded data. Validate inputs with `validateDecisionBatchV2(batch, { capabilities })`. Result validation accepts the route's answer capabilities.         |
+| `decisionBatchV1ToV2`, `decisionBatchV2ToV1`, `decisionResultV1ToV2`, `decisionResultV2ToV1` | Lossless conversion. Unrepresentable data returns `undefined`; malformed batch input throws `DecisionContractError`.                                            |
+| `isDecisionBatchV1Representable(batch)`                                                      | Returns `false` for unsupported kinds, explicit JSON scalars, or V1 limits such as 256 questions. Malformed input throws `DecisionContractError`.               |
+| `encodeSystemOneQuestions`, `decodeSystemOneResponse`                                        | System One codec. Boolean questions are sent as native `noul`. Always call `validateDecisionResultV2(batch, candidate, capabilities)` on the decoded candidate. |
+
+## Prepared decision execution (contract version 2)
+
+Register `DecisionProviderV2` with `contractVersion: 2` and the provider ID
+declared in `contracts.decisionProviders`. Supply its normal provider definition
+in the registration's `provider` field, or register that provider first from the
+same plugin.
+
+Declare decision capabilities under
+`modelCatalog.providers.<id>.models[].inference`. Set `chat: false` for typed-only
+models; they stay out of conversational pickers and need no context window or
+token cost. V1 `decisionModels` manifest input is normalized into this catalog.
+
+Consumers call `api.runtime.decisions.evaluateV2(batch, options)` with the same
+purpose, rubric version, deadline, signal, and model selection as V1. Optional
+`reasoning` must match the model's declared modes. An explicit `@profile`
+selection never falls through to another account.
+
+- V2 providers receive prepared model and auth facts and a required
+  `isAdmissible()` predicate. Check it when the request starts, after a queue wait,
+  and before a retry. False closes the request.
+- Usage is recorded once per successful call. Reported USD costs, including zero, win
+  over token rates; unknown pricing stays unknown.
+
+The core `decision_evaluate` tool uses V2 execution. Omit `contractVersion` for
+the Boolean/Choice/Score input shape, or set `contractVersion: 2` for the
+[tagged state shapes](#versioned-decision-data) and the route's native question
+types. Box questions require image state and return normalized `top`, `bottom`, `left`, and `right`
+edges; check presence with a separate Boolean question.
+
+V1 and V2 callers can use either provider version when the batch and result
+convert without loss. Abstention, images, and sort/tag/box questions return
+`unsupported-input` across the V1 boundary.
+
+For HTTP adapters, use `createProviderCredentialMatcher` from
+`openclaw/plugin-sdk/provider-http` with the complete request metadata to detect
+credentials reflected in the response. Release the response and transport before you
+settle.
+
+<a id="provider-implementation-boundaries" />
+
+## Decision models (contract version 1)
+
+Start with [Decision models](/concepts/decision-models) for model choices,
+configuration, and rubric examples. This section defines the SDK contract.
+
+`api.registerDecisionProvider({ id, contractVersion: 1, isReady, evaluate })`
+registers an optional decision provider. Declare the ID in
+`contracts.decisionProviders`; duplicates are rejected. Registration and optional
+`isReady()` must be local, synchronous, and network-free. Import types from
+`openclaw/plugin-sdk/decisions`.
+
+Consumers call `api.runtime.decisions.evaluate(batch, { agentId?, purpose, priority?, rubricVersion, timeoutMs, signal, assertCurrent? })`.
+Pass `assertCurrent` when the batch carries data under a revocable grant: the host
+calls it before preparation, at every dispatch and retry, and before completion,
+and a throw stops the call.
+
+State and rubric entries are finite JSON in plain objects and arrays. Custom
+prototypes, serialization hooks, and getters are rejected. The host validates the
+whole batch atomically:
+
+| Answer  | Contract                                                                                                                  |
+| ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Choice  | Keeps every label and probability. The chosen label is the provider's decision and need not have the largest probability. |
+| Score   | Fractional zero-based position within the rubric, with index-aligned probabilities.                                       |
+| Boolean | `probabilityTrue`.                                                                                                        |
+
+Probabilities are finite values in [0, 1] with positive total mass and need not
+sum exactly to one. Provider confidence is not calibrated correctness.
+
+Set `agents.defaults.decisionModel` to an explicit `provider/model` reference.
+Unset or empty means off. `agents.entries.<id>.decisionModel` overrides it; an
+empty agent value disables decisions for that agent. There is no fallback to the
+conversational model. Evidence sent to the provider may incur its usage charges.
+
+The [ONNX plugin](/plugins/onnx) supplies local classifiers. The
+[TypeSafe AI plugin](/plugins/typesafe) supplies hosted and local models.
+
+### Calling from a third-party plugin
+
+`api.runtime.decisions.evaluate` lets a plugin use the host-configured provider
+without its SDK, API key, or a provider registration. The operator must enable the
+provider plugin and select `agents.defaults.decisionModel` or an agent override.
+Get permission in your plugin before you send evidence. Do not start background
+collection or spending only because credentials exist.
+
+The host applies `allowedCompletionModels` from
+`plugins.entries.<consumer-id>.llm`. An empty or invalid-only list denies all
+models; `["*"]` permits any. Omitting `agentId` selects the global decision model.
+`allowAgentIdOverride`, `allowModelOverride`, `allowedModels`, and the agent's
+`modelPolicy.allow` do not affect decisions. Authorization failures throw.
+
+Call from a live plugin tool, hook, or other owned operation, with its signal:
+
+```ts
+const outcome = await api.runtime.decisions.evaluate(
+  {
+    state: { message: "Can you help me with this?", directlyAddressed: true },
+    questions: {
+      respond: {
+        type: "boolean",
+        instructions: "Is this message asking the assistant to respond?",
+        criteria: {
+          true: "The message asks the assistant to respond",
+          false: "The message does not ask the assistant to respond",
+        },
+      },
+    },
+  },
+  {
+    agentId, // The agent that owns this operation; omit only for global-default selection.
+    purpose: "example-plugin.response-eligibility",
+    rubricVersion: "1",
+    timeoutMs: 1500,
+    signal,
+  },
+);
+```
+
+An `ok` outcome contains validated answers, model, and usage. It is evidence, not
+permission to act. An `unavailable` outcome carries a reason for your fallback. Do not
+start a fallback after cancellation.
+
+Limits and failure behavior:
+
+| Topic                            | Behavior                                                                                                                                                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Capacity                         | At most four requests, no queue. A cancelled request keeps its slot until the provider finishes.                                                                                              |
+| Deadline                         | 30-second maximum. `timeoutMs` includes preparation.                                                                                                                                          |
+| `priority`                       | Defaults to `"requested"`. `"optional"` returns `overloaded` when three requests are in flight.                                                                                               |
+| Circuit                          | Three transport, rate-limit, or invalid-response failures open a ten-second circuit; recovery admits one trial. Authentication failures do not open it. Retry-After is bounded to one minute. |
+| Retries                          | No host retries or health checks.                                                                                                                                                             |
+| Unsupported input or route       | Returns `unavailable`, for example `unsupported-input` for an explicit `reasoning: "on"`.                                                                                                     |
+| Model profile mismatch           | The promise rejects if the profile is unknown, excludes decisions, or requires unsupported behavior.                                                                                          |
+| Cancellation or closed authority | Rejects. Do not start a fallback.                                                                                                                                                             |
+
+Providers receive the selected `model` and optional `agentId`. If yours calls an
+external service, call `context.isAdmissible()` when the request starts, after a
+queue wait, and before a retry. Stop when it returns false. Honor the abort signal.
+
+Declare credentials with `configContracts.secretInputs` and SecretRefs.
+`getPreparedPluginSecretInput(pluginId, path)` from
+`openclaw/plugin-sdk/secret-input-runtime` reads a prepared value; it never resolves a
+reference or reads environment credentials. Call it only during a request, treat a
+missing value as unavailable, and do not keep a value across a reload. Refresh with
+`secrets.reload`.
+
+`plugins.inspect` reports configuration, readiness, last success, usage, latency,
+and unavailable counts. For V1, `credentialReady: true` means `isReady()` confirmed
+credentials; `false` means unconfirmed or unavailable. V2 omits `credentialReady`.
+Omitting `isReady()` leaves evaluation eligible; returning `false` blocks it.
+`callable` reports current admission, not guaranteed success.
+
+For discovery, declare
+`modelCatalog.providers.<id>.models[].inference.decision`, owned by
+`contracts.decisionProviders`. The Control UI Decision picker reads
+`models.list.decisionModels`, and models with `inference.chat: false` stay out of
+conversational pickers. See the
+[manifest reference](/plugins/manifest/capabilities#decision-models-reference) for
+the descriptor fields.

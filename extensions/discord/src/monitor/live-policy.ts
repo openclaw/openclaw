@@ -30,7 +30,6 @@ export type DiscordLivePolicy = {
 };
 export type DiscordLivePolicyReader = () => Promise<DiscordLivePolicy>;
 
-/** One reader belongs to one admitted account; transport and lifetime remain its startup owners. */
 export function createDiscordLivePolicyReader(params: {
   cfg: OpenClawConfig;
   readConfig?: () => OpenClawConfig;
@@ -56,8 +55,6 @@ export function createDiscordLivePolicyReader(params: {
       defaultGroupPolicy: cfg.channels?.defaults?.groupPolicy,
     });
   const initialAuthoredPolicyRevision = authoredPolicyRevision(params.cfg);
-  // Public callers may supply prepared policy separately from cfg. Unrelated writes
-  // preserve that seed; after an authored policy edit, omission means removal.
   let initialPolicyActive = true;
   let cachedConfig: OpenClawConfig | undefined;
   let cachedPolicy: DiscordLivePolicy | undefined;
@@ -85,10 +82,9 @@ export function createDiscordLivePolicyReader(params: {
         ? startupConfig
         : mergeDiscordAccountConfig(cfg, params.accountId);
       const discordConfig = { ...startupConfig, ...selectDiscordLivePolicyConfig(merged) };
-      const allowFrom = useInitialPolicy
-        ? (startupConfig.allowFrom ??
-          resolveDiscordAccountAllowFrom({ cfg, accountId: params.accountId }))
-        : resolveDiscordAccountAllowFrom({ cfg, accountId: params.accountId });
+      const allowFrom =
+        (useInitialPolicy ? startupConfig.allowFrom : undefined) ??
+        resolveDiscordAccountAllowFrom({ cfg, accountId: params.accountId });
       const key = JSON.stringify({
         guildEntries: discordConfig.guilds,
         allowFrom,
@@ -97,6 +93,7 @@ export function createDiscordLivePolicyReader(params: {
       if (!resolution || key !== resolutionKey) {
         resolutionKey = key;
         resolution = resolveDiscordAllowlistConfig({
+          accountId: params.accountId,
           token,
           guildEntries: discordConfig.guilds,
           allowFrom,
@@ -107,7 +104,6 @@ export function createDiscordLivePolicyReader(params: {
       }
       const resolved = await resolution;
       params.abortSignal?.throwIfAborted();
-      // An older REST result cannot admit traffic after a newer policy was published.
       if (cfg !== readConfig() || useInitialPolicy !== initialPolicyActive) {
         continue;
       }

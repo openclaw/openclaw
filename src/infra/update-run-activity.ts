@@ -1,23 +1,59 @@
-import { inspectUpdateRunDriver, type UpdateRunDriver } from "./update-run-driver.js";
+import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
+import { GIT_RELEASE_TRIAL, resolveGitReleasePrefix } from "./git-release-paths.js";
+import { tryReadJsonObjectSync } from "./json-files.js";
+import {
+  inspectUpdateRunDriver,
+  sameUpdateRunDriver,
+  toUpdateRunDriver,
+  type UpdateRunDriver,
+} from "./update-run-driver.js";
 import {
   isExpiredLegacyUpdateRun,
   LEGACY_UPDATE_RUN_EXPIRED_REASON,
 } from "./update-run-legacy-expiry.js";
-import type { UpdateRunRecord } from "./update-run-record.js";
+import {
+  isAbandonedUpdateRun,
+  isAcknowledgedAbandonedUpdateRun,
+  type UpdateRunRecord,
+} from "./update-run-record.js";
 import { ABANDONED_UPDATE_RUN_MS } from "./update-run-timeouts.js";
 
-function updateRunLastActivity(record: UpdateRunRecord): number {
+export function updateRunLastActivity(record: UpdateRunRecord): number {
   return Math.max(
     record.updatedAtMs,
     ...record.steps.flatMap((step) => [step.startedAtMs ?? 0, step.endedAtMs ?? 0]),
   );
 }
 
+export function matchesUpdateRunId(
+  record: Pick<UpdateRunRecord, "runId">,
+  runId: unknown,
+): boolean {
+  return record.runId === runId;
+}
+
+function hasRecordedUpdateRunDriver({ origin }: UpdateRunRecord): boolean {
+  return Boolean(origin.driver || origin.previousDrivers?.length);
+}
+
+function hasUnrecordedUpdateRunDriver(record: UpdateRunRecord): boolean {
+  return record.steps.some((step) => step.step === "driver:identity-unavailable");
+}
+
+export function isUpdateRunContinuationCandidate(
+  record: UpdateRunRecord,
+  inheritedRunId: string | undefined,
+): boolean {
+  return (
+    matchesUpdateRunId(record, inheritedRunId?.trim()) && !hasUnrecordedUpdateRunDriver(record)
+  );
+}
+
 export function isStaleIdentitylessUpdateRun(record: UpdateRunRecord): boolean {
   return (
     record.status === "running" &&
-    !record.origin.driver &&
-    !record.origin.previousDrivers?.length &&
+    !hasRecordedUpdateRunDriver(record) &&
     Date.now() - updateRunLastActivity(record) > ABANDONED_UPDATE_RUN_MS
   );
 }
@@ -26,61 +62,146 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   return [
     ...(record.origin.driver ? [record.origin.driver] : []),
     ...(record.origin.previousDrivers ?? []),
-  ];
+  ].map(toUpdateRunDriver);
 }
 
-/** Only a fresh, unacknowledged recovery may substitute for a full repair invocation. */
-export function isUnacknowledgedAbandonedUpdateRun(record: UpdateRunRecord): boolean {
+export function releaseTrialPath(prefix = resolveGitReleasePrefix()) {
+  return path.join(prefix, "releases", GIT_RELEASE_TRIAL);
+}
+
+export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
+  if (record.phase !== "activating" || hasRecordedUpdateRunDriver(record)) {
+    return false;
+  }
+  const trial = tryReadJsonObjectSync(releaseTrialPath());
+  return trial?.phase === "pending" && matchesUpdateRunId(record, trial.runId);
+}
+
+function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
+  const run = (command: string) => `\`${formatCliCommand(`openclaw ${command}`)}\``;
+  return isPendingUpdateRunActivation(record)
+    ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run ${run("update")} there instead`
+    : undefined;
+}
+
+export function formatUpdateRunOwnership(record: UpdateRunRecord): string {
+  const pending = pendingActivationGuidance(record);
+  if (pending) {
+    return `Update ${record.runId}: ${pending}.`;
+  }
+  const now = Date.now();
+  const age = (at: number) => `${Math.max(0, Math.floor((now - at) / 1_000))}s`;
+  const drivers = recordedUpdateRunDrivers(record);
+  const owners = drivers.length
+    ? drivers
+        .map((driver) => {
+          const observed = inspectUpdateRunDriver(driver);
+          return `driver PID ${driver.pid} on ${driver.host}, liveness: ${observed === "unknown" ? "not observed" : observed}`;
+        })
+        .join("; ")
+    : "driver PID and host not recorded, liveness: not observed";
+  const activity = updateRunLastActivity(record);
+  const unrecorded = hasUnrecordedUpdateRunDriver(record)
+    ? "; unrecorded adopter: PID and host not recorded, liveness: not observed"
+    : "";
+  return `Update ${record.runId} remains recorded as running (${record.phase}); ${owners}${unrecorded}; started ${new Date(record.createdAtMs).toISOString()} (age ${age(record.createdAtMs)}), last activity ${new Date(activity).toISOString()} (age ${age(activity)}). Repair could not verify that the recorded update work stopped; it did not assume the update resumed. Check each named host or supervisor: this host cannot safely determine liveness when a driver is shown as "not observed". If a driver is active, wait for it or stop it through its owning host or supervisor. If this is the same machine after a rename, restore its recorded hostname before retrying \`openclaw update repair\`; otherwise contact support.`;
+}
+
+export function isFreshUnacknowledgedAbandonedUpdateRun(record: UpdateRunRecord): boolean {
   return (
     isAbandonedUpdateRun(record) &&
     record.finishedAtMs !== null &&
     record.finishedAtMs <= Date.now() &&
     Date.now() - record.finishedAtMs <= ABANDONED_UPDATE_RUN_MS &&
-    !record.steps.some((step) => step.step === "reconcile:acknowledged")
+    !isAcknowledgedAbandonedUpdateRun(record)
   );
 }
 
-export function isAbandonedUpdateRun(record: UpdateRunRecord): boolean {
-  return (
-    record.status === "failed" &&
-    (record.reason === "abandoned" || record.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON)
-  );
-}
-
-/** Recorded drivers require positive death evidence; untouched legacy admissions have a fixed expiry. */
 export function inspectUpdateRunAbandonment(
   record: UpdateRunRecord,
-  input: { explicit?: boolean } = {},
+  input: { explicit?: boolean; exclusiveRepair?: boolean } = {},
 ): string | undefined {
-  if (record.status !== "running") {
-    return undefined;
-  }
+  return record.status === "running" ? inspectUpdateRunDriverAbandonment(record, input) : undefined;
+}
+
+export function inspectUpdateRunDriverAbandonment(
+  record: UpdateRunRecord,
+  input: { explicit?: boolean; exclusiveRepair?: boolean },
+): string | undefined {
   if (isExpiredLegacyUpdateRun(record)) {
     return LEGACY_UPDATE_RUN_EXPIRED_REASON;
   }
-  const identityUnavailable = record.steps.some(
-    (step) => step.step === "driver:identity-unavailable",
-  );
+  const identityUnavailable = hasUnrecordedUpdateRunDriver(record);
   if (!input.explicit && identityUnavailable) {
     return undefined;
   }
-  const drivers = recordedUpdateRunDrivers(record);
-  // Explicit repair need not wait for dead drivers, but an unrecorded adopter may still be working.
-  const requiresInactivity = !input.explicit || !drivers.length || identityUnavailable;
+  let drivers = recordedUpdateRunDrivers(record);
+  const handoff = record.origin.managedHandoff;
+  if (handoff) {
+    drivers = [
+      handoff.helper,
+      ...drivers.filter(
+        (driver) =>
+          !sameUpdateRunDriver(driver, handoff.parent) &&
+          !sameUpdateRunDriver(driver, handoff.helper),
+      ),
+    ];
+  }
+  const requiresInactivity = !drivers.length || identityUnavailable;
   if (requiresInactivity && Date.now() - updateRunLastActivity(record) <= ABANDONED_UPDATE_RUN_MS) {
     return undefined;
   }
   if (drivers.length) {
-    return drivers.every((driver) => inspectUpdateRunDriver(driver) === "dead")
-      ? "inactive-driver-dead"
-      : undefined;
+    if (drivers.every((driver) => inspectUpdateRunDriver(driver) === "dead")) {
+      return handoff ? "handoff-terminated" : "inactive-driver-dead";
+    }
+    if (
+      input.exclusiveRepair &&
+      !identityUnavailable &&
+      drivers.every((driver) => inspectUpdateRunDriver(driver) !== "alive")
+    ) {
+      return "exclusive-repair-ownership";
+    }
+    return undefined;
   }
   return input.explicit ? "operator-reconciled-inactive-run" : undefined;
 }
 
-/** Legacy activity cannot prove death; reporting must leave recovery to the operator. */
 export function staleUpdateRunGuidance(record: UpdateRunRecord): string | undefined {
   return isStaleIdentitylessUpdateRun(record)
-    ? `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``
+    ? (pendingActivationGuidance(record) ??
+        `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``)
     : undefined;
+}
+
+const POST_CORE_PHASES = new Set(["activating", "restarting", "verifying"]);
+
+export function needsPostCoreRepair(run: UpdateRunRecord): boolean {
+  return (
+    POST_CORE_PHASES.has(run.phase) ||
+    run.steps.some(
+      (step) =>
+        POST_CORE_PHASES.has(step.step) ||
+        step.step === "post-update verification" ||
+        step.step.startsWith("finalize:"),
+    )
+  );
+}
+
+export function inspectNewerRecoveryHistory(
+  oldestRecovery: number | undefined,
+  history: UpdateRunRecord[],
+) {
+  if (oldestRecovery === undefined) {
+    return { postCoreRuns: [], incomplete: false };
+  }
+  const postCoreRuns = history.filter(
+    (run) =>
+      run.createdAtMs >= oldestRecovery &&
+      run.status === "failed" &&
+      !isAcknowledgedAbandonedUpdateRun(run) &&
+      needsPostCoreRepair(run),
+  );
+  const incomplete = history.length === 100 && (history.at(-1)?.createdAtMs ?? 0) >= oldestRecovery;
+  return { postCoreRuns, incomplete };
 }

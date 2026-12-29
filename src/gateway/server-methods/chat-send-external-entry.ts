@@ -1,41 +1,33 @@
-import {
-  createCronCreatorAuthorityCapability,
-  runWithCronCreatorAuthorityCapability,
-} from "../../agents/cron-creator-authority-context.js";
+import { runWithCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { isGatewayUiAdmin } from "../operator-scopes.js";
+import { createGatewayChatCronCreatorAuthority } from "./chat-cron-creator-authority.js";
 import type { ChatSendExternalAuthorityAdmission } from "./chat-send-external-authority-contract.js";
 import { handleChatSend } from "./chat-send-handler.js";
-import { resolveGatewayChatCronCreatorAuthorityAdmission } from "./cron-creator-authority-admission.js";
+import { isDirectGatewayChatUserTurn } from "./cron-creator-authority-admission.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const externalAuthorityAdmission: ChatSendExternalAuthorityAdmission = {
-  resolve: (params) => {
-    const authority = resolveGatewayChatCronCreatorAuthorityAdmission({
-      runId: params.runId,
+  allowsDashboardReads: (params) =>
+    (params.client?.internal?.authenticatedControlUi === true || isGatewayUiAdmin(params.client)) &&
+    authorizeOperatorScopesForMethod("chat.send", params.client?.connect.scopes ?? []).allowed &&
+    isDirectGatewayChatUserTurn({
+      ...params,
       resolvedSessionKey: params.sessionKey,
-      spawnedBy: params.spawnedBy,
-      client: params.client,
-      inputProvenance: params.inputProvenance,
-      hasExplicitOrigin: params.hasExplicitOrigin,
-      hasRestoredCronContinuation: params.hasRestoredCronContinuation,
       isIncognito: params.isIncognitoEntry || isIncognitoSessionKey(params.sessionKey),
-      isReconnectResume: params.isReconnectResume,
-      isSystemGenerated: params.isSystemGenerated,
-      turnKind: params.turnKind,
       isDirectExternalUser: true,
-    });
-    return authority
-      ? createCronCreatorAuthorityCapability(
-          authority.runId,
-          authority.callerOrigin,
-          authority.controlUiAdmin,
-        )
-      : undefined;
-  },
+    }),
+  resolve: (params) =>
+    createGatewayChatCronCreatorAuthority({
+      ...params,
+      resolvedSessionKey: params.sessionKey,
+      isIncognito: params.isIncognitoEntry || isIncognitoSessionKey(params.sessionKey),
+      isDirectExternalUser: true,
+    }),
   run: (capability, run, signal) => runWithCronCreatorAuthorityCapability(capability, run, signal),
 };
 
-/** Authenticated external chat entry; internal re-entry must call handleChatSend directly. */
 export function handleDirectExternalChatSend(
   options: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,

@@ -1,7 +1,13 @@
 import fsSync from "node:fs";
 import path from "node:path";
 import { hasErrnoCode, isErrno } from "../../infra/errno.js";
-import { isValidAgentId, LEGACY_IMPLICIT_AGENT_ID } from "../../routing/session-key.js";
+import {
+  isValidAgentId,
+  LEGACY_IMPLICIT_AGENT_ID,
+  normalizeAgentId,
+} from "../../routing/session-key.js";
+import { dedupeByKey } from "../../shared/dedupe-by-key.js";
+import { resolveAgentsDirFromSessionStorePath, resolveSessionStorePathCore } from "./paths.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import type { SessionStoreTarget } from "./targets-collision.js";
 
@@ -15,22 +21,19 @@ const NON_FATAL_DISCOVERY_ERROR_CODES = new Set([
 ]);
 
 export function dedupeTargetsByStorePath(targets: SessionStoreTarget[]): SessionStoreTarget[] {
-  const deduped = new Map<string, SessionStoreTarget>();
-  for (const target of targets) {
-    if (!deduped.has(target.storePath)) {
-      deduped.set(target.storePath, target);
-    }
-  }
-  return [...deduped.values()];
+  return dedupeByKey(targets, (target) => target.storePath);
 }
 
-export function shouldSkipDiscoveryError(err: unknown): boolean {
+export function shouldSkipDiscoveryError(err: unknown, requireComplete = false): boolean {
   const code = isErrno(err) ? err.code : undefined;
-  return typeof code === "string" && NON_FATAL_DISCOVERY_ERROR_CODES.has(code);
+  return requireComplete
+    ? code === "ENOENT"
+    : typeof code === "string" && NON_FATAL_DISCOVERY_ERROR_CODES.has(code);
 }
 
-export function createRealAgentsRootResolver(): (agentsRoot: string) => string | undefined {
-  // Freeze successes and skippable failures for one discovery pass; each caller gets a fresh cache.
+export function createRealAgentsRootResolver(
+  requireComplete = false,
+): (agentsRoot: string) => string | undefined {
   const realAgentsRoots = new Map<string, string | undefined>();
   return (agentsRoot) => {
     if (realAgentsRoots.has(agentsRoot)) {
@@ -41,7 +44,7 @@ export function createRealAgentsRootResolver(): (agentsRoot: string) => string |
       realAgentsRoots.set(agentsRoot, realAgentsRoot);
       return realAgentsRoot;
     } catch (err) {
-      if (shouldSkipDiscoveryError(err)) {
+      if (shouldSkipDiscoveryError(err, requireComplete)) {
         realAgentsRoots.set(agentsRoot, undefined);
         return undefined;
       }
@@ -54,7 +57,7 @@ function isWithinRoot(realPath: string, realRoot: string): boolean {
   return realPath === realRoot || realPath.startsWith(`${realRoot}${path.sep}`);
 }
 
-export function shouldSkipDiscoveredAgentDirName(dirName: string, agentId: string): boolean {
+function shouldSkipDiscoveredAgentDirName(dirName: string, agentId: string): boolean {
   return (
     !/[a-z0-9]/i.test(dirName) ||
     !isValidAgentId(agentId) ||
@@ -64,6 +67,7 @@ export function shouldSkipDiscoveredAgentDirName(dirName: string, agentId: strin
 
 function resolveValidatedManagedFilePathSync(params: {
   agentsRoot: string;
+  requireComplete?: boolean;
   filePath: string;
   realAgentsRoot?: string;
 }): string | undefined {
@@ -76,7 +80,7 @@ function resolveValidatedManagedFilePathSync(params: {
     const realAgentsRoot = params.realAgentsRoot ?? fsSync.realpathSync.native(params.agentsRoot);
     return isWithinRoot(realFilePath, realAgentsRoot) ? params.filePath : undefined;
   } catch (err) {
-    if (shouldSkipDiscoveryError(err)) {
+    if (shouldSkipDiscoveryError(err, params.requireComplete)) {
       return undefined;
     }
     throw err;
@@ -87,6 +91,7 @@ export function resolveValidatedDiscoveredStorePathSync(params: {
   sessionsDir: string;
   agentsRoot: string;
   realAgentsRoot?: string;
+  requireComplete?: boolean;
   sqliteOnly?: boolean;
 }): string | undefined {
   const storePath = path.join(params.sessionsDir, "sessions.json");
@@ -94,6 +99,7 @@ export function resolveValidatedDiscoveredStorePathSync(params: {
     const validatedStorePath = resolveValidatedManagedFilePathSync({
       agentsRoot: params.agentsRoot,
       filePath: storePath,
+      requireComplete: params.requireComplete,
       realAgentsRoot: params.realAgentsRoot,
     });
     if (validatedStorePath) {
@@ -101,12 +107,10 @@ export function resolveValidatedDiscoveredStorePathSync(params: {
     }
   }
   const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
-  if (!sqlitePath) {
-    return undefined;
-  }
   return resolveValidatedManagedFilePathSync({
     agentsRoot: params.agentsRoot,
     filePath: sqlitePath,
+    requireComplete: params.requireComplete,
     realAgentsRoot: params.realAgentsRoot,
   })
     ? storePath
@@ -146,4 +150,34 @@ export function isValidatedRecoveryCandidateSessionsDir(params: {
     }
     throw err;
   }
+}
+
+export function toDiscoveredSessionStoreTarget(
+  sessionsDir: string,
+  storePath: string,
+): SessionStoreTarget | undefined {
+  const dirName = path.basename(path.dirname(sessionsDir));
+  const agentId = normalizeAgentId(dirName);
+  if (shouldSkipDiscoveredAgentDirName(dirName, agentId)) {
+    return undefined;
+  }
+  return {
+    agentId,
+    storePath,
+  };
+}
+
+export function resolveExplicitSessionStoreTarget(params: {
+  defaultAgentId: string;
+  env: NodeJS.ProcessEnv;
+  store: string;
+}): SessionStoreTarget {
+  const storePath = resolveSessionStorePathCore(params.store, {
+    agentId: params.defaultAgentId,
+    env: params.env,
+  });
+  const discovered = resolveAgentsDirFromSessionStorePath(storePath)
+    ? toDiscoveredSessionStoreTarget(path.dirname(storePath), storePath)
+    : undefined;
+  return discovered ?? { agentId: params.defaultAgentId, storePath };
 }

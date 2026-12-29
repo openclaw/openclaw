@@ -1,4 +1,3 @@
-/** Shared registration, wait, and cancellation for blocking Gateway questions. */
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import {
@@ -6,14 +5,13 @@ import {
   type QuestionWaitAnswerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { createAbortError } from "../../infra/abort-signal.js";
+import { QUESTION_COMPOSER_REPLACEMENT } from "../../shared/question-composer-replacement.js";
 import type { callGatewayTool } from "./gateway.js";
 
-/** Grace added to Gateway RPC deadlines so the question's own timeout wins. */
 const QUESTION_RPC_GRACE_MS = 10_000;
 
 export type GatewayQuestionCall = (...args: Parameters<typeof callGatewayTool>) => Promise<unknown>;
 
-/** Publication ends with the answer, before cancellation or post-answer work. */
 export function createQuestionPromptLifetime(signal?: AbortSignal) {
   const controller = new AbortController();
   const close = () => controller.abort(createAbortError("Question publication ended"));
@@ -29,22 +27,25 @@ const TERMINAL_QUESTION_ERROR_REASONS = new Set([
   "QUESTION_NOT_FOUND",
 ]);
 
-/** Reads the Gateway's structured failure reason from a question RPC rejection. */
-export function readQuestionErrorReason(error: unknown): string | undefined {
+export function readQuestionRejection(
+  error: unknown,
+): { code: unknown; reason?: string } | undefined {
   const requestError = asNullableRecord(error);
   if (requestError?.name !== "GatewayClientRequestError") {
     return undefined;
   }
   const reason = asNullableRecord(requestError.details)?.reason;
-  return typeof reason === "string" ? reason : undefined;
+  return {
+    code: requestError.gatewayCode,
+    reason: typeof reason === "string" ? reason : undefined,
+  };
 }
 
-function isTerminalQuestionResolveError(error: unknown): boolean {
-  const reason = readQuestionErrorReason(error);
+export function isTerminalQuestionResolveError(error: unknown): boolean {
+  const reason = readQuestionRejection(error)?.reason;
   return reason !== undefined && TERMINAL_QUESTION_ERROR_REASONS.has(reason);
 }
 
-/** Waits for one question's terminal state, validating the Gateway's payload. */
 export async function awaitGatewayQuestionAnswer(params: {
   gatewayCall: GatewayQuestionCall;
   questionId: string;
@@ -63,11 +64,6 @@ export async function awaitGatewayQuestionAnswer(params: {
   return result;
 }
 
-/**
- * Cancels a pending question at most once. An answer that lands between the
- * caller's timeout and this cancel makes the Gateway reject it as terminal; the
- * recovery read returns that answer so a submitted response is never discarded.
- */
 export function createGatewayQuestionCanceller(params: {
   gatewayCall: GatewayQuestionCall;
   questionId: string;
@@ -80,7 +76,7 @@ export function createGatewayQuestionCanceller(params: {
     | undefined;
   return (resolvedBy: string) => {
     params.beforeCancel?.();
-    cancellation ??= (async () => {
+    return (cancellation ??= (async () => {
       try {
         await params.gatewayCall(
           "question.resolve",
@@ -103,7 +99,21 @@ export function createGatewayQuestionCanceller(params: {
           return undefined;
         }
       }
-    })();
-    return cancellation;
+    })());
   };
+}
+
+export async function wasQuestionReplacedByComposer(
+  gatewayCall: GatewayQuestionCall,
+  questionId: string,
+): Promise<boolean> {
+  try {
+    const result = await gatewayCall("question.get", { timeoutMs: 1_000 }, { id: questionId });
+    const question = asNullableRecord(asNullableRecord(result)?.question);
+    return (
+      question?.status === "cancelled" && question.resolvedBy === QUESTION_COMPOSER_REPLACEMENT
+    );
+  } catch {
+    return false;
+  }
 }

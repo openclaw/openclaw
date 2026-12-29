@@ -1,4 +1,3 @@
-// Migrate Hermes helper module supports auth config behavior.
 import { resolveMigrationConfigRuntime } from "openclaw/plugin-sdk/migration";
 import type { MigrationProviderContext } from "openclaw/plugin-sdk/plugin-entry";
 import { applyAuthProfileConfig, type OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
@@ -55,9 +54,7 @@ export function hasCurrentAuthProfileConfigConflict(
   try {
     config =
       (resolveMigrationConfigRuntime(ctx)?.current?.() as OpenClawConfig | undefined) ?? config;
-  } catch {
-    // Fall back to the planning snapshot; apply still rechecks inside mutate.
-  }
+  } catch {}
   return hasAuthProfileConfigConflict(config, profile, Boolean(ctx.overwrite));
 }
 
@@ -88,7 +85,6 @@ export async function applyAuthProfileConfigWithConflictCheck(params: {
           mode: params.profile.mode,
           ...(params.profile.email ? { email: params.profile.email } : {}),
           ...(params.profile.displayName ? { displayName: params.profile.displayName } : {}),
-          preferProfileFirst: false,
         });
         replaceConfigDraft(draft, next);
       },

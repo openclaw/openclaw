@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Package lifecycle cleanup and completion touch only this installed package.
-// Doctor owns operator-state migration and genuinely dangling runtime-link repair;
-// shared caches outside this package can still serve other installs or profiles.
 import {
   existsSync,
   lstatSync,
@@ -14,16 +11,12 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { restoreFsSafePrebuild } from "./lib/fs-safe-prebuild.mjs";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "./lib/package-lifecycle-marker.mjs";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PACKAGE_ROOT = join(scriptDir, "..");
 const DISABLE_POSTINSTALL_ENV = "OPENCLAW_DISABLE_BUNDLED_PLUGIN_POSTINSTALL";
 const DIST_INVENTORY_PATH = "dist/postinstall-inventory.json";
-// One budget covers all three prune walks (legacy-deps prepass, file listing,
-// empty-dir sweep). npm upgrades transiently hold old+new content-hashed dist
-// files, so a real upgrade scan totals ~24k entries today (2026.6.x); keep ~4x
-// headroom so dist growth cannot fail `npm install -g` while still refusing
-// pathological/unbounded trees.
 export const MAX_INSTALLED_DIST_SCAN_ENTRIES = 100_000;
 class InstalledDistScanLimitError extends Error {}
 
@@ -108,12 +101,7 @@ function countInstalledDistScanEntry(budget) {
   }
 }
 
-function* iterateInstalledDistEntries(currentDir, params = {}) {
-  if (params.readdirSync) {
-    yield* params.readdirSync(currentDir, { withFileTypes: true });
-    return;
-  }
-
+function* iterateInstalledDistEntries(currentDir) {
   const dir = opendirSync(currentDir);
   try {
     while (true) {
@@ -128,9 +116,9 @@ function* iterateInstalledDistEntries(currentDir, params = {}) {
   }
 }
 
-function* iterateOptionalInstalledDistEntries(currentDir, params = {}) {
+function* iterateOptionalInstalledDistEntries(currentDir) {
   try {
-    yield* iterateInstalledDistEntries(currentDir, params);
+    yield* iterateInstalledDistEntries(currentDir);
   } catch (error) {
     if (error instanceof InstalledDistScanLimitError) {
       throw error;
@@ -152,7 +140,7 @@ function listInstalledDistFiles(params = {}) {
     if (!currentDir) {
       continue;
     }
-    for (const entry of iterateInstalledDistEntries(currentDir, params)) {
+    for (const entry of iterateInstalledDistEntries(currentDir)) {
       countInstalledDistScanEntry(budget);
       const entryPath = join(currentDir, entry.name);
       if (entry.isSymbolicLink()) {
@@ -188,7 +176,7 @@ function pruneEmptyDistDirectories(params = {}) {
   const budget = resolveInstalledDistScanBudget(params);
 
   function isDirectoryEmpty(currentDir) {
-    for (const entry of iterateInstalledDistEntries(currentDir, params)) {
+    for (const entry of iterateInstalledDistEntries(currentDir)) {
       void entry;
       countInstalledDistScanEntry(budget);
       return false;
@@ -198,7 +186,7 @@ function pruneEmptyDistDirectories(params = {}) {
 
   function prune(currentDir) {
     const childDirs = [];
-    for (const entry of iterateInstalledDistEntries(currentDir, params)) {
+    for (const entry of iterateInstalledDistEntries(currentDir)) {
       countInstalledDistScanEntry(budget);
       if (entry.isSymbolicLink()) {
         throw new Error(
@@ -247,14 +235,14 @@ function pruneLegacyInstalledPluginDependencyDirs(params) {
   const budget = resolveInstalledDistScanBudget(params);
   const removed = [];
 
-  for (const pluginEntry of iterateOptionalInstalledDistEntries(extensionsDir, params)) {
+  for (const pluginEntry of iterateOptionalInstalledDistEntries(extensionsDir)) {
     countInstalledDistScanEntry(budget);
     if (!pluginEntry.isDirectory() || pluginEntry.isSymbolicLink()) {
       continue;
     }
     const pluginDir = join(extensionsDir, pluginEntry.name);
     const dependencyDirNames = [];
-    for (const childEntry of iterateOptionalInstalledDistEntries(pluginDir, params)) {
+    for (const childEntry of iterateOptionalInstalledDistEntries(pluginDir)) {
       countInstalledDistScanEntry(budget);
       if (!isLegacyInstalledPluginDependencyDirName(childEntry.name)) {
         continue;
@@ -363,18 +351,16 @@ export function runBundledPluginPostinstall(params = {}) {
     return;
   }
   if (isSourceCheckoutRoot({ packageRoot, existsSync: pathExists })) {
-    // pnpm owns source dependency versions and workspace links. Packaged cleanup
-    // must not alter that install or the operator state from a development checkout.
     return;
   }
   pruneInstalledPackageDist({
     packageRoot,
     existsSync: pathExists,
     readFileSync: params.readFileSync,
-    readdirSync: params.readdirSync,
     rmSync: params.rmSync,
     log,
   });
+  restoreFsSafePrebuild(packageRoot, env, log);
 }
 
 export function isDirectPostinstallInvocation(params = {}) {
@@ -406,7 +392,44 @@ export function completePackageLifecycle(params = {}, reportError = console.erro
 
 if (isDirectPostinstallInvocation()) {
   runBundledPluginPostinstall();
-  if (!completePackageLifecycle()) {
+  if (
+    process.versions.bun &&
+    process.env.OPENCLAW_PACKAGE_BUN_LAUNCHER &&
+    !isSourceCheckoutRoot({ packageRoot: DEFAULT_PACKAGE_ROOT })
+  ) {
+    try {
+      const { installPackageBunCliLauncher } = await import(
+        pathToFileURL(join(DEFAULT_PACKAGE_ROOT, "scripts/postinstall-bun-cli-launcher.mjs")).href
+      );
+      installPackageBunCliLauncher({ packageRoot: DEFAULT_PACKAGE_ROOT });
+    } catch (error) {
+      console.warn(
+        `[postinstall] Bun CLI launcher repair deferred: ${String(error)}. Run Bun with this package's openclaw.mjs doctor --fix.`,
+      );
+    }
+  }
+  let admitted = true;
+  if (
+    process.platform === "win32" &&
+    process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" &&
+    !isSourceCheckoutRoot({ packageRoot: DEFAULT_PACKAGE_ROOT })
+  ) {
+    try {
+      const { preflightUpdatePackageLifecycle } = await import(
+        pathToFileURL(join(DEFAULT_PACKAGE_ROOT, "dist/commands/doctor-update-schema-guard.js"))
+          .href
+      );
+      await preflightUpdatePackageLifecycle();
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      if (error?.code === "update-schema-bump-unfenced") {
+        console.error(`[${error.code}]`);
+      }
+      process.exitCode = 1;
+      admitted = false;
+    }
+  }
+  if (admitted && !completePackageLifecycle()) {
     process.exitCode = 1;
   }
 }

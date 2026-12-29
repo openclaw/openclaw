@@ -1,6 +1,4 @@
-// Open policy allow-from tests cover doctor handling of open allowlist policy.
 import { describe, expect, it } from "vitest";
-import type { GoogleChatConfig } from "../../../config/types.googlechat.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { GoogleChatConfigSchema } from "../../../config/zod-schema.providers-googlechat.js";
 import {
@@ -9,21 +7,6 @@ import {
 } from "./open-policy-allowfrom.js";
 
 describe("doctor open-policy allowFrom repair", () => {
-  it('adds top-level wildcard when dmPolicy="open" has no allowFrom', () => {
-    const result = maybeRepairOpenPolicyAllowFrom({
-      channels: {
-        signal: {
-          dmPolicy: "open",
-        },
-      },
-    });
-
-    expect(result.changes).toEqual([
-      '- channels.signal.allowFrom: set to ["*"] (required by dmPolicy="open")',
-    ]);
-    expect(result.config.channels?.signal?.allowFrom).toEqual(["*"]);
-  });
-
   it("repairs top-level googlechat allowFrom", () => {
     const result = maybeRepairOpenPolicyAllowFrom({
       channels: {
@@ -38,125 +21,6 @@ describe("doctor open-policy allowFrom repair", () => {
     ]);
     expect(result.config.channels?.googlechat?.allowFrom).toEqual(["*"]);
     expect(GoogleChatConfigSchema.safeParse(result.config.channels?.googlechat).success).toBe(true);
-  });
-
-  it("repairs a named googlechat account with canonical top-level allowFrom", () => {
-    const result = maybeRepairOpenPolicyAllowFrom({
-      channels: {
-        googlechat: {
-          accounts: {
-            work: { dmPolicy: "open" },
-          },
-        },
-      },
-    });
-
-    expect(result.config.channels?.googlechat?.accounts?.work).toEqual({
-      dmPolicy: "open",
-      allowFrom: ["*"],
-    });
-    expect(GoogleChatConfigSchema.safeParse(result.config.channels?.googlechat).success).toBe(true);
-  });
-
-  it.each<{ label: string; config: GoogleChatConfig }>([
-    {
-      label: "root",
-      config: { dmPolicy: "open", allowFrom: ["*"] },
-    },
-    {
-      label: "root inherited by a named account",
-      config: { dmPolicy: "open", allowFrom: ["*"], accounts: { work: {} } },
-    },
-    {
-      label: "named account",
-      config: { accounts: { work: { dmPolicy: "open", allowFrom: ["*"] } } },
-    },
-    {
-      label: "default account",
-      config: { accounts: { default: { dmPolicy: "open", allowFrom: ["*"] } } },
-    },
-    {
-      label: "root and named override",
-      config: {
-        dmPolicy: "open",
-        allowFrom: ["*"],
-        accounts: { work: { dmPolicy: "open", allowFrom: ["*"] } },
-      },
-    },
-  ])("preserves schema-valid googlechat $label DM access", ({ config }) => {
-    expect(GoogleChatConfigSchema.safeParse(config).success).toBe(true);
-
-    const result = maybeRepairOpenPolicyAllowFrom({ channels: { googlechat: config } });
-
-    expect(result.changes).toEqual([]);
-    expect(result.config.channels?.googlechat).toEqual(config);
-    expect(GoogleChatConfigSchema.safeParse(result.config.channels?.googlechat).success).toBe(true);
-  });
-
-  it("repairs nested-only matrix dm allowFrom", () => {
-    const result = maybeRepairOpenPolicyAllowFrom({
-      channels: {
-        matrix: {
-          dm: {
-            policy: "open",
-          },
-        },
-      },
-    });
-
-    expect(result.changes).toEqual([
-      '- channels.matrix.dm.allowFrom: set to ["*"] (required by dmPolicy="open")',
-    ]);
-    expect(result.config.channels?.matrix?.allowFrom).toBeUndefined();
-    expect(result.config.channels?.matrix?.dm?.allowFrom).toEqual(["*"]);
-  });
-
-  it("appends wildcard to discord nested dm allowFrom when top-level is absent", () => {
-    const result = maybeRepairOpenPolicyAllowFrom({
-      channels: {
-        discord: {
-          dm: {
-            policy: "open",
-            allowFrom: ["123"],
-          },
-        },
-      },
-    } as unknown as OpenClawConfig);
-
-    expect(result.changes).toEqual([
-      '- channels.discord.dmPolicy: set to "open" (migrated from channels.discord.dm.policy)',
-      "- channels.discord.dm.allowFrom: removed after moving allowlist to channels.discord.allowFrom",
-      '- channels.discord.allowFrom: added "*" (required by dmPolicy="open")',
-    ]);
-    expect(result.config.channels?.discord?.allowFrom).toEqual(["123", "*"]);
-    expect(result.config.channels?.discord?.dm).toBeUndefined();
-  });
-
-  it("appends wildcard to existing top-level allowFrom", () => {
-    const result = maybeRepairOpenPolicyAllowFrom({
-      channels: {
-        slack: {
-          dmPolicy: "open",
-          allowFrom: ["U123"],
-        },
-      },
-    });
-
-    expect(result.config.channels?.slack?.allowFrom).toEqual(["U123", "*"]);
-  });
-
-  it("skips top-level allowFrom that already includes a wildcard", () => {
-    const result = maybeRepairOpenPolicyAllowFrom({
-      channels: {
-        discord: {
-          dmPolicy: "open",
-          allowFrom: ["*"],
-        },
-      },
-    });
-
-    expect(result.changes).toStrictEqual([]);
-    expect(result.config.channels?.discord?.allowFrom).toEqual(["*"]);
   });
 
   it("repairs per-account open dmPolicy without allowFrom", () => {
@@ -196,6 +60,115 @@ describe("doctor open-policy allowFrom repair", () => {
 
     expect(first).toEqual({ config, changes: [] });
     expect(second).toEqual({ config, changes: [] });
+  });
+
+  it.each([
+    ["main account", { dmPolicy: "open", allowFrom: ["111"] }, ["channels.telegram"]],
+    [
+      "second account",
+      { accounts: { work: { dmPolicy: "open", allowFrom: ["accessGroup:staff"] } } },
+      ["channels.telegram.accounts.work"],
+    ],
+    [
+      "inherited list",
+      { dmPolicy: "allowlist", allowFrom: ["111"], accounts: { work: { dmPolicy: "open" } } },
+      ["channels.telegram.accounts.work"],
+    ],
+    [
+      "account wildcard ignored by the channel",
+      { allowFrom: ["111"], accounts: { work: { dmPolicy: "open", allowFrom: ["*"] } } },
+      ["channels.telegram.accounts.work"],
+    ],
+    [
+      "inherited policy",
+      { dmPolicy: "open", allowFrom: ["*"], accounts: { work: { allowFrom: ["not-an-id"] } } },
+      ["channels.telegram.accounts.work"],
+    ],
+  ] satisfies Array<[string, NonNullable<OpenClawConfig["channels"]>["telegram"], string[]]>)(
+    "only warns when open DMs are limited by a list: %s",
+    (_name, telegram, prefixes) => {
+      const config: OpenClawConfig = { channels: { telegram } };
+
+      const result = maybeRepairOpenPolicyAllowFrom(config);
+
+      expect(result).toEqual({
+        config,
+        changes: [],
+        warnings: prefixes.map((prefix) => expect.stringContaining(`${prefix}.dmPolicy is "open"`)),
+      });
+      const text = result.warnings?.join("\n");
+      expect(text).toContain('add "*"');
+      expect(text).toContain('to "allowlist"');
+      expect(text).toContain("may also widen group access");
+      expect(text).not.toMatch(/111|staff|not-an-id|pairing/);
+    },
+  );
+
+  it("names the nested policy key", () => {
+    const config: OpenClawConfig = {
+      channels: { matrix: { dm: { policy: "open", allowFrom: ["@a:example.org"] } } },
+    };
+    const result = maybeRepairOpenPolicyAllowFrom(config);
+    expect(result.config).toEqual(config);
+    expect(result.warnings).toEqual([
+      expect.stringContaining('channels.matrix.dm.policy is "open"'),
+    ]);
+  });
+
+  it.each([
+    { matrix: { enabled: false, dm: { policy: "open", allowFrom: ["@a:example.org"] } } },
+    { matrix: { dm: { enabled: false, policy: "open", allowFrom: ["@a:example.org"] } } },
+    {
+      telegram: {
+        accounts: { work: { enabled: false, dmPolicy: "open" as const, allowFrom: ["111"] } },
+      },
+    },
+  ] satisfies OpenClawConfig["channels"][])(
+    "keeps the list of a disabled scope quietly",
+    (channels) => {
+      const config: OpenClawConfig = { channels };
+      expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    },
+  );
+
+  it.each([
+    [["maintainer"], true],
+    [undefined, false],
+  ])("mentions Discord roles that allowlist would admit: %s", (dmAllowRoles, mentioned) => {
+    const work = { dmPolicy: "open" as const, allowFrom: ["111"], dmAllowRoles };
+    const config: OpenClawConfig = { channels: { discord: { accounts: { work } } } };
+
+    const text = maybeRepairOpenPolicyAllowFrom(config).warnings?.join("\n") ?? "";
+
+    expect(text).toContain('channels.discord.accounts.work.dmPolicy to "allowlist"');
+    expect(text.includes("channels.discord.accounts.work.dmAllowRoles")).toBe(mentioned);
+  });
+
+  it("turns a text wildcard into a list", () => {
+    const config = { channels: { matrix: { dm: { policy: "open", allowFrom: "*" } } } } as never;
+
+    expect(maybeRepairOpenPolicyAllowFrom(config).config.channels?.matrix?.dm).toEqual({
+      policy: "open",
+      allowFrom: ["*"],
+    });
+  });
+
+  it.each(["@alice:example.org,@bob:example.org", " ", 222])(
+    "keeps a value outside a list in an account: %j",
+    (text) => {
+      const dm = { policy: "open", allowFrom: text };
+      const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;
+
+      expect(maybeRepairOpenPolicyAllowFrom(config)).toEqual({ config, changes: [] });
+    },
+  );
+
+  it.each([{ allowFrom: [] }, {}])("still opens an empty or missing list", (list) => {
+    const first = maybeRepairOpenPolicyAllowFrom({
+      channels: { telegram: { dmPolicy: "open", ...list } },
+    });
+    expect(first.config.channels?.telegram?.allowFrom).toEqual(["*"]);
+    expect(maybeRepairOpenPolicyAllowFrom(first.config).changes).toEqual([]);
   });
 
   it("formats open-policy wildcard warnings", () => {

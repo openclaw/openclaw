@@ -2,6 +2,9 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.QuestionRecord
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 enum class ChatQuestionStatus {
   Pending,
@@ -22,35 +25,38 @@ data class ChatQuestionPrompt(
   val terminalObservedAtMs: Long? = null,
   val recoveryUnavailable: Boolean = false,
   // Process-only input can contain secrets; it must not enter saved or persisted state.
-  val draft: ChatQuestionDraft = ChatQuestionDraft(),
+  val draft: ChatQuestionDraft = if (record.status == "pending") ChatQuestionDraft.fromQuestions(record.questions) else ChatQuestionDraft(),
   internal val promptOwner: Any = Any(),
 ) {
   fun status(nowMs: Long = System.currentTimeMillis()): ChatQuestionStatus =
-    if (recoveryUnavailable) {
-      ChatQuestionStatus.Unavailable
-    } else {
-      when (record.status) {
-        "answered" -> {
-          if (answeredLocally) ChatQuestionStatus.Answered else ChatQuestionStatus.AnsweredElsewhere
-        }
-
-        "cancelled" -> {
-          ChatQuestionStatus.Cancelled
-        }
-
-        "expired" -> {
-          ChatQuestionStatus.Expired
-        }
-
-        else -> {
-          when {
-            nowMs >= record.expiresAtMs -> ChatQuestionStatus.Expired
-            submitting -> ChatQuestionStatus.Submitting
-            else -> ChatQuestionStatus.Pending
-          }
-        }
-      }
+    when {
+      recoveryUnavailable -> ChatQuestionStatus.Unavailable
+      record.status == "answered" -> if (answeredLocally) ChatQuestionStatus.Answered else ChatQuestionStatus.AnsweredElsewhere
+      record.status == "cancelled" -> ChatQuestionStatus.Cancelled
+      record.status == "expired" || nowMs >= record.expiresAtMs -> ChatQuestionStatus.Expired
+      submitting -> ChatQuestionStatus.Submitting
+      else -> ChatQuestionStatus.Pending
     }
+}
+
+/** Only a live, task-bound request can present a desktop, never transcript tool activity. */
+internal fun ChatQuestionPrompt.desktopHandoffQuestion(): Question? {
+  if (record.sessionKey.isNullOrBlank() || record.runId.isNullOrBlank()) return null
+  if (status() !in setOf(ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting)) return null
+  return record.questions.singleOrNull()?.takeIf { it.desktopSourceID() != null }
+}
+
+/** Viewer route projection only; desktop.observe retains authority over the exact source. */
+internal fun Question.desktopSourceID(): String? {
+  val source = desktop?.source as? JsonObject ?: return null
+
+  fun string(key: String): String? = (source[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+  return when (string("kind")) {
+    "host" -> "gateway".takeIf { source.keys == setOf("kind") }
+    "node" -> string("nodeId")?.takeIf { it.isNotBlank() && source.keys == setOf("kind", "nodeId") }?.let { "node:$it" }
+    "environment" -> string("environmentId")?.takeIf { it.isNotBlank() && source.keys == setOf("kind", "environmentId") }
+    else -> null
+  }
 }
 
 data class ChatQuestionDraft(
@@ -58,6 +64,21 @@ data class ChatQuestionDraft(
   val otherText: Map<String, String> = emptyMap(),
   val secretStoreAllowedHostsText: String? = null,
 ) {
+  companion object {
+    fun fromQuestions(questions: List<Question>): ChatQuestionDraft {
+      val selected = mutableMapOf<String, Set<String>>()
+      val text = mutableMapOf<String, String>()
+      for (question in questions) {
+        if (question.isSecret == true) continue
+        val defaults = question.defaultAnswers ?: continue
+        val values = question.options.map { it.value ?: it.label }.toSet()
+        selected[question.questionId] = defaults.filter { it in values }.toSet()
+        text[question.questionId] = defaults.filter { it !in values }.joinToString(if (question.answerFormat == "lines") "\n" else "")
+      }
+      return ChatQuestionDraft(selectedOptions = selected, otherText = text)
+    }
+  }
+
   fun secretStoreAllowedHosts(questions: List<Question>): List<String>? {
     val store = questions.firstOrNull()?.secretStore?.takeIf { it.kind == "secret" } ?: return null
     return secretStoreAllowedHostsText?.split(Regex("[,\\s]+"))?.filter { it.isNotEmpty() } ?: store.allowedHosts.orEmpty()
@@ -65,17 +86,15 @@ data class ChatQuestionDraft(
 
   fun toggle(
     question: Question,
-    label: String,
+    value: String,
   ): ChatQuestionDraft {
-    if (question.options.none { it.label == label }) return this
+    if (question.options.none { (it.value ?: it.label) == value }) return this
     val selected = selectedOptions[question.questionId].orEmpty()
     val next =
-      if (question.multiSelect == true) {
-        if (label in selected) selected - label else selected + label
-      } else if (selected == setOf(label)) {
-        emptySet()
-      } else {
-        setOf(label)
+      when {
+        question.multiSelect == true -> if (value in selected) selected - value else selected + value
+        selected == setOf(value) -> emptySet()
+        else -> setOf(value)
       }
     return copy(
       selectedOptions = selectedOptions + (question.questionId to next),
@@ -88,7 +107,7 @@ data class ChatQuestionDraft(
     value: String,
   ): ChatQuestionDraft {
     if (question.options.isNotEmpty() && question.isOther != true) return this
-    val clearOptions = question.multiSelect != true && (if (question.isSecret == true) value.isNotEmpty() else value.isNotBlank())
+    val clearOptions = question.multiSelect != true && (if (question.isSecret == true || question.presentation == "form") value.isNotEmpty() else value.isNotBlank())
     return copy(
       selectedOptions = if (clearOptions) selectedOptions + (question.questionId to emptySet()) else selectedOptions,
       otherText = otherText + (question.questionId to value),
@@ -99,10 +118,12 @@ data class ChatQuestionDraft(
     val result = linkedMapOf<String, List<String>>()
     for (question in questions) {
       val selected = selectedOptions[question.questionId].orEmpty()
-      val values = question.options.mapNotNull { option -> option.label.takeIf { it in selected } }.toMutableList()
-      val text = otherText[question.questionId]?.let { if (question.isSecret == true) it else it.trim() }
-      text?.takeIf { it.isNotEmpty() }?.let(values::add)
-      if (values.isEmpty()) return null
+      val values = question.options.mapNotNull { option -> (option.value ?: option.label).takeIf { it in selected } }.toMutableList()
+      val text = otherText[question.questionId]?.let { if (question.isSecret == true || question.presentation == "form") it else it.trim() }
+      text?.takeIf { it.isNotEmpty() }?.let { value ->
+        if (question.answerFormat == "lines") values.addAll(value.replace("\r\n", "\n").split('\n')) else values.add(value)
+      }
+      if (values.isEmpty() && question.allowEmpty != true) return null
       result[question.questionId] = values
     }
     return result

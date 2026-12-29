@@ -1,78 +1,14 @@
-// Telegram plugin module implements account selection behavior.
-import {
-  createAccountListHelpers,
-  hasConfiguredAccountValue,
-  resolveListedDefaultAccountId,
-} from "openclaw/plugin-sdk/account-core";
-import {
-  DEFAULT_ACCOUNT_ID,
-  normalizeAccountId,
-  normalizeOptionalAccountId,
-} from "openclaw/plugin-sdk/account-id";
+import { resolveListedDefaultAccountId } from "openclaw/plugin-sdk/account-core";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveDefaultAgentBoundAccountId } from "openclaw/plugin-sdk/routing";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-
-function resolveBindingAccount(params: {
-  binding: unknown;
-  channelId: string;
-}): { accountId: string } | null {
-  if (!params.binding || typeof params.binding !== "object") {
-    return null;
-  }
-  const binding = params.binding as {
-    match?: { channel?: unknown; accountId?: unknown };
-  };
-  if (normalizeLowercaseStringOrEmpty(binding.match?.channel) !== params.channelId) {
-    return null;
-  }
-  const accountId = typeof binding.match?.accountId === "string" ? binding.match.accountId : "";
-  if (!accountId.trim() || accountId.trim() === "*") {
-    return null;
-  }
-  return {
-    accountId: normalizeAccountId(accountId),
-  };
-}
-
-function listBoundAccountIds(cfg: OpenClawConfig, channelId: string): string[] {
-  const ids = new Set<string>();
-  for (const binding of cfg.bindings ?? []) {
-    const resolved = resolveBindingAccount({ binding, channelId });
-    if (resolved) {
-      ids.add(resolved.accountId);
-    }
-  }
-  return [...ids].toSorted((left, right) => left.localeCompare(right));
-}
-
-function hasImplicitDefaultTelegramAccount(cfg: OpenClawConfig): boolean {
-  const telegram = cfg.channels?.telegram;
-  if (!telegram) {
-    return false;
-  }
-  return (
-    hasConfiguredAccountValue(telegram.botToken) ||
-    hasConfiguredAccountValue(telegram.tokenFile) ||
-    hasConfiguredAccountValue(process.env.TELEGRAM_BOT_TOKEN)
-  );
-}
-
-const { listAccountIds: listTelegramAccountIds } = createAccountListHelpers("telegram", {
-  normalizeAccountId,
-  additionalAccountIds: (cfg) => listBoundAccountIds(cfg, "telegram"),
-  hasImplicitDefaultAccount: hasImplicitDefaultTelegramAccount,
-});
-
-export { listTelegramAccountIds };
+import { listTelegramAccountIds } from "./account-config.js";
 
 export function resolveDefaultTelegramAccountSelection(cfg: OpenClawConfig): {
   accountId: string;
-  accountIds: string[];
   shouldWarnMissingDefault: boolean;
 } {
-  // Explicit fleets use channel defaults, not a retained legacy migration owner.
   const boundDefault =
     cfg.agents?.ownership === "explicit" && listAgentIds(cfg).length !== 1
       ? null
@@ -80,7 +16,6 @@ export function resolveDefaultTelegramAccountSelection(cfg: OpenClawConfig): {
   if (boundDefault) {
     return {
       accountId: boundDefault,
-      accountIds: listTelegramAccountIds(cfg),
       shouldWarnMissingDefault: false,
     };
   }
@@ -96,7 +31,6 @@ export function resolveDefaultTelegramAccountSelection(cfg: OpenClawConfig): {
   });
   return {
     accountId: resolved,
-    accountIds,
     shouldWarnMissingDefault:
       resolved === accountIds[0] &&
       !hasExplicitDefaultAccount &&

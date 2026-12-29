@@ -1,16 +1,33 @@
-/** Converts live or stored session routing into cron delivery config. */
+import { requesterCreatorProfileId, type RequesterOrigin } from "../agents/requester-origin.js";
 import { extractDeliveryInfo } from "../config/sessions/delivery-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   normalizeDeliveryContext,
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
+import {
+  INTERNAL_MESSAGE_CHANNEL,
+  isInternalNonDeliveryChannel,
+} from "../utils/message-channel-constants.js";
+import {
+  cronDeliveryUsesDefaultDestination,
+  resolveCronDefaultDeliveryDestination,
+} from "./delivery-defaults.js";
 import type { CronDelivery, CronMessageChannel } from "./types.js";
 
-/** Converts an active delivery context into cron announce delivery config. */
+function isInternalDeliveryContext(context?: DeliveryContext): boolean {
+  const channel = context?.channel?.trim().toLowerCase();
+  return Boolean(
+    channel && (channel === INTERNAL_MESSAGE_CHANNEL || isInternalNonDeliveryChannel(channel)),
+  );
+}
+
 function cronDeliveryFromContext(context?: DeliveryContext): CronDelivery | null {
   const normalized = normalizeDeliveryContext(context);
   if (!normalized?.to) {
+    return null;
+  }
+  if (isInternalDeliveryContext(normalized)) {
     return null;
   }
   const delivery: CronDelivery = {
@@ -29,34 +46,51 @@ function cronDeliveryFromContext(context?: DeliveryContext): CronDelivery | null
   return delivery;
 }
 
-/** Recovers delivery context from a stored session key captured when the cron job was created. */
-export function resolveCronStoredDeliveryContext(params: {
+export async function resolveCronStoredDeliveryContext(params: {
   cfg: OpenClawConfig;
+  agentId?: string;
   sessionKey?: string;
-}): DeliveryContext | undefined {
+  onReadError?: (error: unknown) => void;
+}): Promise<DeliveryContext | undefined> {
   const sessionKey = params.sessionKey?.trim();
   if (!sessionKey) {
     return undefined;
   }
-  const { deliveryContext, threadId } = extractDeliveryInfo(sessionKey, { cfg: params.cfg });
+  const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, params);
   if (deliveryContext && threadId) {
-    // Parsed session-key thread ids are canonical; replace any stale thread value in stored context.
     return { ...deliveryContext, threadId };
   }
   return deliveryContext;
 }
 
-/** Resolves initial cron delivery, preferring the live context before falling back to session storage. */
-export function resolveCronCreationDelivery(params: {
+export async function resolveCronCreationDelivery(params: {
   cfg: OpenClawConfig;
+  agentId?: string;
+  job?: { agentId?: unknown; delivery?: Record<string, unknown> };
+  requesterOrigin?: RequesterOrigin;
   currentDeliveryContext?: DeliveryContext;
   agentSessionKey?: string;
-}): CronDelivery | null {
+}): Promise<CronDelivery | null> {
+  const jobAgentId = typeof params.job?.agentId === "string" ? params.job.agentId.trim() : "";
+  if (
+    cronDeliveryUsesDefaultDestination({ delivery: params.job?.delivery }, "announce") &&
+    resolveCronDefaultDeliveryDestination({
+      cronConfig: params.cfg.cron,
+      agentId: jobAgentId || params.agentId,
+      creatorProfileId: requesterCreatorProfileId(params.requesterOrigin),
+    })
+  ) {
+    return null;
+  }
+  if (isInternalDeliveryContext(params.currentDeliveryContext)) {
+    return null;
+  }
   return (
     cronDeliveryFromContext(params.currentDeliveryContext) ??
     cronDeliveryFromContext(
-      resolveCronStoredDeliveryContext({
+      await resolveCronStoredDeliveryContext({
         cfg: params.cfg,
+        agentId: params.agentId,
         sessionKey: params.agentSessionKey,
       }),
     )

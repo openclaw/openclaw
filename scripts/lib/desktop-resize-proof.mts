@@ -1,7 +1,9 @@
-import { lstat, mkdir, readFile, readdir, stat as fsStat, writeFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { lstat, mkdir, open, readFile, readdir, stat as fsStat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { desktopGatewayReadiness } from "./desktop-readiness-proof.mts";
 
 export const desktopResizeStages = [
   "02-panel",
@@ -57,12 +59,357 @@ function reportInteger(value: unknown, maximum: number) {
   return Number(value);
 }
 
+function nullableFramebuffer(value: unknown) {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new Error("Invalid desktop framebuffer diagnostic");
+  }
+  return {
+    width: reportInteger(value.width, 8192),
+    height: reportInteger(value.height, 8192),
+  };
+}
+
+function desktopSocketCloses(value: unknown) {
+  if (value === null) {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length > 8) {
+    throw new Error("Invalid desktop socket close diagnostics");
+  }
+  return value.map((event) => {
+    const category = (
+      [
+        "takeover",
+        "authority-revoked",
+        "stream-close",
+        "authentication",
+        "other",
+        "unknown",
+      ] as const
+    ).find((candidate) => isRecord(event) && candidate === event.category);
+    if (!isRecord(event) || typeof event.wasClean !== "boolean" || !category) {
+      throw new Error("Invalid desktop socket close diagnostic");
+    }
+    return {
+      socketIndex: reportInteger(event.socketIndex, 9_999),
+      code: reportInteger(event.code, 65_535),
+      wasClean: event.wasClean,
+      category,
+    };
+  });
+}
+
+const nodeStreamCloseTriggers = [
+  "owner-abort",
+  "target-close",
+  "target-error",
+  "websocket-close",
+  "websocket-error",
+  "send-error",
+  "invalid-frame",
+  "splice-unavailable",
+  "startup-error",
+] as const;
+
+function desktopNodeStreamCloses(value: unknown) {
+  if (value === null) {
+    return null;
+  }
+  if (!Array.isArray(value) || value.length > 8) {
+    throw new Error("Invalid desktop node stream diagnostics");
+  }
+  return value.map((event) => {
+    const trigger = nodeStreamCloseTriggers.find(
+      (candidate) => isRecord(event) && candidate === event.trigger,
+    );
+    if (!isRecord(event) || !trigger) {
+      throw new Error("Invalid desktop node stream diagnostic");
+    }
+    return { trigger, closeCode: reportInteger(event.closeCode, 65_535) };
+  });
+}
+
+async function readDesktopProofLog<T>(
+  file: string,
+  project: (records: unknown[]) => T,
+  prefix = "",
+) {
+  try {
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) {
+      return null;
+    }
+    const handle = await open(file, "r");
+    let text: string;
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.ino !== stat.ino || opened.dev !== stat.dev) {
+        return null;
+      }
+      const buffer = Buffer.alloc(1024 * 1024);
+      let bytes = 0;
+      while (bytes < buffer.length) {
+        const result = await handle.read(buffer, bytes, buffer.length - bytes, null);
+        if (result.bytesRead === 0) {
+          break;
+        }
+        bytes += result.bytesRead;
+      }
+      if ((await handle.stat()).size > buffer.length) {
+        return null;
+      }
+      text = buffer.toString("utf8", 0, bytes);
+    } finally {
+      await handle.close();
+    }
+    const records = text.split("\n").flatMap((line): unknown[] => {
+      if (!line.startsWith(prefix)) {
+        return [];
+      }
+      try {
+        return [JSON.parse(line.slice(prefix.length))];
+      } catch (error) {
+        if (prefix) {
+          throw error;
+        }
+        return [];
+      }
+    });
+    return project(records);
+  } catch {
+    return null;
+  }
+}
+
+export async function readDesktopProofNodeStreamCloses(file: string) {
+  return await readDesktopProofLog(file, (records) =>
+    desktopNodeStreamCloses(
+      records
+        .flatMap((record) =>
+          isRecord(record) &&
+          record["0"] === '{"subsystem":"node-host/stream"}' &&
+          record["2"] === "node stream closed" &&
+          isRecord(record["1"]) &&
+          record["1"].streamKind === "desktop"
+            ? [record["1"]]
+            : [],
+        )
+        .slice(-8),
+    ),
+  );
+}
+
+function diagnosticEvents<T>(value: unknown, project: (event: unknown) => T) {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value) || !Array.isArray(value.events) || value.events.length > 8) {
+    throw new Error("Invalid desktop lifecycle diagnostics");
+  }
+  return { events: value.events.map(project), omitted: reportInteger(value.omitted, 1_000_000) };
+}
+
+function diagnosticEnum<const T extends readonly string[]>(value: unknown, values: T): T[number] {
+  const found = values.find((entry) => entry === value);
+  if (!found) {
+    throw new Error("Invalid desktop lifecycle category");
+  }
+  return found;
+}
+
+function desktopEndpointCloses(value: unknown) {
+  return diagnosticEvents(value, (event) => {
+    if (!isRecord(event) || (event.hadError !== null && typeof event.hadError !== "boolean")) {
+      throw new Error("Invalid desktop endpoint close");
+    }
+    return {
+      connectionIndex: reportInteger(event.connectionIndex, 1_000_000),
+      side: diagnosticEnum(event.side, ["client", "upstream", "fixture"]),
+      event: diagnosticEnum(event.event, ["end", "error", "close", "cleanup"]),
+      errorCategory:
+        event.errorCategory === null
+          ? null
+          : diagnosticEnum(event.errorCategory, [
+              "reset",
+              "broken-pipe",
+              "refused",
+              "timeout",
+              "other",
+            ]),
+      hadError: event.hadError,
+    };
+  });
+}
+
+function desktopRfbLifecycle(value: unknown) {
+  return diagnosticEvents(value, (event) => {
+    if (
+      !isRecord(event) ||
+      typeof event.connectedObserved !== "boolean" ||
+      (event.clean !== null && typeof event.clean !== "boolean")
+    ) {
+      throw new Error("Invalid desktop RFB lifecycle");
+    }
+    return {
+      ordinal: reportInteger(event.ordinal, 1_000_000),
+      socketIndex: event.socketIndex === null ? null : reportInteger(event.socketIndex, 9_999),
+      phase: diagnosticEnum(event.phase, [
+        "connecting",
+        "connected",
+        "security-failure",
+        "disconnected",
+      ]),
+      connectedObserved: event.connectedObserved,
+      clean: event.clean,
+      securityStatus:
+        event.securityStatus === null ? null : reportInteger(event.securityStatus, 0xffff_ffff),
+    };
+  });
+}
+
+function desktopGatewayCloses(value: unknown) {
+  if (value === null) {
+    return null;
+  }
+  if (!isRecord(value)) {
+    throw new Error("Invalid desktop gateway diagnostics");
+  }
+  return {
+    observerCloses: diagnosticEvents(value.observerCloses, (event) => {
+      if (!isRecord(event)) {
+        throw new Error("Invalid desktop observer close");
+      }
+      return {
+        trigger: diagnosticEnum(event.trigger, [
+          "browser-close",
+          "browser-error",
+          "stream-close",
+          "stream-error",
+          "owner-close",
+          "authority-revoked",
+          "invalid-view-only-stream",
+          "authentication-failed",
+        ]),
+        cleanupCode: reportInteger(event.cleanupCode, 65_535),
+        closeCode: reportInteger(event.closeCode, 65_535),
+      };
+    }),
+    sshTunnelExits: diagnosticEvents(value.sshTunnelExits, (event) => {
+      if (!isRecord(event) || typeof event.stopRequested !== "boolean") {
+        throw new Error("Invalid desktop SSH exit");
+      }
+      return {
+        code: event.code === null ? null : reportInteger(event.code, 255),
+        signal:
+          event.signal === null
+            ? null
+            : diagnosticEnum(event.signal, [
+                "SIGHUP",
+                "SIGINT",
+                "SIGQUIT",
+                "SIGILL",
+                "SIGTRAP",
+                "SIGABRT",
+                "SIGBUS",
+                "SIGFPE",
+                "SIGKILL",
+                "SIGUSR1",
+                "SIGSEGV",
+                "SIGUSR2",
+                "SIGPIPE",
+                "SIGALRM",
+                "SIGTERM",
+                "SIGCHLD",
+                "SIGCONT",
+                "SIGSTOP",
+                "SIGTSTP",
+                "SIGTTIN",
+                "SIGTTOU",
+                "SIGURG",
+                "SIGXCPU",
+                "SIGXFSZ",
+                "SIGVTALRM",
+                "SIGPROF",
+                "SIGWINCH",
+                "SIGIO",
+                "SIGSYS",
+              ]),
+        stopRequested: event.stopRequested,
+      };
+    }),
+  };
+}
+
+export async function readDesktopProofGatewayCloses(file: string) {
+  return await readDesktopProofLog(file, (records) => {
+    const events = (message: string) => {
+      const matching = records.flatMap((record) =>
+        isRecord(record) &&
+        record["0"] === '{"subsystem":"gateway/desktop"}' &&
+        record["2"] === message
+          ? [record["1"]]
+          : [],
+      );
+      return { events: matching.slice(-8), omitted: Math.max(0, matching.length - 8) };
+    };
+    return desktopGatewayCloses({
+      observerCloses: events("desktop observer closed"),
+      sshTunnelExits: events("desktop SSH tunnel exited"),
+    });
+  });
+}
+
+function desktopViewerResizeFailure(value: unknown) {
+  if (!isRecord(value) || typeof value.pageClosed !== "boolean") {
+    throw new Error("Invalid desktop viewer diagnostic");
+  }
+  const snapshotStatus = (["available", "unavailable", "timed-out"] as const).find(
+    (status) => status === value.snapshotStatus,
+  );
+  const latestReadyState = value.latestReadyState;
+  if (
+    !snapshotStatus ||
+    (latestReadyState !== null &&
+      latestReadyState !== 0 &&
+      latestReadyState !== 1 &&
+      latestReadyState !== 2 &&
+      latestReadyState !== 3)
+  ) {
+    throw new Error("Invalid desktop viewer snapshot state");
+  }
+  return {
+    expected: geometry(value.expected),
+    lastFramebuffer: nullableFramebuffer(value.lastFramebuffer),
+    snapshotStatus,
+    pageClosed: value.pageClosed,
+    canvasCount: value.canvasCount === null ? null : reportInteger(value.canvasCount, 10_000),
+    snapshotFramebuffer: nullableFramebuffer(value.snapshotFramebuffer),
+    socketCount: value.socketCount === null ? null : reportInteger(value.socketCount, 10_000),
+    latestReadyState,
+    socketCloses: desktopSocketCloses(value.socketCloses),
+    ...(value.nodeStreamCloses !== undefined
+      ? { nodeStreamCloses: desktopNodeStreamCloses(value.nodeStreamCloses) }
+      : {}),
+    ...(value.endpointCloses !== undefined
+      ? { endpointCloses: desktopEndpointCloses(value.endpointCloses) }
+      : {}),
+    ...(value.rfbLifecycle !== undefined
+      ? { rfbLifecycle: desktopRfbLifecycle(value.rfbLifecycle) }
+      : {}),
+    ...(value.gatewayCloses !== undefined
+      ? { gatewayCloses: desktopGatewayCloses(value.gatewayCloses) }
+      : {}),
+  };
+}
+
 function publicTestFailure(value: unknown) {
   if (typeof value !== "string" || value.length > 64 * 1024) {
     throw new Error("Invalid desktop test failure");
   }
   const message = stripVTControlCharacters(value).trimStart();
-  // Vitest emits these exact timeout prefixes; elapsed time is not failure evidence.
   const category = /^(?:Error: )?Test timed out in \d+ms(?:\.| while waiting for )/u.test(message)
     ? "test-timeout"
     : /^(?:Error: )?Hook timed out in \d+ms(?:\.| while waiting for )/u.test(message)
@@ -88,7 +435,12 @@ function publicTestFailure(value: unknown) {
   return { category, failureLocations: locations };
 }
 
-/** Project the private built-in Vitest report; no error text, arbitrary metadata, or paths escape. */
+function desktopTimingMs(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 12 * 60_000
+    ? value
+    : null;
+}
+
 export function desktopProofTestReport(value: unknown) {
   if (!isRecord(value) || !Array.isArray(value.testResults) || value.testResults.length > 4) {
     throw new Error("Invalid desktop test report");
@@ -130,6 +482,7 @@ export function desktopProofTestReport(value: unknown) {
           return {
             index,
             status: test.status,
+            durationMs: desktopTimingMs(test.duration),
             phase,
             declarationLocation: isRecord(test.location)
               ? {
@@ -138,6 +491,14 @@ export function desktopProofTestReport(value: unknown) {
                 }
               : null,
             failures: test.failureMessages.map(publicTestFailure),
+            ...(meta.desktopGatewayReadiness === undefined
+              ? {}
+              : {
+                  gatewayReadiness: desktopGatewayReadiness(meta.desktopGatewayReadiness),
+                }),
+            ...(test.status === "failed" && meta.desktopViewerResizeFailure !== undefined
+              ? { viewerResize: desktopViewerResizeFailure(meta.desktopViewerResizeFailure) }
+              : {}),
           };
         }),
       };
@@ -145,15 +506,35 @@ export function desktopProofTestReport(value: unknown) {
   };
 }
 
-export async function readDesktopProofTestReport(file: string) {
+export async function readDesktopProofTestReport(file: string, timingLog?: string) {
   const stat = await lstat(file);
-  if (!stat.isFile() || stat.size > 1024 * 1024) {
+  if (!stat.isFile() || stat.size > 8 * 1024 * 1024) {
     throw new Error("Desktop test report must be a bounded regular file");
   }
-  return desktopProofTestReport(JSON.parse(await readFile(file, "utf8")));
+  const report = desktopProofTestReport(JSON.parse(await readFile(file, "utf8")));
+  const timing = timingLog
+    ? await readDesktopProofLog(
+        timingLog,
+        (records) => {
+          const matching = records.filter(
+            (record) => isRecord(record) && record.file === desktopTestFile,
+          );
+          const record = matching[0];
+          if (matching.length !== 1 || !isRecord(record) || !isRecord(record.diagnostic)) {
+            return null;
+          }
+          const executionMs = desktopTimingMs(record.diagnostic.duration);
+          const collectionMs = desktopTimingMs(record.diagnostic.collectDuration);
+          return executionMs === null || collectionMs === null
+            ? null
+            : { executionMs, collectionMs };
+        },
+        "[vitest:module] ",
+      )
+    : null;
+  return { ...report, files: report.files.map((entry) => Object.assign(entry, { timing })) };
 }
 
-/** The joined child's last observed phase is evidence, not a completion or stall verdict. */
 export async function readDesktopProofPhase(file: string) {
   const absent = {
     lastObservedPhase: null,
@@ -219,7 +600,6 @@ export function desktopProofSshdFailure(stderr: string) {
     return "output-too-large";
   }
   const message = stripVTControlCharacters(stderr);
-  // These are OpenSSH's fixed pre-test failures, never copied paths or error text.
   if (/^Missing privilege separation directory: /mu.test(message)) {
     return "privsep-directory-missing";
   }
@@ -235,7 +615,6 @@ export function desktopProofSshdFailure(stderr: string) {
   return "unclassified";
 }
 
-/** Preserve child ownership before fallible logging or evidence export can replace its error. */
 export async function withDesktopProofCleanup<T>(
   operation: () => Promise<T>,
   cleanup: () => Promise<void>,
@@ -256,13 +635,14 @@ export async function withDesktopProofCleanup<T>(
     errors.push(error);
   }
   if (errors.length > 0) {
-    throw new AggregateError(errors, "Desktop proof operation or cleanup failed");
+    throw new AggregateError(errors, "Desktop proof operation or cleanup failed", {
+      cause: errors[0],
+    });
   }
   return result as T;
 }
 
 export function desktopProofCommit(head: string, rawCommit: string) {
-  // Read stored headers, not traversal-derived parents hidden at shallow boundaries.
   const headers = (rawCommit.split("\n\n", 1)[0] ?? "").split("\n");
   return {
     head,
@@ -296,7 +676,6 @@ export function desktopProofSource(
       throw new Error("Desktop proof merge parents do not match the PR event");
     }
   }
-  // Event base and the immutable test merge's first parent can differ on GitHub.
   return {
     ...actual,
     kind,
@@ -304,6 +683,74 @@ export function desktopProofSource(
     prEventBase: expected.base || null,
     testedBase: kind === "pr-merge" ? (actual.parents[0] ?? null) : null,
   };
+}
+
+function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Buffer) {
+  const tracked = new Set(trackedPaths.toString("utf8").split("\0"));
+  const entries: Array<{ status: string; path: string }> = [];
+  let totalEntries = 0;
+  for (let offset = 0; offset < output.length;) {
+    const end = output.indexOf(0, offset);
+    totalEntries += 1;
+    if (end < 0) {
+      break;
+    }
+    if (end < 64 * 1024 && end - offset <= 515 && entries.length < 32) {
+      const record = output.toString("utf8", offset, end);
+      const status = record.slice(0, 2);
+      const name = record.slice(3);
+      if (
+        /^[ MTADU]{2} /u.test(record) &&
+        status !== "  " &&
+        name !== "." &&
+        !path.posix.isAbsolute(name) &&
+        name === path.posix.normalize(name) &&
+        !/(?:^|\/)\.\.(?:\/|$)|[\\\p{C}\uFFFD]/u.test(name) &&
+        tracked.has(name)
+      ) {
+        entries.push({ status, path: name });
+      }
+    }
+    offset = end + 1;
+  }
+  return {
+    head,
+    bytes: output.length,
+    totalEntries,
+    entries,
+    omittedEntries: totalEntries - entries.length,
+  };
+}
+
+export type DesktopProofSourceStatus = ReturnType<typeof desktopProofSourceStatus>;
+
+export async function readDesktopProofSource(
+  runGit: (label: string, args: string[]) => Promise<Buffer>,
+  expected: Parameters<typeof desktopProofSource>[1],
+  recordStatus: (status: DesktopProofSourceStatus | null) => void,
+) {
+  recordStatus(null);
+  const head = (await runGit("source-head", ["rev-parse", "--verify", "HEAD"])).toString().trim();
+  const commit = await runGit("source-identity", ["cat-file", "commit", head]);
+  const source = desktopProofSource(desktopProofCommit(head, commit.toString()), expected);
+  const tracked = await runGit("source-files", [
+    "ls-tree",
+    "-r",
+    "-z",
+    "--name-only",
+    "--full-tree",
+    head,
+  ]);
+  const status = await runGit("source-clean", [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+  ]);
+  recordStatus(desktopProofSourceStatus(head, tracked, status));
+  assert.equal(status.length, 0, "Desktop proof requires a clean source checkout");
+  return source;
 }
 
 function geometry(value: unknown) {
@@ -328,7 +775,7 @@ export function desktopProofAssets(value: unknown) {
   return Object.fromEntries(
     Object.entries(value).map(([name, hash]) => {
       if (
-        !/^(?:index|desktop)[\w.-]*\.js$/u.test(name) ||
+        !/^(?:index|desktop|novnc-)[\w.-]*\.js$/u.test(name) ||
         typeof hash !== "string" ||
         !digest.test(hash)
       ) {
@@ -370,7 +817,6 @@ export function sanitizeDesktopResizeProof(value: unknown, carrier: "node" | "ss
     }
     return { stage: desktopResizeStages[index], ...geometry(sample) };
   });
-  // Never copy arbitrary fixture metadata, node IDs, diagnostics, or credentials.
   return {
     carrier,
     gateway: { execution: "built-process", readiness: "readyz", minimal: false },
@@ -388,7 +834,6 @@ export function sanitizeDesktopResizeProof(value: unknown, carrier: "node" | "ss
   };
 }
 
-/** Export a bounded allowlist, including useful partial captures after a failed test. */
 export async function exportDesktopResizeProof(
   input: string,
   output: string,

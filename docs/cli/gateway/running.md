@@ -1,5 +1,5 @@
 ---
-summary: "`openclaw gateway` run options, startup behavior, and revealing the configured token"
+summary: "Run the Gateway in a terminal, set its options, and read its shared token"
 read_when:
   - Running the Gateway from the CLI (dev or servers)
   - Debugging Gateway auth, bind modes, and connectivity
@@ -8,101 +8,111 @@ title: "Run the Gateway"
 sidebarTitle: "Running"
 ---
 
-Starting the Gateway process and reading its configured token. Part of the [`openclaw gateway`](/cli/gateway) reference.
+Run the Gateway in the foreground and read its token. To run it in the background,
+see [Manage the Gateway service](/cli/gateway/service). Part of the
+[`openclaw gateway`](/cli/gateway) reference.
 
 ## Run the Gateway
 
 ```bash
 openclaw gateway
-openclaw gateway run   # equivalent, explicit form
+openclaw gateway run   # same command
 ```
 
-<AccordionGroup>
-  <Accordion title="Startup behavior">
-    - Refuses to start unless `gateway.mode=local` is set in `~/.openclaw/openclaw.json`. Use `--allow-unconfigured` for ad-hoc/dev runs; it bypasses the guard without writing or repairing config.
-    - Startup automatically applies deterministic, prompt-free legacy-key migrations to eligible invalid single-file configs, including in non-interactive service runs. It writes only after full validation, including plugins, and keeps the previous config in the `.bak` ring. Configs using `$include`, Nix-managed configs, and configs written by a newer version are excluded. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
-    - If automatic migration cannot make the config valid, an interactive terminal can offer to run `openclaw doctor --fix` and retry startup once after consent. Non-interactive runs print the command instead. If the repaired config is still invalid, startup remains stopped.
-    - `openclaw onboard --mode local` and `openclaw setup` write `gateway.mode=local`. If the config file exists but `gateway.mode` is missing, that is treated as damaged/clobbered config and the Gateway refuses to guess `local` for you — re-run onboarding, set the key manually, or pass `--allow-unconfigured`.
-    - Binding beyond loopback without auth is blocked.
-    - `--bind` values `lan`, `tailnet`, and `custom` resolve over IPv4-only paths; IPv6-only bring-your-own-host setups need an IPv4 sidecar or proxy in front of the Gateway.
-    - `SIGUSR1` triggers an in-process restart when authorized. `commands.restart` (default: enabled) gates externally-sent `SIGUSR1`; set it to `false` to block manual OS-signal restarts. The agent-facing `gateway` tool is read-only; agents request restart through the `openclaw` delegation tool. Effective Full Access, including Default (Full Access), authorizes permitted delegated changes without an approval prompt; restricted runs require human approval. See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-repair).
-    - `SIGINT`/`SIGTERM` stop the process but do not restore custom terminal state — if you wrap the CLI in a TUI or raw-mode input, restore the terminal yourself before exit.
+The Gateway starts only when `gateway.mode` is `local`. `openclaw setup` and
+`openclaw onboard --mode local` set it. If your config exists but the key is
+missing, the file may be damaged: rerun onboarding or set the key yourself. For a
+quick test, pass `--allow-unconfigured`.
 
-  </Accordion>
-</AccordionGroup>
+The Gateway also refuses to listen beyond loopback without auth.
+
+<a id="startup-behavior" />
+
+### Startup problems
+
+The Gateway prints the cause as `[openclaw] Reason:`. Add `--debug` or
+`OPENCLAW_DEBUG=1` for stack traces.
+
+| Exit code | Meaning                                                                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `78`      | The config is invalid or needs an offline migration. A service does not keep restarting. Fix the reported problem, usually with `openclaw doctor --fix`. |
+| `1`       | Another failure, such as a config or database file that cannot be read. Fix the ownership, permissions, or disk space for the path in the message.       |
+
+- The Gateway updates older config keys itself when it can and keeps the previous
+  file as a `.bak`. It does not do this for configs that use `$include`, are managed
+  by Nix, or were written by a newer version. See
+  [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
+- If a database is locked, close other OpenClaw processes and start again.
+
+### Stop and restart signals
+
+- `SIGINT`, `SIGTERM`, and, on Unix, closing the terminal (`SIGHUP`) stop the
+  Gateway gracefully.
+- `SIGUSR2` restarts it. Set `commands.restart: false` to block restarts from
+  outside signals and from chat. Prefer
+  [`openclaw gateway restart`](/cli/gateway/restart-and-supervision).
+- `SIGUSR1` starts the Node inspector. It does not restart the Gateway.
+
+If you start the Gateway from a wrapper script, use `exec openclaw gateway run`.
+Otherwise the Gateway can keep running after the wrapper is killed.
 
 ### Options
 
-<ParamField path="--port <port>" type="number">
-  WebSocket port (default from config/env; usually `18789`).
-</ParamField>
-<ParamField path="--bind <mode>" type="string">
-  Bind mode: `loopback` (default), `lan`, `tailnet`, `auto`, `custom`.
-</ParamField>
-<ParamField path="--token <token>" type="string">
-  Shared token for `connect.params.auth.token`. Defaults to `OPENCLAW_GATEWAY_TOKEN` when set.
-</ParamField>
-<ParamField path="--auth <mode>" type="string">
-  Auth mode: `none`, `token`, `password`, `trusted-proxy`.
-</ParamField>
-<ParamField path="--password <password>" type="string">
-  Password for `--auth password`.
-</ParamField>
-<ParamField path="--password-file <path>" type="string">
-  Read the Gateway password from a file.
-</ParamField>
-<ParamField path="--tailscale <mode>" type="string">
-  Tailscale exposure: `off`, `serve`, `funnel`.
-</ParamField>
-<ParamField path="--allow-unconfigured" type="boolean">
-  Start without enforcing `gateway.mode=local`. Ad-hoc/dev bootstrap only; does not persist or repair config.
-</ParamField>
-<ParamField path="--dev" type="boolean">
-  Create a dev config + workspace if missing (skips `BOOTSTRAP.md`).
-</ParamField>
-<ParamField path="--ambient-channels" type="boolean">
-  Allow the Gateway to auto-configure channels from ambient environment variables. By default, channels require an explicit `channels.<id>` config block.
-</ParamField>
-<ParamField path="--dev-ambient-channels" type="boolean">
-  Deprecated alias for `--ambient-channels`.
-</ParamField>
-<ParamField path="--reset" type="boolean">
-  Reset dev config, credentials, sessions, and workspace. Requires `--dev`.
-</ParamField>
-<ParamField path="--force" type="boolean">
-  Kill any existing listener on the target port before starting. In a non-interactive shell, this refuses to kill a verified Gateway listener; use `--dev` or an isolated `--profile` with a free port instead.
-</ParamField>
-<ParamField path="--verbose" type="boolean">
-  Verbose logging to stdout/stderr.
-</ParamField>
-<ParamField path="--cli-backend-logs" type="boolean">
-  Only show CLI backend logs in the console (also enables stdout/stderr).
-</ParamField>
-<ParamField path="--ws-log <style>" type="string" default="auto">
-  WebSocket log style: `auto`, `full`, `compact`.
-</ParamField>
-<ParamField path="--compact" type="boolean">
-  Alias for `--ws-log compact`.
-</ParamField>
-<ParamField path="--raw-stream" type="boolean">
-  Log raw model stream events to JSONL.
-</ParamField>
-<ParamField path="--raw-stream-path <path>" type="string">
-  Raw stream JSONL path.
-</ParamField>
+| Flag                       | Default                        | Description                                                                                                                                   |
+| -------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <port>`            | config or env, usually `18789` | WebSocket port.                                                                                                                               |
+| `--bind <mode>`            | `loopback`                     | `loopback`, `lan`, `tailnet`, `auto`, or `custom`.                                                                                            |
+| `--auth <mode>`            | config                         | `none`, `token`, `password`, or `trusted-proxy`.                                                                                              |
+| `--token <token>`          | `OPENCLAW_GATEWAY_TOKEN`       | Shared token.                                                                                                                                 |
+| `--password <password>`    | config or env                  | Password for `--auth password`. Other users of the computer can see it in the process list; prefer `--password-file`.                         |
+| `--password-file <path>`   | none                           | Read the password from a file.                                                                                                                |
+| `--tailscale <mode>`       | config                         | `off`, `serve`, or `funnel`.                                                                                                                  |
+| `--allow-unconfigured`     | off                            | Start without `gateway.mode=local`. Does not change the config.                                                                               |
+| `--dev`                    | off                            | Create a dev config and workspace if missing.                                                                                                 |
+| `--reset`                  | off                            | Delete dev config, credentials, sessions, and workspace. Requires `--dev`. Not repeated when this Gateway restarts after an update.           |
+| `--force`                  | off                            | Kill whatever is using the port first. A non-interactive shell refuses to kill a running Gateway; use `--dev` or another `--profile` instead. |
+| `--ambient-channels`       | off                            | Set up channels from environment variables. Without it, each channel needs a `channels.<id>` config block. Not saved by service installation. |
+| `--verbose`                | off                            | Print more logs.                                                                                                                              |
+| `--cli-backend-logs`       | off                            | Print only CLI backend logs.                                                                                                                  |
+| `--ws-log <style>`         | `auto`                         | WebSocket log style: `auto`, `full`, or `compact`.                                                                                            |
+| `--compact`                | off                            | Same as `--ws-log compact`.                                                                                                                   |
+| `--raw-stream`             | off                            | Log raw model stream events to JSONL.                                                                                                         |
+| `--raw-stream-path <path>` | none                           | Path for the raw stream JSONL.                                                                                                                |
 
-`--claude-cli-logs` is a deprecated alias for `--cli-backend-logs`.
+`--dev-ambient-channels` and `--claude-cli-logs` are deprecated aliases for
+`--ambient-channels` and `--cli-backend-logs`.
 
-For `--bind custom`, set `gateway.customBindHost` to an IPv4 address. Any address other than `127.0.0.1` or `0.0.0.0` also requires `127.0.0.1` on the same port for same-host clients; startup fails if either listener cannot bind. Wildcard `0.0.0.0` does not add a separate required alias. IPv6-only bring-your-own-host setups need an IPv4 sidecar or proxy in front of the Gateway.
+For `--bind custom`, set `gateway.customBindHost` to an IPv4 address. Unless it is
+`0.0.0.0`, the Gateway also needs `127.0.0.1` on the same port and fails to start
+if either is in use. `lan`, `tailnet`, and `custom` use IPv4 only. An IPv6-only
+host needs an IPv4 proxy in front of the Gateway.
 
 ## Reveal the configured token
 
-Run this on the Gateway host when a client needs the configured shared token:
+Run this on the Gateway host when a client asks for the shared token:
 
 ```bash
 openclaw gateway auth-token --show
 ```
 
-The command resolves `gateway.auth.token`, `OPENCLAW_GATEWAY_TOKEN`, and configured SecretRefs, then prints only the token. It requires an interactive terminal and refuses redirected or piped output so the credential does not silently enter command logs. Treat the terminal output as a secret.
+It prints only the token and needs an interactive terminal; it refuses piped or
+redirected output. Treat the output as a secret. `openclaw config get` always
+hides the token.
 
-If no persistent token is configured, run `openclaw doctor --generate-gateway-token`, restart the Gateway, and then rerun the command. Generic `openclaw config get` output remains redacted, including `--json`.
+If no token is configured, run `openclaw doctor --generate-gateway-token`, restart
+the Gateway, and try again. If Windows PowerShell blocks the command, use
+[`openclaw.cmd`](/platforms/windows#powershell-execution-policy).
+
+<a id="recover-an-unverifiable-state-lock" />
+
+## Wait for a previous container
+
+A new Gateway container waits until the previous one stops or its heartbeat goes
+stale. If the old container still runs, stop it. Do not remove the state lock. See
+[Container restarts and replacements](/gateway/gateway-lock#container-restarts-and-replacements).
+
+## Related
+
+- [`openclaw gateway`](/cli/gateway)
+- [Gateway runbook](/gateway)
+- [Configuration](/gateway/configuration)

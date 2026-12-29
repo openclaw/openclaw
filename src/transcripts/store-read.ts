@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import {
   asSafeIntegerInRange,
   parseDateStringTimestampMs,
@@ -16,30 +15,27 @@ import {
   type TranscriptsListParams,
   type TranscriptsGetParams,
 } from "../../packages/gateway-protocol/src/schema/transcripts.js";
+import {
+  jsonExtractText,
+  jsonArrayFrom,
+  jsonRemoveKey,
+} from "../infra/database-engine/json-values.js";
+import { engineStringPosition } from "../infra/database-engine/scalar.js";
 import { executeSqliteQueryTakeFirstSync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { projectTranscriptSession } from "./read.js";
+import { TranscriptLibraryError } from "./store-errors.js";
+import { transcriptParticipants, transcriptSpeakerRosterRows } from "./store-speakers.js";
 import {
   meetingTranscriptDb,
-  type meetingTranscriptSessionQuery,
+  meetingTranscriptSessionQuery,
   meetingTranscriptUtteranceQuery,
   sessionFromRow,
 } from "./store-sqlite.js";
-import type { TranscriptsSummary } from "./summary.js";
+import type { TranscriptReadEntry, TranscriptReadNotes } from "./store-types.js";
+import type { TranscriptSessionDescriptor, TranscriptsSummary } from "./types.js";
 
-export class TranscriptLibraryError extends Error {
-  constructor(
-    readonly type:
-      | "transcript_invalid_cursor"
-      | "transcript_invalid_filter"
-      | "transcript_session_not_found"
-      | "transcript_result_too_large"
-      | "transcript_export_too_large",
-    message: string,
-    readonly maxBytes?: number,
-  ) {
-    super(message);
-  }
-}
+export { TranscriptLibraryError };
 
 export function cursorScope(values: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -61,9 +57,7 @@ export function decodeCursor(cursor: string | undefined, scope: string): unknown
     if (Array.isArray(value) && value[0] === 1 && value[1] === scope) {
       return value.slice(2);
     }
-  } catch {
-    /* Invalid or cross-query cursors are never used as selectors. */
-  }
+  } catch {}
   throw new TranscriptLibraryError(
     "transcript_invalid_cursor",
     "Invalid transcript cursor; restart pagination with the current filters.",
@@ -83,9 +77,8 @@ function transcriptPageLimit(limit = TRANSCRIPTS_PAGE_DEFAULT, max = TRANSCRIPTS
 export function assertTranscriptByteLimit(
   text: string,
   maxBytes = TRANSCRIPTS_RESULT_MAX_BYTES,
-  exporting = false,
 ): void {
-  assertTranscriptByteCount(Buffer.byteLength(text, "utf8"), maxBytes, exporting);
+  assertTranscriptByteCount(Buffer.byteLength(text, "utf8"), maxBytes);
 }
 
 export function assertTranscriptByteCount(
@@ -107,8 +100,6 @@ export function assertTranscriptByteCount(
 export type TranscriptReadPurpose = "page" | "export" | "legacy";
 
 function byteLimit(purpose: TranscriptReadPurpose) {
-  // The shipped unpaged reader bounded rows and projected text, not raw stored
-  // inputs. Its public result budget is enforced after projection in library.ts.
   return purpose === "legacy"
     ? undefined
     : purpose === "export"
@@ -140,105 +131,99 @@ function boundedText<T extends string | null>(
   if (maxBytes === undefined) {
     return expressionBuilder().parens(value);
   }
-  // CASE pairs the size decision with its payload in one statement. The empty
-  // branch preserves the row; callers reject its byte count before decoding.
   return expressionBuilder().case().when(bytes, "<=", maxBytes).then(value).else("").end();
 }
 
 function readQuery(
+  database: EngineConnection,
   query: ReturnType<typeof meetingTranscriptSessionQuery>,
   purpose: TranscriptReadPurpose = "page",
 ) {
-  return query.select((eb) => {
-    const notes = eb
-      .selectFrom("meeting_transcript_summaries as notes")
-      .whereRef("notes.session_id", "=", "meeting_transcript_sessions.session_id")
-      .whereRef("notes.session_started_at", "=", "meeting_transcript_sessions.started_at");
-    const overview = notes
-      .select((n) =>
-        n
-          .fn<string | null>("json_extract", [n.ref("notes.summary_json"), n.val("$.overview")])
-          .as("overview"),
-      )
-      .$asScalar();
-    const summarySource = notes
-      .select((n) =>
-        n
-          .fn<string | null>("json_extract", [n.ref("notes.summary_json"), n.val("$.source")])
-          .as("source"),
-      )
-      .$asScalar();
-    const utterances = eb
-      .selectFrom("meeting_transcript_utterances as u")
-      .whereRef("u.session_id", "=", "meeting_transcript_sessions.session_id")
-      .whereRef("u.session_started_at", "=", "meeting_transcript_sessions.started_at");
-    // Group and order in SQLite. The aggregate is byte-checked in this statement
-    // before any participant strings cross into JavaScript.
-    const speakers = utterances
-      .select("u.speaker_label")
-      .where("u.speaker_label", "is not", null)
-      .where("u.speaker_label", "!=", "")
-      .groupBy("u.speaker_label")
-      .orderBy((u) => u.fn.min("u.sequence"), "asc");
-    const participants = eb
-      .selectFrom(speakers.as("speakers"))
-      .select((s) =>
-        s.fn<string>("json_group_array", [s.ref("speakers.speaker_label")]).as("participants"),
-      )
-      .$asScalar();
-    const lastAt = eb
-      .selectFrom("meeting_transcript_utterances as u")
-      .select((u) => u.fn.coalesce("u.ended_at", "u.started_at").as("at"))
-      .whereRef("u.session_id", "=", "meeting_transcript_sessions.session_id")
-      .whereRef("u.session_started_at", "=", "meeting_transcript_sessions.started_at")
-      .orderBy("u.sequence", "desc")
-      .limit(1)
-      .$asScalar();
-    const identityBytes = textBytes(eb.ref("session_id"), eb.ref("started_at"), eb.ref("selector"));
-    const bytes = textBytes(
-      eb.ref("session_id"),
-      eb.ref("started_at"),
-      eb.ref("selector"),
-      eb.ref("source_json"),
-      eb.ref("metadata_json"),
-      eb.ref("title"),
-      eb.ref("stopped_at"),
-      lastAt,
-      overview,
-      summarySource,
-      participants,
+  const eb = expressionBuilder(query);
+  const notes = eb
+    .selectFrom("meeting_transcript_summaries as notes")
+    .whereRef("notes.session_id", "=", "meeting_transcript_sessions.session_id")
+    .whereRef("notes.session_started_at", "=", "meeting_transcript_sessions.started_at");
+  const overview = notes.select("notes.overview").$asScalar();
+  const summarySource = notes
+    .select((n) => jsonExtractText(database, n.ref("notes.summary_json"), "source").as("source"))
+    .$asScalar();
+  const utterances = meetingTranscriptDb(database)
+    .selectFrom("meeting_transcript_utterances")
+    .where(
+      "meeting_transcript_utterances.session_id",
+      "=",
+      eb.ref("meeting_transcript_sessions.session_id"),
+    )
+    .where(
+      "meeting_transcript_utterances.session_started_at",
+      "=",
+      eb.ref("meeting_transcript_sessions.started_at"),
     );
-    const maxBytes = byteLimit(purpose);
-    return [
+  const speakers = transcriptSpeakerRosterRows(database, utterances);
+  const participants = jsonArrayFrom(database, speakers, ["first_sequence"]).$castTo<string>();
+  const lastAt = utterances
+    .select((u) => u.fn.coalesce("ended_at", "started_at").as("at"))
+    .orderBy("sequence", "desc")
+    .limit(1)
+    .$asScalar();
+  const identityBytes = textBytes(eb.ref("session_id"), eb.ref("started_at"), eb.ref("selector"));
+  const bytes = textBytes(
+    eb.ref("session_id"),
+    eb.ref("started_at"),
+    eb.ref("selector"),
+    eb.ref("source_json"),
+    eb.ref("metadata_json"),
+    eb.ref("title"),
+    eb.ref("stopped_at"),
+    lastAt,
+    overview,
+    summarySource,
+    participants,
+  );
+  const maxBytes = byteLimit(purpose);
+  const columns = (payloadBytes: Expression<number>) =>
+    [
       boundedText(eb.ref("session_id"), identityBytes, maxBytes).as("session_id"),
       boundedText(eb.ref("started_at"), identityBytes, maxBytes).as("started_at"),
       boundedText(eb.ref("selector"), identityBytes, maxBytes).as("selector"),
-      boundedText(eb.ref("source_json"), bytes, maxBytes).as("source_json"),
-      boundedText(eb.ref("metadata_json"), bytes, maxBytes).as("metadata_json"),
-      boundedText(eb.ref("title"), bytes, maxBytes).as("title"),
-      boundedText(eb.ref("stopped_at"), bytes, maxBytes).as("stopped_at"),
-      boundedText(lastAt, bytes, maxBytes).as("last_utterance_at"),
-      boundedText(overview, bytes, maxBytes).as("overview"),
-      boundedText(summarySource, bytes, maxBytes).as("summary_source"),
-      boundedText(participants, bytes, maxBytes).as("participants_json"),
-      bytes.as("payload_bytes"),
+      boundedText(eb.ref("source_json"), payloadBytes, maxBytes).as("source_json"),
+      boundedText(eb.ref("metadata_json"), payloadBytes, maxBytes).as("metadata_json"),
+      boundedText(eb.ref("title"), payloadBytes, maxBytes).as("title"),
+      boundedText(eb.ref("stopped_at"), payloadBytes, maxBytes).as("stopped_at"),
+      boundedText(lastAt, payloadBytes, maxBytes).as("last_utterance_at"),
+      boundedText(overview, payloadBytes, maxBytes).as("overview"),
+      boundedText(summarySource, payloadBytes, maxBytes).as("summary_source"),
+      boundedText(participants, payloadBytes, maxBytes).as("participants_json"),
+      eb.parens(payloadBytes).as("payload_bytes"),
       identityBytes.as("identity_bytes"),
       utterances
         .select((u) => u.fn.countAll<number>().as("count"))
         .$asScalar()
         .as("utterance_count"),
       "updated_at_ms",
-      eb
-        .exists(
-          eb
-            .selectFrom("meeting_transcript_summaries as summary")
-            .select("summary.session_id")
-            .whereRef("summary.session_id", "=", "meeting_transcript_sessions.session_id")
-            .whereRef("summary.session_started_at", "=", "meeting_transcript_sessions.started_at"),
-        )
-        .as("has_summary"),
-    ];
-  });
+      eb.exists(notes.select("notes.session_id")).as("has_summary"),
+    ] as const;
+  if (maxBytes === undefined) {
+    return query.select(columns(bytes));
+  }
+  const measured = meetingTranscriptDb(database)
+    .with(
+      (cte) => cte("read_sizes").materialized(),
+      () =>
+        query.select([
+          "session_id as read_session_id",
+          "started_at as read_started_at",
+          bytes.as("payload_bytes"),
+        ]),
+    )
+    .selectFrom("read_sizes")
+    .innerJoin("meeting_transcript_sessions", (join) =>
+      join
+        .onRef("meeting_transcript_sessions.session_id", "=", "read_sizes.read_session_id")
+        .onRef("meeting_transcript_sessions.started_at", "=", "read_sizes.read_started_at"),
+    );
+  return measured.select((sizes) => columns(sizes.ref("read_sizes.payload_bytes")));
 }
 
 type TranscriptReadRow = Awaited<
@@ -248,7 +233,7 @@ type TranscriptReadRow = Awaited<
 function transcriptReadEntryFromRow(
   row: TranscriptReadRow,
   purpose: TranscriptReadPurpose = "page",
-) {
+): TranscriptReadEntry {
   assertReadBytes(row.payload_bytes, purpose);
   const session = sessionFromRow(row);
   const summarySource: TranscriptsSummary["source"] | undefined =
@@ -257,12 +242,10 @@ function transcriptReadEntryFromRow(
       : undefined;
   return {
     session,
-    // Doctor owns historical selector repair; reads return the handle that actually resolves.
     selector: row.selector,
     hasSummary: Boolean(row.has_summary),
     utteranceCount: row.utterance_count,
-    // SAFETY: readQuery aggregates only non-null STRICT TEXT speaker labels into a JSON array.
-    participants: JSON.parse(row.participants_json ?? "[]") as string[],
+    participants: transcriptParticipants(row.participants_json),
     overview: typeof row.overview === "string" ? row.overview : undefined,
     summarySource,
     updatedAt: new Date(row.updated_at_ms).toISOString(),
@@ -270,45 +253,18 @@ function transcriptReadEntryFromRow(
   };
 }
 
-export type TranscriptReadEntry = ReturnType<typeof transcriptReadEntryFromRow>;
 export type TranscriptReadOptions = Omit<TranscriptsListParams, "cursor"> & {
   after?: { startedAt: string; sessionId: string };
   offset?: number;
   session?: Pick<TranscriptSessionDescriptor, "sessionId" | "startedAt">;
 };
 
-const dateReaders = new WeakSet<DatabaseSync>();
-
-function registerTranscriptDateReader(database: DatabaseSync): void {
-  if (dateReaders.has(database)) {
-    return;
-  }
-  // Canonical database reopen creates a new handle. Date parsing is not
-  // deterministic because timezone-free strings depend on the process timezone.
-  database.function(
-    "openclaw_transcript_date_ms",
-    (value) => parseDateStringTimestampMs(value) ?? null,
-  );
-  dateReaders.add(database);
-}
-
-function transcriptStartTime(startedAt: Expression<string>) {
-  const eb = expressionBuilder();
-  // Bound the native-to-JavaScript argument before invoking the parser.
-  return eb
-    .case()
-    .when(eb.fn<number>("octet_length", [startedAt]), "<=", TRANSCRIPTS_RESULT_MAX_BYTES)
-    .then(eb.fn<number | null>("openclaw_transcript_date_ms", [startedAt]))
-    .end();
-}
-
-/** Chronological key selection scans candidates; filters never turn into ownership. */
-export function* iterateTranscriptReadEntries(
-  database: DatabaseSync,
+function readTranscriptPage<Entry>(
+  database: EngineConnection,
   options: TranscriptReadOptions,
-): Generator<TranscriptReadEntry, boolean> {
+  project: (entry: TranscriptReadEntry) => Entry,
+): TranscriptReadPage<Entry> {
   const limit = transcriptPageLimit(options.limit, TRANSCRIPTS_LIST_MAX);
-  registerTranscriptDateReader(database);
   let query = meetingTranscriptDb(database).selectFrom("meeting_transcript_sessions");
   if (options.session) {
     query = query
@@ -322,58 +278,57 @@ export function* iterateTranscriptReadEntries(
     query = query.where("provider_id", "=", options.providerId);
   }
   if (options.accountId) {
-    const accountId = options.accountId;
-    query = query.where((eb) =>
-      eb(
-        eb.fn<string>("json_extract", [eb.ref("source_json"), eb.val("$.accountId")]),
-        "=",
-        accountId,
-      ),
-    );
+    query = query.where("source_account_id", "=", options.accountId);
   }
   if (options.agentId) {
-    const agentId = options.agentId;
-    query = query.where((eb) =>
-      eb(
-        eb.fn<string>("json_extract", [eb.ref("metadata_json"), eb.val("$.agentId")]),
-        "=",
-        agentId,
-      ),
-    );
+    query = query.where("metadata_agent_id", "=", options.agentId);
   }
   if (options.startedAfter) {
     const startedAfter = parseDateStringTimestampMs(options.startedAfter) ?? null;
-    query = query.where((eb) => eb(transcriptStartTime(eb.ref("started_at")), ">=", startedAfter));
+    query = query.where("started_at_ms", ">=", startedAfter);
   }
   if (options.startedBefore) {
     const startedBefore = parseDateStringTimestampMs(options.startedBefore) ?? null;
-    query = query.where((eb) => eb(transcriptStartTime(eb.ref("started_at")), "<", startedBefore));
+    query = query.where("started_at_ms", "<", startedBefore);
   }
   if (options.after) {
     const after = options.after;
-    const afterTime = parseDateStringTimestampMs(after.startedAt);
+    const cursor = executeSqliteQueryTakeFirstSync(
+      database,
+      meetingTranscriptSessionQuery(database, after).select("started_at_ms"),
+    );
+    if (!cursor) {
+      throw new TranscriptLibraryError(
+        "transcript_invalid_cursor",
+        "Transcript cursor session no longer exists; restart pagination.",
+      );
+    }
+    const afterTime = cursor.started_at_ms;
     query = query.where((eb) => {
-      const time = transcriptStartTime(eb.ref("started_at"));
       const afterIdentity = eb(
         eb.refTuple("session_id", "started_at"),
         ">",
         eb.tuple(after.sessionId, after.startedAt),
       );
-      return afterTime === undefined
-        ? eb.and([eb(time, "is", null), afterIdentity])
+      return afterTime === null
+        ? eb.and([eb("started_at_ms", "is", null), afterIdentity])
         : eb.or([
-            eb(time, "<", afterTime),
-            eb(time, "is", null),
-            eb.and([eb(time, "=", afterTime), afterIdentity]),
+            eb("started_at_ms", "<", afterTime),
+            eb("started_at_ms", "is", null),
+            eb.and([eb("started_at_ms", "=", afterTime), afterIdentity]),
           ]);
     });
   }
   if (options.query) {
     const search = options.query;
     query = query.where((eb) => {
-      const matches = (field: Expression<unknown>): Expression<SqlBool> =>
+      const matches = (field: Expression<string | null>): Expression<SqlBool> =>
         eb(
-          eb.fn<number>("instr", [eb.fn("lower", [field]), eb.fn("lower", [eb.val(search)])]),
+          engineStringPosition(
+            database,
+            eb.fn<string | null>("lower", [field]),
+            eb.fn<string>("lower", [eb.val(search)]),
+          ),
           ">",
           0,
         );
@@ -381,11 +336,11 @@ export function* iterateTranscriptReadEntries(
         eb.ref("title"),
         eb.ref("session_id"),
         eb.ref("provider_id"),
-        // Raw meeting URLs can contain credentials or tokens hidden by the public
-        // projection. Search must not expose those values through result membership.
-        ...["accountId", "guildId", "channelId", "threadTs", "fileId"].map((key) =>
-          eb.fn<string>("json_extract", [eb.ref("source_json"), eb.val(`$.${key}`)]),
-        ),
+        eb.ref("source_account_id"),
+        eb.ref("source_guild_id"),
+        eb.ref("source_channel_id"),
+        eb.ref("source_thread_ts"),
+        eb.ref("source_file_id"),
       ];
       return eb.or([
         ...fields.map(matches),
@@ -398,12 +353,7 @@ export function* iterateTranscriptReadEntries(
             .where((notes) =>
               notes.or([
                 matches(notes.ref("notes.markdown")),
-                matches(
-                  notes.fn<string | null>("json_extract", [
-                    notes.ref("notes.summary_json"),
-                    notes.val("$.overview"),
-                  ]),
-                ),
+                matches(notes.ref("notes.overview")),
               ]),
             ),
         ),
@@ -420,15 +370,14 @@ export function* iterateTranscriptReadEntries(
   }
   const keys = query
     .select(["session_id", "started_at"])
-    .orderBy((eb) => transcriptStartTime(eb.ref("started_at")), "desc")
+    .orderBy("started_at_ms", (order) => order.desc().nullsLast())
     .orderBy("session_id", "asc")
     .orderBy("started_at", "asc")
     .limit(limit + 1);
-  // Select identities before projecting notes and participants, so the scan
-  // evaluates expensive payloads only for this page and its lookahead.
   const rows = iterateSqliteQuerySync(
     database,
     readQuery(
+      database,
       meetingTranscriptDb(database)
         .selectFrom("meeting_transcript_sessions")
         .where((eb) =>
@@ -439,33 +388,33 @@ export function* iterateTranscriptReadEntries(
           ),
         ),
     )
-      .orderBy(
-        (eb) => transcriptStartTime(eb.ref("meeting_transcript_sessions.started_at")),
-        "desc",
-      )
+      .orderBy("meeting_transcript_sessions.started_at_ms", (order) => order.desc().nullsLast())
       .orderBy("meeting_transcript_sessions.session_id", "asc")
       .orderBy("meeting_transcript_sessions.started_at", "asc"),
   );
-  let count = 0;
+  const entries: Entry[] = [];
+  let bytes = 0;
   for (const row of rows) {
-    // Lookahead establishes presence only, even when its payload exceeds the cap.
-    if (count++ === limit) {
-      return true;
+    if (entries.length === limit) {
+      return { entries, hasMore: true };
     }
-    yield transcriptReadEntryFromRow(row);
+    const entry = project(transcriptReadEntryFromRow(row));
+    bytes += Buffer.byteLength(JSON.stringify(entry), "utf8");
+    assertTranscriptByteCount(bytes);
+    entries.push(entry);
   }
-  return false;
+  return { entries, hasMore: false };
 }
 
-/** Selectors are unique; identity and payload bounds remain in the same SQLite statement. */
 export function readTranscriptEntry(
-  database: DatabaseSync,
+  database: EngineConnection,
   selector: string,
   purpose: TranscriptReadPurpose = "page",
 ) {
   const row = executeSqliteQueryTakeFirstSync(
     database,
     readQuery(
+      database,
       meetingTranscriptDb(database)
         .selectFrom("meeting_transcript_sessions")
         .where("selector", "=", selector),
@@ -479,35 +428,41 @@ export function readTranscriptEntry(
   return row.selector === selector ? transcriptReadEntryFromRow(row, purpose) : undefined;
 }
 
-export function readLatestTranscriptEntry(database: DatabaseSync) {
+export function readLatestTranscriptEntry(database: EngineConnection) {
   const row = executeSqliteQueryTakeFirstSync(
     database,
-    readQuery(meetingTranscriptDb(database).selectFrom("meeting_transcript_sessions"))
-      .where("next_utterance_seq", ">", 0)
-      .orderBy("updated_at_ms", "desc")
-      .orderBy("meeting_transcript_sessions.started_at", "desc")
-      .orderBy("meeting_transcript_sessions.session_id", "asc")
-      .limit(1),
+    readQuery(
+      database,
+      meetingTranscriptDb(database)
+        .selectFrom("meeting_transcript_sessions")
+        .where("next_utterance_seq", ">", 0)
+        .orderBy("updated_at_ms", "desc")
+        .orderBy("meeting_transcript_sessions.started_at", "desc")
+        .orderBy("meeting_transcript_sessions.session_id", "asc")
+        .limit(1),
+    ),
   );
   return row ? transcriptReadEntryFromRow(row) : undefined;
 }
 
-export function queryTranscriptReadEntries(database: DatabaseSync, options: TranscriptReadOptions) {
-  const entries: TranscriptReadEntry[] = [];
-  let bytes = 0;
-  for (const entry of iterateTranscriptReadEntries(database, options)) {
-    // Reads need attribution, while provider authorization uses the unchanged source.
-    const agentId = entry.session.metadata?.agentId;
-    entry.session.metadata = typeof agentId === "string" ? { agentId } : undefined;
-    bytes += Buffer.byteLength(JSON.stringify(entry), "utf8");
-    assertTranscriptByteCount(bytes);
-    entries.push(entry);
-  }
-  return entries;
+export type TranscriptReadPage<Entry> = { entries: Entry[]; hasMore: boolean };
+export type TranscriptLibraryPage = TranscriptReadPage<ReturnType<typeof projectTranscriptSession>>;
+
+export function queryTranscriptReadEntries(
+  database: EngineConnection,
+  options: TranscriptReadOptions & { projection?: "public" },
+) {
+  return options.projection === "public"
+    ? readTranscriptPage(database, options, projectTranscriptSession)
+    : readTranscriptPage(database, options, (entry) => {
+        const agentId = entry.session.metadata?.agentId;
+        entry.session.metadata = typeof agentId === "string" ? { agentId } : undefined;
+        return entry;
+      });
 }
 
 function utteranceQuery(
-  database: DatabaseSync,
+  database: EngineConnection,
   session: TranscriptSessionDescriptor,
   purpose: TranscriptReadPurpose,
 ) {
@@ -552,7 +507,7 @@ function transcriptReadUtteranceFromRow(
 }
 
 function readTranscriptUtterancePage(
-  database: DatabaseSync,
+  database: EngineConnection,
   session: TranscriptSessionDescriptor,
   options: { limit?: number; after?: number; query?: string },
   purpose: "page" | "legacy" = "page",
@@ -567,10 +522,11 @@ function readTranscriptUtterancePage(
     const search = options.query;
     query = query.where((eb) =>
       eb(
-        eb.fn<number>("instr", [
-          eb.fn("lower", [eb.ref("text")]),
-          eb.fn("lower", [eb.val(search)]),
-        ]),
+        engineStringPosition(
+          database,
+          eb.fn<string>("lower", [eb.ref("text")]),
+          eb.fn<string>("lower", [eb.val(search)]),
+        ),
         ">",
         0,
       ),
@@ -593,21 +549,17 @@ function readTranscriptUtterancePage(
   return { utterances: recent ? utterances.toReversed() : utterances, hasMore: false };
 }
 
-/** Omit the duplicated transcript inside SQLite before materializing the stored summary. */
 export function readStoredTranscriptNotes(
-  database: DatabaseSync,
-  session: TranscriptSessionDescriptor,
+  database: EngineConnection,
+  session: Pick<TranscriptSessionDescriptor, "sessionId" | "startedAt">,
   purpose: TranscriptReadPurpose = "page",
-): { summary?: Omit<TranscriptsSummary, "transcript">; markdown?: string } {
+): TranscriptReadNotes {
   const row = executeSqliteQueryTakeFirstSync(
     database,
     meetingTranscriptDb(database)
       .selectFrom("meeting_transcript_summaries")
       .select((eb) => {
-        const summary = eb.fn<string | null>("json_remove", [
-          eb.ref("summary_json"),
-          eb.val("$.transcript"),
-        ]);
+        const summary = jsonRemoveKey(database, eb.ref("summary_json"), "transcript");
         const bytes = textBytes(summary, eb.ref("markdown"));
         return [
           boundedText(summary, bytes, byteLimit(purpose)).as("summary"),
@@ -633,22 +585,8 @@ export function readStoredTranscriptNotes(
   };
 }
 
-/** Iterate canonical rows for downloads without materializing export files or an unbounded array. */
-function* iterateTranscriptUtterances(
-  database: DatabaseSync,
-  session: TranscriptSessionDescriptor,
-): Generator<TranscriptUtterance> {
-  for (const row of iterateSqliteQuerySync(
-    database,
-    utteranceQuery(database, session, "export").orderBy("sequence", "asc"),
-  )) {
-    assertTranscriptByteCount(row.payload_bytes, TRANSCRIPTS_EXPORT_MAX_BYTES, true);
-    yield transcriptReadUtteranceFromRow(row);
-  }
-}
-
 function requireTranscriptReadEntry(
-  database: DatabaseSync,
+  database: EngineConnection,
   selector: string,
   purpose: TranscriptReadPurpose,
 ) {
@@ -662,7 +600,10 @@ function requireTranscriptReadEntry(
   return entry;
 }
 
-export function readTranscriptLibraryEntry(database: DatabaseSync, params: TranscriptsGetParams) {
+export function readTranscriptLibraryEntry(
+  database: EngineConnection,
+  params: TranscriptsGetParams,
+) {
   const purpose: "legacy" | "page" =
     params.limit === undefined && params.cursor === undefined && params.query === undefined
       ? "legacy"
@@ -695,12 +636,18 @@ export type TranscriptExportRead = {
 };
 
 export function* iterateTranscriptExport(
-  database: DatabaseSync,
+  database: EngineConnection,
   selector: string,
   includeNotes: boolean,
 ): Generator<TranscriptUtterance, TranscriptExportRead> {
   const entry = requireTranscriptReadEntry(database, selector, "export");
-  yield* iterateTranscriptUtterances(database, entry.session);
+  for (const row of iterateSqliteQuerySync(
+    database,
+    utteranceQuery(database, entry.session, "export").orderBy("sequence", "asc"),
+  )) {
+    assertTranscriptByteCount(row.payload_bytes, TRANSCRIPTS_EXPORT_MAX_BYTES, true);
+    yield transcriptReadUtteranceFromRow(row);
+  }
   const notes = includeNotes
     ? readStoredTranscriptNotes(database, entry.session, "export")
     : undefined;

@@ -1,6 +1,16 @@
+import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import type { OAuthRenewal } from "./auth-profiles/oauth-shared.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
-import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
+import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
+import {
+  capturePreparedModelRuntimeRefreshError,
+  isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeInputSupersededError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "./prepared-model-runtime.errors.js";
+import { retirePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
 import {
   normalizeOptionalDir,
   normalizePreparedModelRuntimeInput,
@@ -18,11 +28,17 @@ export type PreparedModelRuntimeAuthMutation = {
   agentDir?: string;
   affectsInheritedStores: boolean;
   profileSetChanged: boolean;
+  availabilityOnly?: boolean;
+  oauthRenewal?: OAuthRenewal;
 };
 
 type PreparedModelRuntimeAuthTransaction = {
   adoptedBy?: PreparedModelRuntimeReplacementGateId;
-  ownerGates: Map<PreparedModelRuntimeOwner, Deferred<PreparedModelRuntimeSnapshot>>;
+  publishedOwners: Set<PreparedModelRuntimeOwner>;
+  ownerGates: Map<
+    PreparedModelRuntimeOwner,
+    Deferred<PreparedModelRuntimeSnapshot> & { retries?: number }
+  >;
   publicationQueued: boolean;
   profileSetChanged: boolean;
 };
@@ -30,8 +46,6 @@ type PreparedModelRuntimeAuthTransaction = {
 function partitionAuthMutationOwners(
   mutations: readonly (readonly PreparedModelRuntimeOwner[])[],
 ): PreparedModelRuntimeOwner[][] {
-  // Overlapping owner identities share one atomic failure boundary. Independent components
-  // retain FIFO order so one scoped credential failure cannot poison an unrelated owner.
   const components: Set<PreparedModelRuntimeOwner>[] = [];
   for (const invalidatedOwners of mutations) {
     const target = new Set(invalidatedOwners);
@@ -54,6 +68,11 @@ function partitionAuthMutationOwners(
 export class PreparedModelRuntimeAuthPublicationOwner {
   readonly #events: (readonly PreparedModelRuntimeOwner[])[] = [];
   #transaction: PreparedModelRuntimeAuthTransaction | undefined;
+  #drainTail: Promise<void> = Promise.resolve();
+
+  get hasPendingPublication(): boolean {
+    return this.#transaction !== undefined;
+  }
 
   enqueue(
     invalidatedOwners: readonly PreparedModelRuntimeOwner[],
@@ -63,6 +82,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     const transaction =
       this.#transaction ??
       (this.#transaction = {
+        publishedOwners: new Set(),
         ownerGates: new Map(),
         publicationQueued: false,
         profileSetChanged: false,
@@ -118,6 +138,12 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     return transaction;
   }
 
+  releaseAdopted(gateId: PreparedModelRuntimeReplacementGateId): void {
+    if (this.#transaction?.adoptedBy === gateId) {
+      this.#transaction.adoptedBy = undefined;
+    }
+  }
+
   resolve(
     transaction: PreparedModelRuntimeAuthTransaction,
     owners: Map<string, PreparedModelRuntimeOwner>,
@@ -125,19 +151,16 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     if (this.#transaction !== transaction) {
       return false;
     }
-    if (transaction.adoptedBy) {
-      this.#transaction = undefined;
-    } else if (transaction.ownerGates.size === 0) {
-      this.#transaction = undefined;
-      return true;
-    } else {
+    if (!transaction.adoptedBy && transaction.ownerGates.size > 0) {
       return false;
     }
+    this.#transaction = undefined;
     this.clearOwnerGates(transaction);
     for (const [owner, gate] of transaction.ownerGates) {
       const published =
         owners.get(ownerKey(owner.input)) ?? resolveConfiguredOwner(owners, owner.input);
       if (published?.snapshot && !published.needsRefresh && !published.pending) {
+        transaction.publishedOwners.add(published);
         gate.resolve(published.snapshot);
       } else {
         gate.reject(
@@ -164,21 +187,26 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       const gate = transaction.ownerGates.get(owner);
       return gate && !queuedOwners.has(owner) ? [{ owner, gate }] : [];
     });
-    const completed = unsettled.flatMap(({ owner, gate }) =>
-      owner.pending === gate.promise &&
-      owners.get(ownerKey(owner.input)) === owner &&
-      owner.snapshot &&
-      !owner.needsRefresh
-        ? [{ owner, gate, snapshot: owner.snapshot }]
-        : [],
-    );
-    // Dispatch projection must become visible before exact-gate waiters resume.
-    for (const { owner } of completed) {
-      owner.pending = undefined;
+    const completed = unsettled.flatMap(({ owner, gate }) => {
+      const published =
+        owners.get(ownerKey(owner.input)) ?? resolveConfiguredOwner(owners, owner.input);
+      return published?.snapshot &&
+        !published.needsRefresh &&
+        (!published.pending || published.pending === gate.promise)
+        ? [{ owner, gate, published, snapshot: published.snapshot }]
+        : [];
+    });
+    for (const { owner, gate, published } of completed) {
+      if (owner.pending === gate.promise) {
+        owner.pending = undefined;
+      }
+      if (published.pending === gate.promise) {
+        published.pending = undefined;
+      }
     }
     try {
       if (completed.length > 0) {
-        publishOwners(completed.map(({ owner }) => owner));
+        publishOwners(completed.map(({ published }) => published));
       }
     } catch (error) {
       for (const { owner, gate } of completed) {
@@ -188,7 +216,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       }
       throw error;
     }
-    for (const { owner, gate, snapshot } of completed) {
+    for (const { owner, gate, published, snapshot } of completed) {
+      transaction.publishedOwners.add(published);
       transaction.ownerGates.delete(owner);
       gate.resolve(snapshot);
     }
@@ -220,43 +249,146 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   async drain(params: {
     owners: Map<string, PreparedModelRuntimeOwner>;
     publish: (
-      entries: Array<{
-        owner: PreparedModelRuntimeOwner;
-        input: PreparedModelRuntimeOwner["input"];
-      }>,
+      owners: PreparedModelRuntimeOwner[],
       includeCredentialProviders: boolean,
+      reusePluginGenerations: boolean,
+      isBuildCurrent: (isCurrent: () => boolean) => boolean,
     ) => Promise<void>;
     publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void;
     commit?: () => void;
     onOwnerFailure?: (error: unknown) => void;
   }): Promise<void> {
+    const pending = this.#drainTail.then(() => this.drainNow(params));
+    this.#drainTail = pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    await pending;
+  }
+
+  private async drainNow(
+    params: Parameters<PreparedModelRuntimeAuthPublicationOwner["drain"]>[0],
+  ): Promise<void> {
     while (this.#events.length > 0) {
       const components = partitionAuthMutationOwners(this.#events.splice(0));
       for (const componentOwners of components) {
-        const entries = componentOwners.flatMap((owner) =>
-          params.owners.get(ownerKey(owner.input)) === owner ? [{ owner, input: owner.input }] : [],
+        const owners = componentOwners.filter(
+          (owner) => params.owners.get(ownerKey(owner.input)) === owner,
         );
+        const reusedOwners = new Set(
+          owners.filter((owner) => owner.pluginGeneration !== undefined),
+        );
+        const gates = owners.flatMap((owner) => this.#transaction?.ownerGates.get(owner) ?? []);
+        const retries = Math.max(0, ...gates.map((gate) => gate.retries ?? 0));
+        const retrying = retries > 0;
+        for (const gate of gates) {
+          gate.retries = retries;
+        }
+        const hasQueuedUpdate = () =>
+          this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
         try {
-          if (entries.length > 0) {
-            await params.publish(entries, this.#transaction?.profileSetChanged === true);
+          if (owners.length > 0) {
+            const publish = async () => {
+              try {
+                await params.publish(
+                  owners,
+                  this.#transaction?.profileSetChanged === true,
+                  !retrying,
+                  (isCurrent) => isCurrent() && !hasQueuedUpdate(),
+                );
+              } catch (error) {
+                const transaction = this.#transaction;
+                if (
+                  !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
+                  !transaction ||
+                  transaction.adoptedBy
+                ) {
+                  throw error;
+                }
+                const authGates = new Set(
+                  [...transaction.ownerGates.values()].map((gate) => gate.promise),
+                );
+                const replacements = componentOwners.flatMap((owner) => {
+                  const published =
+                    params.owners.get(ownerKey(owner.input)) ??
+                    resolveConfiguredOwner(params.owners, owner.input);
+                  const gate = transaction.ownerGates.get(owner);
+                  if (!published || !gate) {
+                    return [];
+                  }
+                  if (published.pending && !authGates.has(published.pending)) {
+                    return [published.pending];
+                  }
+                  return published.snapshot && !published.needsRefresh
+                    ? [Promise.resolve(published.snapshot)]
+                    : [];
+                });
+                if (replacements.length !== componentOwners.length) {
+                  throw error;
+                }
+                await Promise.all(replacements);
+              }
+            };
+            await (retrying
+              ? runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+                  runOutsidePluginRuntimeGenerationScope(publish),
+                )
+              : publish());
           }
           const transaction = this.#transaction;
           if (transaction) {
             this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
           }
         } catch (error) {
-          if (this.#transaction?.adoptedBy) {
-            // The replacement transaction exclusively settles adopted gates from its own result.
+          const adopted = this.#transaction?.adoptedBy;
+          if (
+            (adopted
+              ? error instanceof PreparedModelRuntimePublicationSupersededError
+              : error instanceof PreparedModelRuntimeInputSupersededError) &&
+            hasQueuedUpdate()
+          ) {
+            this.#events.push(componentOwners);
+            continue;
+          }
+          if (adopted) {
             throw error;
           }
           const transaction = this.#transaction;
-          if (transaction && this.rejectComponentOwners(transaction, componentOwners, error) > 0) {
-            params.onOwnerFailure?.(error);
+          const currentOwners = owners.filter(
+            (owner) =>
+              owner.pending !== undefined &&
+              params.owners.get(ownerKey(owner.input)) === owner &&
+              transaction?.ownerGates.get(owner)?.promise === owner.pending,
+          );
+          const superseded = error instanceof PreparedModelRuntimePublicationSupersededError;
+          if (
+            transaction &&
+            retries < (superseded ? 2 : 1) &&
+            isPreparedModelRuntimePluginLifecycleFailure(error) &&
+            currentOwners.some((owner) => superseded || reusedOwners.has(owner))
+          ) {
+            for (const owner of currentOwners) {
+              transaction.ownerGates.get(owner)!.retries = retries + 1;
+            }
+            this.#events.push(componentOwners);
+            continue;
+          }
+          const Failure = superseded ? PreparedModelRuntimePublicationSupersededError : Error;
+          const failure = retrying
+            ? new Failure(
+                `Auth-triggered model runtime refresh failed after ${retries} fresh-generation ${retries === 1 ? "retry" : "retries"}: ${toStringifiedError(error).message}${superseded ? "; retry the request" : ""}`,
+                { cause: error },
+              )
+            : error;
+          if (
+            transaction &&
+            this.rejectComponentOwners(transaction, componentOwners, failure, true) > 0
+          ) {
+            params.onOwnerFailure?.(failure);
           }
         }
       }
     }
-    // The queue check and commit share one synchronous section so no mutation can be orphaned.
     params.commit?.();
   }
 
@@ -279,6 +411,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     transaction: PreparedModelRuntimeAuthTransaction,
     componentOwners: readonly PreparedModelRuntimeOwner[],
     error: unknown,
+    recordRefreshError = false,
   ): number {
     const queuedOwners = new Set(this.#events.flat());
     let rejected = 0;
@@ -292,6 +425,18 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       }
       if (owner.pending === gate.promise) {
         owner.pending = undefined;
+        if (recordRefreshError) {
+          owner.refreshError = capturePreparedModelRuntimeRefreshError(error);
+          owner.needsRefresh = true;
+          if (owner.provenance === "configured") {
+            owner.catalogRecovery ??= {
+              error: owner.refreshError,
+              scheduledAttempted: false,
+              retryAfter: 0,
+            };
+            owner.catalogRecovery.error = owner.refreshError;
+          }
+        }
       }
       transaction.ownerGates.delete(owner);
       gate.reject(error);
@@ -301,36 +446,59 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   }
 }
 
+export function isPreparedModelRuntimeOwnerAffectedByAuthMutation(
+  owner: PreparedModelRuntimeOwner,
+  event: PreparedModelRuntimeAuthMutation,
+): boolean {
+  const agentDir = normalizeOptionalDir(event.agentDir);
+  if (
+    !event.affectsInheritedStores &&
+    owner.input.agentDir !== agentDir &&
+    owner.input.inheritedAuthDir !== agentDir
+  ) {
+    return false;
+  }
+  return !(
+    !owner.snapshot &&
+    owner.buildCompletion &&
+    !owner.authCaptureStarted &&
+    !owner.refreshError &&
+    owner.input.inheritedAuthDir ===
+      normalizeOptionalDir(resolveLegacyInheritedAuthDir(owner.input.config, owner.input.env))
+  );
+}
+
 export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
   owners: Map<string, PreparedModelRuntimeOwner>,
-  normalizedEvent: PreparedModelRuntimeAuthMutation,
+  event: PreparedModelRuntimeAuthMutation,
 ): {
   invalidatedOwners: PreparedModelRuntimeOwner[];
   invalidatedConfiguredAgentIds: Set<string>;
 } {
-  const staleError = new Error("prepared model runtime owner is stale after auth mutation");
+  if (event.availabilityOnly) {
+    return { invalidatedOwners: [], invalidatedConfiguredAgentIds: new Set() };
+  }
+  const staleError = capturePreparedModelRuntimeRefreshError(
+    new Error("prepared model runtime owner is stale after auth mutation"),
+  );
   const invalidatedOwners: PreparedModelRuntimeOwner[] = [];
   const invalidatedConfiguredAgentIds = new Set<string>();
   for (const owner of owners.values()) {
-    if (
-      !normalizedEvent.affectsInheritedStores &&
-      owner.input.agentDir !== normalizedEvent.agentDir &&
-      owner.input.inheritedAuthDir !== normalizedEvent.agentDir
-    ) {
+    if (!isPreparedModelRuntimeOwnerAffectedByAuthMutation(owner, event)) {
       continue;
     }
     invalidatedOwners.push(owner);
     owner.generation += 1;
+    retirePreparedModelRuntimeGeneration(owner);
     owner.needsRefresh = true;
     owner.refreshError = staleError;
-    if (normalizedEvent.profileSetChanged) {
+    if (event.profileSetChanged) {
       owner.catalogStale = true;
     }
     if (owner.provenance === "configured" && owner.input.agentId) {
       invalidatedConfiguredAgentIds.add(owner.input.agentId);
     }
   }
-  // Rebind before queueing: readers must find the pending owner while an older build settles.
   for (const owner of invalidatedOwners) {
     if (owner.provenance !== "configured") {
       continue;
@@ -345,7 +513,12 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
     const input = normalizePreparedModelRuntimeInput({ ...owner.input, inheritedAuthDir });
     prepareModelRuntimeOwner(input, "configured", owner.catalogMode, owner);
     owners.delete(previousKey);
-    owners.set(ownerKey(input), owner);
+    const key = ownerKey(input);
+    const previous = owners.get(key);
+    owners.set(key, owner);
+    if (previous && previous !== owner) {
+      retirePreparedModelRuntimeGeneration(previous);
+    }
   }
   return { invalidatedOwners, invalidatedConfiguredAgentIds };
 }

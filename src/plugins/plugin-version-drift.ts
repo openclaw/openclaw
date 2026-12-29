@@ -1,22 +1,38 @@
-// Detects plugin version drift between config, manifests, and installs.
 import type { OpenClawConfig } from "../config/types.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import {
+  fetchClawHubPackageDetail,
+  resolveLatestVersionFromPackage,
+} from "../infra/clawhub-packages.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import {
   parseRegistryNpmSpec,
   resolveOpenClawReleaseCohortVersion,
 } from "../infra/npm-registry-spec.js";
+import { isPackageVersionDowngrade } from "../infra/package-update-utils.js";
+import {
+  normalizeUpdateChannel,
+  resolveRegistryUpdateChannel,
+  type UpdateChannel,
+} from "../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "./config-state.js";
+import { checkMinHostVersion } from "./min-host-version.js";
 import {
   resolveTrustedSourceLinkedOfficialClawHubInstall,
-  resolveTrustedSourceLinkedOfficialNpmSpec,
+  resolveTrustedSourceLinkedOfficialNpmInstall,
 } from "./official-external-install-records.js";
+import { satisfiesPluginApiRange } from "./package-compat.js";
+import { resolveClawHubUpdateSpecs } from "./update-source.js";
 
 type PluginVersionDriftTargetResolution = {
   packageName: string;
   requestedTarget: string;
-} & ({ status: "resolved"; version: string } | { status: "unresolved"; error: string });
+} & (
+  | { status: "resolved"; version: string }
+  | { status: "registry-current"; version: string }
+  | { status: "unresolved"; error: string }
+);
 
 type PluginVersionDriftEntry = {
   pluginId: string;
@@ -25,6 +41,10 @@ type PluginVersionDriftEntry = {
   source: PluginInstallRecord["source"];
   packageName?: string;
   spec?: string;
+  clawhubPackage?: string;
+  clawhubOfficialSpec?: string;
+  clawhubUrl?: string;
+  clawhubUpdateChannel?: UpdateChannel;
   targetResolution?: PluginVersionDriftTargetResolution;
 };
 
@@ -56,10 +76,16 @@ function resolveExactNpmPinPackageName(entry: PluginVersionDriftEntry): string |
   return parsed.name;
 }
 
-/** Exact npm pins need a registry-confirmed package@version target; id-only updates preserve pins. */
-export function resolvePluginVersionDriftUpdateCommand(
+export function resolvePluginVersionDriftUpdateTarget(
   entry: PluginVersionDriftEntry,
 ): string | undefined {
+  if (
+    entry.source === "clawhub" &&
+    (entry.targetResolution?.status === "unresolved" ||
+      entry.targetResolution?.status === "registry-current")
+  ) {
+    return undefined;
+  }
   const exactNpmPackageName = resolveExactNpmPinPackageName(entry);
   if (exactNpmPackageName) {
     if (
@@ -72,24 +98,139 @@ export function resolvePluginVersionDriftUpdateCommand(
     }
     const exactNpmTarget = `${exactNpmPackageName}@${entry.targetResolution.version}`;
     if (parseRegistryNpmSpec(exactNpmTarget)?.selectorKind === "exact-version") {
-      return `openclaw plugins update ${exactNpmTarget}`;
+      return exactNpmTarget;
     }
     return undefined;
   }
-  return `openclaw plugins update ${entry.pluginId}`;
+  return entry.pluginId;
+}
+
+export function resolvePluginVersionDriftRegistryLag(
+  entry: PluginVersionDriftEntry,
+): { registryVersion: string; expectedVersion: string } | undefined {
+  const targetResolution = entry.targetResolution;
+  return targetResolution?.status === "registry-current"
+    ? {
+        registryVersion: targetResolution.version,
+        expectedVersion: targetResolution.requestedTarget,
+      }
+    : undefined;
+}
+
+async function fetchClawHubLatestVersion(
+  packageName: string,
+  gatewayVersion: string,
+  baseUrl: string | undefined,
+): Promise<{ version: string | null; error?: string }> {
+  try {
+    const detail = await fetchClawHubPackageDetail({ name: packageName, baseUrl });
+    const compatibility = detail.package?.compatibility;
+    if (!satisfiesPluginApiRange(gatewayVersion, compatibility?.pluginApiRange)) {
+      return {
+        version: null,
+        error: `ClawHub ${packageName} requires plugin API ${compatibility?.pluginApiRange}, but the target Gateway is ${gatewayVersion}`,
+      };
+    }
+    if (
+      compatibility?.minGatewayVersion &&
+      !checkMinHostVersion({
+        currentVersion: gatewayVersion,
+        minHostVersion: compatibility.minGatewayVersion,
+        allowLegacyBareSemver: true,
+      }).ok
+    ) {
+      return {
+        version: null,
+        error: `ClawHub ${packageName} declares minGatewayVersion ${compatibility.minGatewayVersion}, which the target Gateway ${gatewayVersion} does not satisfy`,
+      };
+    }
+    return {
+      version: resolveLatestVersionFromPackage(detail),
+    };
+  } catch (err) {
+    return { version: null, error: `ClawHub did not resolve ${packageName}: ${String(err)}` };
+  }
+}
+
+async function resolveClawHubTarget(
+  entry: PluginVersionDriftEntry,
+): Promise<PluginVersionDriftTargetResolution | undefined> {
+  const packageName = entry.clawhubPackage;
+  if (!packageName) {
+    return undefined;
+  }
+  const requestedTarget = resolveOpenClawReleaseCohortVersion(entry.gatewayVersion);
+  try {
+    const { installSpec } = await resolveClawHubUpdateSpecs({
+      record: {
+        source: "clawhub",
+        spec: entry.spec,
+        clawhubPackage: packageName,
+        clawhubUrl: entry.clawhubUrl,
+      },
+      officialSpec: entry.clawhubOfficialSpec,
+      updateChannel: entry.clawhubUpdateChannel,
+      officialPackageName: packageName,
+      coreVersion: entry.gatewayVersion,
+    });
+    const selectedSpec = installSpec ?? entry.spec ?? `clawhub:${packageName}`;
+    const parsed = parseClawHubPluginSpec(selectedSpec);
+    if (!parsed || (parsed.version && parsed.version.toLowerCase() !== "latest")) {
+      return {
+        status: "unresolved",
+        packageName,
+        requestedTarget,
+        error: `ClawHub latest metadata cannot confirm the selected target ${selectedSpec}`,
+      };
+    }
+  } catch (err) {
+    return { status: "unresolved", packageName, requestedTarget, error: String(err) };
+  }
+  const { version: latestVersion, error } = await fetchClawHubLatestVersion(
+    packageName,
+    entry.gatewayVersion,
+    entry.clawhubUrl,
+  );
+  if (!latestVersion) {
+    return {
+      status: "unresolved",
+      packageName,
+      requestedTarget,
+      error: error ?? `ClawHub reported no latest version for ${packageName}`,
+    };
+  }
+  if (latestVersion === entry.installedVersion) {
+    return {
+      status: "registry-current",
+      packageName,
+      requestedTarget,
+      version: latestVersion,
+    };
+  }
+  if (isPackageVersionDowngrade(entry.installedVersion, latestVersion)) {
+    return {
+      status: "unresolved",
+      packageName,
+      requestedTarget,
+      error: `ClawHub latest ${latestVersion} is older than installed ${entry.installedVersion}`,
+    };
+  }
+  return { status: "resolved", packageName, requestedTarget, version: latestVersion };
 }
 
 async function resolveEntryTarget(
   entry: PluginVersionDriftEntry,
 ): Promise<PluginVersionDriftEntry> {
+  if (entry.source === "clawhub") {
+    const targetResolution = await resolveClawHubTarget(entry);
+    return targetResolution ? { ...entry, targetResolution } : entry;
+  }
   const packageName = resolveExactNpmPinPackageName(entry);
   if (!packageName) {
     return entry;
   }
   const requestedTarget = resolveOpenClawReleaseCohortVersion(entry.gatewayVersion);
   const requestedSpec = `${packageName}@${requestedTarget}`;
-  // The registry helper owns request deadlines and converts lookup failures to data.
-  // Only its exact requested version can authorize a pinned repair command.
   const result =
     parseRegistryNpmSpec(requestedSpec)?.selectorKind === "exact-version"
       ? await fetchNpmPackageTargetStatus({ packageName, target: requestedTarget })
@@ -106,67 +247,78 @@ async function resolveEntryTarget(
   return { ...entry, targetResolution };
 }
 
-/** Resolve exact npm repair targets only for diagnostics that display repair guidance. */
 export async function resolvePluginVersionDriftTargets(
   report: PluginVersionDriftReport,
 ): Promise<PluginVersionDriftReport> {
-  return { ...report, drifts: await Promise.all(report.drifts.map(resolveEntryTarget)) };
+  return {
+    ...report,
+    drifts: await Promise.all(report.drifts.map(resolveEntryTarget)),
+  };
 }
 
-function isPluginEnabled(config: OpenClawConfig | undefined, pluginId: string): boolean {
-  const normalizedPluginConfig = normalizePluginsConfig(config?.plugins);
-  return resolveEffectiveEnableState({
-    id: pluginId,
-    origin: "global",
-    config: normalizedPluginConfig,
-    rootConfig: config,
-  }).enabled;
-}
-
-function shouldCompareOfficialInstallToGateway(params: {
-  pluginId: string;
-  record: PluginInstallRecord;
-}): boolean {
-  const officialNpmSpec = resolveTrustedSourceLinkedOfficialNpmSpec(params);
-  if (officialNpmSpec) {
-    return parseRegistryNpmSpec(officialNpmSpec)?.selectorKind !== "exact-version";
-  }
-  const officialClawHubInstall = resolveTrustedSourceLinkedOfficialClawHubInstall(params);
-  if (officialClawHubInstall) {
-    if (officialClawHubInstall.clawhubSpec) {
-      return !parseClawHubPluginSpec(officialClawHubInstall.clawhubSpec)?.version;
+function* officialPluginVersionCandidates(params: {
+  installRecords: Record<string, PluginInstallRecord>;
+  config?: OpenClawConfig;
+}) {
+  const config = normalizePluginsConfig(params.config?.plugins);
+  for (const [pluginId, record] of Object.entries(params.installRecords)) {
+    if (
+      !resolveEffectiveEnableState({
+        id: pluginId,
+        origin: "global",
+        config,
+        rootConfig: params.config,
+      }).enabled
+    ) {
+      continue;
     }
-    return (
-      parseRegistryNpmSpec(officialClawHubInstall.npmSpec ?? "")?.selectorKind !== "exact-version"
-    );
+    const identity = { pluginId, record };
+    const officialNpmSpec = resolveTrustedSourceLinkedOfficialNpmInstall(identity)?.npmSpec;
+    const officialClawHubInstall = officialNpmSpec
+      ? undefined
+      : resolveTrustedSourceLinkedOfficialClawHubInstall(identity);
+    const compareToGateway = officialNpmSpec
+      ? parseRegistryNpmSpec(officialNpmSpec)?.selectorKind !== "exact-version"
+      : officialClawHubInstall?.clawhubSpec
+        ? !parseClawHubPluginSpec(officialClawHubInstall.clawhubSpec)?.version
+        : officialClawHubInstall !== undefined &&
+          parseRegistryNpmSpec(officialClawHubInstall.npmSpec ?? "")?.selectorKind !==
+            "exact-version";
+    if (compareToGateway) {
+      yield { pluginId, record, officialNpmSpec, officialClawHubInstall };
+    }
   }
-  return false;
 }
 
 export function hasOfficialPluginVersionCandidates(params: {
   installRecords: Record<string, PluginInstallRecord>;
   config?: OpenClawConfig;
 }): boolean {
-  return Object.entries(params.installRecords).some(
-    ([pluginId, record]) =>
-      Boolean(record) &&
-      isPluginEnabled(params.config, pluginId) &&
-      shouldCompareOfficialInstallToGateway({ pluginId, record }),
-  );
+  return !officialPluginVersionCandidates(params).next().done;
 }
 
-/**
- * Compare active official external plugin installs against an OpenClaw host
- * version and return any mismatches.
- *
- * @param params.gatewayVersion The host version the plugins must match.
- * @param params.installRecords The full set of recorded plugin installs (as
- *   produced by `loadInstalledPluginIndexInstallRecords`).
- * @param params.config The merged daemon-side OpenClawConfig (optional).
- *   Plugins inactive under the effective activation policy are skipped.
- *
- * The returned `drifts` list is sorted by `pluginId` for stable output.
- */
+export function resolveOfficialPluginCohortNpmSpecs(params: {
+  gatewayVersion: string;
+  installRecords: Record<string, PluginInstallRecord>;
+  config?: OpenClawConfig;
+}): Record<string, string> {
+  const version = resolveOpenClawReleaseCohortVersion(params.gatewayVersion);
+  const specs: Record<string, string> = {};
+  for (const { pluginId, record, officialNpmSpec } of officialPluginVersionCandidates(params)) {
+    if (record.source !== "npm") {
+      continue;
+    }
+    const packageName = officialNpmSpec ? parseRegistryNpmSpec(officialNpmSpec)?.name : undefined;
+    if (
+      packageName &&
+      parseRegistryNpmSpec(`${packageName}@${version}`)?.selectorKind === "exact-version"
+    ) {
+      specs[pluginId] = `${packageName}@${version}`;
+    }
+  }
+  return specs;
+}
+
 export function detectPluginVersionDrift(params: {
   gatewayVersion: string;
   installRecords: Record<string, PluginInstallRecord>;
@@ -176,31 +328,27 @@ export function detectPluginVersionDrift(params: {
   const normalizedGateway = resolveOpenClawReleaseCohortVersion(gatewayVersion);
   const drifts: PluginVersionDriftEntry[] = [];
 
-  for (const [pluginId, record] of Object.entries(installRecords)) {
-    if (!record) {
-      continue;
-    }
-    if (!isPluginEnabled(config, pluginId)) {
-      continue;
-    }
-    if (
-      !shouldCompareOfficialInstallToGateway({
-        pluginId,
-        record,
-      })
-    ) {
-      continue;
-    }
+  for (const { pluginId, record, officialClawHubInstall } of officialPluginVersionCandidates({
+    installRecords,
+    config,
+  })) {
     const installedVersion = record.resolvedVersion ?? record.version;
     if (!installedVersion) {
-      // No version recorded for this install — nothing to compare against.
-      // Don't fabricate drift; surface tooling (status.print) can flag this
-      // separately if desired.
       continue;
     }
     if (resolveOpenClawReleaseCohortVersion(installedVersion) === normalizedGateway) {
       continue;
     }
+    const clawhubPackage =
+      record.source === "clawhub"
+        ? (record.clawhubPackage?.trim() ?? parseClawHubPluginSpec(record.spec ?? "")?.name)
+        : undefined;
+    const clawhubOfficialSpec = clawhubPackage
+      ? (
+          officialClawHubInstall ??
+          resolveTrustedSourceLinkedOfficialClawHubInstall({ pluginId, record })
+        )?.clawhubSpec
+      : undefined;
     drifts.push({
       pluginId,
       installedVersion,
@@ -208,6 +356,17 @@ export function detectPluginVersionDrift(params: {
       source: record.source,
       ...(record.resolvedName ? { packageName: record.resolvedName } : {}),
       ...(record.spec ? { spec: record.spec } : {}),
+      ...(clawhubPackage
+        ? {
+            clawhubPackage,
+            ...(clawhubOfficialSpec ? { clawhubOfficialSpec } : {}),
+            spec: record.spec ?? record.resolvedSpec ?? `clawhub:${clawhubPackage}`,
+            clawhubUrl: record.clawhubUrl ?? "https://clawhub.ai",
+            clawhubUpdateChannel:
+              normalizeUpdateChannel(config?.update?.channel) ??
+              resolveRegistryUpdateChannel({ currentVersion: gatewayVersion }),
+          }
+        : {}),
     });
   }
 

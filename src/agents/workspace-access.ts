@@ -1,0 +1,600 @@
+import path from "node:path";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+} from "@openclaw/normalization-core/error-coercion";
+import type { MemoryWorkspaceFiles } from "../../packages/memory-host-sdk/src/host/workspace-files.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import {
+  isWorkspaceMediaCandidate,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../media/media-facts.js";
+import { resourceWorkspaceKey } from "../memory/memory-artifact-identity.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
+import type { WorkspaceSkillLifecycle } from "../skills/lifecycle/workspace-types.js";
+import type {
+  WorkspaceSkillSourceRequest,
+  WorkspaceSkillSources,
+} from "../skills/loading/workspace-skill-sources.types.js";
+import type { SkillResourceSourceReader } from "../skills/types.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
+import type { LocalAttachmentExecutionContext } from "./workspace-attachments.local.js";
+
+type WorkspaceAttachmentTurn = {
+  abortSignal?: AbortSignal;
+  config?: OpenClawConfig;
+  media?: MediaFact[];
+  timeoutMs: number;
+  requirePreparation?: boolean;
+};
+
+export type AgentWorkspaceMemoryResourceV1 = {
+  version: 1;
+  id: string;
+  hostRoot?: string | null;
+};
+
+export type AgentWorkspaceAccess = {
+  memoryResource?: AgentWorkspaceMemoryResourceV1;
+  memoryFiles?: MemoryWorkspaceFiles;
+  installSkillDependencies?: WorkspaceSkillLifecycle["installSkillDependencies"];
+  loadSkills?: (request: WorkspaceSkillSourceRequest) => Promise<WorkspaceSkillSources>;
+  watchSkills?: (
+    request: Pick<WorkspaceSkillSourceRequest, "sourcePlan" | "executionWorkspaceDir">,
+    onChange: (event: "change" | "unavailable" | "available") => void,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  skillResources?: SkillResourceSourceReader;
+  applySkillRoot?: WorkspaceSkillLifecycle["applyExtractedSkillRoot"];
+  recordSkillSourceInstall?: WorkspaceSkillLifecycle["recordSkillSourceInstall"];
+  clawHubSkills?: Omit<
+    WorkspaceSkillLifecycle,
+    "installSkillDependencies" | "applyExtractedSkillRoot" | "recordSkillSourceInstall"
+  >;
+  bridge: Pick<
+    SandboxFsBridge,
+    | "readFile"
+    | "readFileWithSource"
+    | "readDirectory"
+    | "writeFile"
+    | "createFileExclusive"
+    | "stat"
+  >;
+  outboundMedia?: {
+    localRoots: readonly string[];
+    readFile: (filePath: string, maxBytes: number) => Promise<Buffer>;
+  };
+  prepareTurnAttachments?: (
+    turn: WorkspaceAttachmentTurn,
+    assertCurrent: () => void,
+  ) => Promise<string | undefined>;
+};
+
+type WorkspaceBinding = {
+  access?: AgentWorkspaceAccess;
+  active: boolean;
+  memoryResource?: AgentWorkspaceMemoryResourceV1;
+};
+const bindings = new Map<string, WorkspaceBinding>();
+const memoryResources = new Map<
+  string,
+  {
+    resource: AgentWorkspaceMemoryResourceV1;
+    legacyWorkspaceKeys: Set<string>;
+    hostRoots: Map<string, string>;
+  }
+>();
+
+function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
+  if (!binding.active || bindings.get(key) !== binding) {
+    throw new WorkspaceAccessUnavailableError("Workspace access is stopped or not ready");
+  }
+}
+
+const WORKSPACE_ACCESS_UNAVAILABLE_CODE = "WORKSPACE_ACCESS_UNAVAILABLE";
+
+export class WorkspaceAccessUnavailableError extends Error {
+  readonly code = WORKSPACE_ACCESS_UNAVAILABLE_CODE;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "WorkspaceAccessUnavailableError";
+  }
+}
+
+export function isWorkspaceAccessUnavailableError(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, (current) => [current.cause]).some(
+    (candidate) => extractErrorCode(candidate) === WORKSPACE_ACCESS_UNAVAILABLE_CODE,
+  );
+}
+
+function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryResourceV1) {
+  const id = resource?.id ?? JSON.stringify(["workspace-access", key]);
+  if (
+    (resource && resource.version !== 1) ||
+    typeof id !== "string" ||
+    !id.trim() ||
+    id.length > 4096 ||
+    id.includes("\0")
+  ) {
+    throw new Error("Invalid workspace memory resource identity");
+  }
+  if (
+    resource?.hostRoot !== undefined &&
+    resource.hostRoot !== null &&
+    (typeof resource.hostRoot !== "string" ||
+      !path.isAbsolute(resource.hostRoot) ||
+      resource.hostRoot.includes("\0"))
+  ) {
+    throw new Error("Invalid workspace memory host root");
+  }
+  const normalized: AgentWorkspaceMemoryResourceV1 = Object.freeze({
+    version: 1 as const,
+    id,
+    ...(resource?.hostRoot === null
+      ? { hostRoot: null }
+      : typeof resource?.hostRoot === "string"
+        ? { hostRoot: resolveIdentityPathViaExistingAncestorSync(resource.hostRoot) }
+        : {}),
+  });
+  const retained = memoryResources.get(id);
+  const current = normalized.hostRoot === undefined && retained ? retained.resource : normalized;
+  const legacyWorkspaceKeys = retained?.legacyWorkspaceKeys ?? new Set<string>();
+  const hostRoots = retained?.hostRoots ?? new Map<string, string>();
+  legacyWorkspaceKeys.add(resourceWorkspaceKey(key, null));
+  if (typeof normalized.hostRoot === "string") {
+    const workspaceKey = resourceWorkspaceKey(normalized.hostRoot, null);
+    legacyWorkspaceKeys.add(workspaceKey);
+    hostRoots.set(workspaceKey, normalized.hostRoot);
+  }
+  memoryResources.set(id, { resource: current, legacyWorkspaceKeys, hostRoots });
+  return current;
+}
+
+export function declareAgentWorkspaceAccess(
+  workspaceDir: string,
+  resource: AgentWorkspaceMemoryResourceV1,
+): void;
+export function declareAgentWorkspaceAccess(workspaceDir: string): void;
+export function declareAgentWorkspaceAccess(
+  workspaceDir: string,
+  resource?: AgentWorkspaceMemoryResourceV1 | number | string,
+  collection?: unknown,
+): void {
+  const key = path.resolve(workspaceDir);
+  if (!bindings.get(key)?.active) {
+    const descriptor =
+      collection === undefined && typeof resource === "object" && resource !== null
+        ? resource
+        : undefined;
+    bindings.set(key, { active: false, memoryResource: memoryResourceIdentity(key, descriptor) });
+  }
+}
+
+export function getAgentWorkspaceMemoryResource(
+  workspaceDir: string,
+): AgentWorkspaceMemoryResourceV1 | undefined {
+  const resource = bindings.get(path.resolve(workspaceDir))?.memoryResource;
+  return resource && (memoryResources.get(resource.id)?.resource ?? resource);
+}
+
+export function getAgentWorkspaceMemoryResources(): ReadonlyArray<
+  AgentWorkspaceMemoryResourceV1 & {
+    legacyWorkspaceKeys: readonly string[];
+    hostRoots: readonly (readonly [workspaceKey: string, root: string])[];
+  }
+> {
+  return [...memoryResources.values()].map(({ resource, legacyWorkspaceKeys, hostRoots }) => ({
+    version: resource.version,
+    id: resource.id,
+    hostRoot: resource.hostRoot,
+    legacyWorkspaceKeys: [...legacyWorkspaceKeys],
+    hostRoots: [...hostRoots],
+  }));
+}
+
+export function registerAgentWorkspaceAccess(
+  workspaceDir: string,
+  access: AgentWorkspaceAccess,
+): () => void {
+  const key = path.resolve(workspaceDir);
+  if (bindings.get(key)?.active) {
+    throw new Error(`Workspace access is already registered: ${key}`);
+  }
+  const memoryResource = memoryResourceIdentity(
+    key,
+    access.memoryResource ?? getAgentWorkspaceMemoryResource(key),
+  );
+  const binding: WorkspaceBinding = { active: true, memoryResource };
+  const lifetime = new AbortController();
+  const assertCurrent = () => assertBindingCurrent(key, binding);
+  const guardCall =
+    <Args extends unknown[], Result>(
+      call: (...args: Args) => Promise<Result>,
+      assertActive = assertCurrent,
+    ) =>
+    async (...args: Args): Promise<Result> => {
+      assertActive();
+      const result = await call(...args);
+      assertActive();
+      return result;
+    };
+  const bridge: AgentWorkspaceAccess["bridge"] = {
+    readFile: guardCall((params) => access.bridge.readFile(params)),
+    writeFile: guardCall((params) => access.bridge.writeFile(params)),
+    stat: guardCall((params) => access.bridge.stat(params)),
+  };
+  const createFileExclusive = access.bridge.createFileExclusive?.bind(access.bridge);
+  if (createFileExclusive) {
+    bridge.createFileExclusive = guardCall(createFileExclusive);
+  }
+  const readFileWithSource = access.bridge.readFileWithSource?.bind(access.bridge);
+  if (readFileWithSource) {
+    bridge.readFileWithSource = guardCall(readFileWithSource);
+  }
+  const readDirectory = access.bridge.readDirectory?.bind(access.bridge);
+  if (readDirectory) {
+    bridge.readDirectory = guardCall(readDirectory);
+  }
+  const boundAccess: AgentWorkspaceAccess = { memoryResource, bridge: Object.freeze(bridge) };
+  const outboundMedia = access.outboundMedia;
+  if (outboundMedia) {
+    const readFile = outboundMedia.readFile.bind(outboundMedia);
+    boundAccess.outboundMedia = Object.freeze({
+      localRoots: Object.freeze([...outboundMedia.localRoots]),
+      readFile: guardCall(readFile),
+    });
+  }
+  const memoryFiles = access.memoryFiles;
+  if (memoryFiles) {
+    const assertMemoryCurrent = () => {
+      assertCurrent();
+      memoryFiles.assertCurrent();
+    };
+    const guardMemoryCall = <Args extends unknown[], Result>(
+      call: (...args: Args) => Promise<Result>,
+    ) => guardCall(call, assertMemoryCurrent);
+    const maintenance = memoryFiles.maintenance;
+    boundAccess.memoryFiles = Object.freeze<MemoryWorkspaceFiles>({
+      assertCurrent: assertMemoryCurrent,
+      ...(maintenance
+        ? {
+            maintenance: Object.freeze<NonNullable<MemoryWorkspaceFiles["maintenance"]>>({
+              readFile: guardMemoryCall(maintenance.readFile.bind(maintenance)),
+              stat: guardMemoryCall(maintenance.stat.bind(maintenance)),
+              listDirectory: guardMemoryCall(maintenance.listDirectory.bind(maintenance)),
+              mkdir: guardMemoryCall(maintenance.mkdir.bind(maintenance)),
+              rename: guardMemoryCall(maintenance.rename.bind(maintenance)),
+              resolveWritePath: guardMemoryCall(maintenance.resolveWritePath.bind(maintenance)),
+              async commitContent(params, assertOwner) {
+                assertMemoryCurrent();
+                await maintenance.commitContent(params, assertOwner);
+                try {
+                  assertMemoryCurrent();
+                } catch (cause) {
+                  throw Object.assign(
+                    new WorkspaceAccessUnavailableError(
+                      "Workspace access stopped after Memory write committed",
+                      { cause },
+                    ),
+                    { publication: "committed" as const },
+                  );
+                }
+              },
+              readDreams: guardMemoryCall(maintenance.readDreams.bind(maintenance)),
+            }),
+          }
+        : {}),
+      listFiles: guardMemoryCall((...params) => memoryFiles.listFiles(...params)),
+      inspectFile: guardMemoryCall((...params) => memoryFiles.inspectFile(...params)),
+      readFile: guardMemoryCall((params) => memoryFiles.readFile(params)),
+      readForIndexing: guardMemoryCall((filePath) => memoryFiles.readForIndexing(filePath)),
+      buildMultimodalChunk: guardMemoryCall((entry) => memoryFiles.buildMultimodalChunk(entry)),
+      async watch(request, onChange, signal) {
+        assertMemoryCurrent();
+        const active = AbortSignal.any([signal, lifetime.signal]);
+        active.throwIfAborted();
+        await memoryFiles.watch(
+          request,
+          (event) => {
+            if (!active.aborted) {
+              assertMemoryCurrent();
+              onChange(event);
+            }
+          },
+          active,
+        );
+      },
+    });
+  }
+  const prepareTurnAttachments = access.prepareTurnAttachments?.bind(access);
+  if (prepareTurnAttachments) {
+    boundAccess.prepareTurnAttachments = async (turn, assertRunCurrent) => {
+      const assertPreparationCurrent = () => {
+        assertCurrent();
+        turn.abortSignal?.throwIfAborted();
+        assertRunCurrent();
+      };
+      assertPreparationCurrent();
+      const note = await prepareTurnAttachments(turn, assertPreparationCurrent);
+      assertPreparationCurrent();
+      return note;
+    };
+  }
+  const installSkillDependencies = access.installSkillDependencies?.bind(access);
+  if (installSkillDependencies) {
+    boundAccess.installSkillDependencies = guardCall(installSkillDependencies);
+  }
+  const loadSkills = access.loadSkills?.bind(access);
+  if (loadSkills) {
+    boundAccess.loadSkills = async (request) => {
+      assertCurrent();
+      let result: WorkspaceSkillSources;
+      try {
+        result = await loadSkills(request);
+      } catch (cause) {
+        throw new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {
+          cause,
+        });
+      }
+      assertCurrent();
+      return result;
+    };
+  }
+  const watchSkills = access.watchSkills?.bind(access);
+  if (watchSkills) {
+    boundAccess.watchSkills = async (request, onChange, signal) => {
+      assertCurrent();
+      const active = AbortSignal.any([signal, lifetime.signal]);
+      active.throwIfAborted();
+      await watchSkills(
+        request,
+        (event) => {
+          if (!active.aborted && binding.active && bindings.get(key) === binding) {
+            onChange(event);
+          }
+        },
+        active,
+      );
+    };
+  }
+  const skillResources = access.skillResources;
+  if (skillResources) {
+    boundAccess.skillResources = Object.freeze({
+      async readInstructions(filePath, options) {
+        assertCurrent();
+        options.signal?.throwIfAborted();
+        const result = await skillResources.readInstructions(filePath, options);
+        assertCurrent();
+        options.signal?.throwIfAborted();
+        return result;
+      },
+      resolveExplicitSkill: guardCall((selection) =>
+        skillResources.resolveExplicitSkill(selection),
+      ),
+      readSkillFiles: guardCall((skill, options) => skillResources.readSkillFiles(skill, options)),
+    });
+  }
+  const applySkillRoot = access.applySkillRoot?.bind(access);
+  if (applySkillRoot) {
+    boundAccess.applySkillRoot = guardCall((params) =>
+      applySkillRoot({
+        ...params,
+        beforeInstall: async (mode) => {
+          assertCurrent();
+          const decision = await params.beforeInstall?.(mode);
+          assertCurrent();
+          return decision;
+        },
+      }),
+    );
+  }
+  const recordSkillSourceInstall = access.recordSkillSourceInstall?.bind(access);
+  if (recordSkillSourceInstall) {
+    boundAccess.recordSkillSourceInstall = guardCall(recordSkillSourceInstall);
+  }
+  const clawHubSkills = access.clawHubSkills;
+  if (clawHubSkills) {
+    boundAccess.clawHubSkills = Object.freeze({
+      planClawHubSkillUninstall: guardCall((params) =>
+        clawHubSkills.planClawHubSkillUninstall(params),
+      ),
+      applyClawHubSkillUninstall: guardCall((plan, options) =>
+        clawHubSkills.applyClawHubSkillUninstall(plan, {
+          ...options,
+          beforePersistentApply() {
+            assertCurrent();
+            options.beforePersistentApply?.();
+          },
+          beforeRollback() {
+            assertCurrent();
+            options.beforeRollback?.();
+          },
+        }),
+      ),
+      resolveClawHubSkillVerificationTarget: guardCall((params) =>
+        clawHubSkills.resolveClawHubSkillVerificationTarget(params),
+      ),
+      readClawHubSkillsLockfile: guardCall((params) =>
+        clawHubSkills.readClawHubSkillsLockfile(params),
+      ),
+      resolveRequestedUpdateSlug: guardCall((params) =>
+        clawHubSkills.resolveRequestedUpdateSlug(params),
+      ),
+      resolveTrackedUpdateTarget: guardCall((params) =>
+        clawHubSkills.resolveTrackedUpdateTarget(params),
+      ),
+      guardTrackedSkillLocalState: guardCall((params) =>
+        clawHubSkills.guardTrackedSkillLocalState(params),
+      ),
+      preflightSkillOwnerState: guardCall((params) =>
+        clawHubSkills.preflightSkillOwnerState(params),
+      ),
+      assertClawHubSkillInstallState: guardCall((params) =>
+        clawHubSkills.assertClawHubSkillInstallState(params),
+      ),
+      readInstalledClawHubSkillFiles: guardCall((params) =>
+        clawHubSkills.readInstalledClawHubSkillFiles(params),
+      ),
+      recordClawHubSkillInstall: guardCall((params) =>
+        clawHubSkills.recordClawHubSkillInstall(params),
+      ),
+    });
+  }
+  binding.access = Object.freeze(boundAccess);
+  bindings.set(key, binding);
+  return () => {
+    binding.active = false;
+    lifetime.abort();
+  };
+}
+
+export function getAgentWorkspaceAccess(
+  workspaceDir: string,
+  capability?: keyof AgentWorkspaceAccess,
+): AgentWorkspaceAccess | undefined {
+  const key = path.resolve(workspaceDir);
+  const binding = bindings.get(key);
+  if (capability && binding?.access && !binding.access[capability]) {
+    return undefined;
+  }
+  if (binding) {
+    assertBindingCurrent(key, binding);
+  }
+  return binding?.access;
+}
+
+export function captureAgentWorkspaceOutboundMedia(
+  workspaceDir: string,
+): NonNullable<AgentWorkspaceAccess["outboundMedia"]> | undefined {
+  const key = path.resolve(workspaceDir);
+  const binding = bindings.get(key);
+  if (!binding) {
+    return undefined;
+  }
+  const media = binding.access?.outboundMedia;
+  if (binding.access && !media) {
+    return undefined;
+  }
+  return {
+    localRoots: media?.localRoots ?? [],
+    async readFile(filePath, maxBytes) {
+      assertBindingCurrent(key, binding);
+      if (!media) {
+        throw new Error("Remote workspace attachment access is unavailable");
+      }
+      return await media.readFile(filePath, maxBytes);
+    },
+  };
+}
+
+export async function prepareAgentWorkspaceAttachments(params: {
+  workspaceDir: string;
+  turn: WorkspaceAttachmentTurn & { userTurnTranscriptRecorder?: UserTurnTranscriptRecorder };
+  assertCurrent: () => void;
+  localExecution?: LocalAttachmentExecutionContext;
+  requirePreparation?: boolean;
+}): Promise<string | undefined> {
+  if (!params.turn.media?.length && !params.turn.userTurnTranscriptRecorder) {
+    return undefined;
+  }
+  const workspaceKey = path.resolve(params.workspaceDir);
+  const binding = bindings.get(workspaceKey);
+  const remoteOwned = binding !== undefined;
+  if (params.localExecution && remoteOwned && !params.requirePreparation) {
+    return undefined;
+  }
+  const localExecution = remoteOwned ? undefined : params.localExecution;
+  const access = params.requirePreparation
+    ? binding?.access
+    : getAgentWorkspaceAccess(params.workspaceDir, "prepareTurnAttachments");
+  if (!access?.prepareTurnAttachments && !localExecution && !params.requirePreparation) {
+    return undefined;
+  }
+  const signal = params.requirePreparation
+    ? AbortSignal.any([
+        AbortSignal.timeout(params.turn.timeoutMs),
+        ...(params.turn.abortSignal ? [params.turn.abortSignal] : []),
+      ])
+    : params.turn.abortSignal;
+  const deadline = performance.now() + params.turn.timeoutMs;
+  const assertTurnCurrent = () => {
+    signal?.throwIfAborted();
+    params.assertCurrent();
+  };
+  const assertCurrent = () => {
+    assertTurnCurrent();
+    if (
+      (params.requirePreparation && bindings.get(workspaceKey) !== binding) ||
+      getAgentWorkspaceAccess(params.workspaceDir) !== access
+    ) {
+      throw new Error("Workspace access changed during attachment preparation");
+    }
+  };
+  const assertFactsCurrent = params.requirePreparation ? assertTurnCurrent : assertCurrent;
+  assertFactsCurrent();
+  const recorder = params.turn.userTurnTranscriptRecorder;
+  const message = (await recorder?.resolveMessage()) ?? recorder?.message;
+  assertFactsCurrent();
+  const sourceMedia =
+    (message ? readPersistedMediaFacts(message) : undefined) ?? params.turn.media ?? [];
+  const facts = sourceMedia.every(isWorkspaceMediaCandidate)
+    ? sourceMedia
+    : sourceMedia.filter(isWorkspaceMediaCandidate);
+  const attachments = facts.filter((fact) => fact.path?.trim() || fact.url?.trim());
+  if (!attachments.length) {
+    return undefined;
+  }
+  assertCurrent();
+  if (params.requirePreparation && !access?.prepareTurnAttachments && !localExecution) {
+    throw new Error(
+      "Workspace attachments require a registered attachment provider; configure one for this execution environment before retrying",
+    );
+  }
+  const batches = params.requirePreparation ? attachments.map((fact) => [fact]) : [facts];
+  const notes = new Set<string>();
+  let noteChars = 0;
+  for (const [index, media] of batches.entries()) {
+    let note: string | undefined;
+    if (access?.prepareTurnAttachments) {
+      note = await access.prepareTurnAttachments(
+        {
+          config: params.turn.config,
+          media,
+          timeoutMs: params.requirePreparation
+            ? Math.max(0, Math.ceil(deadline - performance.now()))
+            : params.turn.timeoutMs,
+          abortSignal: signal,
+          ...(params.requirePreparation ? { requirePreparation: true } : {}),
+        },
+        assertCurrent,
+      );
+    } else if (localExecution) {
+      const { prepareLocalWorkspaceAttachments } = await import("./workspace-attachments.local.js");
+      note = await prepareLocalWorkspaceAttachments({
+        media,
+        execution: localExecution,
+        assertCurrent,
+      });
+    }
+    assertCurrent();
+    if (!params.requirePreparation) {
+      return note;
+    }
+    if (!note?.trim()) {
+      throw new Error(
+        `Workspace attachment ${index + 1} could not be prepared; check that every attachment is available to the registered attachment provider before retrying`,
+      );
+    }
+    if (!notes.has(note)) {
+      noteChars += note.length + (notes.size ? 1 : 0);
+      if (localExecution && noteChars > localExecution.maxChars) {
+        throw new Error("Prepared workspace attachment paths exceed the available context budget");
+      }
+      notes.add(note);
+    }
+  }
+  return [...notes].join("\n");
+}

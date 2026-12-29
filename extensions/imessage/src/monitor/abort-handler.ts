@@ -1,12 +1,9 @@
-// Imessage plugin module implements abort handler behavior.
-type IMessageMonitorClient = {
-  request: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-  stop: () => Promise<void>;
-};
-
 export function attachIMessageMonitorAbortHandler(params: {
   abortSignal?: AbortSignal;
-  client: IMessageMonitorClient;
+  client: {
+    request: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+    stop: () => Promise<void>;
+  };
   getSubscriptionId: () => number | null;
 }): () => void {
   const abort = params.abortSignal;
@@ -21,13 +18,9 @@ export function attachIMessageMonitorAbortHandler(params: {
         .request("watch.unsubscribe", {
           subscription: subscriptionId,
         })
-        .catch(() => {
-          // Ignore disconnect errors during shutdown.
-        });
+        .catch(() => {});
     }
-    void params.client.stop().catch(() => {
-      // Ignore disconnect errors during shutdown.
-    });
+    void params.client.stop().catch(() => {});
   };
 
   abort.addEventListener("abort", onAbort, { once: true });

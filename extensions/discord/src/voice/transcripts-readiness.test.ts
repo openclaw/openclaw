@@ -15,7 +15,7 @@ defineDiscordVoiceTests(
     createConnectionMock,
     joinVoiceChannelMock,
     entersStateMock,
-    resolveRealtimeBootstrapContextInstructionsMock,
+    resolveRealtimeVoiceAgentContextInstructionsMock,
     realtimeSessionMock,
     createRealtimeSessionMock,
     createRealtimeVoiceBridgeSessionMock,
@@ -77,6 +77,13 @@ defineDiscordVoiceTests(
       const speaking = new SpeakingMap();
       connection.receiver.speaking = {
         users: speaking.users,
+        emit: (event, userId) => {
+          if (event === "start") {
+            speaking.emit("start", userId);
+          } else if (event === "end") {
+            speaking.emit("end", userId);
+          }
+        },
         on: vi.fn(speaking.on.bind(speaking)),
         off: vi.fn(speaking.off.bind(speaking)),
       };
@@ -154,17 +161,25 @@ defineDiscordVoiceTests(
         if (recovery) {
           createRealtimeVoiceBridgeSessionMock.mockReturnValueOnce(provider);
         }
-        const pending =
-          stage === "ready"
-            ? entersStateMock
-            : stage === "bootstrap"
-              ? resolveRealtimeBootstrapContextInstructionsMock
-              : provider.connect;
-        pending.mockImplementationOnce(() => {
-          waiting.resolve();
-          return ready.promise;
+        if (stage === "bootstrap") {
+          resolveRealtimeVoiceAgentContextInstructionsMock.mockImplementationOnce(async () => {
+            waiting.resolve();
+            await ready.promise;
+            return "Agent context: shared voice agent context.";
+          });
+        } else {
+          const readiness = stage === "ready" ? entersStateMock : provider.connect;
+          readiness.mockImplementationOnce(() => {
+            waiting.resolve();
+            return ready.promise;
+          });
+        }
+        const joinStarted = createDeferred<void>();
+        const join = f.manager.join.bind(f.manager);
+        const joins = vi.spyOn(f.manager, "join").mockImplementationOnce((...args) => {
+          joinStarted.resolve();
+          return join(...args);
         });
-        const joins = vi.spyOn(f.manager, "join");
         const starting = recovery ? undefined : startTranscripts(f.manager, f.sink);
         if (recovery) {
           emitDecryptFailure(f.manager);
@@ -174,7 +189,8 @@ defineDiscordVoiceTests(
         const starts = vi.fn();
         f.speaking.on("start", starts);
         try {
-          await vi.waitFor(() => expect(joins).toHaveBeenCalledOnce());
+          await joinStarted.promise;
+          expect(joins).toHaveBeenCalledOnce();
           await Promise.race([
             waiting.promise,
             Promise.resolve(joins.mock.results[0]!.value).then((result) => {
@@ -182,11 +198,9 @@ defineDiscordVoiceTests(
             }),
           ]);
           vi.useFakeTimers();
-          // Native speaking state exists before OpenClaw installs its receive listeners.
           f.speaking.onPacket("guest");
-          expect(f.connection.receiver.subscribe).not.toHaveBeenCalled();
+          expect(f.connection.receiver.subscribe).toHaveBeenCalledTimes(stage === "ready" ? 0 : 1);
           if (overlap === "before") {
-            // Roster publication follows listener installation and session-map publication.
             enqueueSystemEventMock.mockImplementationOnce(() => {
               f.speaking.emit("start", "guest");
               return true;
@@ -201,7 +215,6 @@ defineDiscordVoiceTests(
             "guest",
             expect.anything(),
           );
-          // Continuous packets refresh the native timeout without another start event.
           f.speaking.onPacket("guest");
           expect(starts).toHaveBeenCalledTimes(overlap === "before" ? 2 : 1);
           if (overlap === "after") {
@@ -283,7 +296,6 @@ defineDiscordVoiceTests(
               getLastAudioPlayer().state.status = "playing";
             }
           }
-          // Native speaking state knows about packets that had no subscriber yet.
           f.speaking.onPacket("owner");
           if (origin === "native") {
             await subscribed.promise;
@@ -305,12 +317,12 @@ defineDiscordVoiceTests(
           const entry = getSessionEntry(f.manager);
           const conversations = vi.spyOn(entry.conversations, "enqueue");
           writeSpeech(f.stream, 2);
-          // A native restart inside OpenClaw's grace retains this same owned receive stream.
           await vi.advanceTimersByTimeAsync(SpeakingMap.DELAY + 400);
           f.speaking.onPacket("owner");
           writeSpeech(f.stream, 3);
           expect(f.connection.receiver.subscribe).toHaveBeenCalledOnce();
           await vi.advanceTimersByTimeAsync(SpeakingMap.DELAY + 2_000);
+          await vi.waitFor(() => expect(f.sink).toHaveBeenCalledOnce());
           await f.received.promise;
           await entry.processingQueue;
           await Promise.all(conversations.mock.results.map((result) => result.value));
@@ -323,6 +335,8 @@ defineDiscordVoiceTests(
           );
           if (origin === "native" && mode === "stt-tts") {
             expect(controlRealtimeVoiceAgentRunMock).toHaveBeenCalledExactlyOnceWith({
+              assertCurrent: expect.any(Function),
+              getToolAuthorityOverlayAsync: expect.any(Function),
               sessionKey: expectDefined(entry.route?.sessionKey, "voice session route"),
               text: "Do not\nsend the update",
             });
@@ -334,7 +348,10 @@ defineDiscordVoiceTests(
             expect(controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
             expect(agentCommandMock).not.toHaveBeenCalled();
           }
-          if (origin === "native" && mode !== "stt-tts") {
+          if (
+            (origin === "native" && mode !== "stt-tts") ||
+            (origin === "playback" && mode === "bidi")
+          ) {
             expect(sentAudioCount()).toBeGreaterThan(0);
           } else {
             expect(sentAudioCount()).toBe(0);
@@ -353,6 +370,7 @@ defineDiscordVoiceTests(
           await nextSubscribed.promise;
           writeSpeech(nextStream, 4);
           nextStream.end();
+          await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(2));
           await nextNote.promise;
           await entry.processingQueue;
           await Promise.all(conversations.mock.results.map((result) => result.value));

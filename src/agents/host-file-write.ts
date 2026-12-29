@@ -1,94 +1,77 @@
-import fs, { type FileHandle } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs/promises";
 import path from "node:path";
-import { hasErrnoCode } from "../infra/errors.js";
-import { captureAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
+import { overwriteFileHandleWithAuthority } from "@openclaw/fs-safe/advanced";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { isErrno } from "../infra/errno.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "../infra/fs-safe-filesystem-worker.js";
+import { FsSafeError } from "../infra/fs-safe.js";
+import { lstatIfExists, statIfExists } from "../infra/path-existence.js";
+import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { expandOsHomePrefix } from "./sessions/tools/path-utils.js";
 
-function resolveHostPath(filePath: string): string {
-  return path.resolve(expandOsHomePrefix(filePath));
-}
+export type HostFileMutationPreparer = SessionSourceAssertion["prepareSessionSourceStorageEffect"];
 
-async function writeHostFileRange(
-  handle: FileHandle,
-  payload: Buffer,
-  offset: number,
-  length: number,
-  position: number,
+export async function prepareHostFileMutation(
+  prepare: HostFileMutationPreparer,
+  signal?: AbortSignal,
 ) {
-  let written = 0;
-  while (written < length) {
-    const { bytesWritten } = await handle.write(
-      payload,
-      offset + written,
-      length - written,
-      position + written,
-    );
-    if (bytesWritten <= 0) {
-      throw new Error(`host file write made no progress at byte ${position + written}`);
-    }
-    written += bytesWritten;
-  }
+  signal?.throwIfAborted();
+  const prepared = await prepare?.();
+  return {
+    assertCurrent: () => {
+      signal?.throwIfAborted();
+      prepared?.assertCurrent();
+    },
+    [Symbol.asyncDispose]: async () => {
+      await prepared?.release?.();
+    },
+  };
 }
 
-async function readHostFilePrefix(handle: FileHandle, length: number) {
-  const prefix = Buffer.alloc(length);
-  let read = 0;
-  while (read < length) {
-    const { bytesRead } = await handle.read(prefix, read, length - read, read);
-    if (bytesRead <= 0) {
-      throw new Error(`host file read made no progress at byte ${read}`);
-    }
-    read += bytesRead;
-  }
-  return prefix;
-}
-
-async function overwriteHostFileInPlace(
-  handle: FileHandle,
-  payload: Buffer,
-  currentSize: number,
-  assertCurrent: () => void,
+export async function createHostFileExclusive(
+  filePath: string,
+  content: string,
+  assertBeforeMutation: () => void,
 ) {
-  const prefixLength = Math.min(payload.length, currentSize);
-  const originalPrefix = await readHostFilePrefix(handle, prefixLength);
-  // Prefix preparation may outlive the tool generation. Once mutation starts,
-  // preserve the existing whole-write rollback boundary.
-  assertCurrent();
-  let prefixStarted = false;
+  const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertBeforeMutation));
   try {
-    if (payload.length > currentSize) {
-      await writeHostFileRange(
-        handle,
-        payload,
-        currentSize,
-        payload.length - currentSize,
-        currentSize,
-      );
-    }
-    prefixStarted = true;
-    await writeHostFileRange(handle, payload, 0, prefixLength, 0);
-    if (payload.length < currentSize) {
-      await handle.truncate(payload.length);
+    const command = {
+      type: "create-host-file-exclusive" as const,
+      filePath,
+      content,
+      mode: 0o666 & ~process.umask(),
+      decision: authority.buffer,
+      nativeMode: getFsSafeNativeConfig().mode,
+    };
+    const options = {
+      onNotification: authority.onNotification,
+      inputBytes: Buffer.byteLength(content),
+    };
+    for (;;) {
+      try {
+        assertFsSafeFilesystemSuccess(await runFsSafeFilesystemTask(command, options));
+        return;
+      } catch (error) {
+        if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+          throw error;
+        }
+        await error.capacityAvailable;
+      }
     }
   } catch (error) {
-    if (prefixStarted) {
-      await writeHostFileRange(handle, originalPrefix, 0, prefixLength, 0).catch(() => undefined);
-    }
-    await handle.truncate(currentSize).catch(() => undefined);
-    throw error;
-  }
-}
-
-async function openHostFileForUpdate(resolved: string) {
-  try {
-    const existing = await fs.stat(resolved);
-    // Rollback requires the original bytes; unreadable files must fail before mutation.
-    return existing.isFile() ? await fs.open(resolved, "r+") : undefined;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
+    authority.throwIfRefused();
+    if (error instanceof FsSafeError && error.code === "invalid-path" && isErrno(error.cause)) {
+      throw error.cause;
     }
     throw error;
+  } finally {
+    authority.dispose();
   }
 }
 
@@ -96,20 +79,32 @@ export async function writeHostFile(
   absolutePath: string,
   content: string,
   abortSignal?: AbortSignal,
+  prepareMutation?: HostFileMutationPreparer,
 ) {
-  const assertCurrent = captureAgentToolSourceExecutionGuard(abortSignal);
-  const resolved = resolveHostPath(absolutePath);
-  assertCurrent();
-  await fs.mkdir(path.dirname(resolved), { recursive: true });
-  const handle = await openHostFileForUpdate(resolved);
-  if (!handle) {
-    assertCurrent();
-    await fs.writeFile(resolved, content, "utf-8");
+  const resolved = path.resolve(expandOsHomePrefix(absolutePath));
+  {
+    await using effect = await prepareHostFileMutation(prepareMutation, abortSignal);
+    effect.assertCurrent();
+    await fs.mkdir(path.dirname(resolved), { recursive: true });
+  }
+  const existing = await statIfExists(resolved);
+  if (!existing?.isFile()) {
+    await using effect = await prepareHostFileMutation(prepareMutation, abortSignal);
+    if (!existing && !(await lstatIfExists(resolved, "ENOENT"))?.isSymbolicLink()) {
+      await createHostFileExclusive(resolved, content, effect.assertCurrent);
+    } else {
+      effect.assertCurrent();
+      await fs.writeFile(resolved, content, "utf-8");
+    }
     return;
   }
+  const handle = await fs.open(resolved, "r+");
   try {
-    const stat = await handle.stat();
-    await overwriteHostFileInPlace(handle, Buffer.from(content, "utf-8"), stat.size, assertCurrent);
+    await using effects = new AsyncDisposableStack();
+    await overwriteFileHandleWithAuthority(handle, Buffer.from(content, "utf-8"), async () => {
+      const effect = effects.use(await prepareHostFileMutation(prepareMutation, abortSignal));
+      return effect.assertCurrent;
+    });
   } finally {
     await handle.close().catch(() => undefined);
   }

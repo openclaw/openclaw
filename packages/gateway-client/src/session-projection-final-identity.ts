@@ -1,15 +1,24 @@
-/** Terminal identity rules used to reconcile live and durable assistant projections. */
-
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { asNullableRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
-import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+import { writeStableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   hasDisplayableSessionMessage,
   readSessionMessageDisplayContent,
+  projectSessionTerminalReplyMessage,
 } from "./session-projection-message-content.js";
 import {
   readSessionMessageIdentity,
+  sameAssistantPersistenceReceipt,
   type SessionMessageIdentity,
 } from "./session-projection-message-identity.js";
+
+const contentIdentityEncoder = new TextEncoder();
+
+export function isToolUsePersistedFinalRow(message: unknown): boolean {
+  const record = readRecord(message);
+  return record?.["stopReason"] === "toolUse" && !isSessionProjectionToolContinuation(message);
+}
 
 type TerminalProjectionEntry = {
   message: unknown;
@@ -23,6 +32,20 @@ type TerminalProjectionRun = {
   acceptedFinalMessageIdentities?: readonly string[];
 };
 
+export function isSessionProjectionToolContinuation(message: unknown): boolean {
+  const record = readRecord(message);
+  if (
+    Array.isArray(record?.content) &&
+    record.content.some((block) => {
+      const type = readRecord(block)?.type;
+      return type === "toolCall" || type === "toolUse" || type === "functionCall";
+    })
+  ) {
+    return true;
+  }
+  return record?.stopReason === "toolUse" && !hasDisplayableSessionMessage(message);
+}
+
 function readPersistedFinalIdentity(message: unknown): string | null {
   const identity = readSessionMessageIdentity(message);
   if (identity?.externalSource) {
@@ -33,6 +56,9 @@ function readPersistedFinalIdentity(message: unknown): string | null {
   }
   if (identity?.sequence !== null && identity?.sequence !== undefined) {
     return `seq:${identity.role}:${identity.sequence}`;
+  }
+  if (identity?.role === "assistant" && !identity.isImported && identity.idempotencyKey) {
+    return `key:assistant:${identity.idempotencyKey}`;
   }
   return null;
 }
@@ -56,6 +82,9 @@ function hasCompatiblePersistedFinalIdentity(currentMessage: unknown, incomingMe
       current.sequence === incoming.sequence
     );
   }
+  if (sameAssistantPersistenceReceipt(current, incoming)) {
+    return true;
+  }
   if (current.id && incoming.id) {
     return current.id === incoming.id;
   }
@@ -66,30 +95,38 @@ function hasCompatiblePersistedFinalIdentity(currentMessage: unknown, incomingMe
   );
 }
 
-function readFinalContentIdentity(message: unknown): string | null {
-  const display = readSessionMessageDisplayContent(message);
+export function readFinalContentIdentity(message: unknown): string | null {
+  const terminalMessage = projectSessionTerminalReplyMessage(message);
+  const display = readSessionMessageDisplayContent(terminalMessage);
   if (!display.text && !display.hasNonText) {
     return null;
   }
   const identity = readSessionMessageIdentity(message);
-  const record = readRecord(message);
+  const record = readRecord(terminalMessage);
   const metadata = readRecord(record?.["__openclaw"]);
+  const hash = sha256.create();
   try {
-    return `content:${stableStringify([
-      identity?.role ?? "assistant",
-      display.text,
-      display.hasNonText ? (record?.content ?? null) : null,
-      metadata?.media ?? null,
-      identity?.isImported
-        ? [
-            metadata?.importedFrom ?? null,
-            metadata?.cliSessionId ?? null,
-            metadata?.externalId ?? null,
-          ]
-        : null,
-    ])}`;
+    writeStableStringify(
+      [
+        identity?.role ?? "assistant",
+        display.text,
+        display.hasNonText ? (record?.content ?? null) : null,
+        metadata?.media ?? null,
+        identity?.isImported
+          ? [
+              metadata?.importedFrom ?? null,
+              metadata?.cliSessionId ?? null,
+              metadata?.externalId ?? null,
+            ]
+          : null,
+      ],
+      (chunk) => hash.update(contentIdentityEncoder.encode(chunk)),
+    );
+    return `content:sha256:${bytesToHex(hash.digest())}`;
   } catch {
     return null;
+  } finally {
+    hash.destroy();
   }
 }
 
@@ -104,7 +141,6 @@ function hasTerminalStopReason(message: unknown): boolean {
   );
 }
 
-/** Read stable persisted identity first, falling back to canonical display content. */
 export function readSessionProjectionFinalMessageIdentity(message: unknown): string | null {
   if (!hasDisplayableSessionMessage(message)) {
     return null;
@@ -112,7 +148,6 @@ export function readSessionProjectionFinalMessageIdentity(message: unknown): str
   return readPersistedFinalIdentity(message) ?? readFinalContentIdentity(message);
 }
 
-/** Check whether a displayable terminal may recover a prior empty terminal. */
 export function canRecoverSessionProjectionFinal(
   currentMessage: unknown,
   incomingMessage: unknown,
@@ -126,7 +161,6 @@ export function canRecoverSessionProjectionFinal(
   );
 }
 
-/** Check whether a run has already accepted the same terminal reply. */
 export function hasSessionProjectionAcceptedFinal(
   run: TerminalProjectionRun | undefined,
   message: unknown,
@@ -140,7 +174,6 @@ export function hasSessionProjectionAcceptedFinal(
   );
 }
 
-/** Match an unsequenced live terminal to exactly one durable same-run terminal row. */
 export function findUniqueSnapshotTerminalMatch(
   current: TerminalProjectionEntry,
   matches: readonly TerminalProjectionEntry[],
@@ -165,16 +198,15 @@ export function findUniqueSnapshotTerminalMatch(
   let snapshotIndexes: Map<TerminalProjectionEntry, number> | undefined;
   let firstUserIndex = -1;
   let lastAssistantIndex = -1;
-  const hasCompletedRunSnapshotContext = (entry: TerminalProjectionEntry): boolean => {
-    const runId = current.identity?.runId;
-    if (!runId || entry.identity?.runId !== runId) {
-      return false;
+  const ensureRunIndexes = (): void => {
+    if (snapshotIndexes) {
+      return;
     }
-    if (!snapshotIndexes) {
-      const indexes = new Map<TerminalProjectionEntry, number>();
+    const runId = current.identity?.runId;
+    const indexes = new Map<TerminalProjectionEntry, number>();
+    if (runId) {
       snapshot.forEach((candidate, index) => {
         if (candidate.identity?.runId === runId) {
-          // Keep indexOf's first-occurrence identity when a snapshot repeats an entry.
           if (!indexes.has(candidate)) {
             indexes.set(candidate, index);
           }
@@ -185,14 +217,23 @@ export function findUniqueSnapshotTerminalMatch(
           }
         }
       });
-      snapshotIndexes = indexes;
     }
-    const entryIndex = snapshotIndexes.get(entry);
+    snapshotIndexes = indexes;
+  };
+  const hasTerminalSnapshotPosition = (
+    entry: TerminalProjectionEntry,
+    requireUser: boolean,
+  ): boolean => {
+    const runId = current.identity?.runId;
+    if (!runId || entry.identity?.runId !== runId) {
+      return false;
+    }
+    ensureRunIndexes();
+    const entryIndex = snapshotIndexes?.get(entry);
     return (
       entryIndex !== undefined &&
-      firstUserIndex >= 0 &&
-      firstUserIndex < entryIndex &&
-      lastAssistantIndex <= entryIndex
+      lastAssistantIndex <= entryIndex &&
+      (requireUser ? firstUserIndex >= 0 && firstUserIndex < entryIndex : lastAssistantIndex >= 0)
     );
   };
   const durableTerminalMatches = matches.filter((entry) => {
@@ -200,8 +241,10 @@ export function findUniqueSnapshotTerminalMatch(
     return (
       (metadata?.runTerminal === true ||
         (entry.identity?.runId === current.identity?.runId &&
-          hasTerminalStopReason(entry.message)) ||
-        hasCompletedRunSnapshotContext(entry)) &&
+          (hasTerminalStopReason(entry.message) ||
+            (isToolUsePersistedFinalRow(entry.message) &&
+              hasTerminalSnapshotPosition(entry, false)))) ||
+        hasTerminalSnapshotPosition(entry, true)) &&
       readFinalContentIdentity(entry.message) === terminalContent
     );
   });
@@ -216,7 +259,6 @@ export function findUniqueSnapshotTerminalMatch(
   };
 }
 
-/** Check whether ordinary single-match promotion needs terminal-content verification. */
 export function isUnsequencedLiveTerminal(
   current: TerminalProjectionEntry,
   run: TerminalProjectionRun | undefined,

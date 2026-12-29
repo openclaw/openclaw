@@ -1,4 +1,3 @@
-// Test routing roots for model provider extension suites.
 import { bundledPluginRoot } from "../../scripts/lib/bundled-plugin-paths.mjs";
 
 const providerExtensionIds = [
@@ -6,6 +5,7 @@ const providerExtensionIds = [
   "amazon-bedrock-mantle",
   "anthropic",
   "anthropic-vertex",
+  "apple-fm",
   "byteplus",
   "chutes",
   "comfy",

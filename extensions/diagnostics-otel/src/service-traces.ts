@@ -2,47 +2,74 @@ import {
   context as otelContextApi,
   isSpanContextValid,
   trace,
+  type Context,
+  type Link,
   type SpanContext,
-  type SpanKind,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
   type Tracer,
 } from "@opentelemetry/api";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import {
+  normalizeDiagnosticTraceContext,
+  normalizeDiagnosticValue,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
   DiagnosticTraceContext,
-} from "../api.js";
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
-import {
-  contextForTraceContext,
-  normalizedTrustedTraceContext,
-  normalizeTraceContext,
-} from "./service-trace-context.js";
-import type { TrustedSpanAliasOwner } from "./service-types.js";
+import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
+import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 
-export function createDiagnosticsTraceRuntime(tracer: Tracer) {
+const HTTP_METHODS = new Set([
+  "CONNECT",
+  "DELETE",
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PATCH",
+  "POST",
+  "PUT",
+  "TRACE",
+]);
+
+export function createDiagnosticsTraceRuntime(
+  tracer: Tracer,
+  runtimeOptions: {
+    captureContent?: boolean;
+    sdkPreloaded?: boolean;
+    dispatchSpans: RpcDispatchSpans;
+  },
+) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const activeExportedSpan = (spanId: string, httpRequest = false) =>
+    httpRequest
+      ? activeGatewayHttpSpans.get(spanId)
+      : (activeTrustedSpans.get(spanId) ?? activeGatewayHttpSpans.get(spanId));
   const activeTrustedSpanAliases = new Map<
     string,
-    { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: TrustedSpanAliasOwner }
+    { span: ReturnType<typeof tracer.startSpan>; spanId: string; owner: string }
   >();
-  // Keeps a completed lifecycle span's real OTel context for late children.
-  // Ended contexts remain valid parents without changing their span duration.
-  // Entries live until capacity eviction or service stop.
-  const retainedTrustedSpanContexts = new Map<
-    string,
-    { spanContext: SpanContext; owner?: TrustedSpanAliasOwner }
-  >();
+  const retainedTrustedSpanContexts = new Map<string, SpanContext>();
+  const retainedHttpContexts = new Map<string, SpanContext>();
   const stopActiveTrustedSpans = () => {
     const stopAt = Date.now();
     retainedTrustedSpanContexts.clear();
+    retainedHttpContexts.clear();
     for (const span of new Set([
       ...activeTrustedSpans.values(),
+      ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
     ])) {
       span.end(stopAt);
     }
     activeTrustedSpans.clear();
+    activeGatewayHttpSpans.clear();
     activeTrustedSpanAliases.clear();
   };
   const spanWithDuration = (
@@ -54,6 +81,7 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
       endTimeMs?: number;
       kind?: SpanKind;
       startTimeMs?: number;
+      links?: Link[];
     } = {},
   ) => {
     const endTimeMs = options.endTimeMs ?? Date.now();
@@ -63,84 +91,91 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
         : typeof durationMs === "number" && durationMs >= 0
           ? endTimeMs - durationMs
           : undefined;
-    const parentContext =
-      "parentContext" in options ? (options.parentContext ?? undefined) : undefined;
-    const span = tracer.startSpan(
+    return tracer.startSpan(
       name,
       {
-        attributes: redactOtelAttributes(attributes),
+        attributes: redactOtelAttributes(
+          options.parentContext === null
+            ? { ...attributes, "openclaw.parent_missing": true }
+            : attributes,
+        ),
         ...(options.kind !== undefined ? { kind: options.kind } : {}),
         ...(startTime !== undefined ? { startTime } : {}),
+        ...(options.links?.length ? { links: options.links } : {}),
       },
-      parentContext,
+      options.parentContext === null ? ROOT_CONTEXT : options.parentContext,
     );
-    return span;
   };
   const trustedTraceContext = (evt: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) =>
-    metadata.trusted ? normalizeTraceContext(evt.trace) : undefined;
-  // Internal-dispatcher events are linkable on their own; everything else defers to
-  // the shared trusted-trace-context rule, which also accepts an untrusted payload
-  // whose trace context came from OpenClaw-owned scope (metadata.trustedTraceContext).
+    metadata.trusted ? normalizeDiagnosticTraceContext(evt.trace) : undefined;
   const internalOrTrustedTraceContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
   ) =>
     metadata.internal
-      ? normalizeTraceContext(evt.trace)
+      ? normalizeDiagnosticTraceContext(evt.trace)
       : normalizedTrustedTraceContext(evt, metadata);
-  const trustedSpanAliasOwner = (
-    evt: DiagnosticEventPayload,
-  ): TrustedSpanAliasOwner | undefined => {
-    if ("runId" in evt && evt.runId) {
-      return { kind: "run", id: evt.runId };
-    }
-    return undefined;
-  };
-  const sameTrustedSpanAliasOwner = (
-    left: TrustedSpanAliasOwner | undefined,
-    right: TrustedSpanAliasOwner | undefined,
-  ) => Boolean(left && right && left.kind === right.kind && left.id === right.id);
-  const trustedSpanAliasKey = (spanId: string, owner: TrustedSpanAliasOwner) =>
-    `${spanId}:${owner.kind}:${owner.id}`;
-  const retainedTrustedSpanContextKey = (
-    traceId: string,
-    spanId: string,
-    owner?: TrustedSpanAliasOwner,
-  ) => `${traceId}:${owner ? trustedSpanAliasKey(spanId, owner) : spanId}`;
+  const trustedSpanAliasOwner = (evt: DiagnosticEventPayload): string | undefined =>
+    "runId" in evt ? evt.runId || undefined : undefined;
+  const trustedSpanAliasKey = (spanId: string, owner: string) => `${spanId}:run:${owner}`;
+  const retainedTrustedSpanContextKey = (traceId: string, spanId: string, owner?: string) =>
+    `${traceId}:${owner ? trustedSpanAliasKey(spanId, owner) : spanId}`;
   const retainedTrustedSpanContext = (
     traceContext: DiagnosticTraceContext | undefined,
     spanId: string | undefined,
-    owner?: TrustedSpanAliasOwner,
+    owner?: string,
   ) => {
     if (!traceContext?.traceId || !spanId) {
       return undefined;
     }
-    const retained =
+    const key = retainedTrustedSpanContextKey(traceContext.traceId, spanId);
+    return (
       (owner
         ? retainedTrustedSpanContexts.get(
             retainedTrustedSpanContextKey(traceContext.traceId, spanId, owner),
           )
         : undefined) ??
-      retainedTrustedSpanContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId));
-    // Keys carry the diagnostic trace id, so a hit is already trace-correct; comparing
-    // against the stored OTel trace id would wrongly reject root lifecycle spans.
-    if (!retained) {
-      return undefined;
-    }
-    if (retained.owner && !sameTrustedSpanAliasOwner(retained.owner, owner)) {
-      return undefined;
-    }
-    return retained.spanContext;
+      retainedHttpContexts.get(key) ??
+      retainedTrustedSpanContexts.get(key)
+    );
   };
-  const activeTrustedSpanAlias = (spanId: string, owner: TrustedSpanAliasOwner | undefined) => {
+  const activeTrustedSpanAlias = (spanId: string, owner: string | undefined) => {
     if (!owner) {
       return undefined;
     }
-    const alias = activeTrustedSpanAliases.get(trustedSpanAliasKey(spanId, owner));
-    if (!alias || !sameTrustedSpanAliasOwner(alias.owner, owner)) {
+    return activeTrustedSpanAliases.get(trustedSpanAliasKey(spanId, owner))?.span;
+  };
+  const exportedSpanContextForDiagnosticTraceContext = (
+    traceContext: DiagnosticTraceContext,
+    target: "span" | "parent" = "span",
+    owner?: string,
+  ): SpanContext | undefined => {
+    const spanId = target === "parent" ? traceContext.parentSpanId : traceContext.spanId;
+    if (!spanId) {
       return undefined;
     }
-    return alias.span;
+    const http =
+      target === "parent" ? traceContext.parentKind === "http" : traceContext.httpRequest;
+    const active =
+      activeExportedSpan(spanId, http) ??
+      (http ? undefined : activeTrustedSpanAlias(spanId, owner));
+    const span =
+      active?.spanContext() ??
+      (http
+        ? retainedHttpContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
+        : retainedTrustedSpanContext(traceContext, spanId, owner));
+    if (!span && target === "parent" && !http) {
+      const dispatch = runtimeOptions.dispatchSpans.parentContext({
+        traceId: traceContext.traceId,
+        spanId,
+      });
+      return dispatch && trace.getSpanContext(dispatch);
+    }
+    return span && isSpanContextValid(span) ? span : undefined;
+  };
+  const httpParentContext = (request: DiagnosticTraceContext) => {
+    const http = exportedSpanContextForDiagnosticTraceContext(request);
+    return http ? trace.setSpanContext(ROOT_CONTEXT, http) : null;
   };
   const internalOrTrustedParentContext = (
     evt: DiagnosticEventPayload,
@@ -161,7 +196,7 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
     metadata: DiagnosticEventMetadata,
   ) => {
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
-    if (!traceContext?.parentSpanId) {
+    if (!traceContext?.parentSpanId || traceContext.httpRequest || traceContext.parentKind) {
       return undefined;
     }
     return contextForTraceContext({
@@ -174,80 +209,65 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
     metadata: DiagnosticEventMetadata,
   ) => {
     const traceContext = trustedTraceContext(evt, metadata);
+    if (traceContext?.httpRequest) {
+      return httpParentContext(traceContext);
+    }
     const parentSpanId = traceContext?.parentSpanId;
     if (!parentSpanId) {
-      return undefined;
+      const preloadedStart =
+        runtimeOptions.sdkPreloaded &&
+        (evt.type === "tool.execution.started" || evt.type === "model.call.started");
+      return traceContext && !preloadedStart ? ROOT_CONTEXT : undefined;
     }
-    const owner = trustedSpanAliasOwner(evt);
-    const activeParentSpan =
-      activeTrustedSpans.get(parentSpanId) ?? activeTrustedSpanAlias(parentSpanId, owner);
-    const spanContext =
-      activeParentSpan?.spanContext() ??
-      retainedTrustedSpanContext(traceContext, parentSpanId, owner);
+    const spanContext = exportedSpanContextForDiagnosticTraceContext(
+      traceContext,
+      "parent",
+      trustedSpanAliasOwner(evt),
+    );
     if (!spanContext) {
-      return undefined;
+      return null;
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
-  // Resolves only spans this process actually exported, so a miss leaves the caller
-  // parentless rather than pointing at a span id no backend will ever receive.
   const exportedInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
+    parentless?: Context,
   ) => {
     const traceContext = internalOrTrustedTraceContext(evt, metadata);
     if (!traceContext) {
-      return undefined;
+      return parentless;
+    }
+    if (traceContext.httpRequest) {
+      return httpParentContext(traceContext);
     }
     const owner = trustedSpanAliasOwner(evt);
-    const activeSpan =
-      (traceContext.spanId
-        ? (activeTrustedSpans.get(traceContext.spanId) ??
-          activeTrustedSpanAlias(traceContext.spanId, owner))
-        : undefined) ??
-      (traceContext.parentSpanId
-        ? (activeTrustedSpans.get(traceContext.parentSpanId) ??
-          activeTrustedSpanAlias(traceContext.parentSpanId, owner))
-        : undefined);
-    if (activeSpan) {
-      return trace.setSpanContext(otelContextApi.active(), activeSpan.spanContext());
+    const span =
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
+      exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner);
+    if (!span) {
+      return traceContext.parentSpanId ? null : parentless;
     }
-    const retainedSpanContext =
-      retainedTrustedSpanContext(traceContext, traceContext.spanId, owner) ??
-      retainedTrustedSpanContext(traceContext, traceContext.parentSpanId, owner);
-    return retainedSpanContext
-      ? trace.setSpanContext(otelContextApi.active(), retainedSpanContext)
-      : undefined;
+    return trace.setSpanContext(otelContextApi.active(), span);
   };
-  const exportedSpanContextForDiagnosticTraceContext = (
-    traceContext: DiagnosticTraceContext,
-  ): SpanContext | undefined => {
-    if (!traceContext.spanId) {
-      return undefined;
-    }
-    const activeSpan = activeTrustedSpans.get(traceContext.spanId);
-    const spanContext =
-      activeSpan?.spanContext() ?? retainedTrustedSpanContext(traceContext, traceContext.spanId);
-    return spanContext && isSpanContextValid(spanContext) ? spanContext : undefined;
+  const resolvedParentContext = (
+    evt: DiagnosticEventPayload,
+    metadata: DiagnosticEventMetadata,
+  ) => {
+    const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
+    return parent === null
+      ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
+      : parent;
   };
-  // Message spans additionally accept a remote parent, because their trace context can
-  // come from an inbound traceparent whose span really does live in another process.
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
-  ) =>
-    exportedInternalOrTrustedContext(evt, metadata) ??
-    internalOrTrustedParentContext(evt, metadata);
-  const trackTrustedSpan = (
-    evt: DiagnosticEventPayload,
-    metadata: DiagnosticEventMetadata,
-    span: ReturnType<typeof tracer.startSpan>,
   ) => {
-    const spanId = trustedTraceContext(evt, metadata)?.spanId;
-    if (spanId) {
-      activeTrustedSpans.set(spanId, span);
+    const parent = exportedInternalOrTrustedContext(evt, metadata);
+    if (parent === null) {
+      return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
     }
-    return span;
+    return parent ?? internalOrTrustedParentContext(evt, metadata);
   };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,
@@ -290,64 +310,84 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
   ) => {
     span.setAttributes?.(redactOtelAttributes(attributes));
   };
-  const retainTrustedSpanContext = (
-    traceId: string,
-    spanId: string,
-    spanContext: SpanContext,
-    owner?: TrustedSpanAliasOwner,
-  ) => {
-    retainedTrustedSpanContexts.set(retainedTrustedSpanContextKey(traceId, spanId, owner), {
-      spanContext,
-      ...(owner ? { owner } : {}),
-    });
-    // Map iteration is insertion-ordered, so this removes the oldest mapping first.
-    while (retainedTrustedSpanContexts.size > MAX_RETAINED_TRUSTED_SPAN_CONTEXTS) {
-      const oldestKey = retainedTrustedSpanContexts.keys().next().value;
-      if (!oldestKey) {
-        break;
-      }
-      retainedTrustedSpanContexts.delete(oldestKey);
-    }
-  };
-  // Retention keys on the diagnostic ids the event carries. Taking the whole context
-  // (not a bare trace id) makes an OTel SpanContext a type error here; keying by OTel
-  // ids instead would silently split every late child into its own trace.
   const completeTrackedLifecycleSpan = (
-    traceContext: DiagnosticTraceContext,
+    traceContext: DiagnosticTraceContext | undefined,
     span: ReturnType<typeof tracer.startSpan>,
     endTimeMs: number,
   ) => {
-    const spanId = traceContext.spanId;
-    if (!spanId) {
+    if (!traceContext?.spanId) {
       span.end(endTimeMs);
       return;
     }
+    const spanId = traceContext.spanId;
     const spanContext = span.spanContext();
-    const retainedKeys: Array<{ spanId: string; owner?: TrustedSpanAliasOwner }> = [{ spanId }];
-    const retainedAliasKeys: string[] = [];
+    const retainedKeys: Array<{ spanId: string; owner?: string }> = [{ spanId }];
     for (const [aliasKey, alias] of activeTrustedSpanAliases) {
       if (alias.span === span) {
         retainedKeys.push({ spanId: alias.spanId, owner: alias.owner });
-        retainedAliasKeys.push(aliasKey);
+        activeTrustedSpanAliases.delete(aliasKey);
       }
     }
     if (activeTrustedSpans.get(spanId) === span) {
       activeTrustedSpans.delete(spanId);
     }
-    for (const aliasKey of retainedAliasKeys) {
-      if (activeTrustedSpanAliases.get(aliasKey)?.span === span) {
-        activeTrustedSpanAliases.delete(aliasKey);
-      }
-    }
     span.end(endTimeMs);
     for (const retainedKey of retainedKeys) {
-      retainTrustedSpanContext(
-        traceContext.traceId,
-        retainedKey.spanId,
+      const traceId = traceContext.traceId;
+      const retainedSpanId = retainedKey.spanId;
+      const owner = retainedKey.owner;
+      retainedTrustedSpanContexts.set(
+        retainedTrustedSpanContextKey(traceId, retainedSpanId, owner),
         spanContext,
-        retainedKey.owner,
       );
+      pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
+  };
+
+  const startGatewayHttpSpan = (
+    request: DiagnosticTraceContext,
+    method: string,
+    scheme: "http" | "https",
+  ) => {
+    const knownMethod = HTTP_METHODS.has(method);
+    const span = spanWithDuration(
+      knownMethod ? method : "HTTP",
+      {
+        "http.request.method": knownMethod ? method : "_OTHER",
+        "url.scheme": scheme,
+      },
+      undefined,
+      {
+        kind: SpanKind.SERVER,
+        parentContext: request.parentSpanId
+          ? contextForTraceContext({ ...request, spanId: request.parentSpanId })
+          : ROOT_CONTEXT,
+      },
+    );
+    if (request.spanId) {
+      activeGatewayHttpSpans.set(request.spanId, span);
+    }
+    return (statusCode?: number, failed?: boolean) => {
+      if (request.spanId && !activeGatewayHttpSpans.delete(request.spanId)) {
+        return;
+      }
+      if (statusCode !== undefined) {
+        span.setAttribute("http.response.status_code", statusCode);
+      }
+      const serverError = statusCode !== undefined && statusCode >= 500;
+      if (failed || serverError) {
+        span.setAttribute("error.type", serverError ? String(statusCode) : "_OTHER");
+        span.setStatus({ code: SpanStatusCode.ERROR });
+      }
+      span.end();
+      if (request.spanId) {
+        retainedHttpContexts.set(
+          retainedTrustedSpanContextKey(request.traceId, request.spanId),
+          span.spanContext(),
+        );
+        pruneMapToMaxSize(retainedHttpContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
+      }
+    };
   };
 
   const addRunAttrs = (
@@ -356,23 +396,28 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
       runId?: string;
       sessionKey?: string;
       sessionId?: string;
+      agentId?: string;
       provider?: string;
       model?: string;
       channel?: string;
       trigger?: string;
     },
   ) => {
-    if (evt.provider) {
-      spanAttrs["openclaw.provider"] = evt.provider;
+    for (const key of ["provider", "model", "channel", "trigger"] as const) {
+      const value = evt[key];
+      if (value) {
+        spanAttrs[`openclaw.${key}`] = value;
+      }
     }
-    if (evt.model) {
-      spanAttrs["openclaw.model"] = evt.model;
+    if (evt.agentId) {
+      spanAttrs["openclaw.agent"] = normalizeDiagnosticValue(evt.agentId);
     }
-    if (evt.channel) {
-      spanAttrs["openclaw.channel"] = evt.channel;
-    }
-    if (evt.trigger) {
-      spanAttrs["openclaw.trigger"] = evt.trigger;
+    if (runtimeOptions.captureContent) {
+      const sessionId = evt.sessionId;
+      if (sessionId) {
+        spanAttrs["gen_ai.conversation.id"] = sessionId;
+        spanAttrs["openclaw.session.id"] = sessionId;
+      }
     }
   };
 
@@ -390,19 +435,19 @@ export function createDiagnosticsTraceRuntime(tracer: Tracer) {
   return {
     tracer,
     activeTrustedSpans,
+    activeExportedSpan,
     activeTrustedSpanAliases,
     trustedSpanAliasKey,
-    trustedSpanAliasOwner,
     spanWithDuration,
+    startGatewayHttpSpan,
     trustedTraceContext,
     internalOrTrustedTraceContext,
-    internalOrTrustedParentContext,
     internalOrTrustedExplicitParentContext,
     activeTrustedParentContext,
     activeInternalOrTrustedContext,
     exportedInternalOrTrustedContext,
+    resolvedParentContext,
     exportedSpanContextForDiagnosticTraceContext,
-    trackTrustedSpan,
     trackInternalOrTrustedSpan,
     takeTrackedTrustedSpan,
     getTrackedInternalOrTrustedSpan,

@@ -29,7 +29,13 @@ public enum GenericPasswordKeychainStore {
         account: String,
         accessGroup: String? = nil) -> String?
     {
-        guard let data = self.loadData(service: service, account: account, accessGroup: accessGroup) else { return nil }
+        var query = self.baseQuery(service: service, account: account, accessGroup: accessGroup)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -105,17 +111,6 @@ public enum GenericPasswordKeychainStore {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    private static func loadData(service: String, account: String, accessGroup: String?) -> Data? {
-        var query = self.baseQuery(service: service, account: account, accessGroup: accessGroup)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return data
-    }
-
     static func saveDataResult(
         _ data: Data,
         service: String,
@@ -149,8 +144,6 @@ public enum GenericPasswordKeychainStore {
             return .failure(MutationError(operation: .add, status: addStatus))
         }
 
-        // Another writer can create the item between update and add. Retry the
-        // canonical update so the replacement stays atomic and no value is deleted.
         let retryStatus = updateItem(query as CFDictionary, updates as CFDictionary)
         guard retryStatus == errSecSuccess else {
             return .failure(MutationError(operation: .updateAfterAddConflict, status: retryStatus))

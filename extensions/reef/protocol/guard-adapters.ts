@@ -56,16 +56,12 @@ const OPENAI_DATED_MODEL_ID = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 const OPENAI_DATED_MODEL_SUFFIX = /^-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
 function matchesOpenAiPinnedModel(responseModel: string | undefined, pinnedModel: string): boolean {
-  // The locally requested logical model is not provider attestation. Reef must
-  // fail closed when the managed OAuth route omits concrete model evidence.
   if (responseModel === undefined) {
     return false;
   }
   if (responseModel === pinnedModel) {
     return true;
   }
-  // Dated pins stay exact. The documented undated OpenAI ids may be realized as
-  // the same id plus a provider-attested date suffix on the managed OAuth route.
   return (
     !OPENAI_DATED_MODEL_ID.test(pinnedModel) &&
     responseModel.startsWith(pinnedModel) &&
@@ -101,10 +97,6 @@ export function createOpenAiGuard(options: AdapterOptions): GuardAdapter {
           },
         }),
       });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`guard HTTP ${response.status}`);
-      }
       const envelope = await parseJsonResponse(response);
       if (
         !isRecord(envelope) ||
@@ -193,10 +185,6 @@ export function createAnthropicGuard(options: AdapterOptions): GuardAdapter {
           messages: [{ role: "user", content: JSON.stringify(request) }],
         }),
       });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new Error(`guard HTTP ${response.status}`);
-      }
       const envelope = await parseJsonResponse(response);
       if (
         !isRecord(envelope) ||
@@ -232,6 +220,10 @@ function attachProviderModel(value: unknown, model: string): unknown {
 }
 
 async function parseJsonResponse(response: Response): Promise<unknown> {
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`guard HTTP ${response.status}`);
+  }
   const text = await readProviderTextResponse(response, "Reef guard response", {
     maxBytes: 256 * 1024,
   });

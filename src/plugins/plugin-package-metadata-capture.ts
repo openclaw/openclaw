@@ -1,99 +1,71 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { openRootFileSync } from "../infra/boundary-file-read.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import { escapeRegExp } from "../shared/regexp.js";
+import {
+  acquirePluginSource,
+  createPluginSourceValidationError,
+  markPluginSourceAcquisitionError,
+} from "./plugin-instance-error.js";
+import { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
+import {
+  retainLoadedPluginSourceCapture,
+  retainPluginSourceCaptureInstance,
+} from "./plugin-source-capture-directory.js";
+import {
+  mkdtempPluginCaptureSync,
+  PLUGIN_SOURCE_CAPTURE_PREFIX,
+} from "./plugin-source-capture-path.js";
+import { createPluginSourceCaptureState } from "./plugin-source-capture-state.js";
+import { isPluginSourceEntry } from "./plugin-source-file.js";
 
-export function createPluginSourceLinkCapture() {
-  const links = new Set<string>();
-  return {
-    defer(filename: string, root: string): boolean {
-      if (
-        !fs.lstatSync(filename).isSymbolicLink() ||
-        isPathInside(root, fs.realpathSync(filename))
-      ) {
-        return false;
-      }
-      links.add(filename);
-      return true;
-    },
-    contains: (filename: string) => [...links].some((link) => isPathInside(link, filename)),
-  };
-}
+export type PluginDependencyResolution = { root: string; lookupDirectory: string };
 
-export const pluginSourceStatIdentity = (stat: fs.BigIntStats): string =>
-  `${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-
-export function readPluginSourceBytes(source: string, boundary: string): Buffer {
-  const opened = openRootFileSync({
-    absolutePath: source,
-    rootPath: boundary,
-    boundaryLabel: "plugin build source",
-    rejectHardlinks: false,
-  });
-  if (!opened.ok) {
-    throw new Error(`Cannot capture plugin source ${source}`, { cause: opened.error });
-  }
-  try {
-    return fs.readFileSync(opened.fd);
-  } finally {
-    fs.closeSync(opened.fd);
-  }
-}
-
-export const pluginSourceContentHash = (content: Buffer | string[]) =>
-  createHash("sha256")
-    .update(Array.isArray(content) ? JSON.stringify(content) : content)
-    .digest("hex");
-
-export type PluginSourceInput = {
-  identity: string;
-  contentHash: string;
-  directory: boolean;
-  boundary: string;
+const readPackageManifest = (filename: string, originalSource = false) => {
+  const bytes = acquirePluginSource(() => fs.readFileSync(filename, "utf8"), originalSource);
+  return acquirePluginSource(() => JSON.parse(bytes));
 };
 
-export function verifyPluginSourceInputs(
-  inputs: ReadonlyMap<string, PluginSourceInput>,
-  sources: Iterable<string>,
-): void {
-  for (const source of sources) {
-    const input = inputs.get(source)!;
-    if (
-      fs.realpathSync(source) !== source ||
-      pluginSourceStatIdentity(fs.statSync(source, { bigint: true })) !== input.identity ||
-      pluginSourceContentHash(
-        input.directory
-          ? fs.readdirSync(source).toSorted()
-          : readPluginSourceBytes(source, input.boundary),
-      ) !== input.contentHash
-    ) {
-      throw new Error(
-        "Plugin source changed while preparing its reload; retry after the edit finishes.",
-      );
-    }
-  }
-}
-
-export function createPluginDependencyResolver() {
-  const roots = new Map<string, string | undefined>();
-  return (name: string, importer: string): string | undefined => {
+export function createPluginDependencyResolver(lookupBoundary?: {
+  root: string;
+  onUnresolvable: (name: string, importer: string) => void;
+}) {
+  const roots = new Map<string, PluginDependencyResolution | undefined>();
+  return (name: string, importer: string): PluginDependencyResolution | undefined => {
     const key = `${path.dirname(importer)}\0${name}`;
     if (roots.has(key)) {
       return roots.get(key);
     }
-    // Keep the lookup name: npm aliases can differ from the target package's name.
     for (const nodeModules of createRequire(importer).resolve.paths(`${name}/`) ?? []) {
       const candidate = path.join(nodeModules, name);
       if (fs.existsSync(path.join(candidate, "package.json"))) {
-        const root = fs.realpathSync(candidate);
-        roots.set(key, root);
-        return root;
+        if (
+          lookupBoundary &&
+          isPathInside(lookupBoundary.root, importer) &&
+          !isPathInside(lookupBoundary.root, nodeModules)
+        ) {
+          const manifestFile = path.join(resolvePluginModulePackageRoot(importer), "package.json");
+          const manifest = fs.existsSync(manifestFile)
+            ? asOptionalRecord(readPackageManifest(manifestFile, true))
+            : undefined;
+          if (!pluginDependencyNames(manifest).has(name)) {
+            lookupBoundary.onUnresolvable(name, importer);
+            roots.set(key, undefined);
+            return undefined;
+          }
+        }
+        const resolved = {
+          root: acquirePluginSource(() => fs.realpathSync(candidate)),
+          lookupDirectory: path.dirname(nodeModules),
+        };
+        roots.set(key, resolved);
+        return resolved;
       }
     }
     roots.set(key, undefined);
@@ -101,12 +73,11 @@ export function createPluginDependencyResolver() {
   };
 }
 
-/** Prepare each importer's package lookup once; Node still selects its export target. */
 export function createPluginDependencyLookup(
   importer: string,
   manifest: Record<string, unknown> | undefined,
   resolve: ReturnType<typeof createPluginDependencyResolver>,
-  capture: (name: string, root: string) => void,
+  capture: (name: string, dependency: PluginDependencyResolution) => void,
 ) {
   const prepared = new Map<string, boolean>();
   return (specifier: string): boolean | "package-map" | undefined => {
@@ -126,14 +97,15 @@ export function createPluginDependencyLookup(
     if (specifier.startsWith("#") || (manifest?.exports != null && manifest.name === name)) {
       return "package-map";
     }
-    if (!prepared.has(name)) {
-      const root = resolve(name, importer);
-      if (root) {
-        capture(name, root);
-      }
-      prepared.set(name, root !== undefined);
+    if (prepared.has(name)) {
+      return prepared.get(name);
     }
-    return prepared.get(name);
+    const dependency = resolve(name, importer);
+    if (dependency) {
+      capture(name, dependency);
+    }
+    prepared.set(name, dependency !== undefined);
+    return dependency !== undefined;
   };
 }
 
@@ -145,9 +117,28 @@ function pluginDependencyNames(manifest: Record<string, unknown> | undefined): S
   ]);
 }
 
-type PluginNativeDependencyScope = { prepareDependencies?: () => void };
+type PluginNativeDependencyScope = {
+  modeSpecificImports: boolean;
+  prepareDependencies?: () => void;
+};
+
+function hasModeSpecificImportTarget(target: unknown): boolean {
+  if (Array.isArray(target)) {
+    return target.some(hasModeSpecificImportTarget);
+  }
+  const conditions = asOptionalRecord(target);
+  return (
+    conditions !== undefined &&
+    (Object.hasOwn(conditions, "import") ||
+      Object.hasOwn(conditions, "require") ||
+      Object.values(conditions).some(hasModeSpecificImportTarget))
+  );
+}
 
 export type PluginModuleCapture = {
+  staticImports?: ReadonlySet<string>;
+  isNativeImportPattern: (specifier: string) => boolean;
+  isRequireReference: (specifier: string) => boolean;
   prepareDependency: ReturnType<typeof createPluginDependencyLookup>;
   nativeScope: PluginNativeDependencyScope;
   capture: (
@@ -156,10 +147,9 @@ export type PluginModuleCapture = {
   ) => { target: URL } | { retryNative: true } | undefined;
 };
 
-/** Native resolvers need declared package lookups before they can resolve a deferred import. */
 export function createPluginNativeDependencyScopes(
   resolve: ReturnType<typeof createPluginDependencyResolver>,
-  capture: (name: string, importer: string, root: string) => void,
+  capture: (name: string, dependency: PluginDependencyResolution) => void,
 ) {
   const scopes = new Map<string, PluginNativeDependencyScope>();
   return (source: string, manifest: Record<string, unknown> | undefined) => {
@@ -170,12 +160,15 @@ export function createPluginNativeDependencyScopes(
         (name) => name !== "openclaw" && name !== "@openclaw/plugin-sdk",
       );
       scope = {
+        modeSpecificImports: Object.values(asOptionalRecord(manifest?.imports) ?? {}).some(
+          hasModeSpecificImportTarget,
+        ),
         prepareDependencies: dependencies.length
           ? () => {
               for (const name of dependencies) {
                 const dependency = resolve(name, source);
                 if (dependency) {
-                  capture(name, source, dependency);
+                  capture(name, dependency);
                 }
               }
             }
@@ -187,20 +180,32 @@ export function createPluginNativeDependencyScopes(
   };
 }
 
+type PluginDependencyPlan = {
+  manifest: Record<string, unknown>;
+  names: readonly string[];
+};
+
+function createPluginDependencyPlan(manifest: Record<string, unknown>): PluginDependencyPlan {
+  return { manifest, names: [...pluginDependencyNames(manifest)].toSorted() };
+}
+
 export function capturePluginDependencies(params: {
   root: string;
   manifestFile?: string;
+  plan?: PluginDependencyPlan;
+  incidental?: boolean;
   references: ReadonlyMap<string, ReadonlySet<string>>;
   resolve: ReturnType<typeof createPluginDependencyResolver>;
-  capture: (name: string, importer: string, root: string) => void;
+  capture: (name: string, dependency: PluginDependencyResolution) => void;
 }) {
-  const manifest: {
-    dependencies?: Record<string, string>;
-    optionalDependencies?: Record<string, string>;
-    peerDependencies?: Record<string, string>;
-  } = params.manifestFile ? JSON.parse(fs.readFileSync(params.manifestFile, "utf8")) : {};
+  const plan =
+    params.plan ??
+    (params.manifestFile
+      ? createPluginDependencyPlan(readPackageManifest(params.manifestFile, true))
+      : undefined);
+  const manifest = plan?.manifest;
   const dependencies = [
-    ...[...pluginDependencyNames(manifest)].toSorted().map((name) => ({
+    ...(plan?.names ?? []).map((name) => ({
       name,
       importer: path.join(params.root, "package.json"),
     })),
@@ -209,29 +214,30 @@ export function capturePluginDependencies(params: {
     ),
   ];
   for (const { name, importer } of dependencies) {
-    // The SDK keeps host identity; declared names otherwise use package lookup, including builtins.
     if (name === "openclaw" || name === "@openclaw/plugin-sdk") {
       continue;
     }
     const dependency = params.resolve(name, importer);
     if (!dependency) {
       if (
-        !params.manifestFile ||
-        name in (manifest.optionalDependencies ?? {}) ||
-        name in (manifest.peerDependencies ?? {})
+        !plan ||
+        params.incidental ||
+        name in (asOptionalRecord(manifest?.optionalDependencies) ?? {}) ||
+        name in (asOptionalRecord(manifest?.peerDependencies) ?? {})
       ) {
         continue;
       }
-      throw new Error(
-        `Plugin dependency ${name} is missing from ${params.root}; install its dependencies and reload.`,
+      throw markPluginSourceAcquisitionError(
+        new Error(
+          `Plugin dependency ${name} is missing from ${params.root}; install its dependencies and reload.`,
+        ),
       );
     }
-    params.capture(name, importer, dependency);
+    params.capture(name, dependency);
   }
-  return manifest;
 }
 
-function resolvePluginModulePackageRoot(filename: string): string {
+export function resolvePluginModulePackageRoot(filename: string): string {
   let directory = path.dirname(filename);
   while (path.basename(directory) !== "node_modules") {
     if (fs.existsSync(path.join(directory, "package.json"))) {
@@ -246,79 +252,21 @@ function resolvePluginModulePackageRoot(filename: string): string {
   return path.dirname(filename);
 }
 
-export function capturePluginModuleSource(
-  filename: string,
-  capture: (root: string, source: string) => void,
-): string | undefined {
-  const real = fs.realpathSync(filename);
-  if (!fs.statSync(real).isFile()) {
-    return undefined;
-  }
-  // The admitted artifact owns byte capture; package metadata only selects its layout.
-  capture(resolvePluginModulePackageRoot(real), real);
-  return real;
-}
-
-export function capturePluginPackageMetadata(
-  root: string,
-  destination: string,
-  copy: (source: string, target: string) => void,
-) {
-  const manifest = path.join(destination, "package.json");
-  copy(path.join(root, "package.json"), manifest);
-  let data: Record<string, unknown> | undefined;
-  try {
-    data = asOptionalRecord(JSON.parse(fs.readFileSync(manifest, "utf8")));
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) {
-      throw error;
-    }
-    // Keep invalid optional metadata for native validation only if that alias is selected.
-  }
-  if (data && data.exports == null) {
-    // Node's legacy package entry search is finite; raw entry bytes let native selection
-    // succeed before the chosen owner's remaining body is materialized for execution.
-    const main = typeof data.main === "string" && data.main ? data.main : undefined;
-    const bases = main === undefined ? ["./index"] : [`./${main}`, `./${main}/index`, "./index"];
-    const candidates = [
-      ...(main === undefined ? [] : [main]),
-      ...bases.flatMap((base) => [".js", ".json", ".node"].map((extension) => base + extension)),
-    ];
-    for (const candidate of candidates) {
-      const url = new URL(candidate, pathToFileURL(path.join(root, "package.json")));
-      if (url.protocol !== "file:") {
-        continue;
-      }
-      const filename = fileURLToPath(url);
-      if (
-        isPathInside(root, filename) &&
-        fs.statSync(filename, { throwIfNoEntry: false })?.isFile() &&
-        isPathInside(root, fs.realpathSync(filename))
-      ) {
-        copy(filename, path.join(destination, path.relative(root, filename)));
-        break;
-      }
-    }
-  }
-  return data;
-}
-
 export const packageName = (specifier: string) =>
   specifier.startsWith("@") ? specifier.split("/").slice(0, 2).join("/") : specifier.split("/")[0]!;
 export const importTargetNames = (value: unknown): string[] => {
-  if (typeof value === "string") {
-    return value &&
-      !value.startsWith(".") &&
-      !value.startsWith("#") &&
-      !path.isAbsolute(value) &&
-      !isBuiltin(value)
-      ? [packageName(value)]
-      : [];
-  }
-  return value && typeof value === "object" ? Object.values(value).flatMap(importTargetNames) : [];
+  return [...pluginPackageTargets(value)]
+    .filter(
+      (target) =>
+        target &&
+        !target.startsWith(".") &&
+        !target.startsWith("#") &&
+        !path.isAbsolute(target) &&
+        !isBuiltin(target),
+    )
+    .map(packageName);
 };
 
-/** Capture declared targets; native loading owns conditions and subpath selection. */
 function* pluginPackageTargets(value: unknown): Generator<string> {
   if (typeof value === "string") {
     yield value;
@@ -329,88 +277,10 @@ function* pluginPackageTargets(value: unknown): Generator<string> {
   }
 }
 
-/** Package '*' substitutes one subpath everywhere; only its declared fixed prefix is walked. */
-function visitPluginPackageTargetFiles(params: {
-  metadata: string;
-  boundary: string;
-  target: string;
-  wildcard: boolean;
-  visit: (filename: string) => void;
-}): void {
-  if (!params.target.startsWith("./")) {
-    return;
-  }
-  const marker = randomUUID();
-  let filename: string;
-  try {
-    filename = fileURLToPath(
-      new URL(
-        params.wildcard ? params.target.replaceAll("*", marker) : params.target,
-        pathToFileURL(params.metadata),
-      ),
-    );
-  } catch {
-    // Native selection owns invalid URL/target errors; unused branches remain inert.
-    return;
-  }
-  if (!isPathInside(params.boundary, filename)) {
-    return;
-  }
-  const parts = filename.split(marker);
-  const matcher =
-    parts.length > 1
-      ? new RegExp(
-          `^${escapeRegExp(parts[0]!)}([\\s\\S]*)${parts.slice(1).map(escapeRegExp).join("\\1")}$`,
-          "i",
-        )
-      : undefined;
-  const ancestors = new Set<string>();
-  const visit = (source: string) => {
-    if (
-      path
-        .relative(params.boundary, source)
-        .split(path.sep)
-        .some((name) => name === ".git" || name === "node_modules")
-    ) {
-      return;
-    }
-    const stat = fs.statSync(source, { throwIfNoEntry: false });
-    if (!stat) {
-      return;
-    }
-    const real = fs.realpathSync(source);
-    if (!isPathInside(params.boundary, real)) {
-      return;
-    }
-    if (stat.isDirectory()) {
-      if (!matcher) {
-        return;
-      }
-      if (ancestors.has(real)) {
-        throw new Error(`Plugin source contains a directory cycle: ${source}`);
-      }
-      ancestors.add(real);
-      for (const name of fs.readdirSync(source).toSorted()) {
-        visit(path.join(source, name));
-      }
-      ancestors.delete(real);
-    } else if (stat.isFile()) {
-      if (!matcher || matcher.test(source)) {
-        params.visit(source);
-      }
-    }
-  };
-  visit(matcher ? path.dirname(parts[0]! + "_") : filename);
-}
-
 type PluginPackageCaptureState = "metadata" | "entry" | "body" | { error: unknown };
 export type PluginPackageCapture = {
-  destination: string;
-  /** Absolute normalized root captured by the artifact producer. */
   readonly capturedRoot: string;
   sourceRoot: string;
-  /** Absolute normalized dependency links; additions remain visible to lookups. */
-  links: Set<string>;
   state: PluginPackageCaptureState;
   materialize(entry?: string): void;
   captureTarget(filename: string): void;
@@ -419,42 +289,83 @@ export type PluginPackageCapture = {
 export const isPluginPackageFile = (root: string, file: string) =>
   isPathInside(root, file) && !path.relative(root, file).split(path.sep).includes("node_modules");
 
-function isCapturedPackageFile(root: string, file: string): boolean {
-  if (process.platform === "win32") {
-    return isPluginPackageFile(root, file);
-  }
-  if (file === root) {
-    return true;
-  }
-  if (!file.startsWith(root) || (!root.endsWith("/") && file.charCodeAt(root.length) !== 47)) {
-    return false;
-  }
-  return !/(?:^|\/)node_modules(?:\/|$)/u.test(file.slice(root.length));
+function isCapturedPathInside(root: string, file: string): boolean {
+  return process.platform === "win32"
+    ? isPathInside(root, file)
+    : file === root ||
+        (file.startsWith(root) && (root.endsWith("/") || file.charCodeAt(root.length) === 47));
 }
 
-/** Retain the matched lookup root; dependency links need their own source-relative mapping. */
-export function findPluginCapturedPackage(
-  packages: Iterable<PluginPackageCapture>,
-  filename: string,
-) {
-  // The artifact producer already normalizes captured roots and dependency links.
-  const file = process.platform === "win32" ? filename : path.resolve(filename);
-  for (const owner of packages) {
-    if (isCapturedPackageFile(owner.capturedRoot, file)) {
-      return { owner, root: owner.capturedRoot };
+const capturedLookupKey = (filename: string) =>
+  process.platform === "win32" ? filename.toLowerCase() : filename;
+
+type PluginCapturedLookupRoot<Owner> = { owner: Owner; root: string; order: number };
+
+export type PluginCapturedPackages<Owner extends PluginPackageCapture = PluginPackageCapture> = {
+  readonly size: number;
+  get(sourceRoot: string): Owner | undefined;
+  add(sourceRoot: string, owner: Owner): void;
+  link(sourceRoot: string, root: string): void;
+  find(filename: string): { owner: Owner; root: string } | undefined;
+  clear(): void;
+};
+
+export function createPluginCapturedPackages<Owner extends PluginPackageCapture>(
+  directory: string,
+): PluginCapturedPackages<Owner> {
+  const packages = new Map<string, { owner: Owner; order: number }>();
+  const roots = new Map<string, PluginCapturedLookupRoot<Owner>>();
+  const claim = (root: string, entry: { owner: Owner; order: number }) => {
+    const key = capturedLookupKey(root);
+    const current = roots.get(key);
+    if (!current || entry.order < current.order) {
+      roots.set(key, { ...entry, root });
     }
-    for (const root of owner.links) {
-      if (isCapturedPackageFile(root, file)) {
-        return { owner, root };
+  };
+  return {
+    get size() {
+      return packages.size;
+    },
+    get: (sourceRoot: string) => packages.get(sourceRoot)?.owner,
+    add(sourceRoot: string, owner: Owner) {
+      const entry = { owner, order: packages.size };
+      packages.set(sourceRoot, entry);
+      claim(owner.capturedRoot, entry);
+    },
+    link(sourceRoot: string, root: string) {
+      claim(root, packages.get(sourceRoot)!);
+    },
+    find(filename) {
+      const file = path.resolve(filename);
+      if (!isCapturedPathInside(directory, file)) {
+        return undefined;
       }
-    }
-  }
-  return undefined;
+      let match: PluginCapturedLookupRoot<Owner> | undefined;
+      for (let current = file; ;) {
+        const candidate = roots.get(capturedLookupKey(current));
+        if (candidate && (!match || candidate.order < match.order)) {
+          match = candidate;
+        }
+        const parent = path.dirname(current);
+        if (parent === current || path.basename(current) === "node_modules") {
+          break;
+        }
+        current = parent;
+      }
+      return match && { owner: match.owner, root: match.root };
+    },
+    clear() {
+      packages.clear();
+      roots.clear();
+    },
+  };
 }
 
-/** Captured metadata and declared target preparation share the artifact lifetime. */
 export function createPluginPackageMetadataCapture(params: {
+  retainedManifest?: (filename: string) => Record<string, unknown> | null | undefined;
   sourceForCaptured: (filename: string) => string | undefined;
+  isRetainedReference?: (source: string, real: string) => boolean;
+  resolveSource?: (source: string) => { path: string; boundary: string } | undefined;
   packageForFile: (filename: string) =>
     | {
         sourceRoot: string;
@@ -467,32 +378,42 @@ export function createPluginPackageMetadataCapture(params: {
     string,
     {
       manifest?: Record<string, unknown> | null;
+      dependencyPlan?: PluginDependencyPlan;
       prepareAliases(manifest: Record<string, unknown>): void;
     }
   >();
+  const getManifest = (metadata: string) => {
+    const scope = metadataScopes.get(metadata)!;
+    if (scope.manifest === undefined) {
+      scope.manifest = asOptionalRecord(readPackageManifest(metadata)) ?? {};
+    }
+    return scope.manifest ?? {};
+  };
+  const inspectOptionalMetadata = (metadata: string) => {
+    const scope = metadataScopes.get(metadata)!;
+    if (scope.manifest === undefined) {
+      try {
+        scope.manifest = asOptionalRecord(readPackageManifest(metadata)) ?? null;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+          throw error;
+        }
+        scope.manifest = null;
+      }
+    }
+    return scope;
+  };
   const pendingScopes = new Set<string>();
   const prepareNativeScopes = () => {
     for (const metadata of pendingScopes) {
       pendingScopes.delete(metadata);
-      const scope = metadataScopes.get(metadata)!;
-      if (scope.manifest === undefined) {
-        try {
-          scope.manifest = asOptionalRecord(JSON.parse(fs.readFileSync(metadata, "utf8"))) ?? null;
-        } catch (error) {
-          if (!(error instanceof SyntaxError)) {
-            throw error;
-          }
-          // Unselected malformed scope bytes remain for the native loader to validate.
-          scope.manifest = null;
-        }
-      }
+      const scope = inspectOptionalMetadata(metadata);
       const manifest = scope.manifest;
       const owner = params.packageForFile(metadata);
       if (!manifest || !owner) {
         continue;
       }
       scope.prepareAliases(manifest);
-      // Whole package captures already contain every local target, including nested scopes.
       if (owner.state === "body") {
         continue;
       }
@@ -511,32 +432,151 @@ export function createPluginPackageMetadataCapture(params: {
       ];
       for (const [key, value] of declarations) {
         for (const target of pluginPackageTargets(value)) {
-          visitPluginPackageTargetFiles({
-            metadata: sourceMetadata,
-            boundary: owner.sourceRoot,
-            target,
-            wildcard: key.includes("*"),
-            visit(filename) {
-              owner.captureTarget(
-                path.join(
-                  path.dirname(metadata),
-                  path.relative(path.dirname(sourceMetadata), filename),
-                ),
-              );
-            },
-          });
+          const boundary = owner.sourceRoot;
+          const wildcard = key.includes("*");
+          const { isRetainedReference, resolveSource } = params;
+          if (!target.startsWith("./")) {
+            continue;
+          }
+          const marker = randomUUID();
+          let filename: string;
+          try {
+            filename = fileURLToPath(
+              new URL(
+                wildcard ? target.replaceAll("*", marker) : target,
+                pathToFileURL(sourceMetadata),
+              ),
+            );
+          } catch {
+            continue;
+          }
+          if (!isPathInside(boundary, filename)) {
+            continue;
+          }
+          const parts = filename.split(marker);
+          const matcher =
+            parts.length > 1
+              ? new RegExp(
+                  `^${escapeRegExp(parts[0]!)}([\\s\\S]*)${parts.slice(1).map(escapeRegExp).join("\\1")}$`,
+                  "i",
+                )
+              : undefined;
+          const ancestors = new Set<string>();
+          const visit = (source: string) => {
+            if (
+              path
+                .relative(boundary, source)
+                .split(path.sep)
+                .some((name) => name === ".git" || name === "node_modules")
+            ) {
+              return;
+            }
+            const prepared = resolveSource?.(source);
+            const input = prepared?.path ?? source;
+            const stat = acquirePluginSource(
+              () => fs.statSync(input, { throwIfNoEntry: false }),
+              !prepared,
+            );
+            if (!stat) {
+              return;
+            }
+            const real = acquirePluginSource(() => fs.realpathSync(input), !prepared);
+            if (
+              !isPathInside(prepared?.boundary ?? boundary, real) &&
+              !(stat.isFile() && isRetainedReference?.(source, real))
+            ) {
+              return;
+            }
+            if (stat.isDirectory()) {
+              if (!matcher) {
+                return;
+              }
+              if (ancestors.has(real)) {
+                throw createPluginSourceValidationError(
+                  `Plugin source contains a directory cycle: ${source}`,
+                  !prepared,
+                );
+              }
+              ancestors.add(real);
+              for (const name of acquirePluginSource(() => fs.readdirSync(input), !prepared)
+                .filter(isPluginSourceEntry)
+                .toSorted()) {
+                visit(path.join(source, name));
+              }
+              ancestors.delete(real);
+            } else if (stat.isFile()) {
+              if (!matcher || matcher.test(source)) {
+                owner.captureTarget(
+                  path.join(
+                    path.dirname(metadata),
+                    path.relative(path.dirname(sourceMetadata), source),
+                  ),
+                );
+              }
+            }
+          };
+          visit(matcher ? path.dirname(parts[0]! + "_") : filename);
         }
       }
     }
   };
 
   return {
+    capturePackage(
+      root: string,
+      destination: string,
+      copy: (source: string, target: string) => void,
+    ) {
+      const { isRetainedReference, resolveSource } = params;
+      const manifest = path.join(destination, "package.json");
+      copy(path.join(root, "package.json"), manifest);
+      const data = inspectOptionalMetadata(manifest).manifest;
+      if (data && data.exports == null) {
+        const main = typeof data.main === "string" && data.main ? data.main : undefined;
+        const bases =
+          main === undefined ? ["./index"] : [`./${main}`, `./${main}/index`, "./index"];
+        const candidates = [
+          ...(main === undefined ? [] : [main]),
+          ...bases.flatMap((base) =>
+            [".js", ".json", ".node"].map((extension) => base + extension),
+          ),
+        ];
+        for (const candidate of candidates) {
+          const url = new URL(candidate, pathToFileURL(path.join(root, "package.json")));
+          if (url.protocol !== "file:") {
+            continue;
+          }
+          const filename = fileURLToPath(url);
+          const prepared = resolveSource?.(filename);
+          const input = prepared?.path ?? filename;
+          const insideRoot = isPathInside(root, filename);
+          if (
+            insideRoot &&
+            acquirePluginSource(
+              () => fs.statSync(input, { throwIfNoEntry: false }),
+              !prepared,
+            )?.isFile()
+          ) {
+            const real = acquirePluginSource(() => fs.realpathSync(input), !prepared);
+            if (
+              !isPathInside(prepared?.boundary ?? root, real) &&
+              !isRetainedReference?.(filename, real)
+            ) {
+              continue;
+            }
+            copy(filename, path.join(destination, path.relative(root, filename)));
+            break;
+          }
+        }
+      }
+    },
     record(metadata: string, prepareAliases: (manifest: Record<string, unknown>) => void) {
       if (metadataScopes.has(metadata)) {
         return;
       }
       let aliasesPrepared = false;
       metadataScopes.set(metadata, {
+        manifest: params.retainedManifest?.(metadata),
         prepareAliases(manifest) {
           if (!aliasesPrepared) {
             prepareAliases(manifest);
@@ -546,14 +586,23 @@ export function createPluginPackageMetadataCapture(params: {
       });
       pendingScopes.add(metadata);
     },
-    setManifest(metadata: string, manifest: Record<string, unknown> | null | undefined) {
-      metadataScopes.get(metadata)!.manifest = manifest;
+    snapshot(directory: string): ReadonlyMap<string, Record<string, unknown> | null> {
+      const manifests = new Map<string, Record<string, unknown> | null>();
+      for (const [filename, scope] of metadataScopes) {
+        if (scope.manifest !== undefined) {
+          manifests.set(path.relative(directory, filename), scope.manifest);
+        }
+      }
+      return manifests;
+    },
+    dependencyPlan(metadata: string): PluginDependencyPlan {
+      const scope = metadataScopes.get(metadata)!;
+      return (scope.dependencyPlan ??= createPluginDependencyPlan(getManifest(metadata)));
     },
     get pending() {
       return pendingScopes.size > 0;
     },
     prepare(scope?: PluginNativeDependencyScope) {
-      // Bun invokes resolution hooks only after a package target exists.
       if (scope?.prepareDependencies) {
         scope.prepareDependencies();
         delete scope.prepareDependencies;
@@ -578,20 +627,30 @@ export function createPluginPackageMetadataCapture(params: {
         manifest: Record<string, unknown>;
         aliases: Set<string>;
       };
-      const packageScopes = new Map<string, PackageScope | undefined>();
-      const capturedScopes = new Map<string, { source: string; target: string } | undefined>();
-      const captureScopeMetadata = (
-        scopeDirectory: string,
-      ): { source: string; target: string } | undefined => {
+      const capturedScopes = new Map<string, (() => PackageScope) | undefined>();
+      const captureScopeMetadata = (scopeDirectory: string): (() => PackageScope) | undefined => {
         if (capturedScopes.has(scopeDirectory)) {
           return capturedScopes.get(scopeDirectory);
         }
-        let scope: { source: string; target: string } | undefined;
+        let scope: (() => PackageScope) | undefined;
         const source = path.join(scopeDirectory, "package.json");
-        if (hasSource(source) || fs.existsSync(source)) {
+        if (hasSource(source) || fs.existsSync(params.resolveSource?.(source)?.path ?? source)) {
           const target = path.join(destination, path.relative(root, source));
           copy(source, target);
-          scope = { source, target };
+          let parsed: PackageScope | undefined;
+          scope = () => {
+            if (!parsed) {
+              const metadata = metadataScopes.get(target)!;
+              const data = getManifest(target);
+              metadata.prepareAliases(data);
+              parsed = {
+                source,
+                manifest: data,
+                aliases: new Set(importTargetNames(data.imports)),
+              };
+            }
+            return parsed;
+          };
         } else if (
           scopeDirectory !== boundary &&
           isPathInside(boundary, path.dirname(scopeDirectory))
@@ -601,28 +660,10 @@ export function createPluginPackageMetadataCapture(params: {
         capturedScopes.set(scopeDirectory, scope);
         return scope;
       };
-      const packageScope = (scopeDirectory: string): PackageScope | undefined => {
-        if (packageScopes.has(scopeDirectory)) {
-          return packageScopes.get(scopeDirectory);
-        }
-        let scope: PackageScope | undefined;
-        const capturedScope = captureScopeMetadata(scopeDirectory);
-        if (capturedScope) {
-          const { source: manifest, target } = capturedScope;
-          const data = asOptionalRecord(JSON.parse(fs.readFileSync(target, "utf8"))) ?? {};
-          metadataScopes.get(target)!.manifest = data;
-          scope = {
-            source: manifest,
-            manifest: data,
-            aliases: new Set(importTargetNames(data.imports)),
-          };
-          // Conditional aliases need stable metadata, but unused optional package bodies stay lazy.
-          metadataScopes.get(target)!.prepareAliases(data);
-        }
-        packageScopes.set(scopeDirectory, scope);
-        return scope;
+      return {
+        captureMetadata: captureScopeMetadata,
+        resolve: (scopeDirectory: string) => captureScopeMetadata(scopeDirectory)?.(),
       };
-      return { captureMetadata: captureScopeMetadata, resolve: packageScope };
     },
     clear() {
       metadataScopes.clear();
@@ -631,70 +672,63 @@ export function createPluginPackageMetadataCapture(params: {
   };
 }
 
-/** Admissions and failed-input receipts belong to one source acquisition lifetime. */
-export function createPluginSourceCapture(execute?: <T>(run: () => T) => T) {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "openclaw-plugin-build-")));
-  fs.chmodSync(directory, 0o700);
-  const inputs = new Map<string, PluginSourceInput>();
-  const pendingInputs = new Set<string>();
-  const additions = new Set<string>();
-  const captureFailures = new Map<string, unknown>();
-  let disposed = false;
-  const acquire = <T>(capture: () => T) => {
-    if (disposed) {
-      throw new Error("Plugin module capture has been disposed");
+export function withPluginSourceCaptureDirectory<T>(
+  directory: string,
+  run: () => T,
+  managedRoot?: string,
+): T {
+  return pluginSourceCaptureDirectory.run({ directory, managedRoot }, run);
+}
+
+export function createPluginSourceCapture() {
+  const override = pluginSourceCaptureDirectory.getStore();
+  const instance = override === undefined ? retainPluginSourceCaptureInstance() : undefined;
+  let created: string | undefined;
+  let directory: string;
+  try {
+    created =
+      override !== undefined
+        ? mkdtempPluginCaptureSync(path.join(override.directory, PLUGIN_SOURCE_CAPTURE_PREFIX))
+        : instance!.createDirectory();
+    directory = fs.realpathSync.native(created);
+    fs.chmodSync(directory, 0o700);
+  } catch (error) {
+    const cleanupErrors: unknown[] = [];
+    try {
+      if (created) {
+        fs.rmSync(created, { recursive: true, force: true });
+      }
+    } catch (cleanupError) {
+      cleanupErrors.push(cleanupError);
     }
     try {
-      const value = capture();
-      verifyPluginSourceInputs(inputs, pendingInputs);
-      return { value, additions: [...additions] };
-    } catch (error) {
-      // Another specifier must not admit files from an incomplete capture transaction.
-      for (const filename of additions) {
-        captureFailures.set(filename, error);
-      }
-      throw error;
-    } finally {
-      pendingInputs.clear();
-      additions.clear();
+      instance?.release();
+    } catch (cleanupError) {
+      cleanupErrors.push(cleanupError);
     }
-  };
-  const assertModuleAvailable = (filename: string) => {
-    if (captureFailures.has(filename)) {
-      throw captureFailures.get(filename);
+    if (cleanupErrors.length > 0) {
+      throw createSqliteLifecycleAggregateError(
+        [error, ...cleanupErrors],
+        "Plugin source capture setup and cleanup failed",
+        error,
+      );
     }
-  };
-  const captureAdmitted = <T>(run: () => T) => {
-    const capture = () => acquire(run);
-    return execute ? execute(capture) : capture();
-  };
-  return {
-    inputs,
-    pendingInputs,
-    additions,
-    capture: captureAdmitted,
-    assertModuleAvailable,
+    throw error;
+  }
+  return createPluginSourceCaptureState({
     directory,
-    linkHost: (hostRoot: string) => {
-      const modules = path.join(directory, "node_modules");
-      fs.mkdirSync(modules, { recursive: true, mode: 0o700 });
-      // Native ESM follows the selected host's real public exports and identity.
-      fs.symlinkSync(hostRoot, path.join(modules, "openclaw"), "junction");
-    },
+    outputRoot: override?.managedRoot ?? instance?.managedRoot,
     dispose() {
-      disposed = true;
-      // The capture owns compiled helpers and CJS files as well as async URL-keyed records.
-      // Prefixes need no filesystem lookup after source-build disposal removes their files.
-      const filenames = directory + path.sep;
-      const urls = pathToFileURL(filenames).href;
-      const cache = createRequire(import.meta.url).cache;
-      for (const id of Object.keys(cache)) {
-        if (id.startsWith(filenames) || id.startsWith(urls)) {
-          delete cache[id];
-        }
+      if (!retainLoadedPluginSourceCapture(directory)) {
+        fs.rmSync(directory, { recursive: true, force: true });
       }
-      captureFailures.clear();
-      fs.rmSync(directory, { recursive: true, force: true });
+      instance?.release();
     },
-  };
+    async disposeAsync() {
+      if (!retainLoadedPluginSourceCapture(directory)) {
+        await fsPromises.rm(directory, { recursive: true, force: true });
+      }
+      await instance?.releaseAsync();
+    },
+  });
 }

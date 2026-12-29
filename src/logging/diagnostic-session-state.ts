@@ -1,7 +1,7 @@
-// Process-local session-state tracker used by diagnostic stuck-session detection.
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+
 export type SessionStateValue = "idle" | "processing" | "waiting";
 
-/** Mutable diagnostic state for one session key or id. */
 export type SessionState = {
   sessionId?: string;
   sessionKey?: string;
@@ -13,44 +13,25 @@ export type SessionState = {
   state: SessionStateValue;
   queueDepth: number;
   activeQueuedTurn?: boolean;
-  toolCallHistory?: ToolCallRecord[];
-  toolLoopWarningBuckets?: Map<string, number>;
   commandPollCounts?: Map<string, { count: number; lastPollAt: number }>;
+  reasoningSuppressedModels?: Map<string, string>;
 };
 
-/** Compact record of a recent tool call used for loop diagnostics. */
-export type ToolCallRecord = {
-  toolName: string;
-  argsHash: string;
-  toolCallId?: string;
-  runId?: string;
-  outcomeKind?: "tool-loop-veto" | "terminal-exec-failure";
-  resultHash?: string;
-  // Keep the raw result identity while this bounded identity survives alias
-  // merges and lets the no-progress owner ignore diagnostic drift.
-  failureIdentityHash?: string;
-  noProgress?: true;
-  unknownToolName?: string;
-  timestamp: number;
-};
-
-/** Partial session identity accepted by diagnostic helpers. */
 export type SessionRef = {
   sessionId?: string;
   sessionKey?: string;
   sessionFile?: string;
 };
 
-/** Shared in-memory diagnostic session state map. */
 export const diagnosticSessionStates = new Map<string, SessionState>();
 
 const SESSION_STATE_TTL_MS = 30 * 60 * 1000;
 const SESSION_STATE_PRUNE_INTERVAL_MS = 60 * 1000;
 const SESSION_STATE_MAX_ENTRIES = 2000;
+const MAX_REASONING_SUPPRESSED_MODELS = 16;
 
 let lastSessionPruneAt = 0;
 
-/** Prunes stale idle session states and caps the process-local state map. */
 export function pruneDiagnosticSessionStates(now = Date.now(), force = false): void {
   const shouldPruneForSize = diagnosticSessionStates.size > SESSION_STATE_MAX_ENTRIES;
   if (!force && !shouldPruneForSize && now - lastSessionPruneAt < SESSION_STATE_PRUNE_INTERVAL_MS) {
@@ -75,7 +56,6 @@ export function pruneDiagnosticSessionStates(now = Date.now(), force = false): v
   if (diagnosticSessionStates.size <= SESSION_STATE_MAX_ENTRIES) {
     return;
   }
-  // Insertions normally exceed the cap by one; equal ages keep Map order.
   if (oldest) {
     diagnosticSessionStates.delete(oldest[0]);
     return;
@@ -129,7 +109,6 @@ function mergeSessionState(target: SessionState, source: SessionState): void {
   }
   target.generation = Math.max(target.generation ?? 0, source.generation ?? 0);
   target.lastActivity = Math.max(target.lastActivity, source.lastActivity);
-  // Queue depth is additive when session id/key aliases collapse into one diagnostic entry.
   target.queueDepth += source.queueDepth;
   target.activeQueuedTurn ||= source.activeQueuedTurn;
   target.lastStuckWarnAgeMs =
@@ -140,15 +119,6 @@ function mergeSessionState(target: SessionState, source: SessionState): void {
     target.lastLongRunningWarnAgeMs === undefined || source.lastLongRunningWarnAgeMs === undefined
       ? undefined
       : Math.max(target.lastLongRunningWarnAgeMs, source.lastLongRunningWarnAgeMs);
-  if (source.toolCallHistory?.length) {
-    target.toolCallHistory = [...(target.toolCallHistory ?? []), ...source.toolCallHistory];
-  }
-  if (source.toolLoopWarningBuckets?.size) {
-    const buckets = (target.toolLoopWarningBuckets ??= new Map());
-    for (const [bucket, count] of source.toolLoopWarningBuckets) {
-      buckets.set(bucket, Math.max(buckets.get(bucket) ?? 0, count));
-    }
-  }
   if (source.commandPollCounts?.size) {
     const counts = (target.commandPollCounts ??= new Map());
     for (const [command, value] of source.commandPollCounts) {
@@ -158,14 +128,24 @@ function mergeSessionState(target: SessionState, source: SessionState): void {
       }
     }
   }
+  if (source.reasoningSuppressedModels?.size) {
+    const models = (target.reasoningSuppressedModels ??= new Map());
+    for (const [key, model] of source.reasoningSuppressedModels) {
+      if (models.size >= MAX_REASONING_SUPPRESSED_MODELS) {
+        break;
+      }
+      models.set(key, model);
+    }
+  }
 }
 
-/** Gets or creates diagnostic state, merging aliases that share a session id. */
 export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   pruneDiagnosticSessionStates();
   const key = resolveSessionKey(ref);
   const direct = diagnosticSessionStates.get(key);
-  // This owner merges id aliases before assigning them; an exact direct hit is already canonical.
+  if (ref.sessionId && direct?.sessionId && direct.sessionId !== ref.sessionId) {
+    direct.reasoningSuppressedModels = undefined;
+  }
   const sessionIdEntry =
     ref.sessionId && direct?.sessionId !== ref.sessionId
       ? findStateEntryBySessionId(ref.sessionId)
@@ -173,7 +153,6 @@ export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   const existing = direct ?? sessionIdEntry?.[1];
   if (existing) {
     if (direct && sessionIdEntry && sessionIdEntry[1] !== direct) {
-      // A run may learn its stable session key after an id-only state exists; merge instead of losing counters.
       mergeSessionState(direct, sessionIdEntry[1]);
       diagnosticSessionStates.delete(sessionIdEntry[0]);
     } else if (!direct && ref.sessionKey && sessionIdEntry) {
@@ -205,7 +184,52 @@ export function getDiagnosticSessionState(ref: SessionRef): SessionState {
   return created;
 }
 
-/** Looks up diagnostic state without creating a new entry. */
+function formatModelReasoningWarning(subject: string): string {
+  return `${subject} emitted reasoning while configured reasoning: false; reasoning was hidden. Set reasoning: true on the model in models.providers.<provider>.models, or choose a non-thinking model.`;
+}
+
+export function recordReasoningSuppressedDiagnostic(
+  ref: SessionRef,
+  provider: string,
+  model: string,
+): string | undefined {
+  const state = getDiagnosticSessionState(ref);
+  const models = (state.reasoningSuppressedModels ??= new Map());
+  const key = JSON.stringify([provider, model]);
+  if (models.has(key) || models.size >= MAX_REASONING_SUPPRESSED_MODELS) {
+    return undefined;
+  }
+  const label = JSON.stringify(`${provider}/${model}`.slice(0, 200));
+  models.set(key, label);
+  return formatModelReasoningWarning(`Model ${label}`);
+}
+
+export function readModelReasoningWarning(includeSensitive = true): string | undefined {
+  pruneDiagnosticSessionStates();
+  const models = new Set<string>();
+  for (const state of diagnosticSessionStates.values()) {
+    if (isIncognitoSessionKey(state.sessionKey)) {
+      continue;
+    }
+    for (const model of state.reasoningSuppressedModels?.values() ?? []) {
+      models.add(model);
+      if (models.size === 4) {
+        break;
+      }
+    }
+    if (models.size === 4) {
+      break;
+    }
+  }
+  return models.size
+    ? formatModelReasoningWarning(
+        includeSensitive
+          ? `Model${models.size > 1 ? "s" : ""} ${[...models].join(", ")}`
+          : "A model",
+      )
+    : undefined;
+}
+
 export function peekDiagnosticSessionState(ref: SessionRef): SessionState | undefined {
   const key = resolveSessionKey(ref);
   return (
@@ -214,12 +238,27 @@ export function peekDiagnosticSessionState(ref: SessionRef): SessionState | unde
   );
 }
 
-/** Retires collector observations without resetting independent tool-loop or poll policy. */
+export function resolveDiagnosticSessionKey(ref: SessionRef): string | undefined {
+  return ref.sessionKey ?? peekDiagnosticSessionState(ref)?.sessionKey;
+}
+
+export function isIncognitoDiagnosticSession(ref: SessionRef): boolean {
+  return (
+    isIncognitoSessionKey(ref.sessionKey) ||
+    isIncognitoSessionKey(peekDiagnosticSessionState(ref)?.sessionKey)
+  );
+}
+
+export function touchDiagnosticSessionState(state: SessionState): void {
+  state.lastActivity = Date.now();
+  state.generation = (state.generation ?? 0) + 1;
+  state.lastStuckWarnAgeMs = undefined;
+  state.lastLongRunningWarnAgeMs = undefined;
+}
+
 export function retireDiagnosticSessionObservations(): void {
   for (const state of diagnosticSessionStates.values()) {
-    // Recovery accepts one completion increment. A collector boundary must
-    // advance beyond that exception before this session can collect fresh work.
-    state.generation = (state.generation ?? 0) + 2;
+    state.generation = (state.generation ?? 0) + 1;
     state.state = "idle";
     state.queueDepth = 0;
     state.activeQueuedTurn = false;
@@ -229,13 +268,12 @@ export function retireDiagnosticSessionObservations(): void {
   }
 }
 
-/** Clears all process-local diagnostic session state for tests. */
+/** @internal Test-support reset; see diagnostic.test-support.ts. */
 export function resetDiagnosticSessionStateForTest(): void {
   diagnosticSessionStates.clear();
   lastSessionPruneAt = 0;
 }
 
-/** Checks whether a generation/state snapshot still matches current diagnostic state. */
 export function isDiagnosticSessionStateCurrent(params: {
   sessionId?: string;
   sessionKey?: string;

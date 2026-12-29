@@ -1,7 +1,11 @@
 import type { AgentRunTerminalFacts } from "@openclaw/normalization-core/agent-run-terminal-outcome";
 
-/** Normalized terminal outcome for an agent run. */
 export type AgentRunTerminalOutcome = AgentRunTerminalFacts & {
+  activeSteer?: {
+    runId: string;
+    status: "accepted" | "rejected" | "indeterminate";
+    reason?: string;
+  };
   error?: string;
   startedAt?: number;
   endedAt?: number;

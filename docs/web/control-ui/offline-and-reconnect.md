@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "What the Control UI keeps when the Gateway connection drops, and how it recovers"
 read_when:
   - The Control UI shows Reconnecting or drops messages
@@ -9,138 +10,286 @@ sidebarTitle: "Offline and reconnect"
 
 What survives a dropped connection, and how the Control UI recovers when it returns.
 
+<a id="connection-loss-and-reconnect" />
+<a id="temporary-disconnections" />
+
+## Connection status
+
+A dropped Gateway connection does not sign you out. The dashboard stays visible
+and retries automatically.
+
+On a slow link, the dashboard can wait up to 65 seconds each for the WebSocket
+to open, for the Gateway challenge, and for sign-in to finish. The Gateway
+also has its own [handshake deadline](/gateway/protocol/handshake#hello-response).
+
+- The sidebar avatar has a connection dot: green when healthy, amber during
+  recovery or suspension, red when disconnected or a refresh is required.
+- The sidebar footer explains the interruption and briefly shows **Connected**
+  after recovery. On mobile, the status replaces the header breadcrumb.
+- A cached conversation shows a connection notice such as **Reconnecting**.
+- The status counts queued messages and session changes. Hover or focus it for the
+  connection error and WebSocket close code.
+- Choose **Retry** in the status, or **Retry now** in the account menu, to
+  reconnect at once.
+
+The login screen appears only when the connection fails on first open, or when the
+Gateway rejects your sign-in (bad token or password, missing trusted identity,
+revoked pairing). **Retry** does not fix a sign-in failure or a required refresh.
+
+### Retry timing
+
+| Behavior                                                     | Timing                                                |
+| ------------------------------------------------------------ | ----------------------------------------------------- |
+| First automatic retry                                        | About 1 second                                        |
+| Later retries                                                | Up to 15 seconds apart, or longer if the Gateway asks |
+| Retries while the Gateway starts                             | Up to 8 seconds apart, or longer if the Gateway asks  |
+| Silent connection, nothing pending                           | Checked after about 60 seconds                        |
+| Silent connection, request pending                           | Checked after about 5 seconds                         |
+| Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
+| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+
+A missing reply to a presence or viewer update does not disconnect an otherwise
+responsive tab. If a chat history request stalls, the browser checks the
+connection before the deadline. A successful check keeps live replies flowing
+while history recovers.
+
+Hidden tabs do not check the connection. They recover when you return to them or
+when the network comes back.
+
+If a one-time approval command sent during another turn times out, check the
+conversation before you try again. The browser does not resend it.
+
+After a reconnect, the open conversation loads first. Other lists can take up to
+two minutes to refresh. Opening a picker or refreshing a list loads it at once.
+
+Reconnecting resends only the queues described below. Repeat plugin installs,
+setup answers, and Usage exports yourself.
+
+### Incompatible protocol after an update
+
+If an update or rollback leaves a tab on an incompatible protocol, the tab reloads
+once by itself. If it still cannot connect, it shows the compatibility error and
+**Refresh**. Reopen the Gateway's dashboard, or update and restart the Gateway. A
+separately hosted UI must be updated at its own host.
+
+## Busy initial connection
+
+If the Gateway is running but refuses new connections, the sign-in screen shows
+**Gateway busy, retrying…** with a countdown. No action is needed. This can happen
+when many visitors share one IP address and use up the
+[connection budget](/gateway/security/rate-limiting#unauthenticated-websocket-connections).
+An unreachable Gateway shows **Gateway unreachable** guidance.
+
 ## Warm reload
 
-Warm reload applies only after token or device-token authentication. The browser
-must still hold the Gateway token that authenticated the previous connection, or
-the paired device token retained from that connection, and present that same
-credential again. After that connection, OpenClaw keeps a small agent roster, the
-session list without live run state, and custom groups in browser storage. Recent
-transcripts use the existing chat cache. On reload, the shell, sidebar, and cached
-conversation can appear while the Gateway is still connecting. Live state replaces
-the cached roster on connect, and chat requests changes from its saved transcript cursor.
-The first chat request waits up to 300 ms after connecting for the stored transcript,
-then falls back to live history if it is not ready.
+After a successful sign-in, the browser can reopen its cached sidebar,
+conversation, and drafts while the Gateway is unreachable. This works for token,
+device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never
+saved.
 
-Trusted-proxy and Tailscale identities always show the initial connection screen
-and save no warm boot or roster records. Password and one-time bootstrap-token
-connections follow the same rule. Cached transcript content stays hidden until
-the Gateway connects; the normal transcript cache keeps its existing behavior.
+- You can read, draft, and queue input offline. Everything else waits for the
+  Gateway.
+- Cached data never authorizes Gateway actions.
+- Cached data is separate for each Gateway and account. Switching accounts cannot
+  send the previous account's input.
+- A rejected sign-in or pairing, **Forget this browser**, and a credential change
+  end cached access. A proxy sign-out outside OpenClaw takes effect when the
+  Gateway is reachable again.
+- Anyone with access to the browser profile can read its cached data. Clearing
+  site data removes it, including drafts and sign-in state.
 
-Warm reload records belong to the Gateway credential scope and signed-in profile.
-Changing or removing the browser credential, or clearing site data, clears the cached
-boot state. Agent and session roster records expire after 30 days. A different profile reported on connect
-clears the cached boot state and transcripts before loading live data. Recent transcripts
-keep their existing cache limits. If browser storage is unavailable or no usable record exists, the
-initial connection screen appears as usual.
+| Cached item       | Limit                                                                     |
+| ----------------- | ------------------------------------------------------------------------- |
+| Session list      | 30-day expiry                                                             |
+| Transcript        | 80 most recent rows per conversation; older history loads as you scroll   |
+| Inline thumbnails | 32 thumbnails, 8 MiB total, 256 KiB each; no animated or full-size images |
+
+## Queued session changes
+
+While the same connection recovers, these session changes apply immediately and
+queue for the Gateway:
+
+- rename, icon, color, or existing category
+- archive, unarchive, and delete (confirmation dialogs still appear)
+- message reactions
+
+They send in order after reconnect. If the Gateway rejects a change, it rolls back
+and shows an error.
+
+Closing or reloading the tab loses the queue, so the browser asks before leaving.
+Switching Gateway or account, or signing out, also discards it.
+
+These actions need a live connection: creating categories, moving sessions
+between projects or workspaces, shared pins, sharing or visibility, approvals,
+settings, model changes, terminal actions, and archiving a nested subtree.
+Personal sidebar pins work offline.
+
+## Chat messages while offline
+
+During the first connection, your draft stays in the composer. After that, text and
+attachment messages queue in the tab and send automatically after reconnect.
+
+| State                     | Meaning                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
+| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+
+- **Retry** on a message with an unknown conversation sends it to the conversation
+  you are viewing.
+- If the chat was reset, check the current chat before you choose **Retry**.
+- An automatic resend does not start a second turn.
+- **Discard** removes only this browser's copy. It does not cancel work the
+  Gateway already accepted.
+- Edit, reorder, or remove queued messages above the composer. Messages the
+  Gateway already holds can be removed but not edited.
+- **Stop** can queue a stop for a specific run, but not for the whole session.
+- **Notifications → System** lists messages that failed or need recovery.
+  **Review** opens the conversation.
+
+The browser queues up to 25 MiB of attachments per message and 250 MiB in total.
+Gateway limits still apply. Incognito chats have a smaller limit.
+
+After a graceful Gateway restart, running conversations resume and accepted
+queued messages follow in order. After a crash, queued input becomes a cancelled
+send with its text intact so you can resend it.
+
+### Saved input from older versions
+
+Older saved drafts and queued messages appear as **Unsent** or **Draft** rows
+above the composer. Open the intended conversation with an empty composer,
+choose **Restore**, and confirm. **Delete** removes the saved copy. Recovered
+messages stay paused; check for earlier delivery before **Retry**. Do not clear
+site data while saved input still needs recovery. If a storage error persists,
+reload without clearing site data.
+
+## Settings and panels during a disconnect
+
+Settings pages keep their loaded data and unsaved edits through a disconnect.
+Reloading or closing the tab can lose those edits, including entered credentials.
+
+Configuration form edits resume autosave after reconnect, unless the configuration
+changed in the meantime. Then autosave pauses for you to review. Raw
+configuration edits save only when you choose **Save**.
+
+Plugin pages and panels that follow connection changes stay open too. Other
+plugin views, pages a plugin shows in a frame, and **Logbook** load again once the
+connection returns. All of this closes and loads again if the Gateway accepts a
+different account, gives you fewer permissions, or has been replaced.
+
+If a conversation no longer exists after reconnect, for example an Incognito
+conversation after a Gateway restart, the page shows **Session not found**.
 
 ## Gateway updates and suspended tabs
 
-An open tab checks the active UI build when it returns to the foreground, comes back online,
-or is restored from browser history. If an update finished while the tab was suspended, it
-can recover without receiving the original update notification or opening a new tab.
+After an update, open tabs reload automatically and keep the current page and saved
+drafts.
 
-Automatic reloads wait for the page to be reachable and respect unsaved-work protection.
-The current route and stored drafts survive the reload. If browser storage is unavailable
-or reload protection blocks recovery, reload the tab after saving your work;
-do not clear site data while drafts or queued messages still need recovery.
+Unsaved work blocks automatic reloads:
 
-## Connection loss and reconnect
+- **Unsaved file edits**: save or discard each file. If the editor is
+  unavailable after an update, choose **Review file drafts** to copy or download
+  them, or **Keep drafts** to stay protected.
+- **Open queued-message edit**: choose **Review edit**, save or cancel, then
+  **Refresh for full capabilities**.
+- **Side chat comments**: wait while the composer shows **Saving…**.
 
-Once a session is established, a dropped Gateway connection does not log you out. The dashboard
-stays visible with a floating amber "Gateway connection lost — Reconnecting…" pill under the top
-bar while the client retries automatically with backoff (800 ms up to 15 s). Live updates and
-realtime/session actions pause until the connection returns; **Retry now** in the pill forces an
-immediate attempt. Chat remains editable: ordinary text and attachment sends are kept in the
-current tab's gateway/session-scoped browser storage, shown as waiting for reconnect, and sent
-automatically when the Gateway returns. Live controls and slash commands remain unavailable while
-offline, except that **Stop** can queue an exact local run ID for replay. A session-only stop
-is not replayed because newer work may start in that session before the connection returns.
+If the app cannot start, it retries up to three times, then offers **Try again**.
 
-Page and sidebar refreshes that fail because the Gateway is suspending, restarting, starting,
-or unreachable show no inline error: the footer connection indicator owns that state. Each panel
-keeps its last data and refreshes automatically once the Gateway accepts work again. Other refresh
-failures remain visible inline with their message and are retried automatically when the Gateway
-becomes available again. These refresh callouts have no manual **Retry** button.
+## Offline page reload
 
-Queued attachments use binary Blobs in the browser's IndexedDB; the outbox keeps only delivery
-metadata and payload references in session storage. Attachment bytes stay with the queued input;
-the captured queue metadata owns its destination, even when configured main-session defaults change. All attachments
-must be stored before the message is admitted, and all must be readable before sending. Failed admission leaves the draft
-unsent. Missing or unreadable queued payloads leave a visible row with recovery guidance; the
-browser never sends just the remaining attachments. Binary outbox storage requires browser
-storage access. On plain HTTP, each page load uses a fresh payload owner because Web Locks are
-unavailable; reloads and duplicated tabs copy payloads before sending and leave the old bounded
-payload for browser-storage cleanup. Gateway attachment limits still apply.
+After your first visit, reloading a built-in page can open it from the browser cache
+when the Gateway is unreachable. The browser tries the network first and falls back
+after 10 seconds.
 
-The outbox retains up to 25 MiB of attachments per message and 250 MiB across this browser origin,
-subject to the browser's own quota. Queued payloads have no age-based expiry. Delivery or discard
-releases them; closing a tab or interrupting a tab copy or cleanup can leave orphaned payloads
-within that bound. If capacity remains
-full after sending or discarding your queues, save any needed drafts before clearing this site's
-browser storage. That also clears browser-local drafts and sign-in state. Outbox queues belong to
-the browser tab; they are distinct from restart-recoverable composer drafts. Incognito sessions
-keep their existing tab-only inline outbox and its smaller browser storage limit; they never
-store queued attachment Blobs in IndexedDB.
+While the browser is idle, it also caches the rest of the built-in interface. It
+skips this on Save-Data and 2G connections. It does not cache language files other than
+English, Mermaid diagrams, or plugins. Downloads and sign-in always need the network.
+Keeping a tab open is the most reliable way to work through outages.
 
-Duplicating a tab copies the same submission IDs. Once opened, the duplicate claims its own
-payload copies and marks those submissions **Delivery unconfirmed**. Check the conversation
-before retrying. A duplicate first opened after the source discarded or delivered a message may
-instead report missing attachments. Independent tabs do not share newly authored outbox messages.
+## Fresh visits during Gateway downtime
 
-After connecting, chat waits for account-scoped recovery before accepting or sending ordinary
-messages. During this brief check, submitted text and attachments stay in the composer. Offline
-queues resume once recovery is ready, unless the session still owns an unresolved initial turn;
-resolve that turn with its **Retry** or **Check delivery** action first.
+A stopped Gateway cannot serve a page. A browser that already has the
+[cached shell](#offline-page-reload) still works; a first visit, cleared cache,
+or unavailable storage needs a server that is still running.
 
-If the connection drops before a send is acknowledged, reconnect checks the transcript and
-the session's active or last run ID for delivery proof. A matching run confirms receipt even
-before its transcript row appears. Without proof, an attempted message stays in the conversation
-with an amber **Delivery unconfirmed** footer, **Retry**, and **Discard**. Check the conversation and retry only
-if the message did not arrive. Discard removes the pending copy from this browser's outbox; it does not
-undo or cancel work the Gateway already accepted. Later queued messages stay paused until the earlier
-unconfirmed message is resolved or discarded, and the queue explains that blockage. Discarding the
-earlier message lets the next queued message proceed when the session is ready. Unconfirmed local
-commands keep their retry/discard queue controls.
+If you already run a reverse proxy, it can serve a holding page while the Gateway
+is down. A proxy on the same host covers Gateway restarts but not a host reboot.
 
-If the Gateway reports that a `/steer` or `/redirect` message failed to start, the Control UI
-restores the submitted draft when the composer is still empty. It preserves newer text and
-attachments. If you switched conversations, recovery stays with the original conversation.
+### Example: an existing Caddy proxy
 
-Queued messages and drafts keep the conversation and agent selected when they were created.
-Switching agents, opening a split pane, or reloading does not move them to another destination.
-A literal `global` conversation keeps its captured agent; an agent's main conversation stays
-separate unless the Gateway is configured with global session scope.
+Merge this into your existing Caddy site. Keep your authentication before `vars`
+in the same `route`, and keep your upstream address, identity headers, and
+`reverse_proxy` options. See [trusted proxy auth](/gateway/trusted-proxy-auth).
 
-Older browser state may have combined several destinations into one bucket. The Control UI uses
-metadata version 4 (`openclaw.control.chatComposer.v4:`), migrating version 1, 2, and 3 records
-directly when their destination is still identifiable. It verifies the new metadata before
-removing an older source, retaining complete sources when storage or recovery capacity blocks
-migration. This metadata change does not change the IndexedDB schema or durable-draft keys. Ambiguous records appear under
-**Saved messages need a destination** and remain unsent. Open the intended non-Incognito conversation with
-an empty composer and queue, expand the notice, and choose **Restore here for review**. Confirm
-the displayed conversation key and agent. Recovered queued messages stay paused: check for
-previous delivery before using **Retry**. Recovered attachment drafts return to the composer
-without sending. Reconnect, a replacement session, or enabling Incognito while confirmation is
-open cancels the transfer; confirm again in the intended conversation. Older attachment drafts
-whose destination is known stay cleared when that destination has a newer clear. Ambiguous saved
-data remains available for review. Queued Blob references and original submission IDs survive
-both automatic migration and explicit destination recovery. Credential-bound messages are shown
-only under their original Gateway credential scope, including when an older bucket contains
-messages from several scopes. Moving a message into or out of recovery does not delete its bytes;
-cleanup follows verified delivery or discard and accounts for retained recovery messages too.
-If the destination changes, a newer draft appears, or storage fails, recovery keeps the source
-available rather than overwriting newer input. Do not clear browser site data
-while you still have saved messages or attachment drafts to recover.
+```caddy
+route {
+    # Keep your existing authentication directives here.
+    vars openclaw_gateway_proxy true
+    reverse_proxy 127.0.0.1:18789 {
+        # Keep your existing proxy options and identity headers here.
+    }
+}
 
-If the browser closes its draft database connection, the next storage operation
-opens a fresh connection automatically. A recovery error without any loaded entries
-appears as **Saved messages could not be loaded**; it does not mean that messages
-have lost their destinations or that browser storage is full. Reload to retry if
-the error persists, keeping site data intact.
+handle_errors 502 503 504 {
+    @gatewayProxy vars openclaw_gateway_proxy true
+    handle @gatewayProxy {
+        header {
+            Cache-Control "no-store"
+            Retry-After "5"
+        }
+        @uiNavigation {
+            method GET HEAD
+            path / /dashboard /dashboard/* /chat /chat/*
+            header Sec-Fetch-Mode navigate
+            header Sec-Fetch-Dest document
+        }
+        handle @uiNavigation {
+            header Content-Type "text/html; charset=utf-8"
+            respond `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenClaw temporarily unavailable</title>
+<h1>OpenClaw is temporarily unavailable</h1>
+<p>The Gateway is not responding. It may be restarting or offline.</p>
+<p><a href="">Try again</a> in a few seconds.</p>
+</html>` 503
+        }
+        handle {
+            header Content-Type "application/json"
+            respond `{"error":{"type":"service_unavailable","message":"Gateway temporarily unavailable"}}` 503
+        }
+    }
+    respond "{err.status_text}" {err.status_code}
+}
+```
 
-First opens and reloads without usable warm state show a small animated OpenClaw mark while the Gateway resolves the initial
-connection, including when authentication comes from a trusted proxy or Tailscale instead of a
-browser-stored credential. The login gate appears only after the initial connection fails or the
-Gateway actively rejects authentication (bad token/password, missing trusted identity, revoked
-pairing) — states that need your input rather than waiting.
+The `vars` marker limits this response to requests that passed authentication. The
+Gateway's own `401`, `403`, and `503` responses pass through unchanged. Requests
+that are not page loads get a JSON `503`.
+
+If you use `gateway.controlUi.basePath`, prefix each UI path with it. For
+`/openclaw`, include both `/openclaw` and `/openclaw/` for the root page. Do not
+match API, health, download, or plugin endpoints.
+
+Validate, then test against a disposable Gateway that is stopped:
+
+```bash
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+curl -i https://openclaw.example.com/ \
+  -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+curl -i https://openclaw.example.com/healthz
+curl -I https://openclaw.example.com/ \
+  -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+```
+
+Expect HTML `503`, JSON `503`, and a bodyless `503`. Unauthenticated requests
+must still follow your proxy's sign-in policy. A `503` does not prove that a write
+failed, so check its result before you send it again.
+
+## Related
+
+- [Chat](/web/control-ui/chat)
+- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar)
+- [Restart recovery](/gateway/restart-recovery)

@@ -1,16 +1,29 @@
-/**
- * Lists and normalizes models exposed by the Codex app-server `model/list`
- * endpoint, including pagination and shared-client lease handling.
- */
-import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { CodexAppServerAuthRequirement } from "./auth-bridge.js";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import {
+  normalizeOptionalString,
+  normalizeUniqueTrimmedStringList,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
+import type { CodexAppServerAuthRequirement } from "./auth-types.js";
+import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { assertCodexModelListResponse } from "./protocol-validators.js";
-import type { CodexModel, CodexReasoningEffortOption } from "./protocol.js";
+import type { CodexModel } from "./protocol.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 
-/** Normalized model metadata returned by the Codex app-server model listing helper. */
+export const CODEX_MODEL_CACHE_TTL_MS = 300_000;
+
+const loadSharedClient = createLazyRuntimeModule(() => import("./shared-client.js"));
+const loadRequest = createLazyRuntimeModule(() => import("./request.js"));
+
+type CyberAccessProgram = NonNullable<
+  import("openclaw/plugin-sdk/provider-catalog-shared").ProviderCatalogOutcome["modelAccessPrograms"]
+>[number]["cyber"][number];
+
+export const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 10_000;
+
 export type CodexAppServerModel = {
   id: string;
   model: string;
@@ -20,20 +33,19 @@ export type CodexAppServerModel = {
   isDefault?: boolean;
   inputModalities: string[];
   supportedReasoningEfforts: string[];
+  serviceTiers?: string[];
+  availableAccessPrograms?: { cyber: CyberAccessProgram[] };
   defaultReasoningEffort?: string;
   multiAgentVersion?: "disabled" | "v1" | "v2" | null;
 };
 
-/** One page of Codex app-server model metadata plus optional pagination state. */
 export type CodexAppServerModelListResult = {
   models: CodexAppServerModel[];
   nextCursor?: string;
   truncated?: boolean;
 };
 
-/** Options for querying Codex app-server models through a shared or isolated client. */
 type CodexAppServerListModelsOptions = {
-  /** Caller-owned request scope for related catalog/account reads. */
   request?: CodexAppServerScopedRequest;
   limit?: number;
   cursor?: string;
@@ -44,10 +56,8 @@ type CodexAppServerListModelsOptions = {
   authRequirement?: CodexAppServerAuthRequirement;
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
-  sharedClient?: boolean;
 };
 
-/** Lists one Codex app-server model page using the configured auth/client options. */
 export async function listCodexAppServerModels(
   options: CodexAppServerListModelsOptions = {},
 ): Promise<CodexAppServerModelListResult> {
@@ -56,28 +66,186 @@ export async function listCodexAppServerModels(
   );
 }
 
-/** Walks Codex app-server model pages until exhaustion or the max-page guard. */
+export type CodexModelListing = { listedAt: number; order: number };
+type ListingScope = { account?: string };
+type AudioListing = CodexModelListing & { excludesAudio: boolean; scope?: ListingScope };
+export type CodexAudioInputs = Map<string, AudioListing>;
+
+const listings = defineCodexBuildState("openclaw.codexModelListings", () => ({
+  order: 0,
+  scopes: new WeakMap<AbortSignal, ListingScope>(),
+  threads: new WeakMap<CodexAppServerClient, { revision: number; inputs: CodexAudioInputs }>(),
+}))();
+
+export function startCodexModelListing(): CodexModelListing {
+  return { listedAt: performance.now(), order: ++listings.order };
+}
+
+export function newerCodexModelListing(candidate: CodexModelListing, previous: CodexModelListing) {
+  return candidate.listedAt === previous.listedAt
+    ? candidate.order > previous.order
+    : candidate.listedAt > previous.listedAt;
+}
+
+export function startCodexThreadModelScope(startup: AbortSignal, turn: AbortSignal) {
+  const scope: ListingScope = {};
+  listings.scopes.set(startup, scope);
+  listings.scopes.set(turn, scope);
+}
+
+function threadAudioInput(client: CodexAppServerClient, model: string) {
+  const snapshot = listings.threads.get(client);
+  if (
+    !snapshot ||
+    snapshot.revision !== client.getModelCatalogRevision() ||
+    client.getCloseError()
+  ) {
+    return undefined;
+  }
+  const input = snapshot.inputs.get(model);
+  return input && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS ? input : undefined;
+}
+
+export async function resolveCodexRecordingModel(params: {
+  client: CodexAppServerClient;
+  model: string;
+  account: string;
+  signal: AbortSignal;
+  request: CodexAppServerScopedRequest;
+  published?: CodexAudioInputs;
+}) {
+  const { client, model, account, signal } = params;
+  const scope = listings.scopes.get(signal);
+  if (scope) {
+    scope.account = account;
+  } else {
+    listings.scopes.set(signal, { account });
+  }
+  const input = threadAudioInput(client, model);
+  const published = params.published?.get(model);
+  if (
+    input &&
+    input.scope?.account !== account &&
+    (!published || newerCodexModelListing(input, published))
+  ) {
+    await listCodexThreadModels(client, params.request, signal);
+  }
+  const current = threadAudioInput(client, model);
+  return {
+    id: model,
+    account,
+    observed: current?.scope?.account === account ? current : undefined,
+  };
+}
+
+export function codexModelExcludesAudio(
+  client: CodexAppServerClient,
+  selection: string | Awaited<ReturnType<typeof resolveCodexRecordingModel>>,
+  ...catalogs: (
+    | (CodexModelListing & {
+        models: readonly CodexAppServerModel[];
+        audioInputs?: CodexAudioInputs;
+      })
+    | undefined
+  )[]
+): boolean {
+  const model = typeof selection === "string" ? selection : selection.id;
+  let input = threadAudioInput(client, model);
+  if (typeof selection !== "string" && input?.scope?.account !== selection.account) {
+    input = selection.observed;
+  }
+  for (const catalog of catalogs) {
+    if (!catalog) {
+      continue;
+    }
+    const next = (catalog.audioInputs ?? mergeCodexAudioInputs(catalog, catalog.models)).get(model);
+    if (next && (!input || newerCodexModelListing(next, input))) {
+      input = next;
+    }
+  }
+  return Boolean(
+    input?.excludesAudio && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS,
+  );
+}
+
+export async function listCodexThreadModels(
+  client: CodexAppServerClient,
+  request: CodexAppServerScopedRequest,
+  signal?: AbortSignal,
+) {
+  const revision = client.getModelCatalogRevision?.();
+  const listing = startCodexModelListing();
+  const result = await listAllCodexAppServerModels({ includeHidden: true, request });
+  if (
+    revision === undefined ||
+    client.getModelCatalogRevision() !== revision ||
+    client.getCloseError()
+  ) {
+    return result;
+  }
+  const previous = listings.threads.get(client);
+  const inputs = mergeCodexAudioInputs(
+    { ...listing, scope: signal && listings.scopes.get(signal) },
+    result.models,
+    previous?.revision === revision ? previous.inputs : undefined,
+  );
+  listings.threads.set(client, { revision, inputs });
+  return result;
+}
+
+export function mergeCodexAudioInputs(
+  listing: CodexModelListing & { scope?: ListingScope },
+  models: readonly CodexAppServerModel[],
+  inputs: CodexAudioInputs = new Map(),
+): CodexAudioInputs {
+  const now = performance.now();
+  for (const [key, entry] of inputs) {
+    if (now - entry.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
+      inputs.delete(key);
+    }
+  }
+  const names = new Set(models.map((row) => row.model));
+  for (const row of models) {
+    for (const key of names.has(row.id) ? [row.model] : [row.model, row.id]) {
+      const current = inputs.get(key);
+      if (
+        !current ||
+        newerCodexModelListing(listing, current) ||
+        (current.order === listing.order && !current.excludesAudio)
+      ) {
+        inputs.set(key, {
+          listedAt: listing.listedAt,
+          order: listing.order,
+          scope: listing.scope,
+          excludesAudio: !row.inputModalities.includes("audio"),
+        });
+      }
+    }
+  }
+  return inputs;
+}
+
 export async function listAllCodexAppServerModels(
-  options: CodexAppServerListModelsOptions & { maxPages?: number } = {},
+  options: CodexAppServerListModelsOptions & {
+    maxPages?: number;
+  } = {},
 ): Promise<CodexAppServerModelListResult> {
-  const maxPages = normalizeMaxPages(options.maxPages);
+  const maxPages = floorPositiveFiniteNumber(options.maxPages) ?? 20;
   return await withCodexAppServerModelRequest(options, async (request) => {
     const models: CodexAppServerModel[] = [];
-    let cursor = options.cursor;
     let nextCursor: string | undefined;
     for (let page = 0; page < maxPages; page += 1) {
       const result = await requestModelListPage(request, {
         ...options,
-        cursor,
+        cursor: page === 0 ? options.cursor : nextCursor,
       });
       models.push(...result.models);
       nextCursor = result.nextCursor;
       if (!nextCursor) {
-        return { models };
+        break;
       }
-      cursor = nextCursor;
     }
-    return { models, nextCursor, truncated: true };
+    return nextCursor ? { models, nextCursor, truncated: true } : { models };
   });
 }
 
@@ -88,20 +256,11 @@ async function withCodexAppServerModelRequest<T>(
   if (options.request) {
     return await run(options.request);
   }
-  const timeoutMs = options.timeoutMs ?? 2500;
-  const useSharedClient = options.sharedClient !== false;
-  const {
-    createIsolatedCodexAppServerClient,
-    getLeasedSharedCodexAppServerClient,
-    releaseLeasedSharedCodexAppServerClient,
-  } = await import("./shared-client.js");
-  const { requestCodexAppServerClientJson } = await import("./request.js");
-  const acquireClient = useSharedClient
-    ? getLeasedSharedCodexAppServerClient
-    : createIsolatedCodexAppServerClient;
-  // Standalone listing retains the initialize diagnostic and per-page budget;
-  // catalog/account callers supply their shared operation scope above.
-  const client = await acquireClient({
+  const timeoutMs = options.timeoutMs ?? DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS;
+  const { getLeasedSharedCodexAppServerClient, releaseLeasedSharedCodexAppServerClient } =
+    await loadSharedClient();
+  const { requestCodexAppServerClientJson } = await loadRequest();
+  const client = await getLeasedSharedCodexAppServerClient({
     startOptions: options.startOptions,
     timeoutMs,
     authProfileId: options.authProfileId,
@@ -114,11 +273,7 @@ async function withCodexAppServerModelRequest<T>(
       requestCodexAppServerClientJson({ ...request, client, timeoutMs, config: options.config }),
     );
   } finally {
-    if (useSharedClient) {
-      releaseLeasedSharedCodexAppServerClient(client);
-    } else {
-      await client.closeAndWait();
-    }
+    releaseLeasedSharedCodexAppServerClient(client);
   }
 }
 
@@ -137,11 +292,10 @@ async function requestModelListPage(
   return readModelListResult(response);
 }
 
-/** Parses a raw Codex app-server model/list response into OpenClaw's normalized shape. */
 export function readModelListResult(value: unknown): CodexAppServerModelListResult {
   const response = assertCodexModelListResponse(value);
-  const models = response.data.map((entry) => readCodexModel(entry));
-  const nextCursor = response.nextCursor ?? undefined;
+  const models = response.data.map(readCodexModel);
+  const nextCursor = response.nextCursor;
   return { models, ...(nextCursor ? { nextCursor } : {}) };
 }
 
@@ -153,35 +307,39 @@ function readCodexModel(value: CodexModel): CodexAppServerModel {
       "Invalid Codex app-server model/list response: model id and name must be non-empty strings",
     );
   }
+  const displayName = normalizeOptionalString(value.displayName);
+  const description = normalizeOptionalString(value.description);
+  const defaultReasoningEffort = normalizeOptionalString(value.defaultReasoningEffort);
   return {
     id,
     model,
-    ...(normalizeOptionalString(value.displayName)
-      ? { displayName: normalizeOptionalString(value.displayName) }
-      : {}),
-    ...(normalizeOptionalString(value.description)
-      ? { description: normalizeOptionalString(value.description) }
-      : {}),
+    ...(displayName ? { displayName } : {}),
+    ...(description ? { description } : {}),
     hidden: value.hidden,
-    isDefault: value.isDefault,
-    inputModalities: value.inputModalities,
-    supportedReasoningEfforts: readReasoningEfforts(value.supportedReasoningEfforts),
-    ...(normalizeOptionalString(value.defaultReasoningEffort)
-      ? { defaultReasoningEffort: normalizeOptionalString(value.defaultReasoningEffort) }
+    ...(value.availableAccessPrograms
+      ? {
+          availableAccessPrograms: {
+            cyber: value.availableAccessPrograms.cyber.map((program) =>
+              program === "daybreakBlue"
+                ? "daybreak_blue"
+                : program === "daybreakRed"
+                  ? "daybreak_red"
+                  : "standard",
+            ),
+          },
+        }
       : {}),
+    isDefault: value.isDefault,
+    inputModalities: value.inputModalities ?? ["text", "image"],
+    ...(value.serviceTiers && {
+      serviceTiers: normalizeUniqueTrimmedStringList(value.serviceTiers.map((tier) => tier.id)),
+    }),
+    supportedReasoningEfforts: normalizeUniqueTrimmedStringList(
+      value.supportedReasoningEfforts.map((entry) => entry.reasoningEffort),
+    ),
+    ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
     ...(value.multiAgentVersion !== undefined
       ? { multiAgentVersion: value.multiAgentVersion }
       : {}),
   };
-}
-
-function readReasoningEfforts(value: CodexReasoningEffortOption[]): string[] {
-  const efforts = value
-    .map((entry) => normalizeOptionalString(entry.reasoningEffort))
-    .filter((entry): entry is string => entry !== undefined);
-  return uniqueStrings(efforts);
-}
-
-function normalizeMaxPages(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 20;
 }

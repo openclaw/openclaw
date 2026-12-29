@@ -8,31 +8,27 @@ title: "Gateway protocol"
 doc-schema-version: 1
 ---
 
-The Gateway WS protocol is the single control plane and node transport for
-OpenClaw. Operator and node clients (CLI, web UI, macOS app, iOS/Android nodes,
-headless nodes) connect over WebSocket and declare a **role** and **scope** at
-handshake time.
+Clients and nodes talk to the Gateway over one WebSocket protocol. This includes the CLI, the Control UI, the macOS, iOS and Android apps, and headless nodes. Each client declares a **role** and **scopes** when it connects.
 
-## Scope
+Message types are defined as TypeBox schemas in [`packages/gateway-protocol/src/schema.ts`](https://github.com/openclaw/openclaw/blob/main/packages/gateway-protocol/src/schema.ts).
 
-This protocol exposes the full gateway API: status, channels, models, chat,
-agent, sessions, nodes, approvals, and more. The exact surface is defined by
-the TypeBox schemas re-exported from `packages/gateway-protocol/src/schema.ts`.
+To build a client, start with [Building a Gateway client](/gateway/clients).
 
-## What each page covers
+<a id="scope" />
+<a id="what-each-page-covers" />
+
+## Pages
 
 - [Transport and framing](/gateway/protocol/transport) — gateway WS transport: packages, frame shapes, limits, and WebRTC Talk control.
 - [Handshake and roles](/gateway/protocol/handshake) — connect frame, hello-ok payload, client capabilities, roles, and scopes.
 - [Presence and events](/gateway/protocol/presence) — presence snapshots, node host stats, and broadcast event scoping.
-- [RPC methods](/gateway/protocol/rpc-methods) — RPC method families, discovery, session list bootstrap, and event families.
-- [Ledger RPCs](/gateway/protocol/ledgers) — audit ledger and task ledger RPCs, their scopes, cursors, and payloads.
+- [RPC methods](/gateway/protocol/rpc-methods) — RPC method families, discovery, session list bootstrap, and event families, including the [cron inventory invalidation](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).
+- [Ledger RPCs](/gateway/protocol/ledgers) — audit ledger RPCs, their scopes, cursors, and payloads.
 - [Operator methods](/gateway/protocol/operator-methods) — operator helper methods, exec approvals, and agent delivery fallback.
 - [Versioning](/gateway/protocol/versioning) — protocol version constants, the N-1 node window, and client defaults.
 - [Auth and device identity](/gateway/protocol/auth) — handshake auth paths, device identity, pairing signatures, and TLS pinning.
 
-## Where each section moved
-
-Every section heading from the previous single-page version keeps its anchor here, so an existing link to this page with a fragment still resolves. Each entry points at the page that now holds the content.
+## Find a section
 
 - <a id="npm-packages" />[npm packages](/gateway/protocol/transport#npm-packages)
 - <a id="transport-and-framing" />[Transport and framing](/gateway/protocol/transport#transport-and-framing)
@@ -69,7 +65,6 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="node-helper-methods" />[Node helper methods](/gateway/protocol/rpc-methods#node-helper-methods)
 - <a id="node-exec-lifecycle-events" />[Node exec lifecycle events](/gateway/protocol/rpc-methods#node-exec-lifecycle-events)
 - <a id="audit-ledger-rpc" />[Audit ledger RPC](/gateway/protocol/ledgers#audit-ledger-rpc)
-- <a id="task-ledger-rpcs" />[Task ledger RPCs](/gateway/protocol/ledgers#task-ledger-rpcs)
 - <a id="operator-helper-methods" />[Operator helper methods](/gateway/protocol/operator-methods#operator-helper-methods)
 - <a id="models.list-views" />[`models.list` views](/gateway/protocol/operator-methods#models.list-views)
 - <a id="models-list-views" />[`models.list` views](/gateway/protocol/operator-methods#models-list-views)

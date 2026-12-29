@@ -1,11 +1,12 @@
-// Facade runtime helpers load plugin API facades from installed plugin packages.
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "../plugins/bundled-dir.js";
+import {
+  isPluginSourceModulePath,
+  tryNativeRequireModule,
+} from "../plugins/native-module-require.js";
 import { getPluginCacheRoot, getPluginCacheSource } from "../plugins/plugin-cache.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
-import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
 import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-scope.js";
 import { resolveLoaderPackageRoot } from "../plugins/sdk-alias.js";
 import {
@@ -15,7 +16,7 @@ import {
   type FacadeModuleLocation,
 } from "./facade-loader.js";
 import {
-  createFacadeResolutionKey as createFacadeResolutionKeyShared,
+  createFacadeResolutionKey,
   resolveBundledMetadataManifestRecord,
   resolveRuntimeFacadeModuleLocation,
   resolveRegistryPluginModuleLocationFromRecords,
@@ -34,13 +35,6 @@ const OPENCLAW_PACKAGE_ROOT =
   }) ?? fileURLToPath(new URL("../..", import.meta.url));
 const CURRENT_MODULE_PATH = fileURLToPath(import.meta.url);
 const OPENCLAW_SOURCE_EXTENSIONS_ROOT = path.resolve(OPENCLAW_PACKAGE_ROOT, "extensions");
-function createFacadeResolutionKey(params: BundledPluginPublicSurfaceParams): string {
-  return createFacadeResolutionKeyShared({
-    ...params,
-    bundledPluginsDir: resolveBundledPluginsDir(params.env ?? process.env),
-  });
-}
-
 function resolveFacadeModuleLocationUncached(
   params: BundledPluginPublicSurfaceParams,
 ): { modulePath: string; boundaryRoot: string } | null {
@@ -61,12 +55,13 @@ function resolveFacadeModuleLocation(
   if (runtime !== undefined) {
     return runtime;
   }
-  // Custom environments may select different installed-plugin profiles, so
-  // their facade locations must not enter the process-wide gateway cache.
   if (params.env !== undefined && params.env !== process.env) {
     return resolveFacadeModuleLocationUncached(params);
   }
-  const resolutionKey = `facade-registry:${createFacadeResolutionKey(params)}`;
+  const resolutionKey = `facade-registry:${createFacadeResolutionKey({
+    ...params,
+    bundledPluginsDir: resolveBundledPluginsDir(params.env ?? process.env),
+  })}`;
   const artifacts = getPluginCacheRoot(OPENCLAW_PACKAGE_ROOT).artifacts;
   const cached = artifacts.get(resolutionKey);
   if (cached !== undefined) {
@@ -78,12 +73,6 @@ function resolveFacadeModuleLocation(
 }
 
 type FacadeActivationCheckRuntimeModule = typeof import("./facade-activation-check.runtime.js");
-
-const nodeRequire = createRequire(import.meta.url);
-const FACADE_ACTIVATION_CHECK_RUNTIME_CANDIDATES = [
-  "./facade-activation-check.runtime.js",
-  "./facade-activation-check.runtime.ts",
-] as const;
 
 function getFacadeActivationCheckRuntimeModule(): FacadeActivationCheckRuntimeModule | undefined {
   const cached =
@@ -98,8 +87,8 @@ function setFacadeActivationCheckRuntimeModule(module: FacadeActivationCheckRunt
   });
 }
 
-function throwFacadeActivationCheckRuntimeUnavailable(): never {
-  throw new Error("Unable to load facade activation check runtime");
+function throwFacadeActivationCheckRuntimeUnavailable(cause?: unknown): never {
+  throw new Error("Unable to load facade activation check runtime", { cause });
 }
 
 function loadFacadeActivationCheckRuntime(): FacadeActivationCheckRuntimeModule {
@@ -107,37 +96,27 @@ function loadFacadeActivationCheckRuntime(): FacadeActivationCheckRuntimeModule 
   if (cached) {
     return cached;
   }
-  for (const native of [true, false]) {
-    for (const candidate of FACADE_ACTIVATION_CHECK_RUNTIME_CANDIDATES) {
-      let loaded: FacadeActivationCheckRuntimeModule;
-      try {
-        loaded = (
-          native
-            ? nodeRequire(candidate)
-            : getCachedPluginModuleLoader({
-                modulePath: candidate,
-                importerUrl: import.meta.url,
-                loaderFilename: import.meta.url,
-                tryNative: false,
-              })(candidate)
-        ) as FacadeActivationCheckRuntimeModule;
-      } catch {
-        continue;
-      }
-      if (loaded) {
-        setFacadeActivationCheckRuntimeModule(loaded);
-        return loaded;
-      }
-      // A successful but falsy export ends this loader's candidate search.
-      break;
+  try {
+    const modulePath = fileURLToPath(
+      new URL(
+        isPluginSourceModulePath(CURRENT_MODULE_PATH)
+          ? "./facade-activation-check.runtime.ts"
+          : "./facade-activation-check.runtime.js",
+        import.meta.url,
+      ),
+    );
+    const native = tryNativeRequireModule(modulePath);
+    if (!native.ok) {
+      throw new Error(`Host facade activation runtime requires native loading: ${modulePath}`);
     }
+    const loaded = native.moduleExport as FacadeActivationCheckRuntimeModule;
+    setFacadeActivationCheckRuntimeModule(loaded);
+    return loaded;
+  } catch (error) {
+    return throwFacadeActivationCheckRuntimeUnavailable(error);
   }
-  return throwFacadeActivationCheckRuntimeUnavailable();
 }
 
-// Async twin of loadFacadeActivationCheckRuntime for async call sites: dynamic
-// import resolves the source graph under vitest where the sync createRequire/jiti
-// candidates cannot, and warms the shared memo so subsequent sync loads reuse it.
 async function loadFacadeActivationCheckRuntimeAsync(): Promise<FacadeActivationCheckRuntimeModule> {
   const module =
     getFacadeActivationCheckRuntimeModule() ??
@@ -157,14 +136,16 @@ function buildFacadeActivationCheckParams(
   };
 }
 
-/** Load a bundled or registry-backed plugin public surface, tracking activation ownership. */
+export function hasBundledPluginPublicSurface(params: BundledPluginPublicSurfaceParams): boolean {
+  return resolveFacadeModuleLocation(params) !== null;
+}
+
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function loadBundledPluginPublicSurfaceModuleSync<T extends object>(
   params: BundledPluginPublicSurfaceParams,
 ): T {
   const location = resolveFacadeModuleLocation(params);
   const trackingParams = buildFacadeActivationCheckParams(params, location);
-  // Bundled identity is metadata; only registry fallback needs the activation runtime.
   const trackedPluginId = () =>
     resolveBundledMetadataManifestRecord(trackingParams)?.id ??
     loadFacadeActivationCheckRuntime().resolveTrackedFacadePluginId(trackingParams);
@@ -185,7 +166,6 @@ function wrapActivatedSurface<T extends object>(pluginId: string | undefined, lo
   return owner ? (getPluginInstance(owner)?.wrap(loaded) ?? loaded) : loaded;
 }
 
-/** Load an activated plugin public surface or throw when activation policy blocks access. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function loadActivatedBundledPluginPublicSurfaceModuleSync<T extends object>(
   params: BundledPluginPublicSurfaceParams,
@@ -197,7 +177,6 @@ export function loadActivatedBundledPluginPublicSurfaceModuleSync<T extends obje
   return wrapActivatedSurface(access.pluginId, loadBundledPluginPublicSurfaceModuleSync<T>(params));
 }
 
-/** Load activation asynchronously; allowed public artifacts still use the synchronous loader. */
 export async function loadActivatedBundledPluginPublicSurfaceModule<T extends object>(
   params: BundledPluginPublicSurfaceParams,
 ): Promise<T> {
@@ -205,7 +184,6 @@ export async function loadActivatedBundledPluginPublicSurfaceModule<T extends ob
   return loadActivatedBundledPluginPublicSurfaceModuleSync<T>(params);
 }
 
-/** Load an activated plugin public surface, returning null when activation policy blocks access. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Dynamic facade loaders use caller-supplied module surface types.
 export function tryLoadActivatedBundledPluginPublicSurfaceModuleSync<T extends object>(
   params: BundledPluginPublicSurfaceParams,
@@ -219,7 +197,6 @@ export function tryLoadActivatedBundledPluginPublicSurfaceModuleSync<T extends o
   return wrapActivatedSurface(access.pluginId, loadBundledPluginPublicSurfaceModuleSync<T>(params));
 }
 
-/** Async variant of tryLoadActivatedBundledPluginPublicSurfaceModuleSync for async call sites. */
 export async function tryLoadActivatedBundledPluginPublicSurfaceModule<T extends object>(
   params: BundledPluginPublicSurfaceParams,
 ): Promise<T | null> {
@@ -227,7 +204,6 @@ export async function tryLoadActivatedBundledPluginPublicSurfaceModule<T extends
   return tryLoadActivatedBundledPluginPublicSurfaceModuleSync<T>(params);
 }
 
-/** Test-only hooks for facade activation and resolution checks. */
 export const testing = {
   setFacadeActivationCheckRuntimeForTest: setFacadeActivationCheckRuntimeModule,
   loadFacadeModuleAtLocationSync,

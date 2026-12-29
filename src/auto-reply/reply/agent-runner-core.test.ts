@@ -1,231 +1,277 @@
-import { describe, expect, it, onTestFinished } from "vitest";
-import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { expect, it, onTestFinished } from "vitest";
+import { coerceToFailoverError } from "../../agents/failover-error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+  FailoverError,
+  MODEL_CHAT_UNSUPPORTED_TEXT,
+} from "../../agents/failover/error.js";
+import { appendFailedCandidateAttempt } from "../../agents/model-fallback-attempt.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+} from "../../agents/model-fallback.types.js";
+import { resolveReplyCompletion } from "../../agents/reply-completion.js";
+import { GatewayDrainingError } from "../../process/command-queue.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
-import type { TemplateContext } from "../templating.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import {
   buildSilentFallbackFailurePayload,
-  resolveAdmittedRunSessionFile,
+  handleReplyAgentRunError,
   resolveReplyRunDeliveryContext,
 } from "./agent-runner-core.js";
-import type { RuntimeFallbackAttempt } from "./agent-runner-execution.types.js";
+import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 
-describe("resolveAdmittedRunSessionFile", () => {
-  it("uses the scoped session key when one is available", () => {
-    expect(
-      resolveAdmittedRunSessionFile({
-        agentId: "main",
-        sessionId: "session",
-        sessionFile: "legacy-target",
-        sessionKey: " agent:main:session ",
-        storePath: "/tmp/sessions.json",
-      }),
-    ).toBe("agent:main:session");
+function runError(
+  error: unknown,
+  overrides: Partial<Parameters<typeof handleReplyAgentRunError>[1]> = {},
+  restart = false,
+) {
+  const replyOperation = createTestReplyOperation({
+    sessionKey: "agent:main:core-error",
+    sessionId: "core-error",
   });
+  if (restart) {
+    replyOperation.abortForRestart();
+  }
+  onTestFinished(() => replyOperation.complete());
+  return handleReplyAgentRunError(error, {
+    resolveVisibleReplyDelivery: async () => false,
 
-  it("preserves the admitted fallback when a persisted run has no session key", () => {
-    expect(
-      resolveAdmittedRunSessionFile({
-        agentId: "main",
-        sessionId: "session",
-        sessionFile: "legacy-target",
-        storePath: "/tmp/sessions.json",
-      }),
-    ).toBe("legacy-target");
+    replyExpectation: "required",
+    replyOperation,
+    resolvedVerboseLevel: "off",
+    returnWithQueuedFollowupDrain: (value) => value,
+    sessionCtx: {},
+    ...overrides,
+  });
+}
+
+it("ends shutdown quietly with an already aborted operation", async () => {
+  expect(await runError(new GatewayDrainingError(), {}, true)).toEqual({});
+});
+
+it("ends a live restart refusal quietly before the operation is aborted", async () => {
+  onTestFinished(resetGatewayWorkAdmission);
+  markGatewayRestartDraining();
+  expect(await runError(new GatewayDrainingError())).toEqual({});
+});
+
+it("reports a stale drain refusal when no restart owns the operation", async () => {
+  expect(await runError(new GatewayDrainingError())).toMatchObject({
+    isError: true,
+    text: "⚠️ Gateway is restarting. Please wait a few seconds and try again.",
   });
 });
 
-describe("resolveReplyRunDeliveryContext", () => {
-  it.each([
-    { name: "numeric message topic", messageThreadId: 99, threadId: 99 },
-    { name: "numeric transport topic", transportThreadId: 99, threadId: 99 },
-    { name: "message topic precedence", messageThreadId: 99, transportThreadId: 77, threadId: 99 },
-    { name: "string message topic", messageThreadId: "99", threadId: "99" },
-    { name: "session identity fallback", threadId: "12345:99" },
-  ])("preserves the $name", ({ messageThreadId, transportThreadId, threadId }) => {
-    expect(
-      resolveReplyRunDeliveryContext({
-        cfg: {},
-        sessionCtx: {
-          Provider: "telegram",
-          OriginatingChannel: "telegram",
-          OriginatingTo: "telegram:12345",
-          AccountId: "work",
-          MessageThreadId: messageThreadId,
-          TransportThreadId: transportThreadId,
-          SessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
-        } as TemplateContext,
-        sessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
-      }),
-    ).toEqual({
-      channel: "telegram",
-      to: "telegram:12345",
-      accountId: "work",
-      threadId,
-    });
+it.each([false, true])(
+  "keeps setup failures retryable only before durable acceptance (%s)",
+  async (accepted) => {
+    const failure = new Error("ENOSPC: turn preparation failed");
+    const reply = runError(failure, { userTurnAccepted: accepted });
+    if (accepted) {
+      await expect(reply).resolves.toMatchObject({
+        isError: true,
+        text: expect.not.stringContaining(SILENT_REPLY_TOKEN),
+      });
+    } else {
+      await expect(reply).rejects.toBe(failure);
+    }
+  },
+);
+
+it.each([
+  { name: "string message topic", messageThreadId: "99", threadId: "99" },
+  { name: "session identity fallback", threadId: "12345:99" },
+])("preserves the $name", ({ messageThreadId, threadId }) => {
+  const sessionKey = "agent:main:telegram:direct:12345:thread:12345:99";
+  expect(
+    resolveReplyRunDeliveryContext({
+      cfg: {},
+      sessionCtx: {
+        Provider: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "telegram:12345",
+        AccountId: "work",
+        MessageThreadId: messageThreadId,
+        SessionKey: sessionKey,
+      },
+      sessionKey,
+    }),
+  ).toEqual({
+    channel: "telegram",
+    to: "telegram:12345",
+    accountId: "work",
+    threadId,
   });
 });
-
-describe("buildSilentFallbackFailurePayload", () => {
-  const selected = { provider: "openrouter", model: "z-ai/glm-5.3" };
-  const other = { provider: "amazon-bedrock", model: "claude-haiku" };
-  const transition = resolveFallbackTransition({
-    selectedProvider: selected.provider,
-    selectedModel: selected.model,
-    activeProvider: other.provider,
-    activeModel: other.model,
-    attempts: [],
-  });
-  const base = {
+const transition = resolveFallbackTransition({
+  selectedProvider: "openai",
+  selectedModel: "primary-model",
+  activeProvider: "anthropic",
+  activeModel: "fallback-model",
+  attempts: [],
+});
+function fallbackPayload(
+  fallbackFailureKnown: boolean,
+  fallbackAttempts: Parameters<
+    typeof buildSilentFallbackFailurePayload
+  >[0]["fallbackAttempts"] = [],
+) {
+  return buildSilentFallbackFailurePayload({
     fallbackTransition: transition,
-    fallbackFailureKnown: true,
-    cfg: {},
-    isHeartbeat: false,
-    hasSuccessfulTerminalDelivery: false,
-  };
-  const attempt = (
-    reason: RuntimeFallbackAttempt["reason"],
-    identity: Partial<RuntimeFallbackAttempt> = {},
-  ): RuntimeFallbackAttempt => ({ ...selected, error: "provider failed", reason, ...identity });
-
-  it.each(["timeout", "server_error", "overloaded", "tls_certificate"] as const)(
-    "uses unreachable wording for selected-backend %s evidence",
-    (reason) => {
-      const payload = buildSilentFallbackFailurePayload({
-        ...base,
-        fallbackAttempts: [attempt(reason)],
-      });
-      expect(payload?.text).toContain("couldn't reach the configured model backend");
-      expect(payload?.text).toContain(transition.selectedModelRef);
-      expect(payload?.text).toContain(transition.activeModelRef);
-      expect(payload?.isError).toBe(true);
-    },
-  );
-
-  it.each(["format", "empty_response"] as const)(
-    "uses response wording for selected-backend %s evidence",
-    (reason) => {
-      const payload = buildSilentFallbackFailurePayload({
-        ...base,
-        fallbackAttempts: [attempt(reason)],
-      });
-      expect(payload?.text).toContain("responded but produced no usable reply");
-      expect(payload?.text).not.toContain("couldn't reach");
-    },
-  );
-
-  it.each([
-    { label: "empty evidence", attempts: [] },
-    { label: "unknown reason", attempts: [attempt("unknown")] },
-    { label: "auth skip", attempts: [attempt("auth")] },
-    { label: "auth with synthesized status", attempts: [attempt("auth", { status: 401 })] },
-    { label: "permanent auth", attempts: [attempt("auth_permanent")] },
-    { label: "billing", attempts: [attempt("billing")] },
-    { label: "rate limit", attempts: [attempt("rate_limit")] },
-    ...(["timeout", "overloaded", "format", "empty_response"] as const).map((reason) => ({
-      label: `local skip retaining ${reason}`,
-      attempts: [attempt(reason, { code: "MODEL_FALLBACK_SKIPPED" })],
-    })),
-    {
-      label: "local skip beside a response",
-      attempts: [attempt("format"), attempt("format", { code: "MODEL_FALLBACK_SKIPPED" })],
-    },
-    { label: "transport then response", attempts: [attempt("timeout"), attempt("format")] },
-    { label: "response then transport", attempts: [attempt("format"), attempt("timeout")] },
-    { label: "other backend only", attempts: [attempt("format", other)] },
-    { label: "other model only", attempts: [attempt("format", { model: "different" })] },
-    { label: "unattributed response", attempts: [attempt("format", { provider: "", model: "" })] },
-    {
-      label: "unattributed transport",
-      attempts: [attempt("timeout", { provider: "", model: "" })],
-    },
-    {
-      label: "incomplete evidence beside response",
-      attempts: [attempt("format"), attempt("timeout", { provider: "" })],
-    },
-    {
-      label: "incomplete evidence beside transport",
-      attempts: [attempt("timeout"), attempt("format", { model: " " })],
-    },
-  ])("keeps $label cause-neutral", ({ attempts }) => {
-    const payload = buildSilentFallbackFailurePayload({ ...base, fallbackAttempts: attempts });
-    expect(payload?.text).toContain("produced no usable reply");
-    expect(payload?.text).not.toContain("responded");
-    expect(payload?.text).not.toContain("couldn't reach");
+    fallbackFailureKnown,
+    fallbackAttempts,
+    cfg: fallbackFailureKnown ? { agents: { defaults: { silentReply: { group: "allow" } } } } : {},
+    completion: resolveReplyCompletion("required", "empty"),
   });
+}
 
-  it.each([
-    {
-      selectedReason: "format",
-      otherReason: "timeout",
-      expected: "responded but produced no usable reply",
-    },
-    {
-      selectedReason: "timeout",
-      otherReason: "format",
-      expected: "couldn't reach the configured model backend",
-    },
-  ] as const)(
-    "ignores another backend's $otherReason evidence",
-    ({ selectedReason, otherReason, expected }) => {
-      const payload = buildSilentFallbackFailurePayload({
-        ...base,
-        fallbackAttempts: [attempt(otherReason, other), attempt(selectedReason)],
-      });
-      expect(payload?.text).toContain(expected);
-    },
+const selected = { provider: "openai", model: "primary-model" };
+const unconfirmed = "OpenClaw couldn’t confirm a usable reply from openai/primary-model.";
+function recordSelectedAttempt(error: Error) {
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: selected,
+    error: coerceToFailoverError(error, selected) ?? error,
+  });
+  const attempt = attempts[0]!;
+  return { ...attempt, reason: attempt.reason ?? "unknown" } as const;
+}
+
+const overload = recordSelectedAttempt(Object.assign(new Error("529 Overloaded"), { status: 529 }));
+const skipped = {
+  ...selected,
+  reason: "rate_limit",
+  error: "In cooldown",
+  code: MODEL_FALLBACK_SKIPPED_CODE,
+} as const;
+it.each([
+  { label: "no attempt recorded", attempts: [], summary: unconfirmed },
+  {
+    label: "confirmed overload",
+    attempts: [overload],
+    summary: "The provider reported that openai/primary-model was too busy to respond.",
+  },
+  { label: "skipped model", attempts: [skipped], summary: unconfirmed },
+  {
+    label: "local overload cooldown",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Auth profile is temporarily unavailable", {
+          ...selected,
+          reason: "overloaded",
+          code: AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+          status: 503,
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "CLI host memory refusal without provider response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Host memory is too low for another CLI live session.", {
+          ...selected,
+          reason: "overloaded",
+          code: CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "CLI session capacity refusal without provider response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Too many CLI live sessions are active.", {
+          ...selected,
+          reason: "overloaded",
+          code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  { label: "skip and attempted overload", attempts: [skipped, overload], summary: unconfirmed },
+  {
+    label: "529 mixed with ambiguous overload",
+    attempts: [overload, { ...overload, status: 503, error: "503 Service unavailable" }],
+    summary: unconfirmed,
+  },
+  {
+    label: "overload and timeout",
+    attempts: [overload, { ...selected, reason: "timeout", error: "Timed out" }],
+    summary: unconfirmed,
+  },
+  {
+    label: "local format refusal without provider response",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError(MODEL_CHAT_UNSUPPORTED_TEXT, {
+          ...selected,
+          reason: "format",
+          code: "model_chat_unsupported",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "CLI empty output without provider diagnostic",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("CLI backend returned an empty response.", {
+          ...selected,
+          reason: "empty_response",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "provider format diagnostic",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Invalid provider response format", {
+          ...selected,
+          reason: "format",
+          rawError: "400 Invalid provider response format",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+  {
+    label: "empty output with diagnostic text",
+    attempts: [
+      recordSelectedAttempt(
+        new FailoverError("Run returned no content", {
+          ...selected,
+          reason: "empty_response",
+          rawError: "Run returned no content",
+        }),
+      ),
+    ],
+    summary: unconfirmed,
+  },
+] as const)("reports missing backup output after $label", ({ attempts, summary }) => {
+  const payload = fallbackPayload(true, attempts);
+  expect(payload?.isError).toBe(true);
+  expect(payload?.text).toBe(
+    `⚠️ ${summary} The backup model anthropic/fallback-model returned no visible reply.`,
   );
+  expect(getReplyPayloadMetadata(payload ?? {})?.deliverDespiteSourceReplySuppression).toBe(true);
+});
 
-  it("uses the configured runtime alias when attributing a response", () => {
-    // Exercise attribution with setup metadata; the plugin registration test owns
-    // the real Claude CLI descriptor and its canonical provider binding.
-    onTestFinished(() => cliBackendsTesting.resetDepsForTest());
-    cliBackendsTesting.setDepsForTest({
-      resolveRuntimeCliBackends: () => [],
-      resolvePluginSetupCliBackend: ({ backend }) =>
-        backend === "claude-cli"
-          ? {
-              pluginId: "anthropic",
-              backend: {
-                id: "claude-cli",
-                modelProvider: "anthropic",
-                config: { command: "claude" },
-              },
-            }
-          : undefined,
-    });
-    const cfg = { plugins: { allow: ["anthropic"], entries: { anthropic: { enabled: true } } } };
-    const fallbackTransition = resolveFallbackTransition({
-      selectedProvider: "anthropic",
-      selectedModel: "claude-sonnet-4-6",
-      activeProvider: "openai",
-      activeModel: "gpt-5.5",
-      attempts: [],
-      cfg,
-    });
-    const payload = buildSilentFallbackFailurePayload({
-      ...base,
-      cfg,
-      fallbackTransition,
-      fallbackAttempts: [attempt("format", { provider: "claude-cli", model: "claude-sonnet-4-6" })],
-    });
-    expect(payload?.text).toContain("responded but produced no usable reply");
-  });
-
-  it.each([
-    { isHeartbeat: true },
-    { hasSuccessfulTerminalDelivery: true },
-    { allowEmptyAssistantReplyAsSilent: true },
-    { silentExpected: true },
-    { hasExplicitSilentReply: true },
-    { fallbackFailureKnown: false },
-    { fallbackTransition: { ...transition, fallbackActive: false } },
-  ])("preserves warning suppression %j", (suppression) => {
-    expect(
-      buildSilentFallbackFailurePayload({
-        ...base,
-        ...suppression,
-        fallbackAttempts: [attempt("format")],
-      }),
-    ).toBeUndefined();
-  });
+it("requires an active failed fallback", () => {
+  expect(fallbackPayload(false)).toBeUndefined();
 });

@@ -69,7 +69,6 @@ FORBIDDEN_APPIMAGE_LIBRARY_PATTERNS = (
 ABI_LIMITS = {
     "GLIBC": "2.35",
     "GLIBCXX": "3.4.30",
-    # Keep the C++ and libgcc symbol ceilings paired to the GCC 12.1 runtime.
     "CXXABI": "1.3.13",
     "GCC": "12.0.0",
 }
@@ -90,6 +89,9 @@ GSTREAMER_TOOL_NAMES = (
     "gst-inspect-1.0",
     "gst-launch-1.0",
 )
+
+BUNDLED_RUNTIME_PATH = Path("usr/lib/OpenClaw/desktop-runtime")
+LINUX_RUNTIME_PREFIX = b"OPENCLAW-BUN-RUNTIME-V1\n"
 
 
 def version_key(version):
@@ -212,7 +214,80 @@ def read_abi_requirements(path, source, readelf, architecture):
     )
 
 
-def collect_abi_report(appimage, appdir, readelf=None):
+def collect_bundled_runtime_report(root, readelf, architecture):
+    manifest_path = root / "manifest.json"
+    try:
+        if root.is_symlink() or manifest_path.is_symlink():
+            raise ValueError("redirected runtime resource")
+        manifest = json.loads(manifest_path.read_text())
+        runtime = manifest["runtime"] if "runtime" in manifest else {
+            "flavor": "jit", "executable": "bin/bun"
+        }
+        files = manifest["files"]
+        if (manifest["platform"] != "linux" or runtime["flavor"] not in ("jit", "aot")
+                or not isinstance(files, dict) or runtime["executable"] not in files):
+            raise ValueError("invalid Linux runtime identity")
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("Bundled runtime has an invalid runtime manifest") from error
+
+    entries = []
+    non_target_resources = []
+    executable_is_elf = False
+    with tempfile.TemporaryDirectory(prefix="openclaw-runtime-abi-") as temporary:
+        decoded = Path(temporary) / "resource"
+        for relative, expected in sorted(files.items()):
+            if (not isinstance(relative, str) or not relative
+                    or any(part in ("", ".", "..") for part in relative.split("/"))
+                    or relative.startswith("/") or "\\" in relative or ":" in relative
+                    or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
+                raise RuntimeError("Bundled runtime has an invalid resource identity")
+            resource = root / relative
+            source = (BUNDLED_RUNTIME_PATH / relative).as_posix()
+            if any(path.is_symlink() for path in (resource, *resource.parents)
+                   if path == root or root in path.parents):
+                raise RuntimeError(f"{source} has a redirected runtime resource")
+            if not resource.is_file():
+                raise RuntimeError(f"{source} runtime resource is missing")
+            digest = hashlib.sha256()
+            with resource.open("rb") as encoded:
+                if encoded.read(len(LINUX_RUNTIME_PREFIX)) != LINUX_RUNTIME_PREFIX:
+                    raise RuntimeError(f"{source} has an invalid runtime envelope")
+                header = encoded.read(4)
+                digest.update(header)
+                is_elf = header == b"\x7fELF"
+                output = decoded.open("wb") if is_elf else None
+                try:
+                    if output is not None:
+                        output.write(header)
+                    for block in iter(lambda: encoded.read(1024 * 1024), b""):
+                        digest.update(block)
+                        if output is not None:
+                            output.write(block)
+                finally:
+                    if output is not None:
+                        output.close()
+            if digest.hexdigest() != expected:
+                raise RuntimeError(f"{source} runtime checksum mismatch")
+            if not is_elf:
+                continue
+            resource_architecture = read_elf_architecture(decoded, source, readelf)
+            if resource_architecture != architecture:
+                if relative == runtime["executable"]:
+                    raise RuntimeError(f"{source} architecture does not match the AppImage")
+                non_target_resources.append({"path": source, "architecture": resource_architecture})
+                continue
+            executable_is_elf |= relative == runtime["executable"]
+            entries.append({"path": source, "source": "appdir",
+                            "requires": read_abi_requirements(decoded, source, readelf, architecture)})
+        if not executable_is_elf:
+            raise RuntimeError("Bundled runtime executable does not contain an ELF runtime")
+    identity = {"flavor": runtime["flavor"], "executable": runtime["executable"]}
+    if non_target_resources:
+        identity["nonTargetResources"] = non_target_resources
+    return entries, identity
+
+
+def collect_abi_report(appimage, appdir, readelf=None, *, allow_legacy_runtime=False):
     readelf = readelf or shutil.which("readelf")
     if readelf is None:
         raise RuntimeError("readelf is required for AppImage ABI inspection")
@@ -237,6 +312,7 @@ def collect_abi_report(appimage, appdir, readelf=None):
             "source": "appimage-runtime",
         }
     ]
+    runtime_root = appdir / BUNDLED_RUNTIME_PATH
     candidates.extend(
         {
             "path": path,
@@ -244,25 +320,23 @@ def collect_abi_report(appimage, appdir, readelf=None):
             "source": "appdir",
         }
         for path in appdir.rglob("*")
-        if is_regular_elf(path)
+        if runtime_root not in path.parents and is_regular_elf(path)
     )
+    runtime = None
     files = []
-    for candidate in sorted(
-        candidates,
-        key=lambda item: (item["reportPath"], item["source"]),
-    ):
-        files.append(
-            {
-                "path": candidate["reportPath"],
-                "source": candidate["source"],
-                "requires": read_abi_requirements(
-                    candidate["path"],
-                    candidate["reportPath"],
-                    readelf,
-                    architecture,
-                ),
-            }
-        )
+    if runtime_root.exists() or runtime_root.is_symlink():
+        embedded, runtime = collect_bundled_runtime_report(runtime_root, readelf, architecture)
+        files.extend(embedded)
+    elif not allow_legacy_runtime:
+        raise RuntimeError(f"Missing required bundled runtime: {BUNDLED_RUNTIME_PATH.as_posix()}")
+    for candidate in candidates:
+        files.append({
+            "path": candidate["reportPath"],
+            "source": candidate["source"],
+            "requires": read_abi_requirements(candidate["path"], candidate["reportPath"],
+                                              readelf, architecture),
+        })
+    files.sort(key=lambda item: (item["path"], item["source"]))
 
     maximum_required = {}
     for family in ABI_LIMITS:
@@ -277,6 +351,7 @@ def collect_abi_report(appimage, appdir, readelf=None):
         )
     return {
         "architecture": architecture,
+        "runtime": runtime,
         "files": files,
         "limits": ABI_LIMITS,
         "maximumRequired": maximum_required,
@@ -358,6 +433,18 @@ def isolated_environment(root):
         path.mkdir(mode=0o700, parents=True)
         env[variable] = str(path)
     return env
+
+
+def run_atspi_first_run(output, apprun, env):
+    with tempfile.TemporaryDirectory(prefix="openclaw-ui-") as socket_dir:
+        code, _ = write_command(
+            output,
+            "atspi-first-run.txt",
+            [sys.executable, str(Path(__file__).with_name("first_run.py")), "--remote-only", str(apprun)],
+            cwd=apprun.parent,
+            env={**env, "TMPDIR": socket_dir},
+        )
+    return code
 
 
 def resolve_gstreamer_tools(directory=None, search_path="/usr/bin:/bin"):
@@ -640,6 +727,10 @@ def main():
     parser.add_argument("--require-fuse", action="store_true")
     parser.add_argument("--shell-container")
     parser.add_argument("--skip-ui", action="store_true")
+    parser.add_argument(
+        "--allow-legacy-runtime", action="store_true",
+        help="Allow historical pre-Bun packages without a desktop-runtime directory",
+    )
     args = parser.parse_args()
 
     if sys.platform != "linux" or os.geteuid() == 0:
@@ -707,7 +798,9 @@ def main():
             if not required.is_file():
                 raise RuntimeError(f"Missing packaged runtime file: {required.relative_to(appdir)}")
 
-        abi_report = collect_abi_report(appimage, appdir)
+        abi_report = collect_abi_report(
+            appimage, appdir, allow_legacy_runtime=args.allow_legacy_runtime
+        )
         write_abi_report(output, abi_report)
         enforce_abi_limits(abi_report)
 
@@ -813,29 +906,15 @@ def main():
 
         ui_code = None
         if not args.skip_ui:
-            ui_env = dict(env)
-            # AT-SPI creates a Unix socket below TMPDIR. The isolated HOME path
-            # can exceed sockaddr_un's limit in deep CI workspaces.
-            with tempfile.TemporaryDirectory(prefix="openclaw-ui-") as ui_tmp:
-                ui_env["TMPDIR"] = ui_tmp
-                ui_code, _ = write_command(
-                    output,
-                    "atspi-first-run.txt",
-                    [
-                        sys.executable,
-                        str(Path(__file__).with_name("first_run.py")),
-                        "--remote-only",
-                        str(apprun),
-                    ],
-                    cwd=appdir,
-                    env=ui_env,
-                )
+            ui_code = run_atspi_first_run(output, apprun, env)
             if ui_code:
                 raise RuntimeError("Packaged first-run AT-SPI smoke failed")
 
         summary = {
             "artifact": appimage.name,
+            "legacyRuntimeAllowed": args.allow_legacy_runtime,
             "sha256": artifact_sha,
+            "runtime": abi_report["runtime"],
             "fuse": fuse,
             "extracted": extracted,
             "shells": shell_results,

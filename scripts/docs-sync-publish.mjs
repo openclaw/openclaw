@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 
-// Syncs source docs into the generated publish tree.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { renderDocsHeadingMap } from "./docs-list.js";
-import { requireOptionArgument } from "./lib/arg-utils.runtime.mjs";
-import { repairMintlifyAccordionIndentation } from "./lib/mintlify-accordion.mjs";
+import { parseFlagArgs, stringFlag } from "./lib/arg-utils.runtime.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const ROOT = resolveRepoRoot(import.meta.url);
@@ -16,6 +14,7 @@ const SOURCE_DOCS_DIR = path.join(ROOT, "docs");
 const SOURCE_CONFIG_PATH = path.join(SOURCE_DOCS_DIR, "docs.json");
 const SLUGIFY_PACKAGE = "@sindresorhus/slugify";
 const INTERNAL_DOCS_DIRS = ["internal"];
+const AUTHORING_INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md"];
 const DEFAULT_CLAWHUB_SOURCE_REPO = "openclaw/clawhub";
 const CLAWHUB_DOCS_TARGET_DIR = "clawhub";
 export const CLAWHUB_REPO_ENV = "OPENCLAW_DOCS_SYNC_CLAWHUB_REPO";
@@ -24,203 +23,54 @@ const DEFAULT_CLAWHUB_REPO_CANDIDATES = [
   path.resolve(ROOT, "..", "clawhub"),
 ];
 const SYNC_SUPPORT_FILES = [
-  // File URLs declare the copied runtime closure without executing modules:
-  // source sync runs before parser dependencies are installed.
-  {
-    source: new URL("./lib/docs-markdown.mjs", import.meta.url),
-    target: path.join(".openclaw-sync", "lib", "docs-markdown.mjs"),
-  },
-  {
-    source: new URL("./lib/docs-redirects.mjs", import.meta.url),
-    target: path.join(".openclaw-sync", "lib", "docs-redirects.mjs"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "check-docs-mdx.mjs"),
-    target: path.join(".openclaw-sync", "check-docs-mdx.mjs"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "check-docs-mdx.mts"),
-    target: path.join(".openclaw-sync", "check-docs-mdx.mts"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "lib", "arg-utils.runtime.mjs"),
-    target: path.join(".openclaw-sync", "lib", "arg-utils.runtime.mjs"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "lib", "tsx-cli-shim.mjs"),
-    target: path.join(".openclaw-sync", "lib", "tsx-cli-shim.mjs"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "lib", "local-check-runtime.mts"),
-    target: path.join(".openclaw-sync", "lib", "local-check-runtime.mts"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "tsx.mjs"),
-    target: path.join(".openclaw-sync", "tsx.mjs"),
-  },
-  {
-    source: path.join(ROOT, "scripts", "lib", "mintlify-accordion.mjs"),
-    target: path.join(".openclaw-sync", "lib", "mintlify-accordion.mjs"),
-  },
+  ...[
+    "lib/docs-markdown.mjs",
+    "lib/docs-redirects.mjs",
+    "check-docs-mdx.mjs",
+    "check-docs-mdx.mts",
+    "lib/arg-utils.runtime.mjs",
+    "lib/numeric-options.mjs",
+    "lib/tsx-cli-shim.mjs",
+    "lib/local-check-runtime.mts",
+    "lib/managed-cleanup-handoff.mts",
+    "tsx.mjs",
+  ].map((file) => ({
+    source: new URL(`./${file}`, import.meta.url),
+    target: path.join(".openclaw-sync", file),
+  })),
   {
     source: path.join(ROOT, ".github", "codex", "prompts", "docs-mdx-repair.md"),
     target: path.join(".openclaw-sync", "docs-mdx-repair.md"),
   },
 ];
 const GENERATED_LOCALES = [
-  {
-    language: "zh-Hans",
-    dir: "zh-CN",
-    navFile: "zh-Hans-navigation.json",
-    tmFile: "zh-CN.tm.jsonl",
-    navMode: "overlay",
-  },
-  {
-    language: "zh-Hant",
-    dir: "zh-TW",
-    navFile: "zh-Hant-navigation.json",
-    tmFile: "zh-TW.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "ja",
-    dir: "ja-JP",
-    navFile: "ja-navigation.json",
-    tmFile: "ja-JP.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "es",
-    dir: "es",
-    navFile: "es-navigation.json",
-    tmFile: "es.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "pt-BR",
-    dir: "pt-BR",
-    navFile: "pt-BR-navigation.json",
-    tmFile: "pt-BR.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "ko",
-    dir: "ko",
-    navFile: "ko-navigation.json",
-    tmFile: "ko.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "de",
-    dir: "de",
-    navFile: "de-navigation.json",
-    tmFile: "de.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "fr",
-    dir: "fr",
-    navFile: "fr-navigation.json",
-    tmFile: "fr.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "hi",
-    dir: "hi",
-    navFile: "hi-navigation.json",
-    tmFile: "hi.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "ar",
-    dir: "ar",
-    navFile: "ar-navigation.json",
-    tmFile: "ar.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "it",
-    dir: "it",
-    navFile: "it-navigation.json",
-    tmFile: "it.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "vi",
-    dir: "vi",
-    navFile: "vi-navigation.json",
-    tmFile: "vi.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "nl",
-    dir: "nl",
-    navFile: "nl-navigation.json",
-    tmFile: "nl.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "fa",
-    dir: "fa",
-    navFile: "fa-navigation.json",
-    tmFile: "fa.tm.jsonl",
-    navMode: "clone-en",
-    // Mintlify rejected `fa` in navigation.languages when this override was
-    // added (2026-04-29). The `fa/` docs tree is still generated and published;
-    // only the navigation entry is withheld. Keep generated docs and
-    // translation memory so the locale stays available once the docs host
-    // accepts it. Re-test against the host before removing this flag.
-    navigation: false,
-  },
-  {
-    language: "tr",
-    dir: "tr",
-    navFile: "tr-navigation.json",
-    tmFile: "tr.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "uk",
-    dir: "uk",
-    navFile: "uk-navigation.json",
-    tmFile: "uk.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "id",
-    dir: "id",
-    navFile: "id-navigation.json",
-    tmFile: "id.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "pl",
-    dir: "pl",
-    navFile: "pl-navigation.json",
-    tmFile: "pl.tm.jsonl",
-    navMode: "clone-en",
-  },
-  {
-    language: "th",
-    dir: "th",
-    navFile: "th-navigation.json",
-    tmFile: "th.tm.jsonl",
-    navMode: "clone-en",
-    // Mintlify rejected `th` in navigation.languages when this override was
-    // added (2026-04-29). The `th/` docs tree is still generated and published;
-    // only the navigation entry is withheld. Keep generated docs and
-    // translation memory so the locale stays available once the docs host
-    // accepts it. Re-test against the host before removing this flag.
-    navigation: false,
-  },
-  {
-    language: "ru",
-    dir: "ru",
-    navFile: "ru-navigation.json",
-    tmFile: "ru.tm.jsonl",
-    navMode: "clone-en",
-  },
-];
+  ["zh-Hans", "zh-CN"],
+  ["zh-Hant", "zh-TW"],
+  ["ja", "ja-JP"],
+  ["es"],
+  ["pt-BR"],
+  ["ko"],
+  ["de"],
+  ["fr"],
+  ["hi"],
+  ["ar"],
+  ["it"],
+  ["vi"],
+  ["nl"],
+  ["fa"],
+  ["tr"],
+  ["uk"],
+  ["id"],
+  ["pl"],
+  ["th"],
+  ["ru"],
+  ["sv"],
+].map(([language, dir = language]) => ({
+  language,
+  dir,
+  navFile: `${language}-navigation.json`,
+  tmFile: `${dir}.tm.jsonl`,
+}));
 
 export function parseArgs(argv) {
   const args = {
@@ -233,37 +83,27 @@ export function parseArgs(argv) {
     clawhubSourceSha: process.env.OPENCLAW_DOCS_SYNC_CLAWHUB_SOURCE_SHA || "",
   };
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const part = argv[index];
-    switch (part) {
-      case "--target":
-        args.target = requireOptionArgument(argv, index, part);
-        index += 1;
-        break;
-      case "--source-repo":
-        args.sourceRepo = requireOptionArgument(argv, index, part);
-        index += 1;
-        break;
-      case "--source-sha":
-        args.sourceSha = requireOptionArgument(argv, index, part);
-        index += 1;
-        break;
-      case "--clawhub-repo":
-        args.clawhubRepo = requireOptionArgument(argv, index, part);
-        index += 1;
-        break;
-      case "--clawhub-source-repo":
-        args.clawhubSourceRepo = requireOptionArgument(argv, index, part);
-        index += 1;
-        break;
-      case "--clawhub-source-sha":
-        args.clawhubSourceSha = requireOptionArgument(argv, index, part);
-        index += 1;
-        break;
-      default:
+  const flags = [
+    ["--target", "target"],
+    ["--source-repo", "sourceRepo"],
+    ["--source-sha", "sourceSha"],
+    ["--clawhub-repo", "clawhubRepo"],
+    ["--clawhub-source-repo", "clawhubSourceRepo"],
+    ["--clawhub-source-sha", "clawhubSourceSha"],
+  ];
+  parseFlagArgs(
+    argv,
+    args,
+    flags.map(([flag, key]) =>
+      stringFlag(flag, key, { allowInline: false, repeatable: true, rejectShortOptions: true }),
+    ),
+    {
+      ignoreDoubleDash: false,
+      onUnhandledArg(part) {
         throw new Error(`unknown arg: ${part}`);
-    }
-  }
+      },
+    },
+  );
 
   if (!args.target) {
     throw new Error("missing --target");
@@ -308,28 +148,6 @@ function walkFiles(entryPath, out = []) {
   return out;
 }
 
-function walkMarkdownFiles(entryPath, out = []) {
-  if (!fs.existsSync(entryPath)) {
-    return out;
-  }
-
-  const stat = fs.statSync(entryPath);
-  if (stat.isFile()) {
-    if (/\.mdx?$/i.test(entryPath)) {
-      out.push(entryPath);
-    }
-    return out;
-  }
-
-  for (const entry of fs.readdirSync(entryPath, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === ".git") {
-      continue;
-    }
-    walkMarkdownFiles(path.join(entryPath, entry.name), out);
-  }
-  return out;
-}
-
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
@@ -351,9 +169,6 @@ function getGitHeadSha(repoPath) {
   }
 }
 
-/**
- * Resolves the local ClawHub repository path used for docs mirroring.
- */
 export function resolveClawHubRepoPath(value = "", options = {}) {
   const required = options.required !== false;
   const candidates = [
@@ -453,14 +268,17 @@ function collectNavPages(entry, pages = new Set()) {
   return pages;
 }
 
-function findBestNavMatchIndex(candidates, overlayEntry, excludedIndexes = new Set()) {
+function findBestNavMatchIndex(
+  candidates,
+  overlayEntry,
+  excludedIndexes = new Set(),
+  requireUniqueMatch = false,
+) {
   const overlayPages = collectNavPages(overlayEntry);
   let bestIndex = -1;
   let bestScore = 0;
+  let matches = 0;
   for (const [index, candidate] of candidates.entries()) {
-    if (excludedIndexes.has(index)) {
-      continue;
-    }
     const candidatePages = collectNavPages(candidate);
     let score = 0;
     for (const page of overlayPages) {
@@ -468,22 +286,20 @@ function findBestNavMatchIndex(candidates, overlayEntry, excludedIndexes = new S
         score += 1;
       }
     }
-    if (score > bestScore) {
+    if (score > 0) {
+      matches += 1;
+    }
+    if (!excludedIndexes.has(index) && score > bestScore) {
       bestIndex = index;
       bestScore = score;
     }
   }
-  return bestIndex;
+  return requireUniqueMatch && matches > 1 ? -1 : bestIndex;
 }
 
 export function applyLocaleNavLabelOverlay(fullNav, labelOverlay) {
-  const tabs = Array.isArray(fullNav.tabs)
-    ? fullNav.tabs.map((tab) => ({
-        ...tab,
-        groups: Array.isArray(tab.groups) ? tab.groups.map((group) => ({ ...group })) : tab.groups,
-      }))
-    : fullNav.tabs;
-  const composed = { ...fullNav, tabs };
+  const composed = structuredClone(fullNav);
+  const { tabs } = composed;
   if (!Array.isArray(tabs) || !Array.isArray(labelOverlay?.tabs)) {
     return composed;
   }
@@ -500,16 +316,51 @@ export function applyLocaleNavLabelOverlay(fullNav, labelOverlay) {
     if (!Array.isArray(tab.groups) || !Array.isArray(overlayTab.groups)) {
       continue;
     }
-    const matchedGroupIndexes = new Set();
-    for (const overlayGroup of overlayTab.groups) {
-      const groupIndex = findBestNavMatchIndex(tab.groups, overlayGroup, matchedGroupIndexes);
-      if (groupIndex >= 0 && typeof overlayGroup.group === "string") {
-        tab.groups[groupIndex].group = overlayGroup.group;
-        matchedGroupIndexes.add(groupIndex);
-      }
-    }
+    applyNavGroupLabelOverlay(tab.groups, overlayTab.groups);
   }
   return composed;
+}
+
+function isNavGroup(entry) {
+  return (
+    Boolean(entry) &&
+    typeof entry === "object" &&
+    !Array.isArray(entry) &&
+    typeof entry.group === "string"
+  );
+}
+
+function applyNavGroupLabelOverlay(candidateGroups, overlayGroups, requireUniqueMatch = false) {
+  if (!Array.isArray(candidateGroups) || !Array.isArray(overlayGroups)) {
+    return;
+  }
+
+  const matchedGroupIndexes = new Set();
+  for (const overlayGroup of overlayGroups) {
+    const groupIndex = findBestNavMatchIndex(
+      candidateGroups,
+      overlayGroup,
+      matchedGroupIndexes,
+      requireUniqueMatch,
+    );
+    if (groupIndex < 0) {
+      continue;
+    }
+
+    const candidateGroup = candidateGroups[groupIndex];
+    if (typeof overlayGroup.group === "string") {
+      candidateGroup.group = overlayGroup.group;
+    }
+    matchedGroupIndexes.add(groupIndex);
+
+    const candidateNestedGroups = Array.isArray(candidateGroup.pages)
+      ? candidateGroup.pages.filter(isNavGroup)
+      : [];
+    const overlayNestedGroups = Array.isArray(overlayGroup.pages)
+      ? overlayGroup.pages.filter(isNavGroup)
+      : [];
+    applyNavGroupLabelOverlay(candidateNestedGroups, overlayNestedGroups, true);
+  }
 }
 
 function composeLocaleNav(locale, englishNav) {
@@ -536,14 +387,10 @@ export function composeDocsConfig() {
   }
 
   const englishNav = languages.find((entry) => entry?.language === "en");
-  const generatedLanguageSet = new Set(
-    GENERATED_LOCALES.filter((entry) => entry.navigation !== false).map((entry) => entry.language),
-  );
+  const generatedLanguageSet = new Set(GENERATED_LOCALES.map((entry) => entry.language));
   const withoutGenerated = languages.filter((entry) => !generatedLanguageSet.has(entry?.language));
   const enIndex = withoutGenerated.findIndex((entry) => entry?.language === "en");
-  const generated = GENERATED_LOCALES.filter((entry) => entry.navigation !== false).map((entry) =>
-    composeLocaleNav(entry, englishNav),
-  );
+  const generated = GENERATED_LOCALES.map((entry) => composeLocaleNav(entry, englishNav));
   if (enIndex === -1) {
     withoutGenerated.push(...generated);
   } else {
@@ -566,10 +413,8 @@ export function reportOrphanLocaleDocs(targetDocsDir) {
     if (!fs.existsSync(localeDir)) {
       continue;
     }
-    for (const filePath of walkMarkdownFiles(localeDir)) {
+    for (const filePath of walkFiles(localeDir).filter((file) => /\.mdx?$/i.test(file))) {
       const relativePath = path.relative(localeDir, filePath);
-      // Check the assembled publish tree so externally mirrored docs, such as
-      // ClawHub pages, count as valid English sources too.
       const englishBase = path.join(targetDocsDir, relativePath);
       const englishMd = englishBase.replace(/\.mdx?$/i, ".md");
       const englishMdx = englishBase.replace(/\.mdx?$/i, ".mdx");
@@ -581,31 +426,9 @@ export function reportOrphanLocaleDocs(targetDocsDir) {
   }
 
   if (orphaned > 0) {
-    // Translation artifacts update inbound links and delete their old target
-    // together. Docs sync must not publish the deletion ahead of that step.
     console.log(`Deferred ${orphaned} orphan localized doc(s) to translation finalization.`);
   }
   return orphaned;
-}
-
-function repairGeneratedLocaleDocs(targetDocsDir) {
-  let repaired = 0;
-  for (const locale of GENERATED_LOCALES) {
-    const localeDir = path.join(targetDocsDir, locale.dir);
-    for (const filePath of walkMarkdownFiles(localeDir)) {
-      const raw = fs.readFileSync(filePath, "utf8");
-      const repairedRaw = repairMintlifyAccordionIndentation(raw);
-      if (repairedRaw === raw) {
-        continue;
-      }
-      fs.writeFileSync(filePath, repairedRaw);
-      repaired += 1;
-    }
-  }
-
-  if (repaired > 0) {
-    console.log(`Repaired Mintlify accordion indentation in ${repaired} generated locale doc(s).`);
-  }
 }
 
 function pruneInternalDocs(targetDocsDir) {
@@ -621,6 +444,12 @@ function pruneInternalDocs(targetDocsDir) {
 
   if (pruned > 0) {
     console.log(`Pruned ${pruned} internal-only docs director${pruned === 1 ? "y" : "ies"}.`);
+  }
+}
+
+function pruneAuthoringInstructions(targetDocsDir) {
+  for (const file of AUTHORING_INSTRUCTION_FILES) {
+    fs.rmSync(path.join(targetDocsDir, file), { force: true });
   }
 }
 
@@ -728,9 +557,6 @@ function rewriteClawHubMarkdownLinks(raw, relativeSourcePath, source) {
   });
 }
 
-/**
- * Mirrors ClawHub docs into the target docs tree.
- */
 export function syncClawHubDocsTree(targetDocsDir, options = {}) {
   const repoPath = resolveClawHubRepoPath(options.repoPath || "", {
     required: options.required !== false,
@@ -812,11 +638,13 @@ function syncDocsTree(targetRoot, options = {}) {
     "--exclude",
     ".i18n/README.md",
     ...INTERNAL_DOCS_DIRS.flatMap((dir) => ["--exclude", `${dir}/`]),
+    ...AUTHORING_INSTRUCTION_FILES.flatMap((file) => ["--exclude", `/${file}`]),
     ...localeFilters,
     `${SOURCE_DOCS_DIR}/`,
     `${targetDocsDir}/`,
   ]);
   pruneInternalDocs(targetDocsDir);
+  pruneAuthoringInstructions(targetDocsDir);
   writePublishedDocsMap(targetDocsDir);
 
   for (const locale of GENERATED_LOCALES) {
@@ -834,12 +662,10 @@ function syncDocsTree(targetRoot, options = {}) {
     sourceSha: options.clawhubSourceSha,
   });
   reportOrphanLocaleDocs(targetDocsDir);
-  repairGeneratedLocaleDocs(targetDocsDir);
   writeJson(path.join(targetDocsDir, "docs.json"), composeDocsConfig());
   return { clawhub: clawhubSource };
 }
 
-/** Writes the public heading map into the publish tree without committing an expanded mirror. */
 export function writePublishedDocsMap(targetDocsDir) {
   const outputPath = path.join(targetDocsDir, "docs_map.md");
   fs.writeFileSync(outputPath, renderDocsHeadingMap(SOURCE_DOCS_DIR), "utf8");
@@ -890,20 +716,54 @@ function matchesSlugifyVersion({ packageJson, packageLock }, version) {
   );
 }
 
-/** Checks sync output here and against fresh publisher main after the workflow rebases. */
+function slugifyDependencyPaths(packages) {
+  const paths = new Set();
+  function visit(packagePath) {
+    if (paths.has(packagePath) || !packages[packagePath]) {
+      return;
+    }
+    paths.add(packagePath);
+    const entry = packages[packagePath];
+    for (const name of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+      let parent = packagePath;
+      while (true) {
+        const candidate = `${parent ? `${parent}/` : ""}node_modules/${name}`;
+        if (packages[candidate]) {
+          visit(candidate);
+          break;
+        }
+        if (!parent) {
+          break;
+        }
+        const ancestor = parent.lastIndexOf("/node_modules/");
+        parent = ancestor < 0 ? "" : parent.slice(0, ancestor);
+      }
+    }
+  }
+  visit(`node_modules/${SLUGIFY_PACKAGE}`);
+  return paths;
+}
+
 export function validateDocsSyncDependencies(targetRoot, baseline) {
   const current = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
   if (!matchesSlugifyVersion(current, version)) {
     throw new Error(`docs sync publisher manifest and lock must both pin slugify ${version}`);
   }
-  // Only this dependency's declaration and resolved row belong to source sync.
-  // Compare objects, not JSON formatting; never absorb unrelated npm or rebase churn.
   const expected = structuredClone(baseline);
   expected.packageJson.devDependencies[SLUGIFY_PACKAGE] = version;
   expected.packageLock.packages[""].devDependencies[SLUGIFY_PACKAGE] = version;
-  const slugifyPath = `node_modules/${SLUGIFY_PACKAGE}`;
-  expected.packageLock.packages[slugifyPath] = current.packageLock.packages[slugifyPath];
+  const dependencyPaths = new Set([
+    ...slugifyDependencyPaths(baseline.packageLock.packages),
+    ...slugifyDependencyPaths(current.packageLock.packages),
+  ]);
+  for (const packagePath of dependencyPaths) {
+    if (current.packageLock.packages[packagePath]) {
+      expected.packageLock.packages[packagePath] = current.packageLock.packages[packagePath];
+    } else {
+      delete expected.packageLock.packages[packagePath];
+    }
+  }
   if (!isDeepStrictEqual(current, expected)) {
     throw new Error(
       "docs sync changed unrelated publisher dependencies; reconcile the lock before retrying",
@@ -921,8 +781,6 @@ function syncSupportFiles(targetRoot) {
   const baseline = readPublishDependencies(targetRoot);
   const version = sourceSlugifyVersion();
   if (!matchesSlugifyVersion(baseline, version)) {
-    // Generate the lock from the publisher's existing graph, without installing
-    // packages. Parser, manifest and lock are committed together by the workflow.
     run(
       "npm",
       [

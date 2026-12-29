@@ -1,116 +1,93 @@
-/** Non-blocking process-owned queue for audit metadata persistence. */
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { randomUUID } from "node:crypto";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveStateDir } from "../config/paths.js";
-import { redactSensitiveText } from "../logging/redact.js";
+import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
-  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-  runWithOpenClawStateBusyTimeout,
-} from "../state/openclaw-state-db.js";
-import { isOpenClawStateWriteContentionError } from "../state/openclaw-state-ownership.js";
-import { pruneExpiredAuditEvents, recordAuditEvent } from "./audit-event-store.js";
-import { isOutboundMessageProgressInput, type AuditEventInput } from "./audit-event-types.js";
+  hasSqliteWorkerOutcomeUnknown,
+  type SqliteWorkerCommand,
+} from "../infra/sqlite-worker-contract.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { DomainScope } from "../state/openclaw-state-worker-store.types.js";
+import type {
+  AgentRunFinishedAuditEventInput,
+  AgentRunStartedAuditEventInput,
+  AuditEventInput,
+} from "./audit-event-types.js";
 import {
-  pruneExpiredExecutionDecisionFacts,
-  recordExecutionDecisionFact,
-} from "./execution-decision-facts.js";
+  formatAuditWriterError,
+  formatAuditWriterRequestError,
+} from "./audit-event-writer.errors.js";
+import type { AuditWriterRequest, AuditWriterResult } from "./audit-event-writer.types.js";
+import type { AuditWriterOperations } from "./audit-event-writer.worker.js";
 import {
-  parseExecutionDecisionWork,
-  processExecutionDecisionWork,
-  type ExecutionDecisionWork,
-} from "./execution-decision-work.js";
+  recordAuditHealthAttempt,
+  recordAuditHealthRows,
+  registerAuditHealthSource,
+  requestAuditHealthSample,
+} from "./audit-health.js";
+import { parseExecutionDecisionWork } from "./execution-decision-work.js";
+import type { ExecutionDecisionWork } from "./execution-decision-work.types.js";
 import type { ExecutionIdentityAdmissionWork } from "./execution-identity-admission.js";
-import {
-  processExecutionIdentityAdmissionWork,
-  pruneExpiredExecutionIdentityContexts,
-} from "./execution-identity-context.js";
-import {
-  pruneExpiredOutboundMessageProgress,
-  recordOutboundMessageProgress,
-} from "./message-delivery-progress-store.js";
 
 const MAX_PENDING_AUDIT_EVENTS = 4_096;
+const MAX_AUDIT_BATCH_SIZE = 32;
+const AUDIT_BATCH_DELAY_MS = 5;
+const MAX_CONSECUTIVE_UNKNOWN_OUTCOMES = 3;
 const AUDIT_MAINTENANCE_INTERVAL_MS = 60 * 60_000;
-const AUDIT_LOCK_RETRY_DELAY_MS = 25;
-const AUDIT_LOCK_RETRY_MAX_DELAY_MS = 1_000;
-const AUDIT_LOCK_CONTENTION_REPORT_MS = 1_000;
+const AUDIT_RETRY_DELAY_MS = 25;
+const AUDIT_RETRY_MAX_DELAY_MS = 1_000;
+const AUDIT_RETRY_REPORT_MS = 1_000;
 const AUDIT_WRITER_SHUTDOWN_TIMEOUT_MS = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS + 5_000;
 
-type AuditWriterAttempt = "settled" | "retry";
-type AuditMaintenanceAttempt = "settled" | "more" | "retry";
+function requestRows(request: AuditWriterRequest): number {
+  return request.type === "record-run" ? 2 : 1;
+}
 
-type AuditWriterRequest =
-  | { type: "record-event"; input: AuditEventInput }
-  | { type: "record-execution-identity"; work: ExecutionIdentityAdmissionWork }
-  | { type: "record-execution-decision"; receipt: DecisionReceiptV1 }
-  | { type: "record-execution-decision-work"; work: ExecutionDecisionWork };
+type AuditMaintenanceAttempt = "settled" | "more" | "retry";
+export type AuditWriterWarningKind = "persistence" | "queue-full";
 
 export type AuditEventWriter = {
   ready: Promise<void>;
   record: (input: AuditEventInput) => boolean;
-  /** Reports only queue acceptance; persistence succeeds or fails asynchronously. */
+  recordRun: (
+    start: AgentRunStartedAuditEventInput,
+    finish: AgentRunFinishedAuditEventInput,
+  ) => boolean;
   recordExecutionIdentity: (work: ExecutionIdentityAdmissionWork) => boolean;
-  /** For decision owners without a native durable record; approvals must not use this path. */
   recordExecutionDecision: (receipt: DecisionReceiptV1) => boolean;
-  /** Raw private refs are projected only after this work reaches the FIFO owner. */
   recordExecutionDecisionWork: (work: ExecutionDecisionWork) => boolean;
   stop: () => Promise<void>;
 };
 
-function formatAuditWriterError(error: unknown): string {
-  return truncateUtf16Safe(
-    redactSensitiveText(error instanceof Error ? error.message : String(error), { mode: "tools" }),
-    512,
-  );
-}
-
-function executionIdentityFailureMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  if (
-    message.includes("audit identity key is missing") ||
-    message.includes("audit identity key is corrupt")
-  ) {
-    return "audit execution identity key unavailable";
-  }
-  if (message.includes("execution identity context conflict")) {
-    return "audit execution identity context conflict";
-  }
-  if (message.includes("execution identity recovery evidence unavailable")) {
-    return "audit execution identity recovery evidence unavailable";
-  }
-  if (
-    message.includes("admission envelope") ||
-    message.includes("admission work") ||
-    message.includes("admission token")
-  ) {
-    return "audit execution identity envelope rejected";
-  }
-  return "audit execution identity persistence failed";
-}
-
-/** Start one bounded queue; retain the owner environment or claimed state rejects its writes. */
-export function createAuditEventWriter(
-  options: {
-    stateDir?: string;
-    maxPending?: number;
-    onContention?: (message: string) => void;
-    onError?: (error: string) => void;
-  } = {},
-): AuditEventWriter {
+export function createAuditEventWriter(options: {
+  scheduler: GatewayScheduler;
+  stateDir?: string;
+  maxPending?: number;
+  onContention?: (message: string) => void;
+  onError?: (error: string, kind: AuditWriterWarningKind) => void;
+}): AuditEventWriter {
+  const { scheduler } = options;
   const database = {
     env: { ...process.env, OPENCLAW_STATE_DIR: options.stateDir ?? resolveStateDir(process.env) },
   };
   const maxPending = Math.max(1, Math.floor(options.maxPending ?? MAX_PENDING_AUDIT_EVENTS));
   const queue: AuditWriterRequest[] = [];
+  const acceptedAt = new WeakMap<AuditWriterRequest, number>();
+  const uncertainRequests = new WeakSet<AuditWriterRequest>();
+  let activeBatch: AuditWriterRequest[] = [];
+  let pendingRows = 0;
   let stopped = false;
-  let unavailable = false;
+  let draining = false;
+  let shutdownExpired = false;
   let maintenancePending = true;
-  let readyPending = true;
   let scheduled: ReturnType<typeof setImmediate> | undefined;
+  let batchTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
-  let lockRetryAttempt = 0;
-  let lockContentionDelayMs = 0;
-  let lockContentionReported = false;
+  let retryAttempt = 0;
+  let retryStartedAt: number | undefined;
+  let retryReported = false;
+  let unknownBatch: { size: number; attempts: number } | undefined;
   let resolveReady!: () => void;
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
@@ -118,82 +95,107 @@ export function createAuditEventWriter(
   let stopPromise: Promise<void> | undefined;
   let resolveStop: (() => void) | undefined;
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
+  const detachHealth = registerAuditHealthSource((now) => {
+    const pending = shutdownExpired ? activeBatch : queue;
+    const oldest = pending[0];
+    const inFlightRows = activeBatch.reduce((total, request) => total + requestRows(request), 0);
+    return {
+      writers: 1,
+      pendingRequests: pending.length,
+      pendingRows: shutdownExpired ? inFlightRows : pendingRows,
+      inFlightRows,
+      retryingWriters: retryTimer ? 1 : 0,
+      oldestPendingMs: oldest ? Math.max(0, now - (acceptedAt.get(oldest) ?? now)) : 0,
+    };
+  });
 
-  const fail = (error: unknown) => {
-    options.onError?.(formatAuditWriterError(error));
+  const fail = (error: unknown, kind: AuditWriterWarningKind = "persistence") => {
+    options.onError?.(formatAuditWriterError(error), kind);
   };
   const reportContention = (message: string) => {
     options.onContention?.(formatAuditWriterError(message));
   };
-  const runWithoutBusyWait = <T>(operation: () => T): T =>
-    runWithOpenClawStateBusyTimeout(() => operation(), database, 0);
-  const observeLockContention = () => {
-    lockRetryAttempt += 1;
+  const execute = async (
+    command: SqliteWorkerCommand<AuditWriterOperations>,
+  ): Promise<AuditWriterResult[] | undefined> => {
+    const context = captureOpenClawStateWorkerContext(database);
+    const { runOpenClawStateWorkerOperation } =
+      await import("../state/openclaw-state-worker-store.js");
+    if (shutdownExpired) {
+      return undefined;
+    }
+    const submit = (scope: DomainScope) => {
+      if (shutdownExpired) {
+        return Promise.resolve(undefined);
+      }
+      if (command.type === "audit.writer.process") {
+        activeBatch = command.input;
+        requestAuditHealthSample();
+      }
+      return scope.execute(command);
+    };
+    const result = await runOpenClawStateWorkerOperation(context, submit, { existingOnly: true });
+    if (result !== undefined || shutdownExpired || command.type === "audit.writer.prune") {
+      return result;
+    }
+    return runOpenClawStateWorkerOperation(context, submit);
   };
-  const resetLockContention = () => {
-    lockRetryAttempt = 0;
-    lockContentionDelayMs = 0;
-    lockContentionReported = false;
+  const resetRetry = () => {
+    retryAttempt = 0;
+    retryStartedAt = undefined;
+    retryReported = false;
   };
-  const reportMaintenance = (): AuditMaintenanceAttempt => {
+  const reportMaintenance = async (): Promise<AuditMaintenanceAttempt> => {
     let more = false;
-    for (const maintenance of [
-      () => pruneExpiredAuditEvents({ database }),
-      () => pruneExpiredExecutionIdentityContexts({ database }),
-      () => pruneExpiredExecutionDecisionFacts({ database }),
-      () => pruneExpiredOutboundMessageProgress({ database }),
-    ]) {
-      try {
-        more = runWithoutBusyWait(maintenance) > 0 || more;
-      } catch (error) {
-        if (isOpenClawStateWriteContentionError(error)) {
-          observeLockContention();
+    try {
+      const results = await execute({ type: "audit.writer.prune", input: undefined });
+      for (const result of results ?? []) {
+        if (result.status === "retry") {
+          retryAttempt += 1;
           return "retry";
         }
-        fail(error);
+        if (result.error !== undefined) {
+          recordAuditHealthAttempt("maintenanceErrors");
+          fail(result.error);
+        }
+        more = (result.deleted ?? 0) > 0 || more;
       }
+    } catch (error) {
+      recordAuditHealthAttempt("maintenanceErrors");
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        recordAuditHealthAttempt("unknownOutcomes");
+      }
+      fail(error);
     }
     return more ? "more" : "settled";
   };
-  const processRequest = (request: AuditWriterRequest): AuditWriterAttempt => {
+  const processRequests = async (requests: AuditWriterRequest[]): Promise<AuditWriterResult[]> => {
     try {
-      runWithoutBusyWait(() => {
-        if (request.type === "record-event") {
-          if (isOutboundMessageProgressInput(request.input)) {
-            recordOutboundMessageProgress(request.input, database);
-          } else {
-            recordAuditEvent(request.input, database);
-          }
-          return;
-        }
-        if (request.type === "record-execution-identity") {
-          processExecutionIdentityAdmissionWork(request.work, database);
-          return;
-        }
-        if (request.type === "record-execution-decision-work") {
-          processExecutionDecisionWork(request.work, database);
-          return;
-        }
-        recordExecutionDecisionFact(request.receipt, database);
-      });
-      return "settled";
+      const results = await execute({ type: "audit.writer.process", input: requests });
+      unknownBatch = undefined;
+      return (
+        results ?? requests.map(() => ({ status: "settled" as const, unconfirmed: true as const }))
+      );
     } catch (error) {
-      if (isOpenClawStateWriteContentionError(error)) {
-        observeLockContention();
-        return "retry";
-      }
-      resetLockContention();
-      if (request.type === "record-execution-identity") {
-        fail(executionIdentityFailureMessage(error));
-      } else if (
-        request.type === "record-execution-decision" ||
-        request.type === "record-execution-decision-work"
-      ) {
-        fail("audit execution decision rejected");
-      } else {
+      if (hasSqliteWorkerOutcomeUnknown(error)) {
+        recordAuditHealthAttempt("unknownOutcomes");
+        for (const request of requests) {
+          uncertainRequests.add(request);
+        }
+        unknownBatch ??= { size: requests.length, attempts: 0 };
+        unknownBatch.attempts += 1;
         fail(error);
+        if (unknownBatch.attempts < MAX_CONSECUTIVE_UNKNOWN_OUTCOMES) {
+          return [{ status: "retry" }];
+        }
+        unknownBatch = undefined;
+        return requests.map(() => ({ status: "settled", unconfirmed: true }));
       }
-      return "settled";
+      unknownBatch = undefined;
+      return requests.map((request) => ({
+        status: "settled",
+        error: formatAuditWriterRequestError(request, error),
+      }));
     }
   };
   const finishStop = () => {
@@ -203,9 +205,13 @@ export function createAuditEventWriter(
     }
     const finish = resolveStop;
     resolveStop = undefined;
+    detachHealth();
     finish?.();
   };
-  const schedule = () => {
+  const schedule = (delayMs = 0) => {
+    if (draining || shutdownExpired) {
+      return;
+    }
     if (retryTimer) {
       if (stopped) {
         retryTimer.ref?.();
@@ -218,76 +224,154 @@ export function createAuditEventWriter(
       }
       return;
     }
-    scheduled = setImmediate(drainOne);
-    if (!stopped) {
-      scheduled.unref?.();
+    if (batchTimer) {
+      if (delayMs > 0) {
+        return;
+      }
+      clearTimeout(batchTimer);
+      batchTimer = undefined;
+    }
+    if (delayMs > 0) {
+      batchTimer = setTimeout(() => {
+        batchTimer = undefined;
+        void drainOne();
+      }, delayMs);
+      batchTimer.unref?.();
+    } else {
+      scheduled = setImmediate(() => {
+        void drainOne();
+      });
+      if (!stopped) {
+        scheduled.unref?.();
+      }
     }
   };
-  const scheduleRetry = () => {
+  const scheduleRetry = (attemptStartedAt: number) => {
+    recordAuditHealthAttempt("retrySchedules");
     const delayMs = Math.min(
-      AUDIT_LOCK_RETRY_MAX_DELAY_MS,
-      AUDIT_LOCK_RETRY_DELAY_MS * 2 ** Math.min(6, Math.max(0, lockRetryAttempt - 1)),
+      AUDIT_RETRY_MAX_DELAY_MS,
+      AUDIT_RETRY_DELAY_MS * 2 ** Math.min(6, retryAttempt - 1),
     );
-    lockContentionDelayMs += delayMs;
-    if (!lockContentionReported && lockContentionDelayMs >= AUDIT_LOCK_CONTENTION_REPORT_MS) {
-      lockContentionReported = true;
-      reportContention("audit event persistence delayed by SQLite lock contention");
+    // Count the worker round trips as well as the wait until the next attempt.
+    retryStartedAt ??= attemptStartedAt;
+    if (!retryReported && performance.now() - retryStartedAt + delayMs >= AUDIT_RETRY_REPORT_MS) {
+      retryReported = true;
+      reportContention("audit event persistence delayed by worker retries");
     }
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
-      drainOne();
+      void drainOne();
     }, delayMs);
     if (!stopped) {
       retryTimer.unref?.();
     }
   };
-  function drainOne() {
+  async function drainOne() {
     scheduled = undefined;
-    if (maintenancePending) {
-      const maintenance = reportMaintenance();
-      if (readyPending) {
-        readyPending = false;
+    if (draining || shutdownExpired) {
+      return;
+    }
+    draining = true;
+    let retry = false;
+    let attemptStartedAt = performance.now();
+    try {
+      if (maintenancePending) {
+        maintenancePending = false;
+        const maintenance = await reportMaintenance();
         resolveReady();
+        maintenancePending ||= maintenance !== "settled";
+        if (maintenance === "retry") {
+          retry = true;
+          return;
+        }
+        resetRetry();
+        attemptStartedAt = performance.now();
       }
-      if (maintenance === "retry") {
-        scheduleRetry();
+      if (shutdownExpired) {
         return;
       }
-      maintenancePending = maintenance === "more";
-      resetLockContention();
-    }
-    const request = queue.shift();
-    if (request && processRequest(request) === "retry") {
-      queue.unshift(request);
-      scheduleRetry();
-      return;
-    }
-    if (request) {
-      resetLockContention();
-    }
-    if (queue.length > 0 || maintenancePending) {
-      schedule();
-      return;
-    }
-    if (stopped) {
-      finishStop();
+      const requests = queue.slice(0, unknownBatch?.size ?? MAX_AUDIT_BATCH_SIZE);
+      if (requests.length > 0) {
+        const results = await processRequests(requests);
+        if (shutdownExpired && activeBatch !== requests) {
+          return;
+        }
+        retry = results.at(-1)?.status === "retry";
+        const settled = results.length - (retry ? 1 : 0);
+        for (let index = 0; index < settled; index += 1) {
+          const request = requests[index];
+          const result = results[index];
+          if (request && result?.status === "settled") {
+            const outcome =
+              result.unconfirmed || (result.error !== undefined && uncertainRequests.has(request))
+                ? "unconfirmed"
+                : result.error !== undefined
+                  ? "failed"
+                  : "acknowledged";
+            recordAuditHealthRows(outcome, requestRows(request));
+          }
+        }
+        if (shutdownExpired && retry) {
+          for (const request of requests.slice(settled)) {
+            recordAuditHealthRows(
+              uncertainRequests.has(request) ? "unconfirmed" : "shutdown",
+              requestRows(request),
+            );
+          }
+        }
+        activeBatch = [];
+        for (const request of queue.splice(0, settled)) {
+          pendingRows -= request.type === "record-run" ? 2 : 1;
+        }
+        if (settled > 0) {
+          resetRetry();
+        }
+        if (retry) {
+          retryAttempt += 1;
+        }
+        for (const result of results) {
+          if (result.status === "settled" && result.error !== undefined) {
+            fail(result.error);
+          }
+        }
+      }
+    } finally {
+      draining = false;
+      requestAuditHealthSample();
+      if (shutdownExpired) {
+        finishStop();
+      } else if (retry) {
+        scheduleRetry(attemptStartedAt);
+      } else if (queue.length > 0 || maintenancePending) {
+        const coalesce =
+          !stopped &&
+          !maintenancePending &&
+          queue.length > 1 &&
+          queue.length < MAX_AUDIT_BATCH_SIZE;
+        schedule(coalesce ? AUDIT_BATCH_DELAY_MS : 0);
+      } else if (stopped) {
+        finishStop();
+      }
     }
   }
-  const maintenanceTimer = setInterval(() => {
-    maintenancePending = true;
-    schedule();
-  }, AUDIT_MAINTENANCE_INTERVAL_MS);
-  maintenanceTimer.unref?.();
+  const maintenanceJob = scheduler.schedule({
+    id: "audit:maintenance",
+    atMs: scheduler.now() + AUDIT_MAINTENANCE_INTERVAL_MS,
+    everyMs: AUDIT_MAINTENANCE_INTERVAL_MS,
+    run: () => {
+      maintenancePending = true;
+      schedule();
+    },
+  });
   schedule();
 
   const enqueue = (message: AuditWriterRequest): boolean => {
-    if (stopped || unavailable || queue.length >= maxPending) {
+    requestAuditHealthSample();
+    const rows = requestRows(message);
+    if (stopped || pendingRows + rows > maxPending) {
+      recordAuditHealthRows(stopped ? "rejected_stopped" : "rejected_full", rows);
       if (!stopped) {
-        fail(
-          unavailable
-            ? "audit event writer is unavailable; dropping metadata"
-            : `audit event queue is full (${maxPending}); dropping metadata`,
-        );
+        fail(`audit event queue is full (${maxPending}); dropping metadata`, "queue-full");
       }
       return false;
     }
@@ -296,19 +380,24 @@ export function createAuditEventWriter(
         message.type === "record-execution-decision-work"
           ? { ...message, work: parseExecutionDecisionWork(message.work) }
           : message;
-      // Preserve the former Worker boundary's clone and prototype-stripping contract.
-      queue.push(structuredClone(boundedMessage));
-      schedule();
+      const request = structuredClone(boundedMessage);
+      acceptedAt.set(request, performance.now());
+      queue.push(request);
+      pendingRows += rows;
+      recordAuditHealthRows("accepted", rows);
+      if (!batchTimer || queue.length >= MAX_AUDIT_BATCH_SIZE) {
+        schedule();
+      }
       return true;
     } catch (error) {
-      if (message.type !== "record-event") {
+      recordAuditHealthRows("rejected_invalid", rows);
+      if (message.type !== "record-event" && message.type !== "record-run") {
         fail(
           message.type === "record-execution-identity"
             ? "audit execution identity envelope could not be queued"
             : "audit execution decision receipt could not be queued",
         );
       } else {
-        unavailable = true;
         fail(error);
       }
       return false;
@@ -317,7 +406,9 @@ export function createAuditEventWriter(
 
   return {
     ready,
-    record: (input) => enqueue({ type: "record-event", input }),
+    record: (input) => enqueue({ type: "record-event", eventId: randomUUID(), input }),
+    recordRun: (start, finish) =>
+      enqueue({ type: "record-run", start, finish, eventIds: [randomUUID(), randomUUID()] }),
     recordExecutionIdentity: (work) => enqueue({ type: "record-execution-identity", work }),
     recordExecutionDecision: (receipt) => enqueue({ type: "record-execution-decision", receipt }),
     recordExecutionDecisionWork: (work) =>
@@ -327,22 +418,39 @@ export function createAuditEventWriter(
         return stopPromise;
       }
       stopped = true;
-      clearInterval(maintenanceTimer);
+      maintenanceJob.cancel();
       maintenancePending = true;
       stopPromise = new Promise<void>((resolve) => {
         resolveStop = resolve;
         stopTimer = setTimeout(() => {
+          shutdownExpired = true;
+          maintenancePending = false;
+          for (const request of queue.slice(activeBatch.length)) {
+            recordAuditHealthRows(
+              uncertainRequests.has(request) ? "unconfirmed" : "shutdown",
+              requestRows(request),
+            );
+          }
           queue.length = 0;
+          pendingRows = 0;
+          requestAuditHealthSample();
           if (scheduled) {
             clearImmediate(scheduled);
             scheduled = undefined;
+          }
+          if (batchTimer) {
+            clearTimeout(batchTimer);
+            batchTimer = undefined;
           }
           if (retryTimer) {
             clearTimeout(retryTimer);
             retryTimer = undefined;
           }
           fail("audit event writer shutdown timed out; pending metadata may be lost");
-          finishStop();
+          if (!draining) {
+            resolveReady();
+            finishStop();
+          }
         }, AUDIT_WRITER_SHUTDOWN_TIMEOUT_MS);
         stopTimer.unref?.();
         schedule();

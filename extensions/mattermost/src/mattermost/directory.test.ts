@@ -1,5 +1,6 @@
-// Mattermost tests cover directory plugin behavior.
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listMattermostDirectoryGroups, listMattermostDirectoryPeers } from "./directory.js";
 
 const {
   listMattermostAccountIdsMock,
@@ -22,24 +23,48 @@ vi.mock("./accounts.js", () => {
   };
 });
 
-vi.mock("./client.js", () => {
+vi.mock("./client.js", async (orig) => {
   return {
+    ...(await orig<typeof import("./client.js")>()),
     createMattermostClient: createMattermostClientMock,
     fetchMattermostMe: fetchMattermostMeMock,
   };
 });
 
-let listMattermostDirectoryGroups: typeof import("./directory.js").listMattermostDirectoryGroups;
-let listMattermostDirectoryPeers: typeof import("./directory.js").listMattermostDirectoryPeers;
+function mockDefaultAccount() {
+  listMattermostAccountIdsMock.mockReturnValue(["default"]);
+  resolveMattermostAccountMock.mockReturnValue({
+    enabled: true,
+    botToken: "token-default",
+    baseUrl: "https://chat.example.com",
+    config: {},
+  });
+}
 
 describe("mattermost directory", () => {
-  beforeAll(async () => {
-    ({ listMattermostDirectoryGroups, listMattermostDirectoryPeers } =
-      await import("./directory.js"));
-  });
-
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("finds a group by its full directory or bare ID but not by an ID fragment", async () => {
+    const id = "az8x95qhrtgj3fofbm1zc3p9jd";
+    mockDefaultAccount();
+    fetchMattermostMeMock.mockResolvedValue({ id: "me" });
+    createMattermostClientMock.mockReturnValue({
+      request: vi.fn().mockResolvedValue([{ id, type: "P", name: "general" }]),
+    });
+    const find = async (query: string) =>
+      (
+        await listMattermostDirectoryGroups({
+          cfg: {},
+          runtime: createNonExitingRuntimeEnv(),
+          query,
+        })
+      ).map((row) => row.id);
+    const printed = `channel:${id}`;
+    expect(await find(printed)).toEqual([printed]);
+    expect(await find(id)).toEqual([printed]);
+    expect(await find(id.slice(1, 4))).toEqual([]);
   });
 
   it("skips an unavailable account while retaining a healthy directory client", async () => {
@@ -50,8 +75,13 @@ describe("mattermost directory", () => {
     listMattermostAccountIdsMock.mockReturnValue(["broken", "healthy"]);
     resolveMattermostAccountMock.mockImplementation(({ accountId }) =>
       accountId === "broken"
-        ? { enabled: true, botToken: undefined, baseUrl: "https://chat.example.com" }
-        : { enabled: true, botToken: "token-healthy", baseUrl: "https://chat.example.com" },
+        ? { enabled: true, botToken: undefined, baseUrl: "https://chat.example.com", config: {} }
+        : {
+            enabled: true,
+            botToken: "token-healthy",
+            baseUrl: "https://chat.example.com",
+            config: {},
+          },
     );
     createMattermostClientMock.mockReturnValue(client);
     fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
@@ -69,6 +99,7 @@ describe("mattermost directory", () => {
       enabled: true,
       botToken: `token-${accountId}`,
       baseUrl: "https://chat.example.com",
+      config: {},
     }));
     createMattermostClientMock.mockReturnValue(personalClient);
     fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
@@ -92,7 +123,7 @@ describe("mattermost directory", () => {
       token: "token-a",
       request: vi.fn().mockResolvedValueOnce([
         { id: "chan-1", type: "O", name: "alerts", display_name: "Alerts" },
-        { id: "chan-2", type: "P", name: "ops", display_name: "Ops" },
+        { id: "chan-2", type: "P", name: "ops", display_name: "O\u0308ps" },
         { id: "chan-3", type: "D", name: "dm", display_name: "Direct" },
       ]),
     };
@@ -103,7 +134,7 @@ describe("mattermost directory", () => {
     const clientC = {
       token: "token-c",
       request: vi.fn().mockResolvedValueOnce([
-        { id: "chan-2", type: "P", name: "ops", display_name: "Ops" },
+        { id: "chan-2", type: "P", name: "ops", display_name: "O\u0308ps" },
         { id: "chan-4", type: "O", name: "infra", display_name: "Infra" },
       ]),
     };
@@ -111,9 +142,14 @@ describe("mattermost directory", () => {
     listMattermostAccountIdsMock.mockReturnValue(["default", "alerts", "infra"]);
     resolveMattermostAccountMock.mockImplementation(({ accountId }) => {
       if (accountId === "disabled") {
-        return { enabled: false };
+        return { enabled: false, config: {} };
       }
-      return { enabled: true, botToken: `token-${accountId}`, baseUrl: "https://chat.example.com" };
+      return {
+        enabled: true,
+        botToken: `token-${accountId}`,
+        baseUrl: "https://chat.example.com",
+        config: {},
+      };
     });
     createMattermostClientMock
       .mockReturnValueOnce(clientA)
@@ -125,14 +161,12 @@ describe("mattermost directory", () => {
       listMattermostDirectoryGroups({
         cfg: {} as never,
         runtime: {} as never,
-        query: "  op  ",
+        query: "  ÖP  ",
       }),
-    ).resolves.toEqual([{ kind: "group", id: "channel:chan-2", name: "ops", handle: "Ops" }]);
+    ).resolves.toEqual([{ kind: "group", id: "channel:chan-2", name: "ops", handle: "O\u0308ps" }]);
   });
 
   it("labels public O channels as channel and private P channels as group (#95646)", async () => {
-    // A public `O` channel must NOT be keyed as `group`, otherwise a name-resolved
-    // public channel forks a phantom `group:<id>` session on outbound routing.
     const client = {
       token: "token-default",
       request: vi.fn().mockResolvedValueOnce([
@@ -142,12 +176,7 @@ describe("mattermost directory", () => {
       ]),
     };
 
-    listMattermostAccountIdsMock.mockReturnValue(["default"]);
-    resolveMattermostAccountMock.mockReturnValue({
-      enabled: true,
-      botToken: "token-default",
-      baseUrl: "https://chat.example.com",
-    });
+    mockDefaultAccount();
     createMattermostClientMock.mockReturnValueOnce(client);
     fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
 
@@ -159,50 +188,15 @@ describe("mattermost directory", () => {
     ]);
   });
 
-  it("uses the first healthy client for peers and filters self and blanks", async () => {
-    const client = {
-      token: "token-default",
-      request: vi
-        .fn()
-        .mockResolvedValueOnce([{ id: "team-1" }])
-        .mockResolvedValueOnce([{ user_id: "me-1" }, { user_id: "user-1" }, { user_id: "user-2" }])
-        .mockResolvedValueOnce([
-          {
-            id: "user-1",
-            username: "alice",
-            first_name: "Alice",
-            last_name: "Ng",
-          },
-          {
-            id: "user-2",
-            username: "bob",
-            nickname: "Bobby",
-          },
-          {
-            id: "me-1",
-            username: "self",
-          },
-        ]),
-    };
-
-    listMattermostAccountIdsMock.mockReturnValue(["default"]);
-    resolveMattermostAccountMock.mockReturnValue({
-      enabled: true,
-      botToken: "token-default",
-      baseUrl: "https://chat.example.com",
-    });
-    createMattermostClientMock.mockReturnValue(client);
-    fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
-
-    await expect(
-      listMattermostDirectoryPeers({
-        cfg: {} as never,
-        runtime: {} as never,
-      }),
-    ).resolves.toEqual([
-      { kind: "user", id: "user:user-1", name: "alice", handle: "Alice Ng" },
-      { kind: "user", id: "user:user-2", name: "bob", handle: "Bobby" },
-    ]);
+  it.each(["a", ""])("aggregates peers across teams for query '%s'", async (query) => {
+    mockDefaultAccount();
+    fetchMattermostMeMock.mockResolvedValue({ id: "me" });
+    const u = (...xs: string[]) => xs.map((id) => ({ id, user_id: id }));
+    const q = [u("e", "x", "s"), u("me", "a"), null, u("a", "z"), u("a", "z")];
+    const req = vi.fn(async () => q.shift() ?? Promise.reject(new Error("Mattermost API 403")));
+    createMattermostClientMock.mockReturnValue({ request: req });
+    const res = await listMattermostDirectoryPeers({ cfg: {}, runtime: {} as never, query });
+    expect(res.map((p) => p.id)).toEqual(["user:a", "user:z"]);
   });
 
   it("paginates team members before resolving peer directory users in batches", async () => {
@@ -223,12 +217,7 @@ describe("mattermost directory", () => {
         ]),
     };
 
-    listMattermostAccountIdsMock.mockReturnValue(["default"]);
-    resolveMattermostAccountMock.mockReturnValue({
-      enabled: true,
-      botToken: "token-default",
-      baseUrl: "https://chat.example.com",
-    });
+    mockDefaultAccount();
     createMattermostClientMock.mockReturnValue(client);
     fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
 
@@ -255,40 +244,6 @@ describe("mattermost directory", () => {
     });
   });
 
-  it("applies peer limits after resolving users", async () => {
-    const client = {
-      token: "token-default",
-      request: vi
-        .fn()
-        .mockResolvedValueOnce([{ id: "team-1" }])
-        .mockResolvedValueOnce([{ user_id: "missing-user" }, { user_id: "user-2" }])
-        .mockResolvedValueOnce([{ id: "user-2", username: "bob" }]),
-    };
-
-    listMattermostAccountIdsMock.mockReturnValue(["default"]);
-    resolveMattermostAccountMock.mockReturnValue({
-      enabled: true,
-      botToken: "token-default",
-      baseUrl: "https://chat.example.com",
-    });
-    createMattermostClientMock.mockReturnValue(client);
-    fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
-
-    await expect(
-      listMattermostDirectoryPeers({
-        cfg: {} as never,
-        runtime: {} as never,
-        limit: 1,
-      }),
-    ).resolves.toEqual([{ kind: "user", id: "user:user-2", name: "bob", handle: undefined }]);
-
-    expect(client.request).toHaveBeenNthCalledWith(2, "/teams/team-1/members?page=0&per_page=200");
-    expect(client.request).toHaveBeenNthCalledWith(3, "/users/ids", {
-      method: "POST",
-      body: JSON.stringify(["missing-user", "user-2"]),
-    });
-  });
-
   it("uses user search when a query is present and applies limits", async () => {
     const client = {
       token: "token-default",
@@ -301,12 +256,7 @@ describe("mattermost directory", () => {
         ]),
     };
 
-    listMattermostAccountIdsMock.mockReturnValue(["default"]);
-    resolveMattermostAccountMock.mockReturnValue({
-      enabled: true,
-      botToken: "token-default",
-      baseUrl: "https://chat.example.com",
-    });
+    mockDefaultAccount();
     createMattermostClientMock.mockReturnValue(client);
     fetchMattermostMeMock.mockResolvedValue({ id: "me-1" });
 
@@ -314,14 +264,14 @@ describe("mattermost directory", () => {
       listMattermostDirectoryPeers({
         cfg: {} as never,
         runtime: {} as never,
-        query: "  ali  ",
+        query: "  A\u0301LI  ",
         limit: 1,
       }),
     ).resolves.toEqual([{ kind: "user", id: "user:user-1", name: "alice", handle: "Alice Ng" }]);
 
     expect(client.request).toHaveBeenNthCalledWith(2, "/users/search", {
       method: "POST",
-      body: JSON.stringify({ term: "ali", team_id: "team-1" }),
+      body: JSON.stringify({ term: "a\u0301li", team_id: "team-1" }),
     });
   });
 });

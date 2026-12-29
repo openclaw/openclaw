@@ -1,201 +1,255 @@
 ---
-summary: "How the mac app embeds the gateway WebChat and how to debug it"
+summary: "Choose the Web or experimental Native Mac experience and use Gateway chat windows"
 read_when:
+  - Choosing the Web or Native Mac experience
   - Debugging mac WebChat view or loopback port
   - Choosing colors for native chat sessions
 title: "WebChat (macOS)"
 ---
 
-The macOS menu bar app embeds the WebChat UI as a native SwiftUI view. It connects to the Gateway and defaults to the primary session for the selected agent (`main`, or `global` when `session.scope` is `global`).
+The macOS app uses the **Web** experience by default: the Gateway's
+[Control UI](/web/control-ui) in an app window. To use the native window and
+sessions sidebar, open **Dashboard → Settings → This Mac → App** and enable
+**Native experience (Experimental)**. Turn it off to return to Web.
 
-The full chat window is a native split view:
+The choice applies to **Open Dashboard**, **New Gateway Window…**, Gateway menus,
+full chat opens, and dashboard launch links. Switching hides the other
+experience's windows and keeps their drafts. **Settings…** (Cmd-,) always opens
+web Dashboard settings. **Connection…** and **About OpenClaw** open the native
+Connection window, so you can repair connectivity without a working Dashboard.
 
-- **Sessions sidebar**: searchable session list with pinned, gateway-backed group, and recent sections. Spawned child sessions nest beneath their parent inside each section; collapsed parents summarize running, failed, and unread descendants. Context menus support session info, rename, pin, fork, read/unread, archive/restore, copy session key, and delete. The primary new-session action (or Shift-Cmd-N) creates immediately via `sessions.create`; its adjacent options popover can select an agent and request a managed worktree with an optional base ref.
-- **Window toolbar**: conversation title, Find in Conversation, and a session actions menu. The menu can rename or fork the current session and update its pin, read, or archive state. **Sessions…** (Shift-Cmd-S) opens the Active/Archived manager for gateway search, group management, session inspection, rename, pin, archive, and restore. Select mode applies pin, unpin, archive, or delete to several active sessions while keeping individual failures visible. Separate menu checkmarks show or hide assistant reasoning and tool activity; both are on by default and remembered across launches.
-- **Transcript and composer**: a centered reading column keeps messages and the composer aligned in wide windows. Assistant messages render as plain text with an avatar, user messages as accent bubbles. The rounded composer grows with multiline drafts and keeps its controls in a compact footer beneath the text, matching web and iOS. The **+** menu contains attachments, branches, and tool-call verbosity. The context ring shows token usage and session cost and offers **Compact Thread**. The model menu groups models by provider, keeps pinned and recent models at the top, and lets you pin or unpin the selected model. **Effort** contains thinking and Fast response settings. Controls adapt to narrow windows while keeping voice and send actions visible. Return sends; Shift-Return inserts a newline. Copy, Reply, Listen, and a message actions menu appear beneath messages; right-click actions remain available. Pending agent questions render as native cards with single- or multi-select options, free-text **Other** answers, expiry countdowns, and shared terminal state. Empty chats offer desktop starter prompts. Typing `/` opens slash-command autocomplete backed by `commands.list`, with arrow/Tab/Return/Escape keyboard navigation. Right-click a message to copy its visible Markdown without hidden reasoning. Truncated assistant messages also offer **Open Full Message**, which loads a selectable Markdown reader. Use **Listen** for gateway TTS with a local speech fallback.
-- **Find in Conversation**: press Cmd-F to search user and assistant text in the loaded conversation. Return or Cmd-G moves to the next matching message; Shift-Cmd-G moves backward. The selected message is outlined and revealed without incoming replies pulling you away. Escape closes Find. Search does not fetch older history or search hidden reasoning and tool payloads.
-- **Voice controls**: the composer can start or stop the existing macOS Talk Mode without replacing its menu-bar overlay. While Talk Mode is active, the composer shows its listening/thinking/speaking state, live audio activity, and an expandable rolling transcript. Right-click the Talk button to choose **System Default** or a connected microphone; this is the same microphone selection used by Voice Wake and push-to-talk. If a selected microphone disconnects, the active Talk session falls back to the system default and tries the selection again the next time Talk Mode starts. A separate microphone action records a voice note when Talk Mode does not own audio capture.
+Saved web drafts stay with the same Gateway address and account. They are not
+copied to another Gateway, account, or SSH tunnel address.
 
-The anchored compact chat panel from the menu bar keeps the compact single-column layout with the same model, thinking, verbosity, and Fast controls inline, plus starter prompts, Talk Mode, voice notes, and Listen. Assistant reasoning and tool activity remain hidden in this compact surface.
+If the Dashboard cannot load, use **Reload** (Shift-Cmd-R) or **Connection Settings…** on
+the recovery page.
 
-## Diagrams
+In the Web experience, the Dock badge counts unread sessions loaded in the main
+Dashboard sidebar. A pinned session counts once, even when it also appears in a
+group. Other Gateway windows do not add to the count. The badge clears when
+there are no unread sessions, the main window closes, or its Gateway disconnects.
 
-Completed fenced blocks labeled `mermaid` render as diagrams in native chat,
-including Quick Chat. Rendering runs locally using bundled assets. A fence is
-complete when its closing delimiter arrives or the response finishes; incomplete
-streaming fences remain code.
+Native chat opens the selected agent's primary session. Quick Chat is native in either
+experience.
 
-Use the small options button at the top right to view or copy the source and
-expand the diagram. The copy button also appears on hover or keyboard focus.
-Click the diagram to open its vector preview, where you can zoom and pan. Close
-the preview with its close button or Escape. In Quick Chat, closing the preview
-returns to the reply; clicking outside both the bar and its preview dismisses
-Quick Chat.
+## Conversation in the native window
 
-Invalid or oversized diagrams keep their source readable. Temporary rendering
-failures offer **Retry diagram** in the options menu.
+The native window shows the Gateway's chat pane next to a native sidebar, Cmd-K palette,
+and menus. **New Thread** (Cmd-N) starts a session.
 
-## Session colors
+If the Gateway's UI is too old, times out, or fails to load, the window uses a built-in
+native chat view instead. To use that view yourself, enable **Use native conversation
+view** in the developer **Debug** tab and open a new chat window. The composer and
+attachment details below apply to that view and to Quick Chat.
 
-Right-click a session in the sidebar, or open its menu-bar session submenu, and choose **Color**. Select red, blue, green, yellow, purple, orange, pink, or cyan. **Default** clears the color.
+### Sidebar
 
-A colored session has a narrow leading stripe in sidebar and menu-bar rows and a small dot beside its open chat title. Unset colors show neither marker. The Gateway stores color names, not hex values; the app adjusts their hues for light and dark appearances.
+- **Agents and threads**: agents appear above the searchable thread list with
+  their emoji, avatar, or initial. Select an agent to open its primary
+  conversation. Child sessions nest under their parent. **Load more** reaches
+  older threads; typing filters loaded rows, then searches the Gateway.
+- **Context menu**: session info, rename, pin, fork, read/unread, snooze/wake,
+  archive/restore, icon, **Color**, group moves, owner assignment, delete,
+  **Copy** (session link, preview link, Markdown transcript, session ID), and
+  **Open in → New window**. Right-click a custom group header to rename, create,
+  or delete groups, or choose **Group defaults…** to set the folder and optional
+  **Separate working copy** for new sessions.
+- **New Thread options**: choose the agent and **Separate working copy** to
+  create a managed Git worktree from an optional base branch or commit.
+- **Batch actions**: Cmd-click or Shift-click root threads, then use **Actions**
+  to mark read or unread, move groups (including **Move to group → New group…**),
+  archive, restore, or delete. Choose **Done** to leave. Failed rows can be
+  retried.
+- **Drag and drop**: drag a root thread to **Pages** to pin it, onto a group to
+  move it, or to the list background to unpin it. Drag group headers to reorder.
+  These need write access; pin ordering needs administrator access.
+- **Detail cards**: hover or focus a row to see age, people, channel, workspace,
+  pull request status, progress, and last message.
+- **Undo archive**: when the Gateway supports it, archive offers **Undo** for six
+  seconds. If the working copy is already gone, **Restore** recreates it from the
+  retained snapshot. Otherwise use **Threads… → Archived**.
+
+### Snooze
+
+Choose **Snooze** on a root thread: **In 1 hour**, **In 3 hours**, **This
+evening** (18:00), **Tomorrow** (09:00), or **Next week** (Monday 09:00), all
+local time. The thread wakes at its deadline, when you send a message, or when an
+agent run completes. Use **Wake session** to wake it early. Snooze never stops
+runs, blocks messages, or disables automations. Archived, child, and protected
+main threads cannot be snoozed.
+
+<a id="thread-view-options" />
+
+### View options
+
+Open **View options** beside the **Threads** heading.
+
+| Option                   | Values                                               | Default        |
+| ------------------------ | ---------------------------------------------------- | -------------- |
+| Status                   | **Active**, **Snoozed**, **Archived**, **All**       | Active         |
+| Owners                   | Search owners, yourself, or **Involving me**         | All            |
+| Group by                 | **Category**, **Project**, **Person**, **None**      | Category       |
+| Hide empty groups        | **When filtering**, **Always**, **Never**            | When filtering |
+| Sort                     | **Created**, **Last updated**, **People**            | Created        |
+| Show message preview     | On or off                                            | Off            |
+| Show automation sessions | On or off (cron conversations)                       | Off            |
+| Show system sessions     | On or off (includes unnamed heartbeat conversations) | Off            |
+
+**Reset** restores the defaults. Choices are saved per app profile. **All
+agents** shows an expandable roster in configured agent order; **Selected agent**
+returns to one agent's threads.
+
+### Session catalogs
+
+Plugins can add session catalogs to the sidebar for a selected agent. **Open in
+OpenClaw** opens a session; sending its first message adopts it. Right-click a
+catalog heading to group by **Project**, **Person**, or **None**, filter by
+owner, or **Hide from sidebar**. Restore it under **View options → Session
+catalogs**. **Session sources…** opens Dashboard Appearance settings. Catalogs
+refresh every two minutes while visible.
+
+### Online, approvals, and identity
+
+The **Online** section lists people, their activity, and open and running
+session counts. Hover a person for details; **View Activity** opens their
+Dashboard Activity page.
+
+Rows show a question or approval button for their oldest pending request. Click
+it to read the preview without switching conversations. Previewing does not
+approve anything. Approval cards apply only to the Gateway that requested them.
+
+The identity card at the bottom shows the current Gateway and **Primary** when
+applicable. Click it for the Gateway list, **Manage Gateways…**, **Open
+Dashboard**, **Settings…**, **Usage**, and **About OpenClaw**. **Retry now**
+appears while disconnected.
+
+### Toolbar and composer
+
+- **Toolbar**: title, agent, working/queued/attention state, Find, and a session
+  menu. **Threads…** (Shift-Cmd-S) opens the Active/Archived manager. Menu
+  checkmarks show or hide reasoning and tool activity (both on by default).
+- **Composer**: Return sends; Shift-Return inserts a newline. The **+** menu has
+  attachments, branches, and tool-call verbosity. The model menu groups models
+  by provider and includes **Model sign-in**; a credential failure shows
+  **Model sign-in** and **Retry** beside the composer. **Effort** holds thinking
+  and Fast settings. The context ring shows usage and cost and offers **Compact
+  Thread**. Typing `/` opens command autocomplete from `commands.list`.
+- **Messages**: Copy, Reply, Listen (Gateway TTS with local fallback), and an
+  actions menu. Listen is off while Talk Mode or a voice note recording is
+  active. Tool activity uses compact cards. Finished reasoning and tool work
+  fold into **Worked** sections. Truncated messages offer **Open Full Message**.
+  Inspect subagents with `/subagents list`, `/subagents info <id|#>`, and
+  `/subagents log <id|#>`.
+- **Command Palette** (Cmd-K or **Navigate → Command Palette…**): agents,
+  threads, New Thread, Threads…, Find in Conversation, and Export Transcript….
+- **Find in Conversation** (Cmd-F): searches loaded user and assistant text.
+  Cmd-G and Shift-Cmd-G move between matches. It does not fetch older history.
+- **Voice**: start or stop Talk Mode from the composer. Right-click the Talk
+  button to choose **System Default** or a microphone. A separate button records
+  a voice note.
+
+Completed answers show up to eight **Sources** cards for pages from web search or
+fetch. Fenced `mermaid` blocks render as diagrams locally; invalid diagrams keep
+their source, and failures offer **Retry diagram**. Message groups show a time
+label and the originating model.
+
+### Attachments
+
+Choose **+ → Attach…**, drop files, or paste files from Finder. Supported types
+include images, video, audio, PDFs, text and code, CSV, JSON, Markdown, ZIP, and
+Office documents. The Gateway's advertised image and file limits apply, and the
+file limit also caps the combined size of one message.
+
+| Limit (Gateways that do not advertise limits) | Value                                    |
+| --------------------------------------------- | ---------------------------------------- |
+| Non-image files and combined attachments      | 19,464,192 bytes (25 MiB frame, decoded) |
+| Processed images                              | 5 MB after resizing                      |
+| Image source read                             | 64 MiB                                   |
+
+Empty or unreadable files show **Could not attach**; oversized files show **Too
+large to send**. Downloading inbound uploads from native history is not
+supported yet.
+
+### Session colors
+
+Right-click a session in the sidebar or the menu-bar session submenu and choose
+**Color**: red, blue, green, yellow, purple, orange, pink, or cyan. **Default**
+clears it. The Gateway stores the color name.
 
 ## Multiple Gateway windows
 
-Open **Connection… → Gateways** to add or remove reusable Gateway profiles. Each
-profile contains a private-network `ws://` or secure `wss://` endpoint with
-browser sign-in or an optional token or password; credentials are stored in the
-macOS Keychain. Entering a hostname in **Add Gateway** defaults to HTTPS.
-For Cloudflare Access, **Connect** opens the default browser to establish your
-personal session. See [browser sign-in and website launch links](/platforms/mac/remote#connect-with-your-browser).
+Open **Connection… → Gateways** to add or remove Gateway profiles. Each profile
+has a private-network `ws://` or secure `wss://` endpoint with browser sign-in or
+an optional token or password, stored in the macOS Keychain. Hostnames default
+to HTTPS. For Cloudflare Access, **Connect** opens your browser; see
+[browser sign-in](/platforms/mac/remote#connect-with-your-browser).
 
-Secure token/password profiles maintain their own system-trust-gated first-use certificate pin
-and do not inherit `gateway.remote.tlsFingerprint` from the primary Gateway.
-Dashboard windows enforce that same saved-profile pinning policy.
-Browser sessions use normal HTTPS trust and remain bound to their authenticated
-Gateway origin, including its port. Each browser-authenticated profile has its
-own dashboard browser data, isolated across named app profiles. Manual
-token/password profiles retain their existing browser store and preferences.
-Signing in with your browser starts a personal store without copying credentials
-from the shared browser store. Mac tabs in a browser-authenticated dashboard
-use a separate temporary browser session, shared by that window's Mac tabs.
-Removing a profile closes its native chat and dashboard windows and shuts down
-its secondary connection.
-Updating a saved profile's credentials refreshes its open dashboard windows.
-Use **Reconnect** to renew an expired browser session. Reconnecting the same
-account retains its browser preferences. Changing accounts or removing a
-browser-authenticated profile clears its isolated dashboard browser data;
-removing any profile also removes its saved credentials.
+- Secure token/password profiles pin their own certificate on first use and do
+  not inherit `gateway.remote.tlsFingerprint` from the primary Gateway.
+- Each browser-authenticated profile has isolated dashboard browser data. Use
+  **Reconnect** to renew an expired session. If content prompts **Sign in to
+  continue loading content**, choose **Sign in** in the Mac app; signing in to a
+  normal browser tab does not help.
+- Removing a profile closes its windows and deletes its saved credentials.
 
-Choose **File → New Gateway Window…** or press Cmd-N, then select one of those
-saved profiles. The picker remembers the most recently used profile. Every
-selection creates a new independent window, so the same Gateway can appear in
-multiple windows with different active sessions and navigation state.
+Choose **File → New Gateway Window…** to open a new independent window for a
+Gateway. The **Gateways** menu lists the primary Gateway, **This Mac**, and saved
+Gateways with Command-1 through Command-9. Hold Option (or press Option-Command
+with the digit) to open another window. Cards show health, version, endpoint,
+latency, and window count. The Dock menu lists **Open OpenClaw**, **Settings…**,
+and every Gateway. In the Web experience, clicking the Dock icon or choosing
+**Open OpenClaw** returns to the last focused Dashboard window when both it and
+the main Dashboard window remain open. To open or focus a specific Gateway,
+choose it from the Dock menu's Gateway list.
 
-The main **Gateways** menu is always present. It lists the primary Gateway, when
-configured, then saved Gateways, with Command-1 through Command-9 in that order.
-Select an item to open its dashboard window or bring its existing window to the
-front. Hold Option for **New … Window**, or use Option-Command with the same digit,
-to open another independent window. Cards show health, version and shortened build
-ID, endpoint, latency, and open dashboard window count. Browser-authenticated
-profiles show **Access** and session expiry. A **Primary** badge identifies the
-primary Gateway, and a front-window marker follows the frontmost dashboard
-window. **Manage Gateways…** opens **Connection → Gateways**, even when the list is
-empty. For SSH-tunneled primaries, the primary row uses the SSH host name rather
-than the loopback tunnel endpoint, unless a matching saved Gateway supplies its name.
+The app reopens the selected Gateway after restart. In the Web experience, the
+sidebar identity menu lists the same Gateways; Command-click or Control-click
+opens a separate window. **Set as primary…** makes a token-authenticated profile
+the primary Gateway after confirmation. Password-only and browser sign-in
+profiles cannot be primary.
 
-The menu probes health only while open, retaining cached facts between openings.
-Before the first result a card shows **checking…**; failed probes show
-**unreachable** and the last successful contact time when known. Closing the menu
-cancels in-flight probes and closes idle probe connections for saved Gateways with
-no open dashboard windows. It never disconnects the primary Gateway.
-
-The dashboard also reopens your selected Gateway after an app restart.
-Choosing **Primary** switches startup back to the primary Gateway. Background
-connection refreshes do not change this selection.
-
-Windows for the same saved profile and browser account share a Gateway
-connection, transcript cache, offline outbox, and route leases while staying
-independently navigable. Renewing that account's session preserves its queued
-messages. Switching accounts closes the old account's native chat windows;
-its cached history and queued messages stay with that account and are available
-when you sign back in. Token/password profiles retain their profile-scoped
-cache and device authentication. Windows for different profiles stay connected
-and run chats simultaneously.
-
-The menu-bar app's configured Gateway remains the owner of Mac node
-capabilities and Talk Mode. Additional Gateway windows are operator-only, so a
-second Gateway cannot silently retarget global microphone or device controls.
-Listen/TTS and normal chat actions use the window's own Gateway connection.
-Inline widgets also load from that window's Gateway.
-
-### Gateway picker
-
-The sidebar identity menu lists the Mac app's configured Gateways, with health,
-primary, and current-selection indicators. The first nine rows show **⌘1–9**
-shortcuts in native Gateway menu order; later rows have no shortcut hint.
-Choose a Gateway to replace the current dashboard in the same window, or
-Command-click or Control-click it to open a separate dashboard window. **Set as
-primary…** makes the viewed token-authenticated profile the Mac app's primary
-Gateway after confirmation. The app replaces the primary Gateway's credentials
-and closes its native chat window; independent saved-profile windows stay open.
-Dashboard windows displaying **Primary** follow the new connection, including
-windows opened separately. While connected, the sidebar footer also shows the
-current Gateway and marks it when it is primary. Password-only and browser
-sign-in profiles can be viewed but cannot be made primary.
-
-Native dashboard commands such as New Session and the command palette act on
-the frontmost Gateway window.
-
-Native approval cards and dialogs apply only to the Gateway connection that
-requested them. Changing Primary does not transfer a pending approval to the
-new Gateway.
-
-Manage channels, Gateway configuration, skills, and cron jobs in the Dashboard
-for the intended Gateway. **Settings…** (Cmd-,) opens Dashboard settings;
-**Settings → This Mac** controls this Mac's local capabilities from any embedded
-Dashboard window. **Connection…** remains native so you can repair connectivity
-without a working Dashboard.
+The primary Gateway keeps Mac node capabilities and Talk Mode. Other Gateway windows only
+control their Gateway.
 
 ## Quick Chat bar
 
-Press Option-Space (⌥Space) or choose **Quick Chat** from the menu bar menu to open a floating composer for the main session. Open **Dashboard → Settings → This Mac → App** to change the global shortcut in a native recorder panel, then choose **Done**.
+Quick Chat is off on new installs. Updates keep your current settings.
+In **Dashboard → Settings → This Mac → App**, turn on **Quick chat enabled**.
+Press Option-Space (⌥Space) in any app or choose **Quick Chat** from the menu bar
+to open a floating composer for the selected agent's main session.
+To use different keys or clear the shortcut, choose **Change…** beside **Quick chat shortcut**.
 
-Quick Chat shows the targeted agent (avatar or emoji, with the agent's name as the placeholder) and sends to that agent's main session. After Return accepts a send, the bar stays open and expands downward with the streamed Markdown reply and recent transcript. The bar input remains the composer. Press Command-Return to send and open the same target in the full chat window, Shift-Return for a newline, or Escape to dismiss the whole bar and reply area. Clicking outside also dismisses it. When relevant macOS permissions are missing, an attached strip offers **Grant** and **Not now** actions.
-
-Use the microphone button to dictate into the composer. Partial speech results replace the dictated span live while preserving text that was already in the composer. Press the button again, Return, or Escape to stop; sending, hiding, or unfocusing Quick Chat also releases the microphone. The first use asks for macOS Microphone and Speech Recognition access. Quick Chat uses Apple Speech and may use its network services; only passive Voice Wake requires on-device recognition.
-
-The compact model control shows the target session's current model and reasoning level. A model choice updates that session and therefore persists there, while a reasoning choice applies only to each message sent from the current Quick Chat presentation. Local choices reset when the bar hides. Switching agents or choosing a recent session keeps explicit choices but reloads the newly targeted session's underlying model state.
-
-Click the history button to choose from the five most recently updated sessions or return to **New message to &lt;agent&gt;**. A recent selection sends to that exact session and changes the placeholder to **Reply in &lt;session&gt;**. Hiding Quick Chat resets this temporary target to the selected agent's main session; switching agents from the avatar menu also clears it.
-
-Command-Return opens the conversation of the agent that received the send, including when session scope is global.
-
-The camera button opens a menu for **Capture Window…** or **Capture Area…**. Window capture labels every visible window; area capture dims each display while you drag a region and shows its live size. The selected screenshot is sent to the chosen agent with any typed text as its caption. The first use asks for macOS Screen Recording access. Escape, clicking empty space, or clicking without a meaningful area drag cancels.
-
-Use the document-text button to attach text from the focused app's focused window. Quick Chat shows the result as a removable context chip rather than placing the captured text in the composer; sending appends the chip's text to the outgoing message and then clears it. This requires macOS Accessibility permission. Attached text also clears whenever Quick Chat closes, so context from one presentation cannot leak into a later send.
-
-After a reply finishes, choose **Paste to &lt;app&gt;** to copy its visible assistant text, excluding hidden reasoning, to the general pasteboard and paste it into the app that was frontmost. This requires macOS Accessibility permission. The action replaces the current pasteboard contents and then hides Quick Chat.
-
-Disable the feature entirely under **Dashboard → Settings → This Mac → App**; the same section opens the shortcut recorder.
-
-- **Local mode**: connects directly to the local Gateway WebSocket.
-- **Remote mode**: uses the configured direct `ws://`/`wss://` route or the app-managed SSH tunnel as the data plane.
+- Return sends and shows the reply above the composer. Command-Return sends and
+  opens the full chat window. Shift-Return adds a newline. Escape or clicking
+  outside dismisses the bar.
+- The history button picks one of the five most recent sessions or **New message
+  to &lt;agent&gt;**.
+- The microphone button dictates with Apple Speech. The first use asks for
+  Microphone and Speech Recognition access.
+- The model control changes the session's model. **Effort** sets thinking for
+  messages sent from this Quick Chat; **Use session default** resets it.
+- **+ → Capture a screenshot** offers **Capture Window…** or **Capture Area…**
+  (needs Screen Recording access).
+- **+ → Attach text from &lt;app&gt;** attaches the focused window's text, and
+  **Paste to &lt;app&gt;** pastes a finished reply into the previous app. Both
+  need Accessibility access.
 
 ## Launch and debugging
 
-Run the commands below from the repository root in a POSIX shell such as `zsh`
-or `bash`, after `./scripts/package-mac-app.sh` has produced `dist/OpenClaw.app`.
+These commands need a source checkout and an app built with
+`./scripts/package-mac-app.sh`.
 
-- Manual: Lobster menu -> "Open Chat".
-- Auto-open for testing:
-
-  ```bash
-  dist/OpenClaw.app/Contents/MacOS/OpenClaw --chat
-  ```
-
-  (`--webchat` is accepted as a legacy alias.)
-
+- Open chat at launch: `dist/OpenClaw.app/Contents/MacOS/OpenClaw --chat`.
+- Keep windows behind the active app: add `--no-activate` to `--chat` or `--dashboard`.
+  Permission prompts, file dialogs, Keychain access, and external links wait until you
+  relaunch without it.
 - Logs: `./scripts/clawlog.sh` (subsystem `ai.openclaw`, category `WebChatSwiftUI`).
 
-## How it is wired
+## Offline storage
 
-- Data plane: Gateway WS methods `chat.history`, `chat.message.get`, `chat.send`, `chat.abort`, `chat.inject`, plus `question.list` and `question.resolve`, and events `chat`, `agent`, `presence`, `tick`, `health`; question cards follow `question.requested` and `question.resolved` events and refresh from `question.list` after reconnects.
-- `chat.history` returns a display-normalized transcript: inline directive tags are stripped from visible text, plain-text tool-call XML payloads (`<tool_call>`, `<function_call>`, `<tool_calls>`, `<function_calls>`, including truncated blocks) and leaked model control tokens are stripped, pure silent-token assistant rows such as exact `NO_REPLY`/`no_reply` are omitted, and oversized rows can be replaced with a truncated placeholder.
-- Session: defaults to the primary session as above; the UI can switch between sessions.
-- Session groups: `sessions.groups.list`, `sessions.groups.put`, `sessions.groups.rename`, and `sessions.groups.delete` own the path-free group catalog. Write-scoped `sessions.groups.defaults` and `sessions.groups.update` own optional New Session folder/worktree defaults. Membership is the session `category` updated through `sessions.patch` or assigned during `sessions.create`.
-- Unread state: after a session activates and its live history loads successfully, the app clears the unread state it observed. A manual unread marker created while that session is already open remains through refreshes and run completion; leave and reopen the session, or mark it read explicitly, to clear it. Failed history loads do not clear unread state, and a transient patch failure retries on the next activation. During staggered upgrades, an older active app can still send a bare read acknowledgement that clears the marker. Cross-client protection therefore requires every active app to support the acknowledgement contract; update all connected clients before relying on the reminder.
-- Onboarding uses a dedicated session to keep first-run setup separate.
-- Offline storage: recent sessions and transcripts are cached per Gateway in `~/Library/Application Support/OpenClaw/databases/gateway-cache.sqlite`. Client-owned pending commands and routing state live separately in `client-state.sqlite` in the same directory. Cold opens paint cached transcripts before the connection is ready and refresh once the Gateway responds.
-
-## Security surface
-
-- Remote mode forwards only the Gateway WebSocket control port over SSH.
-
-## Known limitations
-
-- The UI is optimized for chat sessions, not a full browser sandbox.
+Sessions and transcripts are cached per Gateway in
+`~/Library/Application Support/OpenClaw/databases/gateway-cache.sqlite`. Pending commands
+are in `client-state.sqlite` in the same folder.
 
 ## Related
 

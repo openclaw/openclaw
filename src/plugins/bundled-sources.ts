@@ -1,4 +1,3 @@
-// Resolves bundled plugin source metadata from package manifests.
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -9,7 +8,7 @@ import {
   isBundledPluginInsideDevSourceRoot,
   resolveBundledPluginSourceRoot,
 } from "./dev-source-root.js";
-import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { discoverOpenClawPlugins } from "./discovery.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { loadPluginManifest } from "./manifest.js";
 
@@ -19,10 +18,10 @@ export type BundledPluginSource = {
   npmSpec?: string;
   version?: string;
   configSchema?: Record<string, unknown>;
+  contextEngineIds?: readonly string[];
   requiresConfig?: boolean;
 };
 
-/** Use loader precedence, including explicit paths, when deciding which registry installs are dormant. */
 export function resolveSourceCheckoutBundledPluginIds(params: {
   config: OpenClawConfig;
   installRecords: Record<string, PluginInstallRecord>;
@@ -86,20 +85,18 @@ export function findBundledPluginSourceInMap(params: {
 
 export function resolveBundledPluginSources(params: {
   workspaceDir?: string;
-  /** Use an explicit env when bundled roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
-  discovery?: PluginDiscoveryResult;
 }): Map<string, BundledPluginSource> {
-  const snapshot = params.discovery ? undefined : getGatewayPluginMetadataSnapshot();
+  const snapshot = getGatewayPluginMetadataSnapshot();
   const sources = snapshot
     ? (snapshot.bundledManifestRegistry?.plugins ?? []).map((manifest) => ({
         candidate: manifest,
         manifest,
       }))
-    : (
-        params.discovery ??
-        discoverOpenClawPlugins({ workspaceDir: params.workspaceDir, env: params.env })
-      ).candidates.flatMap((candidate) => {
+    : discoverOpenClawPlugins({
+        workspaceDir: params.workspaceDir,
+        env: params.env,
+      }).candidates.flatMap((candidate) => {
         if (candidate.origin !== "bundled") {
           return [];
         }
@@ -129,6 +126,7 @@ export function resolveBundledPluginSources(params: {
       localPath: candidate.rootDir,
       npmSpec,
       version,
+      ...(manifest.contextEngineIds ? { contextEngineIds: manifest.contextEngineIds } : {}),
       ...(isRecord(manifest.configSchema) ? { configSchema: manifest.configSchema } : {}),
       requiresConfig: pluginConfigSchemaHasRequiredFields(manifest.configSchema),
     });
@@ -137,7 +135,6 @@ export function resolveBundledPluginSources(params: {
   return bundled;
 }
 
-/** Projects bundled sources from the current generation's shared discovery facts. */
 export function getProcessBundledPluginSources(): ReadonlyMap<string, BundledPluginSource> {
   return resolveBundledPluginSources({});
 }
@@ -153,7 +150,6 @@ function pluginConfigSchemaHasRequiredFields(schema: unknown): boolean {
 export function findBundledPluginSource(params: {
   lookup: BundledPluginLookup;
   workspaceDir?: string;
-  /** Use an explicit env when bundled roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
 }): BundledPluginSource | undefined {
   const bundled = resolveBundledPluginSources({
@@ -169,13 +165,10 @@ export function findBundledPluginSource(params: {
 export function resolveBundledPluginInstallCommandHint(params: {
   pluginId: string;
   workspaceDir?: string;
-  /** Use an explicit env when bundled roots should resolve independently from process.env. */
-  env?: NodeJS.ProcessEnv;
 }): string | null {
   const bundledSource = findBundledPluginSource({
     lookup: { kind: "pluginId", value: params.pluginId },
     workspaceDir: params.workspaceDir,
-    env: params.env,
   });
   if (!bundledSource?.localPath) {
     return null;

@@ -38,17 +38,19 @@ Agents use the `google_meet` tool:
 | `export`                | Write the artifacts/attendance/transcript/manifest bundle; set `"dryRun": true` for manifest-only |
 | `recover_current_tab`   | Focus/inspect an existing Meet tab without opening a new one                                      |
 | `transcript`            | Read the bounded caption transcript; `sinceIndex` resumes from the previous `nextIndex`           |
+| `participation_context` | Read currently available native actions and fresh observed source references for a session        |
+| `participate`           | Execute a supported native action using a stable `requestId` and `participationAction`            |
 | `leave`                 | End a session (Chrome clicks Leave; closes only tabs it opened; Twilio hangs up)                  |
 | `end_active_conference` | End the active Google Meet conference for an API-managed space                                    |
 | `speak`                 | Make the realtime agent speak immediately, given `sessionId` and `message`                        |
 | `test_speech`           | Create/reuse a session, trigger a known phrase, return Chrome health                              |
 | `test_listen`           | Create/reuse an observe-only session, wait for caption/transcript movement                        |
 
-`test_speech` always forces `mode: "agent"` or `"bidi"` and fails if asked to run in `mode: "transcribe"`, because observe-only sessions cannot emit speech. `speechOutputVerified` requires both fresh realtime output bytes and fresh non-silent audio returning on the bridge's microphone capture path during that output. A reused session's older output or loopback signal does not count, and sink-byte growth alone no longer reports verified speech.
+`test_speech` needs `agent` or `bidi` mode and fails in `transcribe` mode. `speechOutputVerified: true` means the speech reached the local virtual microphone. Ask a second participant to confirm that they can hear it.
 
-For Chrome transports, `leave` keeps a reused user-owned tab open after clicking Meet's Leave call button. Tabs opened by OpenClaw are closed after departure.
+`leave` closes tabs that OpenClaw opened. It leaves your own tabs open.
 
-Use `transport: "chrome"` when Chrome runs on the Gateway host, `transport: "chrome-node"` when it runs on a paired node. In both cases the model providers and `openclaw_agent_consult` run on the Gateway host, so model credentials stay there. Agent-mode logs include the resolved transcription provider/model at bridge startup and the TTS provider/model/voice/output format/sample rate after each synthesized reply. Raw `mode: "realtime"` is still accepted as a legacy compatibility alias for `mode: "agent"`, but it is no longer advertised in the tool's `mode` enum.
+Model providers and `openclaw_agent_consult` always run on the Gateway host, so model credentials stay there, even with `chrome-node`.
 
 `create` with an API-backed room and explicit access policy:
 
@@ -70,7 +72,7 @@ Ending a known room's active conference:
 }
 ```
 
-Listen-first validation before claiming a meeting is useful:
+Check that OpenClaw can hear the meeting:
 
 ```json
 {
@@ -101,13 +103,24 @@ Speaking on demand:
 | `speechReady` / `speechBlockedReason` / `speechBlockedMessage` | Whether managed Chrome speech is allowed now; `speechReady: false` means OpenClaw did not send the intro/test phrase   |
 | `providerConnected` / `realtimeReady`                          | Realtime voice bridge state                                                                                            |
 | `lastInputAt` / `lastOutputAt`                                 | Last audio seen from/sent to the bridge                                                                                |
-| `audioInputRouted` / `audioInputDeviceLabel`                   | Whether Meet's microphone is the verified native virtual-audio input                                                   |
-| `audioOutputRouted` / `audioOutputDeviceLabel`                 | Whether the Meet tab's media output was actively routed to the native virtual-audio backend                            |
-| `lastOutputLoopbackAt` / `outputLoopbackSignalBytes`           | Fresh output whose waveform fingerprint was correlated on the virtual microphone capture path                          |
-| `lastOutputLoopbackCorrelation`                                | Correlation score tying the captured signal to the current assistant-output generation                                 |
-| `outputGeneration` / `verifiedOutputGeneration`                | Monotonic ids; equality means the current output, rather than an older utterance, passed loopback proof                |
-| `lastOutputLoopbackRms` / `lastOutputLoopbackPeak`             | Audio-energy diagnostics for the latest verified loopback capture chunk                                                |
-| `lastSuppressedInputAt` / `suppressedInputBytes`               | Loopback input ignored while assistant playback is active                                                              |
+| `audioInputRouted` / `audioInputDeviceLabel`                   | Whether Meet's microphone is the virtual audio device                                                                  |
+| `audioOutputRouted` / `audioOutputDeviceLabel`                 | Whether participant audio reaches the provider; the default browser capture reports `Isolated browser playback`        |
+| `lastOutputLoopbackAt` / `outputLoopbackSignalBytes`           | Last assistant speech confirmed on the virtual microphone                                                              |
+| `lastOutputLoopbackCorrelation`                                | How closely the captured audio matches the assistant speech                                                            |
+| `outputGeneration` / `verifiedOutputGeneration`                | Equal values mean the current speech, not an older one, was confirmed                                                  |
+| `lastOutputLoopbackRms` / `lastOutputLoopbackPeak`             | Audio level of the last confirmed speech                                                                               |
+| `lastSuppressedInputAt` / `suppressedInputBytes`               | Input ignored to prevent echo when you use a custom input command                                                      |
+
+## Native participation requests
+
+Call `participation_context` with `sessionId` before `participate`. It lists the actions available in the current session. An empty list means none are available. Twilio sessions have none.
+
+- Pass the listed action object in `participationAction`, with a `requestId` you choose.
+- To check an unclear response, send the same `requestId` again. This never repeats the action.
+- An `uncertain` result means the action may have happened, even after a cancellation. Do not retry it with a new `requestId`, or it can happen twice.
+- When the request comes from meeting chat or captions, pass the `sourceId` from the context. Do not remove it. Direct operator commands may omit it.
+- A `sourceId` expires two minutes after OpenClaw first sees the message. Edits and page changes also make it invalid. Call `participation_context` again for a new one.
+- A rejected request may return `correctionOf`. You can send one corrected request with a new `requestId`, that `correctionOf`, and the same source and action type.
 
 ## Agent and bidi modes
 
@@ -116,29 +129,27 @@ Speaking on demand:
 | `agent` | The configured OpenClaw agent | Normal OpenClaw TTS runtime            | You want "my agent is in the meeting" behavior        |
 | `bidi`  | The realtime voice model      | Realtime voice provider audio response | You want the lowest-latency conversational voice loop |
 
-`agent` mode: the realtime transcription provider hears meeting audio, final participant transcripts route through the configured OpenClaw agent, and the answer is spoken through regular OpenClaw TTS. Nearby final-transcript fragments are coalesced before the consult so one spoken turn does not produce several stale partial answers; realtime input is suppressed while queued assistant audio is still playing, and recent assistant-like transcript echoes are ignored before the consult so BlackHole loopback does not make the agent answer its own speech.
+In `agent` mode, a realtime provider transcribes participant speech, your OpenClaw agent answers, and OpenClaw TTS speaks the answer.
 
-`bidi` mode: the realtime voice model answers directly and can call `openclaw_agent_consult` for deeper reasoning, current information, or normal OpenClaw tools. The consult tool runs the regular OpenClaw agent behind the scenes with recent meeting transcript context and returns a concise spoken answer; in `agent` mode OpenClaw sends that answer directly to TTS, in `bidi` mode the realtime voice model can speak it back. It uses the same shared consult machinery as Voice Call.
+In `bidi` mode, the realtime voice model answers directly. It asks the configured agent when it needs deeper reasoning, current information, or tools. For GPT-Live with Cove, use the [Live configuration](/plugins/google-meet/config#gpt-live-with-cove).
 
-By default consults run against the `main` agent; set `realtime.agentId` to point a Meet lane at a dedicated agent workspace, model defaults, tool policy, memory, and session history. Agent-mode consults use a per-meeting `agent:<id>:subagent:google-meet:<session>` session key so follow-up questions keep meeting context while inheriting normal agent policy. When an agent calls `google_meet` in agent mode, the consultant session forks the caller's current transcript before answering participant speech; the Meet session stays separate so meeting follow-ups do not mutate the caller transcript directly.
+Consults use the `main` agent by default. Set `realtime.agentId` to use another agent's workspace, model, tools, and memory. Each meeting has its own session, so follow-up questions keep the meeting context. When an agent calls `google_meet` in agent mode, the meeting session starts with a copy of that agent's conversation and does not change the original.
 
 `realtime.toolPolicy` controls the consult run:
 
-| Policy           | Behavior                                                                                                                         |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `safe-read-only` | Expose the consult tool; limit the regular agent to `read`, `web_search`, `web_fetch`, `x_search`, `memory_search`, `memory_get` |
-| `owner`          | Expose the consult tool; let the regular agent use its normal tool policy                                                        |
-| `none`           | Do not expose the consult tool to the realtime voice model                                                                       |
+| Policy           | Behavior                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `safe-read-only` | Allow delegation; limit the regular agent to `read`, `web_search`, `web_fetch`, `x_search`, `memory_search`, `memory_get` |
+| `owner`          | Allow delegation with the regular agent's normal tool policy                                                              |
+| `none`           | Do not expose the consult tool; reject native Live delegation                                                             |
 
-The consult session key is scoped per Meet session, so follow-up consult calls reuse prior consult context during the same meeting.
-
-Force a spoken readiness check after Chrome has fully joined:
+To check speech after Chrome has joined:
 
 ```bash
 openclaw googlemeet speak meet_... "Say exactly: I'm here and listening."
 ```
 
-Full join-and-speak smoke:
+To join and speak in one command:
 
 ```bash
 openclaw googlemeet test-speech https://meet.google.com/abc-defg-hij \

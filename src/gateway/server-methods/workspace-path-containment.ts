@@ -9,21 +9,13 @@ async function resolveRequestedRealPath(
   requestedPath: string,
   allowMissing: boolean,
 ): Promise<string | null> {
-  try {
-    return await fs.realpath(requestedPath);
-  } catch (error) {
-    if (!allowMissing || !isNotFoundPathError(error)) {
-      return null;
-    }
-  }
-
-  let ancestor = path.dirname(requestedPath);
+  let ancestor = requestedPath;
   for (;;) {
     try {
       const ancestorRealPath = await fs.realpath(ancestor);
       return path.resolve(ancestorRealPath, path.relative(ancestor, requestedPath));
     } catch (error) {
-      if (!isNotFoundPathError(error)) {
+      if (!allowMissing || !isNotFoundPathError(error)) {
         return null;
       }
     }
@@ -35,7 +27,6 @@ async function resolveRequestedRealPath(
   }
 }
 
-/** Resolves a Gateway path against the real roots of configured agent workspaces. */
 export async function resolveWorkspacePathContainment(
   requestedPath: string | undefined,
   cfg: OpenClawConfig,
@@ -74,7 +65,6 @@ export async function resolveWorkspacePathContainment(
   return workspaceRoot ? { path: requestedRealPath, workspaceRoot } : null;
 }
 
-/** Revalidates an async containment result against the current workspace configuration. */
 export function isWorkspacePathContainmentCurrent(
   containment: { path: string; workspaceRoot: string },
   cfg: OpenClawConfig,

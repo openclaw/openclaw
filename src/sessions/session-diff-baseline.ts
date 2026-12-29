@@ -4,19 +4,16 @@ import {
   SessionWorkStartChangedError,
   SessionWorkStartInvalidatedError,
 } from "../config/sessions/lifecycle.js";
-import {
-  loadSessionEntryReadOnly,
-  patchSessionEntryCore,
-} from "../config/sessions/session-accessor.js";
-import {
-  createSessionDiffBaselineCaptureClaim,
-  type SessionDiffBaselineCapture,
-} from "../config/sessions/session-diff-baseline-capture.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry, SessionDiffBaseline } from "../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
+import { resolveSessionGitWorkspace } from "./session-git-workspace.js";
 
 const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
   Symbol.for("openclaw.sessionDiffBaselineCaptureInFlight"),
@@ -26,229 +23,143 @@ const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
   },
 );
 
-function matchingCapture(entry: InternalSessionEntry): SessionDiffBaselineCapture | undefined {
-  const capture = entry.sessionDiffBaselineCapture;
-  return capture?.version === 1 ? capture : undefined;
-}
-
-function invalidatedSessionWork(params: {
-  entry: InternalSessionEntry | null | undefined;
-  expectedSessionId: string;
-  sessionKey: string;
-}): SessionWorkStartChangedError {
-  return new SessionWorkStartChangedError(
-    resolveSessionWorkStartError(params.sessionKey, params.entry, {
-      expectedSessionId: params.expectedSessionId,
-    }) ?? `Session "${params.sessionKey}" changed while starting work. Retry.`,
+function invalidateWorkspaceRead(error: unknown): never {
+  if (isSessionWorkStartInvalidatedError(error)) {
+    throw error;
+  }
+  throw new SessionWorkStartInvalidatedError(
+    "Could not verify the session worktree before capturing changes. Retry.",
+    { cause: error },
   );
 }
 
-function requireAuthoritativeGeneration(params: {
-  entry: InternalSessionEntry | null | undefined;
-  expectedLifecycleRevision: string | undefined;
-  expectedSessionId: string;
-  sessionKey: string;
-}): InternalSessionEntry {
+export function supportsLocalSessionDiffBaseline(entry: InternalSessionEntry) {
+  return !entry.execNode || Boolean(entry.worktree?.id);
+}
+
+export function shouldCaptureSessionDiffBaseline(
+  entry: InternalSessionEntry,
+  isNewSession: boolean,
+) {
   if (
-    !params.entry ||
-    params.entry.sessionId !== params.expectedSessionId ||
-    params.entry.lifecycleRevision !== params.expectedLifecycleRevision
+    !supportsLocalSessionDiffBaseline(entry) ||
+    entry.sessionDiffBaseline?.sessionId === entry.sessionId
   ) {
-    throw invalidatedSessionWork(params);
+    return false;
   }
-  return params.entry;
-}
-
-function loadAuthoritativeGeneration(params: {
-  expectedLifecycleRevision: string | undefined;
-  expectedSessionId: string;
-  sessionKey: string;
-  storePath: string;
-}): InternalSessionEntry {
-  let entry: InternalSessionEntry | undefined;
-  try {
-    entry = loadSessionEntryReadOnly({
-      sessionKey: params.sessionKey,
-      storePath: params.storePath,
-    });
-  } catch (error) {
-    logVerbose(
-      `session diff baseline generation read failed for ${params.sessionKey}: ${formatErrorMessage(error)}`,
-    );
-    throw new SessionWorkStartInvalidatedError(
-      `Session "${params.sessionKey}" could not verify its diff baseline before starting work. Retry.`,
-    );
-  }
-  return requireAuthoritativeGeneration({ entry, ...params });
-}
-
-async function persistCaptureResult(params: {
-  capture: SessionDiffBaselineCapture;
-  expectedLifecycleRevision: string | undefined;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-  baseline?: SessionDiffBaseline;
-}): Promise<InternalSessionEntry> {
-  const persisted = await patchSessionEntryCore(
-    { sessionKey: params.sessionKey, storePath: params.storePath },
-    (currentEntry) => {
-      const current = currentEntry;
-      const currentCapture = matchingCapture(current);
-      if (
-        current.sessionId !== params.sessionId ||
-        current.lifecycleRevision !== params.expectedLifecycleRevision ||
-        currentCapture?.captureId !== params.capture.captureId ||
-        currentCapture.status !== "pending"
-      ) {
-        return null;
-      }
-      return params.baseline
-        ? ({
-            sessionDiffBaseline: params.baseline,
-            sessionDiffBaselineCapture: undefined,
-          } satisfies Partial<InternalSessionEntry>)
-        : ({
-            sessionDiffBaselineCapture: { ...params.capture, status: "unavailable" },
-          } satisfies Partial<InternalSessionEntry>);
-    },
-    { preserveActivity: true, skipMaintenance: true },
-  ).catch((error: unknown) => {
-    if (isSessionWorkStartInvalidatedError(error)) {
-      throw error;
-    }
-    logVerbose(
-      `session diff baseline settlement failed for ${params.sessionKey}: ${formatErrorMessage(error)}`,
-    );
-    // The durable pending claim stays authoritative until settlement can persist.
-    throw new SessionWorkStartInvalidatedError(
-      `Session "${params.sessionKey}" could not persist its diff baseline before starting work. Retry.`,
-    );
-  });
-  const authoritative = requireAuthoritativeGeneration({
-    entry: persisted,
-    expectedLifecycleRevision: params.expectedLifecycleRevision,
-    expectedSessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-  });
-  if (authoritative.sessionDiffBaseline?.sessionId === params.sessionId) {
-    return authoritative;
-  }
-  const authoritativeCapture = matchingCapture(authoritative);
-  if (
-    authoritativeCapture?.captureId === params.capture.captureId &&
-    authoritativeCapture.status === "unavailable"
-  ) {
-    return authoritative;
-  }
-  throw invalidatedSessionWork({
-    entry: authoritative,
-    expectedSessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-  });
-}
-
-async function settleCapture(params: {
-  capture: SessionDiffBaselineCapture;
-  cwd: string;
-  expectedLifecycleRevision: string | undefined;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-}): Promise<InternalSessionEntry> {
-  let baseline: SessionDiffBaseline | undefined;
-  try {
-    const { captureSessionDiffBaseline } = await import("./session-diff.js");
-    baseline = await captureSessionDiffBaseline({
-      cwd: params.cwd,
-      sessionId: params.sessionId,
-    });
-  } catch (error) {
-    if (isSessionWorkStartInvalidatedError(error)) {
-      throw error;
-    }
-    const entry = await persistCaptureResult(params);
-    logVerbose(
-      `session diff baseline capture failed; continuing without attribution filtering: ${formatErrorMessage(error)}`,
-    );
-    return entry;
-  }
-  return await persistCaptureResult({ ...params, baseline });
+  const capture = entry.sessionDiffBaselineCapture;
+  return capture ? capture.status === "pending" : isNewSession && entry.createdVia === "operator";
 }
 
 export async function ensureSessionDiffBaseline(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
   cwd: string;
   entry: InternalSessionEntry;
   isNewSession: boolean;
   sessionKey: string;
   storePath: string;
 }): Promise<InternalSessionEntry> {
-  if (params.entry.execNode) {
-    return params.entry;
+  const { entry, sessionKey, storePath, agentId } = params;
+  const captureKey = JSON.stringify([storePath, agentId, sessionKey, entry.sessionId]);
+  const pending = captureInFlight.get(captureKey);
+  if (pending) {
+    return pending;
   }
-
-  let entry = loadAuthoritativeGeneration({
-    expectedLifecycleRevision: params.entry.lifecycleRevision,
-    expectedSessionId: params.entry.sessionId,
-    sessionKey: params.sessionKey,
-    storePath: params.storePath,
-  });
-  if (
-    entry.sessionDiffBaseline?.sessionId === entry.sessionId ||
-    matchingCapture(entry)?.status === "unavailable"
-  ) {
+  if (!shouldCaptureSessionDiffBaseline(entry, params.isNewSession)) {
     return entry;
   }
-
-  let capture = matchingCapture(entry);
-  if (!capture) {
-    if (!params.isNewSession || entry.createdVia !== "operator") {
-      return entry;
-    }
-    const expectedSessionId = entry.sessionId;
-    const expectedLifecycleRevision = entry.lifecycleRevision;
-    const pending = createSessionDiffBaselineCaptureClaim();
-    const armed = await patchSessionEntryCore(
-      { sessionKey: params.sessionKey, storePath: params.storePath },
-      (currentEntry) => {
-        const current = currentEntry;
-        if (
-          current.sessionId !== expectedSessionId ||
-          current.lifecycleRevision !== expectedLifecycleRevision ||
-          current.sessionDiffBaseline?.sessionId === current.sessionId ||
-          matchingCapture(current)
-        ) {
-          return null;
-        }
-        return { sessionDiffBaselineCapture: pending } satisfies Partial<InternalSessionEntry>;
-      },
-      { preserveActivity: true, skipMaintenance: true },
-    );
-    entry = requireAuthoritativeGeneration({
-      entry: armed,
-      expectedLifecycleRevision,
-      expectedSessionId,
-      sessionKey: params.sessionKey,
-    });
-    if (entry.sessionDiffBaseline?.sessionId === entry.sessionId) {
-      return entry;
-    }
-    capture = matchingCapture(entry);
-  }
-  if (!capture || capture.status === "unavailable") {
-    return entry;
-  }
+  const capture = entry.sessionDiffBaselineCapture;
 
   return await getOrCreatePromise(
     captureInFlight,
-    capture.captureId,
-    () =>
-      settleCapture({
-        ...params,
-        capture,
-        expectedLifecycleRevision: entry.lifecycleRevision,
-        sessionId: entry.sessionId,
-      }),
+    captureKey,
+    async () => {
+      const workspace = resolveSessionGitWorkspace(params);
+      const managed = workspace?.readManaged
+        ? await workspace.readManaged(() => {}).catch(invalidateWorkspaceRead)
+        : undefined;
+      const assertCurrent = () => {
+        try {
+          managed?.assertCurrent();
+        } catch (error) {
+          invalidateWorkspaceRead(error);
+        }
+      };
+      let baseline: SessionDiffBaseline | undefined;
+      try {
+        if (workspace) {
+          const { captureSessionDiffBaseline } = await import("./session-diff.js");
+          assertCurrent();
+          baseline = await captureSessionDiffBaseline({
+            cwd: workspace.cwd,
+            workspaceRoot: managed?.workspaceRoot ?? workspace.workspaceRoot,
+            baseCommit: managed?.baseCommit,
+            sessionId: entry.sessionId,
+          });
+        }
+      } catch (error) {
+        if (isSessionWorkStartInvalidatedError(error)) {
+          throw error;
+        }
+        logVerbose(
+          `session diff baseline capture failed; continuing without attribution filtering: ${formatErrorMessage(error)}`,
+        );
+      }
+
+      assertCurrent();
+      const persisted = await patchSessionEntryCore(
+        { agentId, sessionKey, storePath },
+        (current) => {
+          if (
+            current.sessionId !== entry.sessionId ||
+            current.sessionDiffBaseline?.sessionId === entry.sessionId ||
+            current.sessionDiffBaselineCapture?.status === "unavailable"
+          ) {
+            return null;
+          }
+          if (
+            managed &&
+            (current.worktree?.id !== entry.worktree?.id ||
+              current.worktree?.branch !== entry.worktree?.branch ||
+              current.worktree?.repoRoot !== entry.worktree?.repoRoot)
+          ) {
+            throw new SessionWorkStartInvalidatedError("Session worktree owner changed");
+          }
+          return baseline
+            ? { sessionDiffBaseline: baseline, sessionDiffBaselineCapture: undefined }
+            : {
+                sessionDiffBaselineCapture: {
+                  ...(capture ?? createSessionDiffBaselineCaptureClaim()),
+                  status: "unavailable" as const,
+                },
+              };
+        },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          workerGuard: { assertCurrent: managed?.assertCurrent },
+        },
+      ).catch((error: unknown) => {
+        if (isSessionWorkStartInvalidatedError(error)) {
+          throw error;
+        }
+        logVerbose(
+          `session diff baseline settlement failed for ${sessionKey}: ${formatErrorMessage(error)}`,
+        );
+        throw new SessionWorkStartInvalidatedError(
+          `Session "${sessionKey}" could not persist its diff baseline before starting work. Retry.`,
+        );
+      });
+      if (!persisted || persisted.sessionId !== entry.sessionId) {
+        throw new SessionWorkStartChangedError(
+          resolveSessionWorkStartError(sessionKey, persisted, {
+            expectedSessionId: entry.sessionId,
+          }) ?? formatSessionWorkStartChange(sessionKey, "session replaced or removed"),
+        );
+      }
+      return persisted;
+    },
     { evictOnSettled: true },
   );
 }

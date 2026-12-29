@@ -1,37 +1,47 @@
-// Qwen plugin entrypoint registers its OpenClaw integration.
+import { describeOpenAiCompatibleVideo } from "openclaw/plugin-sdk/media-understanding";
+import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse";
+import type {
+  ProviderCatalogContext,
+  ProviderDefaultThinkingPolicyContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { buildOpenAICompatibleLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { buildQwenMediaUnderstandingProvider } from "./media-understanding-provider.js";
+import {
+  defineSingleProviderPluginEntry,
+  type SingleProviderPluginApiKeyAuthOptions,
+} from "openclaw/plugin-sdk/provider-entry";
+import { createProviderConnectionPresetAppliers } from "openclaw/plugin-sdk/provider-onboard";
+import { classifyQwenFailoverReason } from "./failover.js";
 import {
   isQwen38ModelId,
+  isQwen4MaxModelId,
   isQwenCodingPlanBaseUrl,
   isQwenStandardOnlyModelId,
   isQwenTokenPlanDeepSeekV4ModelId,
   isQwenTokenPlanGlmModelId,
   isQwenTokenPlanThinkingOnlyModelId,
-  QWEN_BASE_URL,
+  QWEN_38_THINKING_LEVEL_IDS,
   QWEN_DEFAULT_MODEL_REF,
+  QWEN_CN_BASE_URL,
+  QWEN_GLOBAL_BASE_URL,
+  QWEN_STANDARD_CN_BASE_URL,
+  QWEN_STANDARD_GLOBAL_BASE_URL,
   QWEN_TOKEN_PLAN_DEFAULT_MODEL_REF,
   QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID,
   QWEN_TOKEN_PLAN_PROVIDER_ID,
+  resolveQwenDefault,
+  resolveQwenTokenPlanBaseUrl,
   supportsQwenTokenPlanGlmMaxThinking,
 } from "./models.js";
-import {
-  applyQwenConfig,
-  applyQwenConfigCn,
-  applyQwenStandardConfig,
-  applyQwenStandardConfigCn,
-  applyQwenTokenPlanConfig,
-} from "./onboard.js";
 import { buildQwenProvider, buildQwenTokenPlanProvider } from "./provider-catalog.js";
 import { wrapQwenProviderStream } from "./stream.js";
 import { qwenVideoGenerationProvider } from "./video-generation-provider.js";
 
 const PROVIDER_ID = "qwen";
 const LEGACY_PROVIDER_ID = "modelstudio";
-const QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS = [
+const DEFAULT_QWEN_MEDIA_MODEL = "qwen3.6-plus";
+const DEFAULT_QWEN_VIDEO_PROMPT = "Describe the video in detail.";
+const QWEN_THINKING_LEVEL_IDS = [
   "off",
   "minimal",
   "low",
@@ -40,48 +50,123 @@ const QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS = [
   "xhigh",
   "max",
 ] as const;
-const QWEN_TOKEN_PLAN_GLM_NO_MAX_THINKING_LEVEL_IDS = QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS.filter(
+const QWEN_TOKEN_PLAN_GLM_NO_MAX_THINKING_LEVEL_IDS = QWEN_THINKING_LEVEL_IDS.filter(
   (id) => id !== "max",
 );
 
-function resolveConfiguredQwenBaseUrl(
-  config: { models?: { providers?: Record<string, { baseUrl?: string } | undefined> } } | undefined,
-): string | undefined {
-  const providers = config?.models?.providers;
-  if (!providers) {
-    return undefined;
+const qwenPresetAppliers = createProviderConnectionPresetAppliers<[string]>({
+  primaryModelRef: QWEN_DEFAULT_MODEL_REF,
+  resolveParams: (_cfg, baseUrl) => {
+    const provider = buildQwenProvider({ baseUrl });
+    return {
+      providerId: "qwen",
+      api: provider.api ?? "openai-completions",
+      baseUrl,
+      catalogModels: provider.models,
+      aliases: [
+        ...provider.models.flatMap((model) => [`qwen/${model.id}`, `modelstudio/${model.id}`]),
+        { modelRef: QWEN_DEFAULT_MODEL_REF, alias: "Qwen" },
+      ],
+    };
+  },
+});
+
+const qwenTokenPlanPresetAppliers = createProviderConnectionPresetAppliers<[string]>({
+  primaryModelRef: QWEN_TOKEN_PLAN_DEFAULT_MODEL_REF,
+  resolveParams: (_cfg, baseUrl) => {
+    const provider = buildQwenTokenPlanProvider({ baseUrl });
+    return {
+      providerId: QWEN_TOKEN_PLAN_PROVIDER_ID,
+      api: provider.api ?? "openai-completions",
+      baseUrl,
+      catalogModels: provider.models,
+      aliases: [
+        ...provider.models.map((model) => `${QWEN_TOKEN_PLAN_PROVIDER_ID}/${model.id}`),
+        { modelRef: QWEN_TOKEN_PLAN_DEFAULT_MODEL_REF, alias: "Qwen Token Plan" },
+      ],
+    };
+  },
+});
+
+async function resolveQwenCatalog(
+  ctx: ProviderCatalogContext,
+  providerId: typeof PROVIDER_ID | typeof QWEN_TOKEN_PLAN_PROVIDER_ID,
+) {
+  const auth = ctx.resolveProviderApiKey(providerId);
+  if (!auth.apiKey) {
+    return null;
   }
-  for (const [providerId, provider] of Object.entries(providers)) {
-    const normalized = normalizeLowercaseStringOrEmpty(providerId);
-    if (normalized !== PROVIDER_ID && normalized !== LEGACY_PROVIDER_ID) {
-      continue;
-    }
-    const baseUrl = provider?.baseUrl?.trim();
-    if (baseUrl) {
-      return baseUrl;
-    }
-  }
-  return undefined;
+  const providers = ctx.config.models?.providers;
+  const baseUrl =
+    findNormalizedProviderValue(providers, providerId)?.baseUrl?.trim() ||
+    (providerId === PROVIDER_ID
+      ? findNormalizedProviderValue(providers, LEGACY_PROVIDER_ID)?.baseUrl?.trim()
+      : undefined);
+  const buildProvider = providerId === PROVIDER_ID ? buildQwenProvider : buildQwenTokenPlanProvider;
+  return await buildOpenAICompatibleLiveProviderCatalog({
+    discoveryMode: "strict",
+    providerId,
+    providerConfig: buildProvider({ baseUrl }),
+    apiKey: auth.apiKey,
+    discoveryApiKey: auth.discoveryApiKey,
+    profileId: auth.profileId,
+  });
 }
 
-function resolveConfiguredQwenTokenPlanBaseUrl(
-  config: { models?: { providers?: Record<string, { baseUrl?: string } | undefined> } } | undefined,
-): string | undefined {
-  const providers = config?.models?.providers;
-  if (!providers) {
-    return undefined;
-  }
-  for (const [providerId, provider] of Object.entries(providers)) {
-    const normalized = normalizeLowercaseStringOrEmpty(providerId);
-    if (normalized !== QWEN_TOKEN_PLAN_PROVIDER_ID) {
-      continue;
-    }
-    const baseUrl = provider?.baseUrl?.trim();
-    if (baseUrl) {
-      return baseUrl;
-    }
-  }
-  return undefined;
+function createQwenAuthMethod(
+  plan: "standard" | "coding",
+  region: "global" | "cn",
+): SingleProviderPluginApiKeyAuthOptions {
+  const isStandard = plan === "standard";
+  const isCn = region === "cn";
+  const regionLabel = isCn ? "China" : "Global/Intl";
+  const planLabel = isStandard ? "Standard" : "Coding Plan";
+  const host = isStandard
+    ? isCn
+      ? "dashscope.aliyuncs.com"
+      : "dashscope-intl.aliyuncs.com"
+    : isCn
+      ? "coding.dashscope.aliyuncs.com"
+      : "coding-intl.dashscope.aliyuncs.com";
+  const standardKey = isStandard ? "Standard" : "";
+  const standardFlag = isStandard ? "standard-" : "";
+  return {
+    methodId: `${standardFlag}api-key${isCn ? "-cn" : ""}`,
+    label: `${planLabel} API Key for ${regionLabel} (${isStandard ? "pay-as-you-go" : "subscription"})`,
+    hint: `Endpoint: ${host}`,
+    optionKey: `modelstudio${standardKey}ApiKey${isCn ? "Cn" : ""}`,
+    flagName: `--modelstudio-${standardFlag}api-key${isCn ? "-cn" : ""}`,
+    envVar: "QWEN_API_KEY",
+    promptMessage: isStandard
+      ? `Enter Qwen Cloud API key (${regionLabel} standard endpoint)`
+      : `Enter Qwen Cloud Coding Plan API key (${regionLabel})`,
+    defaultModel: QWEN_DEFAULT_MODEL_REF,
+    applyConfig: (cfg) =>
+      qwenPresetAppliers.applyConfig(
+        cfg,
+        isStandard
+          ? isCn
+            ? QWEN_STANDARD_CN_BASE_URL
+            : QWEN_STANDARD_GLOBAL_BASE_URL
+          : isCn
+            ? QWEN_CN_BASE_URL
+            : QWEN_GLOBAL_BASE_URL,
+      ),
+    noteMessage: [
+      "Manage API keys: https://home.qwencloud.com/api-keys",
+      "Docs: https://docs.qwencloud.com/",
+      `Endpoint: ${host}${isStandard ? "/compatible-mode/v1" : ""}`,
+      isStandard
+        ? "Models: qwen3.8-max, qwen3.8-flash, qwen3.7-plus, and other discovered models."
+        : "Models: qwen3.5-plus, glm-5, kimi-k2.5, MiniMax-M2.5, etc.",
+    ].join("\n"),
+    noteTitle: `Qwen Cloud ${planLabel} (${regionLabel})`,
+    wizard: {
+      choiceHint: `Endpoint: ${host}`,
+      groupLabel: "Qwen Cloud",
+      groupHint: "Standard / Coding Plan (CN / Global) + multimodal roadmap",
+    },
+  };
 }
 
 function createQwenTokenPlanAuthMethod(region: "global" | "cn") {
@@ -100,7 +185,8 @@ function createQwenTokenPlanAuthMethod(region: "global" | "cn") {
     envVar: "QWEN_TOKEN_PLAN_API_KEY",
     promptMessage: `Enter Alibaba Qwen Token Plan API key (${regionLabel}, sk-sp-...)`,
     defaultModel: QWEN_TOKEN_PLAN_DEFAULT_MODEL_REF,
-    applyConfig: (cfg) => applyQwenTokenPlanConfig(cfg, region),
+    applyConfig: (cfg) =>
+      qwenTokenPlanPresetAppliers.applyConfig(cfg, resolveQwenTokenPlanBaseUrl(region)),
     wizard: {
       choiceId: isCn ? "qwen-token-plan-cn" : "qwen-token-plan",
       choiceLabel: `Qwen Token Plan (${regionLabel})`,
@@ -112,44 +198,78 @@ function createQwenTokenPlanAuthMethod(region: "global" | "cn") {
   });
 }
 
-function resolveQwenTokenPlanThinkingProfile(modelId: string) {
-  const qwenProfile = resolveQwenThinkingProfile(modelId);
+function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyContext) {
+  const { modelId, api } = ctx;
+  const requestedDefaultLevel =
+    api && api !== "openai-completions" ? undefined : ctx.modelProfileDefaultThinkingLevel;
+  const qwenProfile = resolveQwenThinkingProfile(ctx);
   if (qwenProfile) {
-    return qwenProfile;
+    const acceptsProfile =
+      modelId === "qwen3.8-flash" ||
+      ((modelId === "qwen4-max" || modelId === "qwen3.8-max") &&
+        ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+        (api == null || api === "openai-completions"));
+    return acceptsProfile && requestedDefaultLevel !== undefined
+      ? { ...qwenProfile, requestedDefaultLevel }
+      : qwenProfile;
   }
-  // Uncataloged exact refs remain selectable, so family predicates preserve their request controls.
   if (isQwenTokenPlanThinkingOnlyModelId(modelId)) {
+    const acceptsProfile =
+      ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+      ctx.agentRuntime === "openclaw" &&
+      api === "openai-completions" &&
+      requestedDefaultLevel === "low";
     return {
       levels: [{ id: "low" as const, label: "on" }],
       defaultLevel: "low" as const,
       preserveWhenCatalogReasoningFalse: true,
+      ...(acceptsProfile ? { requestedDefaultLevel } : {}),
     };
   }
   if (isQwenTokenPlanDeepSeekV4ModelId(modelId)) {
     return {
-      levels: QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS.map((id) => ({ id })),
+      levels: QWEN_THINKING_LEVEL_IDS.map((id) => ({ id })),
       defaultLevel: "high" as const,
+      ...(ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+      ctx.agentRuntime === "openclaw" &&
+      modelId === "deepseek-v4-pro" &&
+      requestedDefaultLevel !== undefined
+        ? { requestedDefaultLevel }
+        : {}),
     };
   }
   if (isQwenTokenPlanGlmModelId(modelId)) {
     const levels = supportsQwenTokenPlanGlmMaxThinking(modelId)
-      ? QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS
+      ? QWEN_THINKING_LEVEL_IDS
       : QWEN_TOKEN_PLAN_GLM_NO_MAX_THINKING_LEVEL_IDS;
     return {
       levels: levels.map((id) => ({ id })),
       defaultLevel: "high" as const,
+      ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     };
   }
   return undefined;
 }
 
-function resolveQwenThinkingProfile(modelId: string) {
-  return isQwen38ModelId(modelId)
-    ? {
-        levels: (["off", "low", "medium", "xhigh"] as const).map((id) => ({ id })),
-        defaultLevel: "xhigh" as const,
-      }
-    : undefined;
+function resolveQwenThinkingProfile(ctx: ProviderDefaultThinkingPolicyContext) {
+  const { modelId } = ctx;
+  const embedded =
+    ctx.agentRuntime === "openclaw" && (ctx.api == null || ctx.api === "openai-completions");
+  if (isQwen4MaxModelId(modelId)) {
+    return {
+      levels: QWEN_THINKING_LEVEL_IDS.map((id) => ({ id })),
+      defaultLevel:
+        (embedded ? resolveQwenDefault(ctx.provider, modelId) : undefined) ?? ("high" as const),
+    };
+  }
+  if (!isQwen38ModelId(modelId)) {
+    return undefined;
+  }
+  return {
+    levels: QWEN_38_THINKING_LEVEL_IDS.map((id) => ({ id })),
+    defaultLevel:
+      (embedded ? resolveQwenDefault(ctx.provider, modelId) : undefined) ?? ("xhigh" as const),
+  };
 }
 
 export default defineSingleProviderPluginEntry({
@@ -160,120 +280,27 @@ export default defineSingleProviderPluginEntry({
     label: "Qwen Cloud",
     docsPath: "/providers/qwen",
     aliases: ["modelstudio", "qwencloud"],
+    hookAliases: ["dashscope", "modelstudio-native"],
     auth: [
-      {
-        methodId: "standard-api-key-cn",
-        label: "Standard API Key for China (pay-as-you-go)",
-        hint: "Endpoint: dashscope.aliyuncs.com",
-        optionKey: "modelstudioStandardApiKeyCn",
-        flagName: "--modelstudio-standard-api-key-cn",
-        envVar: "QWEN_API_KEY",
-        promptMessage: "Enter Qwen Cloud API key (China standard endpoint)",
-        defaultModel: QWEN_DEFAULT_MODEL_REF,
-        applyConfig: (cfg) => applyQwenStandardConfigCn(cfg),
-        noteMessage: [
-          "Manage API keys: https://home.qwencloud.com/api-keys",
-          "Docs: https://docs.qwencloud.com/",
-          "Endpoint: dashscope.aliyuncs.com/compatible-mode/v1",
-          "Models: qwen3.8-max, qwen3.8-flash, qwen3.7-plus, and other discovered models.",
-        ].join("\n"),
-        noteTitle: "Qwen Cloud Standard (China)",
-        wizard: {
-          choiceHint: "Endpoint: dashscope.aliyuncs.com",
-          groupLabel: "Qwen Cloud",
-          groupHint: "Standard / Coding Plan (CN / Global) + multimodal roadmap",
-        },
-      },
-      {
-        methodId: "standard-api-key",
-        label: "Standard API Key for Global/Intl (pay-as-you-go)",
-        hint: "Endpoint: dashscope-intl.aliyuncs.com",
-        optionKey: "modelstudioStandardApiKey",
-        flagName: "--modelstudio-standard-api-key",
-        envVar: "QWEN_API_KEY",
-        promptMessage: "Enter Qwen Cloud API key (Global/Intl standard endpoint)",
-        defaultModel: QWEN_DEFAULT_MODEL_REF,
-        applyConfig: (cfg) => applyQwenStandardConfig(cfg),
-        noteMessage: [
-          "Manage API keys: https://home.qwencloud.com/api-keys",
-          "Docs: https://docs.qwencloud.com/",
-          "Endpoint: dashscope-intl.aliyuncs.com/compatible-mode/v1",
-          "Models: qwen3.8-max, qwen3.8-flash, qwen3.7-plus, and other discovered models.",
-        ].join("\n"),
-        noteTitle: "Qwen Cloud Standard (Global/Intl)",
-        wizard: {
-          choiceHint: "Endpoint: dashscope-intl.aliyuncs.com",
-          groupLabel: "Qwen Cloud",
-          groupHint: "Standard / Coding Plan (CN / Global) + multimodal roadmap",
-        },
-      },
-      {
-        methodId: "api-key-cn",
-        label: "Coding Plan API Key for China (subscription)",
-        hint: "Endpoint: coding.dashscope.aliyuncs.com",
-        optionKey: "modelstudioApiKeyCn",
-        flagName: "--modelstudio-api-key-cn",
-        envVar: "QWEN_API_KEY",
-        promptMessage: "Enter Qwen Cloud Coding Plan API key (China)",
-        defaultModel: QWEN_DEFAULT_MODEL_REF,
-        applyConfig: (cfg) => applyQwenConfigCn(cfg),
-        noteMessage: [
-          "Manage API keys: https://home.qwencloud.com/api-keys",
-          "Docs: https://docs.qwencloud.com/",
-          "Endpoint: coding.dashscope.aliyuncs.com",
-          "Models: qwen3.5-plus, glm-5, kimi-k2.5, MiniMax-M2.5, etc.",
-        ].join("\n"),
-        noteTitle: "Qwen Cloud Coding Plan (China)",
-        wizard: {
-          choiceHint: "Endpoint: coding.dashscope.aliyuncs.com",
-          groupLabel: "Qwen Cloud",
-          groupHint: "Standard / Coding Plan (CN / Global) + multimodal roadmap",
-        },
-      },
-      {
-        methodId: "api-key",
-        label: "Coding Plan API Key for Global/Intl (subscription)",
-        hint: "Endpoint: coding-intl.dashscope.aliyuncs.com",
-        optionKey: "modelstudioApiKey",
-        flagName: "--modelstudio-api-key",
-        envVar: "QWEN_API_KEY",
-        promptMessage: "Enter Qwen Cloud Coding Plan API key (Global/Intl)",
-        defaultModel: QWEN_DEFAULT_MODEL_REF,
-        applyConfig: (cfg) => applyQwenConfig(cfg),
-        noteMessage: [
-          "Manage API keys: https://home.qwencloud.com/api-keys",
-          "Docs: https://docs.qwencloud.com/",
-          "Endpoint: coding-intl.dashscope.aliyuncs.com",
-          "Models: qwen3.5-plus, glm-5, kimi-k2.5, MiniMax-M2.5, etc.",
-        ].join("\n"),
-        noteTitle: "Qwen Cloud Coding Plan (Global/Intl)",
-        wizard: {
-          choiceHint: "Endpoint: coding-intl.dashscope.aliyuncs.com",
-          groupLabel: "Qwen Cloud",
-          groupHint: "Standard / Coding Plan (CN / Global) + multimodal roadmap",
-        },
-      },
+      createQwenAuthMethod("standard", "cn"),
+      createQwenAuthMethod("standard", "global"),
+      createQwenAuthMethod("coding", "cn"),
+      createQwenAuthMethod("coding", "global"),
     ],
     catalog: {
-      run: async (ctx) => {
-        const auth = ctx.resolveProviderApiKey(PROVIDER_ID);
-        if (!auth.apiKey) {
-          return null;
-        }
-        const baseUrl = resolveConfiguredQwenBaseUrl(ctx.config) ?? QWEN_BASE_URL;
-        return await buildOpenAICompatibleLiveProviderCatalog({
-          discoveryMode: "strict",
-          providerId: PROVIDER_ID,
-          providerConfig: buildQwenProvider({ baseUrl }),
-          apiKey: auth.apiKey,
-          discoveryApiKey: auth.discoveryApiKey,
-          profileId: auth.profileId,
-        });
-      },
+      run: (ctx) => resolveQwenCatalog(ctx, PROVIDER_ID),
       staticRun: async () => ({ provider: buildQwenProvider() }),
     },
     wrapStreamFn: wrapQwenProviderStream,
-    resolveThinkingProfile: ({ modelId }) => resolveQwenThinkingProfile(modelId),
+    wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
+    classifyFailoverReason: classifyQwenFailoverReason,
+    resolveThinkingProfile: (ctx) => {
+      const profile = resolveQwenThinkingProfile(ctx);
+      const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+      return profile && requestedDefaultLevel !== undefined
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     normalizeConfig: ({ providerConfig }) => {
       if (!isQwenCodingPlanBaseUrl(providerConfig.baseUrl)) {
         return undefined;
@@ -293,21 +320,7 @@ export default defineSingleProviderPluginEntry({
       auth: [createQwenTokenPlanAuthMethod("global"), createQwenTokenPlanAuthMethod("cn")],
       catalog: {
         order: "simple",
-        run: async (ctx) => {
-          const auth = ctx.resolveProviderApiKey(QWEN_TOKEN_PLAN_PROVIDER_ID);
-          if (!auth.apiKey) {
-            return null;
-          }
-          const baseUrl = resolveConfiguredQwenTokenPlanBaseUrl(ctx.config);
-          return await buildOpenAICompatibleLiveProviderCatalog({
-            discoveryMode: "strict",
-            providerId: QWEN_TOKEN_PLAN_PROVIDER_ID,
-            providerConfig: buildQwenTokenPlanProvider({ baseUrl }),
-            apiKey: auth.apiKey,
-            discoveryApiKey: auth.discoveryApiKey,
-            profileId: auth.profileId,
-          });
-        },
+        run: (ctx) => resolveQwenCatalog(ctx, QWEN_TOKEN_PLAN_PROVIDER_ID),
       },
       staticCatalog: {
         order: "simple",
@@ -315,8 +328,53 @@ export default defineSingleProviderPluginEntry({
           provider: buildQwenTokenPlanProvider(),
         }),
       },
+      normalizeResolvedModel: ({ phase, provider, modelId, model }) => {
+        const { compat, params } = model;
+        if (
+          phase !== "configured" ||
+          provider !== QWEN_TOKEN_PLAN_PROVIDER_ID ||
+          model.provider !== provider ||
+          model.id !== modelId ||
+          (params?.canonicalModelId !== undefined && params.canonicalModelId !== modelId) ||
+          model.api !== "openai-completions" ||
+          !model.reasoning ||
+          model.thinkingLevelMap !== undefined ||
+          compat?.supportsReasoningEffort !== undefined ||
+          compat?.supportedReasoningEfforts !== undefined ||
+          compat?.reasoningEffortMap !== undefined ||
+          compat?.thinkingFormat !== undefined ||
+          compat?.thinkingLevels !== undefined ||
+          compat?.defaultThinkingLevel !== undefined ||
+          !["deepseek-v4-pro", "glm-5", "glm-5.1", "glm-5.2"].includes(modelId)
+        ) {
+          return undefined;
+        }
+        const deepSeek = isQwenTokenPlanDeepSeekV4ModelId(modelId);
+        return {
+          ...model,
+          thinkingLevelMap: {
+            xhigh: deepSeek ? "max" : "xhigh",
+            max: deepSeek || supportsQwenTokenPlanGlmMaxThinking(modelId) ? "max" : null,
+          },
+        };
+      },
       wrapStreamFn: wrapQwenProviderStream,
-      resolveThinkingProfile: ({ modelId }) => resolveQwenTokenPlanThinkingProfile(modelId),
+      wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
+      classifyFailoverReason: classifyQwenFailoverReason,
+      resolveThinkingProfile: resolveQwenTokenPlanThinkingProfile,
+      resolveModelProfileClasses: (ctx) => {
+        if (
+          ctx.provider !== QWEN_TOKEN_PLAN_PROVIDER_ID ||
+          ctx.runtime !== "embedded" ||
+          ctx.task !== "chat" ||
+          ctx.classes.includes("openclaw:gpt-5-prompt") ||
+          !isQwenTokenPlanThinkingOnlyModelId(ctx.modelId)
+        ) {
+          return undefined;
+        }
+        const classId = "openclaw:qwen-token-plan-thinking-only";
+        return ctx.classes.includes(classId) ? ctx.classes : [...ctx.classes, classId];
+      },
     });
     api.registerProvider({
       id: QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID,
@@ -324,8 +382,31 @@ export default defineSingleProviderPluginEntry({
       docsPath: "/providers/qwen",
       auth: [],
       wrapStreamFn: wrapQwenProviderStream,
+      wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
+      classifyFailoverReason: classifyQwenFailoverReason,
     });
-    api.registerMediaUnderstandingProvider(buildQwenMediaUnderstandingProvider());
+    api.registerMediaUnderstandingProvider({
+      id: "qwen",
+      capabilities: ["image", "video"],
+      defaultModels: {
+        image: DEFAULT_QWEN_MEDIA_MODEL,
+        video: DEFAULT_QWEN_MEDIA_MODEL,
+      },
+      autoPriority: {
+        video: 15,
+      },
+      describeImage: undefined,
+      describeImages: undefined,
+      describeVideo: (params) =>
+        describeOpenAiCompatibleVideo({
+          ...params,
+          defaultBaseUrl: QWEN_STANDARD_GLOBAL_BASE_URL,
+          defaultModel: DEFAULT_QWEN_MEDIA_MODEL,
+          defaultPrompt: DEFAULT_QWEN_VIDEO_PROMPT,
+          provider: "qwen",
+          providerLabel: "Qwen",
+        }),
+    });
     api.registerVideoGenerationProvider(qwenVideoGenerationProvider);
   },
 });

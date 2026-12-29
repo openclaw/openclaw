@@ -1,87 +1,87 @@
-// OpenAI Responses tool helpers convert runtime tools to Responses API schemas.
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { FunctionTool } from "openai/resources/responses/responses.js";
-import { getAiTransportHost } from "../host.js";
-import { resolveOpenAIStrictToolFlagWithDiagnostics } from "../transports/openai-transport-params.js";
+import { detectOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { Model, Tool } from "../types.js";
 import { sortPromptCacheToolsByName } from "../utils/prompt-cache-stability.js";
-import { projectOpenAITools, type OpenAIToolProjection } from "./openai-tool-projection.js";
-import {
-  normalizeOpenAIStrictToolParameters,
-  resolveOpenAIProjectedToolsStrictToolFlag,
-} from "./openai-tool-schema.js";
+import { extractToolSchemaModelCompat } from "./agent-tools-parameter-schema.js";
+import { prepareOpenAIFunctionTool } from "./openai-function-tool.js";
+import { prepareOpenAITools } from "./openai-tool-projection.js";
+import { prepareOpenAIToolParameterNormalizer } from "./openai-tool-schema.js";
+import { withPreparedToolSchemaNormalization } from "./tool-schema-normalization-cache.js";
 
-/** Options for converting internal tool schemas to OpenAI Responses function tools. */
 interface ConvertResponsesToolsOptions {
-  strict?: boolean | null;
+  strict?: false;
   model?: Model;
-  supportsStrictMode?: boolean;
+  mutableParameters?: boolean;
 }
 
-type OpenAIToolSchemaCompat = Parameters<typeof normalizeOpenAIStrictToolParameters>[2];
-type ResponsesFunctionTool = {
-  type: "function";
-  name: string;
-  description?: string;
-  parameters: Record<string, unknown>;
-  strict?: boolean | null;
-};
-
-/** Projects direct provider descriptors before resolving their strict policy. */
 export function convertResponsesToolPayload(
   tools: Tool[],
   options?: ConvertResponsesToolsOptions,
 ): FunctionTool[] {
-  const projection = projectOpenAITools(tools);
-  return convertProjectedResponsesTools(
-    projection,
+  const prepared = prepareOpenAITools(tools);
+  return convertPreparedResponsesTools(
+    prepared,
     resolveResponsesStrictToolSetting(options),
     options?.model,
+    options?.mutableParameters,
   );
 }
 
-/** Uses caller-prepared facts without rereading descriptors or resolving host policy again. */
-export function convertProjectedResponsesTools(
-  projection: OpenAIToolProjection,
-  strictSetting: boolean | null | undefined,
+export function prepareResponsesTools(tools: Tool[], model?: Model, mutableParameters?: boolean) {
+  const prepared = prepareOpenAITools(tools);
+  return {
+    projection: prepared.projection,
+    tools: convertPreparedResponsesTools(
+      prepared,
+      resolveResponsesStrictToolSetting({ model }),
+      model,
+      mutableParameters,
+    ),
+  };
+}
+
+function convertPreparedResponsesTools(
+  prepared: ReturnType<typeof prepareOpenAITools>,
+  strict: false | undefined,
   model?: Model,
+  mutableParameters?: boolean,
 ): FunctionTool[] {
-  const strict = model
-    ? resolveOpenAIStrictToolFlagWithDiagnostics(projection, strictSetting, {
-        transport: "responses",
-        model,
-      })
-    : resolveOpenAIProjectedToolsStrictToolFlag(projection, strictSetting);
-  // Sort tools before request construction so prompt-cache bytes stay deterministic.
-  return sortPromptCacheToolsByName(projection.tools).map((tool) => {
-    const result: ResponsesFunctionTool = {
-      type: "function",
-      name: tool.name,
-      description: tool.description,
-      parameters: normalizeOpenAIStrictToolParameters(
-        tool.parameters,
-        strict === true,
-        model?.compat as OpenAIToolSchemaCompat,
-      ),
-    };
-    if (strict !== undefined) {
-      result.strict = strict;
-    }
-    // Compatible endpoints can require strict to be absent; the SDK declares it required.
-    return result as FunctionTool;
-  });
+  const { projection, schemas } = prepared;
+  const normalizeParameters = prepareOpenAIToolParameterNormalizer(
+    extractToolSchemaModelCompat({ compat: model?.compat }),
+  );
+  return withPreparedToolSchemaNormalization(schemas, () =>
+    sortPromptCacheToolsByName(projection.tools).map((tool) => {
+      const result = prepareOpenAIFunctionTool(
+        tool.name,
+        tool.description,
+        normalizeParameters(tool.parameters),
+        strict,
+        mutableParameters,
+      ).responses;
+      return result as FunctionTool;
+    }),
+  );
 }
 
 function resolveResponsesStrictToolSetting(
   options: ConvertResponsesToolsOptions | undefined,
-): boolean | null | undefined {
+): false | undefined {
   if (options?.strict !== undefined) {
     return options.strict;
   }
-  if (options?.model) {
-    return getAiTransportHost().resolveOpenAIStrictToolSetting(options.model, {
-      transport: "stream",
-      supportsStrictMode: options.supportsStrictMode,
-    });
+  const model = options?.model;
+  if (!model) {
+    return false;
   }
-  return false;
+  const compat = model.compat;
+  if (compat && "supportsStrictMode" in compat && compat.supportsStrictMode !== undefined) {
+    return compat.supportsStrictMode ? false : undefined;
+  }
+  const { defaults, route } = detectOpenAICompletionsCompat(model);
+  return defaults.supportsStrictMode ||
+    (resolveOpenAIThinkingApi(model.api) === "openai-responses" && route.customOrLocal)
+    ? false
+    : undefined;
 }

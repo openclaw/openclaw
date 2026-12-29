@@ -1,5 +1,9 @@
-import { expectDefined, isRecord } from "@openclaw/normalization-core";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import type { ChatSplitColumn, ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
+
+export const CHAT_SPLIT_NARROW_QUERY = "(max-width: 1099px)";
 
 export function normalizeSplitLayoutWeights(weights: number[]): number[] {
   const total = weights.reduce((sum, weight) => sum + weight, 0);
@@ -23,17 +27,12 @@ function readWeights(value: unknown, length: number): number[] {
 }
 
 function uniqueId(value: unknown, used: Set<string>, next: () => string): string {
-  const candidate = typeof value === "string" ? value.trim() : "";
-  if (candidate && !used.has(candidate)) {
-    used.add(candidate);
-    return candidate;
+  let candidate = typeof value === "string" ? value.trim() : "";
+  while (!candidate || used.has(candidate)) {
+    candidate = next();
   }
-  let generated = next();
-  while (used.has(generated)) {
-    generated = next();
-  }
-  used.add(generated);
-  return generated;
+  used.add(candidate);
+  return candidate;
 }
 
 export function normalizeChatSplitLayout(value: unknown): ChatSplitLayout | undefined {
@@ -109,7 +108,7 @@ export function normalizeChatSplitLayout(value: unknown): ChatSplitLayout | unde
     ),
   );
   const allPanes = columns.flatMap((column) => column.panes);
-  if (allPanes.length < 2) {
+  if (allPanes.length < 2 && !isUiGlobalSessionKey(allPanes[0]?.sessionKey)) {
     return undefined;
   }
   const requestedActivePaneId =

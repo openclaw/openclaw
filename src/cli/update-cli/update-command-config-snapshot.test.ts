@@ -22,7 +22,6 @@ describe("update config snapshot isolation", () => {
           `const { runUpdateSnapshotIsolationProof } = await import(${JSON.stringify(support.href)});
            await runUpdateSnapshotIsolationProof(${JSON.stringify(root)}, ${JSON.stringify(selection)});`,
         ],
-        // No inherited OpenClaw selectors, credentials, NODE_OPTIONS, or fast-test shortcuts.
         env: {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
@@ -35,6 +34,7 @@ describe("update config snapshot isolation", () => {
           TMP: root,
           TEMP: root,
           TSX_DISABLE_CACHE: "1",
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
           ESBUILD_WORKER_THREADS: "0",
         },
       });

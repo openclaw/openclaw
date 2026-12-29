@@ -1,5 +1,5 @@
 ---
-summary: "How ask_user pauses an agent turn for a structured human decision"
+summary: "Pause for a human decision or a required manual step without losing the task"
 read_when:
   - You want an agent to ask the user a structured question
   - You are answering or debugging an ask_user prompt
@@ -7,105 +7,105 @@ read_when:
 title: "Ask user"
 ---
 
-`ask_user` lets the agent ask the human one to three structured questions and
-wait for the answers. It is for decisions that genuinely belong to the user,
-not routine confirmation or information the agent can derive from the request,
-code, or a sensible default.
+`ask_user` lets the agent ask you one to three questions and wait for the answer. It is for
+decisions that are yours to make, or for a step only you can do, such as a browser sign-in.
 
-The tool is available only in the main session. Subagents and other non-primary
-runs do not receive it.
+| Surface                                                        | How the agent asks               |
+| -------------------------------------------------------------- | -------------------------------- |
+| Control UI, WebChat, TUI, and the iOS, macOS, and Android apps | Question panel or card           |
+| Discord, Slack, Telegram                                       | Native buttons or text           |
+| ACP bridge, iMessage, Mattermost, Signal, WhatsApp, others     | Ordinary text, without this tool |
+
+Hidden subagents and ACP sessions do not have the tool. You can deny it with the normal tool
+policy.
+
+<Warning>
+Never answer `ask_user` with a password or API key. For credentials, the agent uses the
+[`secrets` tool](/tools/secrets), which keeps the value out of the chat and the model.
+</Warning>
 
 ## Answer a question
 
-You can answer from any supported conversation surface:
+- **Control UI:** a panel opens above the message box. Press a number key to choose, and Ctrl+Enter (Cmd+Enter on macOS) to continue. **Other** takes your own answer. You can collapse the panel without canceling the question.
+- **TUI:** use the arrow or number keys, **Other…**, or **Skip**. Press Esc to return to the message box, then `/question` to reopen the question.
+- **iOS, macOS, and Android:** questions appear as cards in the chat.
+- **Telegram, Discord, and Slack:** one question that takes one choice has buttons. For several questions, or a question that takes several choices, reply in text.
+- **Text reply on a channel:** send a number, an option label (you can leave out `(Recommended)`), or your own answer. Separate several choices with commas. If any part is not one of the options, nothing is selected and the agent reads your whole message as your own answer. This works only if you have the same permissions as the person who started the run.
 
-- The web Control UI docks a question panel directly above the composer. For
-  multi-question prompts, the panel shows one question at a time and advances
-  through a short stepper. After resolution, the panel closes and the chat
-  keeps only a compact answer summary.
-- The TUI shows a question prompt in both Gateway and local modes. Use arrow
-  keys or number keys to choose an option, **Other…** to type an answer, or
-  **Skip**. Multi-select prompts let you toggle choices before confirming;
-  multi-question prompts advance one question at a time. Press Esc to return
-  to the composer without answering, then `/question` to reopen the prompt.
-- Telegram renders each choice as a full-width native button for one
-  single-select question. **Other…** switches to Telegram's reply input without
-  resolving the question.
-- Discord, Slack, and Mattermost render native buttons for a single-choice,
-  single-question prompt. Mattermost retires its prompt on the tap it accepts;
-  a question that ends elsewhere leaves the buttons in place until someone taps
-  one and is told it was already answered.
-- For a question created by an active OpenClaw run, a plain-text reply works on
-  any channel when your current permissions match the creator's. Reply with a
-  number, an option label, or your own answer. For multi-select questions,
-  separate choices with commas.
+**Skip** declines the whole prompt. An answer never gives the agent more permissions.
 
-Questions from a standalone [attached MCP client](/cli/attach) do not carry an
-OpenClaw run's creator binding. Answer those using the question controls in the
-Control UI, TUI, or native app, not an ordinary channel message.
+In the Control UI, questions from a child session also appear in the parent chat, marked
+**Asked by**. You can answer in either place. A reply in the main message box can answer a
+single question; with several questions, the agent reads it as a new instruction.
 
-OpenClaw always enables a free-text **Other** answer. The agent must not add an
-`Other` option to the authored option list.
+### Who can answer
 
-Never answer `ask_user` with a credential. When the agent needs an API key it
-uses the [`secrets` tool](/tools/secrets), whose masked prompt stores the value
-without it entering the chat, the transcript, or the model's context.
+- With `messages.queue.allowCollaborativeSteering: false`, only the person who started a channel turn can use its buttons.
+- Guests with `operator.sessions.write` can answer ordinary questions in sessions they created. They cannot see questions in other people's sessions, and secret or administrative questions need privileged access.
+- Answer questions from an [attached MCP client](/cli/attach) in the Control UI, TUI, or a native app, not in a channel message.
 
-## Platform behavior
+## Required manual steps
 
-Answers work on every supported conversation surface. The web Control UI and
-TUI show one question at a time; collapsing the prompt restores the composer
-with a slim pending-question indicator. The TUI's `/question` command reopens
-it, and a plain reply still answers an eligible pending question. iOS, macOS, and Android show
-inline cards; multiple questions stay stacked as an intentional touch-friendly
-idiom. The TUI keeps a compact resolution notice in the chat; other platforms
-keep the question-to-answer summary without timed eviction. **Skip** is
-available everywhere and declines the entire prompt.
+For a step only you can do, the panel shows the reason, the instructions, and sometimes
+**Open link** or **Open desktop**. Do the step, then choose:
 
-Multi-question and multi-select prompts degrade to readable text on messaging
-channels. The Control UI and TUI keep the full structured stepper. The TUI shows
-the time remaining, dismisses expired prompts, and restores pending questions
-for the selected session after reconnecting or switching sessions. Local mode
-keeps questions in the running process; they do not survive exiting the TUI.
+| Choice               | Result                                                               |
+| -------------------- | -------------------------------------------------------------------- |
+| **Ready to recheck** | The agent checks that the step worked, then continues.               |
+| **Skip**             | Work that needs the step stays blocked. The agent can do other work. |
+| **Stop this task**   | Ends the task.                                                       |
+
+Opening the link or desktop does not complete the step. A new message replaces the request
+without completing it. If the Gateway restarts, the step stays unfinished.
+
+**Open desktop** shows the desktop view-only. Use **Take control** to do the step. The desktop
+source must already be enabled; see
+[native desktop presentation](/tools/screen#native-desktop-presentation).
+
+<a id="platform-behavior" />
+
+## Async questions
+
+Codex can ask a question and keep working. It appears in the same Control UI panel without
+taking keyboard focus. Use the arrows to switch between questions; your drafts are kept.
+
+- Your answer is sent as an ordinary chat message.
+- **Skip** removes the question without answering.
+- After a later run completes successfully, the question moves into the chat as **No longer pending**. Choose **Answer** to reopen it.
+- If delivery fails, **Retry answer** sends the same message again. **Discard** removes it and reopens your draft.
 
 ## Timeout and no answer
 
-The default timeout is 900 seconds. `timeoutSeconds` is clamped to the range
-30 through 3600 seconds. This is a maximum human wait, subject to earlier agent
-run cancellation or the overall run timeout. A pending question does not extend
-an explicit run budget.
-
-If the question expires or is cancelled before an answer arrives, the tool
-returns `status: "no_answer"`. The agent then continues with its best judgment.
-An aborted agent run cancels its pending Gateway question.
-
-Gateway question records include the optional originating `runId`. Clients can
-use it to keep the prompt and its terminal answer summary with the correct agent
-turn, including after reconnecting and recovering the question with
-`question.list` or `question.get`.
+The default timeout is 900 seconds. The wait can end earlier if the run stops or reaches its
+own time limit. When an ordinary question expires or is canceled, the agent gets
+`status: "no_answer"` and continues with its best judgment.
 
 ## Tool schema
 
 ```ts
 {
-  questions: Array<{
+  questions?: Array<{
     id: string; // unique snake_case answer key
     header: string; // short label; truncated to 12 characters
-    question: string; // one sentence
+    question: string; // actual question only; supports Markdown
     options: Array<{
       label: string;
       description?: string;
     }>; // 2-4 options
     multiSelect?: boolean;
   }>; // 1-3 questions
+  requiredAction?: { // use instead of questions
+    reason: string; // specific observed blocker
+    instructions: string; // supported human-only step
+    url?: string; // verified HTTP(S), no embedded credentials
+  };
   timeoutSeconds?: number; // integer; default 900, clamped to 30-3600
 }
 ```
 
-With `multiSelect: true`, the user can choose more than one option. Answer
-values are returned as an array for every question.
+The user can always type a free-text answer, so do not add an `Other` option.
 
-Example answered result:
+An answered result. `answers.answers` maps each question `id` to an array of values:
 
 ```json
 {
@@ -118,22 +118,42 @@ Example answered result:
 }
 ```
 
-The outer `answers` is the protocol's `QuestionAnswers` envelope; its inner
-`answers` map is keyed by `questionId`, with an array of selected values per
-question.
+| `status`            | Meaning                                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `answered`          | The user answered.                                                                                                                           |
+| `no_answer`         | An ordinary question expired or was canceled.                                                                                                |
+| `ready_to_verify`   | The user reports that a manual step is done. This is not proof.                                                                              |
+| `action_unresolved` | A manual step was not done. `nextAction` says what to do. `reason` is `declined` (**Stop this task**), `cancelled` (**Skip**), or `expired`. |
+
+### Desktop steps
+
+For a step on a desktop the agent already observed with `computer`, `requiredAction` also takes
+`desktop.source`:
+
+- Gateway host: `{ kind: "host" }`
+- Paired node: `{ kind: "node", nodeId }`
+- Cloud desktop: `{ kind: "environment", environmentId }`, attached to this task
+
+After `ready_to_verify`, the agent calls `computer` with `action: "take_control"` on the same
+desktop: `target: "gateway"`, `target: "node"` with `node`, or `environmentId`.
+
+### Gateway clients
+
+Question records include the optional `runId` of the run that asked. Use `question.list` or
+`question.get` to restore questions after reconnecting. Clients that advertise
+`question-form-message` get an MCP form's explanation in the `message` field; others get it at
+the start of each question's text.
 
 ## Model guidance
 
-The model-facing contract tells the agent to:
+- Ask only when the answer or action must come from the user. Otherwise use a sensible default.
+- Ask one question at a time, unless the answers are needed together.
+- Put the recommended option first and add `(Recommended)` to its label.
+- Put background and progress in a normal message before the call, not in the question.
+- Use `requiredAction` only for a step the user can complete while the run waits. Verify the result before you continue. Do not use it for approvals.
 
-- ask only when blocked on a genuinely user-owned decision;
-- ask exactly one question per call unless several answers must be submitted
-  together, because one-question prompts can use native messaging controls;
-- put every selectable choice in `options`, never only in question prose;
-- use `multiSelect` only when several choices can be selected at once;
-- put the recommended option first and suffix its label with `(Recommended)`;
-- omit an authored `Other` option because free text is added automatically;
-- continue with best judgment after `no_answer`.
+## Related
 
-The agent should not use `ask_user` to ask whether it may proceed or to confirm
-its own plan.
+- [Secrets](/tools/secrets) — the credential-safe path when the answer is a secret
+- [Control UI](/web/control-ui) — where the docked answer panel appears
+- [Tools overview](/tools) — the rest of the built-in tool surface

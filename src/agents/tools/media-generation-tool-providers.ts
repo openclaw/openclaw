@@ -1,4 +1,3 @@
-/** Captures a prepared media source through preflight and accepted task work. */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { acquirePluginCapabilityProviders } from "../../plugins/capability-provider-acquisition.js";
 import type { CapabilityProviderFor } from "../../plugins/capability-provider-runtime.js";
@@ -13,19 +12,7 @@ type MediaProviderKey =
   | "videoGenerationProviders";
 type MediaProviderOptions = { cfg: OpenClawConfig; prepared?: PreparedModelRuntimeSnapshot };
 
-export function acquireImageGenerationToolProviders(params: MediaProviderOptions) {
-  return acquireMediaGenerationToolProviders("imageGenerationProviders", params);
-}
-
-export function acquireMusicGenerationToolProviders(params: MediaProviderOptions) {
-  return acquireMediaGenerationToolProviders("musicGenerationProviders", params);
-}
-
-export function acquireVideoGenerationToolProviders(params: MediaProviderOptions) {
-  return acquireMediaGenerationToolProviders("videoGenerationProviders", params);
-}
-
-async function acquireMediaGenerationToolProviders<K extends MediaProviderKey>(
+export async function acquireMediaGenerationToolProviders<K extends MediaProviderKey>(
   key: K,
   params: MediaProviderOptions,
 ) {
@@ -54,8 +41,6 @@ async function acquireMediaGenerationToolProviders<K extends MediaProviderKey>(
       try {
         await work.runWhenIdle(async () => {
           const errors: unknown[] = [];
-          // A copied prepared registry can contribute callbacks without a second physical claim.
-          // Drain the cold view's work before surrendering its original prepared source.
           for (const owner of [cold, captured]) {
             try {
               await owner?.release();

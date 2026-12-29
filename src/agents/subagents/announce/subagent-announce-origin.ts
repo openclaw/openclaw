@@ -1,27 +1,27 @@
-/**
- * Subagent announcement origin resolver.
- *
- * Merges requester and session delivery context while avoiding stale thread ids after retargeting.
- */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { resolveInboundConversationResolution } from "../../../channels/conversation-resolution.js";
 import { getLoadedChannelPluginForRead } from "../../../channels/plugins/registry-loaded.js";
 import type { ChannelId } from "../../../channels/plugins/types.public.js";
 import { deliveryContextFromConversation } from "../../../channels/route-projection.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveBoundDeliveryDestination } from "../../../infra/outbound/bound-delivery-router.js";
 import {
   stripOutboundTargetKindPrefix,
   stripTargetProviderPrefix,
 } from "../../../infra/outbound/channel-target-prefix.js";
+import { resolveConversationIdFromTargets } from "../../../infra/outbound/conversation-id.js";
 import type { ConversationRef } from "../../../infra/outbound/session-binding-service.js";
-import type { SessionDeliveryRoute } from "../../../infra/session-delivery-queue-storage.js";
+import type { SessionDeliveryRoute } from "../../../infra/session-delivery-queue.records.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
+import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { normalizeAccountId } from "../../../routing/session-key.js";
 import { deriveSessionChatTypeFromKey } from "../../../sessions/session-chat-type-shared.js";
+import { deliveryContextFromSession } from "../../../utils/delivery-context.read.js";
 import {
-  deliveryContextFromSession,
   mergeDeliveryContext,
   normalizeDeliveryContext,
 } from "../../../utils/delivery-context.shared.js";
@@ -34,22 +34,18 @@ import {
   normalizeMessageChannel,
 } from "../../../utils/message-channel.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
-import {
-  createBoundDeliveryRouter,
-  getGlobalHookRunner,
-  resolveConversationIdFromTargets,
-} from "./subagent-announce-delivery.runtime.js";
+
 export type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 
 function normalizeAnnounceRouteTarget(
   context?: DeliveryContext,
   fallbackChannel?: string,
 ): { id: string; threadId?: string } | undefined {
-  const rawTo = normalizeOptionalString(context?.to);
+  const rawTo = context?.to;
   if (!rawTo) {
     return undefined;
   }
-  const channel = normalizeOptionalString(context?.channel ?? fallbackChannel);
+  const channel = context.channel ?? fallbackChannel;
   const messaging = channel
     ? getLoadedChannelPluginForRead(channel as ChannelId)?.messaging
     : undefined;
@@ -60,7 +56,6 @@ function normalizeAnnounceRouteTarget(
     ]);
   const target = stripPrefixes(rawTo);
   const normalized = messaging?.normalizeTarget?.(target) ?? target;
-  // Target normalizers can add prefixes; conversation IDs use the unqualified domain.
   const rawId = stripPrefixes(normalized);
   if (!rawId) {
     return undefined;
@@ -89,7 +84,7 @@ function shouldStripThreadFromAnnounceFallback(
   }
   const requesterTarget = normalizeAnnounceRouteTarget(
     normalizedRequester,
-    normalizedEntry?.channel,
+    normalizedEntry.channel,
   );
   const entryTarget = normalizeAnnounceRouteTarget(normalizedEntry, normalizedRequester.channel);
   if (requesterTarget && entryTarget) {
@@ -112,29 +107,18 @@ function mergeAnnounceDeliveryContext(
     normalizedFallback &&
     shouldStripThreadFromAnnounceFallback(normalizedPrimary, normalizedFallback)
   ) {
-    // A stored thread only applies to the same normalized route target.
     const { threadId: _ignore, ...rest } = normalizedFallback;
     return mergeDeliveryContext(normalizedPrimary, rest);
   }
   return mergeDeliveryContext(normalizedPrimary, normalizedFallback);
 }
 
-/** Resolve the delivery origin for a subagent completion announcement. */
 export function resolveAnnounceOrigin(
   entry?: Pick<SessionEntry, "delivery">,
   requesterOrigin?: DeliveryContext,
 ): DeliveryContext | undefined {
   const normalizedRequester = normalizeDeliveryContext(requesterOrigin);
   const normalizedEntry = deliveryContextFromSession(entry);
-  if (normalizedRequester?.channel && isInternalMessageChannel(normalizedRequester.channel)) {
-    return mergeDeliveryContext(
-      {
-        accountId: normalizedRequester.accountId,
-        threadId: normalizedRequester.threadId,
-      },
-      normalizedEntry,
-    );
-  }
   return mergeAnnounceDeliveryContext(normalizedRequester, normalizedEntry);
 }
 
@@ -142,38 +126,74 @@ function resolveBoundConversationOrigin(params: {
   bindingConversation: ConversationRef & { parentConversationId?: string };
   requesterConversation?: ConversationRef;
   requesterOrigin?: DeliveryContext;
-}): DeliveryContext {
+}) {
   const conversation = params.bindingConversation;
   const conversationId = conversation.conversationId?.trim() ?? "";
   const parentConversationId = conversation.parentConversationId?.trim() ?? "";
-  const requesterConversationId = params.requesterConversation?.conversationId?.trim() ?? "";
+  const requesterConversationId = params.requesterConversation?.conversationId.trim() ?? "";
   const requesterTo = params.requesterOrigin?.to?.trim();
   const boundTarget = deliveryContextFromConversation(conversation);
   const inferredThreadId =
     boundTarget?.threadId ??
     (parentConversationId && parentConversationId !== conversationId ? conversationId : undefined);
-  if (
-    requesterTo &&
-    conversationId &&
-    requesterConversationId &&
-    conversationId === requesterConversationId
-  ) {
-    return {
+  return mergeAnnounceDeliveryContext(
+    {
       channel: conversation.channel,
       accountId: conversation.accountId,
-      to: requesterTo,
+      to:
+        requesterTo && conversationId && conversationId === requesterConversationId
+          ? requesterTo
+          : boundTarget?.to,
       threadId: inferredThreadId,
-    };
-  }
-  return {
-    channel: conversation.channel,
-    accountId: conversation.accountId,
-    to: boundTarget?.to,
-    threadId: inferredThreadId,
-  };
+    },
+    params.requesterOrigin,
+  );
 }
 
-/** Resolve the bound or hook-provided external origin for a completed subagent. */
+function resolveAnnounceConversation(
+  requesterOrigin?: DeliveryContext,
+): ConversationRef | undefined {
+  const channel = requesterOrigin?.channel;
+  const to = requesterOrigin?.to;
+  const accountId = normalizeAccountId(requesterOrigin?.accountId);
+  const conversationId =
+    stringifyRouteThreadId(requesterOrigin?.threadId) ||
+    resolveConversationIdFromTargets([to]) ||
+    "";
+  return channel && conversationId ? { channel, accountId, conversationId } : undefined;
+}
+
+export async function resolveBoundCompletionOrigin(
+  targetSessionKeys: readonly string[],
+  requesterOrigin?: DeliveryContext,
+  options?: { requireExactMatch: true; cfg: OpenClawConfig },
+) {
+  const requesterConversation = options?.requireExactMatch
+    ? resolveInboundConversationResolution({ cfg: options.cfg, ...requesterOrigin })
+    : resolveAnnounceConversation(requesterOrigin);
+  if (!requesterConversation) {
+    return undefined;
+  }
+  for (const targetSessionKey of targetSessionKeys) {
+    const binding = await resolveBoundDeliveryDestination({
+      targetSessionKey,
+      requester: requesterConversation,
+    });
+    if (
+      binding &&
+      (!options?.requireExactMatch ||
+        binding.conversation.conversationId === requesterConversation.conversationId)
+    ) {
+      return resolveBoundConversationOrigin({
+        bindingConversation: binding.conversation,
+        requesterConversation,
+        requesterOrigin,
+      });
+    }
+  }
+  return undefined;
+}
+
 export async function resolveSubagentCompletionOrigin(params: {
   childSessionKey: string;
   requesterSessionKey: string;
@@ -183,37 +203,13 @@ export async function resolveSubagentCompletionOrigin(params: {
   expectsCompletionMessage: boolean;
 }): Promise<DeliveryContext | undefined> {
   const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
-  const channel = normalizeOptionalLowercaseString(requesterOrigin?.channel);
-  const to = requesterOrigin?.to?.trim();
-  const accountId = normalizeAccountId(requesterOrigin?.accountId);
-  const threadId =
-    requesterOrigin?.threadId != null && requesterOrigin.threadId !== ""
-      ? requesterOrigin.threadId
-      : undefined;
-  const conversationId =
-    stringifyRouteThreadId(threadId) || resolveConversationIdFromTargets({ targets: [to] }) || "";
-  const requesterConversation: ConversationRef | undefined =
-    channel && conversationId ? { channel, accountId, conversationId } : undefined;
-  const router = createBoundDeliveryRouter();
-  for (const targetSessionKey of [params.requesterSessionKey, params.childSessionKey]) {
-    const route = router.resolveDestination({
-      eventKind: "task_completion",
-      targetSessionKey,
-      requester: requesterConversation,
-      failClosed: true,
-    });
-    if (route.mode === "bound" && route.binding) {
-      return mergeAnnounceDeliveryContext(
-        resolveBoundConversationOrigin({
-          bindingConversation: route.binding.conversation,
-          requesterConversation,
-          requesterOrigin,
-        }),
-        requesterOrigin,
-      );
-    }
+  const boundOrigin = await resolveBoundCompletionOrigin(
+    [params.requesterSessionKey, params.childSessionKey],
+    requesterOrigin,
+  );
+  if (boundOrigin) {
+    return boundOrigin;
   }
-
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("subagent_delivery_target")) {
     return requesterOrigin;
@@ -245,18 +241,13 @@ export async function resolveSubagentCompletionOrigin(params: {
 
 function stripNonDeliverableChannel(context?: DeliveryContext): DeliveryContext | undefined {
   const normalized = normalizeDeliveryContext(context);
-  if (!normalized?.channel) {
-    return normalized;
-  }
-  const channel = normalizeMessageChannel(normalized.channel);
-  if (!channel || isDeliverableMessageChannel(channel)) {
+  if (!normalized?.channel || isDeliverableMessageChannel(normalized.channel)) {
     return normalized;
   }
   const { channel: _channel, ...rest } = normalized;
   return normalizeDeliveryContext(rest);
 }
 
-/** Resolve normalized session and external completion origins once for every delivery path. */
 export function resolveCompletionDeliveryOrigins(params: {
   expectsCompletionMessage: boolean;
   completionDirectOrigin?: DeliveryContext;
@@ -281,7 +272,6 @@ export function resolveCompletionDeliveryOrigins(params: {
   };
 }
 
-/** Infer whether a normalized delivery target addresses a direct, group, or channel chat. */
 export function inferDeliveryTargetChatType(target: {
   channel?: string;
   to?: string;
@@ -313,7 +303,6 @@ export function inferDeliveryTargetChatType(target: {
     : undefined;
 }
 
-/** Resolve the durable generated-media handoff route from the canonical completion origin. */
 export function resolveGeneratedMediaSessionDeliveryRoute(params: {
   sessionKey: string;
   completionDirectOrigin?: DeliveryContext;
@@ -324,20 +313,19 @@ export function resolveGeneratedMediaSessionDeliveryRoute(params: {
     ...params,
     expectsCompletionMessage: true,
   });
-  const channel = normalizeMessageChannel(deliveryContext?.channel);
-  const to = deliveryContext?.to?.trim();
+  const channel = deliveryContext?.channel;
+  const to = deliveryContext?.to;
   const inferredRouteChatType = inferDeliveryTargetChatType({ channel, to });
   const derivedChatType = deriveSessionChatTypeFromKey(params.sessionKey);
   const chatType =
-    inferredRouteChatType ??
-    (!derivedChatType || derivedChatType === "unknown" ? "direct" : derivedChatType);
+    inferredRouteChatType ?? (derivedChatType === "unknown" ? "direct" : derivedChatType);
   if (channel && isGatewayMessageChannel(channel) && to) {
     return {
       route: {
         channel,
         to,
-        ...(deliveryContext?.accountId ? { accountId: deliveryContext.accountId } : {}),
-        ...(deliveryContext?.threadId != null
+        ...(deliveryContext.accountId ? { accountId: deliveryContext.accountId } : {}),
+        ...(deliveryContext.threadId != null
           ? { threadId: stringifyRouteThreadId(deliveryContext.threadId) }
           : {}),
         chatType,

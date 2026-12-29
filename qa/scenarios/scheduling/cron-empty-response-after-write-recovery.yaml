@@ -25,7 +25,7 @@ scenario:
       requiredProviderMode: mock-openai
       channelId: qa-room
       promptSnippet: Empty response after write recovery QA check
-      retryNeedle: The previous assistant turn completed its tool calls but did not produce a user-visible answer.
+      retryNeedle: "Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded."
       expectedMarker: CRON-EMPTY-WRITE-RECOVERED-OK
 
 flow:
@@ -135,10 +135,6 @@ flow:
         - set: reply
           value:
             expr: "conversationMessages[0]"
-        - assert:
-            expr: "Boolean(reply)"
-            message:
-              expr: "`expected qa-channel delivery; cron=${JSON.stringify(completedRun)} outbounds=${JSON.stringify(outboundMessages)}`"
         - assert:
             expr: "reply.text.trim() === config.expectedMarker"
             message:

@@ -1,6 +1,9 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 
-/** Same-content merge detection; row values are wire scalars/plain objects, so one level suffices. */
+function contentKeyCount(keys: string[]): number {
+  return keys.includes("snapshotAt") ? keys.length - 1 : keys.length;
+}
+
 export function isShallowEqualSessionRow(
   incoming: GatewaySessionRow,
   existing: GatewaySessionRow,
@@ -8,10 +11,14 @@ export function isShallowEqualSessionRow(
   const incomingFields: Record<string, unknown> = incoming;
   const existingFields: Record<string, unknown> = existing;
   const incomingKeys = Object.keys(incoming);
-  if (incomingKeys.length !== Object.keys(existing).length) {
+  const existingKeys = Object.keys(existing);
+  if (contentKeyCount(incomingKeys) !== contentKeyCount(existingKeys)) {
     return false;
   }
   return incomingKeys.every((key) => {
+    if (key === "snapshotAt") {
+      return true;
+    }
     const a = incomingFields[key];
     const b = existingFields[key];
     return (

@@ -6,11 +6,12 @@ import SwiftUI
 
 extension RootTabs {
     private static var sidebarPersistentWidthThreshold: CGFloat {
-        980
+        self.sidebarSplitIdealWidth + self.sidebarDetailMinimumWidth
     }
 
-    static let sidebarSplitIdealWidth: CGFloat = 316
-    static let sidebarSplitMaximumWidth: CGFloat = 340
+    static let sidebarSplitIdealWidth: CGFloat = 300
+    static let sidebarSplitMaximumWidth: CGFloat = 320
+    static let sidebarDetailMinimumWidth: CGFloat = 500
     // Keep the web drawer's 86% reveal while using more of current iPhone widths.
     static let sidebarDrawerMaximumWidth: CGFloat = 340
     static let sidebarShowButtonAccessibilityIdentifier = "RootTabs.Sidebar.Show"
@@ -18,20 +19,17 @@ extension RootTabs {
 
     enum SidebarDestination: String, CaseIterable, Hashable, Identifiable {
         case chat
-        case overview
         case activity
-        case agents
+        case systems
         case workboard
         case skillWorkshop
         case instances
         case sessions
         case files
-        case dreaming
         case usage
         case cron
         case desktop
         case terminal
-        case docs
         case settings
         case gateway
 
@@ -42,20 +40,17 @@ extension RootTabs {
         var title: String {
             switch self {
             case .chat: String(localized: "Chat")
-            case .overview: String(localized: "Overview")
             case .activity: String(localized: "Activity")
-            case .agents: String(localized: "Agents")
+            case .systems: String(localized: "Systems")
             case .workboard: String(localized: "Workboard")
             case .skillWorkshop: String(localized: "Skill Workshop")
             case .instances: String(localized: "Instances")
             case .sessions: String(localized: "Sessions")
             case .files: String(localized: "Files")
-            case .dreaming: String(localized: "Dreaming")
             case .usage: String(localized: "Usage")
             case .cron: String(localized: "Automations")
             case .desktop: String(localized: "Desktop")
             case .terminal: String(localized: "Terminal")
-            case .docs: String(localized: "Docs")
             case .settings: String(localized: "Settings")
             case .gateway: String(localized: "Settings / Gateway")
             }
@@ -71,69 +66,52 @@ extension RootTabs {
         var systemImage: String {
             switch self {
             case .chat: "bubble.left"
-            case .overview: "chart.bar"
             case .activity: "waveform.path.ecg"
-            case .agents: "person.2"
+            case .systems: "server.rack"
             case .workboard: "folder"
             case .skillWorkshop: "hammer"
             case .instances: "dot.radiowaves.left.and.right"
-            case .sessions: "doc.text"
+            case .sessions: "bubble.left.and.bubble.right"
             case .files: "folder.fill"
-            case .dreaming: "moon.stars"
-            case .usage: "chart.bar.xaxis"
-            case .cron: "timer"
+            case .usage: "gauge.with.dots.needle.33percent"
+            case .cron: "clock"
             case .desktop: "display"
             case .terminal: "terminal"
-            case .docs: "book"
             case .settings: "gearshape"
             case .gateway: "gearshape"
             }
         }
 
-        var screen: SidebarScreen {
+        /// Settings shortcuts present a sheet over the current detail (Chat on a cold launch).
+        var rootScreen: SidebarScreen {
             switch self {
             case .activity: .dashboard(DashboardRouteMap.activityPagePath)
+            case .systems: .dashboard(DashboardRouteMap.systemsPagePath)
             case .workboard: .dashboard(DashboardRouteMap.workboardPagePath)
             case .skillWorkshop: .dashboard(DashboardRouteMap.skillWorkshopPagePath)
             case .instances: .dashboard(DashboardRouteMap.devicesSettingsPath)
-            case .dreaming: .dashboard(DashboardRouteMap.dreamingPagePath)
-            case .usage: .dashboard(DashboardRouteMap.usagePagePath)
-            case .cron: .dashboard(DashboardRouteMap.cronJobsPagePath)
-            case .chat: .chat
-            case .overview: .overview
-            case .agents: .agents
+            case .usage: .usage
+            case .cron: .automations
+            case .chat, .settings, .gateway: .chat
             case .sessions: .sessions
             case .files: .files
             case .desktop: .desktop
             case .terminal: .terminal
-            case .docs: .docs
-            case .settings: .settings
-            case .gateway: .gateway
             }
         }
 
-        var settingsRoute: SettingsRoute? {
+        var settingsSheetPath: [SettingsRoute]? {
             switch self {
-            case .gateway:
-                .gateway
-            case .chat, .overview, .activity, .agents, .workboard, .skillWorkshop, .instances, .sessions,
-                 .files,
-                 .dreaming,
-                 .usage, .cron, .desktop, .terminal, .settings, .docs:
-                nil
+            case .settings: []
+            case .gateway: [.gateway]
+            default: nil
             }
         }
     }
 
     enum SidebarScreen: Equatable {
         case dashboard(String)
-        case chat, overview, agents, sessions, files, desktop, terminal, docs, settings, gateway
-    }
-
-    static func notificationSettingsPath(servingEnabled: Bool, disclosureAccepted: Bool) -> String {
-        servingEnabled && disclosureAccepted
-            ? DashboardRouteMap.devicePermissionsSettingsPath
-            : DashboardRouteMap.deviceSettingsPath
+        case chat, sessions, files, desktop, terminal, automations, usage
     }
 
     enum SidebarLayoutMode: Equatable {
@@ -141,47 +119,37 @@ extension RootTabs {
         case split
     }
 
-    enum SidebarSessionPresentation: Equatable {
-        case chat
-        case dashboard
+    /// The sidebar needs regular space in both axes and enough usable detail width.
+    /// Keyboard avoidance changes height, not this width budget or the size classes.
+    static func sidebarLayoutMode(
+        containerSize: CGSize,
+        horizontalSizeClass: UserInterfaceSizeClass?,
+        verticalSizeClass: UserInterfaceSizeClass?,
+        usesAccessibilityText: Bool = false) -> SidebarLayoutMode
+    {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular &&
+            !usesAccessibilityText && containerSize.width >= self.sidebarPersistentWidthThreshold
+            ? .split
+            : .drawer
     }
 
-    struct SidebarDashboardTarget: Equatable {
-        let sessionKey: String
-        let agentId: String?
+    static func sidebarVisibility(layoutMode: SidebarLayoutMode, splitPreference: Bool?) -> Bool {
+        layoutMode == .split ? (splitPreference ?? true) : false
     }
 
-    static func sidebarPresentation(for session: OpenClawChatSessionEntry) -> SidebarSessionPresentation {
-        session.boardFace == "dashboard" ? .dashboard : .chat
-    }
-
-    static func sidebarDashboardTarget(for session: OpenClawChatSessionEntry) -> SidebarDashboardTarget {
-        SidebarDashboardTarget(sessionKey: session.key, agentId: session.agentId)
-    }
-
-    static func sidebarLayoutContainerSize(contentSize: CGSize, windowSize: CGSize?) -> CGSize {
-        windowSize ?? contentSize
-    }
-
-    static func sidebarLayoutMode(containerSize: CGSize) -> SidebarLayoutMode {
-        containerSize.width < self.sidebarPersistentWidthThreshold || containerSize.height > containerSize.width
-            ? .drawer
-            : .split
-    }
-
-    static func preferredSidebarVisibility(layoutMode: SidebarLayoutMode) -> Bool {
-        layoutMode == .split
-    }
-
-    static func shouldCollapseSidebarAfterSelection(layoutMode: SidebarLayoutMode) -> Bool {
-        layoutMode == .drawer
-    }
-
-    static func sidebarWidth(containerWidth: CGFloat, isDrawerLayout: Bool) -> CGFloat {
+    static func sidebarWidth(
+        containerWidth: CGFloat,
+        isDrawerLayout: Bool,
+        fillsWindow: Bool = false) -> CGFloat
+    {
         if isDrawerLayout {
+            if fillsWindow { return containerWidth }
             return min(self.sidebarDrawerMaximumWidth, containerWidth * 0.86)
         }
-        return min(self.sidebarSplitMaximumWidth, max(self.sidebarSplitIdealWidth, containerWidth * 0.25))
+        return min(
+            self.sidebarSplitMaximumWidth,
+            max(self.sidebarSplitIdealWidth, containerWidth * 0.25),
+            max(0, containerWidth - self.sidebarDetailMinimumWidth))
     }
 
     static func sidebarContentOffset(
@@ -198,33 +166,19 @@ extension RootTabs {
         return max(0, min(sidebarWidth, dragOffset))
     }
 
-    static func visibleSettingsRoute(
-        navigationPath: [SettingsRoute],
-        baseRoute: SettingsRoute?) -> SettingsRoute?
-    {
-        navigationPath.last ?? baseRoute
-    }
-
-    static func shouldShowSidebarRevealInDestinationHeader(
+    /// The destination header's sidebar control hides the sidebar only beside a visible
+    /// split sidebar; a drawer is dismissed from its own header, scrim, or swipe.
+    static func sidebarHeaderControlHidesSidebar(
         isSidebarVisible: Bool,
         layoutMode: SidebarLayoutMode) -> Bool
     {
-        switch layoutMode {
-        case .split:
-            true
-        case .drawer:
-            !isSidebarVisible
-        }
+        layoutMode == .split && isSidebarVisible
     }
 
     static func requestedInitialSidebarVisibility(arguments: [String]) -> Bool? {
-        guard let flagIndex = arguments.firstIndex(of: "--openclaw-sidebar-visibility") else {
-            return nil
-        }
-        let valueIndex = arguments.index(after: flagIndex)
-        guard arguments.indices.contains(valueIndex) else { return nil }
-
-        switch arguments[valueIndex].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        guard let value = arguments.drop(while: { $0 != "--openclaw-sidebar-visibility" }).dropFirst().first
+        else { return nil }
+        switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "visible", "show", "shown", "open", "true", "1":
             return true
         case "hidden", "hide", "closed", "false", "0":
@@ -261,6 +215,15 @@ extension RootTabs {
         return .settings
     }
 
+    /// A pending registry read is not evidence of a fresh install.
+    static func shouldOfferFirstGatewaySetup(
+        hasConnectedOnce: Bool,
+        hasSavedGateway: Bool?,
+        hasRuntimeOrLegacyGatewayConfig: Bool) -> Bool
+    {
+        !hasConnectedOnce && hasSavedGateway == false && !hasRuntimeOrLegacyGatewayConfig
+    }
+
     static func shouldPresentQuickSetup(
         quickSetupDismissed: Bool,
         showOnboarding: Bool,
@@ -279,30 +242,25 @@ extension RootTabs {
 
     static let sidebarDestinations: [SidebarDestination] = [
         .chat,
-        .overview,
         .workboard,
         .usage,
         .cron,
         .sessions,
         .activity,
+        .systems,
         .skillWorkshop,
-        .agents,
         .instances,
         .files,
-        .dreaming,
         .desktop,
         .terminal,
-        .docs,
     ]
 
     /// Home (chat) is a fixed first row like the web sidebar; only these can be
     /// pinned/unpinned by the user.
     static let pinnableSidebarPages: [SidebarDestination] = sidebarDestinations.filter { $0 != .chat }
 
-    /// Echoes the web first-run Pages zone (Home, Usage, Automations, …):
-    /// compact by default so sessions stay above the fold. The Sessions page is
-    /// intentionally unpinned — the sessions section + "All Sessions…" own it.
-    static let defaultPinnedSidebarPages: [SidebarDestination] = [.overview, .usage, .cron]
+    static let defaultPinnedSidebarPages: [SidebarDestination] = [.sessions, .cron, .usage]
+    static let pinnedSidebarPagesStorageKey = "sidebar.pinnedPages"
 
     /// "" = never customized (defaults); "none" = user unpinned everything.
     /// Storage order is the user's pin order (web parity); unknown or
@@ -320,6 +278,10 @@ extension RootTabs {
             else { return nil }
             return destination
         }
+    }
+
+    static func visiblePinnedSidebarPages(from storage: String, isDesktopAvailable: Bool) -> [SidebarDestination] {
+        self.pinnedSidebarPages(from: storage).filter { $0 != .desktop || isDesktopAvailable }
     }
 
     static func pinnedSidebarPagesStorage(_ pages: [SidebarDestination]) -> String {

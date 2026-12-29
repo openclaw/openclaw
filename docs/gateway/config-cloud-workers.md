@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "Cloud worker profiles under cloudWorkers, including Crabbox and static SSH development"
 read_when:
   - Defining a cloud worker environment
@@ -7,31 +8,96 @@ read_when:
 title: "Configuration — cloud worker environments"
 ---
 
-Cloud worker environment keys under `cloudWorkers.*`.
+Cloud workers run agent sessions on another machine. The model loop and its credentials stay on the Gateway; commands and file work run on the worker. Settings live under `cloudWorkers.*`.
 
-For the full key index and the other top-level config domains, see [Configuration reference](/gateway/configuration-reference).
+For setup and daily use, see [Cloud workers](/gateway/cloud-workers).
 
-## Cloud worker environments
+<a id="cloud-worker-environments" />
 
-Cloud workers are opt-in. If `cloudWorkers` is absent, or `profiles` is empty, OpenClaw accepts no new cloud-worker creation and does not advertise a Cloud destination. `sessions.dispatch` may remain available for eligible paired-device targets. The config schema and read-only `environments.list` and `environments.status` methods remain available. Durable records created earlier still reconcile and remain visible; the existing gateway/node projection is unchanged.
+## Keys
 
-SSH-backed `remote-exec` providers must return a trusted `hostKey` as exactly `algorithm base64`, without a hostname or comment. Bootstrap writes that key to an isolated `known_hosts` file, uses `StrictHostKeyChecking=yes`, and fails before opening a connection when the provider omits it. There is no trust-on-first-use fallback. These providers also carry workspace traffic over separate pinned SSH connections so rsync cannot block control traffic.
+Cloud workers are off until you define a profile.
 
-Node-backed providers return an authenticated node device id for either `worker-turn` or `remote-exec`. The Gateway installs the current pinned bundle and transfers the workspace through the node transport; these leases do not return or resolve OpenClaw SSH endpoint credentials. `worker-turn` requires a node lease and launches a restricted OpenClaw worker child. `remote-exec` can use either an enrolled node or an existing SSH-backed provider and keeps the harness plus model authentication on the Gateway.
+| Key                                 | Default                | Description                                                                                                                                               |
+| ----------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `profiles.<id>.provider`            | required               | Worker provider, such as `crabbox`.                                                                                                                       |
+| `profiles.<id>.settings`            | per provider           | Provider settings. Unknown keys are rejected.                                                                                                             |
+| `profiles.<id>.readyWorkers`        | `1`                    | Machines kept ready per project and profile. `0` keeps none. You pay for them while they run.                                                             |
+| `profiles.<id>.suspendAfter`        | unset                  | Release an idle worker after this long, such as `45m`. Minimum: `1m`. The next message starts a new one. An open desktop prevents it.                     |
+| `profiles.<id>.workspaceDurability` | `{ mode: "mirrored" }` | Where the repository is kept between turns. See [below](/gateway/config-cloud-workers#repository-workspace-durability).                                   |
+| `profiles.<id>.install`             | `"bundle"`             | How OpenClaw is installed on SSH workers. `"npm"` installs the Gateway's exact release from npm. It needs a packaged release, `npm`, and registry access. |
+| `preparedPool.maxTotal`             | `4`                    | Maximum ready machines for the whole Gateway. `0` keeps none.                                                                                             |
+| `requiredProfile`                   | unset                  | Profile every session must use.                                                                                                                           |
+
+With the default `gateway.reload.mode: "hybrid"`, changes apply without a restart. Existing workers keep the settings they started with.
+
+Bundled provider plugins turn on when a profile uses them. If you set `plugins.allow`, add the provider's id, such as `crabbox`. Install and enable external provider plugins yourself.
+
+Workers need Node 24.16.0 or newer on 24.x, or 26.1.0 or newer. Prefer 24.24.0+ or 26.15.1+ for security fixes. OpenClaw installs Node on Linux cloud machines when needed. See [Requirements](/gateway/cloud-workers#requirements).
+
+### Required worker profile
+
+Set `cloudWorkers.requiredProfile` to run every agent session on one profile. Leave it unset to choose per session.
+
+```json5
+{
+  cloudWorkers: {
+    requiredProfile: "dedicated-native",
+    profiles: {
+      "dedicated-native": {
+        provider: "device",
+        settings: { device: "PAIRED_DEVICE_ID" },
+      },
+    },
+  },
+}
+```
+
+This applies to the Control UI, API, and channels. The Control UI then hides the destination and machine pickers. Users do not need permission to manage cloud workers.
+
+- If the profile is missing or its worker is offline, turns fail with an error. They never run on the Gateway instead.
+- The Gateway still starts without the profile, so you can enroll or repair the worker.
+- Existing sessions stay on their current worker when you change it.
+- A device profile must leave `settings.inference` unset or set to `"gateway"`.
+- This chooses where sessions run. It is not a sandbox and does not provide credentials.
+
+### Repository workspace durability
+
+By default, accepted changes are copied back to the Gateway. `retained-disk` keeps the repository on the worker's own disk between turns instead:
+
+```json5
+{
+  cloudWorkers: {
+    profiles: {
+      retained: {
+        provider: "crabbox",
+        workspaceDurability: { mode: "retained-disk", computeWindowSeconds: 3600 },
+        settings: {
+          provider: "azure-sandbox",
+          target: "linux",
+          ttl: "1h",
+          idleTimeout: "45m",
+          warmImage: false,
+        },
+      },
+    },
+  },
+}
+```
+
+`computeWindowSeconds` is how long the machine may run, in whole seconds. Activity does not extend it, and the provider may set a lower maximum.
+
+Retained disks have limits:
+
+- They need a repository session, bundled installation, and Crabbox with a Linux `azure-sandbox` backend and `warmImage: false`.
+- Ready workers and `suspendAfter` do not apply.
+- Use **Move to Gateway** before you stop, archive, delete, or fork the session. It copies the files and Git history back, then removes the disk.
+- Changing the profile does not convert existing workspaces.
+- Reconnecting after a cold boot also needs provider support. See [lifecycle and durability](/gateway/cloud-workers/session-lifecycle#retained-disk-lifecycle-integration).
 
 ### Crabbox profile
 
-In **Settings → Connections → Cloud workers**, the profile editor's **Advanced** group edits warm images, setup environment names, ready workers, and suspend-after duration. The page also exposes the shared **Prepared pool** cap. Clearing optional values restores their defaults; selecting **Auto** for warm images restores automatic selection. These changes require a Gateway restart. After saving a profile, the restart notice points to **Snapshots → Build snapshot**. Saving does not start a build.
-
-Snapshot retention is plugin-wide, separate from profile settings. Configure
-`plugins.entries.crabbox.config.warmImages.refreshAfter` (default `24h`, minimum
-`1h`), `retainUnused` (default `14d`, minimum `1d`), and `keepPrevious` (`0` or `1`,
-default `0`) in the **Snapshots → Retention policy** card or config. Durations
-accept whole minutes, hours, or days. Changes require a Gateway restart. See
-[Retention policy](/gateway/cloud-workers/warm-images#retention-policy) for the
-complete syntax, pinned exemptions, and previous-generation behavior.
-
-The bundled `crabbox` provider provisions a disposable machine through the local Crabbox CLI, enrolls it as an ephemeral outbound node, and returns the same node transport for OpenClaw `worker-turn` or Codex `remote-exec`. One configured profile can therefore be selected by both harnesses; the selected session runtime determines its execution semantics. The inner `settings.provider` selects the Crabbox backend; it is separate from the outer OpenClaw provider id.
+The bundled `crabbox` provider starts a disposable machine through the Crabbox CLI. You can also manage profiles under **Settings → Connections → Cloud environments → Advanced → Machines**.
 
 ```json5
 {
@@ -53,9 +119,9 @@ The bundled `crabbox` provider provisions a disposable machine through the local
         settings: {
           provider: "aws",
           class: "standard",
-          ttl: "24h",
-          idleTimeout: "60m",
-          // Optional preferred executable. OpenClaw manages a current copy when needed.
+          ttl: "4h",
+          idleTimeout: "45m",
+          // Optional. OpenClaw installs Crabbox when needed.
           binary: "/usr/local/bin/crabbox",
         },
       },
@@ -64,27 +130,80 @@ The bundled `crabbox` provider provisions a disposable machine through the local
 }
 ```
 
-- `settings.provider` (required): backend from the [Crabbox provider reference](https://crabbox.sh/providers/index.html), passed through `--provider`. Direct or coordinator-backed operation follows Crabbox's configuration.
-- `settings.class`: optional Crabbox machine class passed to `--class`. Omission leaves selection to Crabbox unless the placement supplies `machineClass`; OpenClaw does not invent a default or hardware size. Explicit `null`, empty or whitespace strings, and nonstring values are invalid. Edit classless profiles through **Settings → Advanced**.
-- `settings.ttl` and `settings.idleTimeout` (required): positive Go duration strings passed to `--ttl` and `--idle-timeout` as provider-side failsafes.
-- `settings.warmImage`: prepares a project's committed checkout and node runtime for capture before enrollment, then starts later workers for that project and profile from the image. Without a prepared Git project, capture remains at eligible worker teardown. Pair with `suspendAfter` so suspended sessions can wake warm. Enabled by default when a configured or placement class is known and `setupEnv` is empty or omitted. Without an effective class, omission stays cold. A nonempty `setupEnv` keeps the default cold because forwarded host environment could leave setup-derived credentials in a shared image. Explicit `true` opts in but requires a known effective class before provider commands; explicit `false` always stays cold. The resolved class and original cold/checkpoint choice are recorded before allocation and remain fixed through retries and restart. Images incur provider snapshot storage charges and retain machine-level caches, including pristine Git seeds, alongside whatever `setup` wrote outside scrubbed worker state. Scrubbing has a three-minute timeout. Checkpoint creation waits within Crabbox's native-capture budget plus command, source-lifecycle, and child-settlement allowances; it does not extend the configured lease TTL or idle timeout. An uncertain project capture blocks enrollment on its source but still permits lease cleanup. See [Warm images](/gateway/cloud-workers#warm-images) for refresh, retention, and Doctor migration and recovery.
-- `settings.binary`: optional absolute Crabbox executable path. Without it, OpenClaw checks the sibling Crabbox checkout, then executable entries on `PATH`. The plugin requires Crabbox 0.56.0 or newer for every target, including Daytona fixed-ID preparation, replay, and confirmed cleanup. If the selected binary is missing, outdated, or cannot report a supported version, the plugin downloads the supported release into its own versioned directory under `$OPENCLAW_STATE_DIR/tools/crabbox` (by default `~/.openclaw/tools/crabbox`). It verifies the official release checksum and executable version before using the copy. Existing binaries and profile settings are preserved. Later commands reuse the managed installation without another download. Damaged managed installations are replaced automatically; the previous directory is retained beside the replacement with a `.recovery-<id>` suffix for inspection. `openclaw doctor --fix` installs the managed copy ahead of the first worker operation. An installation failure stops the operation before allocation and reports the cause.
-- `readyWorkers`: non-negative integer target per eligible local project or repository and profile; defaults to `1`. Set `0` to disable this profile's reserves while keeping warm-image reuse.
-- `cloudWorkers.preparedPool.maxTotal`: non-negative integer Gateway-wide reserve cap; defaults to `4`. Preparing workers and unconfirmed cleanup count toward both limits. Set `0` to drain unused reserves and stop refill. Reserves incur running-machine charges and expire from successful project demand using the provider's existing idle policy. See [Ready workers](/gateway/cloud-workers/warm-images#ready-workers).
+Keys under `settings`:
 
-The supported CLI is also required to inspect and stop existing leases. On hosts with restricted release-download access or managed-tool write permissions, provision the supported executable at the exact path used by existing profiles, or stage the managed distribution before rolling out an OpenClaw update. Supported executables and installed managed copies do not need release-download access. If neither is available, acquisition must succeed before lease inspection or teardown can continue; teardown stops heartbeats before attempting acquisition.
+| Key                  | Default                | Description                                                                                                                                                                          |
+| -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`           | required               | Backend from the [Crabbox provider reference](https://crabbox.sh/providers/index.html).                                                                                              |
+| `ttl`                | required               | Total lifetime from creation, such as `4h`.                                                                                                                                          |
+| `idleTimeout`        | required               | Inactivity limit, such as `45m`.                                                                                                                                                     |
+| `class`              | Crabbox chooses        | Machine class.                                                                                                                                                                       |
+| `type`               | unset                  | Native size for `azure-sandbox`, instead of `class`: `xs` to `3xl`, or `0.25cpu-0.5gib` to `16cpu-32gib`.                                                                            |
+| `target`             | Linux                  | Operating system.                                                                                                                                                                    |
+| `azureSandboxDiskId` | unset                  | Disk to use with `azure-sandbox`, up to 256 characters.                                                                                                                              |
+| `warmImage`          | on when a class is set | Save and reuse Linux snapshots. `true` requires a class. See [Warm images](/gateway/cloud-workers/warm-images).                                                                      |
+| `setup`              | unset                  | Command that prepares the machine. It must be safe to repeat. Uses PowerShell on native Windows and a POSIX shell elsewhere.                                                         |
+| `runSetupScript`     | unset                  | `false` skips the repository's `.openclaw/worktree-setup.sh` and [environment file](/gateway/cloud-workers/environment-file) commands. `true` does not grant permission to run them. |
+| `setupSecrets`       | unset                  | Secrets for setup commands. See [below](/gateway/config-cloud-workers#setup-secrets).                                                                                                |
+| `binary`             | auto-detected          | Absolute path to Crabbox 0.85.1 or newer.                                                                                                                                            |
 
-Unknown settings are rejected. Crabbox credentials and backend-specific account configuration remain owned by Crabbox; do not place them in `settings`. OpenClaw invokes only the local CLI and makes no provider network calls from this plugin. Provisioning passes one deterministic canonical lease ID through `--lease-id`, keeps `--slug` as display metadata only, and always passes `--keep=true`; OpenClaw owns the external lifecycle and destroys the lease with `crabbox stop --id <canonical-id>`. After an ambiguous result, Gateway reconciliation repeats the same fixed-ID operation. Crabbox must return the exactly attested lease or fail closed; OpenClaw never falls back to slug adoption or replacement allocation.
+**Lifetime.** The earlier of `ttl` and `idleTimeout` ends the machine. Crabbox policy can shorten both. The usual maximum is 4 hours, and policy can allow up to 24. OpenClaw does not start a replacement when the lifetime ends, so save your work before then. See [Lease lifetime](/gateway/cloud-workers#lease-lifetime).
 
-Provider support and backend-specific setup belong to [Crabbox](https://crabbox.sh/providers/index.html). Configure credentials, coordinator access, networking, and snapshots there rather than duplicating them in OpenClaw settings. The installed backend must satisfy OpenClaw's [cloud-worker lifecycle requirements](/gateway/cloud-workers#crabbox-provider-support).
+**Crabbox CLI.** OpenClaw looks for a supported version at `binary`, in a sibling checkout, and on `PATH`. If it finds none, it installs one under `~/.openclaw/tools/crabbox`. To install it ahead of time, run `openclaw doctor --fix`. If the host cannot download releases, install the CLI yourself before you update OpenClaw. Without it, OpenClaw cannot stop existing machines.
 
-Crabbox setup uses an environment-owned one-use pairing credential and the configured public Gateway URL. The provider returns the exact authenticated node id; the Gateway then installs its current bundle and transfers the workspace through authenticated node routes. For Codex remote execution, Crabbox prepares the bundled Codex plugin and pinned managed binary in the node's private state, and the Gateway requires the explicitly allowed `codex.exec-server.stdio.v1` command plus critical allow-once approval for each attempt. No OpenClaw worker child or worker slot is used in that mode. OpenClaw does not persist Crabbox SSH endpoint, key, host-key, or fallback-port output.
+**Credentials.** Set backend credentials and coordinator access in Crabbox, not here. Keep Crabbox's state directory across Gateway restarts. A `crabbox.yaml` in the Gateway's working directory is not used.
 
-<Note>
-  AWS admission requires `providerMetadata.instanceProfileAttached` to be false.
-</Note>
+**Direct leases.** If Crabbox policy sets `directLeases: deny`, use the configured coordinator. Do not switch credentials to get around it.
+
+**AWS.** Workers with an instance role are rejected.
+
+**Codex sessions.** Add `codex.exec-server.stdio.v1` to `gateway.nodes.commands.allow`. Each run also needs approval.
+
+#### Crabbox machine catalog
+
+The Control UI offers machine choices from Crabbox, with CPU and memory when known. If Crabbox lists none, the picker is hidden and the profile still works. See [machine selection](/gateway/cloud-workers/placement-and-machine-selection#choose-an-operating-system-and-machine-class-per-session).
+
+### Setup secrets
+
+Give setup commands access to up to 16 secrets from the shared store:
+
+```json5
+{
+  cloudWorkers: {
+    profiles: {
+      cloud: {
+        provider: "crabbox",
+        settings: {
+          provider: "aws",
+          class: "standard",
+          ttl: "4h",
+          idleTimeout: "45m",
+          setupSecrets: {
+            NPM_TOKEN: { source: "store", provider: "default", id: "NPM_TOKEN" },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+- Each entry must exist in the store with explicit `allowed_hosts`. Inline values and `env`, `file`, or `exec` references are rejected.
+- `OPENCLAW_*`, proxy, certificate, and runner variable names are reserved.
+- Repositories can [request these names](/gateway/cloud-workers/environment-file#setup-secrets) but cannot grant themselves access.
+- It requires a Linux machine from a Crabbox coordinator. Preparing repositories also requires a machine class.
+
+Commands see a placeholder, not the secret. The Gateway inserts the real value only in HTTPS requests to the allowed hosts. Tools must respect the supplied proxy and certificate settings. Allow only hosts you trust, because a service can return the secret in its response.
+
+If an entry or host is missing, setup fails with a repair message. See [job-scoped setup grants](/gateway/secrets/secret-store-and-egress#job-scoped-setup-grants).
+
+**Upgrading from `settings.setupEnv`:** add the secrets and their allowed hosts to the store, then run `openclaw doctor --fix`. For a reserved name, choose a new `setupSecrets` name, update your setup commands to use it, and remove `setupEnv` yourself. The store ID can stay the same.
 
 ### Static SSH development profile
+
+<Warning>
+`static-ssh` is a development tool from the source tree and is not in packaged releases. A worker on a shared host can read unrelated data there, so do not use it for isolation in production. Destroying the lease does not stop or clean the host.
+</Warning>
 
 ```json5
 {
@@ -109,25 +228,10 @@ Crabbox setup uses an environment-owned one-use pairing credential and the confi
 }
 ```
 
-- `profiles`: named worker profiles with non-empty, whitespace-trimmed ids. Each profile selects a provider registered by a plugin.
-- `provider`: non-empty worker provider id. The examples use the bundled `crabbox` provider and the QA Lab `static-ssh` provider.
-- `install`: SSH-backed `remote-exec` worker installation method. `"bundle"` (default) transfers a content-hashed bundle of the gateway's installed build and supports released, development, and unreleased versions. `"npm"` is an opt-in optimization for an unmodified packaged release; it installs `openclaw@<exact gateway version>` from the public npm registry and never installs `latest`. Node-backed `worker-turn` and `remote-exec` providers install the pinned Gateway bundle through node transport instead.
-- `suspendAfter`: optional profile-level duration such as `45m`, `90m`, or `2h`; minimum `1m`. The Gateway safely reclaims the worker after its session stays idle for this long. The next message provisions a replacement, warm when an image exists. Omit this field to keep workers running until explicitly stopped.
-- Bundled provider plugins are selected automatically when configured, but explicit disables and `plugins.allow` still apply. Include the provider id (for example, `crabbox`) when an allowlist is configured. External provider plugins must also be installed and explicitly enabled.
-- `settings`: provider-owned bounded JSON. The selected plugin defines and validates its keys; use [SecretRef objects](/gateway/secrets) for secret-bearing values. The static SSH provider requires `host`, `user`, `hostKey`, and `keyRef`; `port` defaults to `22`. `hostKey` must be one OpenSSH public host-key line (`algorithm base64`) obtained from the known host or another trusted channel, with no options prefix.
+`host`, `user`, `hostKey`, and `keyRef` are required. `port` defaults to `22`. Use a [SecretRef](/gateway/secrets) for the key.
 
-A supported Node runtime (24.16+ or 26.1+) with WAL-reset-safe SQLite must already be installed on the worker. The opt-in `"npm"` method also requires `npm` and outbound HTTPS access to the public npm registry. Networked toolchain setup is provider policy; bootstrap reports an actionable error instead of installing toolchains itself.
+`hostKey` is the public host key as `algorithm base64`, with no hostname or comment. Get it from the host or another trusted source. OpenClaw never accepts a key on first connection.
 
-Node-backed `worker-turn` launches the self-contained worker loop and proxies model inference through the Gateway. Node-backed or SSH-backed `remote-exec` keeps the model loop on the Gateway and routes sandbox operations to the remote host. Node-backed Codex accepts process, filesystem, capability, and credential-free HTTP operations; authenticated HTTP is rejected before reaching the node. Both modes reconcile the session workspace and transcript through the durable placement lifecycle. A disconnected node-backed Codex attempt is terminal; reconnect permits only a fresh attempt, never process or stream resumption.
+### Older placements
 
-Each durable environment record retains its validated provider settings and resolved install method in a creation-time profile snapshot. Changing or removing a named profile affects new creates; existing records continue lifecycle reconciliation with that snapshot, provided the owning plugin remains available.
-
-Profile changes require a Gateway restart. With the default `gateway.reload.mode: "hybrid"`, the config watcher performs the restart automatically; `"off"` mode requires a manual restart.
-
-<Warning>
-  The `static-ssh` provider is a source-tree QA Lab `remote-exec` harness and is excluded from packaged distributions. A worker running on its shared host can read unrelated host data, so do not use this provider as a production isolation boundary.
-  Its operator must supply the expected `hostKey`; OpenClaw will not learn or accept a key from the first connection.
-  Destroying its lease only releases OpenClaw's logical record; it does not stop or clean the host.
-</Warning>
-
----
+If a device profile has `settings.inference: "worker"`, set it to `"gateway"` to run OpenClaw sessions. The Gateway updates sessions recorded as `worker-turn` by older releases when it starts. A stopped or failed session is updated when its next message gets a new machine. If a provider plugin was missing or disabled, fix the plugin, then restart the Gateway or run `openclaw doctor --fix`. A session whose last reply or machine setup was unfinished at the update is not updated yet: leave the Gateway running so it can settle or cancel that work, and connect the session's machine if it is offline. Then restart the Gateway.

@@ -1,0 +1,88 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { parseAbsoluteTimeMs } from "../parse.js";
+import { computeNextRunAtMs } from "../schedule.js";
+import { resolveCronSessionTargetSessionKey } from "../session-target.js";
+import type { CronJob, CronRunStatus } from "../types.js";
+
+export function isCronOneShotContinuationJob(
+  job: Pick<CronJob, "schedule" | "payload" | "sessionTarget">,
+): boolean {
+  return (
+    job.schedule.kind === "at" &&
+    job.payload.kind === "agentTurn" &&
+    resolveCronSessionTargetSessionKey(job.sessionTarget) !== undefined
+  );
+}
+
+export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
+  const { lastRunAtMs, nextRunAtMs, pacedNextRunAtMs } = job.state;
+  return job.schedule.kind === "at" &&
+    lastRunAtMs !== undefined &&
+    nextRunAtMs !== undefined &&
+    nextRunAtMs > lastRunAtMs &&
+    (lastRunStatus === "error" ||
+      (pacedNextRunAtMs === nextRunAtMs && isCronOneShotContinuationJob(job)))
+    ? nextRunAtMs
+    : undefined;
+}
+
+export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
+  if (job.schedule.kind !== "at") {
+    return undefined;
+  }
+  const preserved = asDateTimestampMs(job.state.forcePreservedNextRunAtMs);
+  if (!job.enabled && job.state.nextRunAtMs === undefined) {
+    return preserved;
+  }
+  return preserved === (job.state.nextRunAtMs ?? parseAbsoluteTimeMs(job.schedule.at))
+    ? preserved
+    : undefined;
+}
+
+export function resolveManualOneShotOccurrenceAtMs(job: CronJob, ownershipAtMs: number) {
+  const occurrenceAtMs =
+    job.schedule.kind === "at"
+      ? (job.state.nextRunAtMs ??
+        resolveForcePreservedOneShotAtMs(job) ??
+        computeNextRunAtMs(job.schedule, ownershipAtMs))
+      : undefined;
+  return occurrenceAtMs !== undefined && occurrenceAtMs > ownershipAtMs
+    ? occurrenceAtMs
+    : undefined;
+}
+
+export function retainManualOneShotOccurrence(job: CronJob, ownershipAtMs: number): void {
+  job.state.forcePreservedNextRunAtMs = resolveManualOneShotOccurrenceAtMs(job, ownershipAtMs);
+}
+
+export function clearInvalidForcePreservedNextRun(job: CronJob): boolean {
+  const preserved = job.state.forcePreservedNextRunAtMs;
+  const retainsOccurrence =
+    job.state.nextRunAtMs === undefined && resolveForcePreservedOneShotAtMs(job) !== undefined;
+  if (
+    preserved !== undefined &&
+    !retainsOccurrence &&
+    (asDateTimestampMs(preserved) === undefined || preserved !== job.state.nextRunAtMs)
+  ) {
+    job.state.forcePreservedNextRunAtMs = undefined;
+    return true;
+  }
+  return false;
+}
+
+export function computeOneShotNextRunAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
+  const preserved = resolveForcePreservedOneShotAtMs(job);
+  if (preserved !== undefined) {
+    return preserved;
+  }
+  const atMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
+  if (job.state.oneShotEnded || lastRunStatus === "ok") {
+    const startedAt = job.state.oneShotEnded
+      ? (job.state.runningAtMs ?? job.state.lastRunAtMs)
+      : job.state.lastRunAtMs;
+    if (startedAt !== undefined && atMs !== null && atMs <= startedAt) {
+      return undefined;
+    }
+  }
+  return atMs ?? undefined;
+}

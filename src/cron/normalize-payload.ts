@@ -1,6 +1,7 @@
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
+  readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isRecord } from "../utils.js";
@@ -13,10 +14,7 @@ import { snapshotOwnCronRecord } from "./own-record.js";
 
 type UnknownRecord = Record<string, unknown>;
 
-function normalizeTrimmedStringArray(
-  value: unknown,
-  options?: { allowNull?: boolean },
-): string[] | null | undefined {
+function normalizeTrimmedStringArray(value: unknown): string[] | null | undefined {
   if (Array.isArray(value)) {
     const normalized = normalizeTrimmedStringList(value);
     if (normalized.length === 0 && value.length > 0) {
@@ -24,10 +22,7 @@ function normalizeTrimmedStringArray(
     }
     return normalized;
   }
-  if (options?.allowNull && value === null) {
-    return null;
-  }
-  return undefined;
+  return value === null ? null : undefined;
 }
 
 function normalizeCommandEnv(value: unknown): Record<string, string> {
@@ -61,106 +56,110 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
     "fallbacks" in payload ||
     "thinking" in payload ||
     "timeoutSeconds" in payload ||
+    "tokenBudget" in payload ||
     typeof payload.lightContext === "boolean" ||
+    typeof payload.skipIfScratchEmpty === "boolean" ||
+    typeof payload.includeReasoning === "boolean" ||
     typeof payload.allowUnsafeExternalContent === "boolean"
   );
 }
 
-export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
+export function normalizeCronPayload(payload: UnknownRecord, authored = false): UnknownRecord {
   const next = snapshotOwnCronRecord(payload);
   const kindRaw = normalizeLowercaseStringOrEmpty(next.kind);
   if (kindRaw === "agentturn") {
     next.kind = "agentTurn";
   } else if (kindRaw === "systemevent") {
     next.kind = "systemEvent";
-  } else if (kindRaw === "command") {
-    next.kind = "command";
-  } else if (kindRaw === "script") {
-    next.kind = "script";
   } else if (kindRaw) {
     next.kind = kindRaw;
   }
-  if (typeof next.message === "string") {
-    const trimmed = normalizeOptionalString(next.message) ?? "";
-    if (trimmed) {
-      next.message = trimmed;
-    } else {
-      next.message = "";
-    }
+  if (typeof next.message === "string" && !next.message.trim()) {
+    next.message = "";
   }
   if (typeof next.text === "string") {
-    const trimmed = normalizeOptionalString(next.text) ?? "";
-    if (trimmed) {
-      next.text = trimmed;
-    } else {
-      next.text = "";
-    }
+    next.text = normalizeOptionalString(next.text) ?? "";
   }
   if (typeof next.script === "string") {
     next.script = next.script.trim();
   }
-  if ("model" in next) {
-    if (next.model === null) {
-      next.model = null;
-    } else {
-      const model = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next.model);
-      if (model !== undefined) {
-        next.model = model;
+  const authoredKind = !authored
+    ? undefined
+    : typeof next.kind === "string"
+      ? next.kind
+      : !("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)
+        ? "agentTurn"
+        : undefined;
+  for (const field of ["model", "thinking"] as const) {
+    if (field in next && next[field] !== null) {
+      const value = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next[field]);
+      if (value !== undefined) {
+        next[field] = value;
+      } else if (authoredKind === "agentTurn" && next[field] !== undefined) {
+        throw new Error(`agentTurn ${field} must be a non-empty string or null`);
       } else {
-        delete next.model;
+        delete next[field];
       }
     }
   }
-  if ("thinking" in next) {
-    // Preserve an explicit null so patches can clear a stored thinking override,
-    // matching the model/fallbacks/toolsAllow clear paths.
-    if (next.thinking === null) {
-      next.thinking = null;
+  for (const field of [
+    "timeoutSeconds",
+    "noOutputTimeoutSeconds",
+    "outputMaxBytes",
+    "toolBudget",
+  ] as const) {
+    if (!(field in next) || (field === "timeoutSeconds" && next[field] === null)) {
+      continue;
+    }
+    const value = parseOptionalField(TimeoutSecondsFieldSchema, next[field]);
+    const positiveInteger = field === "outputMaxBytes" || field === "toolBudget";
+    if (value !== undefined && (!positiveInteger || value > 0)) {
+      next[field] = positiveInteger ? Math.floor(value) : value;
     } else {
-      const thinking = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next.thinking);
-      if (thinking !== undefined) {
-        next.thinking = thinking;
-      } else {
-        delete next.thinking;
+      delete next[field];
+    }
+  }
+  for (const field of ["fallbacks", "toolsAllow"] as const) {
+    if (field in next) {
+      const raw = next[field];
+      const rejectInvalid =
+        raw !== undefined && (field === "toolsAllow" ? authored : authoredKind === "agentTurn");
+      if (
+        rejectInvalid &&
+        raw !== null &&
+        (!Array.isArray(raw) ||
+          raw.some((entry) => typeof entry !== "string" || entry.trim().length === 0))
+      ) {
+        throw new Error(
+          field === "toolsAllow"
+            ? "toolsAllow must be an array of non-empty strings or null"
+            : "agentTurn fallbacks must be an array of non-empty strings or null",
+        );
       }
-    }
-  }
-  if ("timeoutSeconds" in next) {
-    const timeoutSeconds = parseOptionalField(TimeoutSecondsFieldSchema, next.timeoutSeconds);
-    if (timeoutSeconds !== undefined) {
-      next.timeoutSeconds = timeoutSeconds;
-    } else {
-      delete next.timeoutSeconds;
-    }
-  }
-  if ("fallbacks" in next) {
-    const fallbacks = normalizeTrimmedStringArray(next.fallbacks, { allowNull: true });
-    if (fallbacks !== undefined) {
-      next.fallbacks = fallbacks;
-    } else {
-      delete next.fallbacks;
-    }
-  }
-  if ("toolsAllow" in next) {
-    const toolsAllow = normalizeTrimmedStringArray(next.toolsAllow, { allowNull: true });
-    if (toolsAllow !== undefined) {
-      next.toolsAllow = toolsAllow;
-    } else {
-      delete next.toolsAllow;
+      const value = normalizeTrimmedStringArray(raw);
+      if (value !== undefined) {
+        next[field] = value;
+      } else {
+        delete next[field];
+      }
     }
   }
   if ("argv" in next) {
     const argv = normalizeCronCommandArgv(next.argv);
-    if (Array.isArray(argv) && argv.length > 0) {
+    if (argv) {
       next.argv = argv;
+    } else if (next.kind === "command" && next.argv !== undefined) {
+      throw new Error("command argv must be a non-empty array of non-empty strings");
     } else {
       delete next.argv;
     }
   }
   if ("cwd" in next) {
-    const cwd = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next.cwd);
+    const cwd = readNonBlankString(next.cwd);
     if (cwd !== undefined) {
       next.cwd = cwd;
+    } else if (authoredKind === "command" && next.cwd !== undefined) {
+      throw new Error("command cwd must be a non-empty string");
     } else {
       delete next.cwd;
     }
@@ -169,95 +168,59 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     next.env = normalizeCommandEnv(next.env);
   }
   if ("input" in next && typeof next.input !== "string") {
+    if (authoredKind === "command" && next.input !== undefined) {
+      throw new Error("command input must be a string");
+    }
     delete next.input;
-  }
-  if ("noOutputTimeoutSeconds" in next) {
-    const noOutputTimeoutSeconds = parseOptionalField(
-      TimeoutSecondsFieldSchema,
-      next.noOutputTimeoutSeconds,
-    );
-    if (noOutputTimeoutSeconds !== undefined) {
-      next.noOutputTimeoutSeconds = noOutputTimeoutSeconds;
-    } else {
-      delete next.noOutputTimeoutSeconds;
-    }
-  }
-  if ("outputMaxBytes" in next) {
-    const outputMaxBytes = parseOptionalField(TimeoutSecondsFieldSchema, next.outputMaxBytes);
-    if (outputMaxBytes !== undefined && outputMaxBytes > 0) {
-      next.outputMaxBytes = Math.floor(outputMaxBytes);
-    } else {
-      delete next.outputMaxBytes;
-    }
-  }
-  if ("toolBudget" in next) {
-    const toolBudget = parseOptionalField(TimeoutSecondsFieldSchema, next.toolBudget);
-    if (toolBudget !== undefined && toolBudget > 0) {
-      next.toolBudget = Math.floor(toolBudget);
-    } else {
-      delete next.toolBudget;
-    }
   }
   if (
     "allowUnsafeExternalContent" in next &&
     typeof next.allowUnsafeExternalContent !== "boolean"
   ) {
+    if (authoredKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
+      throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
+    }
     delete next.allowUnsafeExternalContent;
   }
   if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
     next.kind = "agentTurn";
     next.message = next.text;
   }
-  if (next.kind === "systemEvent") {
-    delete next.message;
-    delete next.model;
-    delete next.fallbacks;
-    delete next.thinking;
-    delete next.timeoutSeconds;
-    delete next.lightContext;
-    delete next.allowUnsafeExternalContent;
-    delete next.argv;
-    delete next.cwd;
-    delete next.env;
-    delete next.input;
-    delete next.noOutputTimeoutSeconds;
-    delete next.outputMaxBytes;
-    delete next.script;
-    delete next.toolBudget;
-  } else if (next.kind === "agentTurn") {
-    delete next.text;
-    delete next.argv;
-    delete next.cwd;
-    delete next.env;
-    delete next.input;
-    delete next.noOutputTimeoutSeconds;
-    delete next.outputMaxBytes;
-    delete next.script;
-    delete next.toolBudget;
-  } else if (next.kind === "command") {
-    delete next.text;
-    delete next.message;
-    delete next.model;
-    delete next.fallbacks;
-    delete next.thinking;
-    delete next.lightContext;
-    delete next.allowUnsafeExternalContent;
-    delete next.script;
-    delete next.toolBudget;
-  } else if (next.kind === "script") {
-    delete next.text;
-    delete next.message;
-    delete next.model;
-    delete next.fallbacks;
-    delete next.thinking;
-    delete next.lightContext;
-    delete next.allowUnsafeExternalContent;
-    delete next.argv;
-    delete next.cwd;
-    delete next.env;
-    delete next.input;
-    delete next.noOutputTimeoutSeconds;
-    delete next.outputMaxBytes;
+  const kind = next.kind;
+  if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
+    if (kind !== "systemEvent") {
+      delete next.text;
+    } else {
+      delete next.timeoutSeconds;
+    }
+    if (kind !== "agentTurn") {
+      if (authored && next.tokenBudget !== undefined && next.tokenBudget !== null) {
+        throw new Error(
+          `${kind} payloads cannot use tokenBudget; token budgets apply only to agentTurn payloads`,
+        );
+      }
+      delete next.message;
+      delete next.model;
+      delete next.fallbacks;
+      delete next.thinking;
+      delete next.tokenBudget;
+      delete next.lightContext;
+      delete next.skipIfScratchEmpty;
+      delete next.includeReasoning;
+      delete next.allowUnsafeExternalContent;
+    }
+    if (kind !== "command") {
+      delete next.argv;
+      delete next.cwd;
+      delete next.env;
+      delete next.input;
+      delete next.noOutputTimeoutSeconds;
+      delete next.outputMaxBytes;
+    }
+    if (kind !== "script") {
+      delete next.script;
+      delete next.toolBudget;
+    }
   }
   return { ...next };
 }

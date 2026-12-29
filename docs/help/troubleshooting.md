@@ -6,14 +6,16 @@ read_when:
 title: "General troubleshooting"
 ---
 
-Triage front door. 2 minutes to a diagnosis, then jump to the deep page.
+Start here to find the cause, then open the linked page for the full fix.
+
+For support, visit [community.openclaw.ai](https://community.openclaw.ai/). See [Get support](/help/support) for safe diagnostics and for reporting bugs and security problems.
 
 ## First 60 seconds
 
-Run this ladder in order:
+Run these commands in order:
 
 ```bash
-openclaw triage
+openclaw triage --non-interactive
 openclaw status
 openclaw status --all
 openclaw gateway probe
@@ -23,46 +25,41 @@ openclaw channels status --probe
 openclaw logs --follow
 ```
 
-Good output, one line each:
+What a healthy result looks like:
 
-- `openclaw triage` writes a sanitized, agent-ready diagnosis and, when the Gateway is reachable, a support archive. See [Triage](/cli/triage) for agent handoff options.
+- [Triage](/cli/triage) saves sanitized diagnostics. In an interactive terminal, omitting the flag can start a repair agent using your account.
 - `openclaw status` shows configured channels, no auth errors.
 - `openclaw status --all` produces a full, shareable report.
-- `openclaw gateway probe` shows `Reachable: yes`. `Capability: ...` is the
-  auth level the probe proved; `Read probe: limited - missing scope:
-operator.read` is degraded diagnostics, not a connect failure.
-- `openclaw gateway status` shows `Runtime: running`, `Connectivity probe:
-ok`, and a plausible `Capability: ...`. Add `--require-rpc` to also require
-  read-scope RPC proof.
-- `openclaw doctor` reports no blocking config/service errors.
-- `openclaw channels status --probe` returns live per-account transport state
-  (`works` / `audit ok`) when the gateway is reachable; falls back to
-  config-only summaries when it is not.
-- `openclaw logs --follow` shows steady activity, no repeating fatal errors.
+- `openclaw gateway probe` shows `Reachable: yes`. A missing `operator.read` scope limits diagnostics; it does not mean the connection failed.
+- `openclaw gateway status` shows `Runtime: running` and a successful connectivity check.
+- `openclaw doctor` reports no blocking errors.
+- `openclaw channels status --probe` shows `works` or `audit ok` for each account. If the Gateway is down, it shows only your config.
+- `openclaw logs --follow` shows no repeating fatal errors.
+
+## A reply stopped under the AI provider's cybersecurity policy
+
+The AI provider ended the reply. If tools ran before that, check what they changed. Their actions are not undone.
 
 ## Assistant feels limited or missing tools
 
-Check the effective tool profile:
+Check the global tool profile, then run Doctor to look for conflicts.
 
 ```bash
-openclaw status
-openclaw status --all
+openclaw config get tools.profile
 openclaw doctor
 ```
 
-Common causes:
+The profile determines which tools the agent starts with.
 
-- `tools.profile: "minimal"` allows only `session_status`.
-- `tools.profile: "messaging"` is narrow, for chat-only agents.
-- `tools.profile: "coding"` is the default for new local configs (repo, file,
-  shell, and runtime work).
-- `tools.profile: "full"` removes profile restrictions; limit to trusted
-  operator-controlled agents.
-- Per-agent `agents.entries.*.tools` overrides narrow or expand the root profile
-  for one agent.
+- `minimal` allows `session_status` and Gateway maintenance (`update.run`, `restart`, and `update.cleanup`), but not configuration reads.
+- `messaging` is for agents that only chat.
+- `coding` covers repo, file, shell, and runtime work.
+- `full` allows all core tools and optional plugin tools. It is the default from local onboarding.
+- When unset, all core tools are allowed, but optional plugin tools are not selected.
 
-Change the profile, restart or reload the Gateway, then recheck with
-`openclaw status --all`. Full profile/group table: [Tool profiles](/gateway/config-tools#tool-profiles).
+`agents.entries.*.tools` can change this for one agent.
+
+After changing the global profile, run `openclaw config get tools.profile` again and retry in chat. No restart is needed. The `full` profile doesn't grant **Full access** in the chat **Permissions** menu. See [Tool profiles](/gateway/config-tools/tool-policy#tool-profiles).
 
 ## Anthropic long context 429
 
@@ -71,21 +68,19 @@ Change the profile, restart or reload the Gateway, then recheck with
 
 ## Local OpenAI-compatible backend works directly but fails in OpenClaw
 
-Your local/self-hosted `/v1` backend answers direct `/v1/chat/completions`
-probes but fails on `openclaw infer model run` or normal agent turns:
+Direct `/v1/chat/completions` calls work, but `openclaw infer model run` or agent turns fail:
 
 1. Error mentions `messages[].content` expecting a string: set
    `models.providers.<provider>.models[].compat.requiresStringContent: true`.
-2. Still fails only on OpenClaw agent turns: set
+2. Only agent turns fail: set
    `models.providers.<provider>.models[].compat.supportsTools: false` and retry.
-3. Tiny direct calls work but larger OpenClaw prompts crash the backend: that
-   is an upstream model/server limit, not an OpenClaw bug. Continue in
-   [Local OpenAI-compatible backend passes direct probes but agent runs fail](/gateway/troubleshooting#local-openai-compatible-backend-passes-direct-probes-but-agent-runs-fail).
+3. Small calls work but larger prompts crash the backend: this is a limit of
+   the model or server. See
+   [Local OpenAI-compatible backend passes direct checks but agent runs fail](/gateway/troubleshooting#local-openai-compatible-backend-passes-direct-probes-but-agent-runs-fail).
 
 ## Plugin install fails with missing openclaw extensions
 
-`package.json missing openclaw.extensions` means the plugin package uses a
-shape OpenClaw no longer accepts.
+`package.json missing openclaw.extensions` means that the plugin package is in a format OpenClaw does not accept.
 
 Fix in the plugin package:
 
@@ -107,42 +102,30 @@ Reference: [Plugin architecture](/plugins/architecture)
 
 ## Install policy blocks plugin installs or updates
 
-Update finishes but plugins are stale, disabled, or show `blocked by install
-policy`, `install policy failed closed`, or `Disabled "<plugin>" after plugin
-update failure`: check `security.installPolicy`.
+After an update, plugins are out of date, disabled, or show `blocked by install policy`, `install policy failed closed`, or `Disabled "<plugin>" after plugin update failure`. Check `security.installPolicy`.
 
-Install policy runs on plugin installs and updates. `@openclaw/*` plugin
-versions normally move with the OpenClaw release, so an OpenClaw update can
-need a matching plugin update during post-update sync.
+The policy applies to plugin installs and updates. An OpenClaw update often needs a matching update of the `@openclaw/*` plugins.
 
-Avoid these policy shapes unless you also maintain the matching upgrade rule:
+These policies often block updates:
 
-- Freezing OpenClaw-owned plugins to one exact old version (for example, only
-  `@openclaw/*@2026.5.3`).
-- Blocking by source kind alone (every npm, network, or `request.mode:
-"update"` request).
-- Treating the policy command as optional: when `security.installPolicy` is
-  enabled, a missing, slow, unreadable, or permission-blocked policy
-  executable fails closed.
-- Approving versions without checking the request's `openclawVersion` against
-  plugin candidate metadata.
+- One fixed old version for all OpenClaw plugins, such as `@openclaw/*@2026.5.3`.
+- A block on every npm or network source, or on every `request.mode: "update"`.
+- A policy command that is missing, slow, or not executable. The install is then blocked.
+- A rule that ignores the request's `openclawVersion`.
 
-Prefer rules that allow trusted `@openclaw/*` updates compatible with the
-current host, instead of pinning one release forever. If you block npm by
-default, add a narrow exception for the plugin ids you use, and apply the same
-trust rule to `request.mode: "update"` as to installs.
+Allow `@openclaw/*` updates that fit the installed OpenClaw version. If you block npm by default, add an exception for the plugins you use, for updates as well as installs.
 
 Recovery:
 
 ```bash
 openclaw doctor --deep
+openclaw gateway stop
 openclaw plugins update --all
+openclaw gateway start
 openclaw status --all
 ```
 
-If the policy is intentionally strict, relax it for the trusted upgrade
-window, rerun `openclaw plugins update --all`, then restore the stricter rule.
-If update failure disabled a plugin, inspect before re-enabling:
+`plugins update` is offline-only, so stop the Gateway before it and start the Gateway again after, even if the update fails. If your policy is strict on purpose, relax it, run `openclaw plugins update --all` with the Gateway stopped, then restore it. If a failed update disabled a plugin, inspect it before you enable it again:
 
 ```bash
 openclaw plugins inspect <plugin-id> --runtime --json
@@ -160,9 +143,7 @@ blocked plugin candidate: suspicious ownership (... uid=1000, expected uid=0 or 
 plugin present but blocked
 ```
 
-The plugin files are owned by a different Unix user than the process loading
-them. Do not remove the plugin config; fix the file ownership, or run
-OpenClaw as the user that owns the state directory.
+A different user owns the plugin files than the user that runs OpenClaw. Do not remove the plugin config. Fix the file ownership, or run OpenClaw as the owner of the state directory.
 
 Docker installs run as `node` (uid `1000`). Repair the host bind mounts:
 
@@ -171,8 +152,7 @@ sudo chown -R 1000:1000 /path/to/openclaw-config /path/to/openclaw-workspace
 openclaw doctor --fix
 ```
 
-If you intentionally run OpenClaw as root, repair the managed plugin root
-instead:
+If you run OpenClaw as root on purpose:
 
 ```bash
 sudo chown -R root:root /path/to/openclaw-config/npm
@@ -196,7 +176,7 @@ flowchart TD
   B --> J[Browser tool fails]
 ```
 
-Each branch is the title of an accordion below.
+Each branch has a section below.
 
 <AccordionGroup>
   <Accordion title="No replies">
@@ -211,7 +191,7 @@ Each branch is the title of an accordion below.
     Good output:
 
     - `Runtime: running`
-    - `Connectivity probe: ok`
+    - A successful connectivity check
     - `Capability: read-only`, `write-capable`, or `admin-capable`
     - Channel shows transport connected and, where supported, `works` or
       `audit ok` in `channels status --probe`
@@ -239,17 +219,16 @@ Each branch is the title of an accordion below.
     Good output:
 
     - `Dashboard: http://...` shown in `openclaw gateway status`
-    - `Connectivity probe: ok`
+    - A successful connectivity check
     - `Capability: read-only`, `write-capable`, or `admin-capable`
     - No auth loop in logs
 
     Log signatures:
 
-    - `device identity required` → HTTP/non-secure context cannot complete device auth.
-    - `origin not allowed` → browser `Origin` is not allowed for the Control UI gateway target.
-    - `AUTH_TOKEN_MISMATCH` with `canRetryWithDeviceToken=true` → one trusted device-token retry may occur automatically, reusing the paired token's cached scopes.
-    - repeated `unauthorized` after that retry → wrong token/password, auth mode mismatch, or stale paired device token.
-    - `too many failed authentication attempts (retry later)` → repeated failures from that browser `Origin` are temporarily locked out; other localhost origins use separate buckets. See [Dashboard/Control UI connectivity](/gateway/troubleshooting#dashboard-control-ui-connectivity) for the Tailscale Serve concurrent-retry nuance.
+    - `device identity required` → the page is not secure. Open it over HTTPS or on localhost.
+    - `origin not allowed` → the Control UI does not accept this browser `Origin`.
+    - repeated `unauthorized` or `AUTH_TOKEN_MISMATCH` → wrong token or password, wrong auth mode, or an outdated device token.
+    - `too many failed authentication attempts (retry later)` → this browser is locked out for a while after repeated failures.
     - `gateway connect failed:` → UI targets the wrong URL/port, or the gateway is unreachable.
 
     Deep pages: [Dashboard/Control UI connectivity](/gateway/troubleshooting#dashboard-control-ui-connectivity), [Control UI](/web/control-ui), [Authentication](/gateway/authentication)
@@ -269,13 +248,13 @@ Each branch is the title of an accordion below.
 
     - `Service: ... (loaded)`
     - `Runtime: running`
-    - `Connectivity probe: ok`
+    - A successful connectivity check
     - `Capability: read-only`, `write-capable`, or `admin-capable`
 
     Log signatures:
 
-    - `Gateway start blocked: set gateway.mode=local` or `existing config is missing gateway.mode` → gateway mode is remote, or config is missing the local-mode stamp and needs repair.
-    - `refusing to bind gateway ... without auth` → non-loopback bind without a valid auth path (token/password, or trusted-proxy where configured).
+    - `Gateway start blocked: set gateway.mode=local` or `existing config is missing gateway.mode` → run `openclaw config set gateway.mode local` if this machine should run the Gateway. If `gateway.mode` disappeared by itself, check the config for other missing settings too.
+    - `refusing to bind gateway ... without auth` → set a token or password, or configure `trusted-proxy`, before you bind beyond loopback.
     - `another gateway instance is already listening` or `EADDRINUSE` → port already taken.
 
     Deep pages: [Gateway service not running](/gateway/troubleshooting#gateway-service-not-running), [Supervision and service lifecycle](/gateway#supervision-and-service-lifecycle), [Configuration](/gateway/configuration)
@@ -321,18 +300,13 @@ Each branch is the title of an accordion below.
 
     - `automations status` shows the scheduler enabled with a next wake.
     - `automations runs` shows recent `ok` entries.
-    - Heartbeat is enabled and inside active hours.
+    - The job is enabled. Heartbeat checks are ordinary automation jobs; if an older setup stopped checking after an upgrade, see [Heartbeat migration](/gateway/heartbeat).
 
     Log signatures:
 
-    - `cron: scheduler disabled; jobs will not run automatically` → cron is disabled.
-    - `heartbeat skipped` reason `quiet-hours` → outside configured active hours.
-    - `heartbeat skipped` reason `empty-heartbeat-file` → heartbeat monitor scratch contains only blank, comment, header, fence, or empty-checklist scaffolding.
-    - `heartbeat skipped` reason `alerts-disabled` → `showOk`, `showAlerts`, and `useIndicator` are all off.
-    - `requests-in-flight` → main lane busy; heartbeat wake deferred.
-    - `unknown accountId` → heartbeat delivery target account does not exist.
+    - `cron: scheduler disabled; jobs will not run automatically` → cron is turned off.
 
-    Deep pages: [Cron and heartbeat delivery](/gateway/troubleshooting#cron-and-heartbeat-delivery), [Scheduled tasks: Troubleshooting](/automation/cron-jobs#troubleshooting), [Heartbeat](/gateway/heartbeat)
+    Deep pages: [Cron and heartbeat delivery](/gateway/troubleshooting#cron-and-heartbeat-delivery), [Scheduled tasks: Troubleshooting](/automation/cron-jobs#troubleshooting)
 
   </Accordion>
 
@@ -363,45 +337,42 @@ Each branch is the title of an accordion below.
   </Accordion>
 
   <Accordion title="Exec suddenly asks for approval">
+    Check the configured host and [permission mode](/tools/permission-modes).
+
     ```bash
     openclaw config get tools.exec.host
-    openclaw config get tools.exec.security
-    openclaw config get tools.exec.ask
-    openclaw gateway restart
+    openclaw config get tools.exec.mode
     ```
 
-    What changed:
+    The default host setting (`auto`) uses the sandbox when one is active and the Gateway otherwise.
+    On the Gateway and nodes, the default mode is `full`, but host or session
+    settings can still require approval.
 
-    - Unset `tools.exec.host` defaults to `auto`, which resolves to `sandbox`
-      when a sandbox runtime is active, `gateway` otherwise.
-    - `host=auto` only routes; the no-prompt behavior comes from
-      `security=full` plus `ask=off` on gateway/node.
-    - Unset `tools.exec.security` defaults to `full` on `gateway`/`node`.
-    - Unset `tools.exec.ask` defaults to `off`.
-    - If you are seeing approvals, some host-local or per-session policy
-      tightened exec away from these defaults.
+    Run `openclaw approvals get --gateway` to see the effective Gateway policy.
+    For a node, use `openclaw approvals get --node <id>`. Check session overrides
+    with `/exec` in chat.
 
-    Restore the current no-approval defaults:
+    Use `ask` to request approval for commands the policy doesn't already
+    allow, or `allowlist` to block them.
+
+    If `mode` is unset, check `openclaw config get tools.exec` for legacy
+    `security` or `ask` fields. If present, run `openclaw doctor --fix` to
+    migrate supported pairs. If either remains, you can keep the old policy.
+    To switch modes, replace the legacy fields with `mode` in the same
+    `exec` block in one edit. Leave the other settings unchanged.
+
+    Once the legacy fields are gone, restore `full` only if you trust the
+    agent to run commands on the host without routine approval.
 
     ```bash
-    openclaw config set tools.exec.host gateway
-    openclaw config set tools.exec.security full
-    openclaw config set tools.exec.ask off
-    openclaw gateway restart
+    openclaw config set tools.exec.mode full
     ```
-
-    Safer alternatives:
-
-    - Set only `tools.exec.host=gateway` for stable host routing.
-    - Use `security=allowlist` with `ask=on-miss` for host exec with review on
-      allowlist misses.
-    - Enable sandbox mode so `host=auto` resolves back to `sandbox`.
 
     Log signatures:
 
     - `Approval required.` → command is waiting on `/approve ...`.
     - `SYSTEM_RUN_DENIED: approval required` → node-host exec approval is pending.
-    - `exec host=sandbox requires a sandbox runtime for this session` → implicit/explicit sandbox selection but sandbox mode is off.
+    - `exec host=sandbox requires a sandbox runtime for this session` → turn on sandbox mode or choose another host.
 
     Deep pages: [Exec](/tools/exec), [Exec approvals](/tools/exec-approvals), [Security: What the audit checks](/gateway/security/running-the-audit#what-the-audit-checks-high-level)
 
@@ -431,9 +402,9 @@ Each branch is the title of an accordion below.
     - `No Chrome tabs found for profile="user"` → the Chrome MCP attach profile has no open local Chrome tabs.
     - `Remote CDP for profile "<name>" is not reachable` → configured remote CDP endpoint unreachable from this host.
     - `Browser attachOnly is enabled ... not reachable` → attach-only profile has no live CDP target.
-    - Stale viewport/dark-mode/locale/offline overrides on attach-only or remote CDP profiles → run `openclaw browser stop --browser-profile <name>` to close the control session and release emulation state without restarting the gateway.
+    - Wrong viewport, dark mode, locale, or offline state on an attached or remote browser → run `openclaw browser stop --browser-profile <name>`.
 
-    Deep pages: [Browser tool fails](/gateway/troubleshooting#browser-tool-fails), [Missing browser command or tool](/tools/browser/setup#missing-browser-command-or-tool), [Browser: Linux troubleshooting](/tools/browser-linux-troubleshooting), [Browser: WSL2/Windows remote CDP troubleshooting](/tools/browser-wsl2-windows-remote-cdp-troubleshooting)
+    Deep pages: [Browser tool fails](/gateway/troubleshooting#browser-tool-fails), [Missing browser command or tool](/tools/browser/setup#missing-browser-command-or-tool), [Browser: Linux troubleshooting](/tools/browser/troubleshooting#linux), [Browser: WSL2/Windows remote CDP troubleshooting](/tools/browser/troubleshooting#wsl2-gateway-with-windows-chrome)
 
   </Accordion>
 

@@ -1,11 +1,17 @@
 {
   "id": "comfy",
   "categories": ["media"],
+  "homepage": "https://comfy.org/cloud",
+  "privacyPolicyUrl": "https://comfy.org/privacy-policy/",
+  "termsOfServiceUrl": "https://comfy.org/terms-of-service/",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["comfy"],
+  "providerNames": {
+    "comfy": "ComfyUI"
+  },
   "configContracts": {
     "secretInputs": {
       "paths": [{ "path": "headers.*", "expected": "string" }]
@@ -185,6 +191,54 @@
       ]
     }
   },
+  "configGroups": [
+    {
+      "id": "comfy-connection",
+      "title": "Comfy connection",
+      "order": 10,
+      "properties": ["mode", "baseUrl", "apiKey", "allowPrivateNetwork", "headers"]
+    },
+    {
+      "id": "shared-workflow",
+      "title": "Shared workflow",
+      "order": 20,
+      "properties": [
+        "workflowPath",
+        "workflow",
+        "promptNodeId",
+        "promptInputName",
+        "seedNodeId",
+        "seedInputName",
+        "inputImageNodeId",
+        "inputImageInputName",
+        "outputNodeId"
+      ]
+    },
+    {
+      "id": "image-workflow",
+      "title": "Image workflow",
+      "order": 30,
+      "properties": ["image"]
+    },
+    {
+      "id": "video-workflow",
+      "title": "Video workflow",
+      "order": 40,
+      "properties": ["video"]
+    },
+    {
+      "id": "music-workflow",
+      "title": "Music workflow",
+      "order": 50,
+      "properties": ["music"]
+    },
+    {
+      "id": "execution-limits",
+      "title": "Execution limits",
+      "order": 60,
+      "properties": ["pollIntervalMs", "timeoutMs"]
+    }
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

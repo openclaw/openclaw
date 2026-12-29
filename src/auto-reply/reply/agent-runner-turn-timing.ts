@@ -24,7 +24,6 @@ export function createAgentTurnTimingTracker(options: { profilerEnabled?: boolea
         const isOutputMilestone =
           details?.milestone === "assistant_output_started" ||
           details?.milestone === "tool_execution_started";
-        // Provider and tool latency is useful context, not a startup warning.
         if (isOutputMilestone && !options.profilerEnabled) {
           agentTurnTimingLog.info(message, details);
         } else {
@@ -45,11 +44,25 @@ export function createAgentTurnTimingTracker(options: { profilerEnabled?: boolea
         : ["runId", "sessionId", "sessionKey", "outcome", "error"],
   });
   return {
+    observe(observer?: () => (() => void) | undefined) {
+      try {
+        const finish = observer?.();
+        return finish
+          ? {
+              [Symbol.dispose]() {
+                try {
+                  finish();
+                } catch {}
+              },
+            }
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     measure: timing.measure,
     measureSync: timing.measureSync,
     logIfSlow(params: AgentTurnTerminalLogParams) {
-      // The terminal duration includes inference and tools; default warnings
-      // belong to the preparation and first-activity milestones below.
       if (!options.profilerEnabled) {
         return;
       }
@@ -61,8 +74,6 @@ export function createAgentTurnTimingTracker(options: { profilerEnabled?: boolea
       timing.logIfSlow({ runId, sessionId, sessionKey, milestone }, { repeat: true });
     },
     logExecutionPhaseIfSlow(params: AgentTurnLogContext & { phase: EmbeddedAgentExecutionPhase }) {
-      // Each phase is a first-observation boundary, not a log for every tool
-      // or retry. The fixed phase vocabulary bounds this per-turn state.
       if (observedExecutionPhases.has(params.phase)) {
         return;
       }

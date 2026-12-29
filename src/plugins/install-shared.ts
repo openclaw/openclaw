@@ -22,8 +22,7 @@ import {
   type PluginInstallLogger,
   type PluginInstallPolicyRequest,
 } from "./install-types.js";
-import { resolvePackageExtensionEntries, type OpenClawPackageManifest } from "./manifest.js";
-import { satisfiesPluginApiRange, resolvePackagePluginApiRange } from "./package-compat.js";
+import { resolvePackageExtensionEntries } from "./manifest.js";
 import {
   emitPluginAuditSecurityEvent,
   emitPluginInstallSecurityEvent,
@@ -38,10 +37,6 @@ export async function loadPluginInstallRuntime() {
 }
 
 export type PluginInstallRuntime = Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
-type PluginCompatibilityRuntime = Pick<
-  PluginInstallRuntime,
-  "checkMinHostVersion" | "resolveCompatibilityHostVersion"
->;
 
 export const defaultLogger: PluginInstallLogger = {};
 
@@ -51,70 +46,6 @@ export function formatUnresolvedOpenClawPeerLinkError(packageName: string): stri
 
 const MISSING_EXTENSIONS_ERROR =
   'package.json missing openclaw.extensions; update the plugin package to include openclaw.extensions (for example ["./dist/index.js"]). See https://docs.openclaw.ai/help/troubleshooting#plugin-install-fails-with-missing-openclaw-extensions';
-function validateOpenClawPackageCompatibility(params: {
-  pluginId: string;
-  currentHostVersion: string;
-  packageMetadata?: OpenClawPackageManifest;
-}): PluginInstallFailureResult | null {
-  const pluginApiRangeCheck = resolvePackagePluginApiRange(params.packageMetadata);
-  if (!pluginApiRangeCheck.ok) {
-    return {
-      ok: false,
-      error: `invalid package.json openclaw.compat.pluginApi: ${pluginApiRangeCheck.error}`,
-      code: PLUGIN_INSTALL_ERROR_CODE.INVALID_PLUGIN_API,
-    };
-  }
-  const pluginApiRange = pluginApiRangeCheck.range;
-  if (pluginApiRange && !satisfiesPluginApiRange(params.currentHostVersion, pluginApiRange)) {
-    return {
-      ok: false,
-      error: `plugin "${params.pluginId}" requires plugin API ${pluginApiRange}, but this OpenClaw runtime exposes ${params.currentHostVersion}. Upgrade OpenClaw or install a compatible plugin version and retry.`,
-      code: PLUGIN_INSTALL_ERROR_CODE.INCOMPATIBLE_PLUGIN_API,
-    };
-  }
-
-  return null;
-}
-
-export function validateOpenClawPackageInstallCompatibility(params: {
-  runtime: PluginCompatibilityRuntime;
-  pluginId: string;
-  packageMetadata?: OpenClawPackageManifest;
-}): PluginInstallFailureResult | null {
-  const currentHostVersion = params.runtime.resolveCompatibilityHostVersion();
-  const minHostVersionCheck = params.runtime.checkMinHostVersion({
-    currentVersion: currentHostVersion,
-    minHostVersion: params.packageMetadata?.install?.minHostVersion,
-  });
-  if (!minHostVersionCheck.ok) {
-    if (minHostVersionCheck.kind === "invalid") {
-      return {
-        ok: false,
-        error: `invalid package.json openclaw.install.minHostVersion: ${minHostVersionCheck.error}`,
-        code: PLUGIN_INSTALL_ERROR_CODE.INVALID_MIN_HOST_VERSION,
-      };
-    }
-    if (minHostVersionCheck.kind === "unknown_host_version") {
-      return {
-        ok: false,
-        error: `plugin "${params.pluginId}" requires OpenClaw >=${minHostVersionCheck.requirement.minimumLabel}, but this host version could not be determined. Re-run from a released build or set OPENCLAW_VERSION and retry.`,
-        code: PLUGIN_INSTALL_ERROR_CODE.UNKNOWN_HOST_VERSION,
-      };
-    }
-    return {
-      ok: false,
-      error: `plugin "${params.pluginId}" requires OpenClaw >=${minHostVersionCheck.requirement.minimumLabel}, but this host is ${minHostVersionCheck.currentVersion}. Upgrade OpenClaw and retry.`,
-      code: PLUGIN_INSTALL_ERROR_CODE.INCOMPATIBLE_HOST_VERSION,
-    };
-  }
-
-  return validateOpenClawPackageCompatibility({
-    pluginId: params.pluginId,
-    currentHostVersion,
-    packageMetadata: params.packageMetadata,
-  });
-}
-
 export async function readOptionalPackageManifest(params: {
   runtime: PluginInstallRuntime;
   packageDir: string;
@@ -179,7 +110,7 @@ export function buildDirectoryInstallResult(params: {
   version?: string;
   extensions: string[];
   setup?: import("./manifest.js").PluginManifestSetup;
-}): InstallPluginResult {
+}): Extract<InstallPluginResult, { ok: true }> {
   return {
     ok: true,
     pluginId: params.pluginId,
@@ -200,7 +131,7 @@ export function emitSuccessfulPluginInstallSecurityEvent(
     trustedSourceLinkedOfficialInstall?: boolean;
   },
 ) {
-  if (params.dryRun || !result.ok) {
+  if (params.dryRun || !result.ok || result.outcome === "prepared") {
     return;
   }
   emitPluginInstallSecurityEvent({
@@ -213,9 +144,23 @@ export function emitSuccessfulPluginInstallSecurityEvent(
   });
 }
 
-function buildBlockedInstallResult(params: {
+export function reportBlockedPluginInstall(params: {
   blocked: NonNullable<NonNullable<InstallSecurityScanResult>["blocked"]>;
+  pluginId?: string;
+  mode?: "install" | "update";
+  sourceFamily?: PluginSecuritySourceFamily;
 }): Extract<InstallPluginResult, { ok: false }> {
+  const reason =
+    params.blocked.code === "security_scan_failed"
+      ? "security_scan_failed"
+      : "security_scan_blocked";
+  emitPluginAuditSecurityEvent({
+    outcome: pluginAuditOutcomeForReason(reason),
+    reason,
+    pluginId: params.pluginId,
+    mode: params.mode,
+    sourceFamily: params.sourceFamily,
+  });
   return {
     ok: false,
     error: params.blocked.reason,
@@ -243,10 +188,9 @@ export function sourceFamilyForInstallPolicyKind(
       return "git";
     case "plugin-npm":
       return "npm";
-    case undefined:
+    default:
       return fallback;
   }
-  return fallback;
 }
 
 export function sourceFamilyForInstallPolicySource(
@@ -255,23 +199,13 @@ export function sourceFamilyForInstallPolicySource(
 ): PluginSecuritySourceFamily {
   switch (source?.kind) {
     case "archive":
-      return "archive";
     case "file":
-      return "file";
     case "git":
-      return "git";
     case "npm":
-      return "npm";
-    case "bundled":
-    case "clawhub":
-    case "local-path":
-    case "managed":
-    case "upload":
-    case "workspace":
-    case undefined:
+      return source.kind;
+    default:
       return fallback;
   }
-  return fallback;
 }
 
 export type PreparedInstallTarget = {
@@ -294,12 +228,14 @@ export async function ensureInstallTargetAvailableForMode(params: {
 export async function resolvePreparedDirectoryInstallTarget(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   pluginId: string;
+  sourceDir: string | undefined;
   extensionsDir?: string;
   requestedMode: "install" | "update";
   nameEncoder?: (pluginId: string) => string;
-}): Promise<{ ok: true; target: PreparedInstallTarget } | { ok: false; error: string }> {
+}): Promise<{ ok: true; target: PreparedInstallTarget } | PluginInstallFailureResult> {
   const targetDirResult = await resolvePluginInstallTarget({
     runtime: params.runtime,
+    sourceDir: params.sourceDir,
     pluginId: params.pluginId,
     extensionsDir: params.extensionsDir,
     nameEncoder: params.nameEncoder,
@@ -330,18 +266,12 @@ export async function runInstallSourceScan(params: {
   try {
     const scanResult = await params.scan();
     if (scanResult?.blocked) {
-      const reason =
-        scanResult.blocked.code === "security_scan_failed"
-          ? "security_scan_failed"
-          : "security_scan_blocked";
-      emitPluginAuditSecurityEvent({
-        outcome: pluginAuditOutcomeForReason(reason),
-        reason,
+      return reportBlockedPluginInstall({
+        blocked: scanResult.blocked,
         pluginId: params.pluginId,
         mode: params.mode,
         sourceFamily: params.sourceFamily,
       });
-      return buildBlockedInstallResult({ blocked: scanResult.blocked });
     }
     return null;
   } catch (err) {
@@ -362,6 +292,7 @@ export async function runInstallSourceScan(params: {
 
 export async function installPluginDirectoryIntoExtensions(params: {
   sourceDir: string;
+  sourceArchivePath?: string;
   pluginId: string;
   manifestName?: string;
   version?: string;
@@ -371,8 +302,11 @@ export async function installPluginDirectoryIntoExtensions(params: {
   extensionsDir?: string;
   logger: PluginInstallLogger;
   timeoutMs: number;
+  workTimeoutMs?: number | null;
   mode: "install" | "update";
   dryRun: boolean;
+  prepareOnly?: boolean;
+  publishDependenciesOnly?: boolean;
   copyErrorPrefix: string;
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
@@ -382,6 +316,8 @@ export async function installPluginDirectoryIntoExtensions(params: {
     installedDir: string,
   ) => Promise<Extract<InstallPluginResult, { ok: false }> | null>;
   nameEncoder?: (pluginId: string) => string;
+  onPluginArtifactInspect?: PluginInstallArtifactConsentHandler;
+  onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   beforePersistentApply?: () => void;
 }): Promise<InstallPluginResult> {
@@ -390,12 +326,13 @@ export async function installPluginDirectoryIntoExtensions(params: {
   if (!targetDir) {
     const targetDirResult = await resolvePluginInstallTarget({
       runtime,
+      sourceDir: params.dryRun ? undefined : params.sourceDir,
       pluginId: params.pluginId,
       extensionsDir: params.extensionsDir,
       nameEncoder: params.nameEncoder,
     });
     if (!targetDirResult.ok) {
-      return { ok: false, error: targetDirResult.error };
+      return targetDirResult;
     }
     targetDir = targetDirResult.targetDir;
   }
@@ -409,6 +346,12 @@ export async function installPluginDirectoryIntoExtensions(params: {
   }
 
   if (params.dryRun) {
+    await params.onPluginArtifactInspect?.({
+      pluginId: params.pluginId,
+      ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
+      stagedArtifactDir: params.sourceDir,
+      mode: params.mode,
+    });
     return buildDirectoryInstallResult({
       pluginId: params.pluginId,
       targetDir,
@@ -420,43 +363,64 @@ export async function installPluginDirectoryIntoExtensions(params: {
   }
 
   let artifactConsentFailure: { error: unknown } | undefined;
+  const reviewStagedArtifact = async (
+    review: PluginInstallArtifactConsentHandler | undefined,
+    stagedArtifactDir: string,
+  ) => {
+    try {
+      await review?.({
+        pluginId: params.pluginId,
+        ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
+        stagedArtifactDir,
+        mode: params.mode,
+      });
+    } catch (error) {
+      artifactConsentFailure = { error };
+      throw error;
+    }
+  };
   const packageInstallParams = {
     sourceDir: params.sourceDir,
-    targetDir,
+    sourceArchivePath: params.sourceArchivePath,
+    targetDir: params.publishDependenciesOnly ? path.join(targetDir, "node_modules") : targetDir,
+    publishDependenciesOnly: params.publishDependenciesOnly,
     mode: params.mode,
     timeoutMs: params.timeoutMs,
+    workTimeoutMs: params.workTimeoutMs,
     logger: params.logger,
     copyErrorPrefix: params.copyErrorPrefix,
     hasDeps: params.hasDeps,
+    prepareOnly: params.prepareOnly,
+    omitOpenClawHostDependency: true,
     sourceHardlinks: params.sourceHardlinks ?? "reject",
     depsLogMessage: params.depsLogMessage,
-    afterCopy: params.afterCopy,
+    afterCopy: async (stagedDir: string) => {
+      await params.afterCopy?.(stagedDir);
+      if (!params.prepareOnly) {
+        await reviewStagedArtifact(params.onPluginArtifactAccept, stagedDir);
+      }
+    },
     beforePersistentApply: params.beforePersistentApply,
     afterInstall: async (installedDir: string) => {
       const postInstallResult = await params.afterInstall?.(installedDir);
       if (postInstallResult) {
         return postInstallResult;
       }
-      try {
-        // Consent must bind to the final staged bytes, never their mutable source tree.
-        await params.onBeforePluginArtifactCommit?.({
-          pluginId: params.pluginId,
-          ...(params.mode === "update" ? { currentArtifactDir: targetDir } : {}),
-          stagedArtifactDir: installedDir,
-          mode: params.mode,
-        });
-      } catch (error) {
-        // installPackageDir converts hook failures into results; retain the typed rejection.
-        artifactConsentFailure = { error };
-        throw error;
-      }
+      await reviewStagedArtifact(
+        params.prepareOnly ? params.onPluginArtifactInspect : params.onBeforePluginArtifactCommit,
+        installedDir,
+      );
       return { ok: true as const };
     },
   };
   const transactionRequest = resolvePluginInstallTransactionRequest(params);
   const installRes = await runtime.installPackageDir(
     transactionRequest
-      ? requestDeferredPackageDirInstall(packageInstallParams, transactionRequest.assertOwned)
+      ? requestDeferredPackageDirInstall(
+          packageInstallParams,
+          transactionRequest.assertOwned,
+          transactionRequest.prepareSettlement,
+        )
       : packageInstallParams,
   );
   if (!installRes.ok) {
@@ -466,7 +430,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
     return installRes;
   }
 
-  const result = {
+  const result: InstallPluginResult = {
     ...buildDirectoryInstallResult({
       pluginId: params.pluginId,
       targetDir,
@@ -475,6 +439,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
       extensions: params.extensions,
       setup: params.setup,
     }),
+    ...(params.prepareOnly ? { outcome: "prepared" } : {}),
   };
   const transaction = resolvePackageDirInstallTransaction(installRes);
   return transaction ? attachPluginInstallTransaction(result, transaction) : result;
@@ -483,19 +448,22 @@ export async function installPluginDirectoryIntoExtensions(params: {
 async function resolvePluginInstallTarget(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   pluginId: string;
+  sourceDir: string | undefined;
   extensionsDir?: string;
   nameEncoder?: (pluginId: string) => string;
-}): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; targetDir: string } | PluginInstallFailureResult> {
   const extensionsDir = params.extensionsDir
     ? resolveUserPath(params.extensionsDir)
     : resolveDefaultPluginExtensionsDir();
-  return await params.runtime.resolveCanonicalInstallTarget({
+  const result = await params.runtime.resolveCanonicalInstallTarget({
     baseDir: extensionsDir,
+    sourceDir: params.sourceDir,
     id: params.pluginId,
     invalidNameMessage: "invalid plugin name: path traversal detected",
     boundaryLabel: "extensions directory",
     nameEncoder: params.nameEncoder,
   });
+  return result.ok ? result : { ...result, code: PLUGIN_INSTALL_ERROR_CODE.INVALID_INSTALL_TARGET };
 }
 
 export async function resolveEffectiveInstallMode(params: {

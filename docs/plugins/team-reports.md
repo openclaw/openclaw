@@ -13,33 +13,24 @@ the Gateway and adds a **Reports** tab to the [Control UI](/web/control-ui).
 Reports include activity counts, per-person history, source warnings, and
 optional model-written summaries.
 
-Team Reports is an official external package: it is not part of the core
-`openclaw` npm package and is installed on demand from ClawHub or npm. Source
-checkouts of the repository load it directly from `extensions/team-reports`.
-It stays disabled until you enable it. Report pages use Gateway
-authentication. Their default HTTP route is `/plugins/team-reports/`; the Control UI
-tab opens at `/reports`, prefixed by any configured Control UI base path.
+Team Reports is an official external package and stays disabled until you enable
+it.
 
 ## Before you begin
 
 You need a GitHub token that can read your configured organizations,
-repositories, and team membership. Collection can only include data that the
-token can access. For Discord, use a bot token with access to the selected
-guild, channels, threads, and message history. Only explicitly configured
-channels and their threads count.
-
-Fine-grained GitHub tokens are supported. Issue searches always specify
-`is:issue` or `is:pull-request`, with merge searches limited to pull requests.
+repositories, and team membership. Fine-grained tokens work. For Discord, use a
+bot token with access to the selected guild, channels, threads, and message
+history.
 
 Model-written summaries use an agent's configured model and credentials. The
-evidence sent to that model can include repository activity and opted-in
-Discord excerpts. Set `summaries.enabled: false` to generate reports with
-deterministic text and no summary model calls.
+model receives repository activity and any Discord excerpts you opt in. Set
+`summaries.enabled: false` for fixed-template text and no model calls.
 
 ## Install and enable Team Reports
 
-Install the package unless you run the Gateway from a source checkout, which
-already contains it:
+If you run the Gateway from a source checkout, skip installation and enable the
+plugin below. For a packaged Gateway, install Team Reports:
 
 ```bash
 openclaw plugins install @openclaw/team-reports
@@ -77,97 +68,72 @@ Make the referenced environment variable available to the Gateway process.
 See [Secret management](/gateway/secrets) for other secret providers. If you
 use `plugins.allow`, include `team-reports` in that list.
 
-Start the Gateway with its configured secrets available, then check the plugin:
+Plugin configuration changes apply automatically in the default hybrid reload
+mode. If you changed the Gateway's environment, restart it. Then check the plugin:
 
 ```bash
-openclaw gateway restart
 openclaw team-reports status --json
 openclaw dashboard
 ```
 
-On startup, yesterday triggers a catch-up run after 60 seconds unless a
-successful run started at or after that day's closing UTC midnight and includes
-that day. A completed manual run after close also satisfies catch-up, including
-one that finishes during the startup delay or deferred wait. A successful run
-that started while the day was still open does not satisfy closed-day catch-up.
-Status shows the run, stored periods, next scheduled times, and source warnings.
-To request a report immediately, use:
+Starting the Gateway does not create a report right away. The first scheduled run
+collects yesterday's closed report and today's partial report. `status` shows the
+run, stored periods, next scheduled times, and source warnings. To request a
+report immediately, use:
 
 ```bash
 openclaw team-reports generate --intraday
 ```
 
-Generation returns a run ID after recording the run, before collection and summarization finish. Check
+Generation returns a run ID before collection and summarization finish. Check
 `status` for the result, then open **Reports** in the Control UI.
 
 ## Read reports in the Control UI
 
-The **Reports** tab appears for an enabled plugin and a Control UI connection
-with `operator.read`. It embeds the report page in a sandboxed frame. The
-Gateway supplies and renews a scoped authentication cookie; no Gateway token
-is added to report URLs.
-
-Every report route requires `operator.read`; `operator.write` and `operator.admin`
-also satisfy that requirement. The Control UI tab grants `operator.read` through
-its scoped cookie. The CLI's Gateway RPC methods already declare their required
-read or generation scopes.
+The **Reports** tab and every report page require `operator.read`. The tab opens
+at `/reports`, prefixed by any configured Control UI base path.
 
 Use HTTPS, [Tailscale Serve](/gateway/tailscale), or a browser-trusted loopback
-origin. Plain HTTP on a LAN hostname cannot authenticate the frame. Browsers
-that block all third-party cookies can also make the tab unavailable.
+origin. Plain HTTP on a LAN hostname cannot authenticate the page. Browsers that
+block all third-party cookies can also make the tab unavailable.
 
-GitHub and other external links may not open inside the sandboxed frame. Each
-page includes **Open in a new window** with that page's own URL. If the browser
-blocks that action too, copy the link into a new tab. Gateway authentication
-still applies there.
+GitHub and other external links may not open inside the tab. Use **Open in a new
+window**, or copy the link into a new browser tab.
 
-Pages mirror the maintainer report site layout: a banner and activity dateline,
-latest-period quick cards, day/week/month history, people timelines, and a
-per-person calendar. The generation panel shows scheduler and source health.
-Closed and partial periods remain distinct, with coverage and summary warnings
-alongside the report.
+### Work sessions
 
-The theme choice follows you through in-tab navigation via the page fragment
-(`#theme=light` or `#theme=dark`). Inside the sandboxed Reports tab, it lasts for
-that visit. It persists per browser only where storage is available, such as in
-a separate window. Pages choose the theme from the fragment first, then browser
-storage when available, then the operating system's light or dark preference,
-independently of the Control UI theme.
+The overview shows recent **Work sessions** on this Gateway, with each session's
+owner, run status, and project. Open **All work sessions** for the full list. Each
+person's page also shows **Current work / owned sessions**.
 
-Relative times and open-day countdowns refresh with a small
-inline script that the Content Security Policy allows by nonce. The same script
-enables history toggles, member filtering, and the quiet-member switch. Pages
-still work without JavaScript: all history rows and members remain available,
-and timestamps have server-rendered fallbacks.
+OpenClaw matches members by their GitHub logins and aliases against the GitHub
+identities linked to Gateway profiles, never by display name. Unlinked or
+ambiguous identities are labeled separately.
 
-The crab artwork and icon are served from the plugin's own `assets` route under
-the same authentication and scope checks as report pages. Those assets use a
-private one-day cache; report pages and exports remain uncached.
-
-Roster members and other GitHub actors show GitHub avatars from
-`avatars.githubusercontent.com`, using the primary GitHub login. Images load
-lazily without sending a referrer. Initials remain visible when an image cannot
-load; invalid logins use initials only. Display names and Discord IDs are never
-used to construct avatar URLs. The pages bundle their styles and use system
-fonts, so no external stylesheets, web fonts, or scripts are needed.
+The list uses your existing session permissions. Archived, incognito,
+automation, system, and hidden subagent sessions are excluded. It does not affect
+daily totals, summaries, exports, or stored reports.
 
 ## Configuration
 
 All keys below live under `plugins.entries.team-reports.config`. Unknown keys
-are rejected. Configuration changes reload the running plugin. Secret changes
-still require a Gateway restart; secrets resolve when the report service starts.
+are rejected. After rotating a file, exec, or store secret, run
+`openclaw plugins reload team-reports`. Environment changes require a Gateway
+restart.
 
-| Key               | Default                   | Behavior                                                                                                                                                                                                                                                               |
-| ----------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `basePath`        | `"/plugins/team-reports"` | Absolute route root with nonempty path segments using letters, digits, `.`, `_`, and `-`. It must not use `.` or `..` segments, the `/api/channels` prefix, or equal or sit below an explicitly configured Control UI base path. Trailing slashes are normalized away. |
-| `displayTimezone` | `"UTC"`                   | IANA timezone for displayed timestamps. Report windows always use UTC.                                                                                                                                                                                                 |
-| `github`          | required                  | GitHub collection configuration, described below.                                                                                                                                                                                                                      |
-| `discord`         | unset                     | Optional Discord collection configuration. Omit it to collect GitHub only.                                                                                                                                                                                             |
-| `people`          | unset                     | Inline identity entries. Mutually exclusive with `peopleFile`.                                                                                                                                                                                                         |
-| `peopleFile`      | unset                     | Absolute path to a regular JSON file of at most 2 MiB, shaped as `{ "people": [...] }` and using the identity fields below.                                                                                                                                            |
-| `summaries`       | defaults below            | Model selection and summary enablement.                                                                                                                                                                                                                                |
-| `schedule`        | defaults below            | UTC collection times and aggregate refreshes.                                                                                                                                                                                                                          |
-| `retention.days`  | `400`                     | Remove stored reports older than this many days after closed-day runs; `0` keeps all history.                                                                                                                                                                          |
+| Key               | Default                   | Behavior                                                                                                                                                                                           |
+| ----------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `basePath`        | `"/plugins/team-reports"` | Absolute route root. Segments use letters, digits, `.`, `_`, and `-`. It must not use `.` or `..` segments or the `/api/channels` prefix, or match or sit below a configured Control UI base path. |
+| `displayTimezone` | `"UTC"`                   | IANA timezone for displayed timestamps. Report windows always use UTC.                                                                                                                             |
+| `github`          | required                  | GitHub collection configuration, described below.                                                                                                                                                  |
+| `discord`         | unset                     | Optional Discord collection configuration. Omit it to collect GitHub only.                                                                                                                         |
+| `people`          | unset                     | Inline identity entries. Mutually exclusive with `peopleFile`.                                                                                                                                     |
+| `peopleFile`      | unset                     | Absolute path to a regular JSON file of at most 2 MiB, shaped as `{ "people": [...] }` and using the identity fields below.                                                                        |
+| `summaries`       | defaults below            | Model selection and summary enablement.                                                                                                                                                            |
+| `schedule`        | defaults below            | UTC collection times and aggregate refreshes.                                                                                                                                                      |
+| `retention.days`  | `400`                     | Remove stored reports older than this many days after closed-day runs; `0` keeps all history.                                                                                                      |
+
+`peopleFile` must be a regular file (or a symlink to one) with valid UTF-8.
 
 ### GitHub
 
@@ -180,6 +146,10 @@ still require a Gateway restart; secrets resolve when the report service starts.
 | `github.excludeRepos`               | `[]`                       | Repository names in `owner/name` form to skip. Archived repositories are also skipped.                                                    |
 | `github.apiBaseUrl`                 | `"https://api.github.com"` | HTTPS API base URL; set this for GitHub Enterprise Server.                                                                                |
 | `github.ignoreCommentPatterns`      | `[]`                       | Regular expression source strings. Matching issue comments and PR review comments are excluded. Invalid patterns are rejected.            |
+
+For GitHub Enterprise Server, set `github.apiBaseUrl` to the direct HTTPS API
+URL. It can be on the private network. Redirects and cloud metadata endpoints are
+blocked.
 
 ### Discord
 
@@ -250,7 +220,7 @@ people: [
 
 | Key                   | Default | Behavior                                                                                                                                                    |
 | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `summaries.enabled`   | `true`  | Generate model-written overview, highlights, and per-person summaries. `false` uses deterministic fallback text.                                            |
+| `summaries.enabled`   | `true`  | Generate model-written overview, highlights, and per-person summaries. `false` uses fixed-template fallback text.                                           |
 | `summaries.model`     | unset   | Requested `provider/model` reference; otherwise use the target agent's default model. Requires the host policy below to take effect.                        |
 | `summaries.reasoning` | unset   | Requested thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `adaptive`, `max`, or `ultra`. The host normalizes it for the selected model. |
 | `summaries.agentId`   | unset   | Agent whose model and credentials are used. Cross-agent selection is subject to the host's `llm.allowAgentIdOverride` policy.                               |
@@ -267,7 +237,7 @@ is a sibling of `config`, not a field inside it:
     // Keep your github and identity configuration here.
     summaries: {
       enabled: true,
-      model: "openai/gpt-6-astra",
+      model: "openai/gpt-5.6-sol",
       reasoning: "high",
     },
   },
@@ -278,48 +248,43 @@ Without that opt-in, Team Reports uses the target agent's default model.
 Host model allowlists still apply. See the
 [plugin LLM runtime](/plugins/sdk-runtime) for those policies.
 
-Summaries are grounded in a bounded evidence digest: totals, leading
-repositories and channels, selected activity items, and opted-in excerpts.
-They describe observed activity rather than infer performance, employment,
-or private facts. Quiet members remain in the report with a low-activity note.
+Summaries use totals, leading repositories and channels, selected activity items,
+and opted-in excerpts. They describe observed activity, not performance,
+employment, or private facts. Quiet members stay in the report with a
+low-activity note.
 
-The plugin validates the model's JSON response and retries once to repair
-invalid output or missing members. If the retry fails, it keeps the collected
-report and shows deterministic summaries with a visible fallback banner.
-The output budget scales with roster size; failed model attempts include a bounded, credential-free reason in the report, Markdown export, latest-day status, and Gateway logs.
-Unchanged evidence reuses the stored summary instead of making another model
-call. Collection is stored before summarization, which may take several minutes.
+If the model returns invalid output twice, the report keeps the collected data
+and shows fixed-template summaries with a fallback banner. The report, its
+Markdown export, and the Gateway logs show the reason. Summarization may take
+several minutes after collection.
 
 ### Schedule
 
-| Key                           | Default   | Behavior                                                                                                      |
-| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------- |
-| `schedule.closedDayUtc`       | `"00:05"` | Daily run time in `HH:MM` UTC, before jitter. Generates yesterday's closed report and today's partial report. |
-| `schedule.intradayEveryHours` | `4`       | Refresh today's report on aligned UTC hour boundaries; integer from `0` to `24`. `0` disables intraday runs.  |
-| `schedule.jitterMinutes`      | `5`       | Maximum random delay added to scheduled runs; integer from `0` to `59`.                                       |
-| `schedule.weekly`             | `true`    | Refresh the current ISO week aggregate after daily collection.                                                |
-| `schedule.monthly`            | `true`    | Refresh the current month aggregate after daily collection.                                                   |
+| Key                           | Default   | Behavior                                                                                                             |
+| ----------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `schedule.enabled`            | `true`    | Run automatic collection and catch-up. `false` keeps stored reports, work sessions, and manual generation available. |
+| `schedule.closedDayUtc`       | `"00:05"` | Daily run time in `HH:MM` UTC, before jitter. Generates yesterday's closed report and today's partial report.        |
+| `schedule.intradayEveryHours` | `4`       | Refresh today's report on aligned UTC hour boundaries; integer from `0` to `24`. `0` disables intraday runs.         |
+| `schedule.jitterMinutes`      | `5`       | Maximum random delay added to scheduled runs; integer from `0` to `59`.                                              |
+| `schedule.weekly`             | `true`    | Refresh the current ISO week aggregate after daily collection.                                                       |
+| `schedule.monthly`            | `true`    | Refresh the current month aggregate after daily collection.                                                          |
 
-Only one run executes at a time. Scheduled work waits for an active run;
-manual generation is rejected while another run is active. Runs have a
-45-minute deadline. Stopping the service cancels its timers and waits up to
-30 seconds for active work, then cancels remote collection and summarization.
-Any database operation already in progress and the final run outcome finish
-before storage closes.
+With `schedule.enabled: false`, manual `generate` still works.
+
+Only one run executes at a time. Scheduled work waits for an active run; manual
+generation is rejected. Runs have a 45-minute deadline. Automatic collection
+starts at least five minutes after the service starts.
 
 ## Understand report windows and counts
 
-Daily windows are UTC midnight through the next UTC midnight, with an
-exclusive end. Today's report is marked **partial**. ISO weeks start on
-Monday and use keys such as `2026-W34`; months use keys such as `2026-08`.
-`displayTimezone` changes timestamp labels only, never which report receives
-an event.
+Daily windows run from UTC midnight to the next UTC midnight. Today's report is
+marked **partial**. ISO weeks start on Monday and use keys such as `2026-W34`;
+months use keys such as `2026-08`. `displayTimezone` changes timestamp labels
+only, never which report receives an event.
 
-Weekly and monthly reports sum stored daily reports. They do not recollect
-the same period from the APIs. Missing days produce source warnings; generate
-the missing daily reports before relying on an aggregate's completeness.
-Closed-day runs also finish the week or month containing yesterday when the
-UTC date crosses a period boundary.
+Weekly and monthly reports sum stored daily reports. Missing days produce source
+warnings; generate the missing daily reports before relying on a week or month
+total.
 
 GitHub merge activity is credited to the person who merged the PR. Commits
 credit the author and each mapped coauthor once per person. Identical comments
@@ -330,16 +295,14 @@ Members with no activity still appear in the roster.
 Pull-request review submissions, including approval and request-changes bodies,
 are not collected; inline review comments are included.
 
-Discord totals include unmapped authors, but unmatched entries contain only
-the author ID and count, without message content. Excerpts come only from
-channels with `excerpts: true`, use collapsed whitespace, and keep the newest
-eight per person. A person is active when either their GitHub or Discord
-count is nonzero.
+Discord totals include unmatched authors as an author ID and count only, without
+message content. Excerpts come only from channels with `excerpts: true` and keep
+the newest eight per person. A person is active when either their GitHub or
+Discord count is nonzero.
 
-Reports keep at most 200 GitHub items and eight Discord excerpts per person,
-with at most 80 aggregate top items. Stored report JSON is capped at 2 MiB;
-item lists are truncated deterministically, keeping newest items first, and
-the report indicates truncation. Counts can therefore exceed displayed items.
+Reports keep at most 200 GitHub items per person and 80 top items overall. Stored
+report JSON is capped at 2 MiB. Truncated lists keep the newest items and are
+marked, so counts can exceed displayed items.
 
 ## CLI and exports
 
@@ -360,10 +323,8 @@ With no date or `--intraday`, generation selects yesterday. `--intraday`
 selects today; `--date` accepts a past day or today. Today's report remains
 partial. Future dates, or combining `--intraday` with a past date, are rejected.
 
-The **Reports** sidebar tab opens `/reports` inside the Control UI shell, with any
-configured Control UI base path prepended. Pinning `basePath: "/reports"` shadows
-the root-mounted Control UI `/reports` page, so the sidebar falls back to the
-generic `/plugin?plugin=team-reports&id=team-reports` tab URL.
+If the Control UI has no base path, do not set `basePath: "/reports"`: it hides
+the Control UI's own `/reports` page.
 
 With the default `basePath`, authenticated readers can use:
 
@@ -374,73 +335,61 @@ With the default `basePath`, authenticated readers can use:
 | `/plugins/team-reports/day/<key>/`          | Daily HTML report; replace `day` with `week` or `month` for aggregates. |
 | `/plugins/team-reports/day/<key>/report.md` | Markdown export; also available for weeks and months.                   |
 | `/plugins/team-reports/day/<key>/data.json` | Structured report; also available for weeks and months.                 |
+| `/plugins/team-reports/sessions/`           | Current work sessions, with links to their conversations.               |
 | `/plugins/team-reports/people/`             | Roster index.                                                           |
 | `/plugins/team-reports/people/<login>/`     | Per-person history, calendar, and 30-day trend.                         |
 | `/plugins/team-reports/index.json`          | Latest keys and stored-period index.                                    |
 | `/plugins/team-reports/status`              | Run status, schedule, and source warnings as JSON.                      |
 
-Report and export routes accept only `GET` and `HEAD` and send `Cache-Control: private,
-no-store`. Use the CLI or authenticated Gateway method to generate reports;
-reading a report page does not trigger collection.
+Report and export routes accept only `GET` and `HEAD`. Opening a report page does
+not trigger collection.
 
-Reports and run records live in the plugin-owned database at
-`<state-dir>/plugins/team-reports/team-reports.sqlite`. The plugin closes it
-when disabled or restarted. Retention runs after closed-day generation;
-set `retention.days: 0` to preserve all report history.
+Reports and run records live in
+`<state-dir>/plugins/team-reports/team-reports.sqlite`.
 
 ## Troubleshooting
 
 **The Reports tab is missing or unavailable.** Confirm the plugin is enabled,
 allowed by `plugins.allow` if present, and the Control UI session has
-`operator.read`. Config changes automatically reload the plugin. If it remains
-unavailable after fixing its configuration, run `openclaw plugins reload team-reports`.
+`operator.read`. If it remains unavailable after fixing its configuration, run
+`openclaw plugins reload team-reports`.
 For an unavailable frame, check HTTPS or trusted loopback access and third-party-cookie policy.
 
-**There are no reports yet.** Run `openclaw team-reports status --json`. Startup
-catch-up waits 60 seconds, and collection or model calls may still be running.
-Use `generate --intraday` for today's partial report. `/latest/` requires at
-least one closed daily report.
+**There are no reports yet.** Run `openclaw team-reports status --json`. The first
+automatic collection waits for its scheduled time, and a run may still be in
+progress. Use `generate --intraday` for today's partial report. `/latest/`
+requires at least one closed daily report.
 
-**A source has warnings or reports look incomplete.** Read the warnings in
-status and the report. Check GitHub token access, organization/team names,
-excluded repositories, and Discord bot access to each configured channel and
-its history. Rate limits can delay a run. Regenerate affected days once access
-or rate limits recover, then refresh aggregates. Changing a secret requires
-a Gateway restart.
+**A source has warnings or reports look incomplete.** Read the warnings in status
+and the report. Errors name each affected period and source, for example
+`day/2026-08-20/github`. Check GitHub token access, organization and team names,
+excluded repositories, and Discord bot access to each configured channel and its
+history. Rate limits can delay a run. Once access or rate limits recover,
+regenerate the affected days, then refresh the week and month.
 
-Repository advisories are optional. An advisory request returning HTTP 403 or
-404 counts toward `advisoriesSkipped` in the GitHub source stats without adding
-a warning or marking the day stale. Rate-limit responses still wait and retry;
-other advisory failures retain their warnings.
+**GitHub advisories are missing.** Advisories that return HTTP 403 or 404 count
+toward `advisoriesSkipped` in the GitHub source stats without a warning.
 
-Discord collection includes active and archived threads, including forum and
-media posts. Private archives require `MANAGE_THREADS` and
-`READ_MESSAGE_HISTORY`; if Discord returns HTTP 403, collection falls back to
-private threads the bot has joined, using `READ_MESSAGE_HISTORY`.
-If both private-archive endpoints return HTTP 403, the channel counts toward
-`privateArchivesSkipped` in Discord source stats without a warning or stale
-status; other failures retain their warnings.
-Private threads the bot cannot access are outside the report's coverage.
-
-Long runs emit `team-reports:` progress lines in the Gateway log when roster,
-repository, issue-search, commit, comment/advisory, and Discord collection stages
-finish. These lines contain counts and the commit strategy, without tokens or
-message content.
+**Discord private threads are missing.** Private archives require `MANAGE_THREADS`
+and `READ_MESSAGE_HISTORY`. Without `MANAGE_THREADS`, the bot reads only private
+threads it joined. A channel whose private archives are not accessible counts
+toward `privateArchivesSkipped` without a warning.
 
 **A member is missing or Discord activity is unmatched.** Check the GitHub
 team roster and identity entries. Put aliases in the same `github` array,
-use the person's Discord user ID, and ensure the entry is not archived.
+use the person's Discord user ID, and check that the entry is not archived.
 `discordUsername` alone does not map messages to a person.
 
 **Summaries show a fallback banner or ignore the requested model.** Check the
 target agent's authentication and default model, summary settings, and host
 LLM policy. A requested model needs `llm.allowModelOverride: true` outside
-`config`. Fallback text preserves the report when the model is disabled,
-unavailable, or returns invalid output.
+`config`.
 
-**Generation says a run is already active.** Inspect `status` and wait for
-that run's outcome. The scheduler prevents overlapping collection, and each
-run is bounded by its deadline.
+**Generation says a run is already active.** Check `status` and wait for that run
+to finish.
 
-See also: [plugin configuration](/tools/plugin),
-[Control UI](/web/control-ui), and [Secret management](/gateway/secrets).
+## Related
+
+- [Plugin configuration](/tools/plugin)
+- [Control UI](/web/control-ui)
+- [Secret management](/gateway/secrets)

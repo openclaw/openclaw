@@ -1,14 +1,15 @@
-// Slack plugin module implements interactive dispatch behavior.
 import {
   createChannelInteractiveDispatcher,
+  dispatchPluginInteractiveHandler,
   type PluginConversationBinding,
   type PluginConversationBindingRequestParams,
   type PluginConversationBindingRequestResult,
   type PluginInteractiveRegistration,
 } from "openclaw/plugin-sdk/plugin-runtime";
 import type { ModalInputSummary } from "./monitor/events/modal-input-summary.js";
+import type { SlackMessageEvent } from "./types.js";
 
-type SlackInteractiveHandlerResult = {
+export type SlackInteractiveHandlerResult = {
   handled?: boolean;
   systemEvent?: {
     summary?: string;
@@ -95,14 +96,18 @@ const dispatchSlackInteractive = createChannelInteractiveDispatcher<
   interactiveKey: "interaction",
 });
 
+export async function hasSlackPluginInteractiveHandler(data: string): Promise<boolean> {
+  const probe = { channel: "slack", data, invoke: () => ({ handled: false }) };
+  return (await dispatchPluginInteractiveHandler(probe)).matched;
+}
+
 export async function dispatchSlackPluginInteractiveHandler(params: {
   data: string;
   interactionId: string;
   teamId?: string;
-  channelType?: "im" | "mpim" | "channel" | "group";
+  channelType?: NonNullable<SlackMessageEvent["channel_type"]>;
   ctx: Parameters<typeof dispatchSlackInteractive>[0]["ctx"];
   respond: SlackInteractiveHandlerContext["respond"];
-  onMatched?: () => Promise<void> | void;
 }) {
   const senderId = params.ctx.senderId?.trim();
   const rawBaseConversationId =

@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import {
   QA_EVIDENCE_FILENAME,
   type QaEvidenceSummaryJson,
-} from "../../../../extensions/qa-lab/api.js";
+} from "../../../../extensions/qa-lab/test-api.js";
 import { coerceErrorMessage as formatError } from "../../../../scripts/lib/error-format.mts";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 
@@ -83,7 +83,7 @@ async function runDockerProducer(appendLog: (chunk: unknown) => void): Promise<D
 async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJson> {
   const target = {
     codeRefs: [SOURCE_PATH, SCRIPT_PATH, "extensions/browser/src/gateway/browser-request.ts"],
-    docsRefs: ["docs/tools/browser.md", "docs/help/testing.md"],
+    docsRefs: ["docs/tools/browser.md", "contributing/help/testing.md"],
     id: SCENARIO_ID,
     sourcePath: SOURCE_PATH,
     title: "Packaged browser plugin profiles",

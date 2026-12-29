@@ -1,29 +1,47 @@
 ---
-summary: "Shared-state compaction plus targeted session SQLite inspection, import, and recovery"
+summary: "Compact OpenClaw SQLite databases and inspect, import, or recover session history"
 title: "SQLite maintenance and session migration"
 read_when:
   - You are compacting or verifying an OpenClaw SQLite database
   - You are importing, validating, or recovering legacy session history
 ---
 
-Explicit SQLite maintenance runs offline, with the Gateway stopped. This page covers
-shared-state compaction and the targeted session SQLite modes.
+Use this page to shrink the shared-state database and to inspect, import, or
+recover session history.
+
+Stop the Gateway before any repair or compaction. Only the `inspect`, `dry-run`,
+and `validate` session modes are safe while it runs.
+
+SQLite keeps the space freed by deletes inside the database file. Run a `compact`
+command after a large cleanup to give that space back to the disk. Compaction
+keeps your data and does not change retention settings.
+
+`compact` also lets a database that uses `auto_vacuum=NONE` return freed space on
+its own later. `openclaw update repair`, and updates started by a release before
+2026.12.1, make this change for you. Later updates, Gateway startup, and
+`openclaw doctor --fix` do not. If an update cannot convert a database because disk
+space is low or another process has it open, it prints the compaction command to
+run later and continues.
+
+On Linux, Doctor and updates refuse to run while child processes remain from a
+stopped Gateway service. Check the service status and journal, stop the remaining
+processes, then retry.
+
+## Outdated worker instructions
+
+If a resumed worker still follows instructions you replaced, stop the Gateway
+and run `openclaw doctor --fix`. Upgrades and Gateway startup don't run this
+check.
+
+Doctor backs up the affected database first and prints the backup path. Your
+messages and attachments are kept. Instructions stay in place when Doctor can't
+verify their source.
 
 ## Shared state SQLite compaction
 
-See [Database schemas](/reference/database-schemas) for schema versioning, integrity checks, and downgrade recovery.
-
-`openclaw doctor --state-sqlite compact` is explicit offline maintenance for
-the canonical shared state database at
-`<state-dir>/state/openclaw.sqlite`. It does not accept an arbitrary database
-path, is never invoked by normal Gateway operation, and is not part of
-`openclaw doctor --fix`. The command acquires the same state ownership lock as
-Gateway startup and holds it through validation, checkpointing, `VACUUM`, and
-the final integrity checks. It refuses to run while a Gateway or another
-SQLite maintenance command owns that lock. The state lock remains active when
-`OPENCLAW_ALLOW_MULTI_GATEWAY=1` skips the per-config Gateway singleton, so an
-operator shell does not need to inherit the Gateway service's environment for
-maintenance to detect it.
+`openclaw doctor --state-sqlite compact` compacts
+`<state-dir>/state/openclaw.sqlite`. It accepts no other path and is not part of
+`openclaw doctor --fix`.
 
 Stop the Gateway and create a verified backup first:
 
@@ -34,122 +52,134 @@ openclaw doctor --state-sqlite compact --json
 openclaw gateway start
 ```
 
-The command:
+The command checks database integrity after compacting and restores owner-only
+file permissions. A missing database is reported as `skipped` and exits
+successfully. If the command reports the database as busy, stop the remaining
+OpenClaw processes and retry.
 
-1. Requires a regular file at the canonical shared-state path. A missing
-   database is reported as `skipped` and exits successfully.
-2. Validates the current supported schema version and
-   `schema_meta.role = "global"` before checkpointing or changing the file.
-3. Requires a non-busy `wal_checkpoint(TRUNCATE)`. Stop any remaining OpenClaw
-   process and retry if the checkpoint is busy.
-4. Sets `auto_vacuum` to `INCREMENTAL`, runs a full `VACUUM`, and checkpoints
-   again.
-5. Runs `quick_check`, `integrity_check`, and `foreign_key_check`, then
-   reapplies owner-only permissions to the database and SQLite sidecar files.
+JSON output reports database and WAL sizes, freelist pages, page size and
+`auto_vacuum` before and after, reclaimed bytes, and the `quick_check` and
+`integrity_check` results. `auto_vacuum` is `0` for none, `1` for full, and `2`
+for incremental.
 
-JSON output reports the database and WAL sizes, freelist pages, page size, and
-`auto_vacuum` value before and after compaction, plus reclaimed bytes and the
-`quick_check` and `integrity_check` results. `foreign_key_check` is enforced
-fail-closed and has no separate success field. SQLite reports `auto_vacuum` as
-`0` for none, `1` for full, and `2` for incremental.
-
-Compaction fails without mutation when the schema is old, newer than the
-running OpenClaw build, or belongs to an agent database. Run
-`openclaw doctor --fix` first for an older shared-state schema. Restore a
-compatible backup or upgrade OpenClaw for a newer schema.
+Compaction changes nothing when the schema does not match the installed version.
+For an older schema, run `openclaw doctor --fix` first. For a newer one, upgrade
+OpenClaw or restore a compatible backup. See
+[Database schemas](/reference/database-schemas).
 
 ## Session SQLite migration
 
-Runtime session rows and transcripts live in SQLite, by default at
-`~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. Gateway and local
-CLI startup do not import, restore, or rewrite legacy session JSON/JSONL files.
-When startup finds a legacy session store, it refuses readiness and prints a
-`doctor --fix` command for the active profile instead of serving empty history.
+Sessions and transcripts live in SQLite, by default at
+`~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. Older installations
+stored them in `sessions.json` and JSONL files, which are now only migration
+sources.
 
-To upgrade history from an older file-backed installation, stop the Gateway
-(`openclaw gateway stop`), back up its state (`openclaw backup create --verify`),
-and run `openclaw doctor --fix` before restarting it with
-`openclaw gateway start`.
-`openclaw doctor --session-sqlite <mode>` provides targeted inspection,
-import, validation, and SQLite maintenance. Legacy `sessions.json` files are
-migration sources. Hot transcript JSONL files are imported and archived after
-successful import; archive-tier JSONL files remain support artifacts, not
-runtime fallbacks.
+To upgrade history from an older installation:
 
-Doctor also discovers primary conversation transcripts omitted from the legacy
-registry, including timestamp-prefixed filenames. It verifies the session header,
-file identity, and logical owner before importing. Known historical generations
-remain attached to their existing session without changing its current generation
-or settings. History with no registry owner is recovered as an archived session
-only when its agent owner is unambiguous.
+```bash
+openclaw gateway stop
+openclaw backup create --verify
+openclaw doctor --fix
+openclaw gateway start
+```
 
-Rerunning import can recover primary history swept into protected archives by an
-earlier migration. Doctor uses retained migration manifests and archived registry
-lineage; it does not restore stale settings over live SQLite state. Originals stay
-protected, and completed recovery is recorded so later runs do not resurrect
-history explicitly deleted by the user. Diagnostic trajectory envelopes, deleted
-artifacts, unsupported files, conflicting identities, and ambiguous ownership are
-not converted into conversations. Deferred files remain available for recovery.
+Doctor migrates every configured agent and session store. If a database still
+needs a migration afterwards, Doctor names it and exits non-zero. If you interrupt
+Doctor, run it again to finish; its backups stay available.
 
-The public Doctor migration path stages transcript payloads and performs branch
-and provider repairs in a private, temporary SQLite database instead of retaining
-complete histories in memory. It keeps the raw transcript untouched until archiving it through an
-exclusive same-filesystem move, avoiding both an extra full `.pre-doctor` raw
-copy and a rewritten intermediate file.
+If a legacy session index cannot be read, the Gateway does not become ready and
+prints the `doctor --fix` command to run. The original files stay in place.
 
-For large histories, plan space for the original JSON/JSONL files, the temporary
-SQLite spool, and the destination database and WAL at the same time. Keep free
-space on both the system temporary volume and the volume holding OpenClaw state;
-the resulting SQLite database can be larger than the original JSONL. Streaming
-reduces whole-history memory pressure, but individual records are still parsed
-in memory and SQLite also uses native memory. Do not size a host from the JSONL
-byte count or JavaScript heap limit alone; there is no fixed disk, RAM, or
-migration-time guarantee.
+After an update blocked by `ENAMETOOLONG`, rerun `openclaw update repair`.
 
-Staging is removed when the operation finishes and is never used as a runtime
-store or resumed after an interruption; retries use the original sources and
-committed session data. After import, Doctor checkpoints and incrementally vacuums databases that already
-support auto-vacuum, retaining full integrity and foreign-key checks before and
-after cleanup. Databases without auto-vacuum still need a full `VACUUM` to enable
-it. Incremental cleanup frees unused pages but does not repack partially filled
-pages; explicit session and shared-state `compact` modes still run a full `VACUUM`.
+### How Doctor handles retained legacy files
 
-The regular `openclaw doctor` pass also reports canonical SQLite transcripts
-whose initial session header was never persisted. `openclaw doctor --fix`
-prepends a current header and rebuilds the transcript indexes in one
-transaction while preserving existing event IDs, parent links, row timestamps,
-and session-list recency. Headerless legacy or malformed transcripts remain
-rejected until their owning migration can validate them.
+Doctor keeps every original it cannot verify. It never overwrites current SQLite
+state with old settings and never brings back deleted sessions.
 
-Modes:
+| Situation                                     | What to do                                                                                                                                                                                   |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Content is already in SQLite                  | Nothing. Doctor archives the file as `superseded by SQLite (N of M events present)`.                                                                                                         |
+| Content is changed, malformed, or conflicting | Compare the named events with a verified backup. Keep the original, restore a corrected JSONL at the named path, then rerun recovery.                                                        |
+| A source file is missing                      | Doctor rebuilds or settles it when it can. Otherwise restore the named file from a verified backup, then rerun recovery.                                                                     |
+| You restored a file from backup               | Run `openclaw doctor --session-sqlite recover`, then `openclaw doctor --fix`.                                                                                                                |
+| A transcript is empty                         | Doctor uses its `.jsonl.bak-<pid>-<timestamp>` copy or existing SQLite rows. Keep transcripts and their backups together at the reported paths.                                              |
+| A transcript is not in the legacy index       | Doctor imports it when its owner is clear. Renamed or duplicate copies are reported.                                                                                                         |
+| Archived copies of one transcript differ      | Keep the originals and migration manifests while you resolve them, then rerun `openclaw doctor --fix`.                                                                                       |
+| A plugin migration is pending                 | The files stay protected and Doctor warns once. Disabling or uninstalling the plugin releases them. See [Pending plugin migrations](/cli/doctor/state-migrations#pending-plugin-migrations). |
 
-| Mode       | Behavior                                                                                                               |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `inspect`  | Read SQLite counts and any selected legacy-source diagnostics without importing; legacy files are not required.        |
-| `dry-run`  | Parse legacy entries and transcript JSONL files, count importable rows, and report issues without writing SQLite rows. |
-| `import`   | Import legacy entries and transcript events into SQLite for the selected targets.                                      |
-| `validate` | Compare the selected legacy sources against SQLite rows and transcript event counts.                                   |
-| `compact`  | Checkpoint and VACUUM selected agent SQLite databases to reclaim free pages after large deletes or archive cleanup.    |
-| `recover`  | Restore the latest failed migration run, validate its targets, and prepare a sanitized GitHub issue report.            |
-| `restore`  | Restore archived transcript artifacts from recorded migration manifests without deleting SQLite data.                  |
+Doctor shows at most five examples of each historical transcript finding. To list
+every one:
 
-Selectors:
+```bash
+openclaw doctor --session-sqlite dry-run --session-sqlite-all-agents --json
+```
 
-- Default: the configured default agent store; SQLite inspection does not require a legacy file.
-- `--session-sqlite-agent <id>`: one configured agent, or the expected database owner when paired with `--session-sqlite-store` (which otherwise assumes `main`).
-- `--session-sqlite-all-agents`: configured agent stores plus discovered agent stores.
-- `--session-sqlite-store <path>`: one explicit `.sqlite` database or legacy `sessions.json` path.
+Keep the remaining originals and migration manifests. Recovery and
+`openclaw update cleanup` use them.
 
-`dry-run`, `import`, and `validate` select existing legacy sources only. An
-explicit `.sqlite` path selects no legacy targets in those modes; it is never
-parsed or archived as JSON. Use `inspect`, `compact`, or corruption recovery
-with `recover` for a SQLite target. Recovering or restoring archived sources
-from migration manifests requires the original legacy selector or agent-store
-discovery that includes it. Legacy `sessions.json` selector paths remain
-supported and resolve to their corresponding SQLite stores for maintenance.
+### Changed archived registry
 
-With the Gateway stopped and its state backed up, inspect and import legacy
-history:
+`historical_transcript_deferred` can mean that an archived session registry no
+longer matches its migration record. Copying, touching, or editing an archive can
+cause this. Doctor then skips historical import for that store and keeps the
+originals. It does not mean that SQLite is corrupt.
+
+1. Check whether your conversations are visible:
+
+   ```bash
+   openclaw doctor --session-sqlite inspect --session-sqlite-all-agents
+   ```
+
+   If nothing is missing, no action is needed.
+
+2. If history is missing, stop the Gateway, create a verified backup, and retry the
+   import:
+
+   ```bash
+   openclaw doctor --session-sqlite recover --session-sqlite-all-agents
+   ```
+
+3. If it is still missing, ask the maintainers for help. Give them the warning and the inspection output. Keep transcript contents and raw
+   manifests private.
+
+Do not delete or edit archives or anything under
+`<state-dir>/session-sqlite-migration-runs/` to silence the warning. Import and
+restore also refuse a `session-sqlite-import-archive` directory that you moved
+behind a symlink. There is no automatic recovery for that case; leave the files
+unchanged and ask for help.
+
+### Import staging and validation
+
+Importing large histories needs disk space for the original files, a temporary
+copy, and the new database at the same time, on both the system temporary volume
+and the state volume. The database can be larger than the JSONL files.
+
+| Mode       | Changes files | Behavior                                                                      |
+| ---------- | ------------- | ----------------------------------------------------------------------------- |
+| `inspect`  | No            | Read SQLite counts and report on selected legacy files.                       |
+| `dry-run`  | No            | Parse legacy files, count importable rows, and report issues.                 |
+| `validate` | No            | Compare legacy sessions and transcripts with SQLite.                          |
+| `import`   | Yes           | Import legacy sessions and transcripts into SQLite, then archive the sources. |
+| `compact`  | Yes           | Shrink the selected agent databases.                                          |
+| `recover`  | Yes           | Restore a failed migration run and report any remaining issues.               |
+| `restore`  | Yes           | Move archived transcript files back without deleting SQLite data.             |
+
+Stop the Gateway before a mode that changes files. Those modes fail while another
+process is using the database.
+
+| Selector                        | Selects                                                                                                                        |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| None                            | The default agent's store.                                                                                                     |
+| `--session-sqlite-agent <id>`   | One configured agent. With `--session-sqlite-store`, the expected owner of that database (default `main`).                     |
+| `--session-sqlite-all-agents`   | Configured and discovered agent stores.                                                                                        |
+| `--session-sqlite-store <path>` | One `.sqlite` database or legacy `sessions.json`. For a mode that changes files, it must be inside the active state directory. |
+
+`dry-run`, `import`, and `validate` only select existing legacy sources, so a
+`.sqlite` path selects nothing. Check the reported target count. To maintain
+another installation, set `OPENCLAW_STATE_DIR` to its state directory.
+
+With the Gateway stopped and its state backed up, import legacy history:
 
 ```bash
 openclaw doctor --session-sqlite inspect --session-sqlite-all-agents
@@ -158,137 +188,94 @@ openclaw doctor --session-sqlite import --session-sqlite-all-agents
 openclaw doctor --session-sqlite inspect --session-sqlite-all-agents --json
 ```
 
-`import` validates rows and transcript event counts before archiving its
-legacy sources. After a successful import, `validate` may select no legacy
-targets; use `inspect` to see the current SQLite state. While legacy sources
-remain, `validate` exits non-zero when a selected entry is missing from SQLite,
-a session id differs, or a transcript event count differs.
-When using `--session-sqlite-store <path>`, check that the report contains the
-expected target count; a nonexistent legacy source selects no targets for
-`dry-run`, `import`, or `validate`.
+`validate` exits non-zero when a legacy session or event is missing from SQLite or
+conflicts with it. After a successful import it may have nothing left to check;
+use `inspect` instead.
 
-SQLite deletes reclaim pages inside the database first; they do not necessarily
-shrink the database file immediately. After deleting or archiving large
-transcripts, run `openclaw doctor --session-sqlite compact --session-sqlite-all-agents`
-to checkpoint WAL files, run `VACUUM`, and report before/after database and WAL
-sizes. Compaction requires a regular file with the current agent schema, its
-durable database owner metadata, and no open handle in the doctor
-process. The destructive `import`, `compact`, `recover`, and `restore` modes
-hold the same state ownership lock as Gateway startup for their full operation;
-`inspect`, `dry-run`, and `validate` remain read-only and do not take it. Stop
-the Gateway first. Destructive modes fail instead of racing live writes or
-racing another maintenance command. A destructive `--session-sqlite-store`
-target must be inside the active state directory; set `OPENCLAW_STATE_DIR` to
-the store's owning state directory before maintaining another installation.
-Existing hard-linked targets are rejected because another path can share the
-same database inode outside the locked state directory. The same ownership
-checks cover SQLite WAL, shared-memory, and rollback-journal sidecars.
+After deleting or archiving large transcripts, shrink the agent databases:
 
-Each import writes a manifest under
-`~/.openclaw/session-sqlite-migration-runs/` before moving transcript artifacts
-into the archive. Recovery references stay in the current sessions directory,
-including for backups with old-machine absolute transcript paths. Retrying an
-interrupted import keeps the index and previously archived transcripts restorable.
-If an explicit import fails after artifacts moved, keep the Gateway stopped and
-run recovery:
+```bash
+openclaw doctor --session-sqlite compact --session-sqlite-all-agents
+```
+
+#### Recover a failed import
+
+Keep the Gateway stopped and run:
 
 ```bash
 openclaw doctor --session-sqlite recover --github-issue
 ```
 
-Recovery selects the latest failed migration manifest, restores only the
-manifest's archived artifacts, validates the affected targets, and prepares
-sanitized `.failure.md` and `.failure.json` reports. The GitHub issue body avoids
-transcript contents, raw environment, secrets, and unbounded config. Once an
-issue or browser handoff may have published a report, doctor preserves that
-private report artifact and its marker receipt. When no failed migration
-manifest exists, recovery inspects selected
-SQLite databases using temporary copies of their complete file sets. SQLite
-can roll back a valid hot journal in that disposable copy
-before `quick_check`, `integrity_check`, and `foreign_key_check` run, while the
-original forensic files remain untouched during inspection. Recovery attempts
-to repair canonical index corruption in place after schema and owner validation.
-Schema, owner, and I/O errors, as well as failed or refused index repairs,
-leave the original database in place with a diagnostic. Other confirmed
-corruption or orphaned sidecars
-preserve the DB, WAL, SHM, and rollback-journal files by renaming the
-whole discovered set with one `.corrupt-<timestamp>` suffix. A caught rename
-failure rolls already-moved files back before reporting failure, so a
-recoverable file set is not silently split. Stop the Gateway before recovery;
-copying or renaming an actively changing SQLite file set is unsafe and behaves
-differently across operating systems. With `--github-issue --yes`, doctor uses
-the GitHub CLI to create the issue in `openclaw/openclaw`. If the CLI is
-unavailable or GitHub definitively rejects the request, doctor can open the
-exact sanitized report in a browser when its encoded URL stays within the safe
-request-size bound. Without confirmation, doctor writes the local support
-report and skips issue creation without printing or opening a prefilled URL.
-Ambiguous submissions fail closed. A later doctor run reconciles the preserved
-marker without sending another create request, so it cannot publish a duplicate
-issue. Machine-readable output includes the resulting support-issue status but
-not the private receipt or prefilled URL.
+Recovery restores the files moved by the failed import and checks the affected
+stores. If issues remain, it writes `.failure.md` and `.failure.json` reports with
+private content removed.
 
-`restore` remains the lower-level undo operation. It uses manifest
-`sourcePath -> archivePath` records, moves archived artifacts back only when the
-original path is missing, reports conflicts for independently existing originals,
-and leaves the SQLite database in place. Publication is exclusive: a file or
-symbolic link created during verification is not replaced. Restore moves the
-original without copying its contents, and fails without consuming the archive
-if the filesystem cannot publish it safely. Recorded interrupted publications
-can be retried, including with older manifests or after the replacement SQLite
-database has been removed. If restore recreates a missing sessions directory,
-retries repeat its parent-directory durability check before consuming the archive.
-When several manifests recorded the same original path, restore plans all
-candidates before moving any of them. Identical archives
-are safe duplicates, and one nonempty legacy `sessions.json` may supersede empty
-copies created by older writers. Distinct nonempty indexes, distinct transcript
-archives, invalid archives, and archives missing without a recorded prior
-restore fail closed so restore cannot silently replace or hide recoverable data.
+`--github-issue` offers to file the report in `openclaw/openclaw` with the GitHub
+CLI, or opens it in a browser. It asks first; add `--yes` to approve in a
+noninteractive run. Transcripts, secrets, and raw environment values are left
+out.
 
-After verifying the migration and current history, use
-`openclaw update cleanup --dry-run` to inspect retained recovery data without
-stopping the Gateway. Apply with `openclaw update cleanup` or
-`openclaw update cleanup --yes --json` only after stopping the Gateway, other
-SQLite maintenance, and database readers for the same profile/state directory.
-Keep session-listing watchers stopped until cleanup exits: even read-only
-connections can change WAL/SHM sidecars and invalidate verification. This permanently
-retires eligible rollback originals; it does not remove current SQLite history
-or operator backups. Manifests remain while retained or pending artifacts need
-them, so interrupted cleanup can be resumed. Restore distinguishes intentional
-disposal, pending cleanup, and unexpected missing files. See
+When there is no failed import, recovery checks the selected databases instead
+and rebuilds damaged indexes. A database with confirmed corruption is renamed with
+a `.corrupt-<timestamp>` suffix, together with its sidecar files.
+
+`restore` only moves archived files back. It reports a conflict when the original
+path already exists.
+
+#### Remove recovery data
+
+After you have checked the current history, preview what can be removed:
+
+```bash
+openclaw update cleanup --dry-run
+```
+
+Then stop the Gateway and everything else that reads the databases, and run
+`openclaw update cleanup`. This permanently deletes eligible rollback originals.
+Current history and your own backups stay. See
 [Update cleanup](/cli/update#update-cleanup).
 
 ### Hard-linked legacy artifacts
 
-Doctor refuses a legacy `sessions.json` or transcript artifact when another hard
-link references its inode. The diagnostic names the artifact path, device, inode,
-and observed link count (`nlink`). Doctor does not scan for other linked paths.
-The refusal protects snapshot copies from changes through a shared inode.
+Doctor refuses a legacy `sessions.json` or transcript that has another hard link.
+The message names the path and its link count.
 
-For a legacy source rejected before its identity was recorded for archival, stop
-the Gateway and create a verified backup. Copy the contents to a **new** temporary
-regular file in the same directory, preserving permissions. Verify that the copy
-has identical contents and a link count of one, then rename it over the reported
-source path and rerun the same Doctor command. Do not overwrite the source in
-place or create another hard link: replacing its directory entry with the fresh
-copy preserves the snapshot's contents without needing to find its other paths.
+To fix a file that was never imported:
 
-If an earlier migration was interrupted or the reported path is an archived
-recovery artifact, preserve the files and manifests. Run
-`openclaw doctor --session-sqlite recover` with the same profile and legacy-source
-selectors first. Recorded artifacts depend on their original identities;
-replacing them with copies can prevent restoration. If recovery still refuses
-the artifact, retain that evidence for support instead of replacing it.
+1. Stop the Gateway and create a verified backup.
+2. Copy the contents to a **new** file in the same directory, with the same
+   permissions.
+3. Check that the contents match and the new file has one link.
+4. Rename it over the reported path and rerun the same Doctor command.
+
+If an earlier migration was interrupted, or the path is an archived file, run
+`openclaw doctor --session-sqlite recover` with the same profile and selectors
+first. Replacing archived files with copies can prevent restoration.
 
 ### Downgrading after session SQLite migration
 
 Follow [Downgrade](/install/updating#downgrade) before starting an older release.
-With writers stopped, `openclaw doctor --session-sqlite restore
---session-sqlite-all-agents` restores manifest-recorded legacy transcript
-artifacts to their original paths. This supports recovery from retained originals;
-it does not reverse SQLite schema migrations or replace a pre-update backup.
+With all OpenClaw processes stopped, this command puts the archived transcripts
+back at their original paths:
 
-Run recovery before `openclaw update cleanup` retires those originals. After
-cleanup, restore reports intentional disposal and cannot recreate them. Sessions
-created only in SQLite will not appear to an older file-backed runtime. If you
-upgrade again, use the normal migration validation sequence above to compare
-restored artifacts with SQLite rows before importing.
+```bash
+openclaw doctor --session-sqlite restore --session-sqlite-all-agents
+```
+
+It does not reverse schema migrations or replace a pre-update backup. Run it
+before `openclaw update cleanup` deletes the originals. An older file-backed
+version cannot see sessions created only in SQLite.
+
+Restoring also brings back chats you deleted. If a session with the same ID was
+created in the meantime, the restored files cannot be imported and the Gateway
+does not start. Stop it and move those files out of the agent's `sessions`
+folder.
+
+If you upgrade again, run `inspect` and `dry-run` before importing.
+
+## Related
+
+- [`openclaw doctor`](/cli/doctor)
+- [Legacy state migration](/cli/doctor/state-migrations)
+- [Database schemas](/reference/database-schemas)
+- [Update cleanup](/cli/update#update-cleanup)

@@ -1,3 +1,9 @@
+import { isValidAgentId } from "@openclaw/normalization-core/agent-id";
+import {
+  SESSION_DASHBOARD_ROW_FIELDS,
+  SESSION_ROW_DETAIL_FIELDS,
+  SESSION_SIDEBAR_ROW_FIELDS,
+} from "../../../../packages/gateway-protocol/src/session-row-fields.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import {
   isUiGlobalSessionKey,
@@ -6,251 +12,288 @@ import {
   parseAgentSessionKey,
 } from "./session-key.ts";
 import { isShallowEqualSessionRow } from "./session-row-equality.ts";
-import { thinkingMetadataFields } from "./session-thinking-metadata.ts";
 
-export type SessionRowFieldSelector = (
-  projectedRow: GatewaySessionRow,
-  fieldNames: readonly string[],
-) => string[];
+const enrichmentFields = [
+  "derivedTitle",
+  "lastMessagePreview",
+  "lastAssistantMessage",
+  "activitySummary",
+] as const;
 
-type FieldObservation = Readonly<{
-  revision: number;
-  updatedAt: number | null;
-  event?: true;
-}>;
+const compactFields = [...enrichmentFields, ...SESSION_ROW_DETAIL_FIELDS];
 
-type RowObservation = {
-  read: FieldObservation;
-  agentId: string | null;
-  fields: ReadonlyMap<string, FieldObservation>;
-};
+type Sample = Pick<GatewaySessionRow, "snapshotAt" | "updatedAt"> & { revision: number };
 
-const donatedFields = ["derivedTitle", "lastMessagePreview", ...thinkingMetadataFields] as const;
-const identityFields = new Set(["key", "sessionId", "agentId"]);
+function newerThan(a: Sample, b: Sample) {
+  if (a.snapshotAt !== undefined && b.snapshotAt !== undefined) {
+    const delta =
+      Math.max(a.snapshotAt, a.updatedAt ?? -Infinity) -
+      Math.max(b.snapshotAt, b.updatedAt ?? -Infinity);
+    if (delta || a.snapshotAt !== b.snapshotAt) {
+      return delta ? delta > 0 : a.snapshotAt > b.snapshotAt;
+    }
+  }
+  return a.updatedAt != null && b.updatedAt != null && a.updatedAt !== b.updatedAt
+    ? a.updatedAt > b.updatedAt
+    : a.revision >= b.revision;
+}
 
-/** Field receipts follow row copies without retaining another store of row values. */
+function buildRowIdentity(row: GatewaySessionRow, agentId: string | null): string | null {
+  return !row.sessionId?.trim() || (isUiGlobalSessionKey(row.key) && !agentId)
+    ? null
+    : JSON.stringify([normalizeDefaultMainSessionAliasForUi(row.key), agentId, row.sessionId]);
+}
+
 export function createSessionRowProvenance() {
-  let observationsByRow = new WeakMap<GatewaySessionRow, RowObservation>();
+  type Observation = {
+    facts: Sample;
+    children: Sample;
+    archived?: boolean | "all";
+    agentId: string | null;
+    identity?: string | null;
+    cleared?: ReadonlySet<string>;
+  };
+  type Absorbed = { held: Observation; incoming: Observation; agentId?: string | null };
+  let observations = new WeakMap<GatewaySessionRow, Observation>();
+  let absorbed = new WeakMap<GatewaySessionRow, WeakMap<GatewaySessionRow, Absorbed>>();
   const owner = (row: GatewaySessionRow, agentId?: string | null) => {
     const resolved =
+      observations.get(row)?.agentId ??
       parseAgentSessionKey(row.key)?.agentId ??
       row.agentId?.trim() ??
-      observationsByRow.get(row)?.agentId ??
       agentId?.trim();
     return resolved ? normalizeAgentId(resolved) : null;
   };
   const identity = (row: GatewaySessionRow, agentId?: string | null) => {
-    const resolvedAgent = owner(row, agentId);
-    if (!row.sessionId?.trim() || (isUiGlobalSessionKey(row.key) && !resolvedAgent)) {
-      return null;
+    const observation = observations.get(row);
+    if (observation?.agentId && observation.identity !== undefined) {
+      return observation.identity;
     }
-    return JSON.stringify([
-      normalizeDefaultMainSessionAliasForUi(row.key),
-      resolvedAgent,
-      row.sessionId,
-    ]);
+    const key = buildRowIdentity(row, owner(row, agentId));
+    if (observation?.agentId) {
+      observation.identity = key;
+    }
+    return key;
   };
-  const metadata = (row: GatewaySessionRow, agentId?: string | null): RowObservation =>
-    observationsByRow.get(row) ?? {
-      read: { revision: 0, updatedAt: row.updatedAt ?? null },
-      agentId: owner(row, agentId),
-      fields: new Map(),
-    };
-  const selectSourceFields = (
-    row: GatewaySessionRow,
-    source: FieldObservation,
-    agentId?: string | null,
-  ): SessionRowFieldSelector => {
-    const key = identity(row, agentId);
-    const generation = observationsByRow;
-    // Merges can reuse the source row; the captured token still identifies its original facts.
-    return (projectedRow, fieldNames) => {
-      const projected = observationsByRow.get(projectedRow);
-      if (
-        !key ||
-        generation !== observationsByRow ||
-        !projected ||
-        identity(projectedRow, agentId) !== key
-      ) {
-        return [];
-      }
-      return fieldNames.filter(
-        (name) =>
-          !identityFields.has(name) && (projected.fields.get(name) ?? projected.read) === source,
-      );
-    };
-  };
+  const rowRevision = (row: GatewaySessionRow) => observations.get(row)?.facts.revision ?? 0;
+  const sample = ({ snapshotAt, updatedAt }: GatewaySessionRow, revision = 0): Sample => ({
+    snapshotAt,
+    updatedAt,
+    revision,
+  });
   const observeReadRow = (
     row: GatewaySessionRow,
     revision: number,
     agentId?: string | null,
-  ): SessionRowFieldSelector => {
-    if ((observationsByRow.get(row)?.read.revision ?? 0) >= revision) {
-      // A merge may have attached another read's token to this same row object.
-      return () => [];
-    }
-    const fields = new Map<string, FieldObservation>();
-    // Only these optional fields are deliberately omitted by non-enriched reads.
-    for (const field of ["derivedTitle", "lastMessagePreview"] as const) {
-      if (row[field] === undefined) {
-        fields.set(field, { revision: 0, updatedAt: null });
-      }
-    }
-    const readAgentId =
-      parseAgentSessionKey(row.key)?.agentId ?? row.agentId?.trim() ?? agentId?.trim();
-    const read: FieldObservation = { revision, updatedAt: row.updatedAt ?? null };
-    observationsByRow.set(row, {
-      read,
-      agentId: readAgentId ? normalizeAgentId(readAgentId) : null,
-      fields,
-    });
-    return selectSourceFields(row, read, agentId);
-  };
-  const inheritRow = (
-    row: GatewaySessionRow,
-    source: GatewaySessionRow | undefined,
-    donor?: GatewaySessionRow,
+    archived?: boolean | "all",
+    snapshotAt?: number,
   ) => {
-    if (!source || observationsByRow.has(row)) {
-      return row;
-    }
-    const sourceMetadata = metadata(source);
-    const key = identity(source, sourceMetadata.agentId);
-    if (!key || key !== identity(row, sourceMetadata.agentId)) {
-      return row;
-    }
-    const fields = new Map(sourceMetadata.fields);
-    if (donor && identity(donor) === key) {
-      const donated = metadata(donor, sourceMetadata.agentId);
-      for (const field of donatedFields) {
-        if (row[field] !== source[field] && row[field] === donor[field]) {
-          fields.set(field, donated.fields.get(field) ?? donated.read);
-        }
-      }
-    }
-    observationsByRow.set(row, { ...sourceMetadata, fields });
-    return row;
-  };
-  const fieldIsNewer = (candidate: FieldObservation, current: FieldObservation) => {
-    if (
-      (candidate.event || current.event) &&
-      candidate.updatedAt !== null &&
-      current.updatedAt !== null &&
-      candidate.updatedAt !== current.updatedAt
-    ) {
-      return candidate.updatedAt > current.updatedAt;
-    }
-    return candidate.revision > current.revision;
-  };
-  const mergeRow = (
-    current: GatewaySessionRow,
-    offered: GatewaySessionRow,
-    agentId?: string | null,
-  ): GatewaySessionRow => {
-    const key = identity(current, agentId);
-    if (!key || key !== identity(offered, agentId)) {
-      return current;
-    }
-    const currentMetadata = metadata(current, agentId);
-    const offeredMetadata = metadata(offered, agentId);
-    const offeredReadIsNewer = offeredMetadata.read.revision > currentMetadata.read.revision;
-    const base = offeredReadIsNewer ? offered : current;
-    const baseMetadata = offeredReadIsNewer ? offeredMetadata : currentMetadata;
-    const currentValues: Record<string, unknown> = current;
-    const offeredValues: Record<string, unknown> = offered;
-    let next = base.key === current.key ? base : { ...base, key: current.key };
-    let values: Record<string, unknown> = next;
-    let copied = next !== base;
-    const fields = new Map<string, FieldObservation>();
-    const keys = new Set([
-      ...Object.keys(current),
-      ...Object.keys(offered),
-      ...currentMetadata.fields.keys(),
-      ...offeredMetadata.fields.keys(),
-    ]);
-    for (const field of keys) {
-      if (identityFields.has(field)) {
-        continue;
-      }
-      const currentField = currentMetadata.fields.get(field) ?? currentMetadata.read;
-      const offeredField = offeredMetadata.fields.get(field) ?? offeredMetadata.read;
-      const useOffered = fieldIsNewer(offeredField, currentField);
-      const source = useOffered ? offeredValues : currentValues;
-      const provenance = useOffered ? offeredField : currentField;
-      if (provenance !== baseMetadata.read) {
-        fields.set(field, provenance);
-      }
-      if (
-        values[field] === source[field] &&
-        Object.hasOwn(values, field) === Object.hasOwn(source, field)
-      ) {
-        continue;
-      }
-      if (!copied) {
-        next = { ...base };
-        values = next;
-        copied = true;
-      }
-      if (Object.hasOwn(source, field)) {
-        values[field] = source[field];
-      } else {
-        delete values[field];
-      }
-    }
-    const nextMetadata = { ...baseMetadata, fields };
-    if (isShallowEqualSessionRow(next, current)) {
-      observationsByRow.set(current, nextMetadata);
-      return current;
-    }
-    observationsByRow.set(next, nextMetadata);
-    return next;
-  };
-  const observeEvent = (
-    row: GatewaySessionRow,
-    names: readonly string[],
-    revision: number,
-    updatedAt: number | null,
-    agentId?: string | null,
-  ): SessionRowFieldSelector => {
-    const current = metadata(row, agentId);
-    const fields = new Map(current.fields);
-    const event: FieldObservation = { revision, event: true, updatedAt };
-    for (const name of names) {
-      if (!identityFields.has(name)) {
-        fields.set(name, event);
-      }
-    }
-    observationsByRow.set(row, { ...current, fields });
-    return selectSourceFields(row, event, agentId);
+    const previous = observations.get(row);
+    const facts = sample(row, revision);
+    facts.snapshotAt = snapshotAt ?? previous?.facts.snapshotAt ?? row.snapshotAt;
+    const resolved = owner(row, agentId);
+    observations.set(row, {
+      facts,
+      children: previous?.children ?? facts,
+      agentId: resolved,
+      identity:
+        previous?.facts.revision === revision && previous.agentId === resolved
+          ? previous.identity
+          : undefined,
+      archived: archived ?? previous?.archived,
+    });
   };
   return {
-    reset() {
-      observationsByRow = new WeakMap<GatewaySessionRow, RowObservation>();
-    },
     owner,
     identity,
-    inheritRow,
-    mergeRow,
+    inheritRow: (row: GatewaySessionRow, source: GatewaySessionRow | undefined) => {
+      if (observations.has(row)) {
+        return row;
+      }
+      if (source && identity(row, owner(source)) === identity(source)) {
+        const observed = observations.get(source);
+        if (observed) {
+          observations.set(row, observed);
+        }
+      }
+      return row;
+    },
+    mergeRow: (
+      current: GatewaySessionRow,
+      offered: GatewaySessionRow,
+      agentId?: string | null,
+    ): GatewaySessionRow => {
+      if (current === offered) {
+        return current;
+      }
+      const held = observations.get(current);
+      const incoming = observations.get(offered);
+      const settled = absorbed.get(current)?.get(offered);
+      if (
+        settled &&
+        settled.held === held &&
+        settled.incoming === incoming &&
+        settled.agentId === agentId
+      ) {
+        return current;
+      }
+      const key = identity(current, agentId);
+      if (!key || key !== identity(offered, agentId)) {
+        return current;
+      }
+      const newer = newerThan(incoming?.facts ?? sample(offered), held?.facts ?? sample(current))
+        ? offered
+        : current;
+      const older = newer === offered ? current : offered;
+      let observation = observations.get(newer);
+      const olderValues: Record<string, unknown> = older;
+      let next = newer === current ? undefined : { ...newer, key: current.key };
+      const projectedFields =
+        newer.rowMode === "dashboard"
+          ? SESSION_DASHBOARD_ROW_FIELDS
+          : newer.rowMode === "sidebar"
+            ? SESSION_SIDEBAR_ROW_FIELDS
+            : null;
+      const fields = projectedFields
+        ? [...enrichmentFields, ...Object.keys(older).filter((name) => !projectedFields.has(name))]
+        : newer.rowMode === "compact"
+          ? compactFields
+          : enrichmentFields;
+      for (const field of fields) {
+        const value = olderValues[field];
+        if (
+          value !== undefined &&
+          !Object.hasOwn(next ?? current, field) &&
+          !observation?.cleared?.has(field)
+        ) {
+          next ??= { ...current };
+          const nextValues: Record<string, unknown> = next;
+          nextValues[field] = value;
+        }
+      }
+      const scoped = held?.archived !== undefined && incoming?.archived !== undefined;
+      const different = scoped && held.archived !== incoming.archived;
+      if (scoped) {
+        const fromOffer = !different && newerThan(incoming.children, held.children);
+        const links = fromOffer ? offered : current;
+        if (links !== newer) {
+          next ??= { ...current };
+          if (links.childSessions) {
+            next.childSessions = links.childSessions;
+          } else {
+            delete next.childSessions;
+          }
+          if (links.sidebarMoves) {
+            next.sidebarMoves = links.sidebarMoves;
+          } else {
+            delete next.sidebarMoves;
+          }
+          const source = newer === offered ? incoming : held;
+          const children = fromOffer ? incoming.children : held.children;
+          observation =
+            source.facts === held.facts &&
+            children === held.children &&
+            source.agentId === held.agentId &&
+            source.identity === held.identity &&
+            source.cleared === held.cleared
+              ? held
+              : { ...source, archived: held.archived, children };
+        }
+      }
+      const swarm = (next ?? current).swarm;
+      if (swarm && older.swarm) {
+        const groups = swarm.groups.slice();
+        for (const [index, group] of swarm.groups.entries()) {
+          if (group.children !== undefined) {
+            continue;
+          }
+          const previous = older.swarm.groups.find((item) => item.groupId === group.groupId);
+          if (
+            previous?.children &&
+            JSON.stringify({ ...group, children: undefined }) ===
+              JSON.stringify({ ...previous, children: undefined })
+          ) {
+            groups[index] = { ...group, children: previous.children };
+          }
+        }
+        next ??= { ...current };
+        next.swarm = { ...swarm, groups };
+      }
+      let result = current;
+      if (next) {
+        if (
+          (!different && next.snapshotAt !== current.snapshotAt) ||
+          !isShallowEqualSessionRow(next, current)
+        ) {
+          result = next;
+        }
+        if (observation) {
+          observations.set(result, observation);
+        }
+      }
+      if (result === current && held && incoming && observations.get(current) === held) {
+        let offers = absorbed.get(current);
+        if (!offers) {
+          offers = new WeakMap();
+          absorbed.set(current, offers);
+        }
+        offers.set(offered, { held, incoming, agentId });
+      }
+      return result;
+    },
     observeReadRow,
-    observeEvent,
-    bindOwner(row: GatewaySessionRow, agentId?: string | null) {
-      if (!observationsByRow.has(row)) {
-        observationsByRow.set(row, metadata(row, agentId));
+    observeReadIdentity: (row: GatewaySessionRow, revision: number) => {
+      const known = observations.get(row)?.identity;
+      observeReadRow(row, revision, row.agentId);
+      const observed = observations.get(row)!;
+      const key = known ?? buildRowIdentity(row, observed.agentId);
+      if (isValidAgentId(observed.agentId)) {
+        observed.identity = key;
+      }
+      return key;
+    },
+    observeClears: (
+      row: GatewaySessionRow,
+      fields: readonly string[],
+      previous?: GatewaySessionRow,
+    ) => {
+      const cleared = new Set(observations.get(row)?.cleared);
+      const values: Record<string, unknown> = row;
+      for (const field of fields) {
+        if (values[field] === undefined) {
+          Reflect.deleteProperty(row, field);
+          cleared.add(field);
+        }
+      }
+      const observation = observations.get(row);
+      if (!observation) {
+        return;
+      }
+      const held = previous && observations.get(previous);
+      const confirmed = fields.includes("childSessions");
+      const facts = observation.facts;
+      const children = confirmed ? facts : (held?.children ?? observation.children);
+      observations.set(row, { ...observation, facts, cleared, children });
+      if (
+        confirmed &&
+        previous &&
+        held &&
+        newerThan(children, held.children) &&
+        isShallowEqualSessionRow(row, previous)
+      ) {
+        observations.set(previous, { ...held, children });
       }
     },
-    rowRevision: (row: GatewaySessionRow) => metadata(row).read.revision,
-    hasObservation: (row: GatewaySessionRow) => {
-      const observed = metadata(row);
-      return (
-        observed.read.revision > 0 ||
-        [...observed.fields.values()].some((field) => field.event === true)
-      );
+    rowRevision,
+    reset: () => {
+      observations = new WeakMap();
+      absorbed = new WeakMap();
     },
-    hasNewerFacts: (row: GatewaySessionRow, revision: number) => {
-      const observed = metadata(row);
-      return [observed.read, ...observed.fields.values()].some(
-        (field) => field.revision > revision,
-      );
+    bindOwner: (row: GatewaySessionRow, agentId?: string | null) => {
+      if (!observations.has(row)) {
+        observeReadRow(row, 0, agentId);
+      }
     },
+    hasObservation: (row: GatewaySessionRow) => rowRevision(row) > 0,
   };
 }

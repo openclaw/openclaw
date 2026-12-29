@@ -3,9 +3,8 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
 import { withEnv } from "../test-utils/env.js";
-import { getCompactionProvider } from "./compaction-provider.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
+import { channelFixtureSource } from "./loader-fixture-builders.test-support.js";
 import { loadOpenClawPlugins } from "./loader.js";
 import {
   EMPTY_PLUGIN_SCHEMA,
@@ -15,6 +14,9 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
+  writeSimplePlugin,
+  allowedPluginConfig,
+  loadAllowedPlugin,
   countMatching,
   writeWorkspacePlugin,
   withStateDir,
@@ -38,10 +40,8 @@ import {
   writeFixtureText,
   pluginManifest,
 } from "./loader.test-harness.js";
-import {
-  listMemoryPromptPreparations,
-  listMemoryPromptSupplements,
-} from "./memory-state.test-fixtures.js";
+import { listMemoryPromptPreparations } from "./memory-state.test-fixtures.js";
+import { requireActivePluginRegistry } from "./runtime.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
 
 afterEach(globalAfterEach0);
@@ -51,7 +51,7 @@ describe("loadOpenClawPlugins", () => {
   it.each([
     {
       name: "does not reuse cached registries when env-resolved install paths change",
-      setup: () => {
+      setup: async () => {
         useNoBundledPlugins();
         const openclawHome = makePluginLoaderTempDir();
         const ignoredHome = makePluginLoaderTempDir();
@@ -65,7 +65,7 @@ describe("loadOpenClawPlugins", () => {
           body: `module.exports = { id: "tracked-install-cache", register() {} };`,
         });
 
-        refreshPersistedInstalledPluginIndex({
+        await refreshPersistedInstalledPluginIndex({
           stateDir,
           reason: "source-changed",
           installRecords: {
@@ -78,12 +78,7 @@ describe("loadOpenClawPlugins", () => {
         });
 
         const options = {
-          config: {
-            plugins: {
-              load: { paths: [plugin.file] },
-              allow: ["tracked-install-cache"],
-            },
-          },
+          config: allowedPluginConfig(plugin),
         };
 
         const secondHome = makePluginLoaderTempDir();
@@ -117,22 +112,11 @@ describe("loadOpenClawPlugins", () => {
       name: "does not reuse cached registries across different plugin SDK resolution preferences",
       setup: () => {
         useNoBundledPlugins();
-        const plugin = writePlugin({
-          id: "cache-sdk-resolution",
-          filename: "cache-sdk-resolution.cjs",
-          body: `module.exports = { id: "cache-sdk-resolution", register() {} };`,
-        });
+        const plugin = writeSimplePlugin("cache-sdk-resolution");
 
         const options = {
           workspaceDir: plugin.dir,
-          config: {
-            plugins: {
-              allow: ["cache-sdk-resolution"],
-              load: {
-                paths: [plugin.file],
-              },
-            },
-          },
+          config: allowedPluginConfig(plugin),
         };
 
         return {
@@ -149,22 +133,11 @@ describe("loadOpenClawPlugins", () => {
       name: "does not reuse cached registries across gateway subagent binding modes",
       setup: () => {
         useNoBundledPlugins();
-        const plugin = writePlugin({
-          id: "cache-gateway-shared",
-          filename: "cache-gateway-shared.cjs",
-          body: `module.exports = { id: "cache-gateway-shared", register() {} };`,
-        });
+        const plugin = writeSimplePlugin("cache-gateway-shared");
 
         const options = {
           workspaceDir: plugin.dir,
-          config: {
-            plugins: {
-              allow: ["cache-gateway-shared"],
-              load: {
-                paths: [plugin.file],
-              },
-            },
-          },
+          config: allowedPluginConfig(plugin),
         };
 
         return {
@@ -179,8 +152,8 @@ describe("loadOpenClawPlugins", () => {
         };
       },
     },
-  ])("$name", ({ setup }) => {
-    expectCacheMissThenHit(setup());
+  ])("$name", async ({ setup }) => {
+    expectCacheMissThenHit(await setup());
   });
 
   it("normalizes bundled plugin env overrides against the provided env", () => {
@@ -256,35 +229,9 @@ describe("loadOpenClawPlugins", () => {
     ).toBe(fs.realpathSync(plugin.file));
   });
 
-  it("loads plugins when source and root differ only by realpath alias", () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "alias-safe",
-      filename: "alias-safe.cjs",
-      body: `module.exports = { id: "alias-safe", register() {} };`,
-    });
-    const realRoot = fs.realpathSync(plugin.dir);
-    if (realRoot === plugin.dir) {
-      return;
-    }
-
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["alias-safe"],
-      },
-    });
-
-    const loaded = registry.plugins.find((entry) => entry.id === "alias-safe");
-    expect(loaded?.status).toBe("loaded");
-  });
-
   it("denylist disables plugins even if allowed", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "blocked",
-      body: `module.exports = { id: "blocked", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("blocked");
 
     const registry = loadRegistryFromSinglePlugin({
       plugin,
@@ -300,11 +247,7 @@ describe("loadOpenClawPlugins", () => {
 
   it("fails fast on invalid plugin config", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "configurable",
-      filename: "configurable.cjs",
-      body: `module.exports = { id: "configurable", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("configurable");
 
     const registry = loadRegistryFromSinglePlugin({
       plugin,
@@ -331,31 +274,23 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "channel-meta-repair",
-      filename: "channel-meta-repair.cjs",
-      body: `module.exports = { id: "channel-meta-repair", register(api) {
-    api.registerChannel({
-      plugin: {
-        id: "telegram",
-        meta: {
-          id: "telegram"
-        },
-        capabilities: { chatTypes: ["direct"] },
-        config: {
-          listAccountIds: () => [],
-          resolveAccount: () => ({ accountId: "default" })
-        },
-        outbound: { deliveryMode: "direct" }
-      }
-    });
-  } };`,
+      registration: `api.registerChannel({
+        plugin: {
+          id: "telegram",
+          meta: {
+            id: "telegram"
+          },
+          capabilities: { chatTypes: ["direct"] },
+          config: {
+            listAccountIds: () => [],
+            resolveAccount: () => ({ accountId: "default" })
+          },
+          outbound: { deliveryMode: "direct" }
+        }
+      });`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["channel-meta-repair"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     const telegram = registry.channels.find((entry) => entry.plugin.id === "telegram")?.plugin;
     expect(telegram?.meta.id).toBe("telegram");
@@ -371,11 +306,7 @@ describe("loadOpenClawPlugins", () => {
 
   it("throws when strict plugin loading sees plugin errors", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "configurable",
-      filename: "configurable.cjs",
-      body: `module.exports = { id: "configurable", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("configurable");
 
     expect(() =>
       loadOpenClawPlugins({
@@ -402,16 +333,10 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "manifest-id",
-      filename: "manifest-id.cjs",
       body: `module.exports = { id: "export-id", register() {} };`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["manifest-id"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     const loaded = registry.plugins.find((entry) => entry.id === "manifest-id");
     expect(loaded?.status).toBe("error");
@@ -430,7 +355,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "missing-register-shape",
-      filename: "missing-register-shape.cjs",
       body: `module.exports = {
         default: {
           default: {
@@ -446,14 +370,7 @@ describe("loadOpenClawPlugins", () => {
       };`,
     });
 
-    const registry = withEnv({ OPENCLAW_PLUGIN_LOAD_DEBUG: "1" }, () =>
-      loadRegistryFromSinglePlugin({
-        plugin,
-        pluginConfig: {
-          allow: ["missing-register-shape"],
-        },
-      }),
-    );
+    const registry = withEnv({ OPENCLAW_PLUGIN_LOAD_DEBUG: "1" }, () => loadAllowedPlugin(plugin));
 
     const loaded = registry.plugins.find((entry) => entry.id === "missing-register-shape");
     expect(loaded?.status).toBe("error");
@@ -507,7 +424,25 @@ describe("loadOpenClawPlugins", () => {
     expect(loaded?.error).toBe(error);
     expectRegistryErrorDiagnostic({ registry, pluginId: id, message: error });
     expect(errors).toEqual([
-      `[plugins] ${id} ${error}; ensure plugin is loaded via bundled channel discovery, not legacy plugin loader`,
+      `[plugins] ${id} ${error}; check that plugin is loaded via bundled channel discovery, not legacy plugin loader`,
+    ]);
+  });
+
+  it("keeps security audit collectors in validate-mode metadata snapshots", () => {
+    useNoBundledPlugins();
+    const plugin = writePlugin({
+      id: "audit-collector",
+      body: `module.exports = {
+        id: "audit-collector",
+        securityAuditCollectors: [async () => []],
+        register() {},
+      };`,
+    });
+
+    const registry = loadAllowedPlugin(plugin, { activate: false, mode: "validate" });
+
+    expect(registry.securityAuditCollectors.map((entry) => entry.pluginId)).toStrictEqual([
+      "audit-collector",
     ]);
   });
 
@@ -519,22 +454,11 @@ describe("loadOpenClawPlugins", () => {
         pluginId: "channel-demo",
         body: `module.exports = { id: "channel-demo", register(api) {
     api.registerChannel({
-      plugin: {
-        id: "demo",
-        meta: {
-          id: "demo",
-          label: "Demo",
-          selectionLabel: "Demo",
-          docsPath: "/channels/demo",
-          blurb: "demo channel"
-        },
-        capabilities: { chatTypes: ["direct"] },
-        config: {
-          listAccountIds: () => [],
-          resolveAccount: () => ({ accountId: "default" })
-        },
-        outbound: { deliveryMode: "direct" }
-      }
+      plugin: ${channelFixtureSource("demo", {
+        label: "Demo",
+        docsPath: "/channels/demo",
+        blurb: "demo channel",
+      })}
     });
   } };`,
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -547,40 +471,18 @@ describe("loadOpenClawPlugins", () => {
         pluginId: "channel-dup",
         body: `module.exports = { id: "channel-dup", register(api) {
     api.registerChannel({
-      plugin: {
-        id: "demo",
-        meta: {
-          id: "demo",
-          label: "Demo Override",
-          selectionLabel: "Demo Override",
-          docsPath: "/channels/demo-override",
-          blurb: "override"
-        },
-        capabilities: { chatTypes: ["direct"] },
-        config: {
-          listAccountIds: () => [],
-          resolveAccount: () => ({ accountId: "default" })
-        },
-        outbound: { deliveryMode: "direct" }
-      }
+      plugin: ${channelFixtureSource("demo", {
+        label: "Demo Override",
+        docsPath: "/channels/demo-override",
+        blurb: "override",
+      })}
     });
     api.registerChannel({
-      plugin: {
-        id: "demo",
-        meta: {
-          id: "demo",
-          label: "Demo Duplicate",
-          selectionLabel: "Demo Duplicate",
-          docsPath: "/channels/demo-duplicate",
-          blurb: "duplicate"
-        },
-        capabilities: { chatTypes: ["direct"] },
-        config: {
-          listAccountIds: () => [],
-          resolveAccount: () => ({ accountId: "default" })
-        },
-        outbound: { deliveryMode: "direct" }
-      }
+      plugin: ${channelFixtureSource("demo", {
+        label: "Demo Duplicate",
+        docsPath: "/channels/demo-duplicate",
+        blurb: "duplicate",
+      })}
     });
   } };`,
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -620,21 +522,6 @@ describe("loadOpenClawPlugins", () => {
         },
       },
       {
-        label: "rejects malformed compaction provider registration",
-        pluginId: "compaction-provider-malformed",
-        body: `module.exports = { id: "compaction-provider-malformed", register(api) {
-    api.registerCompactionProvider({ id: "broken-compaction", label: "Broken" });
-  } };`,
-        assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
-          expectRegistryErrorDiagnostic({
-            registry,
-            pluginId: "compaction-provider-malformed",
-            message: 'compaction provider "broken-compaction" registration missing summarize',
-          });
-          expect(getCompactionProvider("broken-compaction")).toBeUndefined();
-        },
-      },
-      {
         label: "rejects malformed memory prompt supplement registration",
         pluginId: "memory-prompt-supplement-malformed",
         body: `module.exports = { id: "memory-prompt-supplement-malformed", register(api) {
@@ -646,7 +533,7 @@ describe("loadOpenClawPlugins", () => {
             pluginId: "memory-prompt-supplement-malformed",
             message: "memory prompt supplement registration missing builder",
           });
-          expect(listMemoryPromptSupplements()).toStrictEqual([]);
+          expect(requireActivePluginRegistry().memoryPromptSupplements).toStrictEqual([]);
         },
       },
       {
@@ -849,19 +736,11 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "service-owner-self",
-      filename: "service-owner-self.cjs",
-      body: `module.exports = { id: "service-owner-self", register(api) {
-    api.registerService({ id: "shared-service", start() {} });
-    api.registerService({ id: "shared-service", start() {} });
-  } };`,
+      registration: `api.registerService({ id: "shared-service", start() {} });
+      api.registerService({ id: "shared-service", start() {} });`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["service-owner-self"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     expect(countMatching(registry.services, (entry) => entry.service.id === "shared-service")).toBe(
       1,
@@ -876,19 +755,11 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "split-service-owner",
-      filename: "split-service-owner.cjs",
-      body: `module.exports = { id: "split-service-owner", register(api) {
-    api.registerService({ id: "shared-service", start() {} });
-    api.registerGatewayDiscoveryService({ id: "shared-service", advertise() {} });
-  } };`,
+      registration: `api.registerService({ id: "shared-service", start() {} });
+      api.registerGatewayDiscoveryService({ id: "shared-service", advertise() {} });`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["split-service-owner"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     const record = registry.plugins.find((entry) => entry.id === "split-service-owner");
     expect(record?.services).toEqual(["shared-service"]);
@@ -902,21 +773,12 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "http-handler-legacy",
-      filename: "http-handler-legacy.cjs",
-      body: `module.exports = { id: "http-handler-legacy", register(api) {
-    api.registerHttpHandler({ path: "/legacy", handler: async () => true });
-  } };`,
+      registration: `api.registerHttpHandler({ path: "/legacy", handler: async () => true });`,
     });
 
     const errors: string[] = [];
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["http-handler-legacy"],
-      },
-      options: {
-        logger: createErrorLogger(errors),
-      },
+    const registry = loadAllowedPlugin(plugin, {
+      logger: createErrorLogger(errors),
     });
 
     const loaded = registry.plugins.find((entry) => entry.id === "http-handler-legacy");
@@ -937,19 +799,13 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "http-handler-local-helper",
-      filename: "http-handler-local-helper.cjs",
       body: `module.exports = { id: "http-handler-local-helper", register() {
     const registerHttpHandler = undefined;
     registerHttpHandler();
   } };`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["http-handler-local-helper"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     const loaded = registry.plugins.find((entry) => entry.id === "http-handler-local-helper");
     expect(loaded?.status).toBe("error");
@@ -964,10 +820,7 @@ describe("loadOpenClawPlugins", () => {
         buildPlugins: () => [
           writePlugin({
             id: "http-route-missing-auth",
-            filename: "http-route-missing-auth.cjs",
-            body: `module.exports = { id: "http-route-missing-auth", register(api) {
-    api.registerHttpRoute({ path: "/demo", handler: async () => true });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/demo", handler: async () => true });`,
           }),
         ],
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -985,11 +838,8 @@ describe("loadOpenClawPlugins", () => {
         buildPlugins: () => [
           writePlugin({
             id: "http-route-replace-self",
-            filename: "http-route-replace-self.cjs",
-            body: `module.exports = { id: "http-route-replace-self", register(api) {
-    api.registerHttpRoute({ path: "/Demo//", auth: "plugin", handler: async () => false });
-    api.registerHttpRoute({ path: "/demo", auth: "plugin", handler: async () => true });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/Demo//", auth: "plugin", handler: async () => false });
+            api.registerHttpRoute({ path: "/demo", auth: "plugin", handler: async () => true });`,
           }),
         ],
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -1006,11 +856,8 @@ describe("loadOpenClawPlugins", () => {
         buildPlugins: () => [
           writePlugin({
             id: "http-route-replace-prefix",
-            filename: "http-route-replace-prefix.cjs",
-            body: `module.exports = { id: "http-route-replace-prefix", register(api) {
-    api.registerHttpRoute({ path: "/Webhooks//SMS/", auth: "plugin", match: "prefix", handler: async () => false });
-    api.registerHttpRoute({ path: "/webhooks/sms", auth: "plugin", match: "prefix", handler: async () => true });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/Webhooks//SMS/", auth: "plugin", match: "prefix", handler: async () => false });
+            api.registerHttpRoute({ path: "/webhooks/sms", auth: "plugin", match: "prefix", handler: async () => true });`,
           }),
         ],
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -1030,17 +877,11 @@ describe("loadOpenClawPlugins", () => {
         buildPlugins: () => [
           writePlugin({
             id: "http-route-owner-a",
-            filename: "http-route-owner-a.cjs",
-            body: `module.exports = { id: "http-route-owner-a", register(api) {
-    api.registerHttpRoute({ path: "/Demo//", auth: "plugin", handler: async () => false });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/Demo//", auth: "plugin", handler: async () => false });`,
           }),
           writePlugin({
             id: "http-route-owner-b",
-            filename: "http-route-owner-b.cjs",
-            body: `module.exports = { id: "http-route-owner-b", register(api) {
-    api.registerHttpRoute({ path: "/demo", auth: "plugin", replaceExisting: true, handler: async () => true });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/demo", auth: "plugin", replaceExisting: true, handler: async () => true });`,
           }),
         ],
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -1060,11 +901,8 @@ describe("loadOpenClawPlugins", () => {
         buildPlugins: () => [
           writePlugin({
             id: "http-route-overlap",
-            filename: "http-route-overlap.cjs",
-            body: `module.exports = { id: "http-route-overlap", register(api) {
-    api.registerHttpRoute({ path: "/plugin/secure", auth: "gateway", match: "prefix", handler: async () => true });
-    api.registerHttpRoute({ path: "/plugin/secure/report", auth: "plugin", match: "exact", handler: async () => true });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/plugin/secure", auth: "gateway", match: "prefix", handler: async () => true });
+            api.registerHttpRoute({ path: "/plugin/secure/report", auth: "plugin", match: "exact", handler: async () => true });`,
           }),
         ],
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -1084,11 +922,8 @@ describe("loadOpenClawPlugins", () => {
         buildPlugins: () => [
           writePlugin({
             id: "http-route-overlap-same-auth",
-            filename: "http-route-overlap-same-auth.cjs",
-            body: `module.exports = { id: "http-route-overlap-same-auth", register(api) {
-    api.registerHttpRoute({ path: "/plugin/public", auth: "plugin", match: "prefix", handler: async () => true });
-    api.registerHttpRoute({ path: "/plugin/public/report", auth: "plugin", match: "exact", handler: async () => true });
-  } };`,
+            registration: `api.registerHttpRoute({ path: "/plugin/public", auth: "plugin", match: "prefix", handler: async () => true });
+            api.registerHttpRoute({ path: "/plugin/public/report", auth: "plugin", match: "exact", handler: async () => true });`,
           }),
         ],
         assert: (registry: ReturnType<typeof loadOpenClawPlugins>) => {
@@ -1108,10 +943,7 @@ describe("loadOpenClawPlugins", () => {
 
   it("respects explicit disable in config", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "config-disable",
-      body: `module.exports = { id: "config-disable", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("config-disable");
 
     const registry = loadOpenClawPlugins({
       cache: false,
@@ -1134,33 +966,17 @@ describe("loadOpenClawPlugins", () => {
     const pluginDir = makePluginLoaderTempDir();
     const fullMarker = path.join(pluginDir, "full-loaded.txt");
 
-    fs.writeFileSync(
-      path.join(pluginDir, "package.json"),
-      JSON.stringify(
-        {
-          name: "@openclaw/nested-default-channel",
-          openclaw: {
-            extensions: ["./index.cjs"],
-          },
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
-    fs.writeFileSync(
-      path.join(pluginDir, "openclaw.plugin.json"),
-      JSON.stringify(
-        {
-          id: "nested-default-channel",
-          configSchema: EMPTY_PLUGIN_SCHEMA,
-          channels: ["nested-default-channel"],
-        },
-        null,
-        2,
-      ),
-      "utf-8",
-    );
+    writeFixtureJson(pluginDir, "package.json", {
+      name: "@openclaw/nested-default-channel",
+      openclaw: {
+        extensions: ["./index.cjs"],
+      },
+    });
+    writeFixtureJson(pluginDir, "openclaw.plugin.json", {
+      id: "nested-default-channel",
+      configSchema: EMPTY_PLUGIN_SCHEMA,
+      channels: ["nested-default-channel"],
+    });
     fs.writeFileSync(
       path.join(pluginDir, "index.cjs"),
       `module.exports = {
@@ -1173,22 +989,12 @@ describe("loadOpenClawPlugins", () => {
         register(api) {
           require("node:fs").writeFileSync(${JSON.stringify(fullMarker)}, "loaded", "utf-8");
           api.registerChannel({
-            plugin: {
-              id: "nested-default-channel",
-              meta: {
-                id: "nested-default-channel",
-                label: "Nested Default Channel",
-                selectionLabel: "Nested Default Channel",
-                docsPath: "/channels/nested-default-channel",
-                blurb: "interop-wrapped bundled channel entry",
-              },
-              capabilities: { chatTypes: ["direct"] },
-              config: {
-                listAccountIds: () => ["default"],
-                resolveAccount: () => ({ accountId: "default", token: "configured" }),
-              },
-              outbound: { deliveryMode: "direct" },
-            },
+            plugin: ${channelFixtureSource("nested-default-channel", {
+              label: "Nested Default Channel",
+              docsPath: "/channels/nested-default-channel",
+              blurb: "interop-wrapped bundled channel entry",
+              configured: true,
+            })},
           });
         },
       },
@@ -1222,14 +1028,9 @@ describe("loadOpenClawPlugins", () => {
 
   it("does not treat manifest channel ids as scoped plugin id matches", () => {
     useNoBundledPlugins();
-    const target = writePlugin({
-      id: "target-plugin",
-      filename: "target-plugin.cjs",
-      body: `module.exports = { id: "target-plugin", register() {} };`,
-    });
+    const target = writeSimplePlugin("target-plugin");
     const unrelated = writePlugin({
       id: "unrelated-plugin",
-      filename: "unrelated-plugin.cjs",
       body: `module.exports = { id: "unrelated-plugin", register() { throw new Error("unrelated plugin should not load"); } };`,
     });
     updatePluginManifest(unrelated, { channels: ["target-plugin"] });
@@ -1400,7 +1201,6 @@ ${channelPluginSource({
     const marker = path.join(makePluginLoaderTempDir(), "untrusted-load-path-channel-imported.txt");
     const plugin = writePlugin({
       id: "untrusted-load-path-channel",
-      filename: "untrusted-load-path-channel.cjs",
       body: `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded", "utf-8");
 ${channelPluginSource({
   pluginId: "untrusted-load-path-channel",
@@ -1439,7 +1239,6 @@ ${channelPluginSource({
     );
     const plugin = writePlugin({
       id: "denylisted-load-path-channel",
-      filename: "denylisted-load-path-channel.cjs",
       body: `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded", "utf-8");
 ${channelPluginSource({
   pluginId: "denylisted-load-path-channel",
@@ -1522,4 +1321,3 @@ ${channelPluginSource({
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

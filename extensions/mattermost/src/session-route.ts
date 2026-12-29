@@ -1,4 +1,3 @@
-// Mattermost plugin module implements session route behavior.
 import {
   buildChannelOutboundSessionRoute,
   buildThreadAwareOutboundSessionRoute,
@@ -8,12 +7,6 @@ import {
 } from "openclaw/plugin-sdk/core";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/**
- * Reads the peer chat-kind already recorded for `peerId` in an agent session
- * key. Agent session keys are
- * `agent:<agentId>:mattermost:<direct|group|channel>:<peerId>[:thread:...]`, so
- * the segment right after `mattermost:` is the authoritative inbound chat kind.
- */
 function mattermostSessionKeyPeerKind(
   sessionKey: string | null | undefined,
   peerId: string,
@@ -51,15 +44,7 @@ export function resolveMattermostOutboundSessionRoute(params: ChannelOutboundSes
     return null;
   }
   const hasExplicitUserKind = resolvedKind === "user" || lower.startsWith("user:");
-  // User ids map to inbound DM sender ids. Channel ids do not encode whether
-  // the conversation is public, private, or a group DM, so they stay inexact.
   const recipientSessionExact = isUser && hasExplicitUserKind && /^[a-z0-9]{26}$/.test(rawId);
-  // A Mattermost private channel / group DM is authoritatively `group`, but it is
-  // addressed as `channel:<id>` (the same prefix as a public channel). Without an
-  // authoritative signal the outbound route would key it as `channel`, forking a
-  // phantom `channel:<id>` session from the inbound `group:<id>` one and breaking
-  // threaded/scheduled delivery (#95646). Honor a group signal from the resolved
-  // target, an explicit `group:` prefix, or the inbound session key for this peer.
   const isGroup =
     !isUser &&
     (resolvedKind === "group" ||
@@ -78,11 +63,7 @@ export function resolveMattermostOutboundSessionRoute(params: ChannelOutboundSes
       id: rawId,
     },
     chatType: kind,
-    // Origin identity must match inbound; only `to` uses the channel wire address.
     from: isUser ? `mattermost:${rawId}` : `mattermost:${kind}:${rawId}`,
-    // Wire target stays `channel:<id>` for non-DMs: Mattermost posts to the channel
-    // id regardless of private/public, and `parseMattermostTarget` only accepts
-    // `channel:`/`user:`. The `group` distinction lives in the session key (peer.kind).
     to: isUser ? `user:${rawId}` : `channel:${rawId}`,
   });
   return buildThreadAwareOutboundSessionRoute({

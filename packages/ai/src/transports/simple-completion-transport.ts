@@ -1,12 +1,12 @@
-/**
- * Simple completion transport preparation.
- *
- * Registers provider-specific stream functions and rewrites models that need OpenClaw-managed transport semantics.
- */
 import { randomUUID } from "node:crypto";
-import type { Api, Model, StreamFn, StreamOptions } from "@openclaw/llm-core";
+import type { Api, Model, ModelRequestHeaders, StreamFn, StreamOptions } from "@openclaw/llm-core";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ApiRegistry } from "../api-registry.js";
-import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
+import {
+  getAiTransportHost,
+  resolveAiTransportHeaderSentinels,
+  type AiProviderStreamHookContext,
+} from "../host.js";
 import {
   buildTransportAwareSimpleStreamFn,
   createOpenClawTransportStreamFnForModel,
@@ -16,13 +16,10 @@ import {
 } from "./provider-transport-stream.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 
-/** Standalone completions have no durable session, but may require routing identity. */
 export function prepareHeadersForSimpleCompletion(
   model: Pick<Model, "baseUrl" | "headers">,
   options?: Pick<StreamOptions, "sessionId" | "headers">,
-): Record<string, string> | undefined {
-  // Keep the synthetic identity in the required header only: a stream sessionId
-  // would also enable unrelated cache and WebSocket session ownership.
+): ModelRequestHeaders | undefined {
   return resolveOpencodeSessionHeaders(model, {
     ...options,
     sessionId: options?.sessionId || randomUUID(),
@@ -43,6 +40,37 @@ function projectModel(model: Model, patch: Partial<Model>): Model {
   return getAiTransportHost().inheritManagedTransport(model, { ...model, ...patch });
 }
 
+// One registry entry can serve many preparations of the same route. Keep the selected
+// stream on its model through object spreads, outside the serialized provider payload.
+const PREPARED_STREAM = Symbol.for("openclaw.ai.simpleCompletionStream");
+type PreparedModel = Model & { [PREPARED_STREAM]?: { api: Api; stream: StreamFn } };
+
+const dispatchPreparedStream: StreamFn = (runtimeModel: PreparedModel, context, options) => {
+  const { [PREPARED_STREAM]: binding, ...model } = runtimeModel;
+  if (!binding || binding.api !== model.api) {
+    throw new Error(
+      "Simple completion is missing its prepared stream. Prepare the model before sending.",
+    );
+  }
+  return binding.stream(
+    getAiTransportHost().inheritManagedTransport(runtimeModel, model),
+    context,
+    options,
+  );
+};
+
+function bindPreparedStream(
+  registry: ApiRegistry,
+  model: Model,
+  api: Api,
+  stream: StreamFn,
+): Model | undefined {
+  if (!registerCustomApi(registry, api, dispatchPreparedStream)) {
+    return undefined;
+  }
+  return Object.assign(projectModel(model, { api }), { [PREPARED_STREAM]: { api, stream } });
+}
+
 function resolveAnthropicVertexSimpleApi(baseUrl?: string): Api {
   const suffix = baseUrl?.trim() ? encodeURIComponent(baseUrl.trim()) : "default";
   return `openclaw-anthropic-vertex-simple:${suffix}`;
@@ -50,55 +78,40 @@ function resolveAnthropicVertexSimpleApi(baseUrl?: string): Api {
 
 export function normalizeCodexResponsesBaseUrlForOpenAISdk(baseUrl?: string): string {
   const normalized = baseUrl?.trim() || "https://chatgpt.com/backend-api";
-  try {
-    const parsed = new URL(normalized);
-    const pathname = parsed.pathname.replace(/\/+$/u, "");
-    const path = pathname.toLowerCase();
-    if (
-      parsed.hostname.toLowerCase() === "chatgpt.com" &&
-      [
-        "/backend-api",
-        "/backend-api/v1",
-        "/backend-api/codex",
-        "/backend-api/codex/v1",
-        "/backend-api/codex/responses",
-      ].includes(path)
-    ) {
-      parsed.pathname = "/backend-api/codex";
-      parsed.search = "";
-      parsed.hash = "";
-      return parsed.toString().replace(/\/$/u, "");
-    }
-    if (normalized.includes("?") || normalized.includes("#")) {
-      throw new Error(INVALID_CODEX_BASE_URL_MESSAGE);
-    }
+  const parsed = URL.parse(normalized);
+  const pathname = parsed?.pathname.replace(/\/+$/u, "") ?? "";
+  const path = pathname.toLowerCase();
+  if (
+    parsed?.hostname.toLowerCase() === "chatgpt.com" &&
+    [
+      "/backend-api",
+      "/backend-api/v1",
+      "/backend-api/codex",
+      "/backend-api/codex/v1",
+      "/backend-api/codex/responses",
+    ].includes(path)
+  ) {
+    parsed.pathname = "/backend-api/codex";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString().replace(/\/$/u, "");
+  }
+  if (normalized.includes("?") || normalized.includes("#")) {
+    throw new Error(INVALID_CODEX_BASE_URL_MESSAGE);
+  }
+  if (parsed) {
     parsed.pathname = path.endsWith("/codex/responses")
       ? pathname.slice(0, -"/responses".length)
       : path.endsWith("/codex")
         ? pathname
         : `${pathname}/codex`;
     return parsed.toString();
-  } catch (error) {
-    if (error instanceof Error && error.message === INVALID_CODEX_BASE_URL_MESSAGE) {
-      throw error;
-    }
-    // Keep non-URL custom values on the same suffix contract transport callers accept.
   }
-  if (normalized.includes("?") || normalized.includes("#")) {
-    throw new Error(INVALID_CODEX_BASE_URL_MESSAGE);
+  const customPath = normalized.replace(/\/+$/u, "");
+  if (customPath.endsWith("/codex/responses")) {
+    return customPath.slice(0, -"/responses".length);
   }
-  const path = normalized.replace(/\/+$/u, "");
-  if (path.endsWith("/codex/responses")) {
-    return path.slice(0, -"/responses".length);
-  }
-  return path.endsWith("/codex") ? path : `${path}/codex`;
-}
-
-function resolveProviderSimpleCompletionApi(model: Model): Api {
-  const parts = [model.provider, model.id, model.api, model.baseUrl || "default"];
-  return `${PROVIDER_SIMPLE_COMPLETION_API_PREFIX}${parts
-    .map((part) => encodeURIComponent(part))
-    .join(":")}`;
+  return customPath.endsWith("/codex") ? customPath : `${customPath}/codex`;
 }
 
 function resolveProviderStreamApi(model: Model): Api {
@@ -106,70 +119,14 @@ function resolveProviderStreamApi(model: Model): Api {
   return `${PROVIDER_STREAM_API_PREFIX}${parts.map((part) => encodeURIComponent(part)).join(":")}`;
 }
 
-function applyProviderSimpleCompletionWrapper(
-  registry: ApiRegistry,
-  model: Model,
-  cfg?: unknown,
-  hookSourceApi: Api = model.api,
-): Model {
-  if (model.api.startsWith(PROVIDER_SIMPLE_COMPLETION_API_PREFIX)) {
-    return model;
-  }
-  const sourceProvider = registry.getApiProvider(model.api);
-  if (!sourceProvider) {
-    return model;
-  }
-
-  const dispatchApi = model.api;
-  const sourceStreamFn: StreamFn = (runtimeModel, context, options) =>
-    sourceProvider.streamSimple(projectModel(runtimeModel, { api: dispatchApi }), context, options);
-  const streamFn = getAiTransportHost().plugin.wrapSimpleCompletionStream({
-    provider: model.provider,
-    config: cfg,
-    context: {
-      config: cfg,
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      sourceApi: hookSourceApi,
-      streamFn: sourceStreamFn,
-    },
-  });
-  if (!streamFn) {
-    return model;
-  }
-
-  const api = resolveProviderSimpleCompletionApi(model);
-  return registerCustomApi(registry, api, streamFn) ? projectModel(model, { api }) : model;
-}
-
-function prepareCodexSimpleTransportModel<TApi extends Api>(
-  registry: ApiRegistry,
+function resolveModelTransportSentinels<TApi extends Api>(
   model: Model<TApi>,
-  cfg?: unknown,
-): Model | undefined {
-  if (model.provider !== "openai" || model.api !== "openai-chatgpt-responses") {
-    return undefined;
+  boundary: string,
+): Model<TApi> {
+  const host = getAiTransportHost();
+  if (host.unwrapModelTransportSentinels) {
+    return host.unwrapModelTransportSentinels(model, boundary);
   }
-
-  // Static Codex provider catalogs intentionally omit credentials; the simple
-  // completion path must use OpenClaw's transport so resolved request auth is applied.
-  const transportModel = projectModel(model, {
-    baseUrl: normalizeCodexResponsesBaseUrlForOpenAISdk(model.baseUrl),
-  });
-  const api = resolveTransportAwareSimpleApi(model.api);
-  const streamFn = createOpenClawTransportStreamFnForModel(transportModel, { cfg });
-  if (!api || !streamFn) {
-    return undefined;
-  }
-
-  if (!registerCustomApi(registry, api, streamFn)) {
-    return undefined;
-  }
-  return projectModel(transportModel, { api });
-}
-
-function resolveModelHeaderSentinels<TApi extends Api>(model: Model<TApi>): Model<TApi> {
   const headers = resolveAiTransportHeaderSentinels(model.headers);
   return headers === model.headers ? model : (projectModel(model, { headers }) as Model<TApi>);
 }
@@ -180,7 +137,7 @@ function wrapPluginProviderStream(streamFn: StreamFn): StreamFn {
     const apiKey = options?.apiKey ? host.resolveSecretSentinel(options.apiKey) : options?.apiKey;
     const headers = resolveAiTransportHeaderSentinels(options?.headers);
     return streamFn(
-      resolveModelHeaderSentinels(model),
+      resolveModelTransportSentinels(model, "plugin simple-completion stream egress"),
       context,
       apiKey === options?.apiKey && headers === options?.headers
         ? options
@@ -189,84 +146,133 @@ function wrapPluginProviderStream(streamFn: StreamFn): StreamFn {
   };
 }
 
-function prepareProviderStreamModel<TApi extends Api>(params: {
+export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
+  apiRegistry: ApiRegistry;
   model: Model<TApi>;
   cfg?: unknown;
-  apiRegistry: ApiRegistry;
-}): Model | undefined {
-  const pluginModel = resolveModelHeaderSentinels(params.model);
+  auth?: AiProviderStreamHookContext["auth"];
+  agentId?: string;
+  agentDir?: string;
+}): Model {
+  const { apiRegistry, model, cfg, auth, agentId, agentDir } = params;
+  const wrap = (prepared: Model, selected?: StreamFn): Model => {
+    const hookSourceApi = model.api;
+    if (prepared.api.startsWith(PROVIDER_SIMPLE_COMPLETION_API_PREFIX)) {
+      return prepared;
+    }
+    const source = selected ?? apiRegistry.getApiProvider(prepared.api)?.streamSimple;
+    if (!source) {
+      return prepared;
+    }
+    const sourceStreamFn: StreamFn =
+      selected ??
+      ((runtimeModel, context, options) =>
+        source(projectModel(runtimeModel, { api: prepared.api }), context, options));
+    const streamFn = getAiTransportHost().plugin.wrapSimpleCompletionStream({
+      provider: prepared.provider,
+      config: cfg,
+      context: {
+        config: cfg,
+        provider: prepared.provider,
+        modelId: prepared.id,
+        model: prepared,
+        sourceApi: hookSourceApi,
+        auth,
+        agentId,
+        agentDir,
+        streamFn: sourceStreamFn,
+      },
+    });
+    if (!streamFn) {
+      return selected
+        ? (bindPreparedStream(apiRegistry, model, prepared.api, selected) ?? model)
+        : prepared;
+    }
+
+    const registeredStreamFn: StreamFn = (runtimeModel, context, options) =>
+      streamFn(projectModel(runtimeModel, { api: hookSourceApi }), context, options);
+    const parts = [prepared.provider, prepared.id, prepared.api, prepared.baseUrl || "default"];
+    if (auth) {
+      parts.push(auth.mode, auth.authFlow ?? "");
+    }
+    if (agentId) {
+      parts.push("agent", agentId);
+    }
+    if (agentDir) {
+      parts.push("agent-dir", sha256Hex(agentDir));
+    }
+    const api = `${PROVIDER_SIMPLE_COMPLETION_API_PREFIX}${parts
+      .map((part) => encodeURIComponent(part))
+      .join(":")}`;
+    return (
+      bindPreparedStream(apiRegistry, prepared, api, registeredStreamFn) ??
+      (selected ? model : prepared)
+    );
+  };
+
+  const pluginModel = resolveModelTransportSentinels(
+    model,
+    "plugin simple-completion stream construction",
+  );
   const providerStreamFn = getAiTransportHost().plugin.resolveProviderStream({
-    provider: params.model.provider,
-    config: params.cfg,
+    provider: model.provider,
+    config: cfg,
     context: {
-      config: params.cfg,
-      provider: params.model.provider,
-      modelId: params.model.id,
+      config: cfg,
+      provider: model.provider,
+      modelId: model.id,
       model: pluginModel,
     },
   });
   const transportFallback = providerStreamFn
     ? undefined
     : createTransportAwareStreamFnForModel(
-        params.model.api === "google-generative-ai" ? pluginModel : params.model,
-        { cfg: params.cfg },
+        model.api === "google-generative-ai" ? pluginModel : model,
+        { cfg },
       );
   const streamFn = providerStreamFn
     ? wrapPluginProviderStream(providerStreamFn)
-    : transportFallback && params.model.api === "google-generative-ai"
+    : transportFallback && model.api === "google-generative-ai"
       ? wrapPluginProviderStream(transportFallback)
       : transportFallback;
-  if (!streamFn) {
-    return undefined;
-  }
-  // A plugin can own one model while reusing a built-in wire-format id. Keep
-  // that stream on a model-specific alias instead of replacing the shared API.
-  const api = params.apiRegistry.getApiProvider(params.model.api)
-    ? resolveProviderStreamApi(params.model)
-    : params.model.api;
-  // The alias selects this stream; wire policy still needs the original API.
-  const sourceApi = params.model.api;
-  const sourceStreamFn: StreamFn = (runtimeModel, context, options) =>
-    streamFn(projectModel(runtimeModel, { api: sourceApi }), context, options);
-  if (!registerCustomApi(params.apiRegistry, api, sourceStreamFn)) {
-    return undefined;
-  }
-  return api === params.model.api ? params.model : projectModel(params.model, { api });
-}
-
-export function prepareModelForSimpleCompletion<TApi extends Api>(params: {
-  apiRegistry: ApiRegistry;
-  model: Model<TApi>;
-  cfg?: unknown;
-}): Model {
-  const { apiRegistry, model, cfg } = params;
-  const providerStreamModel = prepareProviderStreamModel({ model, cfg, apiRegistry });
-  if (providerStreamModel) {
-    return applyProviderSimpleCompletionWrapper(apiRegistry, providerStreamModel, cfg, model.api);
+  if (streamFn) {
+    const api = apiRegistry.getApiProvider(model.api) ? resolveProviderStreamApi(model) : model.api;
+    const sourceApi = model.api;
+    const sourceStreamFn: StreamFn = (runtimeModel, context, options) =>
+      streamFn(projectModel(runtimeModel, { api: sourceApi }), context, options);
+    return wrap(api === model.api ? model : projectModel(model, { api }), sourceStreamFn);
   }
 
-  const codexTransportModel = prepareCodexSimpleTransportModel(apiRegistry, model, cfg);
-  if (codexTransportModel) {
-    return applyProviderSimpleCompletionWrapper(apiRegistry, codexTransportModel, cfg, model.api);
+  if (model.provider === "openai" && model.api === "openai-chatgpt-responses") {
+    const transportModel = projectModel(model, {
+      baseUrl: normalizeCodexResponsesBaseUrlForOpenAISdk(model.baseUrl),
+    });
+    const api = resolveTransportAwareSimpleApi(model.api);
+    const codexStreamFn = createOpenClawTransportStreamFnForModel(transportModel, { cfg });
+    if (api && codexStreamFn && registerCustomApi(apiRegistry, api, codexStreamFn)) {
+      return wrap(projectModel(transportModel, { api }));
+    }
   }
 
   const transportAwareModel = prepareTransportAwareSimpleModel(model, { cfg });
   if (transportAwareModel !== model) {
-    const streamFn = buildTransportAwareSimpleStreamFn(model, { cfg });
-    if (streamFn && registerCustomApi(apiRegistry, transportAwareModel.api, streamFn)) {
-      return applyProviderSimpleCompletionWrapper(apiRegistry, transportAwareModel, cfg, model.api);
+    const transportStreamFn = buildTransportAwareSimpleStreamFn(model, { cfg });
+    if (
+      transportStreamFn &&
+      registerCustomApi(apiRegistry, transportAwareModel.api, transportStreamFn)
+    ) {
+      return wrap(transportAwareModel);
     }
   }
 
   if (model.provider === "anthropic-vertex") {
     const api = resolveAnthropicVertexSimpleApi(model.baseUrl);
     const host = getAiTransportHost();
-    const streamFn = host.plugin.createAnthropicVertexStream(model);
-    if (registerCustomApi(apiRegistry, api, streamFn)) {
-      const transportModel = projectModel(model, { api });
-      return applyProviderSimpleCompletionWrapper(apiRegistry, transportModel, cfg, model.api);
+    const vertexStreamFn = host.plugin.createAnthropicVertexStream(model);
+    if (registerCustomApi(apiRegistry, api, vertexStreamFn)) {
+      return wrap(projectModel(model, { api }));
     }
   }
 
-  return applyProviderSimpleCompletionWrapper(apiRegistry, model, cfg);
+  return wrap(model);
 }

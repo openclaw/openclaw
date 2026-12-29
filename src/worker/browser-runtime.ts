@@ -1,4 +1,3 @@
-/** Core-private adapter for the bundled Browser plugin's attached worker runtime. */
 import { execFile } from "node:child_process";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "../plugin-sdk/facade-loader.js";
@@ -14,10 +13,7 @@ export type WorkerBrowserRuntime = {
     agentSessionKey?: string;
     agentDir?: string;
     workspaceDir: string;
-  }) => Promise<{
-    tool: AnyAgentTool;
-    dispose: () => Promise<void>;
-  }>;
+  }) => Promise<WorkerBrowserToolRuntime>;
 };
 
 type WorkerBrowserToolRuntime = {
@@ -33,15 +29,16 @@ type CreateWorkerBrowserToolRuntimeParams = {
   runtime?: WorkerBrowserRuntime;
 };
 
-function runWorkerBrowserLauncher(launcherPath: string): Promise<void> {
+function runWorkerBrowserLauncher(descriptor: WorkerBrowserLaunchDescriptor): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     execFile(
-      launcherPath,
-      [],
+      descriptor.launcherPath,
+      descriptor.launcherArgs ?? [],
       {
         timeout: WORKER_BROWSER_LAUNCH_TIMEOUT_MS,
         maxBuffer: WORKER_BROWSER_LAUNCH_OUTPUT_LIMIT_BYTES,
         windowsHide: true,
+        shell: false,
       },
       (error) => {
         if (error) {
@@ -58,7 +55,6 @@ function runWorkerBrowserLauncher(launcherPath: string): Promise<void> {
   });
 }
 
-/** Materialize the exact bundled Browser runtime; no descriptor-controlled plugin path is used. */
 export async function createWorkerBrowserToolRuntime(
   params: CreateWorkerBrowserToolRuntimeParams,
 ): Promise<WorkerBrowserToolRuntime> {
@@ -71,7 +67,7 @@ export async function createWorkerBrowserToolRuntime(
     });
   return await browserRuntime.createAttachedBrowserToolRuntime({
     cdpUrl: params.descriptor.cdpUrl,
-    ensureAttachTarget: async () => await runWorkerBrowserLauncher(params.descriptor.launcherPath),
+    ensureAttachTarget: () => runWorkerBrowserLauncher(params.descriptor),
     agentSessionKey: params.sessionKey,
     agentDir: params.stateDir,
     workspaceDir: params.workspaceDir,

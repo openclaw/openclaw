@@ -1,157 +1,90 @@
-import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { getRuntimeConfig } from "../../config/config.js";
-import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
-import { WorkerDispatchTargetChangedError } from "../server-worker-placement-session-target.js";
+import { createAbortError, isAbortError } from "../../infra/abort-signal.js";
+import { workerWorkspaceDurabilitySchema } from "../../plugins/worker-retention.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import {
-  supportsWorkerExecutionContextLaunch,
-  verifyWorkerAdmissionHandshake,
-} from "./admission.js";
-import { resolveDevicePlacementEligibility } from "./device-placement-eligibility.js";
-import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+  sameWorkerBuild,
+  supportsCurrentWorkerLaunch,
+} from "../../worker/worker-build-identity.js";
+import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
+import { sessionLog } from "../session-log.js";
+import {
+  DevicePlacementUnavailableError,
+  resolveDevicePlacementEligibility,
+  type WorkerNodePlacementAuthority,
+} from "./device-placement-eligibility.js";
+import { deviceUnavailableText, resolveDeviceWorkerAvailability } from "./device-provider.js";
+import { composePlacementAuthorization } from "./placement-authorization.js";
 import type {
-  PlacementFailureActions,
   WorkerActivationBarrier,
   WorkerActiveDispatchPlacement,
   WorkerDispatchEnvironmentService,
   WorkerDispatchPlacement,
   WorkerDispatchPlacementStore,
-  WorkerProvisioningDispatchPlacement,
 } from "./placement-dispatch-failure.js";
-import {
-  readWorkerProjectPreparation,
-  type WorkerProviderPreparedIntent,
-} from "./preparation-identity.js";
+import { requireProvisionedEnvironment } from "./placement-dispatch-provisioning.js";
+import { reportPlacementTransition } from "./placement-record.js";
+import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
+import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
+import { runWorkerProjectLifecycle } from "./project-setup-script.js";
 import { syncSessionRepositoryWorkspace } from "./repository-workspace-startup.js";
-import {
-  WorkerPlacementAdmissionTargetError,
-  type WorkerPlacementAuthorization,
-  type WorkerPlacementDispatchRequest,
+import type {
+  WorkerDevicePlacementRequirement,
+  WorkerPlacementAuthorization,
+  WorkerPlacementDispatchRequest,
 } from "./service-contract.js";
-import type { WorkerEnvironmentReconcileCore, WorkerEnvironmentService } from "./service.js";
+import { requireWorkerProfile } from "./service-validation.js";
+import type { WorkerEnvironmentService } from "./service.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
-
-export type WorkerPlacementRecoveryBarrier = (params: {
-  sessionId: string;
-  sessionKey: string;
-  agentId: string;
-  executionMode: WorkerPlacementDispatchRequest["executionMode"];
-  environmentId: string;
-  expectedGeneration: number;
-  signal?: AbortSignal;
-  run: (workspace: WorkerSessionWorkspace) => Promise<void>;
-}) => Promise<void>;
+import {
+  WorkerTunnelOwnerDisconnectedError,
+  type WorkerWorkspaceSyncRequest,
+} from "./tunnel-contract.js";
+import { boundedWorkerError } from "./worker-error.js";
+import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
 export type WorkerDevicePlacementRequirementResolver = (
   identity: Pick<
     WorkerPlacementDispatchRequest,
     "sessionId" | "sessionKey" | "agentId" | "executionMode"
   >,
-) => Promise<DevicePlacementRequirement>;
+) => Promise<WorkerDevicePlacementRequirement>;
 
-export type WorkerNodePlacementAuthority = (
-  node: NodeWorkerSupervisorNodeProof,
-  requirement: DevicePlacementRequirement,
-) => boolean;
+export type WorkerDeviceReconnectWait = (
+  deviceId: string,
+  options: { sessionId: string; signal?: AbortSignal; assertCurrent: () => void },
+) => Promise<void>;
 
 type WorkerNodePlacementAdmission = {
   node: NodeWorkerSupervisorNodeProof;
-  requirement: DevicePlacementRequirement;
+  requirement: WorkerDevicePlacementRequirement;
 };
-
-function isPendingProvisioningEnvironment(
-  environment: ReturnType<WorkerEnvironmentService["get"]>,
-  environmentId: string | null,
-): boolean {
-  return (
-    environment?.environmentId === environmentId &&
-    environment.destroyRequestedAtMs === null &&
-    (environment.state === "requested" ||
-      environment.state === "provisioning" ||
-      environment.state === "bootstrapping")
-  );
-}
-
-function requireProvisionedEnvironment(
-  environment: Awaited<ReturnType<WorkerEnvironmentService["create"]>>,
-  expectedEnvironmentId: string,
-  executionMode: WorkerPlacementDispatchRequest["executionMode"],
-  environments: Pick<WorkerDispatchEnvironmentService, "supportsProviderExecutionMode">,
-): { environmentId: string; ownerEpoch: number; bundleHash: string } {
-  if (
-    (environment.state !== "ready" && environment.state !== "idle") ||
-    environment.environmentId !== expectedEnvironmentId ||
-    environment.destroyRequestedAtMs !== null ||
-    !environment.bootstrapReceipt ||
-    !supportsWorkerExecutionContextLaunch(environment.bootstrapReceipt)
-  ) {
-    throw new Error(
-      `Worker environment is not dispatchable with the current execution-context contract: ${environment.state}`,
-    );
-  }
-  if (
-    (environment.profileSnapshot.executionMode !== undefined &&
-      environment.profileSnapshot.executionMode !== executionMode) ||
-    (executionMode === "worker-turn" &&
-      environment.profileSnapshot.executionMode !== undefined &&
-      !environment.nodeDeviceId) ||
-    !environments.supportsProviderExecutionMode(environment.providerId, executionMode)
-  ) {
-    throw new Error("Worker environment does not support the placement's exact execution mode");
-  }
-  return {
-    environmentId: environment.environmentId,
-    ownerEpoch: environment.ownerEpoch,
-    bundleHash: environment.bootstrapReceipt.bundleHash,
-  };
-}
 
 export function createWorkerPlacementDispatchStartup(options: {
   placements: WorkerDispatchPlacementStore;
-  environments: WorkerDispatchEnvironmentService & Pick<WorkerEnvironmentService, "recordError">;
-  isShuttingDown?: () => boolean;
-  failure: PlacementFailureActions;
-  runRecoveryBarrier: WorkerPlacementRecoveryBarrier;
+  environments: WorkerDispatchEnvironmentService;
   runActivationBarrier: WorkerActivationBarrier;
-  onActivated?: (request: WorkerPlacementDispatchRequest) => void;
+  onActivated?: (
+    request: WorkerPlacementDispatchRequest,
+    placement: WorkerActiveDispatchPlacement,
+  ) => void;
   resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
   resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
   isCurrentNodePlacement?: WorkerNodePlacementAuthority;
-  reportTransition: (
-    observer: ((placement: WorkerDispatchPlacement) => void) | undefined,
-    placement: WorkerDispatchPlacement,
-  ) => void;
+  waitForDevice?: WorkerDeviceReconnectWait;
 }) {
-  const { environments, failure, placements } = options;
+  const { environments, placements } = options;
 
-  const retainInterruptedProvisioning = (
-    owned: WorkerDispatchPlacement,
-    error: unknown,
-  ): WorkerDispatchPlacement | undefined => {
-    const current = placements.get(owned.sessionId);
-    if (
-      error instanceof WorkerPlacementAdmissionTargetError ||
-      error instanceof WorkerDispatchTargetChangedError ||
-      !options.isShuttingDown?.() ||
-      current?.state !== "provisioning" ||
-      current.state !== owned.state ||
-      current.generation !== owned.generation ||
-      current.environmentId !== owned.environmentId ||
-      current.sessionKey !== owned.sessionKey ||
-      current.agentId !== owned.agentId ||
-      current.executionMode !== owned.executionMode
-    ) {
-      return undefined;
-    }
-    const environment = current.environmentId ? environments.get(current.environmentId) : undefined;
-    if (!environment || !isPendingProvisioningEnvironment(environment, current.environmentId)) {
-      return undefined;
-    }
-    // No await between owner validation and recording: shutdown retains this exact operation,
-    // while explicit Stop's durable destroy intent must always win.
-    environments.recordError(environment, error);
-    return current;
-  };
+  const resolvePlacementRequirement = (request: WorkerPlacementDispatchRequest) =>
+    request.devicePlacement ??
+    options.resolveDevicePlacementRequirement?.({
+      sessionId: request.sessionId,
+      sessionKey: request.sessionKey,
+      agentId: request.agentId,
+      executionMode: request.executionMode,
+    });
 
   const validateDevicePlacement = async (request: WorkerPlacementDispatchRequest) => {
     if (!request.deviceId) {
@@ -160,32 +93,19 @@ export function createWorkerPlacementDispatchStartup(options: {
     const eligibility = await resolveDevicePlacementEligibility({
       environmentService: environments,
       deviceId: request.deviceId,
-      requirement: request.devicePlacement,
+      requirement: await resolvePlacementRequirement(request),
       config: getRuntimeConfig(),
     });
     if (!eligibility.ok) {
-      throw new Error(eligibility.error);
+      throw new DevicePlacementUnavailableError(
+        request.deviceId,
+        eligibility.error,
+        eligibility.offline,
+      );
     }
   };
-  const requireNodePlacementEligibility = async (
-    request: WorkerPlacementDispatchRequest,
-    environment: Awaited<ReturnType<WorkerEnvironmentService["create"]>>,
-    admittedNode?: NodeWorkerSupervisorNodeProof,
-  ): Promise<WorkerNodePlacementAdmission | undefined> => {
-    const deviceId = environment.nodeDeviceId;
-    if (!deviceId) {
-      return undefined;
-    }
-    const requirement =
-      request.devicePlacement ??
-      (options.resolveDevicePlacementRequirement
-        ? await options.resolveDevicePlacementRequirement({
-            sessionId: request.sessionId,
-            sessionKey: request.sessionKey,
-            agentId: request.agentId,
-            executionMode: request.executionMode,
-          })
-        : undefined);
+  const readNodePlacement = async (request: WorkerPlacementDispatchRequest, deviceId: string) => {
+    const requirement = await resolvePlacementRequirement(request);
     if (!requirement) {
       throw new Error("Node-backed cloud placement has no authoritative runtime requirement");
     }
@@ -194,70 +114,155 @@ export function createWorkerPlacementDispatchStartup(options: {
       deviceId,
       requirement,
       config: getRuntimeConfig(),
-      ...(admittedNode ? { currentNode: admittedNode } : {}),
     });
+    return { eligibility, requirement: { ...requirement, consumesWorkerSlot: false } };
+  };
+  const requireNodePlacementEligibility = async (
+    request: WorkerPlacementDispatchRequest,
+    environment: Awaited<ReturnType<WorkerEnvironmentService["createWithRequest"]>>,
+  ): Promise<WorkerNodePlacementAdmission | undefined> => {
+    const deviceId = environment.nodeDeviceId;
+    if (!deviceId) {
+      return undefined;
+    }
+    const { eligibility, requirement } = await readNodePlacement(request, deviceId);
     if (!eligibility.ok) {
-      throw new Error(eligibility.error);
+      throw new DevicePlacementUnavailableError(deviceId, eligibility.error);
     }
     return { node: eligibility.node, requirement };
+  };
+  const readmitReconnectedDevice = async (params: {
+    request: WorkerPlacementDispatchRequest;
+    lost: WorkerNodePlacementAdmission;
+    signal?: AbortSignal;
+    assertCurrent: () => void;
+    error: unknown;
+  }): Promise<WorkerNodePlacementAdmission> => {
+    const { request, lost, error } = params;
+    const deviceId = lost.node.nodeId;
+    if (
+      !options.waitForDevice ||
+      request.deviceId !== deviceId ||
+      options.isCurrentNodePlacement?.(lost.node, lost.requirement)
+    ) {
+      throw error;
+    }
+    params.assertCurrent();
+    sessionLog.info(
+      `Workspace copy interrupted; waiting for the device to reconnect sessionId=${request.sessionId}`,
+    );
+    for (;;) {
+      const availability = await resolveDeviceWorkerAvailability(environments, deviceId);
+      if (availability.unavailableReason === "unpaired") {
+        throw new DevicePlacementUnavailableError(
+          deviceId,
+          deviceUnavailableText(deviceId, availability),
+        );
+      }
+      try {
+        await options.waitForDevice(deviceId, {
+          sessionId: request.sessionId,
+          signal: params.signal,
+          assertCurrent: params.assertCurrent,
+        });
+      } catch (waitError) {
+        if (isAbortError(params.signal?.reason)) {
+          throw createAbortError("Setup was stopped while waiting for the device to reconnect.");
+        }
+        params.signal?.throwIfAborted();
+        throw waitError;
+      }
+      const { eligibility, requirement } = await readNodePlacement(request, deviceId);
+      params.assertCurrent();
+      if (!eligibility.ok) {
+        if (eligibility.offline) {
+          continue;
+        }
+        throw new DevicePlacementUnavailableError(deviceId, eligibility.error);
+      }
+      const { node } = eligibility;
+      if (
+        node.connId === lost.node.connId ||
+        node.pairingGeneration !== lost.node.pairingGeneration
+      ) {
+        throw error;
+      }
+      sessionLog.info(`Device reconnected; copying again sessionId=${request.sessionId}`);
+      return { node, requirement };
+    }
   };
 
   const bindPreparedPlacement = async (params: {
     request: WorkerPlacementDispatchRequest;
     placement: WorkerDispatchPlacement;
     intent: WorkerProviderPreparedIntent;
-    assertCurrent: () => void;
+    assertCurrent: WorkerPlacementAuthorization;
+    signal?: AbortSignal;
+    markPhase?: (phase: string) => void;
+    retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+    onFallback: (placement: WorkerDispatchPlacement) => void;
   }) => {
-    const preparation = readWorkerProjectPreparation(params.intent.profileSnapshot.project);
-    if (!preparation || params.intent.preparationKey !== preparation.key) {
+    const preparation =
+      params.intent.profileSnapshot.runtimePreparation ??
+      params.intent.profileSnapshot.project?.preparation;
+    if (!preparation) {
       return undefined;
     }
-    const assertCurrent = () => {
-      params.assertCurrent();
+    const assertCurrent = composePlacementAuthorization(params.assertCurrent, () => {
       environments.assertPreparedIntentCurrent(params.request.profileId, params.intent);
-    };
+    });
     assertCurrent();
     const expectedBuild = {
       bundleHash: preparation.artifacts.workerBundleHash,
       openclawVersion: preparation.artifacts.openclawVersion,
       protocolFeatures: preparation.artifacts.protocolFeatures,
     };
+    let skippedDiagnostics = 0;
+    const reportSkipped = (environmentId: string, reason: unknown) => {
+      if (skippedDiagnostics++ < 16) {
+        sessionLog.debug("Prepared worker skipped", {
+          environmentId,
+          reason: formatErrorMessage(reason).slice(0, 256),
+        });
+      }
+    };
     for (const environment of environments.getPreparedCandidates(params.intent)) {
+      if (
+        params.request.reusePreparedSetup &&
+        readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
+          params.intent.profileSnapshot.project?.baseCommit
+      ) {
+        reportSkipped(environment.environmentId, "prepared setup commit differs");
+        continue;
+      }
       if (
         !environment.nodeDeviceId ||
         !environment.leaseId ||
         !environment.bootstrapReceipt ||
-        !supportsWorkerExecutionContextLaunch(environment.bootstrapReceipt) ||
-        !verifyWorkerAdmissionHandshake(environment.bootstrapReceipt, expectedBuild)
+        !supportsCurrentWorkerLaunch(environment.bootstrapReceipt) ||
+        !sameWorkerBuild(environment.bootstrapReceipt, expectedBuild)
       ) {
+        reportSkipped(environment.environmentId, "worker launch identity or build is incompatible");
         continue;
       }
       let admittedNode: Awaited<ReturnType<typeof requireNodePlacementEligibility>>;
       try {
         admittedNode = await requireNodePlacementEligibility(params.request, environment);
-      } catch {
-        // An unavailable spare is a capacity miss; cancellation or revoked request authority is not.
+      } catch (error) {
         assertCurrent();
+        reportSkipped(environment.environmentId, error);
         continue;
       }
       assertCurrent();
-      const remainsSelectable = () =>
-        environments
-          .getPreparedCandidates(params.intent)
-          .some(
-            (candidate) =>
-              candidate.environmentId === environment.environmentId &&
-              candidate.ownerEpoch === environment.ownerEpoch,
-          );
       if (
         !admittedNode ||
-        !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement) ||
-        !remainsSelectable()
+        !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
       ) {
+        reportSkipped(environment.environmentId, "current node placement authority is unavailable");
         continue;
       }
       const { node, requirement } = admittedNode;
-      const placement = placements.bindPreparedEnvironment({
+      const placement = await placements.bindPreparedEnvironment({
         sessionId: params.request.sessionId,
         sessionKey: params.request.sessionKey,
         agentId: params.request.agentId,
@@ -271,19 +276,87 @@ export function createWorkerPlacementDispatchStartup(options: {
         nodeDeviceId: environment.nodeDeviceId,
         leaseId: environment.leaseId,
         bundleHash: expectedBuild.bundleHash,
-        assertCurrent: () => {
-          assertCurrent();
-          // Pool policy can change while node admission waits; recheck it at consumption.
-          if (!remainsSelectable()) {
-            throw new Error("Prepared worker is no longer available under the current pool policy");
-          }
+        assertCurrent: composePlacementAuthorization(assertCurrent, () => {
           if (!options.isCurrentNodePlacement?.(node, requirement)) {
             throw new Error("Prepared worker lost its current node authority before binding");
           }
-        },
+        }),
       });
       if (placement) {
-        return { placement, environment, admittedNode };
+        try {
+          environments.schedulePreparedRefill(environment.environmentId, params.intent);
+        } catch {}
+        const startedAt = performance.now();
+        const refreshed =
+          readWorkerProjectSnapshot(environment.profileSnapshot.project)?.baseCommit !==
+          params.intent.profileSnapshot.project?.baseCommit;
+        params.markPhase?.(refreshed ? "reserveRefresh" : "reserveExact");
+        try {
+          const assertClaimCurrent = () => {
+            assertCurrent();
+            const current = placements.get(params.request.sessionId);
+            if (
+              current?.state !== "provisioning" ||
+              current.environmentId !== environment.environmentId ||
+              current.generation !== placement.generation ||
+              !options.isCurrentNodePlacement?.(node, requirement)
+            ) {
+              throw new Error("Prepared worker lost its claimed placement before refresh");
+            }
+          };
+          const ready = await environments.refreshPreparedEnvironment({
+            environmentId: environment.environmentId,
+            ownerEpoch: environment.ownerEpoch,
+            sessionId: params.request.sessionId,
+            expectedGeneration: placement.generation,
+            intent: params.intent,
+            signal: params.signal,
+            assertCurrent: assertClaimCurrent,
+            readNativeCredential: params.request.readNativeCredential,
+            retainCredentialCleanup: params.retainCredentialCleanup,
+          });
+          assertClaimCurrent();
+          sessionLog.info("Prepared worker adopted", {
+            mode: refreshed ? "refreshed" : "exact",
+            elapsedMs: Math.round(performance.now() - startedAt),
+          });
+          return { placement, environment: ready, admittedNode };
+        } catch (error) {
+          params.assertCurrent();
+          sessionLog.warn(
+            `Prepared worker adoption failed; provisioning normally: ${boundedWorkerError(error)}`,
+          );
+          await placements.fail(
+            {
+              sessionId: params.request.sessionId,
+              expectedGeneration: placement.generation,
+              recoveryError: boundedWorkerError(error),
+            },
+            params.assertCurrent,
+          );
+          try {
+            await environments.destroy(environment.environmentId);
+          } catch (cleanupError) {
+            sessionLog.warn(
+              `Prepared worker cleanup deferred: ${boundedWorkerError(cleanupError)}`,
+            );
+          }
+          params.assertCurrent();
+          params.onFallback(
+            await placements.startDispatch(
+              {
+                sessionId: params.request.sessionId,
+                sessionKey: params.request.sessionKey,
+                agentId: params.request.agentId,
+                executionMode: params.request.executionMode,
+              },
+              { assertCurrent: params.assertCurrent },
+            ),
+          );
+          return undefined;
+        }
+      } else {
+        reportSkipped(environment.environmentId, "reserve binding was declined");
       }
     }
     return undefined;
@@ -292,19 +365,30 @@ export function createWorkerPlacementDispatchStartup(options: {
   const continueProvisionedDispatch = async (params: {
     request: WorkerPlacementDispatchRequest;
     placement: WorkerDispatchPlacement;
-    environment: Awaited<ReturnType<WorkerEnvironmentService["create"]>>;
+    environment: Awaited<ReturnType<WorkerEnvironmentService["createWithRequest"]>>;
     expectedEnvironmentId: string;
     workspace: WorkerSessionWorkspace;
     onTransition?: (placement: WorkerDispatchPlacement) => void;
     authorize?: WorkerPlacementAuthorization;
     signal?: AbortSignal;
-    recovery?: true;
     admittedNode?: WorkerNodePlacementAdmission;
+    admittedIntent?: WorkerProviderPreparedIntent;
+    markPhase?: (phase: string) => void;
+    retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+    waitForLostDevice?: boolean;
   }): Promise<WorkerActiveDispatchPlacement> => {
     if (params.placement.state !== "provisioning") {
       throw new Error("Worker dispatch continuation requires a provisioning placement");
     }
     const { request } = params;
+    params.markPhase?.("attach");
+    if (
+      params.workspace.kind === "device-folder" &&
+      (params.environment.nodeDeviceId !== params.workspace.deviceId ||
+        request.deviceId !== params.workspace.deviceId)
+    ) {
+      throw new Error("Device folders require an OpenClaw worker on their original paired device");
+    }
     params.signal?.throwIfAborted();
     const provisioned = requireProvisionedEnvironment(
       params.environment,
@@ -312,39 +396,44 @@ export function createWorkerPlacementDispatchStartup(options: {
       request.executionMode,
       environments,
     );
-    const admittedNode =
+    let admittedNode =
       params.admittedNode ?? (await requireNodePlacementEligibility(request, params.environment));
-    // Provisioning and transport setup yield; revoked callers must not attach or upload.
     params.signal?.throwIfAborted();
     params.authorize?.();
-    let placement = placements.transition({
-      sessionId: request.sessionId,
-      from: "provisioning",
-      to: "syncing",
-      expectedGeneration: params.placement.generation,
-      patch: {
-        environmentId: provisioned.environmentId,
-        workerBundleHash: provisioned.bundleHash,
-      },
-    });
-    options.reportTransition(params.onTransition, placement);
-    params.signal?.throwIfAborted();
-    const syncingPlacement = placement;
-    const assertAttachmentCurrent = () => {
+    const assertRequestCurrent = () => {
       params.signal?.throwIfAborted();
       params.authorize?.();
+    };
+    let placement = await placements.transition(
+      {
+        sessionId: request.sessionId,
+        from: "provisioning",
+        to: "syncing",
+        expectedGeneration: params.placement.generation,
+        patch: {
+          environmentId: provisioned.environmentId,
+          workerBundleHash: provisioned.bundleHash,
+        },
+      },
+      assertRequestCurrent,
+    );
+    reportPlacementTransition(params.onTransition, placement);
+    params.signal?.throwIfAborted();
+    const syncingPlacement = placement;
+    const assertSyncingPlacement = () => {
+      assertRequestCurrent();
       const current = placements.get(request.sessionId);
       if (
         current?.state !== "syncing" ||
         current.generation !== syncingPlacement.generation ||
-        current.sessionKey !== request.sessionKey ||
-        current.agentId !== request.agentId ||
-        current.executionMode !== request.executionMode ||
         current.environmentId !== provisioned.environmentId ||
         current.turnClaim !== null
       ) {
         throw new Error("Worker workspace preparation lost its exact placement owner");
       }
+    };
+    const assertAttachmentCurrent = () => {
+      assertSyncingPlacement();
       if (
         admittedNode &&
         !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
@@ -352,10 +441,12 @@ export function createWorkerPlacementDispatchStartup(options: {
         throw new Error("Worker dispatch lost its current node authority before attachment");
       }
     };
+    assertAttachmentCurrent();
     const credential = await environments.attachSession({
       environmentId: provisioned.environmentId,
       ownerEpoch: provisioned.ownerEpoch,
       sessionId: request.sessionId,
+      assertCurrent: assertAttachmentCurrent,
       ...(params.environment.preparation
         ? {
             placementBinding: {
@@ -374,17 +465,34 @@ export function createWorkerPlacementDispatchStartup(options: {
     params.authorize?.();
     const ownerEpoch = credential.ownerEpoch;
     let activated = false;
+    let activationIndeterminate = false;
     let stoppingTunnel: Promise<void> | undefined;
     const stopAttemptTunnel = () => {
       stoppingTunnel ??= environments.stopTunnel(provisioned.environmentId, ownerEpoch);
       void stoppingTunnel.catch(() => undefined);
     };
+    const settleAttemptTunnel = async (inactive: boolean) => {
+      try {
+        if (inactive && params.signal?.aborted) {
+          await environments.stopTunnel(provisioned.environmentId, ownerEpoch);
+        }
+        await stoppingTunnel;
+      } catch (error) {
+        if (!(error instanceof WorkerTunnelOwnerDisconnectedError)) {
+          throw error;
+        }
+      }
+    };
     params.signal?.addEventListener("abort", stopAttemptTunnel, { once: true });
     try {
-      const tunnel = await environments.startTunnel({
-        environmentId: provisioned.environmentId,
-        ownerEpoch,
-      });
+      params.markPhase?.("tunnel");
+      const startTunnel = () =>
+        environments.startTunnel({
+          environmentId: provisioned.environmentId,
+          ownerEpoch,
+          authorize: assertAttachmentCurrent,
+        });
+      let tunnel = await startTunnel();
       params.signal?.throwIfAborted();
       params.authorize?.();
       const gitAuthor = options.resolveGitAuthor?.(request.agentId);
@@ -399,9 +507,7 @@ export function createWorkerPlacementDispatchStartup(options: {
           attachedEnvironment.ownerEpoch !== ownerEpoch ||
           attachedEnvironment.attachedSessionIds.length !== 1 ||
           attachedEnvironment.attachedSessionIds[0] !== request.sessionId ||
-          attachedEnvironment.nodeDeviceId !== params.environment.nodeDeviceId ||
-          attachedEnvironment.leaseId !== params.environment.leaseId ||
-          attachedEnvironment.bootstrapReceipt?.bundleHash !== provisioned.bundleHash
+          attachedEnvironment.nodeDeviceId !== params.environment.nodeDeviceId
         ) {
           throw new Error("Worker dispatch lost its exact environment owner before activation");
         }
@@ -411,11 +517,16 @@ export function createWorkerPlacementDispatchStartup(options: {
         assertAttachmentCurrent();
         requireAttachedEnvironment();
       };
+      const profileAllowsSetup =
+        requireWorkerProfile(params.environment.profileSnapshot.settings).runSetupScript !== false;
       const preparation = readWorkerProjectPreparation(params.environment.profileSnapshot.project);
+      let lifecycleHomeDir: string | undefined;
+      let assertPreparedBindingCurrent: (() => void) | undefined;
       let preparedRepository: Parameters<
         typeof syncSessionRepositoryWorkspace
       >[0]["preparedRepository"];
       if (preparation) {
+        params.markPhase?.("bind");
         const prepared = await environments.bindPreparedWorkspace({
           environmentId: provisioned.environmentId,
           ownerEpoch,
@@ -423,10 +534,15 @@ export function createWorkerPlacementDispatchStartup(options: {
           sessionKey: request.sessionKey,
           preparationKey: preparation.key,
           cacheKey: preparation.cacheKey,
+          admittedIntent: params.admittedIntent,
+          readNativeCredential: request.readNativeCredential,
+          retainCredentialCleanup: params.retainCredentialCleanup,
           signal: params.signal,
           assertCurrent: assertSyncOwner,
         });
         assertSyncOwner();
+        lifecycleHomeDir = prepared.homeDir;
+        assertPreparedBindingCurrent = prepared.assertCurrent;
         if (project && "source" in project) {
           if (
             params.workspace.kind !== "repository" ||
@@ -439,274 +555,196 @@ export function createWorkerPlacementDispatchStartup(options: {
             workspaceDir: prepared.workspaceDir,
             sourceManifestRef: prepared.sourceManifestRef,
             preparedManifestRef: prepared.preparedManifestRef,
+            ...(prepared.verifiedInitialState
+              ? {
+                  initialCheckpoint: {
+                    environmentId: provisioned.environmentId,
+                    ...(prepared.checkpointSnapshot
+                      ? { snapshot: prepared.checkpointSnapshot }
+                      : {}),
+                  },
+                }
+              : {}),
           };
         }
       }
-      const synced =
-        params.workspace.kind === "repository"
-          ? await syncSessionRepositoryWorkspace({
-              repository: params.workspace.repository,
-              preparedRepository,
-              tunnel,
+      const assertWorkspaceCurrent = () => {
+        assertSyncOwner();
+        assertPreparedBindingCurrent?.();
+      };
+      const syncWorkspace = async (
+        source: WorkerWorkspaceSyncRequest["source"],
+        author?: typeof gitAuthor,
+      ) => {
+        let reconnected = false;
+        for (;;) {
+          try {
+            if (reconnected) {
+              tunnel = await startTunnel();
+            }
+            const result = await tunnel.syncWorkspace({
+              source,
               sessionId: request.sessionId,
               sessionKey: request.sessionKey,
-              agentId: request.agentId,
-              generation: placement.generation,
-              gitAuthor,
-              runSetupScript: request.runSetupScript,
-              recovery: params.recovery,
-              assertCurrent: assertSyncOwner,
-            })
-          : await tunnel.syncWorkspace({
-              source: {
-                kind: "local",
-                path: params.workspace.path,
-                ...(project ? { projectKey: project.key } : {}),
-              },
-              sessionId: request.sessionId,
-              sessionKey: request.sessionKey,
-              generation: placement.generation,
-              ...(gitAuthor ? { gitAuthor } : {}),
+              generation: syncingPlacement.generation,
+              ...(author ? { gitAuthor: author } : {}),
+              authorize: assertWorkspaceCurrent,
             });
-      assertSyncOwner();
-      params.signal?.throwIfAborted();
-      params.authorize?.();
-      placement = placements.transition({
-        sessionId: request.sessionId,
-        from: "syncing",
-        to: "starting",
-        expectedGeneration: placement.generation,
-        patch: {
-          workspaceBaseManifestRef: synced.manifestRef,
-          remoteWorkspaceDir: synced.remoteWorkspaceDir,
-        },
-      });
-      options.reportTransition(params.onTransition, placement);
-      const startingPlacement = placement;
-      await requireNodePlacementEligibility(
-        request,
-        requireAttachedEnvironment(),
-        admittedNode?.node,
-      );
-      requireAttachedEnvironment();
-      const activate = (): WorkerActiveDispatchPlacement => {
+            assertWorkspaceCurrent();
+            return result;
+          } catch (error) {
+            if (!admittedNode || params.waitForLostDevice === false) {
+              throw error;
+            }
+            admittedNode = await readmitReconnectedDevice({
+              request,
+              lost: admittedNode,
+              signal: params.signal,
+              assertCurrent: assertSyncingPlacement,
+              error,
+            });
+            reconnected = true;
+          }
+        }
+      };
+      params.markPhase?.("repositoryStartup");
+      const synced =
+        params.workspace.kind === "device-folder"
+          ? await syncWorkspace(params.workspace)
+          : params.workspace.kind === "repository"
+            ? await syncSessionRepositoryWorkspace({
+                markPhase: params.markPhase,
+                repository: params.workspace.repository,
+                preparedRepository,
+                readNativeCredential: request.readNativeCredential,
+                retainCredentialCleanup: params.retainCredentialCleanup,
+                tunnel,
+                sessionId: request.sessionId,
+                sessionKey: request.sessionKey,
+                agentId: request.agentId,
+                generation: placement.generation,
+                gitAuthor,
+                runSetupScript: request.runSetupScript,
+                setupDisabled: !profileAllowsSetup,
+                assertCurrent: assertWorkspaceCurrent,
+              })
+            : await syncWorkspace(
+                {
+                  kind: "local",
+                  path: params.workspace.path,
+                  ...(project ? { projectKey: project.key } : {}),
+                },
+                gitAuthor,
+              );
+      if (
+        (params.workspace.kind === "device-folder") !==
+        (synced.manifestRef === DEVICE_FOLDER_MANIFEST_REF)
+      ) {
+        throw new Error(
+          "Workspace preparation returned a mismatched device-folder manifest marker",
+        );
+      }
+      assertWorkspaceCurrent();
+      const runProjectLifecycleCommand = environments.runProjectLifecycleCommand;
+      if (preparation?.recipe && preparation.runSetupScript !== false && profileAllowsSetup) {
+        params.markPhase?.("lifecycleCommands");
+        await runWorkerProjectLifecycle({
+          recipe: preparation.recipe,
+          tunnel,
+          workspaceDir: synced.remoteWorkspaceDir,
+          homeDir: lifecycleHomeDir,
+          runSetupCommand: runProjectLifecycleCommand
+            ? (command) =>
+                runProjectLifecycleCommand(provisioned.environmentId, ownerEpoch, command)
+            : undefined,
+          postCreate: params.environment.lastActivatedAtMs === null,
+          assertCurrent: assertWorkspaceCurrent,
+          signal: params.signal,
+        });
+      }
+      params.markPhase?.("activation");
+      const assertActivationCurrent = () => {
+        assertRequestCurrent();
         requireAttachedEnvironment();
         if (
           admittedNode &&
           !options.isCurrentNodePlacement?.(admittedNode.node, admittedNode.requirement)
         ) {
           throw new Error(
-            "Worker dispatch lost its current node connection, pairing generation, command authorization, or capacity before activation",
+            "Worker dispatch lost its current node connection, pairing generation, or command authorization before activation",
           );
         }
-        const active = placements.transition({
+      };
+      placement = await placements.transition(
+        {
           sessionId: request.sessionId,
-          from: "starting",
-          to: "active",
-          expectedGeneration: startingPlacement.generation,
-          patch: { activeOwnerEpoch: ownerEpoch },
-        });
+          from: "syncing",
+          to: "starting",
+          expectedGeneration: placement.generation,
+          patch: {
+            workspaceBaseManifestRef: synced.manifestRef,
+            remoteWorkspaceDir: synced.remoteWorkspaceDir,
+          },
+        },
+        assertActivationCurrent,
+      );
+      reportPlacementTransition(params.onTransition, placement);
+      const startingPlacement = placement;
+      const activate = async (
+        assertLifecycleCurrent?: () => void,
+      ): Promise<WorkerActiveDispatchPlacement> => {
+        const active = await placements.transition(
+          {
+            sessionId: request.sessionId,
+            from: "starting",
+            to: "active",
+            expectedGeneration: startingPlacement.generation,
+            patch: { activeOwnerEpoch: ownerEpoch },
+            ...(workerWorkspaceDurabilitySchema
+              .optional()
+              .parse(params.environment.profileSnapshot.workspaceDurability)?.mode ===
+              "retained-disk" && params.workspace.kind === "repository"
+              ? { repositoryDiskWorkspaceId: params.workspace.repository.workspaceId }
+              : {}),
+          },
+          () => {
+            assertActivationCurrent();
+            assertLifecycleCurrent?.();
+          },
+        );
         if (active.state !== "active") {
           throw new Error("Worker dispatch activation did not produce an active placement");
         }
-        // Activation transfers the tunnel to session reconciliation before observers can Stop.
         activated = true;
         params.signal?.removeEventListener("abort", stopAttemptTunnel);
-        options.reportTransition(params.onTransition, active);
+        reportPlacementTransition(params.onTransition, active);
         return active;
       };
-      // Recovery retains the exact session/placement lifecycle fence through activation.
-      const activePlacement = params.recovery
-        ? activate()
-        : await options.runActivationBarrier({
-            sessionId: request.sessionId,
-            sessionKey: request.sessionKey,
-            agentId: request.agentId,
-            executionMode: request.executionMode,
-            authorize: params.authorize,
-            signal: params.signal,
-            activate,
-          });
-      try {
-        options.onActivated?.(request);
-      } catch {
-        // Maintenance scheduling cannot overturn a durable placement activation.
-      }
-      try {
-        environments.schedulePreparedRefill(provisioned.environmentId);
-      } catch {
-        // Capacity maintenance cannot overturn a durable activation.
-      }
-      return activePlacement;
-    } finally {
-      params.signal?.removeEventListener("abort", stopAttemptTunnel);
-      if (!activated && params.signal?.aborted) {
-        // Start may publish its owner after the first abort. Join that exact epoch as well
-        // as the original stop, including initialization, SSH children and scratch cleanup.
-        await environments.stopTunnel(provisioned.environmentId, ownerEpoch);
-      }
-      await stoppingTunnel;
-    }
-  };
-
-  const resumeProvisioning = async (
-    placement: WorkerProvisioningDispatchPlacement,
-    reconcileEnvironmentCore: WorkerEnvironmentReconcileCore,
-    onTransition?: (placement: WorkerDispatchPlacement) => void,
-    runAdmitted: (
-      run: (signal?: AbortSignal) => Promise<WorkerDispatchPlacement | undefined>,
-    ) => Promise<WorkerDispatchPlacement | undefined> = (run) => run(),
-  ): Promise<WorkerDispatchPlacement | undefined> => {
-    const environmentId = placement.environmentId;
-    let recoveryRunStarted = false;
-    let interruptedByShutdown = false;
-    let result: WorkerDispatchPlacement | undefined;
-    let recoveryOwnedPlacement: WorkerDispatchPlacement = placement;
-    const report = (next: WorkerDispatchPlacement) => {
-      recoveryOwnedPlacement = next;
-      options.reportTransition(onTransition, next);
-    };
-    report(placement);
-    const handleRecoveryFailure = async (
-      error: unknown,
-    ): Promise<WorkerDispatchPlacement | undefined> => {
-      const retained = retainInterruptedProvisioning(recoveryOwnedPlacement, error);
-      if (retained) {
-        report(retained);
-        interruptedByShutdown = true;
-        throw error;
-      }
-      const current = placements.get(placement.sessionId);
-      if (
-        !current ||
-        (current.state !== "provisioning" &&
-          current.state !== "syncing" &&
-          current.state !== "starting") ||
-        current.state !== recoveryOwnedPlacement.state ||
-        current.generation !== recoveryOwnedPlacement.generation ||
-        current.environmentId !== environmentId ||
-        current.sessionKey !== placement.sessionKey ||
-        current.agentId !== placement.agentId ||
-        current.executionMode !== placement.executionMode
-      ) {
-        return undefined;
-      }
-      const environment = environmentId ? environments.get(environmentId) : undefined;
-      // Only a provider replay entered with exact authority may retain its durable operation.
-      if (
-        recoveryRunStarted &&
-        current.state === "provisioning" &&
-        isPendingProvisioningEnvironment(environment, environmentId)
-      ) {
-        return undefined;
-      }
-      const exactEnvironment = environment?.environmentId === environmentId ? environment : null;
-      const failed = await failure.teardownEnvironment({
-        placement: current,
-        environmentId: exactEnvironment?.environmentId ?? null,
-        ownerEpoch: exactEnvironment?.ownerEpoch ?? null,
-        primaryError: error,
+      const activePlacement = await options.runActivationBarrier({
+        sessionId: request.sessionId,
+        sessionKey: request.sessionKey,
+        agentId: request.agentId,
+        executionMode: request.executionMode,
+        authorize: params.authorize,
+        signal: params.signal,
+        activate,
       });
-      report(failed);
-      return failed;
-    };
-    const recover = async (signal?: AbortSignal) => {
       try {
-        if (!environmentId) {
-          throw new Error("Provisioning worker placement has no environment owner");
+        options.onActivated?.(request, activePlacement);
+      } catch {}
+      try {
+        if (!params.environment.retention) {
+          environments.schedulePreparedRefill(provisioned.environmentId);
         }
-        await options.runRecoveryBarrier({
-          sessionId: placement.sessionId,
-          sessionKey: placement.sessionKey,
-          agentId: placement.agentId,
-          executionMode: placement.executionMode,
-          environmentId,
-          expectedGeneration: placement.generation,
-          signal,
-          run: async (workspace) => {
-            recoveryRunStarted = true;
-            try {
-              signal?.throwIfAborted();
-              const initialEnvironment = environments.get(environmentId);
-              if (initialEnvironment?.environmentId !== environmentId) {
-                throw new Error("Provisioning worker environment record is missing");
-              }
-              if (initialEnvironment.destroyRequestedAtMs !== null) {
-                throw new Error("Provisioning worker environment destruction was requested");
-              }
-              await reconcileEnvironmentCore(signal);
-              signal?.throwIfAborted();
-              const current = placements.get(placement.sessionId);
-              if (
-                current?.state !== "provisioning" ||
-                current.generation !== placement.generation ||
-                current.environmentId !== environmentId
-              ) {
-                throw new Error("Provisioning worker placement changed during restart recovery");
-              }
-              const environment = environments.get(environmentId);
-              if (environment?.environmentId !== environmentId) {
-                throw new Error("Provisioning worker environment record is missing");
-              }
-              if (isPendingProvisioningEnvironment(environment, environmentId)) {
-                return;
-              }
-              let devicePlacement: DevicePlacementRequirement | undefined;
-              if (environment.nodeDeviceId) {
-                if (!options.resolveDevicePlacementRequirement) {
-                  throw new Error("Node-backed recovery has no authoritative runtime requirement");
-                }
-                devicePlacement = await options.resolveDevicePlacementRequirement({
-                  sessionId: placement.sessionId,
-                  sessionKey: placement.sessionKey,
-                  agentId: placement.agentId,
-                  executionMode: placement.executionMode,
-                });
-              }
-              result = await continueProvisionedDispatch({
-                request: {
-                  sessionId: placement.sessionId,
-                  sessionKey: placement.sessionKey,
-                  agentId: placement.agentId,
-                  profileId: environment.profileId,
-                  executionMode: placement.executionMode,
-                  ...(devicePlacement ? { devicePlacement } : {}),
-                  ...(environment.providerId === DEVICE_WORKER_PROVIDER_ID &&
-                  environment.nodeDeviceId
-                    ? { deviceId: environment.nodeDeviceId }
-                    : {}),
-                },
-                placement: current,
-                environment,
-                expectedEnvironmentId: environmentId,
-                workspace,
-                onTransition: report,
-                signal,
-                recovery: true,
-              });
-            } catch (error) {
-              // Keep teardown under the same session lifecycle fence that admitted recovery.
-              result = await handleRecoveryFailure(error);
-            }
-          },
-        });
-      } catch (error) {
-        if (interruptedByShutdown) {
-          throw error;
-        }
-        result = await handleRecoveryFailure(error);
-      }
-      return result;
-    };
-    try {
-      return await runAdmitted(recover);
+      } catch {}
+      return activePlacement;
     } catch (error) {
-      // A refused session owner still owes cleanup. Shutdown and queued cancellation
-      // remain with their existing owners and must not destroy an adoptable allocation.
-      if (interruptedByShutdown || !(error instanceof WorkerPlacementAdmissionTargetError)) {
-        throw error;
-      }
-      return await handleRecoveryFailure(error);
+      activationIndeterminate = error instanceof AcceptedWorkspacePublicationIndeterminateError;
+      throw error;
+    } finally {
+      params.markPhase?.("cleanup");
+      params.signal?.removeEventListener("abort", stopAttemptTunnel);
+      await settleAttemptTunnel(!activated && !activationIndeterminate);
     }
   };
 
@@ -714,7 +752,5 @@ export function createWorkerPlacementDispatchStartup(options: {
     bindPreparedPlacement,
     validateDevicePlacement,
     continueProvisionedDispatch,
-    retainInterruptedProvisioning,
-    resumeProvisioning,
   };
 }

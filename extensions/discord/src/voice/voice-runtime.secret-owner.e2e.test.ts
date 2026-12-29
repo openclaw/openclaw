@@ -7,7 +7,6 @@ defineDiscordVoiceTests(
     vi,
     createConnectionMock,
     joinVoiceChannelMock,
-    createAudioPlayerMock,
     resolveConfiguredRealtimeVoiceProviderMock,
     assertSecretOwnerAvailableMock,
     isSecretOwnerAvailableMock,
@@ -30,7 +29,7 @@ defineDiscordVoiceTests(
           channelId: "1001",
           voiceSessionKey: "discord:g1:1001",
           route: { agentId: "agent-1", sessionKey: "discord:g1:1001" },
-          player: createAudioPlayerMock(),
+          audio: { on: vi.fn(), off: vi.fn(), stopPlayback: vi.fn() },
         },
         mode: "agent-proxy",
         onTerminalError: vi.fn(),
@@ -55,7 +54,8 @@ defineDiscordVoiceTests(
         expect(params?.isProviderAvailable?.({ id: "openai" })).toBe(false);
         expect(params?.isProviderAvailable?.({ id: "xai" })).toBe(true);
         return {
-          provider: { id: "xai", capabilities: { supportsActivationNameGating: true } },
+          provider: { id: "xai" },
+          capabilities: { supportsActivationNameGating: true },
           providerConfig: { model: "grok-voice", voice: "ara" },
         };
       });
@@ -68,7 +68,7 @@ defineDiscordVoiceTests(
           channelId: "1001",
           voiceSessionKey: "discord:g1:1001",
           route: { agentId: "agent-1", sessionKey: "discord:g1:1001" },
-          player: createAudioPlayerMock(),
+          audio: { on: vi.fn(), off: vi.fn(), stopPlayback: vi.fn() },
         },
         mode: "agent-proxy",
         onTerminalError: vi.fn(),
@@ -104,7 +104,7 @@ defineDiscordVoiceTests(
           channelId: "1001",
           voiceSessionKey: "discord:g1:1001",
           route: { agentId: "agent-1", sessionKey: "discord:g1:1001" },
-          player: createAudioPlayerMock(),
+          audio: { on: vi.fn(), off: vi.fn(), stopPlayback: vi.fn() },
         },
         mode: "agent-proxy",
         onTerminalError: vi.fn(),
@@ -131,6 +131,7 @@ defineDiscordVoiceTests(
           );
         }
       });
+      const cfg = { plugins: { enabled: false } };
       const manager = createManager(
         {
           voice: {
@@ -140,7 +141,7 @@ defineDiscordVoiceTests(
           },
         },
         undefined,
-        {},
+        cfg,
         "work",
       );
 
@@ -153,7 +154,10 @@ defineDiscordVoiceTests(
         guildId: "g1",
         channelId: "1001",
       });
-      expect(canonicalizeRealtimeVoiceProviderIdMock).toHaveBeenCalledWith("grok-voice", {});
+      expect(canonicalizeRealtimeVoiceProviderIdMock).toHaveBeenCalledExactlyOnceWith(
+        "grok-voice",
+        cfg,
+      );
       expect(assertSecretOwnerAvailableMock.mock.calls).toEqual([
         ["capability", "discord:voice:realtime:work:grok-voice"],
         ["capability", "discord:voice:realtime:work:xai"],

@@ -1,13 +1,9 @@
-/**
- * Shared web tool cache, timeout, and response helpers.
- *
- * Keeps web_fetch and web_search providers aligned on bounded IO and cache semantics.
- */
 import { consumeResponseBytes, decodeTextPrefix } from "@openclaw/normalization-core";
 import {
-  asDateTimestampMs,
+  asFiniteNumber,
+  asPositiveFiniteNumber,
   MAX_TIMER_TIMEOUT_SECONDS,
-  resolveExpiresAtMsFromDurationMs,
+  resolveIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 export type CacheEntry<T> = {
@@ -21,25 +17,19 @@ export const DEFAULT_CACHE_TTL_MINUTES = 15;
 const DEFAULT_CACHE_MAX_ENTRIES = 100;
 
 export function resolveTimeoutSeconds(value: unknown, fallback: number): number {
-  const parsed = typeof value === "number" && Number.isFinite(value) ? value : fallback;
-  return Math.min(MAX_TIMER_TIMEOUT_SECONDS, Math.max(1, Math.floor(parsed)));
+  return resolveIntegerOption(value, fallback, { min: 1, max: MAX_TIMER_TIMEOUT_SECONDS });
 }
 
 export function resolvePositiveTimeoutSeconds(value: unknown, fallback: number): number {
-  const parsed =
-    typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
-  return Math.min(MAX_TIMER_TIMEOUT_SECONDS, Math.max(1, Math.floor(parsed)));
+  return resolveTimeoutSeconds(asPositiveFiniteNumber(value), fallback);
 }
 
 export function resolveCacheTtlMs(value: unknown, fallbackMinutes: number): number {
-  const minutes =
-    typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : fallbackMinutes;
-  return Math.round(minutes * 60_000);
+  const minutes = asFiniteNumber(value);
+  return Math.round((minutes === undefined ? fallbackMinutes : Math.max(0, minutes)) * 60_000);
 }
 
 export function normalizeCacheKey(value: string): string {
-  // Request paths and query values can be case-sensitive; only surrounding
-  // whitespace is non-semantic when callers compose cache keys.
   return value.trim();
 }
 
@@ -52,12 +42,11 @@ export function readCache<T>(
   if (!entry || ttlMs <= 0) {
     return null;
   }
-  const now = asDateTimestampMs(Date.now());
-  if (now === undefined || now >= entry.expiresAt) {
+  const now = Date.now();
+  if (now >= entry.expiresAt) {
     cache.delete(key);
     return null;
   }
-  // A caller can shorten reuse without evicting an entry still valid for others.
   return now - entry.insertedAt < ttlMs ? { value: entry.value, cached: true } : null;
 }
 
@@ -67,18 +56,14 @@ export function writeCache<T>(
   value: T,
   ttlMs: number,
 ) {
-  if (ttlMs <= 0) {
+  if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
     return;
   }
   const now = Date.now();
-  const expiresAt = resolveExpiresAtMsFromDurationMs(ttlMs, { nowMs: now });
-  if (expiresAt === undefined) {
-    return;
-  }
   pruneMapToMaxSize(cache, DEFAULT_CACHE_MAX_ENTRIES - 1);
   cache.set(key, {
     value,
-    expiresAt,
+    expiresAt: now + ttlMs,
     insertedAt: now,
   });
 }
@@ -130,7 +115,7 @@ function shouldSniffDocumentCharset(contentType: string | null): boolean {
   );
 }
 
-function sniffCharset(contentType: string | null, bytes: Uint8Array): string | undefined {
+export function sniffCharset(contentType: string | null, bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return "utf-8";
   }
@@ -144,10 +129,22 @@ function sniffCharset(contentType: string | null, bytes: Uint8Array): string | u
   if (declaredCharset || !shouldSniffDocumentCharset(contentType)) {
     return declaredCharset;
   }
+  const documentCharset = sniffDocumentCharset(bytes);
+  try {
+    return documentCharset && new TextDecoder(documentCharset).encoding.startsWith("utf-16")
+      ? "utf-8"
+      : documentCharset;
+  } catch {
+    return documentCharset;
+  }
+}
 
-  const head = latin1Decoder.decode(
-    bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)),
-  );
+function sniffDocumentCharset(bytes: Uint8Array): string | undefined {
+  const head = latin1Decoder
+    .decode(bytes.subarray(0, Math.min(bytes.byteLength, RESPONSE_CHARSET_SCAN_BYTES)))
+    .replace(/<!--[\s\S]*?(?:--!?>|$)|<[A-Za-z!?/](?:"[^"]*"|'[^']*'|[^'">])*>/g, (tag) =>
+      tag.startsWith("<!--") ? " " : tag,
+    );
   const xmlEncoding = /<\?xml\s+[^>]*\bencoding\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(head);
   if (xmlEncoding) {
     return normalizeCharset(xmlEncoding[1] ?? xmlEncoding[2]);
@@ -169,27 +166,8 @@ function sniffCharset(contentType: string | null, bytes: Uint8Array): string | u
   return undefined;
 }
 
-function concatBytes(parts: Uint8Array[], totalBytes: number): Uint8Array {
-  if (parts.length === 1 && parts[0]?.byteLength === totalBytes) {
-    return parts[0];
-  }
-  const bytes = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const part of parts) {
-    bytes.set(part, offset);
-    offset += part.byteLength;
-  }
-  return bytes;
-}
-
-function responseContentType(res: Response): string | null {
-  const headers = (res as { headers?: { get?: (name: string) => string | null } }).headers;
-  return typeof headers?.get === "function" ? headers.get("content-type") : null;
-}
-
-function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false): string {
-  const contentType = responseContentType(res);
-  const charset = sniffCharset(contentType, bytes);
+export function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false): string {
+  const charset = sniffCharset(res.headers.get("content-type"), bytes);
   try {
     return decodeTextPrefix(bytes, { encoding: charset ?? "utf-8", truncated });
   } catch {
@@ -197,25 +175,16 @@ function decodeResponseBytes(res: Response, bytes: Uint8Array, truncated = false
   }
 }
 
-export async function readResponseText(
+export async function readResponseBytes(
   res: Response,
   options?: { maxBytes?: number },
-): Promise<ReadResponseTextResult> {
-  const maxBytesRaw = options?.maxBytes;
-  const maxBytes =
-    typeof maxBytesRaw === "number" && Number.isFinite(maxBytesRaw) && maxBytesRaw > 0
-      ? Math.floor(maxBytesRaw)
-      : undefined;
+): Promise<{ bytes: Uint8Array; truncated: boolean; bytesRead: number }> {
+  const maxBytesRaw = asPositiveFiniteNumber(options?.maxBytes);
+  const maxBytes = maxBytesRaw === undefined ? undefined : Math.floor(maxBytesRaw);
 
   const body = res.body;
-  if (
-    maxBytes &&
-    body &&
-    typeof body === "object" &&
-    "getReader" in body &&
-    typeof (body as { getReader: () => unknown }).getReader === "function"
-  ) {
-    const reader = (body as ReadableStream<Uint8Array>).getReader();
+  if (maxBytes && body) {
+    const reader = body.getReader();
     let bytesRead = 0;
     let truncated = false;
     const parts: Uint8Array[] = [];
@@ -225,7 +194,6 @@ export async function readResponseText(
         maxBytes,
         read: () => reader.read(),
         onChunk: (chunk) => {
-          // The shared size includes overflow; report only the retained bytes.
           bytesRead += chunk.byteLength;
           parts.push(chunk);
         },
@@ -233,54 +201,39 @@ export async function readResponseText(
       });
       truncated = result.truncated;
     } catch {
-      // Stream errors mean the accumulated bytes are only a partial body.
       truncated = true;
     } finally {
       if (truncated) {
-        // Some mocked or non-compliant streams never settle cancel(); do not
-        // let cleanup turn a bounded read into a hung fetch.
         void reader.cancel().catch(() => undefined);
       }
       try {
         reader.releaseLock();
-      } catch {
-        // The read/cancel path already produced the best-effort body result;
-        // lock-release failures must not replace that outcome.
-      }
+      } catch {}
     }
 
-    const bytes = concatBytes(parts, bytesRead);
-    return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
+    const bytes =
+      parts.length === 1 && parts[0]?.byteLength === bytesRead
+        ? parts[0]
+        : Buffer.concat(parts, bytesRead);
+    return { bytes, truncated, bytesRead };
   }
 
   if (maxBytes) {
-    if (res instanceof Response && res.body === null) {
-      return { text: "", truncated: false, bytesRead: 0 };
-    }
-    // Whole-body fallbacks allocate before returning, so they cannot honor a byte cap.
-    // Fail closed instead of making maxBytes a returned-text limit only.
-    return { text: "", truncated: true, bytesRead: 0 };
+    return { bytes: new Uint8Array(), truncated: false, bytesRead: 0 };
   }
 
-  const readBytes = (res as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer;
-  if (typeof readBytes === "function") {
-    try {
-      const bytes = new Uint8Array(await readBytes.call(res));
-      return {
-        text: decodeResponseBytes(res, bytes),
-        truncated: false,
-        bytesRead: bytes.byteLength,
-      };
-    } catch {
-      // Fall back to text() for lightweight Response-like mocks that do not expose bytes.
-    }
-  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return {
+    bytes,
+    truncated: false,
+    bytesRead: bytes.byteLength,
+  };
+}
 
-  try {
-    const text = await res.text();
-    const bytes = new TextEncoder().encode(text);
-    return { text, truncated: false, bytesRead: bytes.byteLength };
-  } catch {
-    return { text: "", truncated: false, bytesRead: 0 };
-  }
+export async function readResponseText(
+  res: Response,
+  options?: { maxBytes?: number },
+): Promise<ReadResponseTextResult> {
+  const { bytes, truncated, bytesRead } = await readResponseBytes(res, options);
+  return { text: decodeResponseBytes(res, bytes, truncated), truncated, bytesRead };
 }

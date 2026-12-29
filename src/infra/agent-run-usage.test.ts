@@ -8,6 +8,35 @@ import {
 describe("agent run usage", () => {
   beforeEach(() => resetAgentRunUsageForTest());
 
+  it("marks emitted known subtotals incomplete until the run generation ends", () => {
+    const record = (outputTokens: number, unavailable = false) =>
+      recordAgentRunOutputTokens({
+        runId: "interrupted-run",
+        lifecycleGeneration: "generation",
+        outputTokens,
+        ...(unavailable ? { usageReport: { state: "unavailable" } as const } : {}),
+        emit: () => true,
+      });
+    expect(record(12)).toEqual({ outputTokens: 12 });
+    expect(record(7, true)).toEqual({ outputTokens: 12, usageReport: { state: "unavailable" } });
+    expect(record(3)).toEqual({ outputTokens: 15, usageReport: { state: "unavailable" } });
+  });
+
+  it("accumulates total tokens beside output tokens", () => {
+    const record = (outputTokens: number, totalTokens?: number) =>
+      recordAgentRunOutputTokens({
+        runId: "total-run",
+        lifecycleGeneration: "generation",
+        outputTokens,
+        totalTokens,
+        emit: () => true,
+      });
+    expect(record(10)).toEqual({ outputTokens: 10 });
+    expect(record(10, 600)).toEqual({ outputTokens: 20, totalTokens: 600 });
+    expect(record(5, 700)).toEqual({ outputTokens: 25, totalTokens: 1_300 });
+    expect(record(0, 40_000)).toEqual({ outputTokens: 25, totalTokens: 41_300 });
+  });
+
   it("does not commit usage when run ownership rejects the event", () => {
     const rejected = recordAgentRunOutputTokens({
       runId: "stale-run",

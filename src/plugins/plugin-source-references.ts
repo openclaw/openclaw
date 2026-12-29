@@ -1,7 +1,30 @@
+import { createRequire } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { parse, type AnyNode } from "acorn";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { NodePath } from "@babel/traverse";
+import type {
+  CallExpression,
+  ExportAllDeclaration,
+  ExportNamedDeclaration,
+  ImportDeclaration,
+  Node,
+  Program as BabelProgram,
+} from "@babel/types";
+import type { AnyNode, Program } from "acorn";
+import { moduleResolve } from "import-meta-resolve";
 import type { createJiti } from "jiti";
+import { markPluginSourceAcquisitionError } from "./plugin-instance-error.js";
+
+let parser: typeof import("acorn") | undefined;
+
+function parse(...args: Parameters<typeof import("acorn").parse>): Program {
+  if (!parser) {
+    const entry = moduleResolve("acorn", new URL(import.meta.url), new Set(["node", "import"]));
+    const loaded: typeof import("acorn") = createRequire(import.meta.url)(fileURLToPath(entry));
+    parser = loaded;
+  }
+  return parser.parse(...args);
+}
 
 export function capturedPluginModuleUrl(
   filename: string,
@@ -13,12 +36,62 @@ export function capturedPluginModuleUrl(
     !conditions.includes("require") &&
     (specifier.startsWith(".") || specifier.startsWith("file:") || path.isAbsolute(specifier))
   ) {
-    // URL suffixes distinguish ESM instances without changing the captured file bytes.
     const requested = new URL(specifier, url);
     url.search = requested.search;
     url.hash = requested.hash;
   }
   return url;
+}
+
+function isPackageMapError(error: unknown, code: string): error is Error & { url?: unknown } {
+  return error instanceof Error && "code" in error && error.code === code;
+}
+
+export function resolvePluginPackageMapTarget(
+  specifier: string,
+  importer: string,
+  conditions: readonly string[],
+): URL | undefined {
+  let selected: URL;
+  try {
+    selected = moduleResolve(specifier, pathToFileURL(importer), new Set(conditions));
+  } catch (error) {
+    if (conditions.includes("bun") && isPackageMapError(error, "ERR_INVALID_PACKAGE_TARGET")) {
+      return undefined;
+    }
+    if (!isPackageMapError(error, "ERR_MODULE_NOT_FOUND")) {
+      throw error;
+    }
+    if (typeof error.url !== "string") {
+      return undefined;
+    }
+    selected = new URL(error.url);
+  }
+  return selected.protocol === "file:" ? selected : undefined;
+}
+
+export function createPluginPackageMapReferences() {
+  const missingTargets = new Set<string>();
+  const recordMissingTarget = (filename: string) => {
+    missingTargets.add(path.resolve(filename));
+  };
+  return {
+    recordMissingTarget,
+    hasMissingTarget: (filename: string) => missingTargets.has(path.resolve(filename)),
+    resolveReference(specifier: string, importer: string, conditions: readonly string[]) {
+      try {
+        return moduleResolve(specifier, pathToFileURL(importer), new Set(conditions)).href;
+      } catch (error) {
+        if (isPackageMapError(error, "ERR_MODULE_NOT_FOUND") && typeof error.url === "string") {
+          const target = new URL(error.url);
+          if (target.protocol === "file:") {
+            recordMissingTarget(fileURLToPath(target));
+          }
+        }
+        return undefined;
+      }
+    },
+  };
 }
 
 type StaticStringNode = {
@@ -41,53 +114,130 @@ function staticString(node: StaticStringNode | null | undefined): string | undef
   return undefined;
 }
 
-type RequireReferencePath = {
-  node: (StaticStringNode & { name?: string; computed?: boolean }) | null;
-  scope: {
-    getBinding(name: string): { constant: boolean; path: RequireReferencePath } | undefined;
-  };
-  get(key: "arguments"): RequireReferencePath[];
-  get(key: string): RequireReferencePath;
-  referencesImport(source: string, name: string): boolean;
-  matchesPattern(pattern: string): boolean;
-};
+function isAssignmentTarget(target: NodePath): boolean {
+  let child = target;
+  for (let parent = target.parentPath; parent?.node; parent = parent.parentPath) {
+    switch (parent.node.type) {
+      case "AssignmentExpression":
+      case "AssignmentPattern":
+      case "ForInStatement":
+      case "ForOfStatement":
+        return child.key === "left";
+      case "UpdateExpression":
+        return true;
+      case "ObjectProperty":
+        if (child.key !== "value") {
+          return false;
+        }
+        break;
+      case "ArrayPattern":
+      case "ObjectPattern":
+      case "RestElement":
+        break;
+      default:
+        return false;
+    }
+    child = parent;
+  }
+  return false;
+}
 
-function unwrapReferenceArgument(input: RequireReferencePath | undefined) {
+function unwrapReferenceArgument(input: NodePath | undefined) {
   let argument = input;
-  // TypeScript erases these wrappers without evaluating another value.
   while (
-    argument &&
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSNonNullExpression",
-      "TSSatisfiesExpression",
-      "TSInstantiationExpression",
-    ].includes(argument.node?.type ?? "")
+    argument?.isTSAsExpression() ||
+    argument?.isTSTypeAssertion() ||
+    argument?.isTSNonNullExpression() ||
+    argument?.isTSSatisfiesExpression() ||
+    argument?.isTSInstantiationExpression()
   ) {
     argument = argument.get("expression");
   }
   return argument;
 }
 
-/** Read the native factory binding before Jiti rewrites modules and import.meta. */
-function isCurrentFileRequire(call: RequireReferencePath): boolean {
+export function inspectPluginTypeScriptExecutionFacts(
+  source: string,
+  sourceText: string,
+  resolver: ReturnType<typeof createJiti>,
+): {
+  hasComputedImport: boolean;
+  staticImports: Array<{ specifier: string; sideEffect: boolean }>;
+} {
+  let hasComputedImport = false;
+  const staticImports = new Map<string, boolean>();
+  const recordStaticImport = (specifier: string, sideEffect: boolean) => {
+    staticImports.set(specifier, (staticImports.get(specifier) ?? false) || sideEffect);
+  };
+  resolver.transform({
+    source: sourceText,
+    filename: source,
+    ts: true,
+    async: true,
+    babel: {
+      plugins: [
+        {
+          pre(file: { path: NodePath<BabelProgram> }) {
+            file.path.traverse({
+              "ImportDeclaration|ExportNamedDeclaration|ExportAllDeclaration"(
+                declaration: NodePath<
+                  ImportDeclaration | ExportNamedDeclaration | ExportAllDeclaration
+                >,
+              ) {
+                const specifier = staticString(declaration.node.source);
+                if (specifier !== undefined) {
+                  recordStaticImport(
+                    specifier,
+                    declaration.isImportDeclaration() && declaration.node.specifiers.length === 0,
+                  );
+                }
+              },
+              ImportExpression(expression) {
+                if (staticString(expression.get("source").node) === undefined) {
+                  hasComputedImport = true;
+                }
+              },
+              CallExpression(call) {
+                const args = call.get("arguments");
+                if (
+                  call.get("callee").node?.type === "Import" &&
+                  staticString(unwrapReferenceArgument(args[0])?.node) === undefined
+                ) {
+                  hasComputedImport = true;
+                }
+              },
+            });
+          },
+        },
+      ],
+    },
+  });
+  return {
+    hasComputedImport,
+    staticImports: [...staticImports].map(([specifier, sideEffect]) => ({
+      specifier: copySourceReference(specifier),
+      sideEffect,
+    })),
+  };
+}
+
+function isCurrentFileRequire(call: NodePath<CallExpression>): boolean {
   const callee = call.get("callee");
   const reference =
-    callee.node?.type === "MemberExpression" &&
+    callee.isMemberExpression() &&
     !callee.node.computed &&
-    callee.get("property").node?.name === "resolve"
+    callee.get("property").isIdentifier({ name: "resolve" })
       ? callee.get("object")
       : callee;
-  let init = reference;
-  if (reference.node?.type === "Identifier" && reference.node.name) {
+  let init: NodePath<Node | null> = reference;
+  if (reference.isIdentifier() && reference.node.name) {
     const binding = reference.scope.getBinding(reference.node.name);
-    if (!binding?.constant || binding.path.node?.type !== "VariableDeclarator") {
+    if (!binding?.constant || !binding.path.isVariableDeclarator()) {
       return false;
     }
     init = binding.path.get("init");
   }
-  if (init.node?.type !== "CallExpression") {
+  if (!init.isCallExpression()) {
     return false;
   }
   const args = init.get("arguments");
@@ -95,7 +245,7 @@ function isCurrentFileRequire(call: RequireReferencePath): boolean {
   if (
     !anchor ||
     !(
-      (anchor.node?.type === "MemberExpression" &&
+      (anchor.isMemberExpression() &&
         !anchor.node.computed &&
         anchor.get("object").node?.type === "MetaProperty" &&
         anchor.matchesPattern("import.meta.url")) ||
@@ -110,81 +260,311 @@ function isCurrentFileRequire(call: RequireReferencePath): boolean {
   return ["module", "node:module"].some(
     (source) =>
       factory.referencesImport(source, "createRequire") ||
-      (factory.node?.type === "MemberExpression" &&
+      (factory.isMemberExpression() &&
         !factory.node.computed &&
-        factory.get("property").node?.name === "createRequire" &&
+        factory.get("property").isIdentifier({ name: "createRequire" }) &&
         factory.get("object").referencesImport(source, "default")),
   );
 }
 
-/** Visit literal module and explicit asset inputs without evaluating plugin code. */
+const TRANSFORMED_REFERENCE_NAMES = new Set([
+  "createRequire",
+  "URL",
+  "readFile",
+  "readFileSync",
+  "createReadStream",
+  "join",
+  "resolve",
+  "require",
+  "jitiImport",
+  "jitiESMResolve",
+  "__dirname",
+]);
+
+function* sourceChildren(node: AnyNode): Generator<AnyNode> {
+  for (const value of Object.values(node)) {
+    for (const child of Array.isArray(value) ? value : [value]) {
+      if (child && typeof child === "object" && "type" in child) {
+        // SAFETY: Child fields and arrays come from the same Acorn tree.
+        yield child as AnyNode;
+      }
+    }
+  }
+}
+
+function parseNativePluginJavaScript(source: string, sourceText: string): Program | undefined {
+  if (!/\.[cm]?js$/.test(source)) {
+    return undefined;
+  }
+  let tree: Program;
+  try {
+    tree = parse(sourceText, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowAwaitOutsideFunction: true,
+    });
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw error;
+  }
+  const needsTransform = (
+    node: AnyNode,
+    exportedDeclaration = false,
+    parent?: AnyNode,
+    grandparent?: AnyNode,
+  ): boolean => {
+    if (node.type === "MetaProperty") {
+      if (
+        node.meta.name !== "import" ||
+        node.property.name !== "meta" ||
+        parent?.type !== "MemberExpression" ||
+        parent.object !== node ||
+        parent.computed ||
+        parent.property.type !== "Identifier" ||
+        parent.property.name !== "url"
+      ) {
+        return true;
+      }
+      return !(
+        grandparent?.type === "ArrayExpression" ||
+        (grandparent?.type === "ReturnStatement" && grandparent.argument === parent) ||
+        (grandparent?.type === "NewExpression" &&
+          grandparent.callee.type === "Identifier" &&
+          grandparent.callee.name === "URL" &&
+          grandparent.arguments.length === 2 &&
+          grandparent.arguments[1] === parent)
+      );
+    }
+    if (
+      node.type === "VariableDeclaration" &&
+      (node.kind === "using" || node.kind === "await using")
+    ) {
+      return true;
+    }
+    if (
+      (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
+      node.left.type !== "VariableDeclaration"
+    ) {
+      return true;
+    }
+    const exported =
+      node.type === "ExportSpecifier" || node.type === "ExportAllDeclaration"
+        ? node.exported
+        : undefined;
+    if (
+      (exported?.type === "Identifier" ? exported.name : staticString(exported)) === "__esModule" ||
+      (exportedDeclaration && node.type === "Identifier" && node.name === "__esModule")
+    ) {
+      return true;
+    }
+    if (node.type === "Identifier" && (node.name === "require" || node.name === "__dirname")) {
+      return true;
+    }
+    if (
+      node.type === "ImportExpression" &&
+      (node.source.type !== "Literal" ||
+        typeof node.source.value !== "string" ||
+        node.options != null)
+    ) {
+      return true;
+    }
+    if (node.type === "ImportDeclaration") {
+      if (node.source.value === "module" || node.source.value === "node:module") {
+        return true;
+      }
+      for (const specifier of node.specifiers) {
+        const imported =
+          specifier.type === "ImportSpecifier"
+            ? specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : staticString(specifier.imported)
+            : undefined;
+        if (
+          TRANSFORMED_REFERENCE_NAMES.has(specifier.local.name) ||
+          (imported !== undefined && TRANSFORMED_REFERENCE_NAMES.has(imported))
+        ) {
+          return true;
+        }
+      }
+    }
+    for (const child of sourceChildren(node)) {
+      if (
+        needsTransform(
+          child,
+          exportedDeclaration ||
+            (node.type === "ExportNamedDeclaration" && child === node.declaration),
+          node,
+          parent,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return needsTransform(tree) ? undefined : tree;
+}
+
+function parseTransformedPluginSource(source: string, code: string): Program {
+  try {
+    return parse(code, {
+      ecmaVersion: "latest",
+      allowImportExportEverywhere: true,
+      allowAwaitOutsideFunction: true,
+      allowReturnOutsideFunction: true,
+    });
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+    throw markPluginSourceAcquisitionError(
+      new SyntaxError(`${source}: could not parse transformed source: ${error.message}`, {
+        cause: error,
+      }),
+    );
+  }
+}
+
+function copySourceReference(value: string): string {
+  return Buffer.from(value, "utf16le").toString("utf16le");
+}
+
 export function visitPluginSourceReferences(
   source: string,
   sourceText: string,
-  resolver: ReturnType<typeof createJiti>,
-  visitReference: (reference: string, kind: "asset" | "import" | "require") => void,
-): void {
+  getResolver: () => ReturnType<typeof createJiti>,
+  onReference: (reference: string, kind: "asset" | "import" | "require") => void,
+): ReadonlySet<string> {
+  const visitReference: typeof onReference = (reference, kind) =>
+    onReference(copySourceReference(reference), kind);
+  const authoredStaticImports = new Set<string>();
   const visitDirectoryAsset = (name: string, parts: readonly (string | undefined)[]) => {
     if (
       (name === "join" || name === "resolve") &&
       parts.length > 0 &&
       parts.every((part) => part !== undefined) &&
-      // Absolute resolve segments discard the source directory.
       (name === "join" || !parts.some((part) => path.isAbsolute(part)))
     ) {
       visitReference(path.join(".", ...parts), "asset");
     }
   };
-  const code = resolver.transform({
-    source: sourceText,
-    filename: source,
-    ts: /\.[cm]?tsx?$/.test(source),
-    async: true,
-    babel: {
-      plugins: [
-        {
-          pre(file: {
-            path: {
-              traverse(visitor: { CallExpression(call: RequireReferencePath): void }): void;
-            };
-          }) {
-            file.path.traverse({
-              CallExpression(call) {
-                const args = call.get("arguments");
-                // Jiti replaces this anchor with a string; capture its meaning before rewriting.
-                if (unwrapReferenceArgument(args[0])?.matchesPattern("import.meta.dirname")) {
-                  const callee = call.get("callee");
-                  const member =
-                    callee.node?.type === "MemberExpression" ? callee.get("property") : callee;
-                  const name =
-                    ["join", "resolve"].find((method) =>
-                      ["path", "node:path"].some((moduleName) =>
-                        callee.referencesImport(moduleName, method),
-                      ),
-                    ) ??
-                    member.node?.name ??
-                    "";
-                  visitDirectoryAsset(
-                    name,
-                    args.slice(1).map((arg) => staticString(unwrapReferenceArgument(arg)?.node)),
-                  );
-                }
-                const argument = unwrapReferenceArgument(args.length === 1 ? args[0] : undefined);
-                const specifier = staticString(argument?.node);
-                if (specifier !== undefined && isCurrentFileRequire(call)) {
-                  visitReference(specifier, "require");
-                }
+  const tree =
+    parseNativePluginJavaScript(source, sourceText) ??
+    parseTransformedPluginSource(
+      source,
+      getResolver().transform({
+        source: sourceText,
+        filename: source,
+        ts: /\.[cm]?tsx?$/.test(source),
+        async: true,
+        babel: {
+          plugins: [
+            {
+              pre(file: { path: NodePath<BabelProgram> }) {
+                file.path.traverse({
+                  "ImportDeclaration|ExportNamedDeclaration"(
+                    declaration: NodePath<ImportDeclaration | ExportNamedDeclaration>,
+                  ) {
+                    const node = declaration.node;
+                    if (
+                      node.source &&
+                      (node.type === "ImportDeclaration" ? node.importKind : node.exportKind) !==
+                        "type" &&
+                      node.specifiers.length > 0 &&
+                      node.specifiers.every(
+                        (specifier) =>
+                          (specifier.type === "ImportSpecifier" &&
+                            specifier.importKind === "type") ||
+                          (specifier.type === "ExportSpecifier" && specifier.exportKind === "type"),
+                      )
+                    ) {
+                      authoredStaticImports.add(copySourceReference(node.source.value));
+                    }
+                  },
+                  MemberExpression(member) {
+                    if (
+                      member.get("object").node?.type === "MetaProperty" &&
+                      isAssignmentTarget(member)
+                    ) {
+                      member.replaceWith({ type: "Identifier", name: "importMetaTarget" });
+                    }
+                  },
+                  CallExpression(call) {
+                    const args = call.get("arguments");
+                    if (unwrapReferenceArgument(args[0])?.matchesPattern("import.meta.dirname")) {
+                      const callee = call.get("callee");
+                      const member = callee.isMemberExpression() ? callee.get("property") : callee;
+                      const name =
+                        ["join", "resolve"].find((method) =>
+                          ["path", "node:path"].some((moduleName) =>
+                            callee.referencesImport(moduleName, method),
+                          ),
+                        ) ??
+                        (member.isIdentifier() ? member.node.name : undefined) ??
+                        "";
+                      visitDirectoryAsset(
+                        name,
+                        args
+                          .slice(1)
+                          .map((arg) => staticString(unwrapReferenceArgument(arg)?.node)),
+                      );
+                    }
+                    const argument = unwrapReferenceArgument(
+                      args.length === 1 ? args[0] : undefined,
+                    );
+                    const specifier = staticString(argument?.node);
+                    if (specifier !== undefined && isCurrentFileRequire(call)) {
+                      visitReference(specifier, "require");
+                    }
+                  },
+                });
               },
-            });
-          },
+              visitor: {
+                "ImportDeclaration|ExportNamedDeclaration|ExportAllDeclaration"(
+                  declaration: NodePath<
+                    ImportDeclaration | ExportNamedDeclaration | ExportAllDeclaration
+                  >,
+                ) {
+                  if (declaration.node.source) {
+                    authoredStaticImports.add(copySourceReference(declaration.node.source.value));
+                  }
+                },
+              },
+            },
+          ],
         },
-      ],
-    },
-  });
-  const visit = (node: AnyNode) => {
+      }),
+    );
+  const staticImports = new Set<string>();
+  for (const statement of tree.body) {
+    if (
+      (statement.type === "ImportDeclaration" ||
+        statement.type === "ExportNamedDeclaration" ||
+        statement.type === "ExportAllDeclaration") &&
+      statement.source
+    ) {
+      const reference = staticString(statement.source);
+      if (reference !== undefined && !staticImports.has(reference)) {
+        const owned = copySourceReference(reference);
+        staticImports.add(owned);
+        authoredStaticImports.add(owned);
+      }
+    }
+  }
+  for (const reference of staticImports) {
+    onReference(reference, "import");
+  }
+  const visit = (node: AnyNode, discardedResult = false) => {
+    if (node.type === "ImportExpression") {
+      const reference = staticString(node.source);
+      if (reference !== undefined) {
+        visitReference(reference, "import");
+      }
+    }
     if (node.type === "CallExpression" || node.type === "NewExpression") {
       const { callee: call, arguments: args } = node;
-      // Jiti emits named-import calls as (0, binding); their last expression is the callee.
       const callee = call.type === "SequenceExpression" ? call.expressions.at(-1)! : call;
       const member = callee.type === "MemberExpression" ? callee.property : callee;
       const name = member.type === "Identifier" ? member.name : "";
@@ -196,10 +576,8 @@ export function visitPluginSourceReferences(
             callee.object.name === "require" &&
             name === "resolve";
       const asset =
-        (node.type === "NewExpression" && name === "URL") ||
+        (node.type === "NewExpression" && name === "URL" && !discardedResult) ||
         ["readFile", "readFileSync", "createReadStream"].includes(name);
-      // Trace module references and explicit asset reads. Ordinary strings
-      // (labels, descriptions, prompts) never confer ownership of sibling files.
       const reference = staticString(args[0]);
       if ((module || asset) && reference !== undefined) {
         visitReference(
@@ -215,18 +593,13 @@ export function visitPluginSourceReferences(
         visitDirectoryAsset(name, args.slice(1).map(staticString));
       }
     }
-    for (const child of Object.values(node).flat()) {
-      if (child && typeof child === "object" && "type" in child) {
-        // SAFETY: The tree comes directly from Acorn; typed child fields are Acorn nodes.
-        visit(child as AnyNode);
-      }
+    for (const child of sourceChildren(node)) {
+      const discardedChild =
+        (node.type === "ExpressionStatement" && child === node.expression) ||
+        (discardedResult && node.type === "MemberExpression" && child === node.object);
+      visit(child, discardedChild);
     }
   };
-  visit(
-    parse(code, {
-      ecmaVersion: "latest",
-      allowAwaitOutsideFunction: true,
-      allowReturnOutsideFunction: true,
-    }),
-  );
+  visit(tree);
+  return authoredStaticImports;
 }

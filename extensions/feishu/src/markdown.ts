@@ -1,4 +1,3 @@
-// Feishu-specific Markdown parsing and chunking.
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
@@ -23,12 +22,35 @@ type FeishuPostMessageElement =
 
 const FEISHU_POST_MAX_BYTES = 30 * 1024;
 
-/** One parser contract for Feishu message and document Markdown decisions. */
+export function shouldUseFeishuCard(text: string): boolean {
+  return /```[\s\S]*?```/.test(text) || /\|.+\|[\r\n]+\|[-:| ]+\|/.test(text);
+}
+
 export function parseFeishuMarkdown(text: string): FeishuMarkdownNode {
   return fromMarkdown(text, {
     extensions: [gfmTable()],
     mdastExtensions: [gfmTableFromMarkdown()],
   }) as FeishuMarkdownNode;
+}
+
+export function visitFeishuMarkdown(
+  root: FeishuMarkdownNode,
+  visitor: (node: FeishuMarkdownNode) => void,
+) {
+  const pending = [root];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node) {
+      continue;
+    }
+    visitor(node);
+    for (let index = (node.children?.length ?? 0) - 1; index >= 0; index -= 1) {
+      const child = node.children?.[index];
+      if (child) {
+        pending.push(child);
+      }
+    }
+  }
 }
 
 function buildFeishuPostMentionElements(mentions?: MentionTarget[]): FeishuPostMessageElement[] {
@@ -79,24 +101,15 @@ export function assertFeishuPostWithinEnvelope(content: string, label: string): 
 function collectSoftBreakOffsets(text: string): number[] {
   const root = parseFeishuMarkdown(text);
   const offsets: number[] = [];
-  const pending = [root];
-
-  while (pending.length > 0) {
-    const node = pending.pop();
-    if (!node) {
-      continue;
-    }
-    if (node.children) {
-      pending.push(...node.children);
-    }
+  visitFeishuMarkdown(root, (node) => {
     if (node.type !== "text") {
-      continue;
+      return;
     }
 
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) {
-      continue;
+      return;
     }
     for (let offset = start; offset < end; offset += 1) {
       const char = text[offset];
@@ -113,18 +126,11 @@ function collectSoftBreakOffsets(text: string): number[] {
         }
       }
     }
-  }
+  });
 
   return offsets.toSorted((left, right) => left - right);
 }
 
-/**
- * Materialize CommonMark soft breaks for Feishu post `md` rendering.
- *
- * The parser identifies only soft breaks, then upgrades them to CommonMark
- * hard breaks. Structural line endings and code, HTML, definitions, setext
- * headings, and existing hard breaks retain their source bytes.
- */
 export function materializeFeishuPostMarkdownSoftBreaks(text: string): string {
   if (!text.includes("\n") && !text.includes("\r")) {
     return text;
@@ -146,23 +152,14 @@ export function materializeFeishuPostMarkdownSoftBreaks(text: string): string {
   return parts.join("");
 }
 
-function chunkFeishuMarkdownWithMode(text: string, limit: number, mode: ChunkMode): string[] {
-  return chunkMarkdownTextWithMode(text, limit, mode);
-}
-
-/** Keep every platform chunk independently valid Markdown, including fences. */
 export function chunkFeishuMarkdown(text: string, limit: number): string[] {
-  return chunkFeishuMarkdownWithMode(text, limit, "length");
+  return chunkMarkdownTextWithMode(text, limit, "length");
 }
 
 function postContentBytes(messageText: string, mentions?: MentionTarget[]): number {
   return Buffer.byteLength(buildFeishuPostMessageContent({ messageText, mentions }), "utf8");
 }
 
-/**
- * Honor both configured character chunking and Feishu's serialized post envelope.
- * Markdown wrappers and first-chunk mentions count toward the byte budget.
- */
 export type FeishuMarkdownChunkOptions = {
   text: string;
   limit: number;
@@ -183,7 +180,6 @@ export function chunkFeishuPostMarkdown(params: FeishuMarkdownChunkOptions): str
   });
 }
 
-/** Measure the actual transport envelope, including UTF-8, JSON escapes and fence wrappers. */
 export function chunkFeishuMarkdownByEnvelope(
   params: FeishuMarkdownChunkOptions & {
     contentBytes: (text: string, isFirst: boolean) => number;
@@ -198,7 +194,7 @@ export function chunkFeishuMarkdownByEnvelope(
     Number.isFinite(params.limit) && params.limit > 0 ? Math.floor(params.limit) : text.length;
   const initialChunks =
     params.initialChunks ??
-    chunkFeishuMarkdownWithMode(text, requestedLimit, params.mode ?? "length");
+    chunkMarkdownTextWithMode(text, requestedLimit, params.mode ?? "length");
   const output: string[] = [];
   for (const initialChunk of initialChunks) {
     if (params.contentBytes(initialChunk, output.length === 0) <= FEISHU_POST_MAX_BYTES) {
@@ -209,7 +205,7 @@ export function chunkFeishuMarkdownByEnvelope(
     let adaptiveLimit = Math.max(1, Math.min(requestedLimit, initialChunk.length));
 
     while (true) {
-      const chunks = chunkFeishuMarkdownWithMode(
+      const chunks = chunkMarkdownTextWithMode(
         initialChunk,
         adaptiveLimit,
         params.mode ?? "length",
@@ -233,8 +229,6 @@ export function chunkFeishuMarkdownByEnvelope(
         throw new Error("Feishu Markdown chunk exceeds the 30 KB API limit");
       }
 
-      // Scale by the observed serialized size, then force progress for envelope
-      // overhead or Markdown fence wrappers that do not shrink with source text.
       adaptiveLimit = Math.max(
         1,
         Math.min(

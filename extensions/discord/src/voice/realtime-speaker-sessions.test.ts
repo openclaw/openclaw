@@ -1,5 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
+import { voiceTestMocks } from "./voice-test-mocks.test-support.js";
 
 defineDiscordVoiceTests(
   ({
@@ -15,12 +16,165 @@ defineDiscordVoiceTests(
     emitFinalRealtimeUserTranscript,
     lastAgentCommandArgs,
     lastRealtimeBridge,
+    realtimeBridgeAt,
     loggerWarnMock,
     sentUserMessages,
     createClient,
     startTranscripts,
     receiveRecordedSpeech,
+    resolveConfiguredRealtimeVoiceProviderMock,
+    resolveVoiceIngressWithParticipantsMock,
+    createAgentProxyManager,
   }) => {
+    const useNativeDelegation = () =>
+      resolveConfiguredRealtimeVoiceProviderMock.mockReturnValue({
+        provider: {
+          id: "openai",
+        },
+        capabilities: { supportsActivationNameGating: false, handlesAgentConsult: true },
+        providerConfig: { model: "gpt-live-1", voice: "marin" },
+      });
+
+    it("reports lifecycle changes without promoting streaming events to info", async () => {
+      const { loggerInfoMock } = voiceTestMocks;
+      const { manager, bridgeParams } = await createJoinedAgentProxyFixture();
+      try {
+        loggerInfoMock.mockClear();
+        for (const type of [
+          "session.output_audio.delta",
+          "session.output_audio.done",
+          "session.input_transcript.delta",
+          "session.output_transcript.delta",
+          "session.input_audio.append",
+          "session.thinking.append",
+          "session.commentary.append",
+        ]) {
+          bridgeParams.onEvent?.({ direction: "server", type, detail: "stream detail" });
+        }
+        expect(loggerInfoMock).not.toHaveBeenCalled();
+
+        for (const type of [
+          "session.started",
+          "session.closed",
+          "session.reconnect.scheduled",
+          "session.reconnect.ready",
+          "session.reconnect.exhausted",
+          "session.rotation.ready",
+          "session.error",
+        ]) {
+          bridgeParams.onEvent?.({ direction: "server", type, detail: "lifecycle detail" });
+          expect(loggerInfoMock).toHaveBeenCalledWith(
+            `discord voice: realtime lifecycle server:${type} lifecycle detail`,
+          );
+        }
+      } finally {
+        await manager.destroy();
+      }
+    });
+
+    it("routes native Live delegations with each speaker's authority without duplicate transcript turns", async () => {
+      useNativeDelegation();
+      resolveVoiceIngressWithParticipantsMock.mockImplementation(async ({ userId }) => ({
+        senderIsOwner: userId === "owner",
+        speakerLabel: userId,
+      }));
+      agentCommandMock.mockResolvedValue({ payloads: [{ text: "Agenda checked." }] });
+      const { entry, manager, bridgeParams } = await createJoinedAgentProxyFixture();
+      try {
+        expect(bridgeParams.autoRespondToAudio).toBe(true);
+        beginSpeakerTurn(entry, {
+          userId: "guest",
+          senderIsOwner: false,
+          speakerLabel: "guest",
+        }).close();
+        const guest = lastRealtimeBridge();
+        beginSpeakerTurn(entry, {
+          userId: "owner",
+          senderIsOwner: true,
+          speakerLabel: "owner",
+        }).close();
+        const owner = lastRealtimeBridge();
+        await emitFinalRealtimeUserTranscript(guest.bridgeParams, "Read the agenda.");
+        await emitFinalRealtimeUserTranscript(owner.bridgeParams, "Check the appointment.");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+        for (const [index, source] of [guest, owner].entries()) {
+          const signal = new AbortController().signal;
+          const runner = source.bridgeParams.runAgentConsult;
+          expect(runner).toBeTypeOf("function");
+          await expect(runner!({ prompt: "Check my request", signal })).resolves.toEqual({
+            text: "Agenda checked.",
+          });
+          expect(agentCommandArgsAt(index)).toMatchObject({
+            runContext: { senderId: index === 1 ? "owner" : "guest" },
+            sessionKey: "discord:g1:c1",
+            abortSignal: expect.any(AbortSignal),
+          });
+        }
+        await manager.destroy();
+        await expect(guest.bridgeParams.runAgentConsult!({ prompt: "Stale task" })).rejects.toThrow(
+          "closed",
+        );
+        expect(agentCommandMock).toHaveBeenCalledTimes(2);
+      } finally {
+        await manager.destroy();
+      }
+    });
+
+    it("rejects native delegation when the admitted speaker loses owner authority", async () => {
+      useNativeDelegation();
+      const { entry, manager, bridgeParams } = await createJoinedAgentProxyFixture();
+      try {
+        beginSpeakerTurn(entry, { userId: "owner", senderIsOwner: true }).close();
+        resolveVoiceIngressWithParticipantsMock.mockResolvedValue({
+          senderIsOwner: false,
+          speakerLabel: "owner",
+        });
+        const runner = bridgeParams.runAgentConsult;
+        expect(runner).toBeTypeOf("function");
+        await expect(
+          runner!({ prompt: "Run my task", signal: new AbortController().signal }),
+        ).rejects.toThrow("authorization changed");
+        expect(agentCommandMock).not.toHaveBeenCalled();
+      } finally {
+        await manager.destroy();
+      }
+    });
+
+    it("tells native Live that a delegation without speakable text confirmed nothing", async () => {
+      useNativeDelegation();
+      agentCommandMock.mockResolvedValue({ payloads: [] });
+      const { entry, manager, bridgeParams } = await createJoinedAgentProxyFixture();
+      try {
+        beginSpeakerTurn(entry).close();
+        const runner = bridgeParams.runAgentConsult;
+        expect(runner).toBeTypeOf("function");
+        const result = await runner!({
+          prompt: "Clear my reminders",
+          signal: new AbortController().signal,
+        });
+        expect(agentCommandMock).toHaveBeenCalledOnce();
+        expect(result.text).toContain("nothing is confirmed");
+      } finally {
+        await manager.destroy();
+      }
+    });
+
+    it.each([{ requireWakeName: true }, { consultPolicy: "always" as const }])(
+      "rejects unsupported host turn policy for native Live: %j",
+      async (realtime) => {
+        useNativeDelegation();
+        const manager = createAgentProxyManager(undefined, { voice: { realtime } });
+        try {
+          await expect(manager.join({ guildId: "g1", channelId: "1001" })).resolves.toMatchObject({
+            ok: false,
+            message: expect.stringContaining("owns voice responses and delegation"),
+          });
+        } finally {
+          await manager.destroy();
+        }
+      },
+    );
+
     it("preserves immediate acknowledgments for installed providers with unscoped marks", async () => {
       const { entry, manager } = await createJoinedAgentProxyFixture();
       try {
@@ -69,7 +223,6 @@ defineDiscordVoiceTests(
               text: "Summarize the agenda.",
               id: "guest",
               label: "Ada",
-              owner: false,
               prompt: "Guest room context.",
             },
             {
@@ -77,7 +230,6 @@ defineDiscordVoiceTests(
               text: "Read the next appointment.",
               id: "owner",
               label: "Grace",
-              owner: true,
               prompt: "Owner room context.",
             },
           ];
@@ -87,7 +239,7 @@ defineDiscordVoiceTests(
           for (const [index, turn] of turns.entries()) {
             await emitFinalRealtimeUserTranscript(turn.source.bridgeParams, turn.text);
             expect(agentCommandArgsAt(index)).toMatchObject({
-              senderIsOwner: turn.owner,
+              runContext: { senderId: turn.id },
               extraSystemPrompt: turn.prompt,
               agentId: "agent-1",
               sessionKey: "discord:g1:c1",
@@ -122,7 +274,7 @@ defineDiscordVoiceTests(
         expect(agentCommandMock).not.toHaveBeenCalled();
         await emitFinalRealtimeUserTranscript(owner.bridgeParams, "Read my agenda.");
         expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(lastAgentCommandArgs().senderIsOwner).toBe(true);
+        expect(lastAgentCommandArgs()).toMatchObject({ runContext: { senderId: "u-owner" } });
       } finally {
         await manager.destroy();
       }
@@ -143,7 +295,7 @@ defineDiscordVoiceTests(
         expect(agentCommandMock).toHaveBeenCalledTimes(2);
         for (const index of [0, 1]) {
           expect(agentCommandArgsAt(index)).toMatchObject({
-            senderIsOwner: false,
+            runContext: { senderId: "u-guest" },
             extraSystemPrompt: "Guest context.",
           });
         }
@@ -166,7 +318,7 @@ defineDiscordVoiceTests(
         expect(agentCommandMock).not.toHaveBeenCalled();
         await emitFinalRealtimeUserTranscript(owner.bridgeParams, "Read my agenda.");
         expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(lastAgentCommandArgs().senderIsOwner).toBe(true);
+        expect(lastAgentCommandArgs()).toMatchObject({ runContext: { senderId: "u-owner" } });
       } finally {
         await manager.destroy();
       }
@@ -193,7 +345,7 @@ defineDiscordVoiceTests(
         expect(guest.session.close).not.toHaveBeenCalled();
         expect(createRealtimeVoiceBridgeSessionMock).toHaveBeenCalledOnce();
         expect(lastAgentCommandArgs()).toMatchObject({
-          senderIsOwner: false,
+          runContext: { senderId: "u-guest" },
           extraSystemPrompt: "Updated roster.",
         });
       } finally {
@@ -224,7 +376,7 @@ defineDiscordVoiceTests(
         expect(agentCommandMock).not.toHaveBeenCalled();
         await emitFinalRealtimeUserTranscript(owner.bridgeParams, "Fresh owner question.");
         expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(lastAgentCommandArgs().senderIsOwner).toBe(true);
+        expect(lastAgentCommandArgs()).toMatchObject({ runContext: { senderId: "same-user" } });
       } finally {
         await manager.destroy();
       }
@@ -291,14 +443,14 @@ defineDiscordVoiceTests(
       let leaving: ReturnType<typeof manager.leave> | undefined;
       try {
         pendingProvider.close.mockReturnValueOnce(pending.promise);
-        close.mockImplementationOnce(
-          function (this: InstanceType<typeof DiscordRealtimeSpeakerSession>) {
-            close.mockRestore();
-            return Promise.resolve(this.close()).then(() => {
-              throw new Error("Speaker cleanup failed");
-            });
-          },
-        );
+        close.mockImplementationOnce(function (
+          this: InstanceType<typeof DiscordRealtimeSpeakerSession>,
+        ) {
+          close.mockRestore();
+          return Promise.resolve(this.close()).then(() => {
+            throw new Error("Speaker cleanup failed");
+          });
+        });
         leaving = manager.leave({ guildId: entry.guildId });
         await vi.waitFor(() =>
           expect(loggerWarnMock).toHaveBeenCalledWith(
@@ -337,8 +489,70 @@ defineDiscordVoiceTests(
         ).toBe(true);
         await emitFinalRealtimeUserTranscript(owner.bridgeParams, "Read my agenda.");
         expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(lastAgentCommandArgs().senderIsOwner).toBe(true);
+        expect(lastAgentCommandArgs()).toMatchObject({ runContext: { senderId: "u-owner" } });
       } finally {
+        await manager.destroy();
+      }
+    });
+
+    it("reconnects to tell the last speaker their provider connection failed", async () => {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const { entry, manager } = await createJoinedAgentProxyFixture({
+        config: { voice: { realtime: { requireWakeName: false } } },
+      });
+      try {
+        beginSpeakerTurn(entry).close();
+        const owner = lastRealtimeBridge();
+        clock.mockReturnValue(now + 60_001);
+        const failed = createRealtimeSessionMock();
+        failed.connect.mockRejectedValueOnce(new Error("provider unavailable"));
+        createRealtimeVoiceBridgeSessionMock.mockReturnValueOnce(failed);
+        beginSpeakerTurn(entry, { senderIsOwner: false }).close();
+        await vi.waitFor(() => expect(failed.close).toHaveBeenCalled());
+        expect(owner.session.close).toHaveBeenCalled();
+        const notice = lastRealtimeBridge();
+        expect(notice.session).not.toBe(failed);
+        const heardNotice = (session: typeof failed) =>
+          sentUserMessages(session).some((message) =>
+            message.includes("Please try speaking again"),
+          );
+        await vi.waitFor(() => expect(heardNotice(notice.session)).toBe(true));
+        expect(manager.status()).toHaveLength(1);
+
+        beginSpeakerTurn(entry, { senderIsOwner: false }).close();
+        notice.bridgeParams.onClose?.("error");
+        await vi.waitFor(() => expect(lastRealtimeBridge().session).not.toBe(notice.session));
+        await vi.waitFor(() => expect(heardNotice(lastRealtimeBridge().session)).toBe(true));
+        expect(manager.status()).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+        await manager.destroy();
+      }
+    });
+
+    it("stays joined without another reconnect when the notice connection also fails", async () => {
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const { entry, manager } = await createJoinedAgentProxyFixture({
+        config: { voice: { realtime: { requireWakeName: false } } },
+      });
+      try {
+        beginSpeakerTurn(entry).close();
+        clock.mockReturnValue(now + 60_001);
+        const failed = createRealtimeSessionMock();
+        failed.connect.mockRejectedValueOnce(new Error("provider unavailable"));
+        const noticeFailed = createRealtimeSessionMock();
+        noticeFailed.connect.mockRejectedValueOnce(new Error("provider still unavailable"));
+        createRealtimeVoiceBridgeSessionMock
+          .mockReturnValueOnce(failed)
+          .mockReturnValueOnce(noticeFailed);
+        beginSpeakerTurn(entry, { senderIsOwner: false }).close();
+        await vi.waitFor(() => expect(noticeFailed.close).toHaveBeenCalled());
+        expect(createRealtimeVoiceBridgeSessionMock).toHaveBeenCalledTimes(3);
+        expect(manager.status()).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
         await manager.destroy();
       }
     });
@@ -358,6 +572,12 @@ defineDiscordVoiceTests(
           "Voice is busy",
         );
         clock.mockReturnValue(now + 60_001);
+        for (let index = 0; index < 8; index += 1) {
+          realtimeBridgeAt(index).bridgeParams.onEvent?.({
+            direction: "server",
+            type: "output_audio.rtp",
+          });
+        }
         beginSpeakerTurn(entry, { userId: "owner", senderIsOwner: true }).close();
         const owner = lastRealtimeBridge();
         expect(retired.session.close).toHaveBeenCalledOnce();
@@ -365,7 +585,7 @@ defineDiscordVoiceTests(
         expect(agentCommandMock).not.toHaveBeenCalled();
         await emitFinalRealtimeUserTranscript(owner.bridgeParams, "Fresh owner question.");
         expect(agentCommandMock).toHaveBeenCalledOnce();
-        expect(lastAgentCommandArgs().senderIsOwner).toBe(true);
+        expect(lastAgentCommandArgs()).toMatchObject({ runContext: { senderId: "owner" } });
       } finally {
         clock.mockRestore();
         await manager.destroy();

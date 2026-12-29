@@ -1,9 +1,5 @@
 export type ChatSplitPane = { id: string; sessionKey: string };
 
-export interface SessionSplitHost extends HTMLElement {
-  readonly sessionSplitAvailable: boolean;
-}
-
 export type ChatSplitColumn = {
   id: string;
   panes: ChatSplitPane[];
@@ -17,3 +13,5 @@ export type ChatSplitLayout = {
   columnWeights: number[];
   activePaneId: string;
 };
+
+export type SplitPaneSource = { paneId: string; columnId: string };

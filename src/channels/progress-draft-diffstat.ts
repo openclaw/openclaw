@@ -80,7 +80,7 @@ export function createProgressDraftDiffStatTracker(params: { canStage: () => boo
     }
     pendingMutationDiffs.delete(toolCallId);
     const status = payload.status?.trim().toLowerCase();
-    if (status === "failed" || status === "error") {
+    if (status !== "completed") {
       return;
     }
     hasCommittedDiff = true;
@@ -94,8 +94,6 @@ export function createProgressDraftDiffStatTracker(params: { canStage: () => boo
         mutationFiles.add(file);
         continue;
       }
-      // Overflow keeps file-count memory bounded. Repeated paths beyond the
-      // tracked window may count again, while line totals remain authoritative.
       mutationOverflowFiles += 1;
     }
   };

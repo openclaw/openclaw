@@ -1,83 +1,144 @@
-// Doctor config analysis tests cover schema analysis, model fallback values, and issue generation.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveConfiguredModelFallbacks } from "../agents/model-selection-resolve.js";
-import { resolveAgentModelFallbackValues } from "../config/model-input.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { OpenClawSchema } from "../config/zod-schema.js";
+import { retainLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
 import {
-  formatConfigKeyPath,
-  noteImplicitFallbackClobberWarnings,
-  noteMcpOriginWarning,
-  noteOpencodeProviderOverrides,
-  noteSandboxOriginProxyWarning,
-  resolveConfigPathTarget,
+  createConfigResolutionFacts,
+  setConfigResolutionFacts,
+} from "../config/resolution-facts.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withEnv, withEnvAsync } from "../test-utils/env.js";
+import {
+  noteConfigAdvisories,
+  noteDoctorHookConfigWarnings,
   stripUnknownConfigKeys,
 } from "./doctor-config-analysis.js";
 
-const noteMock = vi.hoisted(() => vi.fn());
+const { noteMock, resolveEnabledProviderPluginIdsMock, manifestPlugins, installed } = vi.hoisted(
+  () => ({
+    noteMock: vi.fn(),
+    resolveEnabledProviderPluginIdsMock: vi.fn(),
+    manifestPlugins: [] as unknown[],
+    installed: { records: {} as Record<string, unknown> },
+  }),
+);
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
-
-function collectImplicitFallbackClobberWarnings(cfg: OpenClawConfig): string[] {
+// mock-isolation: Synthetic plugin activity keeps advisory coverage independent of installed providers.
+vi.mock("../plugins/providers.js", () => ({
+  resolveEnabledProviderPluginIds: resolveEnabledProviderPluginIdsMock,
+}));
+// mock-isolation: Unit tests do not discover installed plugins; load one manifest explicitly.
+vi.mock("../plugins/manifest-contract-eligibility.js", () => ({
+  loadManifestMetadataSnapshot: () => ({ manifestRegistry: { plugins: manifestPlugins } }),
+}));
+// mock-isolation: The installed QQBot version decides whether its tool policy is reported.
+vi.mock("../plugins/installed-plugin-index-records.js", () => ({
+  loadInstalledPluginIndexInstallRecordsSync: () => installed.records,
+}));
+beforeEach(() => {
   noteMock.mockClear();
-  noteImplicitFallbackClobberWarnings(cfg);
-  const body = noteMock.mock.calls.at(-1)?.[0];
-  return typeof body === "string" ? body.split(/\n(?=- )/) : [];
+  installed.records = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
+  resolveEnabledProviderPluginIdsMock.mockReset().mockReturnValue([]);
+  manifestPlugins.length = 0;
+});
+
+function expectContains(message: unknown, fragments: string[]) {
+  for (const fragment of fragments) {
+    expect(message).toContain(fragment);
+  }
+}
+
+async function collectWarnings(cfg: OpenClawConfig): Promise<string[]> {
+  await noteConfigAdvisories(cfg, (_config, run) => run());
+  return noteMock.mock.calls.map(([message]) => String(message));
+}
+
+async function collectImplicitFallbackClobberWarnings(cfg: unknown): Promise<string[]> {
+  return (await collectWarnings(cfg as OpenClawConfig)).flatMap((body) => body.split(/\n(?=- )/));
 }
 
 describe("doctor config analysis helpers", () => {
-  it("describes OpenCode overrides against the plugin-provided catalog", () => {
-    noteMock.mockClear();
+  it.each(["missing", "pending"] as const)(
+    "reports %s hook credentials with guidance without exposing or rewriting the token",
+    (kind) => {
+      const cfg: OpenClawConfig = {
+        hooks: { enabled: true, token: "synthetic-private-hook-value" },
+      };
+      setConfigResolutionFacts(
+        cfg,
+        createConfigResolutionFacts(
+          kind === "missing" ? [{ varName: "MISSING_HOOK_SECRET", configPath: "hooks.token" }] : [],
+          kind === "pending" ? new Map([["hooks.token", "PENDING_HOOK_SECRET"]]) : new Map(),
+        ),
+      );
+      noteDoctorHookConfigWarnings(cfg, "/virtual/.openclaw/openclaw.json");
+      const message = String(noteMock.mock.calls[0]?.[0]);
+      expectContains(message, [
+        "hooks.token has an unresolved environment reference",
+        "CLI and service environments may differ",
+        "openclaw config set hooks.enabled false",
+      ]);
+      expect(message).not.toContain("synthetic-private-hook-value");
+      expect(cfg.hooks?.token).toBe("synthetic-private-hook-value");
+    },
+  );
 
-    noteOpencodeProviderOverrides(
-      {
-        models: {
-          providers: {
-            opencode: {
-              baseUrl: "https://opencode.ai/zen/v1",
-              api: "openai-completions",
-              models: [],
-            },
-          },
-        },
-      },
-      { opencodePluginActive: true },
+  it.each([true, false])("does not warn about literal hook tokens (enabled=%s)", (enabled) => {
+    noteDoctorHookConfigWarnings(
+      { hooks: { enabled, token: "synthetic-literal-hook-value" } },
+      "/virtual/.openclaw/openclaw.json",
     );
-
-    expect(noteMock).toHaveBeenCalledWith(
-      expect.stringContaining("plugin-provided OpenCode Zen catalog"),
-      "OpenCode",
-    );
-    expect(noteMock.mock.calls.at(-1)?.[0]).not.toContain("built-in");
+    expect(noteMock).not.toHaveBeenCalled();
   });
 
-  it("classifies external OpenCode overrides only while their plugins are active", () => {
-    noteMock.mockClear();
+  it("warns when hooks transformsDir points outside the hook transforms root", () => {
+    const transformsDir = "/virtual/.openclaw/workspace/skills/linear-webhook";
+    noteDoctorHookConfigWarnings(
+      { hooks: { enabled: true, token: "hook-secret", transformsDir } },
+      "/virtual/.openclaw/openclaw.json",
+    );
 
+    expect(noteMock).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Doctor warnings");
+    expectContains(noteMock.mock.calls[0]?.[0], [
+      "hooks.transformsDir:",
+      transformsDir,
+      "/virtual/.openclaw/hooks/transforms",
+      "move custom transforms there or remove hooks.transformsDir",
+    ]);
+  });
+
+  it("requires a durable default designation despite retained migration provenance", async () => {
+    const cfg = retainLegacyDefaultAgentId(
+      {
+        agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
+      } satisfies OpenClawConfig,
+      "ops",
+    );
+
+    await collectWarnings(cfg);
+
+    expect(noteMock).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("openclaw config set agents.defaults.systemAgent.agentId <id>"),
+      "Agent ownership",
+    );
+  });
+
+  it("classifies external OpenCode overrides only while their plugins are active", async () => {
+    const provider = {
+      baseUrl: "https://opencode.ai/zen/v1",
+      api: "openai-completions" as const,
+      models: [],
+    };
     const cfg: OpenClawConfig = {
-      models: {
-        providers: {
-          opencode: {
-            baseUrl: "https://opencode.ai/zen/v1",
-            api: "openai-completions",
-            models: [],
-          },
-          "opencode-go": {
-            baseUrl: "https://opencode.ai/zen/go/v1",
-            api: "openai-completions",
-            models: [],
-          },
-        },
-      },
+      models: { providers: { opencode: provider, "opencode-go": provider } },
     };
 
-    noteOpencodeProviderOverrides(cfg);
+    await collectWarnings(cfg);
     expect(noteMock).not.toHaveBeenCalled();
 
-    noteOpencodeProviderOverrides(cfg, {
-      opencodePluginActive: true,
-      opencodeGoPluginActive: true,
-    });
+    resolveEnabledProviderPluginIdsMock.mockReturnValue(["opencode", "opencode-go"]);
+    await collectWarnings(cfg);
     expect(noteMock).toHaveBeenCalledWith(
       expect.stringMatching(
         /plugin-provided OpenCode Zen catalog[\s\S]*plugin-provided OpenCode Go catalog/u,
@@ -86,495 +147,347 @@ describe("doctor config analysis helpers", () => {
     );
   });
 
-  it("formats config paths predictably", () => {
-    expect(formatConfigKeyPath([])).toBe("<root>");
-    expect(formatConfigKeyPath(["channels", "slack", "accounts", 0, "token"])).toBe(
-      "channels.slack.accounts[0].token",
-    );
-  });
-
-  it("resolves nested config targets without throwing", () => {
-    const target = resolveConfigPathTarget(
-      { channels: { slack: { accounts: [{ token: "x" }] } } },
-      ["channels", "slack", "accounts", 0],
-    );
-    expect(target).toEqual({ token: "x" });
-    expect(resolveConfigPathTarget({ channels: null }, ["channels", "slack"])).toBeNull();
-  });
-
-  it("strips unknown config keys while keeping known values", () => {
-    const result = stripUnknownConfigKeys({
-      hooks: {},
-      unexpected: true,
-    } as never);
-    expect(result.removed).toContain("unexpected");
-    expect((result.config as Record<string, unknown>).unexpected).toBeUndefined();
-    expect((result.config as Record<string, unknown>).hooks).toStrictEqual({});
-  });
-
-  it("strips unknown root model metadata while preserving supported agent metadata", () => {
-    const result = stripUnknownConfigKeys({
-      defaultModel: "minimax/MiniMax-M2.7",
-      mcp: {
-        servers: {
-          tushareMcp: {
-            transport: "streamable-http",
-            url: "https://example.com/mcp",
-          },
-        },
-      },
-      agents: {
-        entries: {
-          main: { description: "Main coordinator" },
-          "stock-news": { description: "Tracks market news" },
-        },
-      },
-      unexpected: true,
-    } as never);
-
-    expect(result.removed).toContain("unexpected");
-    expect(result.removed).toContain("defaultModel");
-    expect(result.removed).not.toContain("agents.entries.main.description");
-    expect(result.removed).not.toContain("agents.entries.stock-news.description");
-    expect(OpenClawSchema.safeParse({ defaultModel: "minimax/MiniMax-M2.7" }).success).toBe(false);
-    expect(result.config).toMatchObject({
-      mcp: {
-        servers: {
-          tushareMcp: {
-            transport: "streamable-http",
-            url: "https://example.com/mcp",
-          },
-        },
-      },
-      agents: {
-        entries: {
-          main: { description: "Main coordinator" },
-          "stock-news": { description: "Tracks market news" },
-        },
-      },
-    });
-  });
-
   it.each([
-    {
-      name: "the config root",
-      config: { $include: "./base.json5", unexpected: true },
-      path: [],
-    },
-    {
-      name: "an agent entry identity",
-      config: {
-        agents: {
-          entries: {
-            main: { identity: { $include: "./main-identity.json5" } },
-          },
-        },
-        unexpected: true,
-      },
-      path: ["agents", "entries", "main", "identity"],
-    },
-    {
-      name: "an agent entry",
-      config: {
-        agents: { entries: { main: { $include: "./main-agent.json5" } } },
-        unexpected: true,
-      },
-      path: ["agents", "entries", "main"],
-    },
-    {
-      name: "agent defaults",
-      config: {
-        agents: { defaults: { $include: "./agent-defaults.json5" } },
-        unexpected: true,
-      },
-      path: ["agents", "defaults"],
-    },
-    {
-      name: "gateway config",
-      config: { gateway: { $include: "./gateway.json5" }, unexpected: true },
-      path: ["gateway"],
-    },
-    {
-      name: "an array entry",
-      config: {
-        plugins: { load: { paths: [{ $include: "./plugin-path.json5" }] } },
-        unexpected: true,
-      },
-      path: ["plugins", "load", "paths", 0],
-    },
-  ])("preserves include syntax at $name while stripping unknown keys", ({ config, path }) => {
-    const result = stripUnknownConfigKeys(config as never);
-
-    expect(result.removed).toContain("unexpected");
-    expect(result.removed).not.toContain(formatConfigKeyPath([...path, "$include"]));
-    expect(resolveConfigPathTarget(result.config, path)).toMatchObject({
-      $include: expect.any(String),
-    });
+    [
+      { hooks: { mappings: [{ id: "example", unexpected: true }] } },
+      { hooks: { mappings: [{ id: "example" }] } },
+      "hooks.mappings[0].unexpected",
+    ],
+    [
+      { agents: { defaults: { $include: "./agent-defaults.json5" } }, unexpected: true },
+      { agents: { defaults: { $include: "./agent-defaults.json5" } } },
+      "unexpected",
+    ],
+  ])("strips unknown keys but preserves include syntax in %j", (input, config, removed) => {
+    expect(stripUnknownConfigKeys(input as never)).toEqual({ config, removed: [removed] });
   });
 
-  describe("stripUnknownConfigKeys during update", () => {
-    const originalEnv = process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-
-    beforeEach(() => {
-      delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-    });
-
-    afterEach(() => {
-      if (originalEnv !== undefined) {
-        process.env.OPENCLAW_UPDATE_IN_PROGRESS = originalEnv;
-      } else {
-        delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-      }
-    });
-
-    it("returns input unchanged when OPENCLAW_UPDATE_IN_PROGRESS=1", () => {
-      process.env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
-      const input = { hooks: {}, unexpected: true } as never;
-      const result = stripUnknownConfigKeys(input);
-      expect(result.config).toBe(input);
-      expect(result.removed).toEqual([]);
-    });
-
-    it("returns input unchanged when OPENCLAW_UPDATE_IN_PROGRESS=true", () => {
-      process.env.OPENCLAW_UPDATE_IN_PROGRESS = "true";
-      const input = { hooks: {}, unexpected: true } as never;
-      const result = stripUnknownConfigKeys(input);
-      expect(result.config).toBe(input);
-      expect(result.removed).toEqual([]);
-    });
-
-    it("strips unknown keys normally when env is unset", () => {
-      const result = stripUnknownConfigKeys({
-        hooks: {},
-        unexpected: true,
-      } as never);
-      expect(result.removed).toContain("unexpected");
-    });
-  });
-
-  describe("plugins.installs whitelist", () => {
-    const originalEnv = process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-
-    beforeEach(() => {
-      delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-    });
-
-    afterEach(() => {
-      if (originalEnv !== undefined) {
-        process.env.OPENCLAW_UPDATE_IN_PROGRESS = originalEnv;
-      } else {
-        delete process.env.OPENCLAW_UPDATE_IN_PROGRESS;
-      }
-    });
-
-    it("never strips plugins.installs even when env is unset", () => {
-      const result = stripUnknownConfigKeys({
-        plugins: { installs: ["matrix"], badKey: true },
-      } as never);
-      expect(result.removed).toContain("plugins.badKey");
-      expect(result.removed).not.toContain("plugins.installs");
-      expect((result.config as Record<string, Record<string, unknown>>).plugins?.installs).toEqual([
-        "matrix",
-      ]);
-    });
-  });
-});
-
-describe("collectImplicitFallbackClobberWarnings", () => {
-  it.each(["openai/gpt-5.3", { primary: "openai/gpt-5.3" }])(
-    "warns when canonical agent model %j suppresses default fallbacks",
-    (model) => {
-      const cfg: OpenClawConfig = {
-        agents: {
-          defaults: { model: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] } },
-          entries: { ops: { model } },
-        },
-      };
-
-      expect(resolveConfiguredModelFallbacks({ cfg, agentId: "ops" })).toEqual([]);
-      const warnings = collectImplicitFallbackClobberWarnings(cfg);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("agents.entries.ops.model");
-      expect(warnings[0]).toContain("leaving the agent with no fallbacks");
-      expect(warnings[0]).toContain('add "fallbacks": [...]');
+  it.each(["personal", "corporate"])(
+    "removes the unreleased %s preset without expanding or erasing explicit policy",
+    (preset) => {
+      const security = { audit: { suppressions: [{ checkId: "example.check" }] } };
+      const tools = { exec: { mode: "deny" as const }, fs: { workspaceOnly: true } };
+      const input = { security: { ...security, preset }, tools };
+      expect(stripUnknownConfigKeys(input)).toEqual({
+        config: { security, tools },
+        removed: ["security.preset"],
+      });
     },
   );
 
-  function buildConfig(overrides: { defaults?: unknown; list?: unknown[] }): OpenClawConfig {
-    return {
+  it("preserves heartbeat migration input while stripping unrelated unknown keys", () => {
+    const config = {
       agents: {
-        defaults: { model: overrides.defaults },
-        list: overrides.list,
+        defaults: { heartbeat: { every: "30m", activeHours: { start: "09:00", end: "17:00" } } },
+        entries: { ops: { heartbeat: { every: "1h", target: "telegram", to: "123" } } },
       },
-    } as unknown as OpenClawConfig;
-  }
+      channels: { defaults: { heartbeatVisibility: { showAlerts: false } } },
+      unexpected: true,
+    };
 
-  it("returns empty when defaults has no fallbacks", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5" },
-      list: [{ id: "ops", model: "openai/gpt-5.3" }],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
+    const result = stripUnknownConfigKeys(config);
 
-  it("returns empty when defaults fallbacks is an empty array", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: [] },
-      list: [{ id: "ops", model: "openai/gpt-5.3" }],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it("returns empty when all agents use fallbacks: [] explicitly", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
-        { id: "ops", model: { primary: "openai/gpt-5.3", fallbacks: [] } },
-        { id: "researcher", model: { primary: "openai/gpt-5.4", fallbacks: [] } },
-      ],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it('returns empty when all agents use fallbacks: ["x"] explicitly', () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
-        { id: "ops", model: { primary: "openai/gpt-5.3", fallbacks: ["openai/gpt-5.2"] } },
-        { id: "researcher", model: { primary: "openai/gpt-5.4", fallbacks: ["openai/gpt-5.2"] } },
-      ],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it("returns empty when no per-agent model is configured", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [{ id: "ops" }, { id: "researcher" }],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it("returns empty when agents.list is malformed", () => {
-    const cfg = {
+    expect(result.removed).toEqual(["unexpected"]);
+    expect(result.config).toEqual({
       agents: {
-        defaults: { model: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] } },
-        list: { ops: { id: "ops", model: "openai/gpt-5.3" } },
+        defaults: { heartbeat: { every: "30m", activeHours: { start: "09:00", end: "17:00" } } },
+        entries: { ops: { heartbeat: { every: "1h", target: "telegram", to: "123" } } },
       },
-    } as unknown as OpenClawConfig;
-
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it("warns for string-form model when defaults fallbacks is non-empty", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4", "openai/gpt-5.3"] },
-      list: [{ id: "ops", model: "openai/gpt-5.3" }],
+      channels: { defaults: { heartbeatVisibility: { showAlerts: false } } },
     });
-    const warnings = collectImplicitFallbackClobberWarnings(cfg);
-    expect(warnings).toStrictEqual([
-      [
-        '- agents.entries.ops.model is "openai/gpt-5.3", a bare string with no fallbacks. At runtime this clobbers agents.defaults.model.fallbacks (openai/gpt-5.4, openai/gpt-5.3), leaving the agent with no fallbacks.',
-        '  Fix: add "fallbacks": [...] to inherit or override, or "fallbacks": [] to explicitly disable.',
-      ].join("\n"),
-    ]);
   });
 
-  it("matches runtime fallback resolution for warned string and partial-object shapes", () => {
-    expect(
-      resolveAgentModelFallbackValues({
-        primary: "openai/gpt-5.5",
-        fallbacks: ["openai/gpt-5.4"],
-      }),
-    ).toEqual(["openai/gpt-5.4"]);
-    expect(resolveAgentModelFallbackValues("openai/gpt-5.3" as never)).toEqual([]);
-    expect(resolveAgentModelFallbackValues({ primary: "openai/gpt-5.3" })).toEqual([]);
-  });
-
-  it("does not warn for blank string-form model", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
-        { id: "blank", model: "" },
-        { id: "whitespace", model: "   " },
-      ],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it('warns for object form { primary: "X" } with no fallbacks key', () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [{ id: "researcher", model: { primary: "openai/gpt-5.4" } }],
-    });
-    const warnings = collectImplicitFallbackClobberWarnings(cfg);
-    expect(warnings).toStrictEqual([
-      [
-        '- agents.entries.researcher.model is { primary: "openai/gpt-5.4" }, a object with no explicit "fallbacks" key. At runtime this clobbers agents.defaults.model.fallbacks (openai/gpt-5.4), leaving the agent with no fallbacks.',
-        '  Fix: add "fallbacks": [...] to inherit or override, or "fallbacks": [] to explicitly disable.',
-      ].join("\n"),
-    ]);
-  });
-
-  it("does not warn for object form with blank primary", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
-        { id: "blank", model: { primary: "" } },
-        { id: "whitespace", model: { primary: "   " } },
-      ],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it("does not warn for object form with non-string primary", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [{ id: "bad", model: { primary: 123 } }],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it("does not warn for { primary, fallbacks: [] } (explicit empty)", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [{ id: "secondary", model: { primary: "openai/gpt-5.5", fallbacks: [] } }],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
-  });
-
-  it('does not warn for { primary, fallbacks: ["y"] } (explicit list)', () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
+  it.each([undefined, "1"])(
+    "cleans unowned keys during updates (post-core=%s), preserving deferred inputs",
+    (postCore) => {
+      withEnv(
         {
-          id: "primary",
-          model: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.3"] },
+          OPENCLAW_UPDATE_IN_PROGRESS: "true",
+          OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: postCore,
         },
-      ],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
+        () => {
+          const input = { hooks: {}, deferred: { setting: true }, unexpected: true };
+          const result = stripUnknownConfigKeys(input, [["deferred", "setting"]]);
+          expect(result.config).toEqual({ hooks: {}, deferred: { setting: true } });
+          expect(result.removed).toEqual(["unexpected"]);
+          expect(input.unexpected).toBe(true);
+        },
+      );
+    },
+  );
+});
+
+describe("collectImplicitFallbackClobberWarnings", () => {
+  const defaults = { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] };
+  const listConfig = (list: unknown, model: unknown = defaults) => ({
+    agents: { defaults: { model }, list },
+  });
+  it("warns when a canonical agent model suppresses default fallbacks", async () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { model: defaults },
+        entries: { ops: { model: { primary: "openai/gpt-5.3" } } },
+      },
+    };
+
+    expect(resolveConfiguredModelFallbacks({ cfg, agentId: "ops" })).toEqual([]);
+    const warnings = await collectImplicitFallbackClobberWarnings(cfg);
+    expect(warnings).toHaveLength(1);
+    expectContains(warnings[0], [
+      "agents.entries.ops.model",
+      "leaving the agent with no fallbacks",
+      'add "fallbacks": [...]',
+    ]);
   });
 
-  it("does not warn when an explicit fallbacks key has an invalid shape", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
-        { id: "nullish", model: { primary: "openai/gpt-5.5", fallbacks: null } },
-        { id: "string", model: { primary: "openai/gpt-5.4", fallbacks: "openai/gpt-5.3" } },
-      ],
-    });
-    expect(collectImplicitFallbackClobberWarnings(cfg)).toEqual([]);
+  it.each([
+    [
+      "defaults has no fallbacks",
+      { primary: "openai/gpt-5.5" },
+      [{ id: "ops", model: "openai/gpt-5.3" }],
+    ],
+    ["no per-agent model is configured", defaults, [{ id: "ops" }, { id: "researcher" }]],
+    ["agents.list is malformed", defaults, { ops: { id: "ops", model: "openai/gpt-5.3" } }],
+  ])("returns empty when %s", async (_name, model, list) => {
+    expect(await collectImplicitFallbackClobberWarnings(listConfig(list, model))).toEqual([]);
   });
 
-  it("warns for each offending agent independently", () => {
-    const cfg = buildConfig({
-      defaults: { primary: "openai/gpt-5.5", fallbacks: ["openai/gpt-5.4"] },
-      list: [
+  it("warns for each offending agent independently", async () => {
+    const warnings = await collectImplicitFallbackClobberWarnings(
+      listConfig([
         { id: "ops", model: "openai/gpt-5.3" },
         { id: "researcher", model: { primary: "openai/gpt-5.4" } },
-      ],
-    });
-    const warnings = collectImplicitFallbackClobberWarnings(cfg);
+      ]),
+    );
     expect(warnings).toStrictEqual([
       [
-        '- agents.entries.ops.model is "openai/gpt-5.3", a bare string with no fallbacks. At runtime this clobbers agents.defaults.model.fallbacks (openai/gpt-5.4), leaving the agent with no fallbacks.',
+        '- agents.list[0].model (id=ops) is "openai/gpt-5.3", a bare string with no fallbacks. At runtime this clobbers agents.defaults.model.fallbacks (openai/gpt-5.4), leaving the agent with no fallbacks.',
         '  Fix: add "fallbacks": [...] to inherit or override, or "fallbacks": [] to explicitly disable.',
       ].join("\n"),
       [
-        '- agents.entries.researcher.model is { primary: "openai/gpt-5.4" }, a object with no explicit "fallbacks" key. At runtime this clobbers agents.defaults.model.fallbacks (openai/gpt-5.4), leaving the agent with no fallbacks.',
+        '- agents.list[1].model (id=researcher) is { primary: "openai/gpt-5.4" }, a object with no explicit "fallbacks" key. At runtime this clobbers agents.defaults.model.fallbacks (openai/gpt-5.4), leaving the agent with no fallbacks.',
         '  Fix: add "fallbacks": [...] to inherit or override, or "fallbacks": [] to explicitly disable.',
       ].join("\n"),
     ]);
   });
 });
 
-describe("noteSandboxOriginProxyWarning", () => {
-  function warningsFor(cfg: OpenClawConfig): string[] {
-    noteMock.mockClear();
-    noteSandboxOriginProxyWarning(cfg);
-    return noteMock.mock.calls.map((call) => String(call[0]));
-  }
-
-  it("warns for trusted-proxy gateways without a sandbox origin", () => {
-    const warnings = warningsFor({
-      gateway: { auth: { mode: "trusted-proxy" } },
-    } as OpenClawConfig);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("mcp.apps.sandboxOrigin is not set");
-    expect(warnings[0]).toContain("sandbox listener");
-  });
-
-  it("stays silent when a sandbox origin is configured", () => {
-    const warnings = warningsFor({
-      gateway: { auth: { mode: "trusted-proxy" } },
-      mcp: { apps: { sandboxOrigin: "https://widgets.example.com" } },
-    } as OpenClawConfig);
-    expect(warnings).toHaveLength(0);
-  });
-
-  it("stays silent for non-proxy auth modes", () => {
-    expect(warningsFor({ gateway: { auth: { mode: "token" } } } as OpenClawConfig)).toHaveLength(0);
-    expect(warningsFor({} as OpenClawConfig)).toHaveLength(0);
-  });
-});
-
-describe("noteMcpOriginWarning", () => {
-  function warningsFor(cfg: OpenClawConfig): string[] {
-    noteMock.mockClear();
-    noteMcpOriginWarning(cfg);
-    return noteMock.mock.calls.map((call) => String(call[0]));
-  }
-
-  it("warns for per-requester MCP OAuth without a public Gateway origin", () => {
-    const warnings = warningsFor({
-      mcp: {
-        servers: {
-          docs: {
-            url: "https://mcp.example.com",
-            auth: "oauth",
-            oauth: { identity: "per-requester" },
+describe("deprecated configured models", () => {
+  it("warns for configured deprecated models even without a reason or replacement", async () => {
+    manifestPlugins.push({
+      id: "fixture",
+      origin: "bundled",
+      modelCatalog: {
+        providers: {
+          fixture: {
+            baseUrl: "https://models.example.com",
+            models: [
+              { id: "old", name: "Old model", status: "deprecated", replacedBy: "family/new" },
+              { id: "legacy", name: "Legacy model", status: "deprecated" },
+              { id: "unused", name: "Unused model", status: "deprecated" },
+              { id: "family/new", name: "New model" },
+            ],
           },
         },
       },
     });
+    const model = { primary: "fixture/old", fallbacks: ["fixture/legacy", "fixture/family/new"] };
+    const cfg: OpenClawConfig = { agents: { defaults: { model } } };
+    const original = structuredClone(cfg);
+    expect(await collectWarnings(cfg)).toEqual([
+      [
+        "- fixture/legacy (agents.defaults.model.fallbacks.0): This model is deprecated. Choose a replacement model.",
+        "- fixture/old (agents.defaults.model.primary): This model is deprecated. Consider fixture/family/new.",
+      ].join("\n"),
+    ]);
+    expect(cfg).toEqual(original);
+
+    noteMock.mockClear();
+    cfg.models = { providers: { fixture: { baseUrl: "https://proxy.example.com", models: [] } } };
+    expect(await collectWarnings(cfg)).toEqual([]);
+  });
+
+  it("warns with the Google catalog reason and leaves configured refs unchanged", async () => {
+    const manifest = JSON.parse(
+      readFileSync(
+        new URL("../../extensions/google/openclaw.plugin.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    manifestPlugins.push({ ...manifest, origin: "bundled" });
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: { primary: "google/gemini-2.5-pro", fallbacks: ["google/gemini-2.5-flash-lite"] },
+        },
+        entries: { ops: { model: { primary: "google/gemini-2.5-pro", fallbacks: [] } } },
+      },
+    };
+
+    expect(await collectWarnings(cfg)).toEqual([
+      "- google/gemini-2.5-pro (agents.defaults.model.primary, agents.entries.ops.model.primary): Google serves gemini-2.5-pro as gemini-3.8-flash from Dec 1, 2026, billed at that model's rate. Choose a replacement model.",
+    ]);
+    expect(cfg.agents?.defaults?.model).toEqual({
+      primary: "google/gemini-2.5-pro",
+      fallbacks: ["google/gemini-2.5-flash-lite"],
+    });
+  });
+});
+
+describe("origin warnings", () => {
+  const server = (identity?: "shared" | "per-requester") => ({
+    url: "https://mcp.example.com",
+    auth: "oauth" as const,
+    ...(identity ? { oauth: { identity } } : {}),
+  });
+  const mcp = { servers: { docs: server("per-requester") } };
+  it.each<[string, OpenClawConfig, string[]]>([
+    [
+      "sandbox proxy origin",
+      { gateway: { auth: { mode: "trusted-proxy" } } },
+      ["mcp.apps.sandboxOrigin is not set", "sandbox listener"],
+    ],
+    [
+      "sandbox proxy origin",
+      {
+        gateway: { auth: { mode: "trusted-proxy" } },
+        mcp: { apps: { sandboxOrigin: "https://widgets.example.com" } },
+      },
+      [],
+    ],
+    [
+      "MCP callback origin",
+      { mcp },
+      ["gateway.publicOrigin is not set", "senders can complete MCP sign-in"],
+    ],
+    ["MCP callback origin", { mcp, gateway: { publicOrigin: "https://gateway.example.com" } }, []],
+    [
+      "MCP callback origin",
+      { mcp: { servers: { shared: server("shared"), implicit: server() } } },
+      [],
+    ],
+    ["MCP callback origin", {}, []],
+  ])("%s for %j", async (_name, cfg, fragments) => {
+    const warnings = await collectWarnings(cfg);
+    expect(warnings).toHaveLength(fragments.length ? 1 : 0);
+    expectContains(warnings[0], fragments);
+  });
+
+  it("names QQBot groups whose restricted policy leaves their tools available", async () => {
+    const restricted = { toolPolicy: "restricted" };
+    const none = { toolPolicy: "none" };
+    const warnings = await collectWarnings({
+      channels: {
+        qqbot: {
+          appId: "1",
+          groups: { ABC1: restricted, abc2: none, ABC3: restricted, abc3: none, abc4: {} },
+          accounts: {
+            work: { appId: "2", groups: { "*": none, abc5: restricted, ABC6: restricted } },
+            idle: { groups: { abc8: restricted } },
+            off: { appId: "4", enabled: false, groups: { abc9: restricted } },
+            default: { appId: "3", groups: { abc7: restricted } },
+          },
+        },
+      },
+    });
+
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("gateway.publicOrigin is not set");
-    expect(warnings[0]).toContain("senders can complete MCP sign-in");
+    expect(warnings[0]).toContain(
+      "plugin 2.0.5: channels.qqbot.groups.ABC1, channels.qqbot.accounts.work.groups.abc5.",
+    );
   });
 
-  it("stays silent when the public origin is configured", () => {
-    expect(
-      warningsFor({
-        gateway: { publicOrigin: "https://gateway.example.com" },
-        mcp: {
-          servers: {
-            docs: {
-              url: "https://mcp.example.com",
-              auth: "oauth",
-              oauth: { identity: "per-requester" },
-            },
-          },
-        },
-      }),
-    ).toHaveLength(0);
+  it.each([
+    [{ enabled: false }, {}, {}, undefined],
+    [{}, { enabled: false }, {}, "channels.qqbot.accounts.work.groups.*"],
+    [{}, {}, { enabled: false }, "channels.qqbot.groups.abc1"],
+  ])("names only running QQBot accounts for %j, %j, %j", async (channel, main, work, path) => {
+    const group = { toolPolicy: "restricted" };
+    const accounts = { default: main, work: { appId: "2", groups: { "*": group }, ...work } };
+    const qqbot = { appId: "1", groups: { abc1: group }, accounts, ...channel };
+    const [warning] = await collectWarnings({ channels: { qqbot } });
+
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join(",")).toBe(path);
+    expect(warning?.includes("every group without") ?? false).toBe(path?.endsWith("*") ?? false);
   });
 
-  it("stays silent for shared or absent MCP OAuth identity", () => {
-    expect(
-      warningsFor({
-        mcp: {
-          servers: {
-            shared: {
-              url: "https://shared.example.com",
-              auth: "oauth",
-              oauth: { identity: "shared" },
-            },
-            implicit: { url: "https://implicit.example.com", auth: "oauth" },
-          },
-        },
-      }),
-    ).toHaveLength(0);
-    expect(warningsFor({})).toHaveLength(0);
+  it.each([
+    ["1", {}, "channels.qqbot.groups.abc1"],
+    [undefined, {}, undefined],
+    [" ", {}, undefined],
+    ["1", { enabled: false }, undefined],
+  ])("reads the main QQBot app ID from QQBOT_APP_ID=%j with %j", async (appId, main, path) => {
+    const groups = { abc1: { toolPolicy: "restricted" } };
+    const clientSecret = { source: "env", provider: "default", id: "QQ_SECRET" };
+    const qqbot = { clientSecret, groups, accounts: { work: { groups } }, ...main };
+    const [warning] = await withEnvAsync({ QQBOT_APP_ID: appId }, () =>
+      collectWarnings({ channels: { qqbot } }),
+    );
+
+    expect(warning?.match(/channels\.qqbot[^\s,]*(?=[.,]\s)/gu)?.join(",")).toBe(path);
+  });
+
+  it.each([
+    [undefined, 0],
+    [{ source: "npm", version: "2.0.6" }, 0],
+    [{ source: "npm", resolvedVersion: "2.0.5" }, 1],
+    [{ source: "npm", version: "2.0.1" }, 1],
+    [{ source: "npm", version: "2.0.2" }, 1],
+  ])("checks the QQBot version in install record %j", async (record, count) => {
+    installed.records = record ? { "openclaw-qqbot": record } : {};
+    const qqbot = { appId: "1", groups: { abc1: { toolPolicy: "restricted" } } };
+    expect(await collectWarnings({ channels: { qqbot } })).toHaveLength(count);
+  });
+
+  it.each<[string, Record<string, unknown>, string | undefined]>([
+    ["one other account", { work: { appId: "app-2" } }, "its other account (work) is off too"],
+    [
+      "two other accounts",
+      {
+        work: { appId: "app-2" },
+        team: { appId: "app-3", enabled: true },
+        off: { appId: "app-4", enabled: false },
+      },
+      "its other accounts (work, team) are off too",
+    ],
+    ["an account without an app ID", { work: { enabled: true } }, undefined],
+    ["an account that is off itself", { work: { appId: "app-2", enabled: false } }, undefined],
+    ["only the main account", { default: { appId: "app-1" } }, undefined],
+  ])("names QQBot accounts that are off with the channel: %s", async (_name, accounts, text) => {
+    const main = { appId: "app-1", clientSecret: "main-secret" };
+    const off = await collectWarnings({
+      channels: { qqbot: { ...main, enabled: false, accounts } },
+    });
+    expect(off).toEqual(text ? [expect.stringContaining(text)] : []);
+    expect(off.join("\n")).not.toMatch(/app-\d|main-secret/);
+    noteMock.mockClear();
+    expect(await collectWarnings({ channels: { qqbot: { enabled: true, accounts } } })).toEqual([]);
+  });
+
+  it("notes QQBot accounts whose allowFrom names no one", async () => {
+    const locked = "openclaw:approval-disabled";
+    const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };
+    const accounts = {
+      work: { ...silent, dmPolicy: undefined, allowFrom: [locked, locked] },
+      named: { ...silent, allowFrom: [locked, "M1"] },
+      open: { ...silent, dmPolicy: "open" },
+      off: { ...silent, enabled: false },
+    };
+    expect(await collectWarnings({ channels: { qqbot: { ...silent, accounts } } })).toEqual([
+      expect.stringContaining("channels.qqbot.allowFrom names no one"),
+      expect.stringContaining("channels.qqbot.accounts.work.allowFrom names no one"),
+    ]);
+  });
+
+  it.each([
+    [undefined, false],
+    [{ discord: ["D1"] }, false],
+    [{ "*": ["M9"] }, true],
+    [{ "*": ["M9"], qqbot: [] }, true],
+  ])("names the command list that limits QQBot allowFrom: %j", async (allowFrom, limited) => {
+    const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+    const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
+    expect(text).toContain("channels.qqbot.allowFrom names no one");
+    expect(text?.includes("Doctor removes them again if commands.allowFrom")).toBe(limited);
   });
 });

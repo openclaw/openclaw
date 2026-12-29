@@ -1,34 +1,33 @@
-// Imported by dispatch-from-config.test.ts to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
+import type { PluginHookReplyDispatchEvent } from "../../plugins/hook-types.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
+import { registerDurableBlockRoutingTests } from "./dispatch-from-config.durable-block.test-support.js";
 import {
-  acpMocks,
   askUserMocks,
   createDispatcher,
   emptyConfig,
   hookMocks,
   mocks,
-  replyMediaPathMocks,
   sessionStoreMocks,
   ttsMocks,
 } from "./dispatch-from-config.shared.test-harness.js";
 import {
-  automaticDirectReplyConfig,
   automaticGroupReplyConfig,
-  dispatchReplyFromConfig,
   setNoAbort,
   firstMockCall,
   firstToolResultPayload,
   firstRouteReplyCall,
   installThreadingTestPlugin,
-  requireBlockReplyHandler,
   requireToolResultHandler,
   globalBeforeAll0,
   describe0BeforeEach0,
-} from "./dispatch-from-config.test-harness.js";
+} from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
+import { createDispatchVerboseSession } from "./dispatch-from-config.verbose-session.test-support.js";
+import { withVerboseDefault } from "./get-reply-config.test-support.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
@@ -38,10 +37,38 @@ beforeAll(globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
+
+  function askUserPrompt(questionId: string): ReplyPayload {
+    return {
+      text: "Question for you: Where should this deploy?",
+      channelData: { askUser: { questionId } },
+    };
+  }
+
+  function promptResolver(payload: ReplyPayload) {
+    return async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      await requireToolResultHandler(opts?.onToolResult)(payload);
+      return undefined;
+    };
+  }
+
+  function toolSummaryResolver(text: string) {
+    return async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const onToolResult = requireToolResultHandler(opts?.onToolResult);
+      await onToolResult({ text });
+      return { text: "hi" } satisfies ReplyPayload;
+    };
+  }
+
+  const createWhatsAppGroupCtx = () =>
+    buildTestCtx({
+      ChatType: "group",
+      From: "whatsapp:group:123@g.us",
+      SessionKey: "agent:main:whatsapp:group:123@g.us",
+    });
 
   it("honors sendPolicy deny for recovered exec-event delivery channel", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "telegram" });
     sessionStoreMocks.currentEntry = {
       delivery: normalizeSessionDeliveryState({
@@ -67,24 +94,16 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = vi.fn(async () => ({ text: "hi" }) satisfies ReplyPayload);
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(result.queuedFinal).toBe(false);
-    const replyDispatchCall = firstMockCall(hookMocks.runner.runReplyDispatch, "reply dispatch") as
-      | [
-          {
-            originatingChannel?: unknown;
-            originatingTo?: unknown;
-            sendPolicy?: unknown;
-            shouldRouteToOriginating?: unknown;
-            suppressUserDelivery?: unknown;
-          },
-          unknown,
-        ]
-      | undefined;
+    const replyDispatchCall = firstMockCall(
+      hookMocks.runner.runReplyDispatch,
+      "reply dispatch",
+    ) as [PluginHookReplyDispatchEvent, unknown];
     expect(replyDispatchCall?.[0]?.sendPolicy).toBe("deny");
     expect(replyDispatchCall?.[0]?.suppressUserDelivery).toBe(true);
     expect(replyDispatchCall?.[0]?.shouldRouteToOriginating).toBe(true);
@@ -109,10 +128,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("uses Slack DM TransportThreadId when ReplyToId is the current message", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "slack" });
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "webchat",
@@ -130,18 +146,14 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
-    const routeCall = firstRouteReplyCall() as { threadId?: string | number } | undefined;
+    const routeCall = firstRouteReplyCall();
     expect(routeCall?.threadId).toBe("101.000");
   });
 
   it("does not resurrect a cleared route thread from origin metadata", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "mattermost" });
-    // Simulate the real store: lastThreadId and deliveryContext.threadId may be normalised from
-    // origin.threadId on read, but a non-thread session key must still route to channel root.
     sessionStoreMocks.currentEntry = {
       deliveryContext: {
         channel: "mattermost",
@@ -154,7 +166,6 @@ describe("dispatchReplyFromConfig", () => {
         threadId: "stale-root",
       },
     };
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "webchat",
@@ -168,39 +179,40 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
-    const routeCall = firstRouteReplyCall() as
-      | { channel?: string; to?: string; threadId?: string | number }
-      | undefined;
+    const routeCall = firstRouteReplyCall();
     expect(routeCall?.channel).toBe("mattermost");
     expect(routeCall?.to).toBe("channel:CHAN1");
     expect(routeCall?.threadId).toBeUndefined();
   });
 
   it("forces suppressTyping when routing to a different originating channel", async () => {
-    setNoAbort();
     installThreadingTestPlugin({ id: "telegram" });
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "slack",
+      Surface: "slack",
       OriginatingChannel: "telegram",
       OriginatingTo: "telegram:999",
     });
 
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, async (_ctx, opts) => {
       expect(opts?.suppressTyping).toBe(true);
       expect(opts?.typingPolicy).toBe("system_event");
       return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    });
+    expect(mocks.routeReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: "telegram",
+        to: "telegram:999",
+        payload: expect.objectContaining({ text: "hi" }),
+      }),
+    );
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
   });
 
   it("forces suppressTyping for internal webchat turns", async () => {
-    setNoAbort();
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "webchat",
@@ -209,63 +221,46 @@ describe("dispatchReplyFromConfig", () => {
       OriginatingTo: "session:abc",
     });
 
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, async (_ctx, opts) => {
       expect(opts?.suppressTyping).toBe(true);
       expect(opts?.typingPolicy).toBe("internal_webchat");
       return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-  });
-
-  it("routes when provider is webchat but surface carries originating channel metadata", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "telegram" });
-    const cfg = emptyConfig;
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "webchat",
-      Surface: "telegram",
-      OriginatingChannel: "telegram",
-      OriginatingTo: "telegram:999",
     });
-
-    const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-    const routeCall = firstRouteReplyCall() as { channel?: unknown; to?: unknown } | undefined;
-    expect(routeCall?.channel).toBe("telegram");
-    expect(routeCall?.to).toBe("telegram:999");
   });
 
-  it("routes Feishu replies when provider is webchat and origin metadata points to Feishu", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "feishu" });
-    const cfg = emptyConfig;
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "webchat",
-      Surface: "feishu",
-      OriginatingChannel: "feishu",
-      OriginatingTo: "ou_feishu_direct_123",
+  for (const [name, channel, to] of [
+    [
+      "routes when provider is webchat but surface carries originating channel metadata",
+      "telegram",
+      "telegram:999",
+    ],
+    [
+      "routes Feishu replies when provider is webchat and origin metadata points to Feishu",
+      "feishu",
+      "ou_feishu_direct_123",
+    ],
+  ] as const) {
+    it(name, async () => {
+      installThreadingTestPlugin({ id: channel });
+      const dispatcher = createDispatcher();
+      const ctx = buildTestCtx({
+        Provider: "webchat",
+        Surface: channel,
+        OriginatingChannel: channel,
+        OriginatingTo: to,
+      });
+
+      const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
+      await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
+
+      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      const routeCall = firstRouteReplyCall();
+      expect(routeCall?.channel).toBe(channel);
+      expect(routeCall?.to).toBe(to);
     });
-
-    const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-    const routeCall = firstRouteReplyCall() as { channel?: unknown; to?: unknown } | undefined;
-    expect(routeCall?.channel).toBe("feishu");
-    expect(routeCall?.to).toBe("ou_feishu_direct_123");
-  });
+  }
 
   it("does not route when provider already matches originating channel", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "telegram",
@@ -275,361 +270,15 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
   });
 
-  it("does not route external origin replies when current surface is internal webchat without explicit delivery", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "imessage" });
-    const cfg = emptyConfig;
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "webchat",
-      Surface: "webchat",
-      OriginatingChannel: "imessage",
-      OriginatingTo: "imessage:+15550001111",
-    });
-
-    const replyResolver = async (
-      _ctx: MsgContext,
-      _opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    expect(mocks.routeReply).not.toHaveBeenCalled();
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
-  });
-
-  it("never lets a durable block intent route a private webchat turn to an inherited external recipient", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "imessage" });
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "webchat",
-      Surface: "webchat",
-      OriginatingChannel: "imessage",
-      OriginatingTo: "imessage:+15550001111",
-    });
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-      await requireBlockReplyHandler(opts?.onBlockReply)(
-        { text: "Private dashboard update" },
-        { deliveryIntentId: "block-reply:v1:codex-app-server:thread-1:turn-1:private" },
-      );
-      return undefined;
-    };
-
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticDirectReplyConfig,
-      dispatcher,
-      replyResolver,
-    });
-
-    expect(mocks.routeReply).not.toHaveBeenCalled();
-    expect(dispatcher.sendBlockReply).toHaveBeenCalledWith({ text: "Private dashboard update" });
-  });
-
-  it("never lets a durable block intent deliver directly from a parent-owned background session", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "telegram" });
-    sessionStoreMocks.currentEntry = {
-      sessionId: "background-child",
-      spawnedBy: "agent:main:parent",
-    };
-    acpMocks.readAcpSessionEntry.mockReturnValue({
-      agentId: "main",
-      sessionKey: "agent:main:background-child",
-      entry: sessionStoreMocks.currentEntry,
-      acp: {
-        backend: "acpx",
-        agent: "fixture",
-        runtimeSessionName: "background-child",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: 1,
-      },
-    });
-    const dispatcher = createDispatcher();
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-      await requireBlockReplyHandler(opts?.onBlockReply)(
-        { text: "Private delegated progress" },
-        { deliveryIntentId: "block-reply:v1:codex-app-server:thread-1:turn-1:child" },
-      );
-      return undefined;
-    };
-
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
-        Provider: "telegram",
-        Surface: "telegram",
-        SessionKey: "agent:main:background-child",
-        OriginatingChannel: "telegram",
-        OriginatingTo: "telegram:999",
-      }),
-      cfg: automaticDirectReplyConfig,
-      dispatcher,
-      replyResolver,
-    });
-
-    expect(mocks.routeReply).not.toHaveBeenCalled();
-    expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
-  });
-
-  it("routes external origin replies for internal webchat turns when explicit delivery is set", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "imessage" });
-    const cfg = emptyConfig;
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "webchat",
-      Surface: "webchat",
-      OriginatingChannel: "imessage",
-      OriginatingTo: "imessage:+15550001111",
-      ExplicitDeliverRoute: true,
-    });
-
-    const replyResolver = async (
-      _ctx: MsgContext,
-      _opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-    const routeCall = firstRouteReplyCall() as
-      | { channel?: unknown; policyConversationType?: unknown; to?: unknown }
-      | undefined;
-    expect(routeCall?.channel).toBe("imessage");
-    expect(routeCall?.policyConversationType).toBe("direct");
-    expect(routeCall?.to).toBe("imessage:+15550001111");
-  });
-
-  it("passes a stable block delivery intent to routed durable delivery", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({ id: "telegram" });
-    const dispatcher = createDispatcher();
-    const deliveryIntentId = "block-reply:v1:codex-app-server:thread-1:turn-1:item-1";
-    const ctx = buildTestCtx({
-      Provider: "slack",
-      OriginatingChannel: "telegram",
-      OriginatingTo: "telegram:999",
-    });
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-      await requireBlockReplyHandler(opts?.onBlockReply)(
-        { text: "durable background update" },
-        { deliveryIntentId },
-      );
-      return undefined;
-    };
-
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticDirectReplyConfig,
-      dispatcher,
-      replyResolver,
-    });
-
-    expect(mocks.routeReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        payload: { text: "durable background update" },
-        replyKind: "block",
-        deliveryIntentId,
-      }),
-    );
-  });
-
-  it("keeps same-channel stable block delivery on the resolved source account", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    installThreadingTestPlugin({
-      id: "telegram",
-      defaultAccountId: "default",
-      resolveReplyToMode: ({ accountId }) => (accountId === "work" ? "off" : "all"),
-    });
-    sessionStoreMocks.currentEntry = { ttsAuto: "always" };
-    const dispatcher = createDispatcher();
-    const deliveryIntentId = "block-reply:v1:codex-app-server:thread-1:turn-1:item-same";
-    let releaseCustody!: () => void;
-    let markCustodyStarted!: () => void;
-    const custodyStarted = new Promise<void>((resolve) => {
-      markCustodyStarted = resolve;
-    });
-    const custodyGate = new Promise<void>((resolve) => {
-      releaseCustody = resolve;
-    });
-    mocks.routeReply.mockImplementationOnce(async () => {
-      markCustodyStarted();
-      await custodyGate;
-      return { ok: true, delivered: true, messageId: "durable" };
-    });
-    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
-      text: "durable background update",
-      mediaUrl: "https://example.com/block-tts.opus",
-      audioAsVoice: true,
-    });
-    const onBlockReplyQueued = vi.fn();
-    let blockSettled = false;
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-      const block = Promise.resolve(
-        requireBlockReplyHandler(opts?.onBlockReply)(
-          { text: "durable background update" },
-          { deliveryIntentId },
-        ),
-      ).then(() => {
-        blockSettled = true;
-      });
-      await vi.waitFor(() => expect(mocks.routeReply).toHaveBeenCalledOnce());
-      await custodyStarted;
-      expect(blockSettled).toBe(false);
-      expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
-      releaseCustody();
-      await block;
-      return undefined;
-    };
-
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
-        Provider: "telegram",
-        Surface: "telegram",
-        AccountId: "work",
-        OriginatingChannel: "telegram",
-        OriginatingTo: "telegram:999",
-      }),
-      cfg: automaticDirectReplyConfig,
-      dispatcher,
-      replyOptions: { onBlockReplyQueued },
-      replyResolver,
-    });
-
-    expect(mocks.routeReply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        payload: expect.objectContaining({
-          text: "durable background update",
-          mediaUrl: "https://example.com/block-tts.opus",
-          audioAsVoice: true,
-        }),
-        accountId: "work",
-        replyDelivery: { chatType: "direct", replyToMode: "off" },
-        replyKind: "block",
-        deliveryIntentId,
-      }),
-    );
-    expect(onBlockReplyQueued).toHaveBeenCalledOnce();
-  });
-
-  it("keeps same-channel blocks without a stable intent on the dispatcher", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    const dispatcher = createDispatcher();
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-      await requireBlockReplyHandler(opts?.onBlockReply)({ text: "ordinary block" });
-      return undefined;
-    };
-
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
-        Provider: "telegram",
-        Surface: "telegram",
-        OriginatingChannel: "telegram",
-        OriginatingTo: "telegram:999",
-      }),
-      cfg: automaticDirectReplyConfig,
-      dispatcher,
-      replyResolver,
-    });
-
-    expect(mocks.routeReply).not.toHaveBeenCalled();
-    expect(dispatcher.sendBlockReply).toHaveBeenCalledWith({ text: "ordinary block" });
-  });
-
-  it("rejects failed same-channel stable admission and retries the same intent", async () => {
-    setNoAbort();
-    const deliveryIntentId = "block-reply:v1:codex-app-server:thread-1:turn-1:item-retry";
-    mocks.routeReply
-      .mockReset()
-      .mockResolvedValueOnce({
-        ok: false,
-        delivered: false,
-        error: "durable queue unavailable",
-      })
-      .mockResolvedValueOnce({ ok: true, delivered: true, messageId: "retried" });
-    installThreadingTestPlugin({ id: "telegram" });
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "telegram",
-      Surface: "telegram",
-      OriginatingChannel: "telegram",
-      OriginatingTo: "telegram:999",
-    });
-    const dispatch = () =>
-      dispatchReplyFromConfig({
-        ctx,
-        cfg: automaticDirectReplyConfig,
-        dispatcher,
-        replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-          await requireBlockReplyHandler(opts?.onBlockReply)(
-            { text: "retry this update" },
-            { deliveryIntentId },
-          );
-          return undefined;
-        },
-      });
-
-    await expect(dispatch()).rejects.toThrow("durable queue unavailable");
-    await expect(dispatch()).resolves.toBeDefined();
-
-    expect(mocks.routeReply).toHaveBeenCalledTimes(2);
-    expect(mocks.routeReply.mock.calls.map(([call]) => call)).toEqual([
-      expect.objectContaining({ deliveryIntentId }),
-      expect.objectContaining({ deliveryIntentId }),
-    ]);
-    expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();
-  });
-
-  it("returns durable routed block failures to the producing runtime", async () => {
-    setNoAbort();
-    mocks.routeReply.mockReset().mockResolvedValue({
-      ok: false,
-      delivered: false,
-      error: "durable queue unavailable",
-    });
-    installThreadingTestPlugin({ id: "telegram" });
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "slack",
-      OriginatingChannel: "telegram",
-      OriginatingTo: "telegram:999",
-    });
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-      await requireBlockReplyHandler(opts?.onBlockReply)(
-        { text: "retry this update" },
-        { deliveryIntentId: "block-reply:v1:codex-app-server:thread-1:turn-1:item-2" },
-      );
-      return undefined;
-    };
-
-    await expect(
-      dispatchReplyFromConfig({
-        ctx,
-        cfg: automaticDirectReplyConfig,
-        dispatcher,
-        replyResolver,
-      }),
-    ).rejects.toThrow("durable queue unavailable");
-  });
+  registerDurableBlockRoutingTests();
 
   it("routes media-only tool results when summaries are suppressed", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     installThreadingTestPlugin({ id: "telegram" });
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
@@ -641,79 +290,44 @@ describe("dispatchReplyFromConfig", () => {
       OriginatingTo: "telegram:999",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, cfg, dispatcher, async (_ctx, opts) => {
       const onToolResult = requireToolResultHandler(opts?.onToolResult);
       await onToolResult({
         text: "NO_REPLY",
         mediaUrls: ["https://example.com/tts-routed.opus"],
       });
-      return undefined;
-    };
+      return { text: "The audio is ready." } satisfies ReplyPayload;
+    });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    const normalizerOptions = replyMediaPathMocks.createReplyMediaPathNormalizer.mock
-      .calls[0]?.[0] as { cfg?: unknown; messageProvider?: unknown } | undefined;
-    expect(normalizerOptions?.cfg).toBe(cfg);
-    expect(normalizerOptions?.messageProvider).toBe("telegram");
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-    expect(mocks.routeReply).toHaveBeenCalledTimes(1);
-    const routed = firstRouteReplyCall() as { payload?: ReplyPayload } | undefined;
-    expect(routed?.payload?.mediaUrls).toEqual(["https://example.com/tts-routed.opus"]);
-    expect(routed?.payload?.text).toBeUndefined();
+    expect(mocks.routeReply).toHaveBeenCalledTimes(2);
+    const [mediaReply, finalReply] = mocks.routeReply.mock.calls.map(([call]) => call.payload);
+    expect(mediaReply?.mediaUrls).toEqual(["https://example.com/tts-routed.opus"]);
+    expect(mediaReply?.text).toBeUndefined();
+    expect(finalReply?.text).toBe("The audio is ready.");
   });
 
   it("provides onToolResult in DM sessions", async () => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
-    const cfg = {
-      ...emptyConfig,
-      agents: { defaults: { verboseDefault: "on" } },
-    } satisfies OpenClawConfig;
+    const cfg = withVerboseDefault(emptyConfig);
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "telegram",
       ChatType: "direct",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      await onToolResult({ text: "tool output" });
-      return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, toolSummaryResolver("tool output"));
     expect(dispatcher.sendToolResult).toHaveBeenCalledWith({ text: "tool output" });
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
   });
 
   it("delivers ask_user prompts when verbose tool progress is disabled", async () => {
-    setNoAbort();
-    const payload = {
-      text: "Question for you: Where should this deploy?",
-      channelData: { askUser: { questionId: "question-owned-by-agent-runtime" } },
-    } satisfies ReplyPayload;
+    const payload = askUserPrompt("question-owned-by-agent-runtime");
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({ Provider: "telegram", ChatType: "direct" });
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      await requireToolResultHandler(opts?.onToolResult)(payload);
-      return undefined;
-    };
+    const replyResolver = promptResolver(payload);
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
     expect(dispatcher.sendToolResult).toHaveBeenCalledWith(payload);
     const toolDeliveryOrder =
       vi.mocked(dispatcher.sendToolResult).mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY;
@@ -753,20 +367,17 @@ describe("dispatchReplyFromConfig", () => {
           return candidate;
         },
       });
-      const payload = {
-        text: "Question for you: Where should this deploy?",
-        channelData: { askUser: { questionId: "question-not-delivered" } },
-      } satisfies ReplyPayload;
+      const payload = askUserPrompt("question-not-delivered");
 
-      const dispatch = dispatchReplyFromConfig({
-        ctx: buildTestCtx({ Provider: "telegram", ChatType: "direct" }),
-        cfg: emptyConfig,
+      const dispatch = dispatchTestReply(
+        buildTestCtx({ Provider: "telegram", ChatType: "direct" }),
+        emptyConfig,
         dispatcher,
-        replyResolver: async (_ctx, opts) => {
+        async (_ctx, opts) => {
           await requireToolResultHandler(opts?.onToolResult)(payload);
           return { text: "done" };
         },
-      });
+      );
 
       if (expectedOutcome) {
         const error = await dispatch.catch((caught: unknown) => caught);
@@ -783,13 +394,9 @@ describe("dispatchReplyFromConfig", () => {
   );
 
   it("rejects ask_user prompts not delivered to the originating channel", async () => {
-    setNoAbort();
     installThreadingTestPlugin({ id: "telegram" });
     mocks.routeReply.mockResolvedValue({ ok: false, delivered: false, error: "not delivered" });
-    const payload = {
-      text: "Question for you: Where should this deploy?",
-      channelData: { askUser: { questionId: "question-not-routed" } },
-    } satisfies ReplyPayload;
+    const payload = askUserPrompt("question-not-routed");
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "webchat",
@@ -797,87 +404,29 @@ describe("dispatchReplyFromConfig", () => {
       OriginatingChannel: "telegram",
       OriginatingTo: "telegram:999",
     });
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      await requireToolResultHandler(opts?.onToolResult)(payload);
-      return undefined;
-    };
+    const replyResolver = promptResolver(payload);
 
-    await expect(
-      dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver }),
-    ).rejects.toThrow();
+    await expect(dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver)).rejects.toThrow();
   });
 
   it("rejects ask_user prompts declined by the dispatcher", async () => {
-    setNoAbort();
-    const payload = {
-      text: "Question for you: Where should this deploy?",
-      channelData: { askUser: { questionId: "question-not-admitted" } },
-    } satisfies ReplyPayload;
+    const payload = askUserPrompt("question-not-admitted");
     const dispatcher = createDispatcher();
     vi.mocked(dispatcher.sendToolResult).mockReturnValue(false);
     const ctx = buildTestCtx({ Provider: "telegram", ChatType: "direct" });
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      await requireToolResultHandler(opts?.onToolResult)(payload);
-      return undefined;
-    };
+    const replyResolver = promptResolver(payload);
 
-    await expect(
-      dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver }),
-    ).rejects.toThrow();
-  });
-
-  it("delivers approval-unavailable notices when verbose tool progress is disabled", async () => {
-    setNoAbort();
-    const payload = {
-      text: "Exec approval is unavailable.",
-      channelData: {
-        execApprovalUnavailable: { reason: "no-approval-route" },
-      },
-    } satisfies ReplyPayload;
-    const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({ Provider: "telegram", ChatType: "direct" });
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      await requireToolResultHandler(opts?.onToolResult)(payload);
-      return undefined;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
-
-    expect(dispatcher.sendToolResult).toHaveBeenCalledWith(payload);
-    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    await expect(dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver)).rejects.toThrow();
   });
 
   it("drops ask_user prompts that terminalize before dispatcher delivery", async () => {
-    setNoAbort();
     askUserMocks.isAskUserPromptPending.mockResolvedValue(false);
-    const payload = {
-      text: "Question for you: Where should this deploy?",
-      channelData: { askUser: { questionId: "question-terminal-before-delivery" } },
-    } satisfies ReplyPayload;
+    const payload = askUserPrompt("question-terminal-before-delivery");
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({ Provider: "telegram", ChatType: "direct" });
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      await requireToolResultHandler(opts?.onToolResult)(payload);
-      return undefined;
-    };
+    const replyResolver = promptResolver(payload);
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     expect(askUserMocks.isAskUserPromptPending).toHaveBeenCalledWith(
       "question-terminal-before-delivery",
@@ -886,26 +435,18 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not synthesize hidden text-only tool summaries into TTS media", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeToolAudio = true;
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "telegram",
       ChatType: "direct",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, async (_ctx, opts) => {
       const onToolResult = requireToolResultHandler(opts?.onToolResult);
       await onToolResult({ text: "tool output" });
       return { text: "done" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    });
 
     expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
       expect.objectContaining({ kind: "tool" }),
@@ -915,8 +456,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("suppresses late text-only tool results after final delivery starts", async () => {
-    setNoAbort();
-    const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "discord",
@@ -926,16 +465,10 @@ describe("dispatchReplyFromConfig", () => {
     });
     let lateToolResult: NonNullable<GetReplyOptions["onToolResult"]> | undefined;
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, async (_ctx, opts) => {
       lateToolResult = requireToolResultHandler(opts?.onToolResult);
       return { text: "done" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    });
     await lateToolResult?.({ text: "failed command output", isError: true });
 
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text: "done" });
@@ -943,7 +476,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("suppresses group tool summaries but still forwards tool media", async () => {
-    setNoAbort();
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -951,11 +483,7 @@ describe("dispatchReplyFromConfig", () => {
       ChatType: "group",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const onToolResult = requireToolResultHandler(opts?.onToolResult);
       await onToolResult({ text: "🔧 exec: ls" });
       await onToolResult({
@@ -965,12 +493,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: false },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: false,
     });
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
@@ -981,59 +505,31 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps group tool summaries suppressed when the channel omits the quiet-default flag", async () => {
-    setNoAbort();
-    const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      await onToolResult({ text: "🔧 exec: ls" });
-      return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(
+      ctx,
+      automaticGroupReplyConfig,
+      dispatcher,
+      toolSummaryResolver("🔧 exec: ls"),
+    );
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
   });
 
   it("allows group tool summaries when session verbose is enabled without a channel quiet-default flag", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
-    const cfg = automaticGroupReplyConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      await onToolResult({ text: "🔧 exec: ls" });
-      return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(
+      ctx,
+      automaticGroupReplyConfig,
+      dispatcher,
+      toolSummaryResolver("🔧 exec: ls"),
+    );
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
     expect(firstToolResultPayload(dispatcher)?.text).toBe("🔧 exec: ls");
@@ -1041,15 +537,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("allows group tool summaries when the agent verbose default is enabled", async () => {
-    setNoAbort();
-    const cfg = {
-      ...automaticGroupReplyConfig,
-      agents: {
-        defaults: {
-          verboseDefault: "on",
-        },
-      },
-    } as const satisfies OpenClawConfig;
+    const cfg = withVerboseDefault(automaticGroupReplyConfig);
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "matrix",
@@ -1058,17 +546,7 @@ describe("dispatchReplyFromConfig", () => {
       From: "matrix:group:!room:example.org",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      await onToolResult({ text: "🔧 exec: pwd" });
-      return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, toolSummaryResolver("🔧 exec: pwd"));
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
     expect(firstToolResultPayload(dispatcher)?.text).toBe("🔧 exec: pwd");
@@ -1076,43 +554,17 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps group tool summaries suppressed when session verbose is disabled", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "off",
-    };
-    const cfg = {
-      ...automaticGroupReplyConfig,
-      agents: {
-        defaults: {
-          verboseDefault: "on",
-        },
-      },
-    } as const satisfies OpenClawConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "off" };
+    const cfg = withVerboseDefault(automaticGroupReplyConfig);
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
       ChatType: "group",
       From: "whatsapp:group:456@g.us",
       SessionKey: "agent:main:whatsapp:group:456@g.us",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
-      const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      await onToolResult({ text: "🔧 exec: date" });
-      return { text: "hi" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, toolSummaryResolver("🔧 exec: date"), {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -1120,39 +572,25 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("allows group tool summaries when verbose is enabled during the run", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "off",
-    };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
+    const sessionKey = "agent:main:whatsapp:group:789@g.us";
     const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
       ChatType: "group",
       From: "whatsapp:group:789@g.us",
-      SessionKey: "agent:main:whatsapp:group:789@g.us",
+      SessionKey: sessionKey,
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await using session = await createDispatchVerboseSession(sessionKey, "off");
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      sessionStoreMocks.currentEntry = {
-        verboseLevel: "on",
-      };
+      session.writeLevel("on");
       await onToolResult({ text: "🔧 exec: whoami" });
       return { text: "hi" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
@@ -1161,38 +599,24 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("hides failed tool progress when verbose is disabled during the run", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
+    const sessionKey = "agent:main:whatsapp:group:789@g.us";
     const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
       ChatType: "group",
       From: "whatsapp:group:789@g.us",
-      SessionKey: "agent:main:whatsapp:group:789@g.us",
+      SessionKey: sessionKey,
     });
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await using session = await createDispatchVerboseSession(sessionKey, "on");
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       const onToolResult = requireToolResultHandler(opts?.onToolResult);
-      sessionStoreMocks.currentEntry = {
-        verboseLevel: "off",
-      };
+      session.writeLevel("off");
       await onToolResult({ text: "🔧 exec: failed", isError: true });
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -1200,10 +624,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards channel-owned group progress callbacks while verbose is off", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "off",
-    };
+    sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -1223,11 +644,7 @@ describe("dispatchReplyFromConfig", () => {
     const onCompactionEnd = vi.fn();
     const onToolResult = vi.fn();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       await opts?.onToolStart?.({ name: "exec", phase: "start" });
       await opts?.onItemEvent?.({ itemId: "1", kind: "tool", progressText: "running exec" });
       await opts?.onPlanUpdate?.({
@@ -1243,23 +660,17 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        suppressDefaultToolProgressMessages: true,
-        onToolStart,
-        onItemEvent,
-        onPlanUpdate,
-        onApprovalEvent,
-        onCommandOutput,
-        onPatchSummary,
-        onCompactionStart,
-        onCompactionEnd,
-        onToolResult,
-      },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
+      onToolStart,
+      onItemEvent,
+      onPlanUpdate,
+      onApprovalEvent,
+      onCommandOutput,
+      onPatchSummary,
+      onCompactionStart,
+      onCompactionEnd,
+      onToolResult,
     });
 
     expect(onToolStart).toHaveBeenCalledWith({ name: "exec", phase: "start" });
@@ -1291,10 +702,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("forwards only opted-in tool lifecycle feedback while verbose is off", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "off",
-    };
+    sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "discord",
@@ -1307,11 +715,7 @@ describe("dispatchReplyFromConfig", () => {
     const onCompactionStart = vi.fn();
     const onCompactionEnd = vi.fn();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       await opts?.onToolStart?.({ name: "exec", phase: "start" });
       await opts?.onItemEvent?.({ itemId: "1", kind: "tool", progressText: "running exec" });
       await opts?.onCommandOutput?.({ phase: "end", name: "exec", status: "ok", exitCode: 0 });
@@ -1320,19 +724,13 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticGroupReplyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        allowToolLifecycleWhenProgressHidden: true,
-        onToolStart,
-        onItemEvent,
-        onCommandOutput,
-        onCompactionStart,
-        onCompactionEnd,
-      },
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, replyResolver, {
+      allowToolLifecycleWhenProgressHidden: true,
+      onToolStart,
+      onItemEvent,
+      onCommandOutput,
+      onCompactionStart,
+      onCompactionEnd,
     });
 
     expect(onToolStart).toHaveBeenCalledWith({ name: "exec", phase: "start" });
@@ -1344,10 +742,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not forward compaction lifecycle feedback while verbose is off by default", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "off",
-    };
+    sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "discord",
@@ -1357,25 +752,15 @@ describe("dispatchReplyFromConfig", () => {
     const onCompactionStart = vi.fn();
     const onCompactionEnd = vi.fn();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       await opts?.onCompactionStart?.();
       await opts?.onCompactionEnd?.();
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticGroupReplyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        onCompactionStart,
-        onCompactionEnd,
-      },
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, replyResolver, {
+      onCompactionStart,
+      onCompactionEnd,
     });
 
     expect(onCompactionStart).not.toHaveBeenCalled();
@@ -1384,26 +769,12 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers verbose inter-tool commentary as standalone progress messages before the tool summary", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
-    const cfg = automaticGroupReplyConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
     let commentaryEnabled: boolean | undefined;
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, async (_ctx, opts) => {
       commentaryEnabled = opts?.commentaryProgressEnabled;
       await opts?.onItemEvent?.({
         itemId: "c1",
@@ -1413,27 +784,18 @@ describe("dispatchReplyFromConfig", () => {
       const onToolResult = requireToolResultHandler(opts?.onToolResult);
       await onToolResult({ text: "🔧 exec: ls" });
       return { text: "done" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    });
 
     expect(commentaryEnabled).toBe(true);
-    const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
+    const sendToolResult = vi.mocked(dispatcher.sendToolResult);
     expect(sendToolResult).toHaveBeenCalledTimes(2);
-    expect((sendToolResult.mock.calls[0]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "💬 checking the config first",
-    );
-    expect((sendToolResult.mock.calls[1]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "🔧 exec: ls",
-    );
+    expect(sendToolResult.mock.calls[0]?.[0]?.text).toBe("💬 checking the config first");
+    expect(sendToolResult.mock.calls[1]?.[0]?.text).toBe("🔧 exec: ls");
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
   });
 
   it("starts a preamble item before a later partial callback", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
     const callbackOrder: string[] = [];
     const replyResolver = async (
@@ -1449,12 +811,12 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" };
     };
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "whatsapp" }),
-      cfg: automaticGroupReplyConfig,
+    await dispatchTestReply(
+      buildTestCtx({ Provider: "whatsapp" }),
+      automaticGroupReplyConfig,
       dispatcher,
       replyResolver,
-      replyOptions: {
+      {
         preserveProgressCallbackStartOrder: true,
         suppressDefaultToolProgressMessages: true,
         onItemEvent: () => {
@@ -1464,47 +826,29 @@ describe("dispatchReplyFromConfig", () => {
           callbackOrder.push("partial");
         },
       },
-    });
+    );
 
     expect(callbackOrder).toEqual(["item", "partial"]);
   });
 
   it("flushes trailing verbose commentary before the final reply", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
-    const cfg = automaticGroupReplyConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, async (_ctx, opts) => {
       await opts?.onItemEvent?.({
         itemId: "c1",
         kind: "preamble",
         progressText: "wrapping up",
       });
       return { text: "done" } satisfies ReplyPayload;
-    };
+    });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
-    const sendFinalReply = dispatcher.sendFinalReply as ReturnType<typeof vi.fn>;
+    const sendToolResult = vi.mocked(dispatcher.sendToolResult);
+    const sendFinalReply = vi.mocked(dispatcher.sendFinalReply);
     expect(sendToolResult).toHaveBeenCalledTimes(1);
-    expect((sendToolResult.mock.calls[0]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "💬 wrapping up",
-    );
+    expect(sendToolResult.mock.calls[0]?.[0]?.text).toBe("💬 wrapping up");
     expect(sendFinalReply).toHaveBeenCalledTimes(1);
     expect(sendToolResult.mock.invocationCallOrder[0]).toBeLessThan(
       sendFinalReply.mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY,
@@ -1512,25 +856,11 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("collapses snapshot updates for one commentary item into a single message", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
-    const cfg = automaticGroupReplyConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, async (_ctx, opts) => {
       await opts?.onItemEvent?.({ itemId: "c1", kind: "preamble", progressText: "drafting" });
       await opts?.onItemEvent?.({
         itemId: "c1",
@@ -1538,22 +868,15 @@ describe("dispatchReplyFromConfig", () => {
         progressText: "drafting a refined plan",
       });
       return { text: "done" } satisfies ReplyPayload;
-    };
+    });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
+    const sendToolResult = vi.mocked(dispatcher.sendToolResult);
     expect(sendToolResult).toHaveBeenCalledTimes(1);
-    expect((sendToolResult.mock.calls[0]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "💬 drafting a refined plan",
-    );
+    expect(sendToolResult.mock.calls[0]?.[0]?.text).toBe("💬 drafting a refined plan");
   });
 
   it("deduplicates identical commentary when producer item ids change", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -1564,11 +887,7 @@ describe("dispatchReplyFromConfig", () => {
       SessionKey: "agent:main:main",
     });
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, cfg, dispatcher, async (_ctx, opts) => {
       await opts?.onItemEvent?.({
         itemId: "commentary-stream",
         kind: "preamble",
@@ -1581,90 +900,47 @@ describe("dispatchReplyFromConfig", () => {
       });
       await opts?.onToolStart?.({ name: "exec", phase: "start" });
       return { text: "done" } satisfies ReplyPayload;
-    };
+    });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
+    const sendToolResult = vi.mocked(dispatcher.sendToolResult);
     expect(sendToolResult).toHaveBeenCalledTimes(1);
-    expect((sendToolResult.mock.calls[0]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "💬 Checking the current state.",
-    );
+    expect(sendToolResult.mock.calls[0]?.[0]?.text).toBe("💬 Checking the current state.");
   });
 
   it("flushes the previous commentary block when a new item starts", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
-    const cfg = automaticGroupReplyConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, async (_ctx, opts) => {
       await opts?.onItemEvent?.({ itemId: "c1", kind: "preamble", progressText: "first block" });
       await opts?.onItemEvent?.({ itemId: "c2", kind: "preamble", progressText: "second block" });
       return { text: "done" } satisfies ReplyPayload;
-    };
+    });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
-
-    const sendToolResult = dispatcher.sendToolResult as ReturnType<typeof vi.fn>;
+    const sendToolResult = vi.mocked(dispatcher.sendToolResult);
     expect(sendToolResult).toHaveBeenCalledTimes(2);
-    expect((sendToolResult.mock.calls[0]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "💬 first block",
-    );
-    expect((sendToolResult.mock.calls[1]?.[0] as ReplyPayload | undefined)?.text).toBe(
-      "💬 second block",
-    );
+    expect(sendToolResult.mock.calls[0]?.[0]?.text).toBe("💬 first block");
+    expect(sendToolResult.mock.calls[1]?.[0]?.text).toBe("💬 second block");
   });
 
   it("drops retracted commentary that has not been delivered", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "on",
-    };
-    const cfg = automaticGroupReplyConfig;
+    sessionStoreMocks.currentEntry = { verboseLevel: "on" };
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-      ChatType: "group",
-      From: "whatsapp:group:123@g.us",
-      SessionKey: "agent:main:whatsapp:group:123@g.us",
-    });
+    const ctx = createWhatsAppGroupCtx();
 
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    await dispatchTestReply(ctx, automaticGroupReplyConfig, dispatcher, async (_ctx, opts) => {
       await opts?.onItemEvent?.({ itemId: "c1", kind: "preamble", progressText: "scratch that" });
       await opts?.onItemEvent?.({ itemId: "c1", kind: "preamble", progressText: "" });
       return { text: "done" } satisfies ReplyPayload;
-    };
-
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    });
 
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
   });
 
   it("keeps commentary out of standalone progress while verbose is off", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      verboseLevel: "off",
-    };
+    sessionStoreMocks.currentEntry = { verboseLevel: "off" };
     const cfg = automaticGroupReplyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -1677,11 +953,7 @@ describe("dispatchReplyFromConfig", () => {
     const onItemEvent = vi.fn();
 
     let commentaryEnabled: boolean | undefined = false;
-    const replyResolver = async (
-      _ctx: MsgContext,
-      opts?: GetReplyOptions,
-      _cfg?: OpenClawConfig,
-    ) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       commentaryEnabled = opts?.commentaryProgressEnabled;
       await opts?.onItemEvent?.({
         itemId: "c1",
@@ -1691,12 +963,9 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true, onItemEvent },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
+      onItemEvent,
     });
 
     expect(commentaryEnabled).toBeUndefined();
@@ -1708,4 +977,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

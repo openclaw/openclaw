@@ -8,198 +8,459 @@ read_when:
 title: "Managed worktrees"
 ---
 
-Managed worktrees give an agent task its own git branch and checkout without placing temporary directories inside the source repository. OpenClaw records them in the shared state database and snapshots their tracked and non-ignored untracked contents before removal.
+A managed worktree gives an agent task its own git branch and checkout, separate from your repository. Before OpenClaw removes one, it saves a snapshot of your changes. If the snapshot fails, it keeps the checkout. Ignored files are not in the snapshot unless you [list them](#provision-ignored-files).
+
+Projects that OpenClaw cloned always use managed worktrees for new sessions. For your own folders and agent workspaces, you can choose **Current checkout** instead.
+
+## Temporary files
+
+Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save needed files elsewhere.
+
+If a command fails with `AF_UNIX path too long`, use a shorter workspace path or temp directory.
+
+## Start a session in a worktree
+
+In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. Name it and enter any branch or commit. Suggestions come from local refs, without fetching.
+
+The chat can start before the checkout is ready; tools that need the files wait for it. If preparation fails, the turn ends with a retryable error. If the model started from an existing sandbox copy, only those tools fail.
+
+## Existing folders on devices
+
+A paired session host can also run a session directly in an absolute folder on that device. OpenClaw does not clone, snapshot, or remove that folder. For an isolated workspace, choose **New workspace** or a repository source. See [session hosting](/nodes/session-hosting#work-in-an-existing-device-folder).
+
+## Sandboxed sessions
+
+Docker and Podman project sessions work in a private Git checkout. Accepted changes go back to the managed worktree. Included ignored files are not copied in.
+
+On Btrfs, APFS, and ReFS, projects with a committed `pnpm-lock.yaml` can reuse installed dependencies. These can be older than the lockfile until the agent reinstalls. `worktreeAcceleration: false` turns this off.
+
+To bring in changes from the base branch, the agent uses the `github_publish` action `refresh_base`. If there are conflicts, it resolves them, then repeats the action with `conflictsResolved: true` and the returned `baseCommit`. Sessions that run directly on the host merge with git instead. See [Workspace access](/gateway/sandboxing/workspace-access#managed-project-workspaces).
+
+<Warning>
+You cannot open this data with a build older than [shared-state schema 35](/reference/database-schemas/state-schema-history#state-schema-35). To downgrade, you need the backup from before the upgrade and its matching build.
+</Warning>
 
 ## Choose where worktrees are stored
 
-By default, OpenClaw stores managed checkouts under `<openclaw-state-dir>/worktrees`. Set the global `worktreeRoot` option in `openclaw.json` to use another folder or disk:
+Three global options in `openclaw.json` control managed worktrees. There are no per-agent overrides.
+
+| Key                    | Default                          | Meaning                                                                      |
+| ---------------------- | -------------------------------- | ---------------------------------------------------------------------------- |
+| `worktreeRoot`         | `<openclaw-state-dir>/worktrees` | Folder for new checkouts.                                                    |
+| `worktreeMaxCount`     | `4096`                           | Limit on live and pending worktrees across the state directory.              |
+| `worktreeAcceleration` | `true`                           | Use filesystem cloning when supported. `false` uses Git checkout and copies. |
 
 ```json5
 {
   worktreeRoot: "/mnt/workspaces/openclaw-worktrees",
+  worktreeMaxCount: 8192,
 }
 ```
 
-Use an absolute path on the Gateway host, `~` for the Gateway user's home directory, or a path beginning with `~/` for a folder inside it. Relative paths are rejected. The Gateway user must be able to create and write to the directory.
+`worktreeRoot` must be an absolute path on the Gateway host, `~`, or start with `~/`, and the Gateway user must be able to write there. It affects new worktrees only, so keep the old folder available for existing ones.
 
-This setting applies to all managed worktrees, including session, manual, and Workboard worktrees; there is no per-agent override. It changes checkout storage only. The shared state database, snapshots of provisioned ignored files, allocation limits, and cleanup lifecycle remain associated with the same OpenClaw state directory.
+See [Configuration reference](/gateway/config-runtime#worktreeroot).
 
-Changing `worktreeRoot` affects new allocations. Existing registered worktrees keep their recorded paths for reuse and cleanup, and removed worktrees restore to their original paths. OpenClaw does not move existing checkouts or snapshots when this setting changes. Keep their original storage available until those worktrees are no longer needed.
+## Capacity and eviction
 
-Outside the default state-owned worktree directory, cleanup acts only on registered worktrees and acceleration templates. It leaves unrelated, unregistered folders in your custom location alone.
+At the `worktreeMaxCount` limit, OpenClaw removes idle worktrees: first branches merged into the default branch, then squash-landed ones, then the least recently used.
 
-See [Configuration reference](/gateway/config-runtime#worktreeroot) for the option's default and scope.
+- This can include worktrees you made with `openclaw worktrees create`. OpenClaw never removes worktrees you made directly with Git. Each removed worktree gets a snapshot first. Commit or back up work you need.
+- Worktrees with active runs are never removed. If nothing can be removed, creation fails. Wait for runs to finish, or raise [`worktreeMaxCount`](/gateway/config-runtime#worktreemaxcount).
+- Lowering the setting removes existing worktrees.
+
+A create request can wait up to 30 minutes for a free slot or a busy project. You can cancel it. If it fails, the error shows which commands to run.
 
 ## Filesystem acceleration
 
-OpenClaw automatically uses filesystem acceleration for new managed worktrees when supported. The initial backend uses Btrfs snapshots on Linux. It requires the `btrfs` command and a writable Btrfs destination; OpenClaw keeps the template on the same filesystem as the new checkout. The source repository itself does not need to be a Btrfs subvolume. Git configurations with checkout filters, sparse checkout, per-worktree configuration, or external attributes use normal Git checkout.
+New managed worktrees use filesystem cloning when supported:
 
-To opt out, set:
+| Platform | Backend                                                      |
+| -------- | ------------------------------------------------------------ |
+| Linux    | Btrfs snapshots (no `btrfs` command needed) or XFS reflinks. |
+| macOS    | APFS directory clones, including under Rosetta.              |
+| Windows  | ReFS block clones, including Dev Drive volumes.              |
 
-```json5
-{
-  worktreeAcceleration: false,
-}
+Other filesystems (such as NTFS, ext4, and HFS+) use normal Git checkout, as do sparse checkouts and files that use Git filters such as Git LFS. The source repository can be on another filesystem.
+
+To turn it off, set `worktreeAcceleration: false`, `FS_SAFE_NATIVE_MODE=off`, or `OPENCLAW_FS_SAFE_NATIVE_MODE=off`.
+
+- **Windows:** point `worktreeRoot` at a ReFS volume, such as `D:\worktrees`. You do not need administrator access. ReFS can be slower than Git for many small files.
+- **macOS:** folders with inherited ACLs use normal Git checkout.
+
+Allow space for one more copy of the tracked files, or two on Btrfs.
+
+## Repository source profiles
+
+Worktrees contain full source by default. A repository can define sparse profiles for **new** worktrees:
+
+```bash
+openclaw worktrees create /path/to/repo --name gateway-task --source-profile gateway
+openclaw worktrees create /path/to/repo --name combined-task --source-profile gateway --source-profile tooling
 ```
 
-Omitting the option or setting it to `true` enables automatic selection. Setting it to `false` uses normal Git checkout and file copying for new worktrees. Existing worktrees keep their contents and lifecycle. APFS, NTFS, and other unsupported filesystems use the normal Git path today; filesystem backends can be added without changing this option.
+Commit each profile as `.openclaw/worktree-profiles/<name>`, a plain UTF-8 file with one tracked repository-relative directory per line. Comments, globs, absolute paths, and parent traversal are not allowed. Names use up to 64 lowercase letters, digits, and hyphens, and start with a letter or digit. Repeated profiles combine, and root files are always included.
 
-OpenClaw maintains one reusable source-only template per repository and destination root. It rebuilds the template when the requested commit or checkout policy changes, and cleanup retires templates unused for seven days. Git continues to own worktree registration, indexes, and branches; the filesystem backend supplies the shared file contents.
+`--source-profile` selects source only. The global `--profile` still selects runtime state:
 
-If template cleanup cannot acquire its allocation lease or read its cache, OpenClaw logs a warning and continues ordinary worktree and snapshot cleanup. A later cleanup pass retries template retirement.
+```bash
+openclaw --profile work worktrees create /path/to/repo --name task --source-profile gateway
+```
 
-Templates contain checked-out source only. `.worktreeinclude` provisioning and `.openclaw/worktree-setup.sh` still run separately for each new worktree, under their existing permissions. Dependencies and setup output are not shared through the template. Copy-on-write snapshots share source storage until files change; their actual savings depend on the repository and subsequent writes.
+Expand to full source before native work, whole-repository checks, or PR gates:
+
+```bash
+git -C /path/to/worktree sparse-checkout disable
+```
+
+If sparse checkout fails, the partial checkout is kept. Inspect it and use a new name.
 
 ## Layout and names
 
-Each worktree lives at:
+Each worktree lives at `<worktreeRoot>/<repo-fingerprint>/<name>` on branch `openclaw/<name>`. A name you supply must match `[a-z0-9][a-z0-9-]{0,63}`, and reuses or restores an existing record with that name. Otherwise OpenClaw generates one such as `brisk-lobster-3f9a1c`.
 
-```text
-<worktreeRoot>/<repo-fingerprint>/<name>
-```
+The base ref sets the start point:
 
-The repository fingerprint is the first 16 hexadecimal characters of a SHA-256 hash over the canonical git common directory and origin URL. A supplied name must match `[a-z0-9][a-z0-9-]{0,63}`. Without a name, OpenClaw generates a readable crustacean-themed name such as `brisk-lobster`. Inferred names already occupied by any registered worktree (including the caller's own removed checkout), local branch, or unmanaged path get a numeric suffix such as `brisk-lobster-2`; only a supplied name reuses or restores the caller's existing record.
+| Base ref                                            | Start point                                                                                                                                           |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| None, with `origin`                                 | Fetched remote default branch, even when the source template is older. On fetch failure, the last-fetched default with a warning. Never local `HEAD`. |
+| None, no `origin`                                   | Primary checkout's current `HEAD`, even detached. Logs `local HEAD (no origin remote)`.                                                               |
+| `origin/<default>`, `refs/remotes/origin/<default>` | Fetched `origin/<default>` tip.                                                                                                                       |
+| Bare `<default>` such as `main`                     | Fetched `origin/<default>`, unless the local branch has commits `origin` lacks.                                                                       |
+| `refs/heads/<default>` or any other ref             | That exact commit. It must resolve; OpenClaw never substitutes another base.                                                                          |
 
-OpenClaw creates branch `openclaw/<name>` at the requested base ref. Without a base ref, it fetches `origin`, uses the remote default branch when available, and falls back to local `HEAD` when the repository is offline or has no usable remote.
-
-Each `git worktree add` checkout during creation or snapshot restore has a five-minute timeout, including a creation retry from local `HEAD`. Fetching missing objects for the size estimate uses the same five-minute budget. Other managed-worktree Git commands keep their two-minute timeout. The separate `.openclaw/worktree-setup.sh` step also keeps its own two-minute timeout.
+If no remote default is available, repair `origin` or pass a base ref. A base commit older than seven days gives a warning. If your main checkout is clean, on the default branch, and only behind the remote, OpenClaw fast-forwards it. It leaves other checkouts alone.
 
 ## Capacity and disk space
 
-OpenClaw uses 100 live managed worktrees per state directory as a cleanup target, not an admission cap. Count alone never blocks creation or snapshot restore; available disk space still bounds new allocations. Creation never evicts another session to make room. Manual and protected worktrees can keep the total above the cleanup target.
+Before it creates a worktree, OpenClaw checks for free space:
 
-Before allocating a checkout, OpenClaw checks its destination, Git metadata, source checkout, and state volumes. It keeps 10% of each volume free, with a minimum reserve of 4 GiB and a maximum of 16 GiB, plus twice the estimated Git checkout and provisioned-file size. An executable setup script requires additional room equal to the larger of 4 GiB or the current source checkout footprint excluding Git metadata. Space is checked again before provisioning/setup and after setup. An unavailable capacity reading stops allocation with an actionable error.
+- 4 GiB on each volume, plus twice the size of the checkout and included files. Accelerated clones need less.
+- With a setup script, at least 4 GiB more.
+- To remove a worktree, 128 MiB plus the size of the snapshot. If that does not fit, the checkout is kept.
 
-For partial clones, OpenClaw inventories missing objects before estimating checkout size and fetches them from the clone's promisor remote in one batch. The size inventory cannot trigger per-object lazy fetches. Partial clones are supported, but full clones are recommended for registry-owned projects to keep checkout and restore independent of missing remote objects. If objects are missing without a promisor remote, fetch or repair the clone before retrying. A Git timeout reports its budget and suggests checking remote reachability, repository locks, and partial-clone behavior.
+### Partial clones
 
-Creation, restore, and snapshot removal share one allocation lease across repositories and processes using the same state directory. Costs on the same volume are added together. These checks are conservative estimates, not a disk quota: other OpenClaw state directories, shell commands, deployment tools, and arbitrary setup/build output can still consume space. Reusing an existing valid checkout does not allocate another checkout. Worktrees created directly through Git are outside the managed cleanup lifecycle.
+Projects that OpenClaw clones have full history but download file contents when needed (`blob:none`). To work offline, use a full clone. If a download fails, restore access to the remote and try again. See [Retry policy](/concepts/retry#managed-git-operations).
 
-Snapshot removal uses a smaller reserve of 128 MiB plus estimated snapshot writes, so safe cleanup remains possible below the operational reserve. If a snapshot cannot fit, removal preserves the checkout and asks you to free space first.
+### Timeouts
+
+| Operation                                              | Limit       |
+| ------------------------------------------------------ | ----------- |
+| Worktree registration, checkout, removal, object fetch | 5 minutes   |
+| Remote-default discovery / fetch                       | 30 s / 60 s |
+| `.openclaw/worktree-setup.sh` and other Git commands   | 2 minutes   |
+| Automatic Git maintenance                              | 30 minutes  |
+
+A checkout can run past five minutes while it reports progress.
+
+### Git maintenance
+
+The Gateway maintains shared repositories every hour. Your own repositories keep their Git settings.
+
+If maintenance stops after an error, repair the repository, then run `openclaw worktrees gc --retry-deferred` or restart the Gateway.
+
+#### Repositories a sandbox can write
+
+For safety, OpenClaw does not run Git maintenance on a repository that a Docker or Podman sandbox can write, for example a workspace with `workspaceAccess: "rw"` or a writable bind. The cleanup report shows a deferred `git-maintenance` issue with the reason. `--retry-deferred` does not override this. Maintenance starts again when no sandbox can write the repository. Idle and archived worktrees are still removed.
+
+#### Object store safety
+
+<Warning>
+Do not replace a managed project's object store with a fresh clone: you would lose unpublished commits, snapshots, and reflogs. Do not run `maintenance run --task=incremental-repack` on partial clones; Git versions including 2.56 can drop the promisor marker.
+</Warning>
 
 ## Provision ignored files
 
-Add `.worktreeinclude` at the source repository root to copy selected ignored, untracked files into a new worktree. The file uses gitignore-pattern syntax, one pattern per line, with `#` comments:
+Add `.worktreeinclude` at the source repository root to copy ignored, untracked files into new worktrees. It uses gitignore syntax and does not need to be committed:
 
 ```gitignore
 .env.local
 fixtures/generated/**
 ```
 
-Only files reported by git as both ignored and untracked are eligible. Tracked files are already present through git and are never copied by this step. OpenClaw does not overwrite or change destination files that already exist, does not follow symlinked directories, and preserves copied file modes. It records only paths it actually creates, so later manifest edits cannot make those files disappear from cleanup protection.
+Keep patterns narrow, or you can copy build outputs and caches. Snapshots include these files, except inside `node_modules`. Reinstall dependencies after you restore.
 
 ## Run repository setup
 
-If `.openclaw/worktree-setup.sh` exists in the source repository and is executable, OpenClaw runs it with the new worktree as its current directory. The script receives:
+An executable `.openclaw/worktree-setup.sh` in the source repository can prepare a new worktree. It runs on the host, so only a directly connected administrator (`operator.admin`) can request it, for trusted repositories:
+
+```bash
+openclaw gateway call sessions.create --admin --params '{"worktree":true}'
+```
+
+`worktree: true` through `@openclaw/gateway-client`, `openclaw worktrees create`, and **Start in Terminal** (`worktrees.create`) can also run it. These skip it: other Control UI chats, suggested tasks, selecting only a project or `projectGitUrl`, sandboxed sessions, required cloud profiles, and `sessions_spawn` children.
+
+The script runs in the new worktree with:
 
 ```text
 OPENCLAW_SOURCE_TREE_PATH=<source checkout>
 OPENCLAW_WORKTREE_PATH=<managed worktree>
 ```
 
-A nonzero exit aborts creation and removes the new worktree and branch. This is a repository-local contract; there is no OpenClaw config key for it.
+It has 120 seconds. A nonzero exit removes the worktree and branch; the error shows recent output and the exit code or signal. Check downloads, services, and interactive prompts. Initialize submodules in the script, even with `submodule.recurse`. There is no config key.
 
-Setup failures report the exit code or termination signal, or an actual timeout after 120 seconds, with a bounded excerpt of recent output rather than the full setup log. If setup times out, inspect `.openclaw/worktree-setup.sh` and its dependencies for slow downloads, unavailable services, or commands waiting for interactive input.
+Check the `sessions.create` warnings to confirm that setup ran. OpenClaw can skip it and keep the worktree.
 
 ## Session worktrees
 
-If worktree preparation fails before the first model reply, the session records the failure reason. The Control UI shows it with the failed session and in the chat, and the transcript retains a failure notice. Command failures identify the command and its exit or timeout reason, so a Git setup timeout is distinguishable from a model-provider timeout.
+A `sessions_spawn` child can use its own worktree:
 
-Start an isolated chat from a Git-backed folder with a worktree session: on the Control UI's New session page, use the **Place** picker to choose a Gateway source folder, then select **Worktree** (with an optional base branch and worktree name). Choosing a paired device or cloud profile with a Gateway folder selected uses this managed-worktree path; remote placement never browses or binds an arbitrary node working directory. When the name is omitted, OpenClaw derives it from the explicit session label or the concise title generated from the first message, then falls back to a crustacean-themed name. iOS exposes the same choice from Chat actions, and Android exposes it beside New Chat, when the active agent workspace is Git-backed.
+```json
+{
+  "runtime": "subagent",
+  "visible": false,
+  "context": "isolated",
+  "projectId": "example-project",
+  "worktree": true,
+  "worktreeName": "review-api",
+  "worktreeBaseRef": "origin/main",
+  "completionTarget": "parent",
+  "cleanup": "keep",
+  "task": "Review the API change and report findings to the parent."
+}
+```
 
-Remote sessions started from a Gateway folder retain a durable managed-worktree mirror for workspace reconciliation, recovery, and publication. The same disk-space checks apply to this mirror. To start without a Gateway checkout, select a GitHub repository and a remote destination instead: [repository cloud sessions](/gateway/cloud-workers#dispatching-a-session) fetch on the node and retain accepted checkpoints on the Gateway. Their checkpoints have a separate lifecycle from managed-worktree snapshots.
+- `projectId`, `worktreeName`, and `worktreeBaseRef` need `worktree: true`. `projectId` cannot be combined with `cwd`. Without either, a same-agent child gets a worktree from the parent's repository or project.
+- `cleanup: "delete"` snapshots and removes the worktree. `"keep"` leaves it to idle and archive cleanup.
+- Only visible children accept `group`, `projectGitUrl`, or cloud placement. ACP rejects [worktree parameters](/tools/subagents/tool-reference#tool-parameters).
 
-The Control UI offers **Worktree** only after confirming a usable Git checkout with at least one commit, or when a selected remote Git repository is awaiting cloning. Plain folders and newly initialized repositories without commits can run directly on the Gateway. A failed Git check also leaves direct execution available if the folder is accessible; a `.git` entry or saved project alone does not enable isolation. If you already selected **Worktree** and a later check fails, that selection stays visible and starting is blocked. Clear **Worktree** to run directly, or reselect the folder to check it again.
+For an empty private repository (**New workspace** on paired devices or cloud), call `sessions.create` with `worktree: true` and `worktreeSource: "empty"`. Do not send `cwd`, a project, a repository, an external catalog, `execNode`, or `worktreeBaseRef`.
 
-The base-ref field suggests up to 100 local and 100 remote refs, plus the default and current branches. The current branch comes from the selected checkout, including linked worktrees; a detached checkout has no current branch. Branch discovery reads that checkout directly without inventorying sibling worktrees. You can enter any branch or commit even when it is not suggested. If branch suggestions cannot be loaded, the Control UI explains that you can enter a ref manually; a verified Git checkout remains available for worktrees. The selected ref must still resolve to a commit before session creation.
+### Start from the apps
 
-Group **New session defaults** checks the agent workspace the same way as a custom folder. If verification fails, retry before saving the group defaults. A remembered cloud destination cannot block a new local draft in a plain folder; a transient Git-check failure leaves the saved destination intact for the next visit.
+Use **New session > Place** in the Control UI, Chat actions on iOS, or the control beside New Chat on Android. **Projects** needs [`operator.write`](/gateway/operator-scopes); arbitrary folders need `operator.admin`.
 
-The Place picker's **Projects** section can start the same worktree flow from a registered project ID. The Gateway resolves the recorded checkout path, so this path remains available at [`operator.write`](/gateway/operator-scopes); selecting an arbitrary host folder still requires `operator.admin`.
+[Cloud setup](/gateway/cloud-workers/dispatching-a-session) can run separately on paired devices and cloud profiles. With `repository.url`, setup on a fresh worker needs profile approval and admin privileges at creation and dispatch.
 
-Agents can also call `suggest_task` when they discover confirmed follow-up work outside the current task. The Control UI and Gateway-backed TUI offer **Start in a new session**. This starts the task directly in the suggested folder without creating a worktree or requiring Git. The new session is instructed to explain the need and ask the user before creating or switching to a worktree later. Dismissing a suggestion starts nothing. Suggestions and their IDs are ephemeral and do not survive a Gateway restart.
+Suggestions from `suggest_task` expire on restart. The TUI's **Start in a new session** uses the suggested folder directly (`taskSuggestions.accept`, `mode: "local"`). The RPC also supports `worktree` (default), `session`, and `cloud`.
 
-In the Control UI, the arrow beside **Start in a new session** offers two additional actions: **Start in a new worktree** creates an isolated session from the suggested Git checkout, and **Start in this session** sends the task to the current conversation. If the current session is running, the task follows its normal steering behavior. Worktree creation requires a usable Git checkout; a failed start displays an error and keeps the suggestion available to retry.
+### Ownership and parameters
 
-The primary action and the Gateway-backed TUI send `taskSuggestions.accept` with `mode: "local"`. The Control UI menu sends explicit `worktree` or `session` modes for those choices. RPC clients also retain `cloud` mode. Omitted mode still means `worktree` for callers that used the original worktree action; the Control UI and TUI never omit it.
+All runs in a session share its worktree. Creation needs `operator.write`. Git hooks do not run when OpenClaw creates it.
 
-OpenClaw exposes these tools only to operator sessions with an actionable Gateway UI. Channel sessions and local/embedded TUI sessions do not receive them, because those surfaces have no portable typed task-action contract.
+`sessions.create` options:
 
-The resulting managed worktree is owned by the session, and every agent run in that session uses its checkout. When the workspace is a repository subdirectory, the worktree is anchored at the repository root and the session runs from the matching subdirectory inside it. Session worktree creation uses the method's `operator.write` scope. Repository checkout/ref hooks and filesystem monitors are always disabled. The `.openclaw/worktree-setup.sh` step runs only for an `operator.admin` caller; retries evaluate the current caller's scope rather than retaining the original caller's permission. `.worktreeinclude` provisioning still applies to every caller. Deleting the session attempts to snapshot and remove its managed worktree, including dirty worktrees and branches with unpushed commits. Hourly cleanup also snapshots session worktrees after 7 idle days, treating recent session activity as worktree activity. Removed worktrees remain restorable from their snapshots as described below.
+| Field                       | Notes                                                                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cwd`                       | Absolute Gateway folder. Inside an agent workspace with `operator.write`; elsewhere needs `operator.admin`.                                |
+| `worktree`                  | `true` creates a managed worktree from `cwd` or the workspace.                                                                             |
+| `worktreeBaseRef`           | Base ref; must resolve to a commit and stays pinned across retries.                                                                        |
+| `worktreeName`              | Branch becomes `openclaw/<name>`. Default: label or generated title (40 characters max) plus a six-character ID, or a crustacean fallback. |
+| `repository: { url, ref? }` | Remote-owned repository session without a Gateway path.                                                                                    |
 
-Archiving a session commits its archive state, then snapshots and removes its managed checkout while preserving the conversation and worktree binding. A failed metadata write leaves the checkout untouched. If cleanup cannot finish safely, the session remains archived, its files stay preserved, and the error explains that cleanup is pending. Repeating archive retries cleanup; startup and hourly garbage collection also retry any checkout that remains. Automatic session archival uses the same metadata-first ordering.
+Session rows store `worktree: { id, branch, repoRoot }`.
 
-Unarchiving, or an authorized human message that reopens the archived session, restores the original branch HEAD plus saved dirty and untracked files before admitting work. A restore failure leaves the session archived. If the original repository or its snapshot is missing, or the 30-day snapshot retention has expired, recover the original repository/snapshot or start a new task; OpenClaw does not substitute an empty checkout for the saved work.
+### Reset, archive, and delete
 
-`sessions.create` may include an absolute `cwd` to run directly in another Gateway folder or to choose the source checkout together with `worktree: true`. Connections with `operator.write` may use a Gateway `cwd` contained in any configured agent workspace; realpath containment prevents symlinks from escaping that boundary. Gateway paths outside those workspaces require `operator.admin`. Ordinary worktree chat creation remains `operator.write` and stays anchored to the configured workspace. For a Gateway source, New Session dispatches the completed worktree session to paired devices or cloud profiles instead of passing a paired-node working directory to creation. The separate `repository: { url, ref? }` create input starts a remote-owned repository session without a Gateway path or `worktree: true`.
+| Action                          | Worktree                                                                                                                                                                                                        |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/new`, `/reset`, or idle reset | Kept.                                                                                                                                                                                                           |
+| Plain **New Chat**              | The old one is left to cleanup.                                                                                                                                                                                 |
+| Archive                         | Snapshotted and removed in the background.                                                                                                                                                                      |
+| Unarchive                       | Branch and saved changes restored, or a retry prompt while cleanup runs. A channel message also reopens it and [restores its workspace](#restore-a-removed-workspace). After 30 days, uncommitted work is lost. |
+| Delete                          | Snapshotted and removed, even with unpushed work. If it cannot be removed, `worktreePreserved` gives the reason.                                                                                                |
 
-`sessions.create` also accepts `worktreeBaseRef` and `worktreeName` alongside `worktree: true` to pick the base ref and the worktree name (the branch becomes `openclaw/<name>`); both stay at `operator.write`. If `worktreeName` is omitted, the session label or generated first-message title supplies the readable branch name, with a crustacean-themed fallback. For a new session with an initial message or task, creation returns the admitted session and run before worktree preparation finishes. The chat shows the submitted message and naming, checkout, and setup progress; failures remain visible and retryable in the same session. The agent starts only after the finalized worktree is bound. Creation without an initial turn still waits for preparation and returns the worktree in the create result. The bound checkout is persisted on the session row as `worktree: { id, branch, repoRoot }`, so session lists can show its checkout and branch. When session deletion cannot finish that cleanup, `worktreePreserved` identifies the active worktree record that needs attention and reports one bounded reason: owner mismatch, active use or competing cleanup, a foreign Git lock, snapshot failure, or another cleanup failure. These reasons describe cleanup and ownership, not whether the checkout is dirty or has unpushed commits.
+`sessions.delete` with `archivedOnly: true` returns before cleanup; check `runEndCleanup` in `worktrees.list`.
 
-An explicit session base must resolve to a commit. Local refs are checked before the session is saved; remote-project refs are checked after cloning. A missing remote ref is refreshed from the recorded project URL and retried only in a Gateway-managed clone, never an operator-registered checkout. Once accepted, the commit stays pinned across setup failures and retries while the original ref remains publication metadata. Invalid explicit refs never silently switch to the repository default. Managed-clone refresh uses an isolated Git repository for network transport, so checkout-local URL rewrites and hooks cannot redirect or execute during the fetch.
+To move a conversation from a managed worktree back to its original folder, call `sessions.create` with `parentSessionKey` set to the old key, `cwd` set to the original workspace, `worktree: false`, `emitCommandHooks: false`, and no `key`.
 
-For a same-agent `sessions_spawn` with `worktree: true`, omitting `cwd` uses the parent's live managed repository or its directly selected registered project. The child gets its own managed worktree. An explicit source selection takes precedence; other spawns use the target agent workspace. A parent working directory alone does not authorize inheritance outside that workspace.
+### Restore a removed workspace
 
-The parent session and its managed-worktree or registered-project binding must remain current until the child is accepted. Accepted child sessions retain their saved repository choice across parent archive, replacement, or worktree changes. A retry must still be authorized for the current child session and uses the current caller's setup permissions.
+Send a message from any app, channel, or the CLI. OpenClaw restores the workspace, then answers. Automations using the conversation (`--session session:<key>`) also restore it. The checkout can take up to five minutes.
+
+- With a snapshot, uncommitted work returns.
+- Without one, OpenClaw recreates the branch, or the base if the branch is gone, and tells the agent uncommitted files may be missing.
+- If the snapshot is invalid, the storage is offline, or another checkout uses the branch or folder, the reply gives the reason. Fix the cause, then send another message.
+
+Viewing a conversation does not restore it. Administrators can also use **Settings > Worktrees**. The conversation's creator can call `worktrees.restore`. If archiving paused an automation, [turn it on again](/automation/cron-jobs/troubleshooting).
 
 ## Troubleshoot creation
 
-If creation reports `git checkout has no commits`, create an initial commit in the source repository, then retry. Running `git init` alone does not provide a commit for the new worktree.
+- `git checkout has no commits`: Commit in the source repository. `git init` alone isn't enough.
+- `git worktree add failed`: Read Git's final error. `Preparing worktree` and `Updating files` show progress.
+- `timed out after 300 seconds`: Checkout timed out. Check repository access and free disk space.
+- `timed out after 120 seconds`: Another Git command timed out.
 
-If **New session** reports `git worktree add failed`, read the termination reason and the final Git error lines. `Preparing worktree` and `Updating files` are progress, not the cause of failure. Error messages collapse carriage-return progress redraws and bound the diagnostic tail so it cannot flood the banner.
+If the session opens but `git pull` reports no tracking branch, another Git operation may have held the repository config lock at startup. Once it finishes, set the intended upstream in the new worktree. To track `origin/main`, run `git branch --set-upstream-to=origin/main`.
 
-`timed out after 300 seconds` means a worktree checkout reached its five-minute limit. Other Git commands report `timed out after 120 seconds` at their two-minute limit. Check repository access and available disk space on the Gateway host. A signal or nonzero exit status alone does not establish a timeout; use any accompanying `fatal:` or `error:` detail to investigate. An output-limit error means the command exceeded its output capture limit.
+After a failed start, check leftover worktrees and branches for work before deleting them: `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'`.
 
-Before another creation attempt, inspect `git -C <repo-root> worktree list` and `git -C <repo-root> branch --list 'openclaw/*'` for partial state. A failed creation does not guarantee that its checkout and branch were removed. Do not delete a checkout or branch without checking whether it contains work you need.
+For a broken `.git` link, restore the original repository metadata, then run `git worktree repair`. Another clone can't recover unpushed history.
 
-If a checkout's `.git` link points to missing administrative files, OpenClaw preserves its files and refuses to reuse it. Restore the original repository metadata before using `git worktree repair` from that repository. A different clone with the same remote URL does not recover the missing index or unpushed history; do not replace the link or rebuild the index without verifying the original metadata.
+For slow creation, check per-step waits in the `managed worktree preparation` log.
 
 ## Snapshots, cleanup, and restore
 
-Removal first creates a synthetic commit containing tracked and non-ignored untracked files, then pins it at `refs/openclaw/snapshots/<id>`. Ignored files never enter the repository object database. OpenClaw stores only the ignored files it actually provisioned in chunked shared-state database rows; the recorded path set remains authoritative even if `.worktreeinclude` later changes or disappears. Restore reads those bytes from the immutable snapshot and reapplies their complete modes. Automatic cleanup preserves a live worktree when a recorded path can no longer be snapshotted safely. If snapshot creation fails, removal stops unless an explicit force delete discards snapshot safety.
+Before OpenClaw removes a worktree, it saves a snapshot and keeps it for **30 days**. The snapshot is a commit at `refs/openclaw/snapshots/<id>`, or `refs/openclaw/snapshots/clean-v1/<id>` if there were no changes.
 
-Nested Git repositories and linked worktrees are separate ownership boundaries. Automatic cleanup preserves the outer worktree even when a nested linked worktree shares its Git common directory. A nested OpenClaw-managed worktree is cleaned only through its own managed-worktree record.
+| To                                                | Use                                                                                                                           |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Remove with a snapshot                            | `openclaw worktrees remove <id>`                                                                                              |
+| Refuse to remove changed or unpushed work         | `openclaw worktrees remove <id> --if-lossless`                                                                                |
+| Remove only after a session ended long enough ago | `--owner-terminal-before <ms>`: an epoch cutoff at least 24 hours old. Implies `--if-lossless` and rechecks session activity. |
+| Remove even if the snapshot fails                 | `openclaw worktrees remove <id> --force`. Unsaved work can be lost.                                                           |
 
-OpenClaw applies these cleanup rules:
+`--owner-terminal-before` keeps a worktree with any ignored or untracked files, including `node_modules`. If removal reports a pending integration, finish the `github_publish` action first.
 
-- At run end, it removes a worktree only when `git status --porcelain` is empty and `git log HEAD --not --remotes --oneline` finds no unpushed commits. Otherwise it only releases the activity lock.
-- Startup and hourly cleanup snapshot and remove unlocked Workboard- and session-owned worktrees idle for more than 7 days, even when dirty. Session worktrees whose owner is archived or absent are eligible immediately. Failed owner lookups preserve the checkout.
-- Cleanup also removes the least recently active eligible run-owned worktrees above the default target of 100. Manual worktrees are never automatically removed, and protected worktrees can keep the total above the target until they are released or explicitly cleaned up.
-- Snapshot records remain restorable for 30 days. Cleanup then deletes the snapshot ref and registry row.
-- A live OpenClaw process lock and any foreign or unrecognized git worktree lock protect a worktree from garbage collection.
+Removal also deletes the branch, and restore recreates it. A worktree whose branch was renamed, moved, or checked out elsewhere is kept as `branch-moved`. Disk space can take a while to come back.
 
-Run-end cleanup records its outcome on the worktree record: lossless removal, retention because the checkout is busy, dirty, unpushed, or has provisioned-file drift, or failure with an error reason. Inspect the recorded outcome with `openclaw worktrees list --json` or `worktrees.list`.
+### Cleanup rules
 
-Restore recreates `openclaw/<name>` at the original pre-snapshot commit, then rebuilds the snapshot differences as unstaged modifications and untracked files. This keeps the synthetic snapshot commit out of branch history. The snapshot ref remains recorded as provenance.
+Runs after startup, hourly, and when a session is archived:
 
-A branch at a shallow history boundary can still be snapshotted and restored. If a later depth-limited fetch makes the snapshot commit itself shallow, Git may no longer resolve its parent. Restore then preserves the snapshot and reports the repository and snapshot commit with `git fetch --unshallow` guidance. OpenClaw does not deepen automatically: origin may not contain the local snapshot, so even a successful fetch cannot guarantee recovery. If the snapshot remains shallow after fetching, recover its parent from the original repository before retrying.
+| Rule      | Behavior                                                                                                                                                                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scratch   | Deletes `.openclaw/tmp/` entries after **24 hours** unchanged in worktrees, project checkouts, agent and sandbox workspaces, plus `node-coverage-*` temp directories. Not configurable. Live or queued runs protect them. Shown as `file expired (scratch cleaned after 24 h)`. |
+| Run end   | Removes the worktree only when `git status --porcelain` and `git log HEAD --not --remotes --oneline` are empty.                                                                                                                                                                 |
+| Idle      | After 7 idle days, snapshots and removes Workboard and session worktrees, including changes; after 30, [saved output](/tools#large-tool-results). Archived or missing owners qualify immediately. Exempts manual worktrees.                                                     |
+| Count     | Enforces `worktreeMaxCount` ([eviction](#capacity-and-eviction)).                                                                                                                                                                                                               |
+| Retention | Deletes snapshots after 30 days unless a sandbox has unaccepted edits.                                                                                                                                                                                                          |
+| Locks     | Keeps worktrees with foreign Git locks and nested user repositories.                                                                                                                                                                                                            |
+
+Live or queued work and `pending-merge` protect a checkout.
+
+### Preserved worktrees
+
+| Cause                                        | Automatic retries                                 |
+| -------------------------------------------- | ------------------------------------------------- |
+| Git timeout                                  | After 2 hours, doubling up to 24 hours.           |
+| Missing objects, `EACCES`, `EPERM`           | After 2 and 4 hours, then stop.                   |
+| Nested Git repository                        | None.                                             |
+| Rejected sandbox checkpoint or oversize file | None. Files over 64 MiB must be moved or reduced. |
+| Unsafe path in a pending guest checkpoint    | None. Rename the entry and checkpoint again.      |
+
+To see the reasons, run `openclaw worktrees list`. Fix the cause, then run `openclaw worktrees gc --retry-deferred`, or `openclaw sandbox recover` if the error suggests it.
+
+If the checkout's parent directory or source repository goes offline, the worktree stays registered. Reconnect the original storage and retry the session.
+
+If a checkout's Git metadata is gone, cleanup keeps the files and lists them in `retiredCheckoutPaths`. You cannot restore that worktree. Copy the work into another checkout.
+
+### Interrupted removal
+
+An interrupted deletion keeps a copy at `refs/openclaw/removals/<id>`. Keep the files, branch, refs, and state database, and do not force or prune. If the worktree was clean, stop editors and terminals, then run:
+
+```bash
+openclaw worktrees recover-removal <id> --snapshot <pending-commit> --json
+```
+
+It finishes the removal. It refuses if anything changed or still uses the checkout. It works only for clean worktrees without included ignored files or sandbox data.
+
+### Restore
+
+`openclaw worktrees restore <id>` recreates `openclaw/<name>` at the original commit and reapplies saved changes as unstaged edits and untracked files. If a shallow fetch hid the snapshot's parent, run the suggested `git fetch --unshallow`, or recover the parent from the original repository.
+
+## Retire an already removed snapshot early
+
+Use this only when a retained branch or remote-tracking commit has the same content as the snapshot:
+
+```bash
+openclaw worktrees retire-snapshot <id> \
+  --expected-ref refs/openclaw/snapshots/<id> --expected-oid <snapshot-commit> \
+  --removed-at <milliseconds> \
+  --retained-ref refs/heads/<retained-branch> --retained-oid <source-commit> --json
+```
+
+The retained ref must be a branch outside `openclaw/*` or a remote-tracking ref with an identical tree. The command refuses if the checkout exists, or the snapshot has provisioned files or sandbox data. Success is `{ "retired": true, "id": "<id>" }`. You can no longer restore the record. Not available in the Control UI.
+
+## Exact-state detached retirement
+
+Ordinary removal refuses a detached HEAD. To retire one and keep its HEAD, branch tip, index, and files:
+
+```bash
+openclaw worktrees remove <id> --exact-state /path/to/retirement.json --json
+openclaw worktrees restore <id> --json
+```
+
+Fill the request with real values from `worktrees list --json`, the HEAD and branch commits, and the SHA-256 of the index file:
+
+```json
+{
+  "ownerKind": "session",
+  "ownerId": "example-session",
+  "createdAt": 1800000000000,
+  "lastActiveAt": 1800000000001,
+  "head": "1111111111111111111111111111111111111111",
+  "branchHead": "2222222222222222222222222222222222222222",
+  "indexSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+```
+
+Omit `ownerId` for a manual worktree. You cannot combine this with `--force` or `--if-lossless`. It does not work on sparse checkouts. Any change or live run keeps the worktree.
+
+**This does not free disk space right away.** The checkout moves to `recoveryPath` until `recoveryRetainedUntil`; do not work there. You can restore it for 30 days. If a restore is interrupted:
+
+```bash
+openclaw worktrees restore <id> --recover-exact-state /path/to/retirement.json --json
+```
 
 ## CLI
 
 ```bash
 openclaw worktrees list [--json]
-openclaw worktrees create <repo-root> [--name <name>] [--base-ref <ref>] [--json]
-openclaw worktrees remove <id> [--force] [--json]
-openclaw worktrees restore <id> [--json]
-openclaw worktrees gc [--json]
+openclaw worktrees create <repo-root> [--name <name>] [--base-ref <ref>] [--source-profile <name>]... [--json]
+openclaw worktrees remove <id> [--force | --if-lossless [--owner-terminal-before <ms>] | --exact-state <file>] [--retry-preserved] [--json]
+openclaw worktrees restore <id> [--recover-exact-state <file>] [--json]
+openclaw worktrees gc [--retry-deferred] [--json]
+openclaw worktrees gc --job <id> [--json]
+openclaw worktrees recover-removal <id> --snapshot <oid> [--json]
+openclaw worktrees retire-snapshot <id> --expected-ref <ref> --expected-oid <oid> --removed-at <milliseconds> --retained-ref <ref> --retained-oid <oid> [--json]
 ```
 
-The Control UI **Worktrees** page under Settings provides the same actions plus creation with a base-branch picker, shows each worktree's owner (manual, Workboard, or the owning session with a link into its chat), and offers a force retry when a removal reports a failed snapshot.
+These commands always act on this machine, never on a remote Gateway. While a Gateway runs here, changes go through it and need `operator.admin`. If the running Gateway is too old for a command, upgrade it, or stop it and try again. See [local state owner routing](/gateway/protocol/versioning#local-state-owner-routing).
+
+- `list` shows missing checkouts as `retirementCandidates`.
+- `list --json` adds `cleanup` for failed removals: `state` (`preserved` or `retrying`), `reason`, `attempts`, and `nextAttemptAt` (or `null`).
+- `remove` on a preserved worktree exits 1 with `{ "removed": false, "preserved": { ... } }`. After fixing the cause, add `--retry-preserved`, which works with `--force` or `--exact-state` but not `--if-lossless`.
+- `remove --if-lossless --json` returns `removed` and `cleanup`. A kept worktree has `removed: false`.
+- `gc` starts cleanup and prints `openclaw worktrees gc --job <id>` to follow it. It also deletes orphaned `openclaw/*` branches. When the Gateway is stopped, it runs in the foreground and exits nonzero if some cleanup failed.
+
+In the Control UI, **Sessions → Worktrees** creates, removes, restores, and cleans up worktrees. **Cleanup stopped** explains a kept worktree; **Retry cleanup** retries it. **Automatic base** uses the remote default, or `HEAD` without `origin`.
 
 ## Gateway methods
 
-| Method               | Purpose                                                                 |
-| -------------------- | ----------------------------------------------------------------------- |
-| `worktrees.list`     | List active and restorable worktree records.                            |
-| `worktrees.branches` | List local and remote branches of a repository for base-ref pickers.    |
-| `worktrees.create`   | Create or reuse a named managed worktree.                               |
-| `worktrees.remove`   | Snapshot and remove a worktree. Forced removals report `snapshotError`. |
-| `worktrees.restore`  | Restore a removed worktree from its snapshot.                           |
-| `worktrees.gc`       | Run idle, orphan, and retention cleanup now.                            |
+| Method                     | Purpose                                                               | Scope                                                                    |
+| -------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `worktrees.list`           | List active and restorable worktrees.                                 | `operator.write`                                                         |
+| `worktrees.sessionOwners`  | Resolve titles and preferred views for up to 128 exact session keys.  | `operator.write`                                                         |
+| `worktrees.branches`       | List local and remote (`origin/<name>`) branches. Never fetches.      | `operator.write`; arbitrary paths need `operator.admin`                  |
+| `worktrees.create`         | Create or reuse a named worktree. Write scope skips the setup script. | `operator.write`; arbitrary paths need `operator.admin`                  |
+| `worktrees.remove`         | Snapshot and remove. Forced removals report `snapshotError`.          | `operator.admin`                                                         |
+| `worktrees.restore`        | Restore a snapshot, or a fresh branch or base without one.            | `operator.admin`, or `operator.sessions.write` for your own conversation |
+| `worktrees.gc`             | Queue cleanup and read progress.                                      | `operator.admin`                                                         |
+| `worktrees.recoverRemoval` | Finish an interrupted removal.                                        | `operator.admin`                                                         |
+| `worktrees.retireSnapshot` | Retire one redundant snapshot.                                        | `operator.admin`                                                         |
 
-`worktrees.list` requires `operator.read`. `worktrees.create` and `worktrees.branches` require `operator.write` for configured agent workspaces and registered projects; arbitrary host paths still require `operator.admin`. All creation disables repository Git hooks; write-scoped creation also skips `.openclaw/worktree-setup.sh`. Removing, restoring, and garbage-collecting worktrees remain admin-only. Branch listing reads existing refs only and never fetches, and remote-only branches come back remote-qualified (`origin/feature-a`) so every returned name resolves as a base ref. New Session can also request a typed repository status from this method; a plain directory or unavailable checkout returns no branches instead of forcing the UI to infer Git capability from an error string.
+Requests with `expectedOwnerId` need `operator.admin` and the matching [capability](/gateway/protocol/versioning#local-state-owner-routing). Recovery and retirement always need that field:
+
+| Method                     | Request beyond `expectedOwnerId`                                                                                                                                               | Result                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worktrees.create`         | `repoRoot`; optional `name`, `baseRef`, `profiles`, `expectedRepoIdentity`                                                                                                     | Full worktree record, including any `gcProtection`.                                                                                                 |
+| `worktrees.remove`         | `id`; optional `retryPreserved` (incompatible with `ifLossless`); mutually exclusive `force`, `ifLossless` (with optional `ownerCleanup: { terminalBefore }`), or `exactState` | `removed`, optional `snapshotRef`, `snapshotError`, `recoveryPath`, `recoveryRetainedUntil`, lossless `cleanup`, and terminal `preserved` metadata. |
+| `worktrees.restore`        | `id`; optional `recoverExactState`                                                                                                                                             | Full restored worktree record.                                                                                                                      |
+| `worktrees.gc`             | Optional `jobId` to poll; `retryDeferred: true` when queuing                                                                                                                   | Job receipt.                                                                                                                                        |
+| `worktrees.recoverRemoval` | `id`, `snapshot` (the expected pending snapshot OID)                                                                                                                           | `removed: true`, optional `snapshotRef`.                                                                                                            |
+| `worktrees.retireSnapshot` | `id`, `expectedSnapshotRef`, `expectedSnapshotOid`, `expectedRemovedAt`, `retainedSourceRef`, `expectedRetainedSourceOid`                                                      | `retired: true`, `id`.                                                                                                                              |
+
+Plain `worktrees.remove` refuses a pending integration with `details.code: "WORKSPACE_INTEGRATION_PENDING"`; sandbox runtimes may already be stopped.
+
+`exactState` and `recoverExactState` carry the JSON object, not a path. `ownerKind` is `manual`, `session`, or `workboard`. OIDs are 40 or 64 lowercase hex characters; `indexSha256` is 64. Retained refs must be under `refs/heads/` or `refs/remotes/`.
+
+`worktrees.gc` returns at once. Poll with `{ jobId: "<id>" }`; without it, the call queues a job or returns the running one. Check `state`, not `outcome`, for completion.
+
+| `worktrees.gc` fields | Values                                                                                                                                                                                             |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Job                   | `jobId`, `state` (`queued`, `running`, `completed`, `failed`), `startedAt`, `completedAt`, `error`                                                                                                 |
+| Result                | `outcome` (`completed`, `deferred`, `partial`), `removed`, `orphansDeleted`, `orphansRetired`, `retiredCheckoutPaths`, `retiredCheckoutBacklog`, `snapshotsPruned`, `evictions`, `limitsSatisfied` |
+| Problems              | `issues` (up to 64), `issueCount`, `eligibleCount`, `deferredCount`, `failedCount` (every failure), `failuresByStage`, `protectedCount`, `protectionReasons`                                       |
+| Skips and waits       | `idleSkips` (`notIdle`, `ownerKind`), `removalPressure` (`waits`, `waitedMs`, `waitingSince`)                                                                                                      |
+| `gitMaintenance`      | `repoRoot`, `stage` (`packs`, `objects`, `maintenance`, `completed`, `suspended`, `throttled`), `packsBefore`, `packsAfter`, `packsRemoved`                                                        |
+
+Without `expectedOwnerId`, records omit `gcProtection`, and a failed snapshot returns `removed: false` with `snapshotError` instead of an error. If a result is lost, check `worktrees.list` before repeating a change.
 
 ## Workboard workspaces
 
-The bundled [Workboard plugin](/plugins/workboard) can materialize a card workspace as a managed worktree:
+The bundled [Workboard plugin](/plugins/workboard) can run a card in a managed worktree:
 
 ```json
 {
@@ -209,9 +470,15 @@ The bundled [Workboard plugin](/plugins/workboard) can materialize a card worksp
 }
 ```
 
-`path` identifies the source git checkout. `branch` is optional and becomes the base ref. For a full-host caller, Workboard creates or reuses `wb-<card-id>`, runs the subagent with the managed checkout as its working directory, and writes the resolved path and branch back to the card. Gateway clients need `operator.admin` for full-host materialization. On run end, Workboard removes the checkout only when it is provably lossless; dirty work or unpushed commits remain available.
+`path` is the source checkout; optional `branch` is the base ref. With `operator.admin`, Workboard creates or reuses `wb-<card-id>`, runs the subagent there, and writes the path and branch to the card. At run end it removes the worktree only if nothing would be lost. To change the base ref, use a new card.
 
-For a workspace-bound caller, `path` and the repository root must exactly match the target agent workspace. Workboard then runs directly in that directory and records a directory workspace instead of host-materializing a managed worktree. The target must use a writable, non-shared Docker sandbox for the same workspace, its live container hash must match the requested mounts and policy, and it must not expose elevated execution, host control, host-wide sessions, persisted host/node execution, or unclassified plugin and MCP tools. If the target policy or live container is broader, dispatch leaves the card unclaimed and reports the incompatible state.
+A caller limited to one workspace can only run cards in that agent's own workspace, and the agent must run in its own writable Docker sandbox without host access. Otherwise nobody picks up the card.
+
+## Shared clone history
+
+Never run `git fetch` or `git pull` with `--depth`, `--shallow-since`, or `--shallow-exclude` in a managed project or its worktrees. They share one history.
+
+If OpenClaw warns about shallow history, run `openclaw doctor --fix` to fetch the rest. This can take up to 30 minutes. If sign-in fails, run `git fetch --unshallow` yourself.
 
 ## Related
 

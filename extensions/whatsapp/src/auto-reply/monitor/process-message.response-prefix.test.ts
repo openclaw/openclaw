@@ -1,214 +1,209 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  createPluginRuntimeMock,
-  createTestRegistry,
-  getActivePluginRegistry,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
-import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
-import { getChildLogger } from "openclaw/plugin-sdk/runtime-env";
+import { escapeRegExp, formatEnvelopeTimestamp } from "openclaw/plugin-sdk/channel-test-helpers";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { whatsappPlugin } from "../../channel.js";
-import {
-  getWhatsAppConnectionController,
-  WHATSAPP_CONNECTION_CONTROLLER_CAPABILITY,
-} from "../../connection-controller-runtime-context.js";
 import { createAcceptedWhatsAppSendResult } from "../../inbound/send-result.test-helper.js";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 import type { ActiveWebListener } from "../../inbound/types.js";
-import { getWhatsAppChannelRuntime, setWhatsAppRuntime } from "../../runtime.js";
-import { processMessage } from "./process-message.js";
+import { setWhatsAppRuntime } from "../../runtime.js";
+import {
+  boundarySelf as self,
+  boundaryPeer,
+  boundaryAccount as accountId,
+  createReplyBoundary,
+  registerReplyBoundary,
+  type ReplyResolver,
+} from "./reply-boundary.test-helper.js";
 
-type ReplyResolver = Parameters<typeof processMessage>[0]["replyResolver"];
+const withBoundaryHome = (run: (root: string) => Promise<void>) =>
+  withTempHome(run, {
+    prefix: "whatsapp-prefix-boundary-",
+    env: { OPENCLAW_CONFIG_PATH: (root) => path.join(root, ".openclaw", "openclaw.json") },
+  });
+const unexpectedDelivery = async () => {
+  throw new Error("Unexpected delivery");
+};
 
 describe("WhatsApp inbound and outbound response-prefix boundary", () => {
   beforeAll(() => {
     setWhatsAppRuntime(createPluginRuntimeMock());
   });
 
-  it.each([
-    {
-      name: "account prefix with quote",
-      selfChat: false,
-      channelPrefix: "[CHANNEL]",
-      accountPrefix: "[ACCOUNT]",
-      inboundForbidden: "[CHANNEL]",
-      outboundPrefix: "[ACCOUNT]",
-      quoted: true,
-    },
-    {
-      name: "unset prefix with self-chat identity",
-      selfChat: true,
-      channelPrefix: undefined,
-      accountPrefix: undefined,
-      inboundForbidden: "[Harbor]",
-      outboundPrefix: "[Harbor]",
-      quoted: false,
-    },
-  ])("$name", async (scenario) => {
-    await withTempHome(
-      async (root) => {
-        const backgroundTasks = new Set<Promise<unknown>>();
-        const self = "+12025550100";
-        const peer = scenario.selfChat ? self : "+12025550101";
-        const accountId = "work";
-        const body = "please answer this message";
-        const replyText = "the requested reply";
-        const sendMessage = vi.fn<ActiveWebListener["sendMessage"]>(async () =>
-          createAcceptedWhatsAppSendResult("text", "outbound-prefix-proof"),
-        );
-        const listener: ActiveWebListener = {
-          sendMessage,
-          sendComposingTo: async () => {},
-          sendPoll: async () => {
-            throw new Error("Unexpected poll delivery");
-          },
-          sendReaction: async () => {
-            throw new Error("Unexpected reaction delivery");
-          },
-        };
-        const controller: NonNullable<ReturnType<typeof getWhatsAppConnectionController>> = {
-          getActiveListener: () => listener,
-          getCurrentSock: () => null,
-          getSelfIdentity: () => ({ e164: self, jid: `${self.slice(1)}@s.whatsapp.net` }),
-        };
-        const replyResolver = vi.fn<ReplyResolver>(async () => ({ text: replyText }));
-        const cfg: OpenClawConfig = {
-          agents: {
-            defaults: {
-              workspace: path.join(root, "workspace"),
-              envelopeTimestamp: "off",
-              envelopeElapsed: "off",
-            },
-            entries: { main: { identity: { name: "Harbor" } } },
-          },
-          session: { dmScope: "per-channel-peer" },
-          channels: {
-            whatsapp: {
-              responsePrefix: scenario.channelPrefix,
-              accounts: {
-                work: {
-                  authDir: path.join(root, "auth"),
-                  allowFrom: [peer],
-                  responsePrefix: scenario.accountPrefix,
-                  selfChatMode: scenario.selfChat,
-                },
-              },
-            },
-          },
-        };
-        await fs.writeFile(path.join(root, ".openclaw", "openclaw.json"), JSON.stringify(cfg));
-        const msg = createTestWebInboundMessage({
-          event: { id: "inbound-prefix-proof", timestamp: 1_700_000_000_000 },
-          payload: { body, commandBody: body },
-          platform: {
-            chatJid: `${peer.slice(1)}@s.whatsapp.net`,
-            recipientJid: self,
-            senderE164: peer,
-            senderJid: `${peer.slice(1)}@s.whatsapp.net`,
-            senderName: "Peer",
-            selfE164: self,
-            selfJid: `${self.slice(1)}@s.whatsapp.net`,
-            fromMe: scenario.selfChat,
-            reply: async () => {
-              throw new Error("Expected durable outbound delivery, not platform.reply");
-            },
-          },
-          admission: {
-            accountId,
-            isSelfChat: scenario.selfChat,
-            conversation: { kind: "direct", id: peer },
-            sender: { id: peer, isSamePhone: scenario.selfChat },
-          },
-          quote: scenario.quoted
-            ? {
-                id: "quoted-prefix-proof",
-                body: "the original quoted message",
-                sender: { displayName: "Peer", e164: peer },
-              }
-            : undefined,
-        });
-        const route = resolveAgentRoute({
-          cfg,
-          channel: "whatsapp",
-          accountId,
-          peer: { kind: "direct", id: peer },
-        });
-        const priorRegistry = getActivePluginRegistry();
-        setActivePluginRegistry(
-          createTestRegistry([{ pluginId: "whatsapp", source: "test", plugin: whatsappPlugin }]),
-        );
-        const registration = registerChannelRuntimeContext({
-          channelRuntime: getWhatsAppChannelRuntime(),
-          channelId: "whatsapp",
-          accountId,
-          capability: WHATSAPP_CONNECTION_CONTROLLER_CAPABILITY,
-          context: controller,
-        });
-        try {
-          expect(registration).not.toBeNull();
-          const sent = await processMessage({
-            cfg,
-            msg,
-            route,
-            groupHistoryKey: `whatsapp:${accountId}:direct:${peer}`,
-            groupHistories: new Map(),
-            groupMemberNames: new Map(),
-            connectionId: "response-prefix-proof",
-            verbose: false,
-            maxMediaBytes: 1_000_000,
-            replyResolver,
-            replyLogger: getChildLogger({ module: "whatsapp-prefix-boundary" }),
-            backgroundTasks,
-            ackAlreadySent: true,
-          });
-          await Promise.all(backgroundTasks);
-
-          expect(sent).toBe(true);
-          expect(replyResolver).toHaveBeenCalledOnce();
-          expect(sendMessage).toHaveBeenCalledOnce();
-          expect(sendMessage.mock.calls[0]?.[0]).toBe(peer);
-          expect(sendMessage.mock.calls[0]?.[1]).toBe(`${scenario.outboundPrefix} ${replyText}`);
-          expect(sendMessage.mock.calls[0]?.[4]).toMatchObject({ accountId });
-          const context = replyResolver.mock.calls[0]?.[0];
-          expect(context).toMatchObject({
-            RawBody: body,
-            CommandBody: body,
-            AccountId: accountId,
-            SessionKey: route.sessionKey,
-            OriginatingChannel: "whatsapp",
-            OriginatingTo: peer,
-          });
-          if (scenario.quoted) {
-            expect(context).toMatchObject({
-              ReplyToId: "quoted-prefix-proof",
-              ReplyToBody: "the original quoted message",
-            });
-            expect(context?.Body).toContain("[Replying to");
-            expect(context?.Body).toContain("the original quoted message");
-          }
-          expect(context?.Body).toContain(body);
-          expect(context?.Body).not.toContain(scenario.inboundForbidden);
-          expect(context?.Body).not.toContain("[ACCOUNT]");
-        } finally {
-          await Promise.allSettled(backgroundTasks);
-          registration?.dispose();
-          if (priorRegistry) {
-            setActivePluginRegistry(priorRegistry);
-          } else {
-            resetPluginRuntimeStateForTest();
-          }
+  it.each(["unknown quote sender", "timestamps", "mapped lid quote sender"] as const)(
+    "formats the inbound envelope at the reply boundary (%s)",
+    async (scenario) => {
+      await withBoundaryHome(async (root) => {
+        const peer = boundaryPeer;
+        if (scenario === "mapped lid quote sender") {
+          await fs.mkdir(path.join(root, "auth"), { recursive: true });
+          await fs.writeFile(
+            path.join(root, "auth", "lid-mapping-888_reverse.json"),
+            JSON.stringify("1888"),
+          );
         }
-      },
-      {
-        prefix: "whatsapp-prefix-boundary-",
-        env: { OPENCLAW_CONFIG_PATH: (root) => path.join(root, ".openclaw", "openclaw.json") },
-      },
-    );
+        const boundary = await createReplyBoundary(root, peer, {
+          channel:
+            scenario === "mapped lid quote sender"
+              ? { groupPolicy: "open", groups: { "*": { requireMention: false } } }
+              : undefined,
+          account: { contextVisibility: "all" },
+          agents: { defaults: { userTimezone: "UTC" } },
+          kind: scenario === "mapped lid quote sender" ? "group" : "direct",
+        });
+        const replyResolver = vi.fn<ReplyResolver>(async () => undefined);
+        const registration = registerReplyBoundary({
+          sendMessage: unexpectedDelivery,
+          sendComposingTo: async () => {},
+          sendPoll: unexpectedDelivery,
+          sendReaction: unexpectedDelivery,
+        });
+        const bodies = scenario === "timestamps" ? ["first", "second"] : ["ping"];
+        try {
+          for (const [index, body] of bodies.entries()) {
+            const timestamp = 1735689600000 + index * 3_600_000;
+            const msg = createTestWebInboundMessage({
+              event: { id: `envelope-${scenario}-${index}`, timestamp },
+              payload: { body },
+              platform:
+                scenario === "mapped lid quote sender"
+                  ? { chatJid: "123@g.us", senderE164: peer, recipientJid: self }
+                  : { chatJid: peer, recipientJid: self },
+              admission:
+                scenario === "mapped lid quote sender"
+                  ? {
+                      accountId,
+                      conversation: { kind: "group", id: "123@g.us" },
+                      sender: { id: peer },
+                    }
+                  : { accountId, conversation: { kind: "direct", id: peer } },
+              quote:
+                scenario === "unknown quote sender"
+                  ? { body: "original" }
+                  : scenario === "mapped lid quote sender"
+                    ? {
+                        context: {
+                          id: "q-lid",
+                          body: "original lid quote",
+                          sender: { lid: "888@lid", label: "888@lid" },
+                        },
+                      }
+                    : undefined,
+            });
+            expect(await boundary.process(msg, replyResolver)).toBe(false);
+            await Promise.all(boundary.backgroundTasks);
+            const envelope = replyResolver.mock.calls[index]?.[0].Body;
+            if (scenario === "unknown quote sender") {
+              expect(envelope).toContain("[Replying to unknown sender]\noriginal\n[/Replying]");
+            } else if (scenario === "mapped lid quote sender") {
+              expect(envelope).toContain(
+                "[Replying to +1888 id:q-lid]\noriginal lid quote\n[/Replying]",
+              );
+              expect(envelope).not.toContain("888@lid");
+            } else {
+              const expectedTimestamp = formatEnvelopeTimestamp(new Date(timestamp), "utc");
+              expect(envelope).toMatch(
+                new RegExp(
+                  `\\[WhatsApp ${escapeRegExp(peer)} (\\+\\d+[smhd] )?${escapeRegExp(expectedTimestamp)}\\] ${escapeRegExp(peer)}: ${body}`,
+                ),
+              );
+              expect(envelope).not.toContain(index === 0 ? "second" : "first");
+            }
+          }
+        } finally {
+          await Promise.allSettled(boundary.backgroundTasks);
+          registration.dispose();
+        }
+      });
+    },
+  );
+
+  it.each([
+    ["account prefix with quote", false, true, "[CHANNEL]", "[ACCOUNT]"],
+    ["unset prefix with self-chat identity", true, true, undefined, "[Harbor]"],
+    ["unset prefix with self-chat and no identity", true, false, undefined, undefined],
+  ] as const)("%s", async (name, selfChat, hasIdentity, channelPrefix, outboundPrefix) => {
+    await withBoundaryHome(async (root) => {
+      const peer = selfChat ? self : boundaryPeer;
+      const body = "please answer this message";
+      const replyText = "the requested reply";
+      const sendMessage = vi.fn<ActiveWebListener["sendMessage"]>(async () =>
+        createAcceptedWhatsAppSendResult("text", "outbound-prefix-proof"),
+      );
+      const listener: ActiveWebListener = {
+        sendMessage,
+        sendComposingTo: async () => {},
+        sendPoll: unexpectedDelivery,
+        sendReaction: unexpectedDelivery,
+      };
+      const replyResolver = vi.fn<ReplyResolver>(async () => ({ text: replyText }));
+      const boundary = await createReplyBoundary(root, peer, {
+        channel: { responsePrefix: channelPrefix },
+        account: { responsePrefix: selfChat ? undefined : outboundPrefix, selfChatMode: selfChat },
+        agents: { entries: { main: { identity: hasIdentity ? { name: "Harbor" } : undefined } } },
+      });
+      const { backgroundTasks } = boundary;
+      const msg = createTestWebInboundMessage({
+        event: { id: name, timestamp: 1_700_000_000_000 },
+        payload: { body, commandBody: body },
+        platform: {
+          chatJid: `${peer.slice(1)}@s.whatsapp.net`,
+          recipientJid: self,
+          senderE164: peer,
+          senderJid: `${peer.slice(1)}@s.whatsapp.net`,
+          senderName: "Peer",
+          selfE164: self,
+          selfJid: `${self.slice(1)}@s.whatsapp.net`,
+          fromMe: selfChat,
+          reply: async () => {
+            throw new Error("Expected durable outbound delivery, not platform.reply");
+          },
+        },
+        admission: {
+          accountId,
+          isSelfChat: selfChat,
+          conversation: { kind: "direct", id: peer },
+          sender: { id: peer, isSamePhone: selfChat },
+        },
+        quote: !selfChat
+          ? {
+              id: "quoted-prefix-proof",
+              body: "the original quoted message",
+              sender: { displayName: "Peer", e164: peer },
+            }
+          : undefined,
+      });
+      const registration = registerReplyBoundary(listener);
+      try {
+        const sent = await boundary.process(msg, replyResolver);
+        await Promise.all(backgroundTasks);
+
+        expect(sent).toBe(true);
+        expect(sendMessage).toHaveBeenCalledOnce();
+        const call = sendMessage.mock.calls[0]!;
+        expect({ to: call[0], text: call[1], options: call[4] }).toMatchObject({
+          to: peer,
+          text: outboundPrefix ? `${outboundPrefix} ${replyText}` : replyText,
+          options: { accountId },
+        });
+        const context = replyResolver.mock.calls[0]?.[0];
+        if (!selfChat) {
+          expect(context).toMatchObject({
+            ReplyToId: "quoted-prefix-proof",
+            ReplyToBody: "the original quoted message",
+          });
+          expect(context?.Body).toContain(
+            "[Replying to Peer id:quoted-prefix-proof]\nthe original quoted message\n[/Replying]",
+          );
+        }
+        expect(context?.Body).toContain(body);
+        expect(context?.Body).not.toContain(channelPrefix ?? "[Harbor]");
+        expect(context?.Body).not.toContain("[ACCOUNT]");
+      } finally {
+        await Promise.allSettled(backgroundTasks);
+        registration.dispose();
+      }
+    });
   });
 });

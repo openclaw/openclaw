@@ -1,5 +1,6 @@
 import { isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 
 const HttpUrlSchema = z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL");
@@ -8,32 +9,31 @@ const McpOAuthClientMetadataUrlSchema = z
   .string()
   .url()
   .refine((value) => {
-    const url = new URL(value);
-    return isHttpsUrl(url) && url.pathname !== "/";
+    const url = URL.parse(value);
+    return url !== null && isHttpsUrl(url) && url.pathname !== "/";
   }, "Expected https:// URL with a non-root pathname");
+
+function createMcpSensitiveRecordSchema() {
+  return z
+    .record(
+      z.string(),
+      z.union([z.string().register(sensitive), z.number(), z.boolean()]).register(sensitive),
+    )
+    .optional();
+}
 
 export const McpServerSchema = z
   .object({
     enabled: z.boolean().optional(),
     command: z.string().optional(),
     args: z.array(z.string()).optional(),
-    env: z
-      .record(
-        z.string(),
-        z.union([z.string().register(sensitive), z.number(), z.boolean()]).register(sensitive),
-      )
-      .optional(),
+    env: createMcpSensitiveRecordSchema(),
     cwd: z.string().optional(),
     url: HttpUrlSchema.optional(),
     transport: z
       .union([z.literal("stdio"), z.literal("sse"), z.literal("streamable-http")])
       .optional(),
-    headers: z
-      .record(
-        z.string(),
-        z.union([z.string().register(sensitive), z.number(), z.boolean()]).register(sensitive),
-      )
-      .optional(),
+    headers: createMcpSensitiveRecordSchema(),
     connectionTimeoutMs: z.number().finite().positive().optional(),
     requestTimeoutMs: z.number().finite().positive().optional(),
     supportsParallelToolCalls: z.boolean().optional(),
@@ -72,8 +72,6 @@ export const McpServerSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
-    // This schema is .catchall(z.unknown()) (open-world server options), so
-    // unknown keys survive into this refine; retired aliases are rejected here.
     for (const key of [
       "connectTimeout",
       "connect_timeout",
@@ -85,10 +83,7 @@ export const McpServerSchema = z
       "client_key",
     ] as const) {
       if (Object.hasOwn(data, key)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `Unrecognized key: "${key}"`,
-        });
+        ctx.addIssue({ code: "unrecognized_keys", keys: [key] });
       }
     }
     const codex = data.codex;
@@ -103,8 +98,8 @@ export const McpServerSchema = z
       const disabled = Reflect.get(data, "disabled") as unknown;
       const replacement =
         typeof disabled === "boolean"
-          ? `"enabled: ${!disabled}" instead, then run "openclaw doctor --fix" to migrate existing config`
-          : 'the canonical "enabled" boolean instead';
+          ? `"enabled: ${!disabled}" instead, then run "${formatRecoveryCommand("openclaw doctor --fix")}" to migrate existing config`
+          : 'the "enabled" boolean instead';
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `unsupported key "disabled"; use ${replacement}`,
@@ -133,8 +128,6 @@ export const McpServerSchema = z
           path: ["oauth", "identity"],
         });
       }
-      // Command precedence would resolve stdio and strand the server: partitioned
-      // out of the static runtime with no requester sign-in path.
       if (data.command !== undefined || data.transport === "stdio") {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

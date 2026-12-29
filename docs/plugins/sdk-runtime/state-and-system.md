@@ -1,7 +1,8 @@
 ---
-summary: "Config snapshot, SQLite-backed plugin state, system utilities, events, and logging"
+summary: "Config snapshot, shared plugin state, system utilities, events, and logging"
 read_when:
   - You need durable keyed or blob storage scoped to your plugin
+  - You maintain a bundled or official plugin that writes through per-agent SQLite handles
   - You are buffering channel ingress across restarts
   - You need the config snapshot, system utilities, events, or a scoped logger
 title: "Plugin runtime state and system"
@@ -9,6 +10,13 @@ sidebarTitle: "State and system"
 ---
 
 The runtime config snapshot, durable plugin-scoped storage, system utilities, event subscriptions, and logging. Part of the [Plugin runtime helpers](/plugins/sdk-runtime) reference; [Config and utilities](/plugins/sdk-runtime/config-and-utilities#config-loading-and-writes) covers the wider config read and write guidance.
+
+## SQLite maintenance lifetime
+
+Plugin worker stores using `configureSqliteConnectionPragmas` from
+`openclaw/plugin-sdk/plugin-state-runtime` receive a maintenance handle. Await its
+`stop()` before calling `close()` and closing the database handle. Use synchronous
+`close()` alone only for failed-open and process-exit cleanup.
 
 ## State, config, and system namespaces
 
@@ -29,39 +37,100 @@ The runtime config snapshot, durable plugin-scoped storage, system utilities, ev
     ```
 
     `mutateConfigFile(...)` and `replaceConfigFile(...)` return a `followUp`
-    value, for example `{ mode: "restart", requiresRestart: true, reason }`,
-    which records the writer intent without taking restart control away from the
-    gateway.
+    value, for example `{ mode: "restart", requiresRestart: true, reason }`. The
+    Gateway still decides when to restart.
 
   </Accordion>
   <Accordion title="api.runtime.system">
     System-level utilities.
 
     ```typescript
-    const accepted = api.runtime.system.enqueueSystemEvent(text, options);
-    api.runtime.system.requestHeartbeat({
-      source: "other",
-      intent: "event",
-      reason: "plugin-event",
+    const expectedTarget = await api.runtime.system.captureSessionEventTarget(agentId, sessionKey);
+    // Capture before asynchronous work so its completion keeps the original target.
+    const text = await preparePluginEvent();
+    const receipt = api.runtime.system.enqueueSessionEvent(text, {
+      agentId,
+      sessionKey,
+      expectedTarget,
     });
-    api.runtime.system.requestHeartbeatNow({ reason: "plugin-event" }); // Deprecated compatibility alias.
-    const heartbeatResult = await api.runtime.system.runHeartbeatOnce({
-      reason: "plugin-triggered-check",
-    });
+    const admission = await receipt.accepted;
+    if (!admission.ok) throw new Error(admission.error);
+    const outcome = await receipt.settled;
+    if (outcome.status !== "completed") throw new Error(outcome.error ?? outcome.status);
     const output = await api.runtime.system.runCommandWithTimeout(cmd, args, opts);
     const hint = api.runtime.system.formatNativeDependencyHint(pkg);
     ```
 
-    `requestHeartbeatNow(...)` is tracked as `plugin-runtime-api-compat-aliases` in the [compatibility registry](/plugins/compatibility#current-compatibility-areas) with a `removeAfter` date of 2026-10-01; use `requestHeartbeat({ source, intent, reason })` in new code.
+    `enqueueSystemEvent(...)` queues context without starting a turn.
+    `enqueueSessionEvent(...)` returns a receipt. Record turn admission only
+    when `accepted` resolves with `ok: true`. Check `settled` (`completed`, `failed`,
+    or `cancelled`) separately from reply delivery.
 
-    `runHeartbeatOnce(...)` runs a single heartbeat cycle immediately, bypassing the normal coalesce timer. Delivery defaults to the configured operator DM (`commands.ownerAllowFrom`, then channel `allowFrom`); pass `{ heartbeat: { target: "none" } }` for an internal-only run.
+    Before asynchronous work, call `captureSessionEventTarget(agentId, sessionKey)`
+    and pass the returned handle as `expectedTarget`. Copied, fabricated, or revoked
+    handles are rejected. After a reset, events can run in that chat's new session.
+
+    Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
+    require the host to bind the verified sender to that target.
+
+    Event options require `agentId` and `sessionKey`; optional fields are
+    `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
+    `createIfMissing: true`, plus `presentation: "internal"` for background follow-ups.
+
+    A channel event that runs in a group conversation should pass `groupSpace` (for
+    example the guild or workspace id), `groupParentId` (the parent channel of a
+    thread) and `groupChannel` (the channel name). Your `groups.resolveToolPolicy`
+    adapter receives them, so the event turn runs under the same group tool policy
+    as a message. Omit them for events outside a group conversation. Older hosts
+    ignore these fields and run the event without the group policy.
+
+    **Check host support before enqueueing.** Older hosts, including the
+    `2026.12.10` release, can accept the call while ignoring `presentation`
+    and `idempotencyKey`, making the event visible and allowing duplicate runs.
+    If your plugin depends on internal events or group fields, set the [package
+    compatibility floors](/plugins/manifest/package-json)
+    `openclaw.compat.pluginApi` and `openclaw.install.minHostVersion` to the first
+    host release that supports them. If you support older hosts, skip the event when
+    support is absent or uncertain; do not probe by sending it or fall
+    back to an ordinary event. The presence of
+    `enqueueSessionEvent` does not prove support.
+
+    For internal review, pass `presentation: "internal"`, a captured `expectedTarget`
+    and a stable `idempotencyKey`. Omit `deliveryContext` and `createIfMissing`.
+    Chat hides the event and reply. Both remain in the transcript. Normal
+    permissions, explicit sends and approvals still apply. Check `settled`.
+
+    For [trusted coordinators](/concepts/session-tool#let-one-agent-start-sessions-as-you),
+    you can omit `workerRevisionAsUser`. It is deprecated and ignored, because the
+    coordinator can always message its workers as the owner.
+
+    Use `createIfMissing` only for new authorized ingress, not for a completion
+    tied to an earlier target. The event source is always the plugin.
+    `receipt.cancel()` requests cancellation.
+
+    For a retryable notice, pass a stable `idempotencyKey` with a captured
+    target. Keys are scoped to the plugin and the session's current transcript.
+    Reusing a key that is still pending is refused. After the input is recorded,
+    a retry settles with `status: "completed"`, `previouslyCommitted: true`, and
+    `executionStarted: false` without starting another turn. After a restart,
+    capture the target again; old handles do not work.
+
+    Pass a resolved `agentId` with `sessionKey` to
+    `api.runtime.system.enqueueSystemEvent(...)`. Standalone callers can use
+    `enqueueRoutedSystemEvent(text, { agentId, sessionKey })` from
+    `openclaw/plugin-sdk/system-event-runtime`, and read the same queue with
+    `peekSystemEventEntries(sessionKey, agentId)`. An ambiguous or invalid agent is
+    rejected.
+
+    For periodic work, use [automation jobs](/automation/cron-jobs). The heartbeat
+    wake/run methods were removed; see the
+    [SDK removal mappings](/plugins/sdk-migration/removed-surfaces#heartbeat-executor-and-wake-helpers).
 
     `runCommandWithTimeout(...)` returns captured `stdout` and `stderr`, optional
     truncation counts, `code`, `signal`, `killed`, `termination`, and
-    `noOutputTimedOut`. Timeout and no-output-timeout results report `code: 124`
-    when the child process does not provide a non-zero exit code. Non-timeout
-    signal exits can still return `code: null`, so use `termination` and
-    `noOutputTimedOut` to distinguish timeout reasons.
+    `noOutputTimedOut`. Timeouts report `code: 124` when the child gives no
+    non-zero exit code. Other signal exits can return `code: null`; use
+    `termination` and `noOutputTimedOut` to tell them apart.
 
   </Accordion>
   <Accordion title="api.runtime.events">
@@ -71,10 +140,33 @@ The runtime config snapshot, durable plugin-scoped storage, system utilities, ev
     api.runtime.events.onAgentEvent((event) => {
       /* ... */
     });
+    const stop = api.runtime.events.onApprovalDecision?.((event) => {
+      // Read event.runId, event.data.approvalId and event.data.decision.
+    });
+    if (stop) api.lifecycle.onDispose(stop);
     api.runtime.events.onSessionTranscriptUpdate((update) => {
       /* ... */
     });
     ```
+
+    On an exec-completion continuation, the `lifecycle` event with
+    `data.phase: "start"` has an optional read-only `execSourceRunId`: the run that
+    launched the command, while `runId` is the new continuation. Use it for
+    correlation only. It is non-enumerable and not serialized.
+
+    `onApprovalDecision` reports successful operator decisions (allow or deny) on
+    active exec and plugin approval requests with a run. A decision does not prove
+    execution. There is no history or replay. Timeouts, automatic reviews, and
+    rejected attempts emit nothing.
+
+    Each event includes the run ID, session key, approval ID, decision, and
+    decision time, plus the session ID and tool call ID when available. Use the tool
+    call ID for correlation only.
+
+    `reviewerId` is the authenticated profile ID or user ID, which can be an email
+    address, so limit access to the subscriber and its output. It is omitted for
+    channel relays, devices, and shared credentials. Events do not include tool
+    arguments or prompt text.
 
   </Accordion>
   <Accordion title="api.runtime.logging">
@@ -82,10 +174,8 @@ The runtime config snapshot, durable plugin-scoped storage, system utilities, ev
 
     Generate private transport tokens with `generateSecureToken({ bytes: 32, redact: true })`
     from `openclaw/plugin-sdk/secure-random-runtime`. The object form requires at least
-    16 random bytes and registers the generated value for exact diagnostic redaction
-    before returning it. Existing numeric calls keep their ordinary ID behavior.
-    This grants no credential access or request authority; preserve live protocol
-    values and redact only at presentation boundaries.
+    16 bytes and registers the value for redaction in diagnostics. Numeric calls
+    return an ordinary ID.
 
     ```typescript
     const verbose = api.runtime.logging.shouldLogVerbose();
@@ -94,11 +184,11 @@ The runtime config snapshot, durable plugin-scoped storage, system utilities, ev
 
   </Accordion>
   <Accordion title="api.runtime.state">
-    State directory resolution and SQLite-backed keyed storage.
+    State directory resolution and engine-aware keyed storage.
 
     ```typescript
     const stateDir = api.runtime.state.resolveStateDir(process.env);
-    const store = api.runtime.state.openKeyedStore<MyRecord>({
+    const store = api.runtime.state.openKeyedStoreV2<MyRecord>({
       namespace: "my-feature",
       maxEntries: 200,
       defaultTtlMs: 15 * 60_000,
@@ -107,7 +197,6 @@ The runtime config snapshot, durable plugin-scoped storage, system utilities, ev
     await store.register("key-1", { value: "hello" });
     const claimed = await store.registerIfAbsent("dedupe-key", { value: "first" });
     const value = await store.lookup("key-1");
-    await store.deleteIf?.("key-1", (current) => current.value === "hello");
     await store.consume("key-1");
     await store.clear();
 
@@ -126,47 +215,142 @@ The runtime config snapshot, durable plugin-scoped storage, system utilities, ev
     const blob = await blobs.lookup("artifact-1");
     ```
 
-    Keyed stores survive restarts and are isolated by the runtime-bound plugin id. Use `registerIfAbsent(...)` for atomic dedupe claims: it returns `true` when the key was missing or expired and registered, or `false` when a live value already exists without overwriting its value, creation time, or TTL. Use `deleteIf(...)` when cleanup must remove only the value previously observed; its synchronous predicate and deletion run in one SQLite transaction. Limits: `maxEntries` per namespace, 50,000 live rows per plugin, JSON values up to 1 MiB of UTF-8 encoded JSON, and optional TTL expiry. By default, a write at either row limit sheds the oldest live rows from the namespace being written; sibling namespaces are not evicted for that write, and the write still fails if the namespace cannot free enough rows. Set `overflowPolicy: "reject-new"` for durable ownership records that must never be evicted: new keys fail at either limit, while existing keys remain updateable.
+    When the Gateway closes, new state operations fail with
+    `STATE_DATABASE_READ_ADMISSION_INVALIDATED`. Custom retry loops can stop on it
+    with `isStateDatabaseAdmissionClosedError` from
+    `openclaw/plugin-sdk/retry-runtime`.
 
-    `lookupMany(keys)` is an optional keyed-store capability for at most 10,000 exact keys per call. Results have the same length and order as the input, including duplicates. Each position is a `Result<T | undefined, PluginStateStoreError>`: `{ ok: true, value }` on success, including `value: undefined` for missing or expired keys, or `{ ok: false, error }` for corrupt stored JSON. An empty request returns `[]`. Keys use the same trimming and 512-byte UTF-8 limit as `lookup`; invalid keys or an oversized request fail with `PLUGIN_STATE_INVALID_INPUT` and operation `lookup` before reading. Database acquisition and query errors fail the whole call. Corrupt-JSON errors retain the `lookup` error code and operation in their per-key result. Inspect each result only when the reader reaches that position, and throw `result.error` if it is not `ok`; this lets a reader stop at an earlier missing or invalid chunk without raising a later corruption error. Each call uses one expiry cutoff and one SQLite selection in the same plugin and namespace, without creating a missing database. Separate calls, including metadata reads, do not share a snapshot; chunked formats must retain their generation, digest, and reader-lifetime checks.
+    Keyed stores use the configured `state` database engine. To open another
+    state root, pass `env: { ...process.env, OPENCLAW_STATE_DIR: root }` in the
+    store options; on PostgreSQL each root gets its own namespace. Declare the
+    root through [`backupResources`](/plugins/manifest/surfaces#backupresources-reference)
+    with `databaseFamily: "state"` so backup, update, and Doctor can find it.
+    Never allocate PostgreSQL schemas in a plugin.
 
-    Current host factories provide `lookupMany`, but the public store types keep it optional for existing third-party adapters and declared older host versions. A plugin supporting those hosts must check the method and use its existing sequential `lookup` path when absent; never retry a failed bulk read through that path. Matrix, Microsoft Teams, and Voice Call retain this compatibility until their declared minimum host supplies the capability. Do not import a new helper export from an older host just to detect this method.
+    For command-owned writes, pass the captured owner assertion:
+    `store.register(key, value, { assertCurrent })` and
+    `store.delete(key, { assertCurrent })`. Revocation blocks a pending write; a
+    write already accepted still completes.
 
-    `count()` returns the number of live stored rows in the runtime-bound plugin and namespace without loading or decoding their JSON values. A row expires when its expiry timestamp is at or before the call's cutoff. Counting does not delete expired rows, create a missing database, or join the writable database lifecycle. Corrupt JSON still occupies a live row and is counted; `lookup` and `entries` retain their decoding errors. Database acquisition and query failures propagate with operation `count`. A count and a later write are separate operations; the write remains responsible for enforcing capacity.
+    Keyed stores survive restarts and are isolated per plugin.
 
-    Current host factories provide `count`, but it remains optional in the public async and synchronous store types for shipped hosts and adapters through the next Plugin SDK major. Callers supporting those stores can use `store.count ? await store.count() : (await store.entries()).length`; synchronous callers omit `await`. The fallback retains the older store's enumeration and decoding behavior. Only fall back when the method is absent, never after a failed count.
+    | Feature             | Behavior                                                                                                                                                                 |
+    | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+    | `registerIfAbsent`  | Atomic dedupe claim. Returns `true` when the key was missing or expired and is now set, `false` when a live value exists (left unchanged, including creation time and TTL). |
+    | `observe` + `compareAndApply` | For mutations that depend on the current value; compared and applied in one transaction.                                                                     |
+    | `maxEntries`        | Per-namespace row limit. No limit across a plugin's namespaces.                                                                                                          |
+    | Value size          | 1 MiB of UTF-8 encoded JSON.                                                                                                                                              |
+    | Overflow            | By default, the oldest live rows in that namespace are evicted. `overflowPolicy: "reject-new"` rejects new keys at the limit while existing keys stay updatable.       |
+    | TTL                 | Values become unavailable at their deadline. Expired rows are deleted during later writes to the namespace; there is no periodic sweep.                                   |
 
-    `openSyncKeyedStore<T>(...)` remains available for callers that cannot await, with its existing synchronous return values and errors. It is deprecated through the `next-plugin-sdk-major` compatibility gate. See [Synchronous keyed store migration](/plugins/sdk-runtime/state-and-system#synchronous-keyed-store-migration).
+    Use `overflowPolicy: "reject-new"` for ownership records that must never be
+    evicted.
 
-    `openBlobStore<TMetadata>(...)` stores bounded binary payloads in shared SQLite without base64 or file sidecars. It requires per-entry, per-namespace byte, and row limits; copies byte arrays at the API boundary; and lists metadata without loading every BLOB. `register(...)` is an explicit upsert, including for expired keys. `registerIfAbsent(...)` provides collision-safe creation: an expired key remains occupied until its owner claims it with `deleteExpiredKey(key)` or `deleteExpired()`, preserving metadata needed to remove related named artifacts after the SQLite commit. Any row with a TTL is transient and excluded from backup/restore even before it expires; omit TTL for durable, restorable state. Host fuses cap each BLOB at 100 MiB, each plugin at 512 MiB of physically stored BLOBs, and each plugin at 50,000 physically stored rows, including expired rows awaiting owner cleanup. Use `registerIfAbsent(...)` with `overflowPolicy: "reject-new"` when external materializations must not be silently orphaned by replacement or eviction.
+    To retain records without count-based eviction, use the async opener with `retention: "retained"` instead of `maxEntries`:
 
-    `openChannelIngressQueue<TPayload>(...)` opens a persisted ingress queue scoped to the calling plugin, for buffering inbound events that need at-least-once processing across restarts. When stale-claim recovery uses `shouldRecover`, also provide `shouldRecoverCorrupt` if corrupt claimed payloads should be quarantined: its payload-independent claim identity lets the plugin preserve live owner and lane policy before the queue tombstones the row.
+    ```typescript
+    const history = api.runtime.state.openKeyedStoreV2<MyRecord>({
+      namespace: "conversation-history",
+      retention: "retained",
+    });
+    await history.register("room-a:0000000042", { value: "hello" });
+    ```
 
-    Plugin-state leases were removed in 2026.8.1. Use short SQLite transactions for atomic database work and plugin-scoped keyed stores (`openKeyedStore` or `openSyncKeyedStore`) for bounded durable state.
+    `OpenKeyedStoreOptions` is the bounded option type, `OpenRetainedKeyedStoreOptions` the retained one, and `OpenAsyncKeyedStoreOptions` the async opener's union. Synchronous openers accept bounded settings only.
 
-    `openChannelIngressDrain(...)` opens the core channel-agnostic worker over that queue (or creates a queue when none is supplied). The drain owns stale-claim recovery, per-lane claim serialization, complete-at-adoption or complete-on-dispatch-return, retry/dead-letter disposition, optional pre-adoption supersede, and claim→adoption stall timeout. Wire claim ownership into reply generation with `turnAdoptionLifecycle` (via `bindIngressLifecycleToReplyOptions` from `plugin-sdk/channel-outbound`). Channel plugins keep accept-side enqueue, lane derivation, non-retryable classification, and any supersede authorization policy.
+    Retained stores do not count toward bounded-store limits. They reject `maxEntries`, `overflowPolicy`, default TTL, and per-write TTL; records stay until deleted or cleared. The per-value limit still applies, and the plugin manages disk growth.
+
+    `entriesInKeyRange({ keyStartInclusive, keyEndExclusive, limit, order })` reads a lexical key range, including the lower bound and excluding the upper. Set `exclusiveStart: true` to continue an ascending scan after the last key. An optional `valueFilter: { path: "$.field.name", equals: "value" }` keeps rows whose JSON string matches, before the limit applies. Paths are dot-separated field names of ASCII letters, digits, and underscores, starting with a letter or underscore. `limit` must be a positive safe integer. `order` is `"asc"` (default) or `"desc"`. Encode keys so they sort lexically.
+
+    Async `entries()` returns `PLUGIN_STATE_LIMIT_EXCEEDED` when the namespace is too large to read at once. Use keyed reads or small key ranges for growing stores.
+
+    `moveEntriesFrom({ namespace, entries: [{ sourceKey, targetKey }] })` moves at most 10,000 rows from a bounded namespace of the same plugin into the retained store in one transaction. Existing destination records win, missing sources are skipped, and retries have no extra effect. Live source records with a TTL reject the whole call. It returns the number of source rows handled.
+
+    `entriesInKeyRange` and `moveEntriesFrom` are optional in the public store type. A plugin that needs retained storage must require them; do not fall back to an evicting store.
 
     <Warning>
-    `openBlobStore`, `openKeyedStore`, `openSyncKeyedStore`, `openChannelIngressQueue`, and `openChannelIngressDrain` are available only to bundled plugins and trusted official plugin installations in this release. Refusals include the recorded reason, registry database path, origin, and install source/spec; `plugins inspect` reports the same trust facts. A load path selecting the recorded official installation preserves trust; an untracked local copy does not. See [Trusted plugin state refused](/tools/plugin#trusted-plugin-state-refused) for doctor migrations and cause-specific remedies. An untrusted channel's ingress monitor fails channel start instead of running without a durable queue.
+    Older OpenClaw versions apply older limits and must not write to retained state. Before downgrading, restore a compatible pre-update backup.
     </Warning>
+
+    `lookupMany(keys)` reads up to 10,000 exact keys in one consistent read. Results match the input length and order, including duplicates. Each entry is `{ ok: true, value }` (with `value: undefined` for missing or expired keys) or `{ ok: false, error }` for corrupt stored JSON. Keys follow the `lookup` rules (trimmed, at most 512 bytes UTF-8); invalid keys or too many keys fail with `PLUGIN_STATE_INVALID_INPUT`. Database errors fail the whole call. Separate calls are not one snapshot; chunked formats need their own generation or digest checks.
+
+    `count()` returns the number of live rows in the namespace, including rows with corrupt JSON. A later write still enforces capacity on its own.
+
+    `lookupMany` and `count` are optional in the public store types. To support older hosts or third-party adapters, use sequential `lookup` or `(await store.entries()).length` only when the method is absent, never after a failed call.
+
+    Use `openKeyedStoreV2<T>(...)` and await its methods. `openSyncKeyedStore<T>(...)` is deprecated through 2026-12-31 and removed in the first January 2027 stable release. See [Synchronous keyed store migration](#synchronous-keyed-store-migration).
+
+    `openBlobStore<TMetadata>(...)` stores binary payloads in the state database. It requires per-entry byte, per-namespace byte, and row limits, copies byte arrays, and lists metadata without loading payloads.
+
+    - `register(...)` always writes, including over expired keys. `registerIfAbsent(...)` creates only when the key is free. An expired key stays occupied until you remove it with `deleteExpiredKey(key)` or `deleteExpired()`, so you can use its metadata to clean up related files.
+    - Rows with a TTL are excluded from backup and restore; omit the TTL for durable state.
+    - Hard limits are 100 MiB per blob, 512 MiB of stored blobs per plugin, and 50,000 stored rows per plugin, including expired rows.
+    - Use `registerIfAbsent(...)` with `overflowPolicy: "reject-new"` when external files must not be orphaned by replacement or eviction.
+    - Host blob stores return `PluginBlobStoreWithReceipts<TMetadata>`. Its `registerIfAbsentWithReceipt(...)` returns the committed `{ createdAt, expiresAt? }`, or `undefined` when the key is taken.
+    - Await every blob method before publishing dependent files or removing storage. Errors are `PluginBlobStoreError` with operation, path, and cause. Results are fully loaded into memory; this is not a streaming API.
+
+    `openChannelIngressQueue<TPayload>(...)` opens a persisted ingress queue scoped to the plugin, for inbound events that need at-least-once processing across restarts. When stale-claim recovery uses `shouldRecover`, also provide `shouldRecoverCorrupt` to decide, from the claim alone, whether a corrupt payload should be quarantined.
+
+    `await queue.refreshClaim(claim, { metadata })` replaces the claim's metadata checkpoint without changing its payload or order. It returns `true` on success and `false` for a stale claim. Omitting `metadata` leaves the checkpoint unchanged. Await it before handing off or abandoning the claim; completion clears the checkpoint. Older hosts and plugin-supplied queues can ignore `metadata` or omit the method.
+
+    `queue.fail(claim, { reason, omitMetadataKeys })` removes the listed top-level checkpoint fields on terminal failure; `omitMetadataKeysOnFailure` on the drain sets them for every terminal failure. Retries keep the checkpoint. Older hosts do not guarantee this cleanup.
+
+    For queued group turns, `GetReplyOptions.pendingGroupHistory.capture` receives a bounded snapshot of sender-tagged history rows. The channel saves it and awaits that save before history is used. A retained-row edit callback can return a Promise, which the channel awaits so a failed save keeps the edit retryable. For editable rows, `pendingGroupHistory.parts` supplies original message IDs and text parts that share one row budget. Rebuild history from the snapshot with the current sender filter and history limit, and register it with the same sender map and edit handler as live rows. Set `pendingGroupHistory.truncated` when earlier rows were dropped. A zero limit renders no history.
+
+    Sources whose per-event authority can be revoked must use `queue.enqueueAuthorized(id, payload, { assertCurrent, receivedAt?, laneKey?, metadata? })`. If the method is absent, refuse instead of using `enqueue`.
+
+    Host ingress queues provide `listUnsettled({ orderBy })`, which returns `{ pending, claims }` from one snapshot. External queue implementations may still offer only `listPending` and `listClaims`.
+
+    `openChannelIngressDrain(...)` processes that queue (or creates one). It handles stale-claim recovery, one claim at a time per lane, completion, retry and dead-letter, optional pre-adoption supersede, and a claim-to-adoption stall timeout. Connect it to reply generation with `turnAdoptionLifecycle` (via `bindIngressLifecycleToReplyOptions` from `plugin-sdk/channel-outbound`). Your channel plugin handles enqueueing, lane keys, non-retryable classification, and supersede authorization.
+
+    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin. Each handle is bound to the calling plugin's namespace. Hook agent turns and Gateway scope elevation need a trusted plugin; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused).
 
   </Accordion>
 </AccordionGroup>
 
+## Prepared keyed-state effect guards
+
+`preparePluginStateRead(store, key)` from
+`openclaw/plugin-sdk/plugin-state-runtime` gives you a value that is still
+current when you act on it. It returns `{ read, release }`; call `read()` right
+before a tool call, disclosure, or external send, and call `release()` in
+`finally`.
+
+Reads are denied while a write to the entry is queued, or after a write with an
+unknown outcome until the host confirms the committed state. A write that can
+evict other entries denies the whole namespace. Treat a failed read as a denial,
+never as permission to use an older value. Custom store adapters return
+`undefined`; use the adapter's own reader.
+
+For an ownership check that should survive metadata updates, use
+`preparePluginStateGuard(store, key, assertValueCurrent)`. It returns
+`{ assertCurrent, release }`. The synchronous predicate must validate the complete
+ownership condition. `compareAndApply` updates that keep the TTL and evict nothing
+still pass; replacements, deletions, and unknown outcomes deny. Release
+the guard when the effect ends.
+
+Synchronous effect guards can call `assertPluginStateReadAvailable(store)` with
+the host-created async store right before the effect to check for pending or
+unknown writes. Do not call it from a writer's own admission callback.
+
 ## Synchronous keyed store migration
 
-`api.runtime.state.openSyncKeyedStore` and `PluginStateSyncKeyedStore` are deprecated
-as of September 11, 2026. The existing `createPluginStateSyncKeyedStore` factory is
-the named `plugin-state-sync-keyed-store` compatibility adapter. Existing methods
-remain supported through the next Plugin SDK major; removal also requires a
-supported external-plugin migration and explicit breaking-release approval.
+`api.runtime.state.openSyncKeyedStore`, `PluginStateSyncKeyedStore`, and
+`createPluginStateSyncKeyedStore` are deprecated. Existing methods keep working
+through the deprecation period. See the
+[complete migration mapping](/plugins/sdk-migration/sqlite-async#keyed-state).
 
-Use `api.runtime.state.openKeyedStore` with the same namespace and options, then
-await its operations. The opener itself still returns a store synchronously.
-Both interfaces use the same plugin-scoped data, so no data migration is needed.
+Use `api.runtime.state.openKeyedStoreV2` with the same namespace and options,
+and await its operations. Both use the same data, so no data migration is needed.
+
+Deferred runtime code without a plugin API can import
+`createPluginStateKeyedStoreV2` from `openclaw/plugin-sdk/plugin-state-store-runtime`.
+Pass the plugin ID, the namespace options, and the required `{ assertCurrent }`
+capability, and await each operation. Import it lazily, because it loads the
+state database runtime.
 
 ```typescript
-const store = api.runtime.state.openKeyedStore<MyRecord>({
+const store = api.runtime.state.openKeyedStoreV2<MyRecord>({
   namespace: "my-feature",
   maxEntries: 200,
 });
@@ -174,17 +358,167 @@ await store.register("key-1", { value: "hello" });
 const value = await store.lookup("key-1");
 ```
 
-The async store's `update` updater and `deleteIf` predicate remain synchronous
-callbacks inside the transaction containing the authoritative read and mutation.
-Finish asynchronous planning before calling these methods; do not make their
-callbacks async or replace atomic operations with separate lookups and writes.
-Returning `undefined` from an updater leaves the entry unchanged. `update`,
-`deleteIf`, `lookupMany`, and `count` remain optional in public store types, so preserve
-capability checks for supported older hosts and third-party adapters.
+For writes on behalf of a tool invocation or other revocable action, bind the
+host-provided assertion with the action's permission check:
 
-This deprecation adds editor annotations, documentation, and compatibility
-inventory metadata. It adds no runtime warning and changes no trust eligibility:
-the runtime openers remain limited to bundled plugins and trusted official
-installations. Runtime warnings should wait for an actionable supported upgrade.
-The async interface does not promise off-thread SQL or change callback execution;
-callback-free worker capabilities are a separate contract.
+```typescript
+const actionStore = api.runtime.state.openKeyedStoreV2<MyRecord>(
+  {
+    namespace: "my-feature",
+    maxEntries: 200,
+  },
+  {
+    assertCurrent: () => {
+      context.assertInvocationCurrent();
+      assertActionAllowed();
+    },
+  },
+);
+await actionStore.register("key-1", { value: "hello" });
+```
+
+The returned `PluginStateKeyedStore<T, 2>` has no `update`, `deleteIf`, or
+rebinding method. The assertion is checked after reads and before writes commit.
+Create a separate store view per action; do not keep one caller's authority on a
+shared service. On the older `PluginStateKeyedStore<T>`, this capability is the
+optional `withCurrent` method; refuse when an action needs it and it is absent.
+
+A refusal before commit rolls back the write. Once a write is committed, later
+revocation does not undo it; recheck authority before the next external effect.
+Never retry a committed or unknown write. Adapters can detect unknown outcomes
+with `hasSqliteWorkerOutcomeUnknown(error)` from
+`openclaw/plugin-sdk/sqlite-runtime`; discard any cached view instead of
+rereading.
+
+The async store's `update` updater and `deleteIf` predicate are deprecated. They
+are supported through 2026-12-31, with removal in the first January 2027 stable
+release. Until you migrate, do not make their callbacks async, and do not replace
+atomic operations with a separate lookup and write. Returning `undefined` from an
+updater leaves the entry unchanged. They are optional in public store types, so
+check for them on older hosts and third-party adapters.
+
+Thread-binding adapters that keep deprecated cache mutations can call
+`warnPluginSdkDeprecation` from `openclaw/plugin-sdk/thread-bindings-session-runtime`
+with static `family`, `method`, and `replacement` strings, the `pluginId`, and an
+accurate `compatibility` description.
+
+For new atomic mutations, use `observe` and `compareAndApply`, which are required
+on V2 stores and optional on the older store type. `observe(key)` returns
+`{ value, comparison }` and may create the state database; use `lookup` for a
+plain read that does not.
+
+`compareAndApply(key, comparison, intent, options?)` compares the current row
+with the observation and applies the intent in one transaction. The comparison
+covers the value, creation time, and expiry; it is not permission to act. A
+comparison from another store or key fails with `PLUGIN_STATE_INVALID_INPUT`.
+
+The optional `conditions` array holds up to 100 observations of other keys in
+the same plugin's namespaces, checked in the same transaction. On a condition
+conflict, the destination's current observation is returned; reread all inputs
+before trying again.
+
+The intent is explicit:
+
+- `{ operation: "update", action: "set", value, ttlMs? }` writes a value
+  and refreshes its creation time and TTL, even when the value is unchanged.
+- `{ operation: "update", action: "keep" }` leaves the entry unchanged but still
+  removes expired rows in the namespace.
+- `{ operation: "delete", action: "delete" }` removes a matching live entry.
+- `{ operation: "delete", action: "keep" }` changes nothing.
+
+The result is `{ status: "applied" }`, `{ status: "unchanged" }`, or
+`{ status: "conflict", current }`. A conflict changes nothing and returns a
+fresh observation. You may recompute from `current.value` and try again; keep
+clocks, randomness, and external effects outside that decision. Never retry
+transport failures or unknown outcomes. With an older store, check for both
+methods first; a separate lookup and unconditional write is not a safe fallback.
+
+To delete the same keys from one or two namespaces, use
+`await store.deleteKeys(keys, { alsoFrom: peer })`, or omit the options for one
+store. Both stores must belong to the same plugin and state database. Matching
+rows, including expired ones, are deleted in one transaction; missing keys are
+ignored. A call accepts up to 50,000 keys of up to 512 bytes each. Check for
+`deleteKeys` on older hosts and third-party adapters.
+
+For one operation across keys or namespaces, use the optional
+`store.createOperation`. It runs a named module from your plugin inside the
+state worker, with all reads and writes in one synchronous transaction.
+
+```typescript
+type MoveOperations = {
+  move: { input: { key: string }; output: boolean };
+};
+const operation = source.createOperation<MoveOperations>(
+  [source, destination],
+  {
+    moduleName: "transfer-operation-api.js",
+    exportName: "executeTransfer",
+  },
+  { assertCurrent },
+);
+const receipt = await operation.execute(
+  { type: "move", input: { key } },
+  { writeStores: [0, 1], watchStores: [1] },
+);
+receipt.assertCurrent();
+```
+
+The worker export receives the typed command and a
+`PluginStateOperationTransaction`. Its synchronous `lookup`, `lookupMany`,
+`entries`, `set`, and `delete` methods address the stores by index. For a bounded
+store, pass `{ evictSameKeysFrom: companionIndex }` to `set` to delete the same
+keys from a second writable store when this write evicts rows. Writes outside
+`writeStores` and Promise results are rejected. Any failure rolls back the whole
+operation.
+
+Put operation entrypoints at the plugin package root as `*-operation-api.ts`
+(or compiled JavaScript). Refer to them by file name, including `.js` names for
+TypeScript sources; paths and URLs are rejected. The plugin build includes them
+automatically.
+
+An empty `writeStores` array makes the operation read-only and noncreating.
+Supply `missingValue` to return a value (including `undefined`) when the
+database does not exist; without it, the call is refused.
+
+Read-only operations see one consistent snapshot. They may supply
+`ifEmpty: { store, value }` to return `value` when that namespace is empty
+without running the handler. This option cannot be combined with nonempty
+`writeStores`.
+
+Call `receipt.assertCurrent()` right before a later external effect.
+`watchStores` selects the namespaces it depends on; writes elsewhere do not
+invalidate it. When continuing with more stores, pass the original
+`sourceReceipt` in the factory's authority options.
+
+`createOperation` is optional in version 1 and version 2 store types. Use a
+fallback only when the method is absent, never after a failure.
+
+`deleteIfEqual(key, expected)` is optional. It accepts a string, finite number,
+boolean, or `null`, and deletes the entry only when the live value matches.
+Missing or expired entries return `false`; corrupt JSON raises a typed store
+error. `consume` reads and deletes atomically.
+
+Errors are `PluginStateStoreError` with a code, operation, and path.
+`PLUGIN_STATE_OPEN_FAILED` can mean the open was refused before SQLite started;
+check the cause and owner before assuming a file error.
+
+## Per-agent SQLite writes
+
+Bundled and official plugins that use the private `sqlite-runtime` facade write
+through `openOpenClawAgentSqliteWorkerStoreV2`. This is not a public SDK
+entrypoint for third-party plugins. See the
+[native SQLite migration](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes)
+and [Database schemas](/reference/database-schemas).
+
+SessionManager `appendModelChange` and `appendThinkingLevelChange` return
+promises for their committed entry IDs, and AgentSession and extension
+`setThinkingLevel` return `Promise<void>`. Await them before using the new model
+or thinking state. Use `await SessionManager.appendMessageToTranscriptAsync(...)`
+for ordinary, custom, or Bash execution messages; it resolves to the persisted
+message ID. The synchronous `SessionManager.appendMessageToTranscript` is
+deprecated. See the
+[complete session migration table](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence).
+
+If an append commits but the in-memory view cannot be rebuilt, the error keeps the
+committed entry. Do not retry the append; discard the manager and reopen the
+session.

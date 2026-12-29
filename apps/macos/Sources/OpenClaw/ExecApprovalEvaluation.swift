@@ -14,10 +14,10 @@ struct ExecApprovalEvaluation {
     let allowAlwaysPatterns: [ExecAllowAlwaysPattern]
     let allowlistMatches: [ExecAllowlistEntry]
     let allowlistAuthorizationSatisfied: Bool
-    let allowlistSatisfied: Bool
     let allowlistMatch: ExecAllowlistEntry?
     let skillTrust: SkillBinsCache.Snapshot?
     let policySnapshot: ExecApprovalPolicySnapshot
+    var unavailableReason: String?
 
     var skillAllow: Bool {
         self.boundCommand != nil && ExecApprovalEvaluator.isSkillAutoAllowed(
@@ -26,7 +26,8 @@ struct ExecApprovalEvaluation {
     }
 
     var canPersistAllowAlways: Bool {
-        self.security == .allowlist && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
+        self.policySnapshot.allowAlways && self.security == .allowlist
+            && self.boundCommand != nil && !self.allowAlwaysPatterns.isEmpty
     }
 
     var authorizationBasis: ExecApprovalAuthorization.Basis? {
@@ -49,19 +50,13 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
     struct AllowlistRule: Sendable, Hashable {
         let match: ExecAllowlistEntryMatchKey
         let source: String?
-
-        func isSatisfied(by currentRules: Set<Self>) -> Bool {
-            currentRules.contains(self) ||
-                (self.source == nil && currentRules.contains(Self(
-                    match: self.match,
-                    source: "allow-always")))
-        }
     }
 
     let security: ExecSecurity
     let ask: ExecAsk
     let askFallback: ExecSecurity
     let autoAllowSkills: Bool
+    let allowAlways: Bool
     let allowlistRules: Set<AllowlistRule>
 
     init(
@@ -69,12 +64,14 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
         ask: ExecAsk,
         askFallback: ExecSecurity,
         autoAllowSkills: Bool,
+        allowAlways: Bool = true,
         allowlist: [ExecAllowlistEntry])
     {
         self.security = security
         self.ask = ask
         self.askFallback = askFallback
         self.autoAllowSkills = autoAllowSkills
+        self.allowAlways = allowAlways
         self.allowlistRules = Set(allowlist.map { entry in
             AllowlistRule(
                 match: ExecApprovalsStore.allowlistEntryMatchKey(entry),
@@ -88,54 +85,23 @@ struct ExecApprovalPolicySnapshot: Sendable, Equatable {
             ask: approvals.agent.ask,
             askFallback: approvals.agent.askFallback,
             autoAllowSkills: approvals.agent.autoAllowSkills,
+            allowAlways: approvals.agent.allowAlways ?? true,
             allowlist: approvals.allowlist)
     }
 
     init(portable: OpenClawSystemRunApprovalPolicySnapshot) {
         self.init(
-            security: ExecSecurity(rawValue: portable.security.rawValue)!,
-            ask: ExecAsk(rawValue: portable.ask.rawValue)!,
-            askFallback: ExecSecurity(rawValue: portable.askFallback.rawValue)!,
+            security: portable.security,
+            ask: portable.ask,
+            askFallback: portable.askFallback,
             autoAllowSkills: portable.autoAllowSkills,
+            allowAlways: portable.allowAlways ?? true,
             allowlist: portable.allowlistRules.map { rule in
                 ExecAllowlistEntry(
                     pattern: rule.pattern,
                     source: rule.source?.rawValue,
                     argPattern: rule.argPattern)
             })
-    }
-
-    var portable: OpenClawSystemRunApprovalPolicySnapshot {
-        OpenClawSystemRunApprovalPolicySnapshot(
-            security: .init(rawValue: self.security.rawValue)!,
-            ask: .init(rawValue: self.ask.rawValue)!,
-            askFallback: .init(rawValue: self.askFallback.rawValue)!,
-            autoAllowSkills: self.autoAllowSkills,
-            allowlistRules: self.allowlistRules.map { rule in
-                OpenClawSystemRunApprovalPolicySnapshot.Rule(
-                    pattern: Self.portableString(rule.match.pattern),
-                    argPattern: rule.match.argPattern.isEmpty
-                        ? nil
-                        : Self.portableString(rule.match.argPattern),
-                    source: rule.source == "allow-always" ? .allowAlways : nil)
-            })
-    }
-
-    private static func portableString(_ data: Data) -> String {
-        guard let value = String(data: data, encoding: .utf8) else {
-            preconditionFailure("exec approval match keys must contain UTF-8 strings")
-        }
-        return value
-    }
-
-    func isCurrent(_ current: Self) -> Bool {
-        self.security == current.security &&
-            self.ask == current.ask &&
-            self.askFallback == current.askFallback &&
-            self.autoAllowSkills == current.autoAllowSkills &&
-            // Concurrent grants and in-place allow-always upgrades are additive.
-            // Revocation and reverse source downgrade still fail closed.
-            self.allowlistRules.allSatisfy { $0.isSatisfied(by: current.allowlistRules) }
     }
 }
 
@@ -247,6 +213,9 @@ struct ExecApprovalExecutionCommit: Sendable {
 }
 
 enum ExecApprovalEvaluator {
+    /// Discover once per app lifetime; relaunch after changing tool installation folders.
+    private static let searchPaths = Task { await CommandResolver.preferredPathsAsync() }
+
     static func evaluate(
         command: [String],
         rawCommand: String?,
@@ -256,14 +225,18 @@ enum ExecApprovalEvaluator {
         agentId: String?,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
+        let searchPaths = await self.searchPaths.value
         let effectiveCwd = ExecCommandResolution.canonicalApprovalCwd(cwd)
         let trimmedAgent = agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedAgentId = (trimmedAgent?.isEmpty == false) ? trimmedAgent : nil
-        let approvals = ExecApprovalsStore.resolve(agentId: normalizedAgentId)
+        let approvals = await ExecApprovalsStore.resolve(agentId: normalizedAgentId)
         let security = approvals.agent.security
         let ask = approvals.agent.ask
         let shellWrapper = ExecShellWrapperParser.extract(command: command, rawCommand: rawCommand).isWrapper
-        let env = HostEnvSanitizer.sanitize(overrides: envOverrides, shellWrapper: shellWrapper)
+        let env = HostEnvSanitizer.sanitize(
+            searchPaths: searchPaths,
+            overrides: envOverrides,
+            shellWrapper: shellWrapper)
         let effectiveDisplayCommand = displayCommand ??
             ExecCommandFormatter.displayString(for: command, rawCommand: rawCommand)
         let allowlistRawCommand = ExecSystemRunCommandValidator.allowlistEvaluationRawCommand(
@@ -313,10 +286,10 @@ enum ExecApprovalEvaluator {
             allowAlwaysPatterns: allowAlwaysPatterns,
             allowlistMatches: allowlistMatches,
             allowlistAuthorizationSatisfied: allowlistAuthorizationSatisfied,
-            allowlistSatisfied: allowlistSatisfied,
             allowlistMatch: allowlistSatisfied ? allowlistMatches.first : nil,
             skillTrust: skillTrust,
-            policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals))
+            policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals),
+            unavailableReason: approvals.unavailableReason)
     }
 
     static func isSkillAutoAllowed(
@@ -335,12 +308,5 @@ enum ExecApprovalEvaluator {
             }
             return trustedBinsByName[executableName]?.contains(resolvedPath) == true
         }
-    }
-
-    static func _testIsSkillAutoAllowed(
-        _ resolutions: [ExecCommandResolution],
-        trustedBinsByName: [String: Set<String>]) -> Bool
-    {
-        self.isSkillAutoAllowed(resolutions, trustedBinsByName: trustedBinsByName)
     }
 }

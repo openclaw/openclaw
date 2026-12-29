@@ -1,6 +1,3 @@
-/**
- * Gateway client callsite guard tests.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,9 +8,9 @@ const GATEWAY_CLIENT_CONSTRUCTOR_PATTERN = /new\s+GatewayClient\s*\(/;
 const ALLOWED_GATEWAY_CLIENT_CALLSITES = new Set([
   "extensions/google-meet/src/voice-call-gateway.ts",
   "extensions/qa-lab/src/gateway-rpc-client.ts",
+  "extensions/session-share/src/gateway-catalog.ts",
   "src/acp/server.ts",
-  // Account wizards retain one socket so each RPC shares the same admission lifetime.
-  "src/commands/models/accounts-gateway.ts",
+  "src/commands/models/accounts.ts",
   "src/gateway/call.ts",
   "src/gateway/gateway-cli-backend.live-helpers.ts",
   "src/gateway/operator-approvals-client.ts",
@@ -39,6 +36,7 @@ async function collectSourceFiles(dir: string): Promise<string[]> {
     }
     if (
       entry.name.endsWith(".test.ts") ||
+      entry.name.endsWith(".test-support.ts") ||
       entry.name.endsWith(".e2e.ts") ||
       entry.name.endsWith(".e2e.test.ts") ||
       entry.name.endsWith(".live.test.ts")

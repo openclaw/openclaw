@@ -1,44 +1,105 @@
-// Gateway Protocol schema module defines protocol validation shapes.
-import type { Static, TSchema } from "typebox";
+import type { Static } from "typebox";
 import { Type } from "typebox";
+import { PLUGIN_UI_CAPABILITIES } from "../plugin-ui-capabilities.js";
+import {
+  ClawHubDownloadabilitySchema,
+  ClawHubSelectedReleaseSchema,
+  ClawHubPluginMetadataSchema,
+  ClawHubPluginConfigFieldSchema,
+  ClawHubPluginMcpServerSchema,
+} from "./clawhub-listing.js";
 import { closedObject } from "./closed-object.js";
-import type { PluginDeclaredSurfaceGroup } from "./plugin-declared-surface-groups.js";
-import { NonEmptyString } from "./primitives.js";
+import {
+  ControlUiLinkReaderMetadataSchema,
+  ControlUiLinkReaderDescriptorSchema,
+} from "./control-ui-link-reader.js";
+import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
+import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
+import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
+import { PluginCredentialDescriptorSchema } from "./plugin-credentials-schemas.js";
+import {
+  PluginDiscoveryCategorySchema,
+  PluginDiscoveryIconKeySchema,
+} from "./plugin-discovery-category.js";
+import {
+  PluginDecisionProviderStatusSchema,
+  PluginDeclaredSurfaceSchema,
+  PluginHookGrantSchema,
+  PluginInspectSourceSchema,
+  PluginInstalledComponentsSchema,
+  PluginInstallTrustSchema,
+  PluginOperatorGrantsSchema,
+} from "./plugin-inspection.js";
+import { PluginJsonValueSchema } from "./plugin-json-value.js";
+import { PluginInspectRuntimeRetentionSchema } from "./plugin-retention.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
+import { RecommendedPromptsSchema } from "./recommended-prompts.js";
+import { stringLiteralUnion } from "./string-literal-union.js";
 
-/**
- * Plugin control-surface protocol schemas.
- *
- * These payloads let the gateway expose plugin-provided UI actions without
- * baking plugin-specific payload shapes into the core protocol.
- */
-/** Arbitrary plugin-owned JSON payload carried opaquely through the gateway. */
-export const PluginJsonValueSchema = Type.Unknown();
+export {
+  PluginCatalogClawHubInstallSchema,
+  PluginCatalogOfficialInstallSchema,
+  PluginCatalogInstallActionSchema,
+} from "./plugin-catalog-install.js";
 
-/** Descriptor for one plugin-provided control UI action or surface. */
+export { PluginDiscoveryCategorySchema } from "./plugin-discovery-category.js";
+export { PluginJsonValueSchema } from "./plugin-json-value.js";
+
+export {
+  PLUGIN_UI_CAPABILITIES,
+  validatePluginUiCapabilities,
+  type PluginUiCapability,
+} from "../plugin-ui-capabilities.js";
+
+export {
+  PluginInstallActivitySchema,
+  PluginsInstallProgressEventSchema,
+  type PluginInstallActivity,
+  type PluginsInstallProgressEvent,
+} from "./plugin-install-progress.js";
+
+export {
+  PluginDecisionProviderStatusSchema,
+  PluginDeclaredSurfaceSchema,
+  PluginHookGrantSchema,
+  PluginInspectSourceSchema,
+  PluginInstalledComponentsSchema,
+  PluginInstallTrustSchema,
+  PluginOperatorGrantsSchema,
+} from "./plugin-inspection.js";
+
+export {
+  ControlUiLinkReaderMetadataSchema,
+  ControlUiLinkReaderDescriptorSchema,
+} from "./control-ui-link-reader.js";
+
 export const PluginControlUiDescriptorSchema = closedObject({
   id: NonEmptyString,
   pluginId: NonEmptyString,
   pluginName: Type.Optional(NonEmptyString),
-  surface: Type.Union([
-    Type.Literal("session"),
-    Type.Literal("tool"),
-    Type.Literal("run"),
-    Type.Literal("settings"),
-    Type.Literal("tab"),
-    Type.Literal("widget"),
+  surface: stringLiteralUnion([
+    "session",
+    "tool",
+    "run",
+    "settings",
+    "tab",
+    "widget",
+    "link-reader",
+    "inline",
   ]),
+  linkReader: Type.Optional(ControlUiLinkReaderMetadataSchema),
   label: NonEmptyString,
   description: Type.Optional(Type.String()),
   icon: Type.Optional(Type.String()),
   path: Type.Optional(Type.String()),
   placement: Type.Optional(Type.String()),
-  group: Type.Optional(Type.Union([Type.Literal("control"), Type.Literal("agent")])),
+  group: Type.Optional(stringLiteralUnion(["control", "agent"])),
   order: Type.Optional(Type.Number()),
+  version: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535 })),
   schema: Type.Optional(PluginJsonValueSchema),
   requiredScopes: Type.Optional(Type.Array(NonEmptyString)),
 });
 
-/** Empty request payload for listing plugin UI descriptors. */
 export const PluginsUiDescriptorsParamsSchema = closedObject({});
 
 export const ControlUiPluginTabSchema = closedObject({
@@ -51,7 +112,7 @@ export const ControlUiPluginTabSchema = closedObject({
   placement: Type.Optional(Type.String()),
   slug: Type.Optional(Type.String({ pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$", maxLength: 64 })),
   requiresGatewayAuth: Type.Optional(Type.Boolean()),
-  group: Type.Optional(Type.Union([Type.Literal("control"), Type.Literal("agent")])),
+  group: Type.Optional(stringLiteralUnion(["control", "agent"])),
   order: Type.Optional(Type.Number()),
 });
 
@@ -61,7 +122,6 @@ export const ControlUiPluginWidgetKindSchema = closedObject({
   label: NonEmptyString,
 });
 
-/** Response payload containing all plugin UI descriptors visible to the client. */
 export const PluginsUiDescriptorsResultSchema = closedObject({
   ok: Type.Literal(true),
   descriptors: Type.Array(PluginControlUiDescriptorSchema),
@@ -69,15 +129,28 @@ export const PluginsUiDescriptorsResultSchema = closedObject({
   methods: Type.Optional(Type.Array(NonEmptyString)),
   controlUiTabs: Type.Optional(Type.Array(ControlUiPluginTabSchema)),
   controlUiWidgetKinds: Type.Optional(Type.Array(ControlUiPluginWidgetKindSchema)),
+  controlUiLinkReaders: Type.Optional(Type.Array(ControlUiLinkReaderDescriptorSchema)),
   pluginSurfaceUrls: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
 });
 
-/** One immutable browser build owned by an active native plugin. */
+export const PluginUiCapabilitySchema = Type.Enum(PLUGIN_UI_CAPABILITIES, { type: "string" });
+const PluginUiCapabilitiesSchema = Type.Array(PluginUiCapabilitySchema, {
+  maxItems: PLUGIN_UI_CAPABILITIES.length,
+  uniqueItems: true,
+});
+
 export const PluginControlUiModuleSchema = closedObject({
   pluginId: NonEmptyString,
   name: NonEmptyString,
   revision: NonEmptyString,
   entryUrl: NonEmptyString,
+  panelIcon: Type.Optional(Type.String({ maxLength: 16 * 1024 * 3 + 64 })),
+  navigationIcon: Type.Optional(Type.String({ maxLength: 16 * 1024 * 3 + 64 })),
+  imports: Type.Optional(Type.Array(NonEmptyString, { maxItems: 128 })),
+  uiCapabilities: Type.Optional(PluginUiCapabilitiesSchema),
+  bundledDistribution: Type.Optional(
+    closedObject({ packageName: NonEmptyString, packageVersion: NonEmptyString }),
+  ),
   styles: Type.Array(NonEmptyString, { maxItems: 16 }),
 });
 
@@ -87,22 +160,34 @@ export const PluginControlUiDiagnosticSchema = closedObject({
   code: Type.Optional(Type.Literal("custom-plugin-ui-disabled")),
 });
 
-/** Lists browser builds; reading this catalog never reloads backend plugin code. */
 export const PluginsControlUiListParamsSchema = closedObject({});
 export const PluginsControlUiReloadParamsSchema = closedObject({
   pluginId: Type.Optional(NonEmptyString),
 });
 export const PluginsControlUiCatalogSchema = closedObject({
   revision: NonEmptyString,
-  plugins: Type.Array(PluginControlUiModuleSchema, { maxItems: 64 }),
-  diagnostics: Type.Array(PluginControlUiDiagnosticSchema, { maxItems: 64 }),
+  plugins: Type.Array(PluginControlUiModuleSchema),
+  inlineViews: Type.Optional(
+    Type.Array(
+      closedObject({
+        pluginId: NonEmptyString,
+        id: NonEmptyString,
+        label: NonEmptyString,
+        version: Type.Integer({ minimum: 1, maximum: 65535 }),
+      }),
+    ),
+  ),
+  diagnostics: Type.Array(PluginControlUiDiagnosticSchema),
 });
 export const PluginsControlUiChangedEventSchema = closedObject({ revision: NonEmptyString });
-export const PluginsControlUiReportParamsSchema = closedObject({
+const PluginControlUiActivationSchema = closedObject({
   pluginId: NonEmptyString,
   revision: NonEmptyString,
-  status: Type.Union([Type.Literal("activated"), Type.Literal("failed")]),
+  status: stringLiteralUnion(["activated", "failed"]),
   error: Type.Optional(Type.String({ maxLength: 512 })),
+});
+export const PluginsControlUiReportParamsSchema = closedObject({
+  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1 }),
 });
 export const PluginsControlUiStatusParamsSchema = closedObject({
   pluginId: Type.Optional(NonEmptyString),
@@ -111,13 +196,12 @@ export const PluginsControlUiStatusResultSchema = closedObject({
   clients: Type.Array(
     closedObject({
       connId: NonEmptyString,
-      activations: Type.Array(PluginsControlUiReportParamsSchema, { maxItems: 64 }),
+      activations: Type.Array(PluginControlUiActivationSchema),
     }),
     { maxItems: 128 },
   ),
 });
 
-/** Request payload for invoking one plugin-owned session action. */
 export const PluginsSessionActionParamsSchema = closedObject({
   pluginId: NonEmptyString,
   actionId: NonEmptyString,
@@ -126,7 +210,6 @@ export const PluginsSessionActionParamsSchema = closedObject({
   payload: Type.Optional(PluginJsonValueSchema),
 });
 
-/** Successful plugin action result, optionally continuing the agent turn. */
 export const PluginsSessionActionSuccessResultSchema = closedObject({
   ok: Type.Literal(true),
   result: Type.Optional(PluginJsonValueSchema),
@@ -134,7 +217,6 @@ export const PluginsSessionActionSuccessResultSchema = closedObject({
   reply: Type.Optional(PluginJsonValueSchema),
 });
 
-/** Failed plugin action result with plugin-owned detail payload. */
 export const PluginsSessionActionFailureResultSchema = closedObject({
   ok: Type.Literal(false),
   error: Type.String(),
@@ -142,86 +224,73 @@ export const PluginsSessionActionFailureResultSchema = closedObject({
   details: Type.Optional(PluginJsonValueSchema),
 });
 
-/** Discriminated plugin action result returned to gateway clients. */
 export const PluginsSessionActionResultSchema = Type.Union([
   PluginsSessionActionSuccessResultSchema,
   PluginsSessionActionFailureResultSchema,
 ]);
 
-/** ClawHub-backed install action for one catalog entry. */
-export const PluginCatalogClawHubInstallSchema = closedObject({
-  source: Type.Literal("clawhub"),
-  packageName: NonEmptyString,
-});
-
-/** Official-catalog install action for one catalog entry. */
-export const PluginCatalogOfficialInstallSchema = closedObject({
-  source: Type.Literal("official"),
-  pluginId: NonEmptyString,
-});
-
-// Branches stay named schemas: the Swift generator only emits discriminated
-// unions whose branches resolve to registered types (see PluginsSessionActionResult).
-export const PluginCatalogInstallActionSchema = Type.Union([
-  PluginCatalogClawHubInstallSchema,
-  PluginCatalogOfficialInstallSchema,
-]);
-
-/** Observed state of the plugin in the current Gateway runtime generation. */
 export const PluginRuntimeStatusSchema = closedObject({
-  state: Type.Union([
-    Type.Literal("unloaded"),
-    Type.Literal("disabled"),
-    Type.Literal("active"),
-    Type.Literal("service-failed"),
-  ]),
+  state: stringLiteralUnion(["unloaded", "disabled", "active", "service-failed"]),
+  /** Version the running Gateway loaded; can differ from the saved install after a rejected replacement. */
+  version: Type.Optional(NonEmptyString),
   error: Type.Optional(Type.String()),
 });
 
-/** Catalog metadata and desired enablement, with optional observed runtime state. */
 export const PluginCatalogEntrySchema = closedObject({
   id: NonEmptyString,
   name: NonEmptyString,
   packageName: Type.Optional(NonEmptyString),
-  /** Canonical ClawHub identity proven by install provenance or the official catalog. */
   clawhubPackage: Type.Optional(NonEmptyString),
-  /** Opaque discovery identity for loading optional ClawHub presentation metadata. */
   catalogId: Type.Optional(NonEmptyString),
   description: Type.Optional(Type.String()),
+  recommendedPrompts: Type.Optional(RecommendedPromptsSchema),
   version: Type.Optional(NonEmptyString),
   kind: Type.Optional(Type.Array(NonEmptyString)),
   origin: Type.Optional(NonEmptyString),
   installed: Type.Boolean(),
   enabled: Type.Boolean(),
-  state: Type.Union([
-    Type.Literal("enabled"),
-    Type.Literal("disabled"),
-    Type.Literal("needs-setup"),
-    Type.Literal("not-installed"),
-    Type.Literal("error"),
-  ]),
+  state: stringLiteralUnion(["enabled", "disabled", "needs-setup", "not-installed", "error"]),
   featured: Type.Optional(Type.Boolean()),
   featuredAt: Type.Optional(Type.Integer({ minimum: 0 })),
   order: Type.Optional(Type.Number()),
-  /** True when the gateway can resolve a manifest or catalog icon for this plugin identity. */
+  sidebar: Type.Optional(Type.Boolean()),
+  installedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+  hasNativeUi: Type.Optional(Type.Boolean()),
   hasIcon: Type.Optional(Type.Boolean()),
-  /** Channel identities declared by this installed plugin. */
+  hasToolBrandIcon: Type.Optional(Type.Boolean()),
+  hasActivityIcon: Type.Optional(Type.Boolean()),
+  activityIconTools: Type.Optional(
+    Type.Array(
+      Type.String({
+        minLength: 1,
+        maxLength: 128,
+        pattern: "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+      }),
+      { maxItems: 128 },
+    ),
+  ),
   channelIds: Type.Optional(Type.Array(NonEmptyString)),
   install: Type.Optional(PluginCatalogInstallActionSchema),
   error: Type.Optional(Type.String()),
   runtime: Type.Optional(PluginRuntimeStatusSchema),
-  /** Ordered package or registry categories; the first category is primary. */
+  compatibilityNotices: Type.Optional(Type.Array(PluginSdkDeprecationNoticeSchema)),
   categories: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 3 })),
-  /** Compatibility projection of the primary category. */
+  capabilityCategories: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
   category: Type.Optional(NonEmptyString),
-  /** True when the plugin has an install record and can be removed via plugins.uninstall. */
   removable: Type.Optional(Type.Boolean()),
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
 });
 
-/** Empty request payload for the cold plugin catalog. */
-export const PluginsListParamsSchema = closedObject({});
+export const PluginsListParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
+  /** Adds `runtime.version`; send only when the Gateway advertises `plugin-runtime-version`. */
+  runtimeVersion: Type.Optional(Type.Boolean()),
+});
 
-/** Installed and curated plugin catalog visible to the current gateway client. */
+export const PluginsListNamesResultSchema = closedObject({
+  plugins: Type.Array(closedObject({ name: Type.String() })),
+});
+
 export const PluginsListResultSchema = closedObject({
   generation: Type.Optional(Type.Integer({ minimum: 0 })),
   plugins: Type.Array(PluginCatalogEntrySchema),
@@ -229,101 +298,40 @@ export const PluginsListResultSchema = closedObject({
   mutationAllowed: Type.Boolean(),
 });
 
-/** Request payload for inspecting one plugin's declared capability surface. */
-export const PluginsInspectParamsSchema = closedObject({
-  pluginId: NonEmptyString,
+export const PluginsRecipesParamsSchema = closedObject({
+  kind: Type.String({ maxLength: 64, pattern: "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$" }),
 });
 
-/** Effective operator hook-policy grant with optional explicit config value. */
-export const PluginHookGrantSchema = closedObject({
-  /** Effective policy after origin defaults and operator config. */
-  effective: Type.Boolean(),
-  /** Present only when plugins.entries.<id>.hooks sets the flag explicitly. */
-  configured: Type.Optional(Type.Boolean()),
-});
-
-/** Install provenance and pinned artifact integrity for one plugin. */
-export const PluginInspectSourceSchema = closedObject({
-  kind: Type.Union([
-    Type.Literal("bundled"),
-    Type.Literal("clawhub"),
-    Type.Literal("npm"),
-    Type.Literal("git"),
-    Type.Literal("path"),
-    Type.Literal("archive"),
-    Type.Literal("marketplace"),
-    Type.Literal("official-catalog"),
-  ]),
-  spec: Type.Optional(NonEmptyString),
-  packageName: Type.Optional(NonEmptyString),
-  /** Pinned artifact integrity recorded at install (npm SSRI, sha-256, or git commit). */
-  integrity: Type.Optional(NonEmptyString),
-  integrityKind: Type.Optional(
-    Type.Union([Type.Literal("ssri"), Type.Literal("sha256"), Type.Literal("git-commit")]),
+export const PluginsRecipesResultSchema = closedObject({
+  recipes: Type.Array(
+    closedObject({
+      pluginId: NonEmptyString,
+      pluginName: NonEmptyString,
+      kind: NonEmptyString,
+      version: Type.Integer({ minimum: 1 }),
+      id: NonEmptyString,
+      spec: Type.Record(Type.String(), Type.Unknown()),
+    }),
   ),
 });
 
-/** Manifest-declared capability surface in enumerable terms. All arrays sorted. */
-export const PluginDeclaredSurfaceSchema = closedObject({
-  channels: Type.Array(NonEmptyString),
-  providers: Type.Array(NonEmptyString),
-  tools: Type.Array(NonEmptyString),
-  /** Manifest contract families and identifiers, rendered as `family: id`. */
-  contracts: Type.Array(NonEmptyString),
-  /** Bundle-format hook names; code plugins register hooks at runtime and list nothing here. */
-  hooks: Type.Array(NonEmptyString),
-  mcpServers: Type.Array(NonEmptyString),
-  cliCommands: Type.Array(NonEmptyString),
-  cliBackends: Type.Array(NonEmptyString),
-  skills: Type.Array(NonEmptyString),
-  /** Dot paths from configContracts.dangerousFlags. */
-  dangerousConfigFlags: Type.Array(NonEmptyString),
-} satisfies Record<PluginDeclaredSurfaceGroup, TSchema>);
-
-/** Operator-granted capability flags with effective values. */
-export const PluginOperatorGrantsSchema = closedObject({
-  hooks: closedObject({
-    allowPromptInjection: PluginHookGrantSchema,
-    allowConversationAccess: PluginHookGrantSchema,
+export const PluginsInspectParamsSchema = Type.Union([
+  closedObject({ pluginId: NonEmptyString }),
+  closedObject({
+    source: Type.Literal("clawhub"),
+    packageName: NonEmptyString,
+    version: Type.Optional(NonEmptyString),
   }),
-  llm: Type.Optional(
-    closedObject({
-      allowModelOverride: Type.Optional(Type.Boolean()),
-      allowedModels: Type.Optional(Type.Array(NonEmptyString)),
-      allowedCompletionModels: Type.Optional(Type.Array(NonEmptyString)),
-      allowAuthProfileOverride: Type.Optional(Type.Boolean()),
-      allowAgentIdOverride: Type.Optional(Type.Boolean()),
-    }),
-  ),
-  subagent: Type.Optional(
-    closedObject({
-      allowModelOverride: Type.Optional(Type.Boolean()),
-      allowedModels: Type.Optional(Type.Array(NonEmptyString)),
-    }),
-  ),
-});
+  closedObject({
+    catalogId: Type.String({ minLength: 1, maxLength: 512, pattern: "^[A-Za-z0-9_-]+$" }),
+    version: Type.Optional(NonEmptyString),
+  }),
+]);
 
-/** Persisted ClawHub per-release trust verdict from the install record. */
-export const PluginInstallTrustSchema = closedObject({
-  disposition: Type.Union([
-    Type.Literal("clean"),
-    Type.Literal("review-recommended"),
-    Type.Literal("review-required"),
-    Type.Literal("blocked"),
-  ]),
-  reasons: Type.Optional(Type.Array(Type.String())),
-  checkedAt: Type.Optional(NonEmptyString),
-  acknowledgedAt: Type.Optional(NonEmptyString),
-  pending: Type.Optional(Type.Boolean()),
-  stale: Type.Optional(Type.Boolean()),
-});
-
-/** Newly declared capability items grouped by their existing manifest surface. */
 export const PluginDeclaredSurfaceWideningSchema = Type.Partial(PluginDeclaredSurfaceSchema, {
   additionalProperties: false,
 });
 
-/** Typed failure payload that lets clients review and acknowledge plugin capabilities. */
 export const CapabilityConsentErrorDetailsSchema = closedObject({
   capabilityConsentCode: Type.Literal("PLUGIN_CAPABILITY_CONSENT_REQUIRED"),
   pluginId: NonEmptyString,
@@ -336,22 +344,16 @@ const PluginCapabilityAcknowledgmentSchema = closedObject({
   reviewToken: NonEmptyString,
 });
 
-/** Request payload for searching installable ClawHub plugin families. */
 export const PluginsSearchParamsSchema = closedObject({
   query: NonEmptyString,
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
 });
 
-/** ClawHub package fields exposed by plugin search. */
 export const PluginSearchPackageSchema = closedObject({
   name: NonEmptyString,
   displayName: NonEmptyString,
-  family: Type.Union([Type.Literal("code-plugin"), Type.Literal("bundle-plugin")]),
-  channel: Type.Union([
-    Type.Literal("official"),
-    Type.Literal("community"),
-    Type.Literal("private"),
-  ]),
+  family: stringLiteralUnion(["code-plugin", "bundle-plugin"]),
+  channel: stringLiteralUnion(["official", "community", "private"]),
   isOfficial: Type.Boolean(),
   summary: Type.Optional(Type.String()),
   latestVersion: Type.Optional(NonEmptyString),
@@ -360,44 +362,28 @@ export const PluginSearchPackageSchema = closedObject({
   verificationTier: Type.Optional(NonEmptyString),
 });
 
-/** Ranked ClawHub plugin search hit. */
 export const PluginSearchResultEntrySchema = closedObject({
   score: Type.Number(),
   package: PluginSearchPackageSchema,
 });
 
-/** Ranked installable plugin packages matching the query. */
 export const PluginsSearchResultSchema = closedObject({
   results: Type.Array(PluginSearchResultEntrySchema),
 });
 
-const PluginDiscoveryIntentSchema = Type.Union([
-  Type.Literal("all"),
-  Type.Literal("bundled"),
-  Type.Literal("trending"),
-  Type.Literal("official"),
-  Type.Literal("featured"),
+const PluginDiscoveryIntentSchema = stringLiteralUnion([
+  "all",
+  "bundled",
+  "trending",
+  "official",
+  "featured",
 ]);
-
-const PluginDiscoveryIconKeySchema = Type.String({
-  minLength: 1,
-  maxLength: 64,
-  pattern: "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
-});
-
-export const PluginDiscoveryCategorySchema = closedObject({
-  slug: NonEmptyString,
-  label: NonEmptyString,
-  description: NonEmptyString,
-  icon: PluginDiscoveryIconKeySchema,
-  order: Type.Integer({ minimum: 0 }),
-});
 
 export const PluginDiscoveryCatalogFactsSchema = closedObject({
   name: NonEmptyString,
   packageName: Type.Optional(NonEmptyString),
   summary: Type.Optional(Type.String()),
-  family: Type.Optional(Type.Union([Type.Literal("code-plugin"), Type.Literal("bundle-plugin")])),
+  family: Type.Optional(stringLiteralUnion(["code-plugin", "bundle-plugin"])),
   author: Type.Optional(NonEmptyString),
   official: Type.Boolean(),
   categories: Type.Array(NonEmptyString),
@@ -411,27 +397,19 @@ export const PluginDiscoveryCatalogFactsSchema = closedObject({
   trending: Type.Optional(Type.Boolean()),
   featuredRank: Type.Optional(Type.Integer({ minimum: 0 })),
   trendingRank: Type.Optional(Type.Integer({ minimum: 0 })),
+  categoryRanks: Type.Optional(Type.Record(NonEmptyString, Type.Integer({ minimum: 0 }))),
   publishedToClawHub: Type.Optional(Type.Boolean()),
 });
 
 export const PluginDiscoveryLocalFactsSchema = closedObject({
   present: Type.Boolean(),
+  publishedOnlyCapabilityMatch: Type.Optional(Type.Literal(true)),
   installed: Type.Boolean(),
   enabled: Type.Boolean(),
-  state: Type.Union([
-    Type.Literal("enabled"),
-    Type.Literal("disabled"),
-    Type.Literal("needs-setup"),
-    Type.Literal("not-installed"),
-    Type.Literal("error"),
-  ]),
+  state: PluginCatalogEntrySchema.properties.state,
   pluginId: Type.Optional(NonEmptyString),
   install: Type.Optional(PluginCatalogInstallActionSchema),
-  action: Type.Union([
-    Type.Literal("install"),
-    Type.Literal("manage"),
-    Type.Literal("unavailable"),
-  ]),
+  action: stringLiteralUnion(["install", "manage", "unavailable"]),
 });
 
 export const PluginDiscoveryEntrySchema = closedObject({
@@ -441,8 +419,16 @@ export const PluginDiscoveryEntrySchema = closedObject({
 });
 
 export const PluginsCatalogBrowseParamsSchema = closedObject({
+  archivedApp: Type.Optional(
+    closedObject({
+      pluginId: Type.String({ minLength: 1, maxLength: 128 }),
+      slug: Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9_-]+$" }),
+    }),
+  ),
   query: Type.Optional(Type.String({ maxLength: 200 })),
+  searchSource: Type.Optional(Type.Literal("openclaw-control-ui")),
   intent: Type.Optional(PluginDiscoveryIntentSchema),
+  capabilities: Type.Optional(Type.String({ maxLength: 2048 })),
   category: Type.Optional(
     Type.String({ minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }),
   ),
@@ -452,9 +438,22 @@ export const PluginsCatalogBrowseParamsSchema = closedObject({
 
 export const PluginsCatalogBrowseResultSchema = closedObject({
   items: Type.Array(PluginDiscoveryEntrySchema),
+  archivedApp: Type.Optional(
+    closedObject({
+      installed: Type.Boolean(),
+      pluginName: Type.Optional(NonEmptyString),
+      catalogId: Type.Optional(PluginDiscoveryEntrySchema.properties.id),
+      packageName: Type.Optional(NonEmptyString),
+      iconUrl: Type.Optional(NonEmptyString),
+      pluginIconUrl: Type.Optional(NonEmptyString),
+    }),
+  ),
   categories: Type.Optional(Type.Array(PluginDiscoveryCategorySchema)),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   remoteError: Type.Optional(Type.String()),
+  retryAfterMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  capabilityFilterIncomplete: Type.Optional(stringLiteralUnion(["unsupported", "unavailable"])),
+  manualContinuation: Type.Optional(Type.Literal(true)),
 });
 
 export const PluginsCatalogCategoriesParamsSchema = closedObject({});
@@ -475,13 +474,6 @@ const PluginDiscoveryCompatibilitySchema = closedObject({
   minGatewayVersion: Type.Optional(NonEmptyString),
 });
 
-const PluginDiscoveryConfigFieldSchema = closedObject({
-  name: NonEmptyString,
-  description: Type.Optional(Type.String()),
-  required: Type.Boolean(),
-  sensitive: Type.Boolean(),
-});
-
 const PluginDiscoveryVersionSchema = closedObject({
   version: NonEmptyString,
   createdAt: Type.Integer({ minimum: 0 }),
@@ -490,22 +482,38 @@ const PluginDiscoveryVersionSchema = closedObject({
 });
 
 export const PluginDiscoveryDetailSchema = closedObject({
-  origin: Type.Union([Type.Literal("clawhub"), Type.Literal("local")]),
+  origin: stringLiteralUnion(["clawhub", "local"]),
   packageName: Type.Optional(NonEmptyString),
+  registry: Type.Optional(NonEmptyString),
+  requestedVersion: Type.Optional(NonEmptyString),
+  tags: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
+  selectedRelease: Type.Optional(Type.Union([ClawHubSelectedReleaseSchema, Type.Null()])),
+  downloadability: Type.Optional(ClawHubDownloadabilitySchema),
+  remoteError: Type.Optional(Type.String()),
+  metadata: Type.Optional(ClawHubPluginMetadataSchema),
   author: Type.Optional(
     closedObject({
       handle: Type.Optional(NonEmptyString),
       displayName: Type.Optional(NonEmptyString),
       imageUrl: Type.Optional(NonEmptyString),
+      official: Type.Optional(Type.Boolean()),
     }),
   ),
   topics: Type.Array(NonEmptyString),
   createdAt: Type.Optional(Type.Integer({ minimum: 0 })),
   updatedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   readme: Type.Optional(Type.String({ maxLength: 524_288 })),
+  repositoryUrl: Type.Optional(NonEmptyString),
+  documentationUrl: Type.Optional(NonEmptyString),
   compatibility: Type.Optional(PluginDiscoveryCompatibilitySchema),
-  configuration: Type.Array(PluginDiscoveryConfigFieldSchema),
+  contracts: Type.Optional(Type.Record(NonEmptyString, Type.Array(NonEmptyString))),
+  providers: Type.Optional(Type.Array(NonEmptyString)),
+  channels: Type.Optional(Type.Array(NonEmptyString)),
+  uiCapabilities: Type.Optional(PluginUiCapabilitiesSchema),
+  recommendedPrompts: Type.Optional(RecommendedPromptsSchema),
+  configuration: Type.Array(ClawHubPluginConfigFieldSchema),
   mcpServers: Type.Array(NonEmptyString),
+  mcpServerDetails: Type.Optional(Type.Array(ClawHubPluginMcpServerSchema)),
   skills: Type.Array(
     closedObject({
       name: NonEmptyString,
@@ -540,25 +548,38 @@ export const PluginsCatalogGetResultSchema = closedObject({
   detail: PluginDiscoveryDetailSchema,
 });
 
-/** Runtime-supported installed component lists plus detected-but-unavailable bundle facts. */
-export const PluginInstalledComponentsSchema = closedObject({
-  /** Runtime-supported capability families; item arrays may be empty when names are unavailable. */
-  mapped: Type.Array(NonEmptyString),
-  skills: Type.Array(NonEmptyString),
-  mcpServers: Type.Array(NonEmptyString),
-  commands: Type.Array(NonEmptyString),
-  hooks: Type.Array(NonEmptyString),
-  lspServers: Type.Array(NonEmptyString),
-  unavailable: closedObject({
-    capabilities: Type.Array(NonEmptyString),
-    mcpServers: Type.Array(NonEmptyString),
-    lspServers: Type.Array(NonEmptyString),
-  }),
+const PluginOverviewCapabilitiesSchema = closedObject({
+  ui: Type.Optional(PluginUiCapabilitiesSchema),
+  providers: Type.Array(NonEmptyString),
+  channels: Type.Array(NonEmptyString),
+  contracts: Type.Record(NonEmptyString, Type.Array(NonEmptyString)),
 });
 
-/** Consent snapshot plus the installed-version presentation projection used by Control UI. */
 export const PluginsInspectResultSchema = closedObject({
   ok: Type.Literal(true),
+  providerSignIn: Type.Optional(Type.Literal(true)),
+  overview: Type.Optional(
+    closedObject({
+      hasNativeUi: Type.Optional(Type.Boolean()),
+      readme: Type.Optional(Type.String({ maxLength: 524_288 })),
+      repositoryUrl: Type.Optional(NonEmptyString),
+      documentationUrl: Type.Optional(NonEmptyString),
+      publisherName: Type.Optional(NonEmptyString),
+      recommendedPrompts: Type.Optional(RecommendedPromptsSchema),
+      capabilities: Type.Optional(PluginOverviewCapabilitiesSchema),
+    }),
+  ),
+  credentials: Type.Optional(
+    Type.Array(
+      closedObject({
+        ...PluginCredentialDescriptorSchema.properties,
+        status: stringLiteralUnion(["configured", "missing", "invalid", "unresolved"]),
+      }),
+    ),
+  ),
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
+  runtimeRetention: Type.Optional(Type.Union([PluginInspectRuntimeRetentionSchema, Type.Null()])),
+  decisions: Type.Optional(Type.Array(PluginDecisionProviderStatusSchema)),
   plugin: closedObject({
     id: NonEmptyString,
     name: NonEmptyString,
@@ -571,20 +592,25 @@ export const PluginsInspectResultSchema = closedObject({
   source: Type.Optional(PluginInspectSourceSchema),
   declared: PluginDeclaredSurfaceSchema,
   components: PluginInstalledComponentsSchema,
-  reviewToken: NonEmptyString,
+  reviewToken: Type.Optional(NonEmptyString),
+  declaredSurfaceStatus: Type.Optional(stringLiteralUnion(["partial", "unavailable"])),
   grants: PluginOperatorGrantsSchema,
   trust: Type.Optional(PluginInstallTrustSchema),
-  /** Exact installed-version ClawHub metadata when a canonical package match exists. */
   catalog: Type.Optional(PluginsCatalogGetResultSchema),
 });
 
 const PluginInstallOptions = {
-  mode: Type.Optional(Type.Union([Type.Literal("install"), Type.Literal("update")])),
+  sessionKey: Type.Optional(ChatSendSessionKeyString),
+  agentId: Type.Optional(NonEmptyString),
+  enable: Type.Optional(Type.Boolean()),
+  mode: Type.Optional(stringLiteralUnion(["install", "update"])),
   acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
+  acknowledgeDictation: Type.Optional(
+    closedObject({ provider: NonEmptyString, download: Type.Boolean() }),
+  ),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 };
 
-/** Source intent only; install provenance and capability review remain host-owned. */
 export const PluginsInstallParamsSchema = Type.Union([
   closedObject({
     ...PluginInstallOptions,
@@ -639,19 +665,18 @@ export const PluginsInstallParamsSchema = Type.Union([
   }),
 ]);
 
-/** Receipt emitted only after the requested runtime generation was applied. */
 export const PluginRuntimeApplicationSchema = closedObject({
   operationId: NonEmptyString,
   generation: Type.Integer({ minimum: 0 }),
   pluginIds: Type.Array(NonEmptyString),
   sourceDigests: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
+  selectedEntries: Type.Optional(Type.Record(NonEmptyString, NonEmptyString)),
 });
 
 export const PluginsChangedEventSchema = closedObject({
   generation: Type.Integer({ minimum: 0 }),
 });
 
-/** Successful plugin installation result. */
 export const PluginsInstallResultSchema = closedObject({
   ok: Type.Literal(true),
   plugin: PluginCatalogEntrySchema,
@@ -660,10 +685,8 @@ export const PluginsInstallResultSchema = closedObject({
   warnings: Type.Optional(Type.Array(Type.String())),
 });
 
-/** Internal signal that persisted plugin metadata changed outside the Gateway process. */
 export const PluginsRefreshParamsSchema = closedObject({});
 
-/** Successful plugin metadata refresh admission. */
 export const PluginsRefreshResultSchema = closedObject({
   ok: Type.Literal(true),
   restartRequired: Type.Optional(Type.Boolean()),
@@ -671,7 +694,6 @@ export const PluginsRefreshResultSchema = closedObject({
   warnings: Type.Optional(Type.Array(Type.String())),
 });
 
-/** Reload installed sources without changing their enabled policy. */
 export const MAX_PLUGIN_RELOAD_TARGETS = 64;
 export const PluginReloadTargetSchema = closedObject({
   pluginId: NonEmptyString,
@@ -686,23 +708,23 @@ export const PluginsReloadParamsSchema = closedObject({
     maxItems: MAX_PLUGIN_RELOAD_TARGETS,
     uniqueItems: true,
   }),
+  waitForDrain: Type.Optional(Type.Boolean()),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 });
 export const PluginsReloadResultSchema = closedObject({
   ok: Type.Literal(true),
   pluginIds: Type.Array(NonEmptyString, { minItems: 1, maxItems: MAX_PLUGIN_RELOAD_TARGETS }),
-  restartRequired: Type.Literal(false),
+  restartRequired: Type.Boolean(),
   runtime: PluginRuntimeApplicationSchema,
   warnings: Type.Optional(Type.Array(Type.String())),
 });
 
-/** Request payload for removing one installed plugin and its managed files. */
 export const PluginsUninstallParamsSchema = closedObject({
   pluginId: NonEmptyString,
+  exactOnly: Type.Optional(Type.Boolean()),
   keepFiles: Type.Optional(Type.Boolean()),
 });
 
-/** Successful plugin removal result listing the cleanup actions that ran. */
 export const PluginsUninstallResultSchema = closedObject({
   ok: Type.Literal(true),
   pluginId: NonEmptyString,
@@ -712,7 +734,6 @@ export const PluginsUninstallResultSchema = closedObject({
   warnings: Type.Optional(Type.Array(Type.String())),
 });
 
-/** Request payload for changing one installed plugin's policy state. */
 export const PluginsSetEnabledParamsSchema = closedObject({
   pluginId: NonEmptyString,
   enabled: Type.Boolean(),
@@ -720,14 +741,7 @@ export const PluginsSetEnabledParamsSchema = closedObject({
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 });
 
-/** Successful plugin enablement policy update. */
-export const PluginsSetEnabledResultSchema = closedObject({
-  ok: Type.Literal(true),
-  plugin: PluginCatalogEntrySchema,
-  restartRequired: Type.Boolean(),
-  runtime: Type.Optional(PluginRuntimeApplicationSchema),
-  warnings: Type.Optional(Type.Array(Type.String())),
-});
+export const PluginsSetEnabledResultSchema = closedObject(PluginsInstallResultSchema.properties);
 
 export type PluginCatalogEntry = Static<typeof PluginCatalogEntrySchema>;
 export type ControlUiPluginTab = Static<typeof ControlUiPluginTabSchema>;
@@ -735,8 +749,11 @@ export type ControlUiPluginWidgetKind = Static<typeof ControlUiPluginWidgetKindS
 export type PluginRuntimeStatus = Static<typeof PluginRuntimeStatusSchema>;
 export type PluginsListParams = Static<typeof PluginsListParamsSchema>;
 export type PluginsListResult = Static<typeof PluginsListResultSchema>;
+export type PluginsRecipesParams = Static<typeof PluginsRecipesParamsSchema>;
+export type PluginsRecipesResult = Static<typeof PluginsRecipesResultSchema>;
 export type PluginsInspectParams = Static<typeof PluginsInspectParamsSchema>;
 export type PluginsInspectResult = Static<typeof PluginsInspectResultSchema>;
+export type PluginOverviewCapabilities = Static<typeof PluginOverviewCapabilitiesSchema>;
 export type PluginHookGrant = Static<typeof PluginHookGrantSchema>;
 export type PluginInspectSource = Static<typeof PluginInspectSourceSchema>;
 export type PluginDeclaredSurface = Static<typeof PluginDeclaredSurfaceSchema>;
@@ -770,8 +787,6 @@ export type PluginsUninstallResult = Static<typeof PluginsUninstallResultSchema>
 export type PluginsSetEnabledParams = Static<typeof PluginsSetEnabledParamsSchema>;
 export type PluginsSetEnabledResult = Static<typeof PluginsSetEnabledResultSchema>;
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type PluginControlUiDescriptor = Static<typeof PluginControlUiDescriptorSchema>;
 export type PluginsUiDescriptorsParams = Static<typeof PluginsUiDescriptorsParamsSchema>;
 export type PluginsUiDescriptorsResult = Static<typeof PluginsUiDescriptorsResultSchema>;
@@ -779,6 +794,6 @@ export type PluginControlUiModule = Static<typeof PluginControlUiModuleSchema>;
 export type PluginControlUiDiagnostic = Static<typeof PluginControlUiDiagnosticSchema>;
 export type PluginsControlUiCatalog = Static<typeof PluginsControlUiCatalogSchema>;
 export type PluginsControlUiReloadParams = Static<typeof PluginsControlUiReloadParamsSchema>;
-export type PluginControlUiActivation = Static<typeof PluginsControlUiReportParamsSchema>;
+export type PluginControlUiActivation = Static<typeof PluginControlUiActivationSchema>;
 export type PluginsSessionActionParams = Static<typeof PluginsSessionActionParamsSchema>;
 export type PluginsSessionActionResult = Static<typeof PluginsSessionActionResultSchema>;

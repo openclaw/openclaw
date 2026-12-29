@@ -1,39 +1,50 @@
-// SQLite sessions/transcripts flip proof runner exercises an isolated live gateway lifecycle.
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  readSessionArchiveContentSync,
-  stripSessionArchiveCompressionSuffix,
-} from "../../src/config/sessions/archive-compression.js";
+import { formatCliCommand } from "../../src/cli/command-format.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   appendTranscriptMessage,
   type TranscriptEvent,
 } from "../../src/config/sessions/session-accessor.js";
-import { importSqliteSessionRows } from "../../src/config/sessions/session-accessor.sqlite-import.js";
+import { importSqliteSessionRows } from "../../src/config/sessions/session-accessor.sqlite-import.test-support.js";
+import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../../src/config/sessions/transcript-file-names.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
 } from "../../src/gateway/test-helpers.e2e.js";
-import { listKnownProviderAuthEnvVarNames } from "../../src/secrets/provider-env-vars.js";
+import { readLockPayload, resolveGatewayLockPaths } from "../../src/infra/gateway-lock.js";
+import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesForTest,
 } from "../../src/state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../src/state/openclaw-state-db.js";
+import { readTrajectoryLogRows } from "../../src/trajectory/runtime-log.js";
 import { sleep } from "../../src/utils.js";
-import { createOpenClawTestInstance } from "./openclaw-test-instance.js";
+import {
+  createOpenClawTestInstance,
+  GatewayAgentAdmissionError,
+  GatewayStartupRefusedError,
+} from "./openclaw-test-instance.js";
+import { withinTest } from "./promise.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
+import { readSessionArchiveText } from "./session-archive.js";
+import {
+  acceptSupersededHistoryRead,
+  deleteAfterLifecycleRace,
+} from "./sqlite-flip-proof-races.js";
 import { stopChildProcess } from "./stop-child-process.js";
 
 type DoctorMode = "fix" | "import" | "inspect" | "validate" | "restore";
@@ -53,6 +64,7 @@ type BusyContentionEvidence = Awaited<ReturnType<typeof runSqliteBusyContentionP
 type SecondStartupAfterResetEvidence = Awaited<ReturnType<typeof runSecondStartupAfterResetProof>>;
 type RollbackRestoreEvidence = Awaited<ReturnType<typeof runRollbackRestoreProof>>;
 type StartupRefusalEvidence = Awaited<ReturnType<typeof requireLegacyStartupRefusal>>;
+type AbruptRestartEvidence = Awaited<ReturnType<typeof runAbruptRestartProof>>;
 
 type ProofContext = ReturnType<typeof buildProofContext>;
 type GatewayClient = Awaited<ReturnType<typeof connectGatewayClient>>;
@@ -61,6 +73,7 @@ type OpenClawTestInstance = Awaited<ReturnType<typeof createOpenClawTestInstance
 type RunOptions = {
   print?: boolean;
   requireBuiltCli?: boolean;
+  signal?: AbortSignal;
 };
 
 const AGENT_ID = "main";
@@ -96,13 +109,14 @@ const OLD_STATE_SESSION_KEYS = [
   "agent:main:unknown:group:legacy-room",
 ] as const;
 
-/** Runs the isolated live gateway SQLite flip proof and returns structured evidence. */
 export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions = {}) {
   const print = options.print ?? false;
   const inst = await createOpenClawTestInstance({
     name: `sqlite-sessions-transcripts-flip-${randomUUID()}`,
     env: {
-      ...Object.fromEntries(listKnownProviderAuthEnvVarNames().map((name) => [name, undefined])),
+      ...Object.fromEntries(
+        listKnownProviderAuthEnvVarNamesCore().map((name) => [name, undefined]),
+      ),
       ALL_PROXY: undefined,
       HTTP_PROXY: undefined,
       HTTPS_PROXY: undefined,
@@ -120,7 +134,9 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     startTimeoutMs: 90_000,
     stopTimeoutMs: 3_000,
   });
-  const context = buildProofContext(inst.stateDir);
+  delete inst.env.VITEST;
+  delete inst.env.NODE_ENV;
+  const context = buildProofContext(inst.stateDir, options.signal);
   const checkpoints: ProofCheckpoint[] = [];
   const failures: string[] = [];
   let bodyFailure: { error: unknown } | undefined;
@@ -133,6 +149,7 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
   let scaleMigration: ScaleMigrationEvidence | undefined;
   let secondStartupAfterReset: SecondStartupAfterResetEvidence | undefined;
   let startupRefusal: StartupRefusalEvidence | undefined;
+  let abruptRestart: AbruptRestartEvidence | undefined;
 
   const record = async (label: string, doctor?: DoctorCommandEvidence) => {
     const checkpoint = await captureCheckpoint(context, label, {
@@ -150,7 +167,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
   await runQaGatewayFixture(
     async () => {
       try {
-        // The mock, Doctor commands, and Gateway share the same isolated environment.
         inst.state.applyEnv();
         const mockOpenAiPort = await startMockOpenAiServer(context, {
           requestLogPath: context.mockOpenAiRequestLog,
@@ -161,7 +177,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
           "isolated instance configuration",
         );
         const mockConfig = buildMockOpenAiConfig(mockOpenAiPort);
-        // Publish only the listener already owned by the child, preserving fixture credentials.
         await inst.state.writeConfig({
           ...instanceConfig,
           ...mockConfig,
@@ -172,7 +187,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
           throw new Error(`expected built CLI entrypoint, got ${gatewayEntrypoint.join(" ")}`);
         }
         if (options.requireBuiltCli === true) {
-          // Only this provider is exercised, so inspect it instead of listing every plugin.
           const inspection = await inst.cli(["plugins", "inspect", "openai", "--json"]);
           const plugin = asRecord(parseJsonObject(inspection.stdout)?.plugin);
           if (
@@ -181,8 +195,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
             plugin.origin !== "bundled" ||
             typeof plugin.source !== "string"
           ) {
-            // The Gateway has not started, so its log tail is empty; the command outcome
-            // is the only evidence a CI reader gets.
             throw new Error(
               `built CLI could not inspect the bundled OpenAI artifact (code=${String(inspection.code)} signal=${String(inspection.signal)})\n--- plugins inspect stdout ---\n${tail(inspection.stdout, 2_000)}\n--- plugins inspect stderr ---\n${tail(inspection.stderr, 4_000)}`,
             );
@@ -201,6 +213,9 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await record("after-doctor-fix", fixDoctor);
         scaleMigration = requireScaleMigrationProof(context, Date.now() - doctorImportStartedAt);
 
+        rollbackRestore = await runRollbackRestoreProof(inst, context);
+        await record("after-rollback-restore");
+
         await inst.startGateway();
         await record("after-gateway-start");
 
@@ -210,23 +225,18 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         const validateDoctor = await runDoctor(inst, "validate", context.storePath);
         await record("after-doctor-validate", validateDoctor);
 
-        const { client, disconnect } = await connectProofClient(
-          inst,
-          context,
-          "sqlite-sessions-transcripts-flip-proof",
-        );
-        await waitForHistoryContains(client, context.resetSessionKey, "legacy hello");
-        await disconnect();
-
-        await inst.stopGateway();
-        // Destructive Doctor maintenance owns the stopped Gateway epoch; inspect/validate stay live.
-        rollbackRestore = await runRollbackRestoreProof(inst, context);
-        await record("after-rollback-restore");
-        await inst.startGateway();
-        await record("after-gateway-restart");
-
         let { client: restartedClient, disconnect: disconnectRestartedClient } =
-          await connectProofClient(inst, context, "sqlite-sessions-transcripts-flip-proof-restart");
+          await connectProofClient(inst, context, "sqlite-sessions-transcripts-flip-proof");
+        const { pid: servingPid } = await restartedClient.request<{ pid: number }>("status", {
+          includeChannelSummary: false,
+        });
+        const { ownerLockPath } = resolveGatewayLockPaths(inst.env);
+        const owner = await readLockPayload(ownerLockPath, true);
+        if (owner?.role !== "gateway" || owner.pid !== servingPid) {
+          throw new Error(
+            `SQLite flip proof Gateway PID ${servingPid} does not own its state lock (owner: ${owner?.pid ?? "none"})`,
+          );
+        }
         await waitForHistoryContains(restartedClient, context.resetSessionKey, "legacy hello");
         const resetPreludeRunId = await sendGatewayUserMessage(
           restartedClient,
@@ -273,7 +283,16 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await requireMockOpenAiRequest(context.mockOpenAiRequestLog);
         await record("after-full-agent-turn");
 
-        await disconnectRestartedClient();
+        const resetSessionId = await resetSession(restartedClient, context.resetSessionKey);
+        await record("after-sessions-reset");
+
+        abruptRestart = await runAbruptRestartProof(
+          inst,
+          context,
+          restartedClient,
+          disconnectRestartedClient,
+          record,
+        );
         await inst.stopGateway();
         const idempotentImportDoctor = await runDoctorIdempotenceProof(inst, context);
         await record("after-doctor-import-idempotence", idempotentImportDoctor);
@@ -285,37 +304,23 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await record("after-sqlite-busy-contention");
 
         await inst.startGateway();
+        await record("after-second-startup-after-reset");
         ({ client: restartedClient, disconnect: disconnectRestartedClient } =
           await connectProofClient(
             inst,
             context,
             "sqlite-sessions-transcripts-flip-proof-maintained",
           ));
-        await runConcurrentMultiClientLifecycle(inst, context, restartedClient);
-        await record("after-concurrent-multi-client");
-
-        const resetSessionId = await resetSession(restartedClient, context.resetSessionKey);
-        await record("after-sessions-reset");
-
-        await disconnectRestartedClient();
-        await inst.stopGateway();
-        await inst.startGateway();
-        await record("after-second-startup-after-reset");
-
-        const { client: postResetClient, disconnect: disconnectPostResetClient } =
-          await connectProofClient(
-            inst,
-            context,
-            "sqlite-sessions-transcripts-flip-proof-post-reset-restart",
-          );
         secondStartupAfterReset = await runSecondStartupAfterResetProof(
-          postResetClient,
+          restartedClient,
           context,
           resetSessionId,
         );
         await record("after-transcript-append");
+        await runConcurrentMultiClientLifecycle(inst, context, restartedClient);
+        await record("after-concurrent-multi-client");
 
-        await deleteSession(postResetClient, context.deleteSessionKey);
+        await deleteSession(restartedClient, context.deleteSessionKey);
         await record("after-sessions-delete");
 
         const firstSharedSessionKey = expectDefined(
@@ -326,13 +331,13 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
           context.sharedSessionKeys[1],
           "second shared SQLite proof session key",
         );
-        await deleteSession(postResetClient, firstSharedSessionKey);
-        await requireTrackedSession(postResetClient, secondSharedSessionKey);
+        await deleteSession(restartedClient, firstSharedSessionKey);
+        await requireTrackedSession(restartedClient, secondSharedSessionKey);
         await record("after-shared-first-delete");
 
-        await deleteSession(postResetClient, secondSharedSessionKey);
+        await deleteSession(restartedClient, secondSharedSessionKey);
         await record("after-shared-final-delete");
-        await disconnectPostResetClient();
+        await disconnectRestartedClient();
 
         const finalInspectDoctor = await runDoctor(inst, "inspect", context.storePath);
         await record("after-final-doctor-inspect", finalInspectDoctor);
@@ -359,7 +364,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     },
     () => inst.state.restoreEnv(),
     async () => {
-      // Retain the database and logs when an owner cannot confirm release.
       if (context.cleanups.size > 0 || inst.child || !databasesClosed) {
         throw new Error(`SQLite flip resources did not close; retained state at ${inst.stateDir}`);
       }
@@ -389,6 +393,7 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     mockOpenAiRequestLog: context.mockOpenAiRequestLog,
     oldStateSessionKeys: [...context.oldStateSessionKeys],
     resetSessionKey: context.resetSessionKey,
+    ...(abruptRestart ? { abruptRestart } : {}),
     ...(rollbackRestore ? { rollbackRestore } : {}),
     ...(busyContention ? { busyContention } : {}),
     ...(downgradeReupgrade ? { downgradeReupgrade } : {}),
@@ -409,10 +414,9 @@ function isBuiltCliEntrypoint(entrypoint: readonly string[]): boolean {
   return rest.length === 0 && (first === "dist/index.js" || first === "dist/index.mjs");
 }
 
-function buildProofContext(stateDir: string) {
+function buildProofContext(stateDir: string, signal?: AbortSignal) {
   const agentDir = path.join(stateDir, "agents", AGENT_ID);
   const activeSessionsDir = path.join(agentDir, "sessions");
-  const legacySessionsDir = path.join(stateDir, "sessions");
   return {
     activeSessionsDir,
     cleanups: new Set<ProofCleanup>(),
@@ -425,12 +429,12 @@ function buildProofContext(stateDir: string) {
     deleteSessionKey: DELETE_SESSION_KEY,
     fullTurnAssistantText: FULL_TURN_ASSISTANT_TEXT,
     fullTurnSessionKey: FULL_TURN_SESSION_KEY,
-    legacySessionsDir,
     legacySessionId: "sqlite-legacy-main",
     mockOpenAiRequestLog: path.join(stateDir, "mock-openai-requests.ndjson"),
     oldStateSessionKeys: [...OLD_STATE_SESSION_KEYS],
     resetSessionKey: RESET_SESSION_KEY,
     sharedSessionKeys: [...SHARED_SESSION_KEYS],
+    signal,
     stateDir,
     storePath: path.join(activeSessionsDir, "sessions.json"),
     trackedSessionKeys: [
@@ -618,7 +622,6 @@ function ownProofChild(context: ProofContext, child: ProofChildProcess): () => P
     const timeoutMs = 2_000;
     const deadline = Date.now() + timeoutMs * 2;
     await stopChildProcess(child, timeoutMs);
-    // Direct child exit precedes stdio close; join both within the same stop budget.
     if (!hasClosed) {
       const error = new Error(`child ${String(child.pid)} did not close before stop deadline`);
       const remainingMs = deadline - Date.now();
@@ -630,9 +633,28 @@ function ownProofChild(context: ProofContext, child: ProofChildProcess): () => P
   });
 }
 
-async function seedLegacySessionStore(context: ProofContext): Promise<void> {
+export async function prepareReleaseDoctorMigrationFixture(stateDir: string) {
+  const context = buildProofContext(stateDir);
+  await seedLegacySessionStore(context, { filesOnly: true });
+  return () => {
+    const rows = readSqliteEvidence(context.agentDbPath, SCALE_SESSION_KEYS).trackedEntries;
+    return {
+      failedExpectation:
+        rows.length !== SCALE_SESSION_KEYS.length ||
+        rows.some((row) => row.transcriptEvents < SCALE_EVENTS_PER_SESSION)
+          ? "Doctor did not migrate the seeded sessions and events"
+          : undefined,
+      importedSessions: rows.length,
+      importedEvents: rows.reduce((sum, row) => sum + row.transcriptEvents, 0),
+    };
+  };
+}
+
+async function seedLegacySessionStore(
+  context: ProofContext,
+  options?: { filesOnly: boolean },
+): Promise<void> {
   await fs.mkdir(context.activeSessionsDir, { recursive: true });
-  await fs.mkdir(context.legacySessionsDir, { recursive: true });
   await fs.mkdir(path.join(context.stateDir, "agent"), { recursive: true });
   const now = Date.now();
   const firstSharedSessionKey = expectDefined(
@@ -653,28 +675,24 @@ async function seedLegacySessionStore(context: ProofContext): Promise<void> {
     [secondSharedSessionKey]: legacyEntry("sqlite-shared-session", now - 3_000, {
       sessionFile: "sqlite-shared-b.jsonl",
     }),
-  };
-  const oldStateEntries = {
-    main: legacyEntry(context.legacySessionId, now - 4_000),
-    "+15551234567": legacyEntry("sqlite-old-direct", now - 5_000),
-    "group:legacy-room": legacyEntry("sqlite-old-group", now - 6_000, {
-      room: "legacy-room",
+    [context.resetSessionKey]: legacyEntry(context.legacySessionId, now - 4_000),
+    "agent:main:+15551234567": legacyEntry("sqlite-old-direct", now - 5_000),
+    "agent:main:unknown:group:legacy-room": legacyEntry("sqlite-old-group", now - 6_000, {
+      groupChannel: "legacy-room",
     }),
-    "partial-direct": legacyEntry("sqlite-partial-import", now - 7_000),
+    "agent:main:partial-direct": legacyEntry("sqlite-partial-import", now - 7_000),
   };
   for (const [index, sessionKey] of SCALE_SESSION_KEYS.entries()) {
     entries[sessionKey] = legacyEntry(scaleSessionId(index), now - 20_000 - index);
   }
   await writeJsonFile(context.storePath, entries, 2);
-  await writeJsonFile(path.join(context.legacySessionsDir, "sessions.json"), oldStateEntries, 2);
   await writeJsonFile(path.join(context.stateDir, "agent", "old-settings.json"), {
     source: "old-agent-layout",
   });
-  const legacyDir = context.legacySessionsDir;
   const activeDir = context.activeSessionsDir;
-  await writeMessageTranscript(legacyDir, context.legacySessionId, "sqlite-user-1", "legacy hello");
-  await writeMessageTranscript(legacyDir, "sqlite-old-direct", "sqlite-old-direct-1", "old dm");
-  await writeMessageTranscript(legacyDir, "sqlite-old-group", "sqlite-old-group-1", "old group");
+  await writeMessageTranscript(activeDir, context.legacySessionId, "sqlite-user-1", "legacy hello");
+  await writeMessageTranscript(activeDir, "sqlite-old-direct", "sqlite-old-direct-1", "old dm");
+  await writeMessageTranscript(activeDir, "sqlite-old-group", "sqlite-old-group-1", "old group");
   await writeMessageTranscript(activeDir, "sqlite-delete-session", "sqlite-delete-1", "delete me");
   await writeMessageTranscript(
     activeDir,
@@ -716,10 +734,10 @@ async function seedLegacySessionStore(context: ProofContext): Promise<void> {
     ]);
   }
   await writeJsonFile(
-    path.join(context.legacySessionsDir, `${context.legacySessionId}.trajectory.jsonl`),
+    path.join(context.activeSessionsDir, `${context.legacySessionId}.trajectory.jsonl`),
     { type: "trajectory", sessionId: context.legacySessionId },
   );
-  await writeJsonFile(path.join(context.legacySessionsDir, "old-orphan.deleted.jsonl"), {
+  await writeJsonFile(path.join(context.activeSessionsDir, "old-orphan.deleted.jsonl"), {
     type: "event",
     id: "old-orphan",
   });
@@ -729,6 +747,15 @@ async function seedLegacySessionStore(context: ProofContext): Promise<void> {
     type: "event",
     id: "cold-archive",
   });
+  if (options?.filesOnly) {
+    await writeMessageTranscript(
+      activeDir,
+      "sqlite-partial-import",
+      "sqlite-partial-import-1",
+      "already imported",
+    );
+    return;
+  }
   await importProofSession(
     context,
     "agent:main:partial-direct",
@@ -752,12 +779,12 @@ function scaleSessionId(index: number): string {
 function legacyEntry(
   sessionId: string,
   updatedAt: number,
-  options: { room?: string; sessionFile?: string } = {},
-): SessionEntry & { channel: string; chatType: string; room?: string } {
+  options: { groupChannel?: string; sessionFile?: string } = {},
+): SessionEntry & { channel: string; chatType: string } {
   return {
     channel: "cli",
     chatType: "direct",
-    ...(options.room ? { room: options.room } : {}),
+    ...(options.groupChannel ? { groupChannel: options.groupChannel } : {}),
     sessionFile: options.sessionFile ?? `${sessionId}.jsonl`,
     sessionId,
     sessionStartedAt: updatedAt - 500,
@@ -818,42 +845,60 @@ async function importProofSession(
       storePath: context.storePath,
     });
   } finally {
-    // The fixture's writer lease must not outlive its import into child maintenance.
     closeOpenClawAgentDatabaseByPath(context.agentDbPath);
   }
 }
 
 async function requireLegacyStartupRefusal(inst: OpenClawTestInstance, context: ProofContext) {
+  const legacyStorePath = context.storePath;
+  const validStore = await fs.readFile(legacyStorePath);
+  await fs.writeFile(legacyStorePath, `${validStore.toString("utf8")}\n<<<invalid legacy store>>>`);
   const sources = new Map<string, Buffer>();
-  for (const directory of [context.activeSessionsDir, context.legacySessionsDir]) {
-    await walkFiles(directory, async (filePath) => {
-      sources.set(filePath, await fs.readFile(filePath));
-    });
-    if (!sources.has(path.join(directory, "sessions.json"))) {
-      throw new Error(`missing seeded legacy session store in ${directory}`);
-    }
+  await walkFiles(context.activeSessionsDir, async (filePath) => {
+    sources.set(filePath, await fs.readFile(filePath));
+  });
+  if (!sources.has(legacyStorePath)) {
+    throw new Error(`missing seeded legacy session store at ${legacyStorePath}`);
   }
   let message = "";
-  try {
-    await inst.startGateway();
-  } catch (error) {
-    message = error instanceof Error ? error.message : String(error);
-  }
-  if (
-    !message.startsWith("gateway exited before readiness (code=78 signal=null)") ||
-    !message.includes("Gateway failed to start: Legacy session store requires migration:") ||
-    !message.includes(path.join(context.legacySessionsDir, "sessions.json")) ||
-    !message.includes('Run "openclaw doctor --fix"')
-  ) {
-    throw new Error(
-      `expected legacy session migration refusal, got: ${message || "ready Gateway"}`,
-    );
+  for (const attempt of [1, 2]) {
+    message = "";
+    let refusal: unknown;
+    try {
+      await inst.startGateway();
+    } catch (error) {
+      refusal = error;
+      message = error instanceof Error ? error.message : String(error);
+    }
+    const legacyProcessRefusal =
+      refusal instanceof GatewayStartupRefusedError &&
+      refusal.reason === "legacy-migration-required" &&
+      refusal.legacyStorePath === legacyStorePath;
+    const deferredAdmissionRefusal =
+      refusal instanceof GatewayAgentAdmissionError &&
+      refusal.refusals.some(
+        (entry) =>
+          entry.code === "agent-database-inspection-failed" &&
+          entry.agentId === context.agentId &&
+          Array.isArray(entry.paths) &&
+          entry.paths.includes(context.agentDbPath) &&
+          entry.reason ===
+            `Legacy session store requires migration: ${legacyStorePath}. Run "${formatCliCommand("openclaw doctor --fix", inst.env)}" against the same state/config before starting OpenClaw.` &&
+          typeof entry.repairHint === "string" &&
+          entry.repairHint.includes("doctor --fix"),
+      );
+    if (!legacyProcessRefusal && !deferredAdmissionRefusal) {
+      throw new Error(
+        `expected legacy session migration refusal on startup ${attempt}, got: ${message || "ready Gateway"}`,
+      );
+    }
   }
   for (const [filePath, bytes] of sources) {
     if (!(await fs.readFile(filePath)).equals(bytes)) {
       throw new Error(`Gateway changed legacy source bytes before Doctor migration: ${filePath}`);
     }
   }
+  await fs.writeFile(legacyStorePath, validStore);
   return {
     message,
     preservedSourceFiles: [...sources.keys()]
@@ -1257,6 +1302,7 @@ async function runSqliteBusyContentionProof(context: ProofContext) {
         const db = new DatabaseSync(process.env.OPENCLAW_E2E_BUSY_DB_PATH);
         db.exec("PRAGMA busy_timeout = 30000; BEGIN IMMEDIATE;");
         fs.writeFileSync(process.env.OPENCLAW_E2E_BUSY_READY_PATH, "ready");
+        process.stdout.write("lock-acquired\\n");
         setTimeout(() => {
           db.exec("COMMIT");
           db.close();
@@ -1276,17 +1322,31 @@ async function runSqliteBusyContentionProof(context: ProofContext) {
   );
   const stop = ownProofChild(context, child);
   const childOutput = captureChildOutput(child);
+  const observers = new AbortController();
+  const lines = createInterface({ input: child.stdout });
+  const ready = once(lines, "line", { signal: observers.signal }).then(([message]) => {
+    if (message !== "lock-acquired") {
+      throw new Error(`unexpected SQLite busy child readiness: ${String(message)}`);
+    }
+  });
+  const exited = once(child, "exit", { signal: observers.signal }).then(
+    ([code, signal]): { code: number | null; signal: NodeJS.Signals | null } => ({ code, signal }),
+  );
 
   const proof = (async () => {
-    await waitForFile(readyPath, SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS, () => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        throw new Error(
-          `SQLite busy child exited before acquiring lock code=${String(
-            child.exitCode,
-          )} signal=${String(child.signalCode)} ${tail(childOutput())}`,
-        );
-      }
-    });
+    const acquired = Promise.race([
+      ready,
+      exited.then(({ code, signal }) => {
+        if (!fsSync.existsSync(readyPath)) {
+          throw new Error(
+            `SQLite busy child exited before acquiring lock code=${String(
+              code,
+            )} signal=${String(signal)} ${tail(childOutput())}`,
+          );
+        }
+      }),
+    ]);
+    await (context.signal ? withinTest(acquired, context.signal) : acquired);
 
     const startedAt = Date.now();
     const result = await importProofSession(
@@ -1297,7 +1357,7 @@ async function runSqliteBusyContentionProof(context: ProofContext) {
       [messageEvent("sqlite-busy-contention-1", "user", SQLITE_BUSY_TEXT)],
     );
     const elapsedMs = Date.now() - startedAt;
-    const exit = await waitForChildExit(child, SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS);
+    const exit = await (context.signal ? withinTest(exited, context.signal) : exited);
     if (exit.code !== 0) {
       throw new Error(
         `SQLite busy child exited non-zero code=${String(exit.code)} signal=${String(
@@ -1324,10 +1384,148 @@ async function runSqliteBusyContentionProof(context: ProofContext) {
       transcriptEvents: result.transcriptEvents,
     };
   })();
+  try {
+    await runQaGatewayFixture(async () => {
+      await proof;
+    }, stop);
+  } finally {
+    lines.close();
+    observers.abort();
+    await Promise.allSettled([ready, exited]);
+  }
+  return await proof;
+}
+
+async function runAbruptRestartProof(
+  inst: OpenClawTestInstance,
+  context: ProofContext,
+  client: GatewayClient,
+  disconnect: () => Promise<void>,
+  record: (label: string) => Promise<ProofCheckpoint>,
+) {
+  const snapshot = async (activeClient: GatewayClient) => ({
+    selected: await readRecoverySession(context, activeClient, context.fullTurnSessionKey),
+    sibling: await readRecoverySession(context, activeClient, context.deleteSessionKey),
+  });
+  const before = await snapshot(client);
+  await disconnect();
+  const forcedExit = await forceGatewayExit(inst, context.signal);
+  await record("after-abrupt-gateway-exit");
+  await inst.startGateway();
+  await record("after-abrupt-gateway-restart");
+  const restarted = await connectProofClient(inst, context, "sqlite-abrupt-restart");
+  const appendText = `sqlite committed turn after abrupt restart ${randomUUID()}`;
+  const proof = (async () => {
+    const afterRestart = await snapshot(restarted.client);
+    const runId = await sendGatewayUserMessage(
+      restarted.client,
+      context.fullTurnSessionKey,
+      appendText,
+    );
+    await waitForAgentRunOk(restarted.client, runId);
+    await waitForSqliteMessageContains(
+      context.agentDbPath,
+      before.selected.sessionId,
+      "user",
+      appendText,
+    );
+    const afterAppend = await pollUntil(
+      () => snapshot(restarted.client),
+      (current) =>
+        current.selected.messages.length >= before.selected.messages.length + 2 &&
+        current.selected.history.messages.length >= before.selected.history.messages.length + 2,
+      () => new Error("post-restart turn did not commit and appear in chat.history"),
+    );
+    await record("after-abrupt-restart-chat-send");
+    return { appendText, before, forcedExit, afterRestart, afterAppend };
+  })();
   await runQaGatewayFixture(async () => {
     await proof;
-  }, stop);
+  }, restarted.disconnect);
   return await proof;
+}
+
+async function forceGatewayExit(instance: OpenClawTestInstance, abortSignal?: AbortSignal) {
+  const child = expectDefined(instance.child, "running Gateway before abrupt restart");
+  if (child.exitCode !== null || child.signalCode !== null) {
+    throw new Error("Gateway already exited before the abrupt-restart proof");
+  }
+  const abort = new AbortController();
+  const observed = Promise.all([
+    once(child, "exit", { signal: abort.signal }),
+    once(child, "close", { signal: abort.signal }),
+  ]);
+  try {
+    child.kill("SIGKILL");
+    const [[code, signal], [closeCode, closeSignal]] = await (abortSignal
+      ? withinTest(observed, abortSignal)
+      : observed);
+    if (
+      (process.platform === "win32"
+        ? code === null || code === 0
+        : code !== null || signal !== "SIGKILL") ||
+      closeCode !== code ||
+      closeSignal !== signal
+    ) {
+      throw new Error(`Gateway did not exit forcibly: ${JSON.stringify({ code, signal })}`);
+    }
+    await instance.stopGateway();
+    return {
+      code,
+      signal,
+      closeCode,
+      closeSignal,
+      platform: process.platform,
+      processTreeState: "dead" as const,
+    };
+  } finally {
+    abort.abort();
+    await Promise.allSettled([observed]);
+  }
+}
+
+async function readRecoverySession(
+  context: ProofContext,
+  client: GatewayClient,
+  sessionKey: string,
+) {
+  const sessionId = expectDefined(
+    readSqliteEvidence(context.agentDbPath, [sessionKey]).trackedEntries.find(
+      (entry) => entry.sessionKey === sessionKey,
+    )?.sessionId,
+    `selected SQLite session for ${sessionKey}`,
+  );
+  const events = withReadOnlyDatabase(
+    context.agentDbPath,
+    [],
+    (db) =>
+      db
+        .prepare(
+          "SELECT seq, event_json AS eventJson FROM transcript_events WHERE session_id = ? ORDER BY seq ASC",
+        )
+        .all(sessionId) as Array<{ seq: number; eventJson: string | null }>,
+  );
+  const messages = events.flatMap(({ seq, eventJson }) => {
+    const event = parseJsonObject(eventJson);
+    const message = asRecord(event?.message);
+    return event?.type === "message"
+      ? [{ seq, id: event.id, role: message?.role, content: message?.content }]
+      : [];
+  });
+  const history: { sessionId?: string; messages: unknown[] } = await client.request(
+    "chat.history",
+    { agentId: context.agentId, sessionKey, limit: 50 },
+  );
+  return {
+    sessionKey,
+    sessionId,
+    events,
+    messages,
+    history: {
+      sessionId: history.sessionId,
+      messages: history.messages,
+    },
+  };
 }
 
 async function runSecondStartupAfterResetProof(
@@ -1382,15 +1580,16 @@ async function runConcurrentMultiClientLifecycle(
         context.concurrentSendSessionKey,
         CONCURRENT_SEND_TEXT,
       );
-      const historyPromise = historyClient.request(
-        "chat.history",
-        { sessionKey: context.concurrentResetSessionKey, limit: 50 },
-        { timeoutMs: SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS },
-      );
+      const historyPromise = historyClient
+        .request(
+          "chat.history",
+          { sessionKey: context.concurrentResetSessionKey, limit: 50 },
+          { timeoutMs: SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS },
+        )
+        .catch(acceptSupersededHistoryRead);
       const resetPromise = resetSession(lifecycleClient, context.concurrentResetSessionKey);
 
       const requests = [sendPromise, historyPromise, resetPromise] as const;
-      // A first rejection must not release other requests still using the primary client.
       const joinRequests = ownProofCleanup(context, async () => {
         await Promise.allSettled(requests);
       });
@@ -1418,20 +1617,54 @@ async function runConcurrentMultiClientLifecycle(
         context.concurrentResetSessionKey,
         resetSessionId,
       );
+      const afterReset = await readRecoverySession(
+        context,
+        historyClient,
+        context.concurrentResetSessionKey,
+      );
+      const resetBoundaryId = afterReset.events
+        .map(({ eventJson }) => parseJsonObject(eventJson))
+        .findLast((event) => event?.type === "reset")?.id;
+      const resetMarker = asRecord(asRecord(afterReset.history.messages[0])?.["__openclaw"]);
+      if (
+        afterReset.sessionId !== resetSessionId ||
+        afterReset.history.sessionId !== resetSessionId ||
+        typeof resetBoundaryId !== "string" ||
+        afterReset.history.messages.length !== 1 ||
+        resetMarker?.kind !== "reset" ||
+        resetMarker.id !== resetBoundaryId
+      ) {
+        throw new Error(
+          `chat.history after reset did not match the committed reset boundary: ${tail(
+            JSON.stringify(afterReset.history),
+          )}`,
+        );
+      }
 
       const deleteRunId = await sendGatewayUserMessage(
         historyClient,
         context.concurrentDeleteSessionKey,
         CONCURRENT_DELETE_TEXT,
       );
-      const deleteHistoryPromise = lifecycleClient.request(
-        "chat.history",
-        { sessionKey: context.concurrentDeleteSessionKey, limit: 50 },
-        { timeoutMs: SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS },
-      );
+      const deleteHistoryPromise = lifecycleClient
+        .request(
+          "chat.history",
+          { sessionKey: context.concurrentDeleteSessionKey, limit: 50 },
+          { timeoutMs: SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS },
+        )
+        .catch(acceptSupersededHistoryRead);
       const deleteRequests = [
         deleteHistoryPromise,
-        deleteSession(primaryClient, context.concurrentDeleteSessionKey),
+        deleteAfterLifecycleRace({
+          key: context.concurrentDeleteSessionKey,
+          remove: () =>
+            primaryClient.request("sessions.delete", {
+              key: context.concurrentDeleteSessionKey,
+              deleteTranscript: true,
+              expectedSessionId: "sqlite-concurrent-delete",
+            }),
+          settle: () => waitForAgentRunSettled(historyClient, deleteRunId),
+        }),
       ];
       const joinDeleteRequests = ownProofCleanup(context, async () => {
         await Promise.allSettled(deleteRequests);
@@ -1440,6 +1673,15 @@ async function runConcurrentMultiClientLifecycle(
       await joinDeleteRequests();
       await waitForAgentRunSettled(historyClient, deleteRunId);
       await waitForSessionEntryAbsent(context.agentDbPath, context.concurrentDeleteSessionKey);
+      const afterDelete = await lifecycleClient.request<{
+        sessionId?: string;
+        messages: unknown[];
+      }>("chat.history", { sessionKey: context.concurrentDeleteSessionKey, limit: 50 });
+      if (afterDelete.sessionId !== undefined || afterDelete.messages.length !== 0) {
+        throw new Error(
+          `chat.history retained a deleted session: ${tail(JSON.stringify(afterDelete))}`,
+        );
+      }
     }, disconnectLifecycleClient);
   }, disconnectHistoryClient);
 }
@@ -1460,19 +1702,18 @@ async function sendGatewayUserMessage(
   sessionKey: string,
   message: string,
 ): Promise<string> {
-  const result: { runId?: string; status?: string } = await client.request(
-    "chat.send",
-    {
-      sessionKey,
-      message,
-      idempotencyKey: `sqlite-send-${randomUUID()}`,
-    },
-    { timeoutMs: SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS },
-  );
-  if (result?.status !== "started" || typeof result.runId !== "string") {
-    throw new Error(`chat.send did not start correctly: ${JSON.stringify(result)}`);
-  }
-  return result.runId;
+  const idempotencyKey = `sqlite-send-${randomUUID()}`;
+  return waitForAssertion(async () => {
+    const result = await client.request<{ runId?: string; status?: string }>(
+      "chat.send",
+      { sessionKey, message, idempotencyKey },
+      { timeoutMs: SQLITE_FLIP_PROOF_OPERATION_TIMEOUT_MS },
+    );
+    if (result?.status !== "started" || typeof result.runId !== "string") {
+      throw new Error(`chat.send did not start correctly: ${JSON.stringify(result)}`);
+    }
+    return result.runId;
+  });
 }
 
 async function waitForAgentRunOk(client: GatewayClient, runId: string): Promise<void> {
@@ -1501,7 +1742,10 @@ async function waitForAgentRunSettled(client: GatewayClient, runId: string): Pro
   const terminalLifecycleStatus = result.status === "timeout" || result.status === "error";
   if (
     terminalLifecycleStatus &&
-    (result.stopReason === "rpc" || result.stopReason === "stop") &&
+    (result.stopReason === "delete" ||
+      result.stopReason === "rpc" ||
+      result.stopReason === "stop" ||
+      result.stopReason === "aborted") &&
     typeof result.endedAt === "number"
   ) {
     return;
@@ -1591,7 +1835,7 @@ async function waitForHistoryRoleContains(
   await waitForAssertion(() => requireHistoryRoleContains(client, sessionKey, role, expected));
 }
 
-async function waitForAssertion(assertion: () => Promise<void>): Promise<void> {
+async function waitForAssertion<T>(assertion: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     try {
@@ -1600,7 +1844,7 @@ async function waitForAssertion(assertion: () => Promise<void>): Promise<void> {
       await sleep(50);
     }
   }
-  await assertion();
+  return assertion();
 }
 
 async function pollUntil<T>(
@@ -1702,45 +1946,6 @@ async function waitForSqliteMessageContains(
   );
 }
 
-async function waitForFile(filePath: string, timeoutMs: number, poll: () => void): Promise<void> {
-  await pollUntil(
-    () => {
-      poll();
-      return fsSync.existsSync(filePath);
-    },
-    Boolean,
-    () => new Error(`timed out waiting for ${filePath}`),
-    { intervalMs: 25, timeoutMs },
-  );
-}
-
-async function waitForChildExit(
-  child: ProofChildProcess,
-  timeoutMs: number,
-): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return { code: child.exitCode, signal: child.signalCode };
-  }
-  return await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-    (resolve, reject) => {
-      const timer = setTimeout(() => {
-        child.off("exit", onExit);
-        reject(new Error(`timed out waiting for child process ${child.pid ?? "unknown"} to exit`));
-      }, timeoutMs);
-      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        clearTimeout(timer);
-        resolve({ code, signal });
-      };
-      child.once("exit", onExit);
-      if (child.exitCode !== null || child.signalCode !== null) {
-        child.off("exit", onExit);
-        clearTimeout(timer);
-        resolve({ code: child.exitCode, signal: child.signalCode });
-      }
-    },
-  );
-}
-
 async function requireMockOpenAiRequest(requestLogPath: string): Promise<void> {
   const text = await fs.readFile(requestLogPath, "utf8").catch(() => "");
   if (!text.includes('"/v1/responses"')) {
@@ -1796,7 +2001,6 @@ async function captureCheckpoint(
     ...(options.doctor ? { doctor: options.doctor } : {}),
     gatewayLogTail: tail(options.gatewayLogTail ?? ""),
     label,
-    legacyStateJsonl: await inventoryActiveJsonl(context.legacySessionsDir),
     sqlite: readSqliteEvidence(context.agentDbPath, context.trackedSessionKeys),
   };
 }
@@ -1861,7 +2065,7 @@ async function walkFiles(root: string, visit: (filePath: string) => Promise<void
 async function inventoryFile(filePath: string, relativeRoot: string) {
   const stat = await fs.stat(filePath);
   const text = await Promise.resolve()
-    .then(() => readSessionArchiveContentSync(filePath))
+    .then(() => readSessionArchiveText(filePath))
     .catch(() => undefined);
   const archive = parseArchiveArtifactName(path.basename(filePath));
   const jsonl = text !== undefined ? summarizeJsonl(text) : undefined;
@@ -1881,7 +2085,7 @@ async function inventoryFile(filePath: string, relativeRoot: string) {
 function parseArchiveArtifactName(
   fileName: string,
 ): { archiveReason: "bak" | "deleted" | "reset"; archiveSessionId: string } | undefined {
-  const normalized = stripSessionArchiveCompressionSuffix(fileName);
+  const normalized = path.basename(fileName, SESSION_ARCHIVE_ZSTD_SUFFIX);
   for (const archiveReason of ["deleted", "reset", "bak"] as const) {
     const marker = `.jsonl.${archiveReason}.`;
     const index = normalized.lastIndexOf(marker);
@@ -1952,7 +2156,7 @@ function readSqliteEvidence(dbPath: string, trackedSessionKeys: readonly string[
         db,
         "SELECT COUNT(*) AS count FROM trajectory_runtime_events",
       ),
-      trackedEntries: readTrackedEntries(db, trackedSessionKeys),
+      trackedEntries: readTrackedEntries(db, dbPath, trackedSessionKeys),
       transcriptEvents: scalarNumber(db, "SELECT COUNT(*) AS count FROM transcript_events"),
     }),
   );
@@ -1970,7 +2174,11 @@ function withReadOnlyDatabase<T>(dbPath: string, fallback: T, read: (db: Databas
   }
 }
 
-function readTrackedEntries(db: DatabaseSync, trackedSessionKeys: readonly string[]) {
+function readTrackedEntries(
+  db: DatabaseSync,
+  dbPath: string,
+  trackedSessionKeys: readonly string[],
+) {
   const rows = db
     .prepare(
       `SELECT session_key AS sessionKey, current_session_id AS sessionId, entry_json AS entryJson
@@ -1996,11 +2204,13 @@ function readTrackedEntries(db: DatabaseSync, trackedSessionKeys: readonly strin
       } = {
         sessionId,
         sessionKey: typeof row.sessionKey === "string" ? row.sessionKey : "",
-        trajectoryEvents: scalarNumber(
-          db,
-          "SELECT COUNT(*) AS count FROM trajectory_runtime_events WHERE session_id = ?",
-          [sessionId],
-        ),
+        trajectoryEvents:
+          readTrajectoryLogRows(dbPath, { sessionId, storePath: dbPath })?.length ??
+          scalarNumber(
+            db,
+            "SELECT COUNT(*) AS count FROM trajectory_runtime_events WHERE session_id = ?",
+            [sessionId],
+          ),
         transcriptEvents: scalarNumber(
           db,
           "SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?",
@@ -2038,19 +2248,16 @@ function validateCheckpointInvariants(
   checkpoint: ProofCheckpoint,
   failures: string[],
 ): void {
-  if (checkpoint.label !== "seeded-legacy-store" && checkpoint.label !== "after-startup-refusal") {
-    for (const [description, inventory] of [
-      ["active sessions directory", checkpoint.activeJsonl],
-      ["old sessions directory", checkpoint.legacyStateJsonl],
-    ] as const) {
-      if (inventory.length > 0) {
-        failures.push(
-          `${checkpoint.label}: ${description} still has JSONL files: ${inventory
-            .map((entry) => entry.path)
-            .join(", ")}`,
-        );
-      }
-    }
+  if (
+    checkpoint.label !== "seeded-legacy-store" &&
+    checkpoint.label !== "after-startup-refusal" &&
+    checkpoint.activeJsonl.length > 0
+  ) {
+    failures.push(
+      `${checkpoint.label}: active sessions directory still has JSONL files: ${checkpoint.activeJsonl
+        .map((entry) => entry.path)
+        .join(", ")}`,
+    );
   }
   const doctor = checkpoint.doctor;
   if (checkpoint.label.startsWith("after-doctor") && doctor?.code !== 0) {
@@ -2091,8 +2298,6 @@ function validateCheckpointInvariants(
     });
   }
   if (checkpoint.label === "after-sessions-reset") {
-    // Retained history: reset rotates the live session id but keeps the old
-    // generation's SQLite rows searchable; no reset archive is produced.
     if (findArchiveArtifact(checkpoint, { reason: "reset", sessionId: context.legacySessionId })) {
       failures.push(`${checkpoint.label}: unexpected reset transcript archive`);
     }
@@ -2131,9 +2336,6 @@ function validateCheckpointInvariants(
       sessionId: "sqlite-shared-session",
     });
     if (!deletedArchive) {
-      // Both legacy files claim one session id, so the importer preserves the
-      // ambiguous sources as artifacts instead of materializing duplicate rows.
-      // Final deletion must not synthesize a second archive from empty SQLite state.
       for (const sourceName of ["sqlite-shared-a.jsonl", "sqlite-shared-b.jsonl"]) {
         requireArchiveText(checkpoint, failures, {
           description: `retained shared import source ${sourceName}`,
@@ -2194,7 +2396,10 @@ function findArchiveArtifact(
   );
 }
 
-function parseJsonObject(text: string): Record<string, unknown> | undefined {
+function parseJsonObject(text: string | null | undefined): Record<string, unknown> | undefined {
+  if (typeof text !== "string") {
+    return undefined;
+  }
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end < start) {
@@ -2225,7 +2430,7 @@ function printCheckpoint(checkpoint: ProofCheckpoint): void {
     [
       `[sqlite-sessions-transcripts-flip-proof] ${checkpoint.label}`,
       `  sqlite sessions=${checkpoint.sqlite.sessions} entries=${checkpoint.sqlite.sessionEntries} transcriptEvents=${checkpoint.sqlite.transcriptEvents}`,
-      `  activeJsonl=${checkpoint.activeJsonl.length} legacyStateJsonl=${checkpoint.legacyStateJsonl.length} archiveArtifacts=${checkpoint.archiveArtifacts.length}`,
+      `  activeJsonl=${checkpoint.activeJsonl.length} archiveArtifacts=${checkpoint.archiveArtifacts.length}`,
       checkpoint.doctor
         ? `  doctor ${checkpoint.doctor.mode} code=${String(checkpoint.doctor.code)} totals=${JSON.stringify(
             checkpoint.doctor.totals ?? {},
@@ -2238,6 +2443,16 @@ function printCheckpoint(checkpoint: ProofCheckpoint): void {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const report = await runSqliteSessionsTranscriptsFlipProof({ print: true });
+  const abort = new AbortController();
+  const interrupt = () => abort.abort(new Error("SQLite flip proof interrupted"));
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  const report = await runSqliteSessionsTranscriptsFlipProof({
+    print: true,
+    signal: abort.signal,
+  }).finally(() => {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  });
   process.exit(report.ok ? 0 : 1);
 }

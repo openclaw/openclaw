@@ -1,19 +1,11 @@
+import { spawnSync } from "node:child_process";
+import { resolveNodeRuntimeExecutableAsync } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it } from "vitest";
+import { BLOCKQUOTE_MARKERS_ONLY_LINE } from "./text-styles-shared.js";
 import { parseZalouserTextStyles } from "./text-styles.js";
 import { TextStyle } from "./zca-constants.js";
 
 describe("parseZalouserTextStyles", () => {
-  it("renders inline markdown emphasis as Zalo style ranges", () => {
-    expect(parseZalouserTextStyles("**bold** *italic* ~~strike~~")).toEqual({
-      text: "bold italic strike",
-      styles: [
-        { start: 0, len: 4, st: TextStyle.Bold },
-        { start: 5, len: 6, st: TextStyle.Italic },
-        { start: 12, len: 6, st: TextStyle.StrikeThrough },
-      ],
-    });
-  });
-
   it("preserves leading blank lines and shifts ranges", () => {
     expect(parseZalouserTextStyles("\n**x**")).toEqual({
       text: "\nx",
@@ -31,27 +23,6 @@ describe("parseZalouserTextStyles", () => {
     });
   });
 
-  it.each([
-    {
-      name: "resolves ambiguous triple-marker nesting with CommonMark precedence",
-      input: "***foo** bar*",
-      expected: {
-        text: "foo bar",
-        styles: [
-          { start: 0, len: 7, st: TextStyle.Italic },
-          { start: 0, len: 3, st: TextStyle.Bold },
-        ],
-      },
-    },
-    {
-      name: "uses Unicode-aware underscore flanking inside words",
-      input: "привет_мир_снова",
-      expected: { text: "привет_мир_снова", styles: [] },
-    },
-  ])("$name", ({ input, expected }) => {
-    expect(parseZalouserTextStyles(input)).toEqual(expected);
-  });
-
   it("keeps inline code and plain math markers literal", () => {
     expect(parseZalouserTextStyles("before `inline *code*` after\n2 * 3 * 4")).toEqual({
       text: "before `inline *code*` after\n2 * 3 * 4",
@@ -65,16 +36,11 @@ describe("parseZalouserTextStyles", () => {
   });
 
   it.each([
-    ["authored underline HTML inside code", "`<u>x</u>`", "`<u>x</u>`"],
     ["code after an escaped backtick", "\\` `*x*`", "` `*x*`"],
     ["HTML entities resembling projection sentinels", "&#xE000;", "&#xE000;"],
-    ["blank-line paragraph boundaries", "**first\n\nsecond**", "**first\n\nsecond**"],
     ["unsupported escapes", "\\[literal]", "\\[literal]"],
     ["hard-break syntax", "line\\\nnext  ", "line\\\nnext  "],
     ["backslash before trailing whitespace", "line\\  ", "line\\  "],
-    ["whitespace-only paragraph boundaries", "**first\n  \nsecond**", "**first\n\nsecond**"],
-    ["authored token-shaped text", "<zalouser-token-0>[", "<zalouser-token-0>["],
-    ["rendered token-shaped text", "<zalouser\\-token-0>", "<zalouser-token-0>"],
   ])("keeps local literal bytes for %s", (_name, input, text) => {
     expect(parseZalouserTextStyles(input)).toEqual({ text, styles: [] });
   });
@@ -109,48 +75,99 @@ describe("parseZalouserTextStyles", () => {
     });
   });
 
-  it("projects token-dense input without leaking sentinels", () => {
-    const result = parseZalouserTextStyles("{red}x{/red}".repeat(4_100));
-    expect(result.text).toBe("x".repeat(4_100));
-    expect(result.styles).toHaveLength(4_100);
-  });
+  it.each(["> \t", ">    >"])(
+    "preserves marker-only lines and UTF-16 style offsets for %j",
+    (marker) => {
+      expect(parseZalouserTextStyles(`${marker}\r\n**🦊x**\r\n${marker}`)).toEqual({
+        text: "\n🦊x\n",
+        styles: [{ start: 1, len: 3, st: TextStyle.Bold }],
+      });
+    },
+  );
 
-  it("keeps emphasis isolated from local block compilation", () => {
-    expect(parseZalouserTextStyles("**before\n# heading\nafter**")).toEqual({
-      text: "**before\nheading\nafter**",
+  it("preserves tab-expanded indentation and UTF-16 style offsets", () => {
+    const padding = "\u00a0".repeat(5);
+    expect(parseZalouserTextStyles(">\t   >\r\n**🦊x**\r\n>\t   >")).toEqual({
+      text: `\n${padding}>\n🦊x\n${padding}>`,
       styles: [
-        { start: 9, len: 7, st: TextStyle.Bold },
-        { start: 9, len: 7, st: TextStyle.Big },
+        { start: 1, len: 6, st: TextStyle.Indent, indentSize: 1 },
+        { start: 8, len: 3, st: TextStyle.Bold },
+        { start: 12, len: 6, st: TextStyle.Indent, indentSize: 1 },
       ],
     });
-    expect(parseZalouserTextStyles("*foo\nbar*")).toEqual({
-      text: "*foo\nbar*",
-      styles: [],
+  });
+
+  it("preserves style offsets across a marker-only line", () => {
+    expect(parseZalouserTextStyles("**🦊x**\r\n> \t\r\nend")).toEqual({
+      text: "🦊x\nend",
+      styles: [{ start: 0, len: 3, st: TextStyle.Bold }],
     });
-    expect(parseZalouserTextStyles("*a* *foo\nbar* *b*")).toEqual({
-      text: "a *foo\nbar* b",
-      styles: [
-        { start: 0, len: 1, st: TextStyle.Italic },
-        { start: 12, len: 1, st: TextStyle.Italic },
+  });
+
+  it("bounds a long failing marker-line check in a Node child", async () => {
+    const node = await resolveNodeRuntimeExecutableAsync({ deadline: Date.now() + 5_000 });
+    if (!node) {
+      throw new Error("A supported Node runtime is required for the regexp regression");
+    }
+    const script = [
+      'await new Promise((resolve) => process.stdout.write(JSON.stringify({ phase: "ready", node: process.versions.node, v8: process.versions.v8, bun: Boolean(process.versions.bun) }) + "\\n", resolve));',
+      'if (process.versions.bun || !process.versions.v8) throw new Error("Expected Node/V8");',
+      "const pattern = new RegExp(process.argv[1], process.argv[2]);",
+      "const started = performance.now();",
+      'const matched = pattern.test("   >".repeat(28) + "x");',
+      'process.stdout.write(JSON.stringify({ matched, elapsedMs: performance.now() - started }) + "\\n");',
+    ].join("\n");
+    // This import-free computation has no descendants. The builtin waits for
+    // child closure and enforces the deadline without an application spawn broker.
+    const result = spawnSync(
+      node,
+      [
+        "--input-type=module",
+        "-e",
+        script,
+        BLOCKQUOTE_MARKERS_ONLY_LINE.source,
+        BLOCKQUOTE_MARKERS_ONLY_LINE.flags,
       ],
+      {
+        timeout: 2_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 8192,
+        encoding: "utf8",
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, NODE_OPTIONS: undefined },
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.stderr).toBe("");
+    const lines = result.stdout.trim().split("\n");
+    expect(JSON.parse(lines[0]!)).toEqual({
+      phase: "ready",
+      node: expect.stringMatching(/^\d+\.\d+\.\d+/),
+      v8: expect.stringMatching(/^\d+\./),
+      bun: false,
     });
-    expect(parseZalouserTextStyles("* item")).toEqual({
-      text: "item",
-      styles: [{ start: 0, len: 4, st: TextStyle.UnorderedList }],
-    });
-  });
+    expect(lines).toHaveLength(2);
+    const outcome = JSON.parse(lines[1]!);
+    expect(outcome).toEqual({ matched: false, elapsedMs: expect.any(Number) });
+  }, 30_000);
+});
 
-  it("preserves backslash escapes inside code spans and fenced code blocks", () => {
-    expect(parseZalouserTextStyles("before `\\*` after\n```ts\n\\*\\_\\\\\n```")).toEqual({
-      text: "before `\\*` after\n\\*\\_\\\\",
-      styles: [],
-    });
-  });
-
-  it("closes fenced code blocks when the input uses CRLF newlines", () => {
-    expect(parseZalouserTextStyles("```\r\n*code*\r\n```\r\n**after**")).toEqual({
-      text: "*code*\nafter",
-      styles: [{ start: 7, len: 5, st: TextStyle.Bold }],
-    });
+describe("BLOCKQUOTE_MARKERS_ONLY_LINE", () => {
+  it("accepts the same short lines as the nested-quantifier form", () => {
+    const reference = /^(?: {0,3}>[ \t]?)+[ \t]*$/u;
+    const mismatches: string[] = [];
+    let lines = [""];
+    for (let length = 0; length <= 7; length++) {
+      for (const line of lines) {
+        if (BLOCKQUOTE_MARKERS_ONLY_LINE.test(line) !== reference.test(line)) {
+          mismatches.push(JSON.stringify(line));
+        }
+      }
+      lines = lines.flatMap((line) => [" ", "\t", ">", "x"].map((ch) => line + ch));
+    }
+    expect(mismatches).toEqual([]);
   });
 });

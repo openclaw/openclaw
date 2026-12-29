@@ -1,4 +1,3 @@
-// Signal plugin module implements identity behavior.
 import { resolveAllowlistMatchByCandidates } from "openclaw/plugin-sdk/allow-from";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -12,11 +11,6 @@ type SignalSenderAliases = {
 export type SignalSender =
   | { kind: "phone"; raw: string; e164: string; aliases?: SignalSenderAliases }
   | { kind: "uuid"; raw: string; aliases?: SignalSenderAliases };
-
-type SignalAllowEntry =
-  | { kind: "any" }
-  | { kind: "phone"; e164: string }
-  | { kind: "uuid"; raw: string };
 
 export { looksLikeUuid } from "./uuid.js";
 
@@ -51,8 +45,11 @@ export function formatSignalSenderId(sender: SignalSender): string {
   return sender.kind === "phone" ? sender.e164 : `uuid:${sender.raw}`;
 }
 
-export function formatSignalSenderDisplay(sender: SignalSender): string {
-  return sender.kind === "phone" ? sender.e164 : `uuid:${sender.raw}`;
+export const formatSignalSenderDisplay = formatSignalSenderId;
+
+export function formatSignalSenderAliasIds(sender: SignalSender): string[] | undefined {
+  const uuid = sender.kind === "phone" ? sender.aliases?.uuid : undefined;
+  return uuid ? [`uuid:${uuid}`] : undefined;
 }
 
 export function formatSignalPairingIdLine(sender: SignalSender): string {
@@ -66,11 +63,11 @@ export function resolveSignalRecipient(sender: SignalSender): string {
   return sender.kind === "phone" ? sender.e164 : sender.raw;
 }
 
-export function resolveSignalPeerId(sender: SignalSender): string {
-  return sender.kind === "phone" ? sender.e164 : `uuid:${sender.raw}`;
-}
+export const resolveSignalPeerId = formatSignalSenderId;
 
-function parseSignalAllowEntry(entry: string): SignalAllowEntry | null {
+function parseSignalAllowEntry(
+  entry: string,
+): { kind: "any" } | { kind: "phone"; e164: string } | { kind: "uuid"; raw: string } | null {
   const trimmed = entry.trim();
   if (!trimmed) {
     return null;
@@ -116,10 +113,6 @@ export function isSignalSenderAllowed(sender: SignalSender, allowFrom: readonly 
     }
     return [parsed.kind === "phone" ? `phone:${parsed.e164}` : `uuid:${parsed.raw}`];
   });
-  // A sender carries an alias when signal-cli has both forms cached locally
-  // (e.g. after the daemon resolved a number → uuid for an outbound send).
-  // Treat both forms as the same identity so an allowlist entry approved as
-  // one form keeps matching after the other becomes available.
   const senderE164 = sender.kind === "phone" ? sender.e164 : sender.aliases?.e164;
   const senderUuid = sender.kind === "uuid" ? sender.raw : sender.aliases?.uuid;
   return resolveAllowlistMatchByCandidates({

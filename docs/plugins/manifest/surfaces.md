@@ -1,50 +1,82 @@
 ---
-summary: "Manifest fields for icons, CLI, MCP, Control UI, dashboard, QA, channel, and backup surfaces"
+summary: "Manifest fields for icons, themes, CLI, MCP, Control UI, dashboard, QA, channel, and backup surfaces"
 read_when:
+  - You are adding plugin branding or compact tool activity artwork
   - Your plugin contributes a CLI command, MCP server, or dashboard widget
   - You are shipping native Control UI or a QA runner
+  - Your plugin contributes a theme to the shared appearance catalog
   - You need backups or transcripts to know about plugin-owned data
 title: "Manifest host surface fields"
 sidebarTitle: "Host surface fields"
 ---
 
-Manifest fields that contribute a concrete host surface: an icon, a command, a server, a panel, a widget, a runner, a channel, or a backup resource. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
+Manifest fields that add something a user can see or run: an icon, a theme, a command, a server, a widget, a QA runner, a channel, or a backup resource. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
+
+Paths in this page are relative to the plugin root. Include every declared or conventional asset in the published package's `files` list.
 
 ## Plugin icon
 
-Place the portable plugin icon at `assets/icon.png`, relative to the plugin root. No manifest
-field is required. Use a square PNG that remains recognizable at 16 px; 512×512 is recommended.
-Missing, unreadable, or invalid icons are ignored and do not invalidate the plugin.
+Ship a square PNG at `assets/icon.png`. No manifest field is needed. 512×512 is recommended, and it must stay recognizable at 16 px. A missing, unreadable, or invalid icon is ignored; the plugin still loads.
 
-OpenClaw adopts this fixed package path as its icon convention, matching the path proposed in
-Agent Plugins spec proposal [agent-plugins-spec#66](https://github.com/agentplugins/agent-plugins-spec/pull/66). OpenClaw itself implements Agent Plugins 1.0.0. Other Agent Plugins
-consumers may not discover it unless that proposal is adopted. The fixed path keeps packages
-portable and inspectable, avoids manifest path indirection and precedence rules, and lets OpenClaw
-render the icon without a runtime network request. Top-level plugin-branding icon URLs are not
-loaded; provider-auth artwork remains server-owned catalog metadata.
+Catalogs, settings, channel setup, and installation cards use this icon. For an MCP tool from an installed, non-bundled plugin, chat can also use it when no [activity icon](#inline-activity-icons) applies.
 
-Prefer top-level `sessionRouteStateOwners` for static doctor ownership. The
-older `doctorContract.sessionRouteStateOwners: true` declaration plus a
-`sessionRouteStateOwners` export from `doctor-contract-api` remains supported
-for external plugins, but is deprecated. When the manifest field is present,
-OpenClaw uses it without loading the doctor-contract module. Removal plan:
-remove the module fallback in OpenClaw 2027.1 after the external-plugin
-migration window.
+In `plugins.list`, `hasToolBrandIcon` is true only when the plugin has an icon, is not bundled, and comes from a known ClawHub publisher other than OpenClaw. Top-level icon URLs are not loaded.
 
-Set `doctorContract.configRepair: true` when the doctor-contract module exports
-non-empty `legacyConfigRules`, a `normalizeCompatibilityConfig` function, or
-both. One declaration covers the complete config-repair artifact.
+## Inline activity icons
 
-When Doctor renames saved credentials, it updates exact `authProfileId` and
-`defaultAuthProfileId` references inside plugin config and channel config. This
-preserves the shipped `authProfileId` migration and also covers defaults such as
-LLM Task's `defaultAuthProfileId`, including older installed plugins. Reference
-lookup trims surrounding whitespace, as the credential reader does. Unmapped
-values and literal strings elsewhere remain unchanged. Plugins do not need to
-implement the host's credential rename in their compatibility callbacks.
+Ship a monochrome SVG at `assets/activity.svg` for the compact icon beside the plugin's tool calls. No manifest field is needed. Design it for 16 px with a transparent background; the Control UI draws its shape in the row's text color and ignores source colors.
 
-Bundled plugins declare each state migration in execution order so Doctor can
-plan its owner and receipt without loading plugin code:
+Add `assets/activity/<tool-name>.svg` only when one tool needs a different shape. The filename must exactly match the tool's `id` from `tools.effective`, including case:
+
+```text
+assets/
+  icon.png
+  activity.svg
+  activity/
+    calendar_search.svg
+```
+
+`assets/activity.svg` covers every other tool ID, including names that gain a routing prefix.
+
+| Limit               | Value                                                                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Tool ID             | At most 128 ASCII characters; starts with a letter, digit, or underscore; then letters, digits, underscores, hyphens, or periods |
+| Override directory  | 128 entries; a larger directory is ignored as a whole                                                                            |
+| File size           | 32 KiB                                                                                                                           |
+| Elements            | 4, including the root                                                                                                            |
+| Path and point data | 8 KiB combined, 1,024 path commands                                                                                              |
+| Root dimensions     | `viewBox`, or numeric `width` and `height`; positive, at most 4,096 each                                                         |
+| Allowed elements    | `path`, `circle`, `ellipse`, `line`, `polygon`, `polyline`, `rect`, optionally inside `g`                                        |
+| Not supported       | Scripts, stylesheets, event handlers, external references, embedded images, filters                                              |
+
+```xml
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M5 5h14v14H5zM8 2v6m8-6v6M5 10h14"/>
+</svg>
+```
+
+Missing or invalid artwork falls back to the standard tool glyph. After changing artwork, restart the Gateway or reload the plugin.
+
+## Doctor contract
+
+`doctorContract` tells Doctor what the plugin's `doctor-contract-api` module exports, so it can plan repairs without loading other plugin code.
+
+| Field                                          | Declares                                                                                                                         |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionRouteStateOwners` (top level)          | Static ownership of session route state. Preferred form.                                                                         |
+| `doctorContract.sessionRouteStateOwners: true` | Deprecated. The module exports `sessionRouteStateOwners`. Ignored when the top-level field is present. Removal: OpenClaw 2027.1. |
+| `doctorContract.configRepair: true`            | The module exports a non-empty `legacyConfigRules`, a `normalizeCompatibilityConfig` function, or `providerRenames`.             |
+| `doctorContract.stateMigrations`               | Array of state migrations in execution order. `true` declares them without listing them.                                         |
+| `doctorContract.recoveryCli`                   | [Recovery command paths](#explicit-recovery-cli-subtrees).                                                                       |
+| `doctorHealthChecks: true` (top level)         | The plugin's public API exports health-check registration. A declared but missing or broken API is an error.                     |
+
+**Provider renames.** `providerRenames` entries are `{ from, to, baseUrl }`, typed as `PluginDoctorProviderRename` from `openclaw/plugin-sdk/runtime-doctor-migrations`. Both provider IDs must belong to the plugin. The rename applies only when the configured provider's URL has the same origin as `baseUrl`. Doctor moves the provider's catalog and rewrites model, cron, and session references. It does not rename auth profiles or migrate credentials.
+
+**Credential renames.** When Doctor renames a saved credential, it also updates `authProfileId` and `defaultAuthProfileId` references in plugin and channel config.
+
+**Retired webhook defaults.** The config-repair module can export `historicalWebhookListener` to describe a retired default endpoint. See [webhook migration contracts](/plugins/sdk-overview/infrastructure#webhook-body-rejection).
+
+**State migrations.** Bundled plugins list each migration:
 
 ```json
 {
@@ -57,47 +89,120 @@ plan its owner and receipt without loading plugin code:
 }
 ```
 
-The array must match the migration IDs, order, `doctorOnly` flags, and phases
-exported by the doctor-contract module. The older value `true` still declares
-the dynamic module. Installed external plugin manifests remain outside the
-copied-state and candidate content identity, including when they use the
-descriptor array. Candidate validation must bind those artifacts separately.
-Until then, Doctor records an explicit planning refusal instead of treating an
-installed manifest as write authority.
+The array must match the module's migration IDs, order, `doctorOnly` flags, and phases. Doctor refuses to plan state migrations from an installed external plugin's manifest.
 
-A state migration returns `changes` and `warnings`, with optional `notices`. Warnings refuse later
-Doctor repairs by default. A migration may return `warningDisposition: "recoverable"` only when every
-warning is advisory and required state remains safe for later repairs. Doctor preserves those warnings
-in its receipts and continues. Detection errors, thrown failures, and unclassified warnings from another
-migration still refuse the combined step.
+A migration returns `changes` and `warnings`, with optional `notices`. Warnings stop later Doctor repairs by default. Return `warningDisposition: "recoverable"` only when every warning is advisory and required state is safe. Detection errors and thrown failures always stop the step.
 
-For `definePluginDoctorMigrationFromPlans`, a `plugin-state-import` plan may set
-`cleanupWarningDisposition: "recoverable"` when its retired source is an unused,
-rebuildable artifact. This applies only to cleanup failures after import succeeds.
-Read, import, and verification failures still refuse the migration. Every plan
-consuming a shared source must opt in before its cleanup failures become advisory.
+For `definePluginDoctorMigrationFromPlans`, a `plugin-state-import` plan may set `cleanupWarningDisposition: "recoverable"` when its retired source is unused and rebuildable. It covers only cleanup failures after a successful import. Every plan that uses a shared source must opt in.
 
-The Codex plugin sets `doctorHealthChecks: true` when its public API exports
-health-check registration. Doctor checks the selected plugin's trust before
-loading this surface. Older installed versions without the declaration skip
-Codex health registration without preventing other checks; a declared but
-missing or broken API remains an error. This does not grant plugin capabilities
-or replace upgrade consent.
+Channel plugins in the OpenClaw source tree also expose their config exports through a `config-doctor-api.ts` entrypoint, so `doctor --fix` can migrate older config before the plugin is installed.
 
-Channel plugins maintained in the OpenClaw source tree also expose these config
-exports through a pure `config-doctor-api.ts` entrypoint. The core package retains
-that entrypoint alongside its channel schemas when the plugin runtime is
-distributed separately. This lets `doctor --fix` migrate older configuration
-before plugin installation or capability consent. An installed plugin's doctor
-contract remains authoritative; retained entrypoints do not expose state
-migrations, install plugins, or grant capabilities.
+### Explicit recovery CLI subtrees
+
+A plugin can offer recovery commands that stay available when a pending state migration blocks its normal entrypoints. Declare the paths beneath a root already listed in `cliCommands`:
+
+```json
+{
+  "doctorContract": {
+    "recoveryCli": [["matrix", "doctor"]]
+  }
+}
+```
+
+Each path is nonempty and holds plain command names: letters, digits, underscores, or hyphens, starting with a letter or digit. Whitespace, flags, and wildcards are rejected. Omit the field or use an empty array for no recovery CLI.
+
+Export one `registerRecoveryCli` function from `doctor-contract-api`, typed as `PluginDoctorRecoveryCliRegistrar` from `openclaw/plugin-sdk/runtime-doctor-migrations`. It runs once per declared path and receives:
+
+- `program`, already mounted at that path. Add child commands; do not create the path again.
+- `parentPath`, `config`, `env`, and `stateDir`.
+- `context.openPluginStateKeyedStore`, bound to this plugin.
+
+It does not receive the full plugin API or Gateway runtime. Registration must only add commands and handlers. Open stores, migrate, or recover only inside the command action, with your own account selection, consent, and validation. Doctor and update never run these commands.
+
+The commands are available only for an enabled plugin blocked by a pending state migration.
+
+## Themes
+
+Declare themes in `openclaw.plugin.json` to add them to Settings → Appearance and the agent's [theme tool](/tools/theme). Themes are static JSON: no plugin code runs, and the native UI opt-out does not affect them. Only enabled plugins contribute themes.
+
+```json
+{
+  "id": "starship",
+  "configSchema": { "type": "object", "additionalProperties": false },
+  "themes": [
+    {
+      "id": "xenovessel",
+      "name": "Xenovessel",
+      "description": "Near-black indigo, acid lime, and alien cyan with monospace text.",
+      "source": "themes/xenovessel.json",
+      "icons": { "rocket": "assets/theme-art/rocket.svg" },
+      "hats": { "beret": "assets/theme-art/beret.svg" },
+      "critters": {
+        "ferris": {
+          "source": "assets/theme-art/ferris.svg",
+          "title": "a crab, allegedly",
+          "crossMs": 12000
+        }
+      },
+      "backgrounds": {
+        "light": "assets/theme-art/hull-light.webp",
+        "dark": "assets/theme-art/hull-dark.webp"
+      }
+    }
+  ]
+}
+```
+
+The catalog ID is `<plugin-id>/<theme-id>`, here `starship/xenovessel`. It keeps the plugin ID's case and scope, such as `@scope/starship/xenovessel` or `pack/one/xenovessel`. The `user/` namespace belongs to personally imported themes.
+
+### Theme limits
+
+| Item              | Rule                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Themes per plugin | 32                                                                                                                                       |
+| Catalog ID        | 256 characters                                                                                                                           |
+| Theme ID          | 64 characters; starts with a lowercase letter or digit, then lowercase letters, digits, underscores, hyphens                             |
+| `source`          | Relative `.json` path; at most 16 KiB on disk and 4096 UTF-8 bytes normalized                                                            |
+| `icons`, `hats`   | Maps of artwork ID to relative `.svg` path; 8 entries each                                                                               |
+| `critters`        | Map of artwork ID to `source` plus optional `title` and `crossMs`; 8 entries                                                             |
+| Artwork ID        | `^[a-z0-9][a-z0-9_-]{0,31}$`; must not repeat or match a built-in brand icon (`claw`, `mark`), hat, or critter                           |
+| `title`           | Untranslated hover text, at most 60 printable characters                                                                                 |
+| `crossMs`         | Integer from 5000 through 90000; default 12000                                                                                           |
+| Artwork SVG       | Self-contained, 32 KiB, and the [activity icon](#inline-activity-icons) element and geometry limits; `title` and `desc` are also allowed |
+| `backgrounds`     | `light` and/or `dark`: relative PNG, JPEG, or WebP path; 512 KiB each                                                                    |
+
+Absolute paths, traversal, and symlinks that leave the plugin root are rejected. Artwork is drawn on a 256 × 256 pixel canvas. Hats overlay the whole avatar square, so place the hat near the top of the `viewBox` and leave the lower area transparent.
+
+A background appears when the theme is selected and **Appearance → Background** uses theme artwork. It is dimmed to keep text readable; quiet, low-contrast artwork keeps the most detail. A mode without an image keeps the neutral plugin artwork.
+
+### Theme definition file
+
+The `source` JSON holds `name`, `description`, and at least one of `light` or `dark`. The name (80 characters) and description (320 characters) must match the manifest. Each mode supplies every semantic color in the [theme definition example](/tools/theme#create-and-apply-a-personal-theme), plus optional `font-sans` and `font-mono` lists. Each value is limited to 120 characters.
+
+Supported colors: hex, `rgb()`, `rgba()`, `hsl()`, `hsla()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `black`, `white`, and `transparent`. CSS declarations, URLs, and CSS variable references are not accepted.
+
+Optional presentation fields go in the same file and count toward the 4096-byte limit:
+
+| Field                          | Values                                                                                                                       | Default                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `mascot`                       | `"claw"` or `"none"`; `"none"` uses neutral branding and hides the resident and visiting lobsters                            | `"claw"`                                    |
+| `brandName`                    | 1–80 printable characters                                                                                                    | “OpenClaw”                                  |
+| `brandIcon`                    | `"claw"`, `"mark"`, or an ID from this theme's `icons`                                                                       | Claw for the claw mascot, mark for `"none"` |
+| `workingIndicator`             | `"claw"`, `"dots"`, `"brand"` (the selected brand icon), or `"none"`                                                         | Claw for the claw mascot, dots otherwise    |
+| `lobsterdex`, `communityLinks` | Boolean; shows that navigation entry                                                                                         | `true`                                      |
+| `workingPhrases`               | Up to 24 unique, untranslated long-wait phrases of 1–24 characters; `[]` hides them                                          | Default vocabulary                          |
+| `critters`                     | Up to 8 unique IDs from `"penguin"`, `"fedora"`, or this theme's `critters`; they visit only while Lobster visits is enabled | None                                        |
+| `avatarHat`                    | `"fedora"`, `"crown"`, `"santa"`, `"party"`, `"pumpkin"`, or an ID from this theme's `hats`                                  | None                                        |
+
+These fields change presentation only; hiding a navigation entry does not delete data or restrict access. Personal themes imported through the `theme` tool can use built-in artwork IDs only.
+
+An invalid definition or an unreadable artwork file removes the whole theme from the catalog and reports a plugin warning. Other plugin capabilities still work.
+
+After editing a definition, artwork, or the manifest, run `openclaw plugins reload starship` or choose **Reload** in the plugin's Lifecycle settings. Connected clients refresh without a Gateway restart. If the plugin is disabled or removed, the selected theme falls back as described in [Plugin themes and hot reload](/tools/theme#plugin-themes-and-hot-reload).
 
 ## Transcript sources reference
 
-`transcriptSources` maps provider IDs to static setup descriptors. Each key must
-also appear in this plugin's `contracts.transcriptSourceProviders`; descriptors
-for undeclared IDs are ignored. Names and setup controls are available from the
-prepared manifest snapshot without importing provider runtime.
+`transcriptSources` maps provider IDs to setup descriptors. Each key must also appear in `contracts.transcriptSourceProviders`; other IDs are ignored.
 
 ```json
 {
@@ -111,28 +216,18 @@ prepared manifest snapshot without importing provider runtime.
 }
 ```
 
-`name` is an optional display name. `autoStart` advertises setup controls to
-Gateway clients through `transcripts.status`. Its only keys are `accountId`,
-`guildId`, `channelId`, and `meetingUrl`; each value must be `"required"` or
-`"optional"`. An explicit empty object supports setup without locator controls.
-Omit `autoStart` for sources that only attach to an already-active meeting bot.
-Malformed objects, unknown locator keys, or invalid modes do not advertise
-partial setup. Title and custom session ID remain existing configuration fields, not locator
-descriptor keys.
+| Field       | What it means                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`      | Optional display name.                                                                                                                                               |
+| `autoStart` | Setup controls shown to Gateway clients through `transcripts.status`. Keys: `accountId`, `guildId`, `channelId`, `meetingUrl`. Values: `"required"` or `"optional"`. |
 
-Setup requires an enabled plugin. Runtime capabilities remain observed facts:
-an absent `canStart` does not hide the manifest descriptor, while an observed
-`canStart: false` prevents new setup. The descriptor does not change acceptance
-of existing `transcripts.autoStart` config or provider start semantics. Existing
-source edits preserve configured fields when metadata is unavailable.
+Use an empty `autoStart` object for setup without locator controls. Omit it for sources that only attach to an active meeting bot. A malformed object, unknown key, or invalid value advertises no setup at all.
+
+Setup needs an enabled plugin. A runtime `canStart: false` prevents new setup.
 
 ## backupResources reference
 
-Use `backupResources` to declare plugin-owned durable data that backups must
-include, or generated data that OpenClaw can safely omit and regenerate after
-restore. The backup planner reads this metadata without loading plugin runtime
-or modifying plugin files. Only effectively activated, loadable plugins
-contribute resources; disabled or unloadable plugins cannot exclude data.
+`backupResources` names plugin data that backups must include, or generated data they can omit and rebuild. Only active plugins contribute, except that declared databases stay included even when the plugin is disabled.
 
 ```json
 {
@@ -151,31 +246,31 @@ contribute resources; disabled or unloadable plugins cannot exclude data.
 }
 ```
 
-Each entry is a closed object with exactly these fields:
+Each entry has exactly these fields:
 
-| Field          | Required | Type                         | What it means                                                                          |
-| -------------- | -------- | ---------------------------- | -------------------------------------------------------------------------------------- |
-| `disposition`  | Yes      | `"include" \| "regenerable"` | Protect durable data from exclusion, or identify data that can be omitted and rebuilt. |
-| `scope`        | Yes      | `"state" \| "agent"`         | Resolve the resource under the state directory or each configured agent directory.     |
-| `relativePath` | Yes      | `string`                     | Strict relative POSIX path contained by the selected scope's authoritative root.       |
+| Field            | Required | Type                         | What it means                                                                                                                                        |
+| ---------------- | -------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `disposition`    | Yes      | `"include" \| "regenerable"` | Protect durable data, or mark data that can be omitted and rebuilt.                                                                                  |
+| `scope`          | Yes      | `"state" \| "agent"`         | Resolve under the state directory or each configured agent directory.                                                                                |
+| `relativePath`   | Yes      | `string`                     | Strict relative POSIX path inside that directory.                                                                                                    |
+| `profile`        | No       | `"local-companion"`          | `regenerable` only. Exclude the data from `backup create --local-companion`; full archives still include it.                                         |
+| `databaseFamily` | No       | `"state"`                    | Needs `disposition: "include"` and `scope: "state"`. Port, backup, update, and Doctor treat databases inside the resource as shared-state databases. |
 
-Plugin identity and its trusted root come from manifest discovery; resource
-entries cannot declare or override an owner. `relativePath` must not be empty
-or absolute and must not contain backslashes, NULs, empty path segments, `.`,
-`..`, Windows drive or UNC prefixes, URI-like values, or any path that escapes
-its selected anchor. Invalid entries are rejected rather than normalized.
+`relativePath` must not be empty or absolute, or contain backslashes, NULs, empty segments, `.`, `..`, Windows drive or UNC prefixes, or URI-like values. Invalid entries are rejected.
 
-The planner deduplicates resources deterministically. A narrower `regenerable`
-declaration wins over a broad configured state or agent root. Among plugin
-resource declarations, only an explicit nested `include` protects a descendant
-and keeps its excluded ancestors traversable. Explicit config, credentials,
-workspace, and nested agent paths also remain protected. Omit only data the
-plugin can recreate.
-`openclaw backup create --only-config` does not inspect plugin backup metadata.
+**SQLite.** Database files at or below an `include` path are backed up as verified, consistent copies. Backup creation fails when a declared database cannot be captured safely. Declare every hardlink alias of a database.
+
+Undeclared plugin SQLite files are copied as plain bytes, listed in `warnings`, and not validated. Putting a database under the state or agent directory does not declare it.
+
+Use `databaseFamily: "state"` for extra shared-state roots, such as account or token-hash directories, and declare every retained root, not only those of active accounts.
+
+**Overlaps.** A narrower `regenerable` entry wins over a configured state or agent root. Only an explicit nested `include` protects data inside a `regenerable` path. Config, credentials, workspace, and nested agent paths stay protected. Mark only data the plugin can recreate.
+
+`openclaw backup create --only-config` ignores plugin backup metadata.
 
 ## MCP server reference
 
-`mcpServers` lets a native plugin ship an MCP server, including an MCP App, without requiring operators to duplicate its static process definition in `openclaw.json`:
+`mcpServers` ships an MCP server, including an MCP App, with the plugin, so operators do not repeat its definition in `openclaw.json`:
 
 ```json
 {
@@ -189,41 +284,92 @@ plugin can recreate.
 }
 ```
 
-OpenClaw includes these servers only while the owning plugin is enabled. Relative `command`, `args`, `cwd`, and `workingDirectory` paths resolve from the plugin root. User configuration remains authoritative: `mcp.servers.<name>` can replace a plugin default or set `enabled: false` to omit it. MCP App rendering and server-tool calls still require the normal MCP Apps setting and effective tool policy; declaring a server does not bypass either boundary.
+The server runs only while the plugin is enabled. Relative `command`, `args`, `cwd`, and `workingDirectory` paths resolve from the plugin root.
+
+| Goal                                   | Setting                                                                                                   |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Advertise a server without starting it | `enabled: false` in the declaration                                                                       |
+| Tie a server to plugin config          | `enabledByConfig: ["hub", "enabled"]`: runs only when that path in this plugin's config is exactly `true` |
+| Replace a plugin default               | Define `mcp.servers.<name>` in user config                                                                |
+| Turn off a plugin default              | `mcp.servers.<name>` with `enabled: false`                                                                |
+| Turn on a disabled default             | The complete definition under `mcp.servers.<name>` with `enabled: true`                                   |
+
+User configuration always wins. MCP App rendering and tool calls still need the MCP Apps setting and tool policy.
+
+## UI capabilities
+
+`uiCapabilities` lists the kinds of UI the plugin adds. The plugin detail page shows them under **Capabilities**, before installation and whether or not the plugin is enabled.
+
+```json
+{
+  "uiCapabilities": ["page", "navigation", "accessory", "widget"]
+}
+```
+
+| Value         | Contribution                                                |
+| ------------- | ----------------------------------------------------------- |
+| `page`        | A dedicated plugin page.                                    |
+| `navigation`  | A navigation entry that opens a plugin page.                |
+| `panel`       | A panel within an existing view.                            |
+| `action`      | A user-facing action in an existing view.                   |
+| `accessory`   | A small addition such as a session-header accessory.        |
+| `widget`      | A dashboard widget.                                         |
+| `inline`      | A native view for tool results or a workspace file preview. |
+| `replacement` | A replacement for a supported host UI surface.              |
+| `link-reader` | A reader or preview for supported links.                    |
+
+The field is display metadata: it does not activate anything, grant permissions, or show that a capability is healthy. It is independent of `controlUi.entry`.
+
+- Omit it to leave the kinds unspecified; use `[]` to declare none.
+- Declare kinds, not counts. Conditional registrations may be absent in a session.
+- An unknown value or a non-array is ignored with a plugin warning; the plugin still loads.
+- When an observed kind is missing from an explicit declaration, OpenClaw emits a diagnostic but does not block the plugin.
+- Publish the same metadata with a catalog listing. If the catalog omits it, the kinds show as unspecified.
 
 ## controlUi reference
 
-`controlUi` declares a trusted native browser entry and optional stylesheets for
-the Control UI. Paths are relative to the plugin root and must name compiled
-JavaScript and CSS. Assets follow the Gateway's authentication policy, are
-captured as immutable revisions, and refresh only through the explicit UI reload
-flow.
-
-User-installed native UI requires **Settings → Labs → Custom plugin UI**
-(`gateway.controlUi.experimental.customPlugins`, default `false`). Native UI
-from enabled bundled plugins remains available. See
-[Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui) for
-restart and browser reload requirements. This gate does not disable the
-plugin's backend APIs or the sandboxed dashboard bindings below.
+`controlUi` declares a trusted native browser entry and optional stylesheets for the Control UI:
 
 ```json
 {
   "controlUi": {
     "entry": "dist/control-ui/<content-hash>/index.js",
-    "styles": ["dist/control-ui/<content-hash>/index.css"]
+    "styles": ["dist/control-ui/<content-hash>/index.css"],
+    "panelIcon": "assets/panel-icon.svg",
+    "navigationIcon": "assets/navigation-icon.svg"
   }
 }
 ```
 
-Use `package.json.openclaw.controlUi` for the source entry and let
-`openclaw plugins build` generate this declaration. Native UI executes with the
-browser application's trust; it is distinct from the scoped dashboard widget
-bindings below. See [Feature plugins](/plugins/feature-plugins) for authoring,
-replacements, reload, and activation receipts.
+Entries and stylesheets must be compiled JavaScript and CSS. Set `package.json.openclaw.controlUi` to the source entry and let `openclaw plugins build` generate this block. Assets follow the Gateway's authentication policy and refresh only through an explicit UI reload.
+
+<Warning>
+Native UI runs with the browser application's trust. It is not sandboxed like the [dashboard bindings](#dashboard-reference).
+</Warning>
+
+Native UI is on by default for enabled plugins. `gateway.controlUi.experimental.customPlugins: false` turns it off for user-installed plugins; bundled views, plugin backend APIs, and dashboard bindings keep working. See [Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui).
+
+Hardlinked assets are rejected, except in bundled plugins and Nix-store plugins in Nix mode.
+
+| Field                      | Used for                                                                                                                                                         | Fallback                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `controlUi.panelIcon`      | Every side-chat panel registered with `host.ui.registerPanel`: picker, panel list, and tabs. Takes precedence over the panel's registered `icon`.                | The registered `icon` name, then `plug` |
+| `controlUi.navigationIcon` | Sidebar entries registered with `host.ui.registerNavigation` that omit `icon`. An entry's own icon or emoji, or a built-in name inherited from its parent, wins. | `plug`                                  |
+
+Both icons are simple monochrome SVG files with a `viewBox`, clear at 16 px, drawn in the surrounding text color. Each must be a self-contained `.svg` of at most 16 KiB inside the package, with `/` separators and no scripts, embedded documents, or external references. URLs, absolute paths, `..` segments, and symlinks are rejected. Invalid artwork uses the fallback without disabling the panel or entry. After a change, rebuild and reload the plugin UI.
+
+`controlUi.settingsViews` places a packaged view on a host Settings page:
+
+- `{ "section": "memory", "panel": "overview" | "memories" }`
+- `{ "section": "channels", "panel": "detail", "channelId": "<owned channel>" }`
+
+Each view declares `settings`, an object that maps every setting ID it draws to `{ "label": "<English row title>" }`. The host refuses undeclared row IDs, and a view without `settings` has no linkable rows. IDs continue `channels.<owned channel>.`, `plugins.entries.<plugin id>.`, or the UI-only `plugin.<plugin id>.`. A key may end in `.*` for one row per item. See [Setting IDs](/plugins/feature-plugins#setting-ids).
+
+See [Feature plugins](/plugins/feature-plugins) for authoring, replacements, and reload.
 
 ## dashboard reference
 
-`dashboard` lets an enabled plugin expose existing Gateway RPCs to granted dashboard widgets without adding plugin policy to core. Data bindings must name a method the same plugin registers with `operator.read`; action verbs must name a method it registers with `operator.write`. A mismatch rejects the plugin during registration.
+`dashboard` exposes the plugin's Gateway RPCs to granted dashboard widgets. Each data binding must name a method this plugin registers with `operator.read`, and each action verb one it registers with `operator.write`. A mismatch rejects the plugin at registration.
 
 ```json
 {
@@ -253,29 +399,31 @@ replacements, reload, and activation receipts.
 }
 ```
 
-The manifest ids are plugin-local. Widget grants use `<plugin-id>.<id>`, such as `example.items.list` and `example.refresh`. To keep the persisted grant namespace unambiguous, OpenClaw escapes `%` and `.` in the plugin-id segment as `%25` and `%2E`; ordinary plugin ids keep the natural form. `paramShape` is an optional JSON Schema applied to the action params object before OpenClaw invokes the plugin RPC.
+IDs are plugin-local. Widget grants use `<plugin-id>.<id>`, such as `example.items.list` and `example.refresh`; `%` and `.` in the plugin ID become `%25` and `%2E`. `paramShape` is an optional JSON Schema checked against the action params before the RPC runs.
 
 ## catalog reference
 
-`catalog` provides optional display hints to plugin browsers. Hosts may ignore these hints. They never install or enable the plugin, and they do not change its runtime behavior or trust level.
+`catalog` gives plugin browsers optional display hints. Hosts may ignore them. They never install or enable the plugin or change its trust level.
 
 ```json
 {
   "catalog": {
     "featured": true,
-    "order": 10
+    "order": 10,
+    "sidebar": true
   }
 }
 ```
 
-| Field      | Type      | What it means                                                              |
-| ---------- | --------- | -------------------------------------------------------------------------- |
-| `featured` | `boolean` | Whether catalog surfaces should feature this plugin.                       |
-| `order`    | `number`  | Ascending display hint among curated plugins; lower values appear earlier. |
+| Field      | Type      | What it means                                                                                |
+| ---------- | --------- | -------------------------------------------------------------------------------------------- |
+| `featured` | `boolean` | Whether catalogs should feature this plugin.                                                 |
+| `order`    | `number`  | Position among curated plugins; lower values appear earlier.                                 |
+| `sidebar`  | `boolean` | Compatibility hint. The Control UI Customize sidebar lists all installed plugins regardless. |
 
 ## cliCommands reference
 
-Declare every plugin-owned root command in `cliCommands` so root help and command-owner routing stay metadata-only:
+Declare every root command the plugin owns, so root help and routing work without loading it:
 
 ```json
 {
@@ -289,21 +437,19 @@ Declare every plugin-owned root command in `cliCommands` so root help and comman
 }
 ```
 
-The manifest row is the canonical help text. Register the same command at runtime with `api.registerCli(..., { descriptors: [...] })`; runtime descriptors may additionally provide `machineOutput`. Nested commands such as `openclaw nodes <feature>` are not root commands and do not belong in `cliCommands`.
+Help text comes from the manifest. Register the same command at runtime with `api.registerCli(..., { descriptors: [...] })`; runtime descriptors may add `machineOutput`. Nested commands such as `openclaw nodes <feature>` do not belong here.
 
 ## commandAliases reference
 
-Use `commandAliases` when a plugin owns a runtime command name that users may mistakenly put in `plugins.allow` or try to run as a root CLI command. OpenClaw uses this metadata for diagnostics without importing plugin runtime code.
-
-If a plugin fails to load, invoking its declared `runtime-slash` command in chat returns the plugin name, a short failure reason, and recovery guidance (`openclaw doctor` and gateway logs). Unknown commands and commands belonging to intentionally disabled plugins keep their normal handling; manifest ownership alone does not make a command executable.
+Use `commandAliases` for a runtime command name that users may put in `plugins.allow` or run as a root CLI command by mistake. OpenClaw uses it for diagnostics only; it does not make a command executable.
 
 ```json
 {
   "commandAliases": [
     {
-      "name": "dreaming",
+      "name": "notes",
       "kind": "runtime-slash",
-      "cliCommand": "memory"
+      "cliCommand": "notes"
     }
   ]
 }
@@ -315,21 +461,11 @@ If a plugin fails to load, invoking its declared `runtime-slash` command in chat
 | `kind`       | No       | `"runtime-slash"` | Marks the alias as a chat slash command rather than a root CLI command. |
 | `cliCommand` | No       | `string`          | Related root CLI command to suggest for CLI operations, if one exists.  |
 
+If the plugin fails to load, its declared `runtime-slash` command returns the plugin name, a short reason, and recovery guidance (`openclaw doctor` and Gateway logs). Unknown commands and those of disabled plugins behave as usual.
+
 ## qaRunners reference
 
-Use `qaRunners` when a plugin contributes one or more transport runners beneath
-the shared `openclaw qa` root. Keep this metadata cheap and static; the plugin
-runtime still owns actual CLI registration through a lightweight
-`qa-runner-api.ts` surface that exports matching `qaRunnerCliRegistrations`. For
-plugins using the shipped `runtime-api.ts` contract, that legacy surface remains
-accepted through 2026-10-01 while authors migrate. An
-optional `adapterFactory` exposes the transport to shared QA scenarios without
-changing the registered command's runner.
-
-Module-backed flow scenarios are an adapter-owned execution form. Set
-`adapterFactory.supportsModuleFlows` to `true` only when every adapter created
-by that factory implements `prepareFlow`; QA planning excludes module flows
-from implementations that do not declare support.
+Use `qaRunners` when a plugin adds transport runners beneath `openclaw qa`:
 
 ```json
 {
@@ -347,14 +483,13 @@ from implementations that do not declare support.
 | `commandName` | Yes      | `string` | Subcommand mounted beneath `openclaw qa`, for example `matrix`.    |
 | `description` | No       | `string` | Fallback help text used when the shared host needs a stub command. |
 
-The `adapterFactory` id must match `commandName`. Do not export registrations
-for commands absent from the manifest.
+Export matching `qaRunnerCliRegistrations` from a lightweight `qa-runner-api.ts`. Do not export registrations for commands absent from the manifest.
+
+An optional `adapterFactory` exposes the transport to shared QA scenarios. Its id must match `commandName`. Set `adapterFactory.supportsModuleFlows` to `true` only when every adapter it creates implements `prepareFlow`.
 
 ## channelAccountKeyPolicies reference
 
-`channelAccountKeyPolicies` declares stored account-key selection rules for channels
-listed in the plugin's `channels` array. It is plugin metadata; operators keep their
-account config under `channels.<id>.accounts`.
+`channelAccountKeyPolicies` sets how stored account keys match for channels in the plugin's `channels` array. Operators still keep accounts under `channels.<id>.accounts`.
 
 ```json
 {
@@ -365,38 +500,21 @@ account config under `channels.<id>.accounts`.
 }
 ```
 
-`canonicalAliasesRequireOwnField` is the name of a string field in the account
-entry. An alias that matches only after account-id normalization is eligible when
-that entry has a nonempty value for this field. Root values do not satisfy it.
-Exact stored keys win; existing case-insensitive matches keep their behavior.
-Readers and writers use the same selected stored key.
+| Policy                             | Effect                                                                                                                                                                                                                                                            |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `canonicalAliasesRequireOwnField`  | Names a string field in the account entry. A key that matches only after account-ID normalization counts when the entry itself has a nonempty value there. Root values do not count. Exact and case-only keys take precedence.                                    |
+| `{ "canonicalAliases": "always" }` | Every configured account matches, including those that inherit credentials or hold only group settings. Lookup order: exact requested key, canonical key, then the first stored key that normalizes to that ID. An explicit caller normalizer keeps its own rule. |
 
-For Signal, `Work Phone` resolves as `work-phone` when it has its own `account`
-number. Its settings then apply even if the channel root also has a number.
-Without its own number, the previously ignored entry stays ignored and the route
-keeps its inherited settings. Doctor preserves that key and reports the required
-manual change. Doctor also reports normalized-key collisions and preserves both
-entries; an exact `work-phone` key wins at runtime.
-
-Rules for undeclared channels are ignored. Runtime reads use the selected plugin
-metadata snapshot; they do not load plugin code to find the rule. See
-[account lookup arguments](/plugins/sdk-channel-plugins/setup-and-config#stored-account-key-selection)
-for the SDK contract.
+For Signal, `Work Phone` resolves as `work-phone` when it has its own `account` number. Without its own number the entry is ignored, and Doctor reports the manual change. Doctor also reports two keys that normalize to the same ID and keeps both; the exact `work-phone` key wins.
 
 ## channelConfigs reference
 
-Use `channelConfigs` when a channel plugin needs cheap config metadata before runtime loads. Read-only channel setup/status discovery can use this metadata directly for configured external channels when no setup entry is available, or when `setup.requiresRuntime: false` declares setup runtime unnecessary.
-
-`channelConfigs` is plugin manifest metadata, not a new top-level user config section. Users still configure channel instances under `channels.<channel-id>`. OpenClaw reads manifest metadata to decide which plugin owns that configured channel before plugin runtime code executes.
-
-For a channel plugin, `configSchema` and `channelConfigs` describe different paths:
+`channelConfigs` describes a channel's config before the plugin runtime loads. It is manifest metadata, not a user config section: users still configure `channels.<channel-id>`.
 
 - `configSchema` validates `plugins.entries.<plugin-id>.config`
 - `channelConfigs.<channel-id>.schema` validates `channels.<channel-id>`
 
-Non-bundled plugins that declare `channels[]` should also declare matching `channelConfigs` entries. Without them, OpenClaw can still load the plugin, but cold-path config schema, setup, and Control UI surfaces cannot know the channel-owned option shape or display-only UI hints until plugin runtime executes.
-
-`channelConfigs.<channel-id>.commands.nativeCommandsAutoEnabled` and `nativeSkillsAutoEnabled` can declare static `auto` defaults for command config checks that run before channel runtime loads. Bundled channels can also publish the same defaults through `package.json#openclaw.channel.commands` alongside their other package-owned channel catalog metadata.
+Non-bundled plugins that declare `channels[]` should declare matching `channelConfigs`. Without them the plugin loads, but config schema, setup, and Control UI cannot show the channel's options until its runtime runs.
 
 ```json
 {
@@ -427,8 +545,6 @@ Non-bundled plugins that declare `channels[]` should also declare matching `chan
 }
 ```
 
-Each channel entry can include:
-
 | Field         | Type                     | What it means                                                                                                    |
 | ------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | `schema`      | `object`                 | JSON Schema for `channels.<id>`. Required for each declared channel config entry.                                |
@@ -438,9 +554,11 @@ Each channel entry can include:
 | `commands`    | `object`                 | Static native command and native skill auto-defaults for pre-runtime config checks.                              |
 | `preferOver`  | `string[]`               | Legacy or lower-priority plugin ids this channel should outrank in selection surfaces.                           |
 
+`commands.nativeCommandsAutoEnabled` and `commands.nativeSkillsAutoEnabled` set the static `auto` defaults. Bundled channels can also publish them through `package.json#openclaw.channel.commands`.
+
 ### Replacing another channel plugin
 
-Use `preferOver` when your plugin is the preferred owner for a channel id that another plugin can also provide. Common cases are a renamed plugin id, a standalone plugin that supersedes a bundled plugin, or a maintained fork that keeps the same channel id for config compatibility.
+Use `preferOver` when your plugin should own a channel ID that another plugin also provides, such as a renamed plugin, a standalone replacement for a bundled plugin, or a fork:
 
 ```json
 {
@@ -461,6 +579,6 @@ Use `preferOver` when your plugin is the preferred owner for a channel id that a
 }
 ```
 
-When `channels.chat` is configured, OpenClaw considers both the channel id and the preferred plugin id. If the lower-priority plugin was only selected because it is bundled or enabled by default, OpenClaw disables it in the effective runtime config so one plugin owns the channel and its tools. Explicit user selection still wins: if the user explicitly enables both plugins (via `plugins.allow` or a material `plugins.entries` config), OpenClaw preserves that choice and reports duplicate channel/tool diagnostics instead of silently changing the requested plugin set.
+When `channels.chat` is configured, OpenClaw disables the lower-priority plugin if it was selected only because it is bundled or enabled by default. If the user explicitly enables both (`plugins.allow` or a material `plugins.entries` config), both stay enabled and OpenClaw reports duplicate channel and tool diagnostics.
 
-Keep `preferOver` scoped to plugin ids that can really provide the same channel. It is not a general priority field and it does not rename user config keys.
+List only plugin IDs that can provide the same channel. `preferOver` is not a general priority field and does not rename config keys.

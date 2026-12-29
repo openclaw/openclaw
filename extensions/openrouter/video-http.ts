@@ -1,16 +1,16 @@
-// Openrouter plugin module implements video http behavior.
 import { fetchWithTimeoutGuarded } from "openclaw/plugin-sdk/provider-http";
 
 type GuardedFetchResult = Awaited<ReturnType<typeof fetchWithTimeoutGuarded>>;
 type FetchGuardOptions = NonNullable<Parameters<typeof fetchWithTimeoutGuarded>[4]>;
 export type OpenRouterVideoDispatcherPolicy = FetchGuardOptions["dispatcherPolicy"];
 
+export function usesOpenRouterVideoAuth(url: string, baseUrl: string): boolean {
+  const origin = URL.parse(url)?.origin;
+  return origin !== undefined && origin === URL.parse(baseUrl)?.origin;
+}
+
 function headersForOpenRouterGet(url: string, baseUrl: string, requestHeaders: Headers): Headers {
-  try {
-    if (new URL(url).origin !== new URL(baseUrl).origin) {
-      return new Headers();
-    }
-  } catch {
+  if (!usesOpenRouterVideoAuth(url, baseUrl)) {
     return new Headers();
   }
   const headers = new Headers(requestHeaders);

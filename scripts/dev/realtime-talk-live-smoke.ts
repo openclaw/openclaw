@@ -1,15 +1,16 @@
-// Realtime Talk Live Smoke script supports OpenClaw repository automation.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { resolvePlaywrightChromiumExecutablePath } from "../../ui/src/test-helpers/playwright-chromium.ts";
 import { readBoundedResponseText } from "../lib/bounded-response.mjs";
 import {
   parseStrictIntegerOption,
   previewForDevToolLog,
   redactJsonValueForDevToolLog,
 } from "../lib/dev-tooling-safety.ts";
-import { toErrorObject as toLintErrorObject } from "../lib/error-format.mts";
+import { CliArgumentError } from "../lib/error-format.mts";
+import { sleep as delay } from "../lib/sleep.mjs";
 
 const OPENAI_REALTIME_MODEL =
   process.env.OPENCLAW_REALTIME_OPENAI_MODEL?.trim() || "gpt-realtime-2.1";
@@ -19,10 +20,9 @@ const OPENAI_HTTP_RESPONSE_MAX_BYTES = 256 * 1024;
 const DEFAULT_OPENAI_AUDIO_CYCLES = 1;
 const MAX_OPENAI_AUDIO_CYCLES = 10;
 const OPENAI_AUDIO_CHUNK_BYTES = 960;
-const OPENAI_AUDIO_CHUNK_DELAY_MS = 5;
+const OPENAI_PCM_BYTES_PER_MS = (24_000 * 2) / 1_000;
 const OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS = 60_000;
 const OPENAI_AUDIO_TRAILING_SILENCE_MS = 750;
-// Match the shared TalkAudioLevel meter's -50 dBFS floor (TalkPlaybackLevelMeters.swift).
 const OPENAI_BROWSER_SPEECH_MIN_RMS = 10 ** (-50 / 20);
 const OPENAI_BROWSER_SPEECH_MIN_SECONDS = 0.1;
 const GOOGLE_REALTIME_MODEL =
@@ -31,13 +31,6 @@ const GOOGLE_REALTIME_VOICE = process.env.OPENCLAW_REALTIME_GOOGLE_VOICE?.trim()
 const GOOGLE_LIVE_WS_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
 
-type RealtimeSmokeCliOptions = {
-  help: boolean;
-  openAIAudioCycles: number;
-  openAIOnly: boolean;
-};
-
-// Keep live stacks behind their owning smoke paths so help and safety helpers stay lightweight.
 type Browser = import("playwright").Browser;
 type RealtimeVoiceBridge = import("../../src/talk/provider-types.ts").RealtimeVoiceBridge;
 type ViteDevServer = Awaited<ReturnType<(typeof import("vite"))["createServer"]>>;
@@ -46,6 +39,7 @@ type SmokeResult = {
   name: string;
   ok: boolean;
   details?: Record<string, unknown>;
+  audioFailure?: string;
 };
 
 type TimeoutOptions<T> = {
@@ -59,19 +53,9 @@ type OpenAIHttpOptions = {
   timeoutMs?: number;
 };
 
-type OpenAIRealtimeBrowserResponseReader = (
-  response: Response,
-  label: string,
-  maxBytes: number,
-) => Promise<string>;
-
 type OpenAIWebRtcSmokeGlobal = typeof globalThis & {
-  openclawReadBoundedRealtimeResponseText?: OpenAIRealtimeBrowserResponseReader;
+  openclawReadBoundedRealtimeResponseText?: typeof readOpenAIRealtimeBrowserResponseText;
 };
-
-class CliArgumentError extends Error {
-  override name = "CliArgumentError";
-}
 
 function usage(): string {
   return [
@@ -88,7 +72,7 @@ function usage(): string {
   ].join("\n");
 }
 
-function parseRealtimeSmokeArgs(argv = process.argv.slice(2)): RealtimeSmokeCliOptions {
+function parseRealtimeSmokeArgs(argv = process.argv.slice(2)) {
   let openAIAudioCycles = DEFAULT_OPENAI_AUDIO_CYCLES;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -138,19 +122,7 @@ async function readBoundedText(
   maxBytes = OPENAI_HTTP_RESPONSE_MAX_BYTES,
   signal?: AbortSignal,
 ): Promise<string> {
-  return await readBoundedResponseText(response, label, maxBytes, {
-    createTooLargeError: (message: string) => new Error(message),
-    signal,
-  });
-}
-
-async function readBoundedJsonResponse(
-  response: Response,
-  label: string,
-  signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
-  const text = await readBoundedText(response, label, OPENAI_HTTP_RESPONSE_MAX_BYTES, signal);
-  return JSON.parse(text) as Record<string, unknown>;
+  return await readBoundedResponseText(response, label, maxBytes, { signal });
 }
 
 function resolveOpenAIHttpTimeoutMs(
@@ -184,20 +156,15 @@ async function withTimeout<T>(options: TimeoutOptions<T>): Promise<T> {
 }
 
 function printResult(result: SmokeResult): void {
+  const failure = result.audioFailure ? ` audioFailure=${result.audioFailure}` : "";
   console.log(
-    `${result.name}: ${result.ok ? "ok" : "failed"}`,
+    `${result.name}: ${result.ok ? "ok" : "failed"}${failure}`,
     redactJsonValueForDevToolLog(result.details ?? {}),
   );
 }
 
 function compareStrings(left: string | undefined, right: string | undefined): number {
   return (left ?? "").localeCompare(right ?? "");
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
 
 function appendBounded<T>(items: T[], item: T, maxItems: number): void {
@@ -218,7 +185,7 @@ function transcriptIncludesMarker(transcripts: string[], marker: string): boolea
 }
 
 function resolveGatewayRelayModulePath(repoRoot = process.cwd()): string {
-  return `/@fs/${repoRoot.replaceAll("\\", "/")}/ui/src/pages/chat/realtime-talk-gateway-relay.ts`;
+  return `/@fs/${repoRoot.replaceAll("\\", "/")}/ui/src/pages/chat/talk/gateway-relay.ts`;
 }
 
 async function sendPcmAudioInChunks(
@@ -227,7 +194,7 @@ async function sendPcmAudioInChunks(
   options: { chunkBytes?: number; delayMs?: number } = {},
 ): Promise<number> {
   const chunkBytes = options.chunkBytes ?? OPENAI_AUDIO_CHUNK_BYTES;
-  const delayMs = options.delayMs ?? OPENAI_AUDIO_CHUNK_DELAY_MS;
+  const delayMs = options.delayMs ?? chunkBytes / OPENAI_PCM_BYTES_PER_MS;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1) {
     throw new Error(`PCM audio chunk size must be a positive integer; got ${chunkBytes}`);
   }
@@ -323,7 +290,6 @@ async function createOpenAIClientSecret(
             type: "realtime",
             model: OPENAI_REALTIME_MODEL,
             audio: {
-              // Synthetic microphone input must not compete with the requested spoken marker.
               input: { turn_detection: null },
               output: { voice: OPENAI_REALTIME_VOICE },
             },
@@ -344,7 +310,14 @@ async function createOpenAIClientSecret(
           )}`,
         );
       }
-      return await readBoundedJsonResponse(response, "OpenAI Realtime client secret", signal);
+      return JSON.parse(
+        await readBoundedText(
+          response,
+          "OpenAI Realtime client secret",
+          OPENAI_HTTP_RESPONSE_MAX_BYTES,
+          signal,
+        ),
+      ) as Record<string, unknown>;
     },
   });
   const nested =
@@ -403,6 +376,7 @@ async function smokeOpenAIBackendBridge(apiKey: string): Promise<SmokeResult> {
 
 async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Promise<SmokeResult> {
   const cycles: Array<Record<string, unknown>> = [];
+  let audioFailure = "synthesis";
   try {
     const [
       { buildOpenAIRealtimeVoiceProvider },
@@ -416,7 +390,7 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
     const speechProvider = buildOpenAISpeechProvider();
     const synthesized = await speechProvider.synthesizeTelephony?.({
       text: "Please reply with the single word glacier.",
-      cfg: { plugins: { enabled: true } } as never,
+      cfg: { plugins: { enabled: true } },
       providerConfig: {
         apiKey,
         baseUrl: "https://api.openai.com/v1",
@@ -439,6 +413,7 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
     const inputAudio = Buffer.concat([synthesized.audioBuffer, Buffer.alloc(trailingSilenceBytes)]);
 
     for (let cycle = 1; cycle <= cycleCount; cycle += 1) {
+      audioFailure = "connect";
       const provider = buildOpenAIRealtimeVoiceProvider();
       const events: string[] = [];
       const finalUserTranscripts: string[] = [];
@@ -472,6 +447,7 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
           prefixPaddingMs: 300,
         },
         audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+        language: "en",
         instructions:
           "Follow the speaker's request exactly. Reply briefly and do not add commentary.",
         onAudio: (audio) => {
@@ -502,6 +478,11 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
             maybeResolveRoundtrip();
           }
         },
+        onResponseDone: ({ status }) => {
+          if (status !== "completed") {
+            resolveRoundtrip?.(new Error(`OpenAI audio response ${status}`));
+          }
+        },
         onError: (error) => resolveRoundtrip?.(error),
         onClose: (reason) => {
           if (!closed && reason === "error") {
@@ -519,13 +500,25 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
           timeoutMs: OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS,
           run: () => roundtrip,
         });
-        // Observe failures immediately; the same promise is awaited after input streaming completes.
         void boundedRoundtrip.catch(() => undefined);
+        audioFailure = "send";
         chunksSent = await sendPcmAudioInChunks(bridge, inputAudio);
-        const roundtripError = await boundedRoundtrip;
+        audioFailure = "response";
+        const roundtripError = await boundedRoundtrip.catch((error: unknown) => {
+          if (responseDone) {
+            audioFailure =
+              outputAudioBytes <= 512
+                ? "output-audio"
+                : !transcriptIncludesMarker(finalUserTranscripts, "glacier")
+                  ? "input-marker"
+                  : "output-marker";
+          }
+          throw error;
+        });
         if (roundtripError) {
           throw roundtripError;
         }
+        audioFailure = "close";
       } catch (error) {
         resolveRoundtrip?.(error instanceof Error ? error : new Error(String(error)));
         throw error;
@@ -545,8 +538,8 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
         inputAudioBytes: inputAudio.byteLength,
         chunksSent,
         outputAudioBytes,
-        userTranscript: finalUserTranscripts.join(" "),
-        assistantTranscript: finalAssistantTranscripts.join(" "),
+        userMarker: transcriptIncludesMarker(finalUserTranscripts, "glacier"),
+        assistantMarker: transcriptIncludesMarker(finalAssistantTranscripts, "glacier"),
         responseDone,
         lateAudioBytes,
         events,
@@ -561,14 +554,14 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
         cycles,
       },
     };
-  } catch (error) {
+  } catch {
     return {
       name: "openai-backend-audio-roundtrip",
       ok: false,
+      audioFailure,
       details: {
         model: OPENAI_REALTIME_MODEL,
         completedCycles: cycles.length,
-        error: shortError(error),
       },
     };
   }
@@ -806,16 +799,7 @@ async function smokeOpenAIWebRtc(browser: Browser, apiKey: string): Promise<Smok
         details: {
           model: OPENAI_REALTIME_MODEL,
           protocol: "ga-realtime",
-          answerHasAudio: result.answerHasAudio,
-          remoteDescriptionApplied: result.remoteDescriptionApplied,
-          connectionState: result.connectionState,
-          transcriptMarker: result.transcriptMarker,
-          responseDone: result.responseDone,
-          outputAudioBytes: result.outputAudioBytes,
-          outputAudioEnergy: result.outputAudioEnergy,
-          outputAudioSamplesDuration: result.outputAudioSamplesDuration,
-          outputAudioSpeechDuration: result.outputAudioSpeechDuration,
-          outputAudioPeakRms: result.outputAudioPeakRms,
+          ...result,
         },
       };
     } finally {
@@ -971,7 +955,17 @@ async function smokeGoogleLiveBrowserWs(browser: Browser, apiKey: string): Promi
               }
             })().catch((error: unknown) => {
               window.clearTimeout(timeout);
-              reject(toLintErrorObject(error, "Non-Error rejection"));
+              if (error instanceof Error) {
+                reject(error);
+              } else if (typeof error === "string") {
+                reject(new Error(error));
+              } else {
+                const failure = new Error("Non-Error rejection", { cause: error });
+                if ((typeof error === "object" && error !== null) || typeof error === "function") {
+                  Object.assign(failure, error);
+                }
+                reject(failure);
+              }
             });
           });
           ws.addEventListener("error", () => {
@@ -1222,6 +1216,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
   const openAIKey = getEnv("OPENAI_API_KEY");
   const googleKey = getEnv("GEMINI_API_KEY") ?? getEnv("GOOGLE_API_KEY");
   const browser = await chromium.launch({
+    executablePath: resolvePlaywrightChromiumExecutablePath(chromium.executablePath()),
     headless: true,
     args: [
       "--autoplay-policy=no-user-gesture-required",

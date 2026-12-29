@@ -1,4 +1,3 @@
-// Discord plugin module owns environment-selected endpoint routing.
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   fetchWithSsrFGuard,
@@ -11,17 +10,18 @@ const DISCORD_ENDPOINT_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 const DISCORD_API_URL_ENV = "DISCORD_API_URL";
 
 type DiscordEndpointDescriptor = Readonly<{
-  /** Complete, versioned REST base, for example https://discord.com/api/v10. */
   restApiBaseUrl: string;
-  /** Exact authenticated Gateway metadata endpoint. */
   gatewayBotUrl: string;
-  /** Exact WebSocket origin accepted for initial and resumed Gateway sockets. */
   gatewayOrigin: string;
 }>;
 
 export type DiscordEndpointRuntime = Readonly<{
   descriptor: DiscordEndpointDescriptor;
-  fetch: typeof fetch;
+  fetch: (
+    input: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1],
+    beforeRequest?: () => void,
+  ) => ReturnType<typeof fetch>;
 }>;
 
 function parseHttpAnchor(value: string, label: string): URL {
@@ -49,29 +49,6 @@ function normalizeRestApiBaseUrl(value: string): URL {
   return url;
 }
 
-function normalizeGatewayOrigin(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error("Discord endpoint Gateway origin must be a valid URL");
-  }
-  if (url.protocol !== "wss:" && !(url.protocol === "ws:" && isLoopbackHost(url.hostname))) {
-    throw new Error("Discord endpoint Gateway origin must use WSS or loopback WS");
-  }
-  if (url.protocol === "wss:" && isBlockedHostnameOrIp(url.hostname)) {
-    throw new Error(
-      "Discord endpoint Gateway origin must not target a private/internal/special-use hostname or IP address",
-    );
-  }
-  if (url.username || url.password || url.hash || url.pathname !== "/" || url.search) {
-    throw new Error(
-      "Discord endpoint Gateway origin must be an origin without credentials, path, query, or fragment",
-    );
-  }
-  return url.origin;
-}
-
 function resolveDescriptor(apiUrl: string): DiscordEndpointDescriptor {
   const restApiBaseUrl = normalizeRestApiBaseUrl(apiUrl);
   const gatewayBotUrl = new URL(
@@ -80,10 +57,15 @@ function resolveDescriptor(apiUrl: string): DiscordEndpointDescriptor {
   );
   const gatewayOriginUrl = new URL(restApiBaseUrl.origin);
   gatewayOriginUrl.protocol = gatewayOriginUrl.protocol === "https:" ? "wss:" : "ws:";
+  if (gatewayOriginUrl.protocol === "wss:" && isBlockedHostnameOrIp(gatewayOriginUrl.hostname)) {
+    throw new Error(
+      "Discord endpoint Gateway origin must not target a private/internal/special-use hostname or IP address",
+    );
+  }
   return Object.freeze({
     restApiBaseUrl: restApiBaseUrl.toString().replace(/\/$/u, ""),
     gatewayBotUrl: gatewayBotUrl.toString(),
-    gatewayOrigin: normalizeGatewayOrigin(gatewayOriginUrl.origin),
+    gatewayOrigin: gatewayOriginUrl.origin,
   });
 }
 
@@ -109,13 +91,10 @@ function assertEndpointHttpTarget(target: URL, descriptor: DiscordEndpointDescri
 }
 
 function requestInitFromRequest(request: Request, signal: AbortSignal): RequestInit {
-  const rawDuplex: unknown = Reflect.get(request, "duplex");
   return {
     method: request.method,
     headers: request.headers,
-    ...(request.body
-      ? { body: request.body, ...(rawDuplex === "half" ? { duplex: "half" as const } : {}) }
-      : {}),
+    ...(request.body ? { body: request.body, duplex: "half" as const } : {}),
     signal,
     cache: request.cache,
     credentials: request.credentials,
@@ -127,11 +106,13 @@ function requestInitFromRequest(request: Request, signal: AbortSignal): RequestI
   };
 }
 
-function createEndpointFetch(descriptor: DiscordEndpointDescriptor): typeof fetch {
+function createEndpointFetch(
+  descriptor: DiscordEndpointDescriptor,
+): DiscordEndpointRuntime["fetch"] {
   const allowedOrigins = Array.from(
     new Set([new URL(descriptor.restApiBaseUrl).origin, new URL(descriptor.gatewayBotUrl).origin]),
   );
-  return async (input, init) => {
+  return async (input, init, beforeRequest) => {
     const request = new Request(input, init);
     const target = new URL(request.url);
     assertEndpointHttpTarget(target, descriptor);
@@ -144,6 +125,7 @@ function createEndpointFetch(descriptor: DiscordEndpointDescriptor): typeof fetc
       maxRedirects: 0,
       capture: false,
       auditContext: "discord.endpoint-runtime",
+      beforeRequest,
     });
     try {
       const body = await readResponseWithLimit(
@@ -167,11 +149,8 @@ function createEndpointFetch(descriptor: DiscordEndpointDescriptor): typeof fetc
   };
 }
 
-/** Resolve the process-wide Discord API override using the same env convention as sibling channels. */
-export function getDiscordEndpointRuntime(
-  env: NodeJS.ProcessEnv = process.env,
-): DiscordEndpointRuntime | undefined {
-  const apiUrl = env[DISCORD_API_URL_ENV]?.trim();
+export function getDiscordEndpointRuntime(): DiscordEndpointRuntime | undefined {
+  const apiUrl = process.env[DISCORD_API_URL_ENV]?.trim();
   if (!apiUrl) {
     return undefined;
   }
@@ -183,26 +162,20 @@ export function resolveDiscordEndpointMediaGuard(
   url: string,
   retainedRuntime?: DiscordEndpointRuntime | null,
 ): Readonly<{ maxRedirects: 0; ssrfPolicy: SsrFPolicy }> | undefined {
-  if (retainedRuntime === null) {
-    return undefined;
-  }
-  const runtime = retainedRuntime ?? getDiscordEndpointRuntime();
-  if (!runtime) {
-    return undefined;
-  }
-  const target = parseHttpAnchor(url, "Discord endpoint media URL");
-  const restOrigin = new URL(runtime.descriptor.restApiBaseUrl).origin;
-  if (target.origin !== restOrigin) {
-    throw new Error("Discord endpoint media URL is outside the configured REST origin");
-  }
-  return {
-    maxRedirects: 0,
-    ssrfPolicy: { allowedOrigins: [restOrigin], hostnameAllowlist: [target.hostname] },
-  };
+  const guard = resolveEndpointResourceGuard(url, "media", retainedRuntime);
+  return guard ? { maxRedirects: guard.maxRedirects, ssrfPolicy: guard.policy } : undefined;
 }
 
 export function resolveDiscordEndpointAttachmentGuard(
   url: string,
+  retainedRuntime?: DiscordEndpointRuntime | null,
+): Readonly<{ maxRedirects: 0; policy: SsrFPolicy; requireHttps: boolean }> | undefined {
+  return resolveEndpointResourceGuard(url, "attachment upload", retainedRuntime);
+}
+
+function resolveEndpointResourceGuard(
+  url: string,
+  kind: "media" | "attachment upload",
   retainedRuntime?: DiscordEndpointRuntime | null,
 ): Readonly<{ maxRedirects: 0; policy: SsrFPolicy; requireHttps: boolean }> | undefined {
   if (retainedRuntime === null) {
@@ -212,10 +185,10 @@ export function resolveDiscordEndpointAttachmentGuard(
   if (!runtime) {
     return undefined;
   }
-  const target = parseHttpAnchor(url, "Discord endpoint attachment upload URL");
+  const target = parseHttpAnchor(url, `Discord endpoint ${kind} URL`);
   const restOrigin = new URL(runtime.descriptor.restApiBaseUrl).origin;
   if (target.origin !== restOrigin) {
-    throw new Error("Discord endpoint attachment upload URL is outside the configured REST origin");
+    throw new Error(`Discord endpoint ${kind} URL is outside the configured REST origin`);
   }
   return {
     maxRedirects: 0,

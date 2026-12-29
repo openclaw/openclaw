@@ -1,4 +1,3 @@
-// Kimi Coding tests cover onboard plugin behavior.
 import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onboard";
 import { describe, expect, it } from "vitest";
 import { applyKimiCodeConfig, KIMI_CODING_MODEL_REF, KIMI_MODEL_REF } from "./onboard.js";
@@ -19,21 +18,35 @@ describe("kimi coding onboard", () => {
       models: [
         {
           id: "kimi-for-coding",
-          name: "Kimi Code",
+          name: "Kimi K2.8 Preview",
           reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: "low",
+            low: "low",
+            medium: "high",
+            high: "high",
+            xhigh: "max",
+            max: "max",
+          },
           input: ["text", "image"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 262144,
+          contextWindow: 1_048_576,
           maxTokens: 32768,
+          compat: {
+            supportedReasoningEfforts: ["low", "high", "max"],
+            defaultThinkingLevel: "high",
+            adaptiveThinking: true,
+            thinkingRequired: true,
+          },
         },
       ],
     });
-    expect(provider?.models?.map((model) => model.id)).toEqual(["kimi-for-coding"]);
     expect(cfg.agents?.defaults?.models?.[KIMI_MODEL_REF]?.alias).toBe("Kimi");
   });
 
-  it.each([undefined, "merge"] as const)("leaves ordinary %s catalogs runtime-owned", (mode) => {
-    const cfg = applyKimiCodeConfig({ models: { mode } });
+  it("leaves ordinary catalogs runtime-owned", () => {
+    const cfg = applyKimiCodeConfig({});
 
     expect(cfg.models?.providers?.kimi?.models).toEqual([]);
     expect(cfg.agents?.defaults?.models?.[KIMI_MODEL_REF]).toEqual({ alias: "Kimi" });

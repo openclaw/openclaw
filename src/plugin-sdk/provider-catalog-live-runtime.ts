@@ -1,27 +1,45 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   ProviderCatalogContext,
+  ProviderCatalogOutcome,
   ProviderCatalogResult,
   ProviderPlugin,
 } from "../plugins/types.js";
 import {
+  buildDefaultLiveModelCatalogHeaders,
   fetchLiveProviderModelIds,
   getCachedLiveProviderModelRows,
+  getCachedUpstreamProviderCatalog,
   liveModelCatalogAuthCacheKey,
   type FetchLiveProviderModelIdsParams,
   type FetchLiveProviderModelRowsParams,
   type LiveModelCatalogFetchGuard,
+  type LiveModelCatalogHeaderContext,
   type LiveModelRowProjection,
 } from "./provider-catalog-live-acquisition.internal.js";
-import { buildOpenAICompatibleLiveModels } from "./provider-catalog-live-normalize.internal.js";
+import {
+  buildOpenAICompatibleLiveModels,
+  readLiveModelCatalogId,
+  readOpenAICompatibleLiveModelId,
+  type ProjectedUpstreamProviderCatalogModel,
+} from "./provider-catalog-live-normalize.internal.js";
 import {
   LiveModelCatalogHttpError,
   runLiveProviderCatalog,
 } from "./provider-catalog-live-outcome.internal.js";
 import {
+  applyProviderManifestModelDefaults,
   buildSingleProviderApiKeyCatalog,
-  getCachedLiveCatalogValue,
   type ManifestProviderCatalogEntry,
 } from "./provider-catalog-shared.js";
+import {
+  projectProviderCatalogSnapshotRows,
+  projectUpstreamProviderCatalogSnapshot,
+  type ProviderCatalogSnapshot,
+} from "./provider-catalog-snapshot.internal.js";
 import {
   normalizeProviderId,
   type ModelDefinitionConfig,
@@ -29,6 +47,8 @@ import {
 } from "./provider-model-shared.js";
 
 export { LiveModelCatalogHttpError, runLiveProviderCatalog };
+export { hasDefaultedInput } from "../config/model-provider-rows.js";
+export { resolveOpenAICompatibleModelDefaults } from "../agents/bundled-model-identity-facts.js";
 export { fetchLiveProviderModelIds, getCachedLiveProviderModelRows };
 export {
   fetchLiveProviderModelRows,
@@ -45,14 +65,22 @@ export type {
 } from "./provider-catalog-live-acquisition.internal.js";
 export { clearLiveCatalogCacheForTests } from "./provider-catalog-shared.js";
 export {
+  applySelectedLiveModelAudioDecision,
+  buildOpenAICompatibleLiveModels,
+  collectEligibleLiveModelCapabilities,
+  readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelAudioInputDecision,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  readLiveModelContextWindow,
 } from "./provider-catalog-live-normalize.internal.js";
 export {
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
   projectUpstreamProviderCatalogSnapshot,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
 } from "./provider-catalog-snapshot.internal.js";
 export type {
@@ -61,6 +89,17 @@ export type {
   UpstreamProviderCatalogModel,
 } from "./provider-catalog-live-normalize.internal.js";
 
+export type {
+  BundledModelIdentityFacts,
+  BundledModelIdentityLookup,
+} from "../agents/bundled-model-identity-facts.js";
+
+export async function loadBundledModelIdentityFactsResolver() {
+  const { createBundledModelIdentityFactsResolver } =
+    await import("../agents/bundled-model-identity-facts.js");
+  return createBundledModelIdentityFactsResolver();
+}
+
 export type BuildLiveModelProviderConfigParams<T extends ModelDefinitionConfig> =
   FetchLiveProviderModelIdsParams & {
     discoveryMode?: "strict";
@@ -68,38 +107,24 @@ export type BuildLiveModelProviderConfigParams<T extends ModelDefinitionConfig> 
     models: readonly T[];
     ttlMs?: number;
     cacheKeyParts?: readonly unknown[];
-    /** Provider-owned projection for catalogs that publish richer metadata than model ids. */
     projectRows?: LiveModelRowProjection<T>;
-    /** Retry a rejected authenticated catalog request against the provider's public catalog. */
     fallbackToAnonymousOnUnauthorized?: boolean;
   };
 
 export type OpenAICompatibleModelDiscoveryOptions = {
   authentication?: "none";
-  /** Fixed endpoint used only while the effective inference base remains canonical. */
   endpointUrl?: {
     url: string;
     requireBaseUrl: string;
   };
-  /** Relative path appended to the effective provider base URL. Defaults to `models`. */
   endpointPath?: string;
-  /** Provider-specific response row selector when the response is not `{ data: [] }`. */
   readRows?: FetchLiveProviderModelRowsParams["readRows"];
-  /** Provider-owned projection when the conservative OpenAI-compatible projection is insufficient. */
   projectRows?: LiveModelRowProjection;
-  /** Live catalog request timeout. Defaults to 5 seconds. */
   timeoutMs?: number;
-  /** Successful live catalog cache lifetime. Defaults to 60 seconds. */
   ttlMs?: number;
-  /** Provider-specific authorization headers for non-Bearer model-list APIs. */
   buildRequestHeaders?: FetchLiveProviderModelRowsParams["buildRequestHeaders"];
-  /**
-   * Gate for discovered ids the manifest does not already publish. Providers
-   * whose request shaping is model-version specific use this to drop models
-   * they cannot yet shape, so discovery never surfaces a selectable model that
-   * would build an invalid request. Manifest-published ids bypass it.
-   */
   acceptUnknownModel?: (params: { id: string; record: Record<string, unknown> }) => boolean;
+  unknownModelChatEvidence?: "unlikely";
 };
 
 export type BuildOpenAICompatibleProviderCatalogParams = {
@@ -107,6 +132,7 @@ export type BuildOpenAICompatibleProviderCatalogParams = {
   providerId: string;
   providerAliases?: readonly string[];
   buildProvider: () => ModelProviderConfig | Promise<ModelProviderConfig>;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
   allowExplicitBaseUrl?: boolean;
   modelDiscovery?: OpenAICompatibleModelDiscoveryOptions;
   discoveryMode?: "strict";
@@ -122,15 +148,17 @@ function matchesProviderCatalogScope(
   );
 }
 
-function buildProviderConfig<T extends ModelDefinitionConfig>(
-  params: BuildLiveModelProviderConfigParams<T>,
-  models: readonly T[],
-): ModelProviderConfig {
-  return {
-    ...params.providerConfig,
-    ...(params.apiKey ? { apiKey: params.apiKey } : {}),
-    models: [...models],
-  };
+function projectSelectedLiveModelRows(
+  readModelId: (row: unknown) => string | undefined,
+): LiveModelRowProjection {
+  return (rows, fallback) =>
+    buildOpenAICompatibleLiveModels(
+      rows.flatMap((row) => {
+        const id = readModelId(row);
+        return id ? [{ ...asOptionalRecord(row), id }] : [];
+      }),
+      fallback,
+    );
 }
 
 async function projectCachedLiveModelRows<T extends ModelDefinitionConfig>(
@@ -140,6 +168,7 @@ async function projectCachedLiveModelRows<T extends ModelDefinitionConfig>(
   },
 ): Promise<readonly T[]> {
   const load = async (requestAuth: { apiKey?: string; discoveryApiKey?: string }) => {
+    let projected: readonly T[] | undefined;
     const rows = await getCachedLiveProviderModelRows({
       ...params,
       ...requestAuth,
@@ -148,10 +177,12 @@ async function projectCachedLiveModelRows<T extends ModelDefinitionConfig>(
         requestAuth.discoveryApiKey === params.discoveryApiKey
           ? params.cacheKeyParts
           : undefined,
-      shouldCacheRows: (candidateRows) =>
-        params.projectRows(candidateRows, params.fallback).length > 0,
+      shouldCacheRows: (candidateRows) => {
+        projected = params.projectRows(candidateRows, params.fallback);
+        return projected.length > 0 || params.discoveryMode === "strict";
+      },
     });
-    return params.projectRows(rows, params.fallback);
+    return projected ?? params.projectRows(rows, params.fallback);
   };
 
   try {
@@ -173,43 +204,161 @@ async function projectCachedLiveModelRows<T extends ModelDefinitionConfig>(
 export async function buildLiveModelProviderConfig<T extends ModelDefinitionConfig>(
   params: BuildLiveModelProviderConfigParams<T>,
 ): Promise<ModelProviderConfig> {
-  const fallback = buildProviderConfig(params, params.models);
+  const fallback: ModelProviderConfig = {
+    ...params.providerConfig,
+    ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+    models: [...params.models],
+  };
+  const cacheKeyParts =
+    params.discoveryMode === "strict"
+      ? [
+          params.providerId,
+          "model-rows",
+          params.endpoint,
+          liveModelCatalogAuthCacheKey(params),
+          "strict",
+          params.cacheKeyParts,
+        ]
+      : params.cacheKeyParts;
   try {
-    if (params.projectRows) {
-      const models = await projectCachedLiveModelRows({
-        ...params,
-        fallback,
-        projectRows: params.projectRows,
-      });
-      if (models.length > 0 || params.discoveryMode === "strict") {
-        return { ...fallback, models: [...models] };
-      }
-      return fallback;
-    }
-    const liveModelIds = await getCachedLiveCatalogValue({
-      keyParts: params.cacheKeyParts ?? [
-        params.providerId,
-        "models",
-        params.endpoint,
-        liveModelCatalogAuthCacheKey(params),
-      ],
-      ttlMs: params.ttlMs,
-      load: async () => await fetchLiveProviderModelIds(params),
-      shouldCache: (modelIds) => modelIds.length > 0,
+    const models = await projectCachedLiveModelRows<ModelDefinitionConfig>({
+      ...params,
+      cacheKeyParts,
+      fallback,
+      projectRows:
+        params.projectRows ??
+        projectSelectedLiveModelRows(params.readModelId ?? readLiveModelCatalogId),
     });
-    const liveModelIdSet = new Set(liveModelIds);
-    const models = params.models.filter((model) => liveModelIdSet.has(model.id));
     if (models.length > 0 || params.discoveryMode === "strict") {
-      return buildProviderConfig(params, models);
+      return { ...fallback, models: [...models] };
     }
   } catch (error) {
     if (params.discoveryMode === "strict") {
       throw error;
     }
-    // Live model catalogs are advisory. Keep provider-owned static rows visible
-    // when discovery is unavailable or the provider returns an unexpected body.
   }
   return fallback;
+}
+
+type UpstreamProviderCatalogRequest = Pick<
+  FetchLiveProviderModelIdsParams,
+  "apiKey" | "discoveryApiKey" | "fetchGuard" | "signal"
+>;
+
+export function createUpstreamProviderCatalog(params: {
+  providerId: string;
+  seed: ProviderCatalogSnapshot;
+  upstreamSeed?: ProviderCatalogSnapshot;
+  providerConfig: Omit<ModelProviderConfig, "models" | "apiKey">;
+  metadataEndpoint: string;
+  modelsEndpoint: string;
+  anthropicBaseUrl: string;
+  timeoutMs: number;
+  ttlMs: number;
+  auditContext: string;
+  starterModelAuditContext: string;
+  isStaticEntryActive: (entry: ReturnType<ProviderCatalogSnapshot["get"]>) => boolean;
+  decorateModel?: Parameters<typeof projectUpstreamProviderCatalogSnapshot>[0]["decorateModel"];
+  projectRows?: (
+    rows: readonly unknown[],
+    snapshot: ProviderCatalogSnapshot,
+  ) => ProjectedUpstreamProviderCatalogModel[];
+}) {
+  let snapshot = params.seed;
+  const projectRows = params.projectRows ?? projectProviderCatalogSnapshotRows;
+  const buildRequestHeaders = (ctx: LiveModelCatalogHeaderContext): HeadersInit => ({
+    ...omitNullRequestHeaders(
+      resolveProviderRequestHeaders({
+        provider: params.providerId,
+        api: params.providerConfig.api,
+        baseUrl: params.providerConfig.baseUrl,
+        capability: "llm",
+        transport: "http",
+      }),
+    ),
+    ...buildDefaultLiveModelCatalogHeaders(ctx),
+  });
+  const buildStaticProvider = (apiKey?: string): ModelProviderConfig => ({
+    ...params.providerConfig,
+    ...(apiKey ? { apiKey } : {}),
+    models: [...params.seed.values()]
+      .filter(({ model }) => params.isStaticEntryActive(snapshot.get(model.id)))
+      .map(({ model }) => model),
+  });
+  const refreshMetadata = async (
+    request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal">,
+  ): Promise<ProviderCatalogSnapshot | undefined> => {
+    const provider = await getCachedUpstreamProviderCatalog({
+      endpoint: params.metadataEndpoint,
+      providerId: params.providerId,
+      fetchGuard: request.fetchGuard,
+      signal: request.signal,
+    });
+    if (!provider) {
+      return undefined;
+    }
+    snapshot = projectUpstreamProviderCatalogSnapshot({
+      providerId: params.providerId,
+      provider,
+      seed: params.upstreamSeed ?? params.seed,
+      anthropicBaseUrl: params.anthropicBaseUrl,
+      defaultBaseUrl: params.providerConfig.baseUrl,
+      decorateModel: params.decorateModel,
+    });
+    return snapshot;
+  };
+  return {
+    getSnapshot: () => snapshot,
+    buildStaticProvider,
+    refreshMetadata,
+    async resolveStarterModel(
+      this: void,
+      request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal"> & {
+        apiKey: string;
+        preferredModelRef: string;
+      },
+    ): Promise<string | undefined> {
+      const liveModelIds = await fetchLiveProviderModelIds({
+        providerId: params.providerId,
+        endpoint: params.modelsEndpoint,
+        discoveryApiKey: request.apiKey,
+        fetchGuard: request.fetchGuard,
+        signal: request.signal,
+        timeoutMs: params.timeoutMs,
+        auditContext: params.starterModelAuditContext,
+        buildRequestHeaders,
+      });
+      const preferredModelId = request.preferredModelRef.replace(`${params.providerId}/`, "");
+      return liveModelIds.includes(preferredModelId) ? request.preferredModelRef : undefined;
+    },
+    async buildLiveProvider(
+      this: void,
+      request: UpstreamProviderCatalogRequest = {},
+    ): Promise<ModelProviderConfig> {
+      if (!request.apiKey && !request.discoveryApiKey) {
+        return buildStaticProvider();
+      }
+      try {
+        await refreshMetadata(request);
+      } catch {}
+      return await buildLiveModelProviderConfig({
+        discoveryMode: "strict",
+        providerId: params.providerId,
+        endpoint: params.modelsEndpoint,
+        providerConfig: params.providerConfig,
+        models: buildStaticProvider().models,
+        apiKey: request.apiKey,
+        discoveryApiKey: request.discoveryApiKey,
+        fetchGuard: request.fetchGuard,
+        signal: request.signal,
+        timeoutMs: params.timeoutMs,
+        ttlMs: params.ttlMs,
+        auditContext: params.auditContext,
+        buildRequestHeaders,
+        projectRows: (rows) => projectRows(rows, snapshot),
+      });
+    },
+  };
 }
 
 function resolveLiveModelDiscoveryEndpoint(baseUrl: string, endpointPath: string): string {
@@ -247,6 +396,7 @@ function prepareOpenAICompatibleLiveModelDiscovery(
     ...(params.apiKey ? { apiKey: params.apiKey } : {}),
   };
   const acceptUnknownModel = params.modelDiscovery?.acceptUnknownModel;
+  const unknownModelChatEvidence = params.modelDiscovery?.unknownModelChatEvidence;
   const endpoint = params.modelDiscovery?.endpointUrl
     ? resolveFixedLiveModelDiscoveryEndpoint(fallback.baseUrl, params.modelDiscovery.endpointUrl)
     : resolveLiveModelDiscoveryEndpoint(
@@ -265,7 +415,7 @@ function prepareOpenAICompatibleLiveModelDiscovery(
           discoveryApiKey: params.discoveryApiKey,
           profileId: params.profileId,
         };
-  const request: BuildLiveModelProviderConfigParams<ModelDefinitionConfig> = {
+  const request = {
     discoveryMode: params.discoveryMode,
     providerId: params.providerId,
     endpoint,
@@ -283,8 +433,13 @@ function prepareOpenAICompatibleLiveModelDiscovery(
     projectRows:
       params.modelDiscovery?.projectRows ??
       ((rows, fallbackProvider) =>
-        buildOpenAICompatibleLiveModels(rows, fallbackProvider, acceptUnknownModel)),
-  };
+        buildOpenAICompatibleLiveModels(
+          rows,
+          fallbackProvider,
+          acceptUnknownModel,
+          unknownModelChatEvidence,
+        )),
+  } satisfies BuildLiveModelProviderConfigParams<ModelDefinitionConfig>;
   return { kind: "live" as const, request, profileId: auth.profileId };
 }
 
@@ -304,9 +459,35 @@ export async function buildOpenAICompatibleLiveProviderCatalog(
   if (discovery.kind === "static") {
     return { provider: discovery.provider };
   }
-  const run = async () => ({
-    provider: await buildLiveModelProviderConfig(discovery.request),
-  });
+  const run = async () => {
+    let modelIdCatalog: ProviderCatalogOutcome["modelIdCatalog"];
+    const projectRows = discovery.request.projectRows;
+    const provider = await buildLiveModelProviderConfig({
+      ...discovery.request,
+      projectRows: (rows, fallback) => {
+        modelIdCatalog = {
+          baseUrl: fallback.baseUrl,
+          modelIds: rows.map(readOpenAICompatibleLiveModelId).filter((id) => id !== undefined),
+        };
+        return projectRows(rows, fallback);
+      },
+    });
+    return {
+      provider,
+      ...(modelIdCatalog
+        ? {
+            outcomes: [
+              {
+                provider: params.providerId,
+                profileId: discovery.profileId,
+                status: "ready" as const,
+                modelIdCatalog,
+              },
+            ],
+          }
+        : {}),
+    };
+  };
   return params.discoveryMode === "strict"
     ? await runLiveProviderCatalog({
         providerId: params.providerId,
@@ -316,7 +497,6 @@ export async function buildOpenAICompatibleLiveProviderCatalog(
     : await run();
 }
 
-/** Builds the shared authenticated live/static hooks for an ordered provider family. */
 export function buildOpenAICompatibleProviderFamilyCatalog(params: {
   credentialProviderId: string;
   entries: readonly ManifestProviderCatalogEntry[];
@@ -345,6 +525,7 @@ export function buildOpenAICompatibleProviderFamilyCatalog(params: {
               apiKey: auth.apiKey,
               discoveryApiKey: auth.discoveryApiKey,
               profileId: auth.profileId,
+              signal: ctx.signal,
               discoveryMode: params.discoveryMode,
             }),
           })),
@@ -384,13 +565,62 @@ export async function buildOpenAICompatibleProviderCatalog(
   if (!result || !("provider" in result)) {
     return result;
   }
-  return await buildOpenAICompatibleLiveProviderCatalog({
+  const catalog = await buildOpenAICompatibleLiveProviderCatalog({
     providerId: params.providerId,
     providerConfig: result.provider,
     apiKey: auth.apiKey,
     discoveryApiKey: auth.discoveryApiKey,
     modelDiscovery: params.modelDiscovery,
     profileId: auth.profileId,
+    signal: params.ctx.signal,
     discoveryMode: params.discoveryMode,
   });
+  if (!params.manifestModelDefaults || !catalog || !("provider" in catalog)) {
+    return catalog;
+  }
+  return {
+    ...catalog,
+    provider: applyProviderManifestModelDefaults(catalog.provider, params.manifestModelDefaults),
+  };
+}
+
+export async function resolveRecommendedStarterModel(params: {
+  providerId: string;
+  config: OpenClawConfig;
+  endpoint: string;
+  apiKey: string;
+  auditContext: string;
+  fetchGuard?: LiveModelCatalogFetchGuard;
+  signal?: AbortSignal;
+}): Promise<string | undefined> {
+  const [
+    { isRemoteModelCatalogRefreshEnabled },
+    { refreshRemoteModelCatalog },
+    { readRemoteModelCatalogProviderRecommendations },
+  ] = await Promise.all([
+    import("../model-catalog/remote-config.js"),
+    import("../model-catalog/remote-refresh.js"),
+    import("../model-catalog/remote-overlay.js"),
+  ]);
+  if (!isRemoteModelCatalogRefreshEnabled(params.config)) {
+    return undefined;
+  }
+  const [served] = await Promise.all([
+    fetchLiveProviderModelIds({
+      providerId: params.providerId,
+      endpoint: params.endpoint,
+      discoveryApiKey: params.apiKey,
+      fetchGuard: params.fetchGuard,
+      signal: params.signal,
+      auditContext: params.auditContext,
+    }),
+    refreshRemoteModelCatalog({ config: params.config, signal: params.signal }),
+  ]);
+  const providerId = normalizeProviderId(params.providerId);
+  const recommended = await readRemoteModelCatalogProviderRecommendations(
+    params.config,
+    providerId,
+  );
+  const modelId = recommended?.find((id) => served.includes(id));
+  return modelId ? `${providerId}/${modelId}` : undefined;
 }

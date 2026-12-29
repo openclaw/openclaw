@@ -1,8 +1,3 @@
-/**
- * Legacy direct-DM access resolver.
- *
- * Bridges old DM allowlist/pairing behavior to channel ingress access decisions.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   expandAllowFromWithAccessGroups,
@@ -14,18 +9,14 @@ import {
   readStoreAllowFromForDmPolicy,
   resolveDmGroupAccessWithLists,
 } from "../plugin-sdk/channel-access-compat.js";
+import type { resolveCommandAuthorizedFromAuthorizers } from "./command-gating.js";
 import type { ChannelId } from "./plugins/types.public.js";
 export type { AccessGroupMembershipResolver } from "../plugin-sdk/access-groups.js";
 
-/** Runtime hooks needed by the legacy direct-DM access resolver. */
 export type DirectDmCommandAuthorizationRuntime = {
   shouldComputeCommandAuthorized: (rawBody: string, cfg: OpenClawConfig) => boolean;
   /** @deprecated Command authorization is resolved by channel ingress. Kept for runtime injection compatibility. */
-  resolveCommandAuthorizedFromAuthorizers?: (params: {
-    useAccessGroups: boolean;
-    authorizers: Array<{ configured: boolean; allowed: boolean }>;
-    modeWhenAccessGroupsOff?: "allow" | "deny" | "configured";
-  }) => boolean;
+  resolveCommandAuthorizedFromAuthorizers?: typeof resolveCommandAuthorizedFromAuthorizers;
 };
 
 /**
@@ -89,28 +80,19 @@ export async function resolveInboundDirectDmAccessWithRuntime(params: {
           readStore: params.readStoreAllowFrom,
         })
       : [];
-  // Pairing-mode store entries and configured allowlists both support access groups.
-  // Expand them separately so the access reason still reflects the source list.
-  const [allowFrom, effectiveStoreAllowFrom] = await Promise.all([
-    expandAllowFromWithAccessGroups({
-      cfg: params.cfg,
-      allowFrom: params.allowFrom,
-      channel: params.channel,
-      accountId: params.accountId,
-      senderId: params.senderId,
-      isSenderAllowed: params.isSenderAllowed,
-      resolveMembership: params.resolveAccessGroupMembership,
-    }),
-    expandAllowFromWithAccessGroups({
-      cfg: params.cfg,
-      allowFrom: storeAllowFrom,
-      channel: params.channel,
-      accountId: params.accountId,
-      senderId: params.senderId,
-      isSenderAllowed: params.isSenderAllowed,
-      resolveMembership: params.resolveAccessGroupMembership,
-    }),
-  ]);
+  const [allowFrom, effectiveStoreAllowFrom] = await Promise.all(
+    [params.allowFrom, storeAllowFrom].map((entries) =>
+      expandAllowFromWithAccessGroups({
+        cfg: params.cfg,
+        allowFrom: entries,
+        channel: params.channel,
+        accountId: params.accountId,
+        senderId: params.senderId,
+        isSenderAllowed: params.isSenderAllowed,
+        resolveMembership: params.resolveAccessGroupMembership,
+      }),
+    ),
+  );
   const access = resolveDmGroupAccessWithLists({
     isGroup: false,
     dmPolicy,
@@ -124,8 +106,6 @@ export async function resolveInboundDirectDmAccessWithRuntime(params: {
     params.senderId,
     access.effectiveAllowFrom,
   );
-  // Older channel plugins inject their command authorizer here. When absent,
-  // preserve the legacy direct-DM behavior: command access follows sender allowlist access.
   const commandAuthorized = shouldComputeAuth
     ? (params.runtime.resolveCommandAuthorizedFromAuthorizers?.({
         useAccessGroups: true,
@@ -180,14 +160,7 @@ export function createPreCryptoDirectDmAuthorizer(params: {
       return "allow";
     }
     if (access.decision === "pairing") {
-      if (params.issuePairingChallenge) {
-        // Pairing challenges happen before decrypting the DM payload; keep this branch
-        // side-effect free apart from the explicit reply hook.
-        await params.issuePairingChallenge({
-          senderId: input.senderId,
-          reply: input.reply,
-        });
-      }
+      await params.issuePairingChallenge?.({ senderId: input.senderId, reply: input.reply });
       return "pairing";
     }
     params.onBlocked?.({

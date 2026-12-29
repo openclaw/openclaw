@@ -1,32 +1,76 @@
-import { html, nothing } from "lit";
-import { keyed } from "lit/directives/keyed.js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isCriticalObserverHealth, pickFreshestObserverDigest } from "../lib/observer-digest.ts";
-import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import type { CatalogBackingSessionDisplay } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
+import type { SidebarRecentSession, SidebarToolActivity } from "./app-sidebar-session-types.ts";
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 
 type SidebarSessionSubtitle = {
   subtitle: string | undefined;
   narration: string | undefined;
+  toolName?: string;
 };
 
-/** Resolves the single subtitle slot without displacing visible status. */
+export function resolveSidebarSessionRowSubtitle(
+  host: Parameters<typeof sidebarSessionRowSubtitleParams>[0],
+  session: SidebarRecentSession,
+  display?: CatalogBackingSessionDisplay,
+) {
+  const params = sidebarSessionRowSubtitleParams(host, session, display);
+  return params
+    ? host.sessionProjection.resolveSubtitle(params)
+    : { subtitle: undefined, narration: undefined };
+}
+
+export function sidebarSessionRowSubtitleParams(
+  host: {
+    readonly sidebarAgentsMode?: "chip" | "roster";
+    readonly sessionsShowPreview: boolean;
+    readonly narration: Pick<SidebarNarration, "read"> | null;
+    readonly sidebarLiveActivity: boolean;
+    readonly sessionProjection: { resolveSubtitle: typeof resolveSidebarSessionSubtitle };
+  },
+  session: SidebarRecentSession,
+  display?: CatalogBackingSessionDisplay,
+) {
+  const { sessionsShowPreview: showPreview, sidebarLiveActivity, sidebarAgentsMode } = host;
+  if (sidebarAgentsMode !== "roster" && !showPreview) {
+    return null;
+  }
+  const activity = host.narration?.read();
+  const toolActivity =
+    sidebarAgentsMode !== "roster" && session.hasActiveRun && sidebarLiveActivity
+      ? activity?.tools.get(session.key)
+      : undefined;
+  return {
+    session,
+    hasDisplay: display !== undefined,
+    sidebarLiveActivity,
+    showPreview,
+    narrationLine: activity?.lines.get(session.key),
+    toolActivity,
+    observerDigest: activity?.observerDigests.get(session.key) ?? null,
+  };
+}
+
 export function resolveSidebarSessionSubtitle(params: {
   session: SidebarRecentSession;
   hasDisplay: boolean;
-  displaySubtitle: string | undefined;
   sidebarLiveActivity: boolean;
   showPreview: boolean;
   narrationLine: string | undefined;
+  toolActivity?: SidebarToolActivity;
   observerDigest?: Pick<
     SessionObserverDigest,
     "agentId" | "runId" | "headline" | "health" | "updatedAt" | "revision"
   > | null;
 }): SidebarSessionSubtitle {
   const { session } = params;
-  // Question attention owns the leading hand tooltip; repeating or replacing
-  // it with lower-priority activity here makes the action row needlessly tall.
-  if (session.attention.kind === "question") {
+  if (
+    session.attention.kind === "question" ||
+    session.attention.kind === "approval" ||
+    session.attention.kind === "error"
+  ) {
     return { subtitle: undefined, narration: undefined };
   }
   const attention = sessionAttentionSubtitle(session.attention);
@@ -51,48 +95,35 @@ export function resolveSidebarSessionSubtitle(params: {
     (session.lastReadAt ?? 0) < projectedDigest.updatedAt,
   );
   const observer = running || finalDigestUnread ? projectedDigest?.headline : undefined;
-  // Preview off hides ambient text only. Subtitle-owned attention and a critical
-  // observer headline survive the toggle: errors, pending approvals, and the
-  // stuck / waiting-on-user
-  // health states are things the operator must act on. isCriticalObserverHealth owns
-  // that classification and the chat pane announces the same two states, so a display
-  // preference must not silence them here — that would turn a visible non-outcome into
-  // a silent one.
   if (!params.showPreview) {
     const critical = isCriticalObserverHealth(projectedDigest?.health) ? observer : undefined;
     return { subtitle: attention ?? critical, narration: undefined };
   }
-  // Agent-declared status (sessions tool) outranks live narration: it is an
-  // explicit message to the user, not ambient activity.
   const agentStatus = session.agentStatusNote || undefined;
+  if (
+    running &&
+    params.sidebarLiveActivity &&
+    params.toolActivity?.text &&
+    !attention &&
+    !agentStatus &&
+    !isCriticalObserverHealth(projectedDigest?.health)
+  ) {
+    const { name, text } = params.toolActivity;
+    return { subtitle: text, narration: undefined, toolName: name };
+  }
   const narration =
     attention || agentStatus || observer || !params.sidebarLiveActivity || !running
       ? undefined
       : params.narrationLine;
-  const workSubtitle = params.hasDisplay
-    ? params.displaySubtitle
-    : session.subtitle && session.workSession && session.subtitle !== session.label
+  const workSubtitle =
+    !params.hasDisplay &&
+    session.subtitle &&
+    session.workSession &&
+    session.subtitle !== session.label
       ? session.subtitle
       : undefined;
   const finalReply =
     !running && !params.hasDisplay ? session.lastMessagePreview?.trim() || undefined : undefined;
-  const subtitle = running
-    ? (attention ?? agentStatus ?? observer ?? narration ?? workSubtitle)
-    : (attention ?? agentStatus ?? observer ?? finalReply ?? workSubtitle);
+  const subtitle = attention ?? agentStatus ?? observer ?? narration ?? finalReply ?? workSubtitle;
   return { subtitle, narration };
-}
-
-export function renderSidebarSessionSubtitle(value: SidebarSessionSubtitle) {
-  if (!value.subtitle) {
-    return nothing;
-  }
-  return value.narration
-    ? keyed(
-        value.narration,
-        html`<span
-          class="sidebar-recent-session__subtitle sidebar-recent-session__subtitle--narration"
-          >${value.subtitle}</span
-        >`,
-      )
-    : html`<span class="sidebar-recent-session__subtitle">${value.subtitle}</span>`;
 }

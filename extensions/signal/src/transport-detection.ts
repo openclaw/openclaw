@@ -1,4 +1,3 @@
-// Signal transport detection is a setup and compatibility-only network probe.
 import type { SignalTransportConfig } from "./account-types.js";
 import { normalizeSignalTransportUrl } from "./transport-url.js";
 
@@ -37,7 +36,7 @@ export async function detectSignalTransport(params: {
   const probeNative = params.probeNative ?? probes?.nativeCheck;
   const probeContainer = params.probeContainer ?? probes?.containerCheck;
   if (!probeNative || !probeContainer) {
-    throw new Error("Signal transport probes are unavailable");
+    throw new Error("Signal transport checks are unavailable");
   }
   const [native, container] = await Promise.all([
     probeNative(url, timeoutMs).catch(() => ({ ok: false })),

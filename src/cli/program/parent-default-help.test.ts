@@ -1,32 +1,29 @@
-// Parent default help tests cover parent command help fallback behavior.
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultRuntime } from "../../runtime.js";
+import { captureEnv, withEnvAsync } from "../../test-utils/env.js";
 import { applyParentDefaultHelpAction, isParentDefaultHelpAction } from "./parent-default-help.js";
 
 describe("applyParentDefaultHelpAction (#73077)", () => {
   let originalExitCode: NodeJS.Process["exitCode"];
-  let originalSuppressHelpBanner: string | undefined;
+  let originalEnv: ReturnType<typeof captureEnv>;
   beforeEach(() => {
     originalExitCode = process.exitCode;
-    originalSuppressHelpBanner = process.env.OPENCLAW_SUPPRESS_HELP_BANNER;
+    originalEnv = captureEnv(["OPENCLAW_SUPPRESS_HELP_BANNER"]);
     process.exitCode = undefined;
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     process.exitCode = originalExitCode;
-    if (originalSuppressHelpBanner === undefined) {
-      delete process.env.OPENCLAW_SUPPRESS_HELP_BANNER;
-    } else {
-      process.env.OPENCLAW_SUPPRESS_HELP_BANNER = originalSuppressHelpBanner;
-    }
+    originalEnv.restore();
   });
 
   function buildParent(): Command {
-    const program = new Command();
+    const program = new Command().enablePositionalOptions();
     program.exitOverride();
     const parent = program.command("parent").description("test parent");
     parent.exitOverride();
-    parent.command("list").action(() => {});
-    parent.command("status").action(() => {});
+    parent.command("list");
     return parent;
   }
 
@@ -55,5 +52,29 @@ describe("applyParentDefaultHelpAction (#73077)", () => {
     await parent.parent!.parseAsync(["node", "test", "parent", "list"]);
     expect(listAction).toHaveBeenCalledTimes(1);
     expect(helpSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["parent", ["parent", "--json"], "openclaw parent --help"],
+    ["nested inherited", ["parent", "--json", "nested"], "openclaw parent nested --help"],
+    ["nested local", ["parent", "nested", "--json"], "openclaw parent nested --help"],
+  ])("emits JSON error instead of help for %s --json", async (_label, argv, helpCmd) => {
+    const parent = buildParent().option("--json", "Output JSON", false);
+    const nested = parent.command("nested").option("--json", "Output JSON", false).exitOverride();
+    const target = argv.includes("nested") ? nested : parent;
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    const helpSpy = vi.spyOn(target, "outputHelp").mockImplementation(() => {});
+    applyParentDefaultHelpAction(target);
+    await withEnvAsync({ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+      parent.parent!.parseAsync(["node", "test", ...argv]),
+    );
+    expect(helpSpy).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(writeJson).toHaveBeenCalledWith(
+      { ok: false, error: { type: "cli_error", message: `Missing subcommand. Try: ${helpCmd}` } },
+      2,
+    );
+    expect(process.exitCode).toBe(1);
   });
 });

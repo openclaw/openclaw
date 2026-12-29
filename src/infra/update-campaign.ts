@@ -1,11 +1,13 @@
-// Coordinates the process-local idle/countdown window before an automatic update.
 import { randomUUID } from "node:crypto";
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import {
   createGatewayActiveWorkSnapshot,
   type GatewayActiveWorkInspectors,
 } from "./gateway-active-work.js";
+import type { GatewayScheduler, GatewayScheduledJob } from "./gateway-scheduler.js";
 import type { TrackedDevUpdateTarget } from "./update-dev-target.js";
+import type { UpdateRunRecord } from "./update-run-record.js";
 
 const CAMPAIGN_FORCE_DELAY_MS = 15 * 60_000;
 const CAMPAIGN_COUNTDOWN_MS = 60_000;
@@ -24,34 +26,32 @@ type UpdateCampaignAdoptionResult =
 type UpdateCampaignAnnouncement = {
   target: UpdateCampaignTarget;
   inspect?: Partial<GatewayActiveWorkInspectors>;
-  apply: (context: { forced: boolean }) => Promise<"handoff" | "applied" | "failed">;
+  apply: (context: {
+    forced: boolean;
+    target: UpdateCampaignTarget;
+  }) => Promise<"handoff" | "applied" | "failed">;
+  canStart?: () => boolean;
   onChange: (campaign: UpdateCampaignState | undefined) => void;
 };
 
-function sameTarget(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
-  if (a.kind !== b.kind) {
-    return false;
-  }
+// A newer package release replaces an open campaign (it may be an owed-plugin retry). A Git
+// campaign locks the commit it opened with; newer upstream commits wait for the next campaign.
+function keepsCampaign(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
   if (a.kind === "package" && b.kind === "package") {
     return a.version === b.version;
   }
-  return (
-    a.kind === "git" &&
-    b.kind === "git" &&
-    a.upstreamRef === b.upstreamRef &&
-    a.upstreamSha === b.upstreamSha &&
-    a.commitsBehind === b.commitsBehind
-  );
+  return a.kind === "git" && b.kind === "git" && a.upstreamRef === b.upstreamRef;
 }
 
-/** Owns the single in-memory automatic-update campaign for this process. */
 export class UpdateCampaignController {
-  private readonly createId = randomUUID;
   private campaign: UpdateCampaignState | undefined;
   private target: UpdateCampaignTarget | undefined;
   private announcement: UpdateCampaignAnnouncement | undefined;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private job: GatewayScheduledJob | undefined;
+  private runId: string | undefined;
   private held = false;
+
+  constructor(private readonly scheduler: GatewayScheduler) {}
 
   getState(): UpdateCampaignState | undefined {
     return this.campaign;
@@ -61,7 +61,7 @@ export class UpdateCampaignController {
     if (this.campaign?.state === "applying") {
       return false;
     }
-    if (this.target && !sameTarget(this.target, target)) {
+    if (this.target && !keepsCampaign(this.target, target)) {
       this.clear();
     }
     return true;
@@ -71,19 +71,23 @@ export class UpdateCampaignController {
     if (!this.reconcileTarget(announcement.target)) {
       return;
     }
-    if (this.target && this.campaign && sameTarget(this.target, announcement.target)) {
-      this.announcement = announcement;
+    if (this.target && this.campaign) {
+      this.announcement = { ...announcement, target: this.target };
       this.reconcile();
       return;
     }
 
-    this.cancelTimer();
+    if (announcement.canStart?.() === false) {
+      return;
+    }
+
+    this.cancelJob();
     this.held = false;
     this.target = announcement.target;
     this.announcement = announcement;
-    const now = Date.now();
+    const now = this.scheduler.now();
     this.campaign = {
-      id: this.createId(),
+      id: randomUUID(),
       state: "waiting-for-idle",
       announcedAtMs: now,
       forceAtMs: now + CAMPAIGN_FORCE_DELAY_MS,
@@ -96,9 +100,35 @@ export class UpdateCampaignController {
   clear(): void {
     const onChange = this.announcement?.onChange;
     const hadCampaign = this.campaign !== undefined;
-    this.reset();
+    this.cancelJob();
+    this.campaign = undefined;
+    this.runId = undefined;
+    this.target = undefined;
+    this.announcement = undefined;
+    this.held = false;
     if (hadCampaign) {
       onChange?.(undefined);
+    }
+  }
+
+  getRunId(): string | undefined {
+    return this.runId;
+  }
+
+  bindRun(campaignId: string, runId: string): void {
+    if (this.campaign?.state === "applying" && this.campaign.id === campaignId) {
+      this.runId = runId;
+    }
+  }
+
+  reconcileRun(run: UpdateRunRecord | undefined): void {
+    if (
+      this.campaign?.state === "applying" &&
+      run?.origin?.campaignId === this.campaign.id &&
+      run.status !== "running" &&
+      run.phase === "finished"
+    ) {
+      this.clear();
     }
   }
 
@@ -128,9 +158,9 @@ export class UpdateCampaignController {
     if (!campaign || campaign.state === "applying" || this.held) {
       return false;
     }
-    this.cancelTimer();
+    this.cancelJob();
     this.held = true;
-    const now = Date.now();
+    const now = this.scheduler.now();
     const holdUntilMs = now + durationMs;
     this.transition({
       id: campaign.id,
@@ -144,18 +174,6 @@ export class UpdateCampaignController {
     return true;
   }
 
-  resetForTest(): void {
-    this.reset();
-  }
-
-  private reset(): void {
-    this.cancelTimer();
-    this.campaign = undefined;
-    this.target = undefined;
-    this.announcement = undefined;
-    this.held = false;
-  }
-
   private reconcile(): void {
     const campaign = this.campaign;
     const announcement = this.announcement;
@@ -163,8 +181,8 @@ export class UpdateCampaignController {
       return;
     }
 
-    this.cancelTimer();
-    const now = Date.now();
+    this.cancelJob();
+    const now = this.scheduler.now();
     if (campaign.holdUntilMs !== undefined && now < campaign.holdUntilMs) {
       this.scheduleNext();
       return;
@@ -180,9 +198,7 @@ export class UpdateCampaignController {
         idle = createGatewayActiveWorkSnapshot(announcement.inspect, {
           ignoreTerminalSessions: true,
         }).idle;
-      } catch {
-        // Inspection failure must not erase the hard deadline or force an unsafe early apply.
-      }
+      } catch {}
       if (!idle) {
         this.scheduleNext();
         return;
@@ -227,8 +243,8 @@ export class UpdateCampaignController {
     if (!campaign || !announcement) {
       return;
     }
-    this.cancelTimer();
-    const now = Date.now();
+    this.cancelJob();
+    const now = this.scheduler.now();
     this.transition({
       id: campaign.id,
       state: "applying",
@@ -238,18 +254,18 @@ export class UpdateCampaignController {
       updatedAtMs: now,
     });
     if (runApply) {
-      // An apply can settle after clear/new announce; only its originating campaign may be cleared.
-      void announcement.apply({ forced }).then(
+      const clearIfCurrent = () => {
+        if (this.campaign?.id === campaign.id) {
+          this.clear();
+        }
+      };
+      void trackAsyncWork(() => announcement.apply({ forced, target: announcement.target })).then(
         (outcome) => {
-          if (outcome === "failed" && this.campaign?.id === campaign.id) {
-            this.clear();
+          if (outcome === "failed") {
+            clearIfCurrent();
           }
         },
-        () => {
-          if (this.campaign?.id === campaign.id) {
-            this.clear();
-          }
-        },
+        clearIfCurrent,
       );
     }
   }
@@ -259,7 +275,7 @@ export class UpdateCampaignController {
     if (!campaign || campaign.state === "applying") {
       return;
     }
-    const now = Date.now();
+    const now = this.scheduler.now();
     const holdBoundaryMs =
       campaign.holdUntilMs !== undefined && campaign.holdUntilMs > now
         ? campaign.holdUntilMs
@@ -269,18 +285,17 @@ export class UpdateCampaignController {
       campaign.applyAtMs ?? Number.POSITIVE_INFINITY,
       holdBoundaryMs,
     );
-    const delayMs = Math.max(0, Math.min(CAMPAIGN_POLL_MS, nextBoundaryMs - now));
-    this.timer = setTimeout(() => this.reconcile(), delayMs);
-    this.timer.unref?.();
+    this.job = this.scheduler.schedule({
+      id: "update.campaign",
+      ...(nextBoundaryMs <= now + CAMPAIGN_POLL_MS
+        ? { atMs: nextBoundaryMs }
+        : { delayMs: CAMPAIGN_POLL_MS }),
+      run: () => this.reconcile(),
+    });
   }
 
-  private cancelTimer(): void {
-    if (this.timer === undefined) {
-      return;
-    }
-    clearTimeout(this.timer);
-    this.timer = undefined;
+  private cancelJob(): void {
+    this.job?.cancel();
+    this.job = undefined;
   }
 }
-
-export const gatewayUpdateCampaign = new UpdateCampaignController();

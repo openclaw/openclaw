@@ -5,20 +5,19 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { Client } from "../internal/discord.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
-import { decodeOpusStreamChunks } from "./audio.js";
+import type { DiscordAudioFrame } from "./audio-worker-protocol.js";
 import {
-  beginVoiceCapture,
   clearVoiceCaptureFinalizeTimer,
   finishVoiceCapture,
   scheduleVoiceCaptureFinalize,
   waitForVoiceCaptureAdmission,
+  type VoiceCaptureEntry,
 } from "./capture-state.js";
 import {
   type DiscordVoiceIngressContext,
   runDiscordVoiceAgentTurn,
   resolveDiscordVoiceIngressContext,
 } from "./ingress.js";
-import { formatVoiceLogPreview } from "./log-preview.js";
 import type { DiscordVoiceMembershipTracker } from "./membership.js";
 import { resolveDiscordVoiceIngressContextWithParticipants } from "./participant-context.js";
 import { DiscordRealtimeRecordingInput } from "./realtime-recording.js";
@@ -26,31 +25,25 @@ import {
   analyzeVoiceReceiveError,
   DAVE_RECEIVE_PASSTHROUGH_REARM_EXPIRY_SECONDS,
   DECRYPT_FAILURE_WINDOW_MS,
-  enableDaveReceivePassthrough as tryEnableDaveReceivePassthrough,
-  finishVoiceDecryptRecovery,
   noteVoiceDecryptFailure,
-  recoverDaveZeroTransition as tryRecoverDaveZeroTransition,
   resetVoiceReceiveRecoveryState,
 } from "./receive-recovery.js";
 import type { DiscordVoiceAudioReceipt } from "./recording-types.js";
-import { loadDiscordVoiceSdk } from "./sdk-runtime.js";
 import { respondToDiscordVoiceTranscript } from "./segment.js";
 import {
   CAPTURE_FINALIZE_GRACE_MS,
   logVoiceVerbose,
   MIN_SEGMENT_SECONDS,
-  resolveVoiceTimeoutMs,
   type VoiceOperationResult,
   type VoiceJoinOptions,
   type VoiceSessionEntry,
+  type VoiceRealtimeAgentTurnParams,
 } from "./session.js";
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
+import type { DiscordCaptureReceiptReader } from "./transcripts-source.js";
 import { DiscordVoiceRecording } from "./voice-recording.js";
 
 const logger = createSubsystemLogger("discord/voice");
-// UDP cannot apply backpressure; bound pending packets as well as their encoded bytes.
-const MAX_PENDING_OPUS_PACKETS = 1_000;
-const MAX_PENDING_OPUS_BYTES = 1024 * 1024;
 
 export class DiscordVoiceReceive {
   readonly daveRecoveryAttempts = new Map<string, number>();
@@ -58,13 +51,14 @@ export class DiscordVoiceReceive {
   constructor(
     private readonly params: {
       readPolicy?: DiscordLivePolicyReader;
+      bindCaptureReceipts: (entry: VoiceSessionEntry) => DiscordCaptureReceiptReader;
       accountId: string;
       admissionAllowFrom?: string[];
-      botUserId: () => string | undefined;
-      cfg: OpenClawConfig;
+      botUserId?: string;
+      readConfig: () => OpenClawConfig;
       client: Client;
       discordConfig: DiscordAccountConfig;
-      getSession: (guildId: string) => VoiceSessionEntry | undefined;
+      sessions: ReadonlyMap<string, VoiceSessionEntry>;
       isEntryCurrent: (entry: VoiceSessionEntry) => boolean;
       isFollowOwnedGuild: (guildId: string) => boolean;
       join: (
@@ -81,20 +75,14 @@ export class DiscordVoiceReceive {
     },
   ) {}
 
-  scheduleCaptureFinalize(entry: VoiceSessionEntry, userId: string, reason: string): void {
-    const graceMs = resolveVoiceTimeoutMs(
-      this.params.discordConfig.voice?.captureSilenceGraceMs,
-      CAPTURE_FINALIZE_GRACE_MS,
-    );
+  scheduleCaptureFinalize(entry: VoiceSessionEntry, userId: string): void {
+    if (entry.capture.get(userId)?.stream) {
+      return;
+    }
     scheduleVoiceCaptureFinalize({
       state: entry.capture,
       userId,
-      delayMs: graceMs,
-      onFinalize: () => {
-        logVoiceVerbose(
-          `capture finalize: guild ${entry.guildId} channel ${entry.channelId} user ${userId} reason=${reason} grace=${graceMs}ms`,
-        );
-      },
+      delayMs: this.params.discordConfig.voice?.captureSilenceGraceMs ?? CAPTURE_FINALIZE_GRACE_MS,
     });
   }
 
@@ -107,7 +95,7 @@ export class DiscordVoiceReceive {
       return;
     }
 
-    if (userId === this.params.botUserId()) {
+    if (userId === this.params.botUserId) {
       return;
     }
     this.params.membership.notePresent(entry, userId);
@@ -126,23 +114,22 @@ export class DiscordVoiceReceive {
     const capture = entry.transcripts;
     const realtime =
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : undefined;
-    const playing = entry.player.state.status === loadDiscordVoiceSdk().AudioPlayerStatus.Playing;
-    // Scans cannot recover unsubscribed packets. Only a native start may admit
-    // conversation for a new receive stream; already-owned streams keep their admission.
+    const playing = entry.audio.playerStatus === "playing";
     const conversationAllowed =
-      origin === "native" && !entry.captureOnly && !(playing && !realtime?.isBargeInEnabled());
+      origin === "native" &&
+      !entry.captureOnly &&
+      !(playing && !realtime?.canReceiveDuringPlayback());
     if (!capture && !conversationAllowed) {
       logVoiceVerbose(
         `capture ignored: guild ${entry.guildId} channel ${entry.channelId} user ${userId} reason=${playing ? "protected playback" : "inactive capture"}`,
       );
       return;
     }
-    // A recorder can promote this reservation while native conversation admission
-    // waits, without repeating admission or subscribing before either authority exists.
-    const reservation = beginVoiceCapture(entry.capture, userId);
+    const reservation: VoiceCaptureEntry = {};
+    entry.capture.set(userId, reservation);
     try {
       let realtimeIngress: Promise<DiscordVoiceIngressContext | null> | undefined;
-      if (realtime && !capture) {
+      if ((realtime || entry.pendingRealtime) && !capture) {
         realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId);
         const admitted = await waitForVoiceCaptureAdmission({
           capture: reservation,
@@ -162,15 +149,16 @@ export class DiscordVoiceReceive {
       await this.receiveSpeaker(entry, userId, reservation, conversationAllowed, realtimeIngress);
     } finally {
       const stream = reservation.stream;
-      const finishedActiveCapture = finishVoiceCapture(entry.capture, userId, reservation);
-      if (finishedActiveCapture && stream && !stream.destroyed) {
+      if (!stream) {
+        finishVoiceCapture(entry.capture, userId, reservation);
+      } else if (!stream.destroyed) {
         stream.destroy();
       }
     }
   }
 
   captureCurrentSpeakers(entry: VoiceSessionEntry): void {
-    for (const userId of entry.connection.receiver.speaking.users.keys()) {
+    for (const userId of entry.audio.speakingUsers) {
       void this.handleSpeakingStart(entry, userId, "scan").catch((error: unknown) =>
         logger.warn(`discord voice: capture failed: ${formatErrorMessage(error)}`),
       );
@@ -179,27 +167,22 @@ export class DiscordVoiceReceive {
 
   private responseContext(entry: VoiceSessionEntry, userId: string) {
     return {
-      readPolicy: this.params.readPolicy,
+      ...this.params,
+      cfg: this.params.readConfig(),
       entry,
       userId,
-      accountId: this.params.accountId,
-      cfg: this.params.cfg,
-      discordConfig: this.params.discordConfig,
-      admissionAllowFrom: this.params.admissionAllowFrom,
-      runtime: this.params.runtime,
-      speakerContext: this.params.speakerContext,
-      fetchGuildName: async (guildId: string) => {
-        const guild = await this.params.client.fetchGuild(guildId).catch(() => null);
-        return guild && typeof guild.name === "string" && guild.name.trim()
-          ? guild.name
-          : undefined;
-      },
       enqueuePlayback: (playbackEntry: VoiceSessionEntry, task: () => Promise<void>) => {
-        playbackEntry.playbackQueue = playbackEntry.playbackQueue
+        const playback = (playbackEntry.playbackQueue ?? Promise.resolve())
           .then(task)
           .catch((err: unknown) =>
             logger.warn(`discord voice: playback failed: ${formatErrorMessage(err)}`),
           );
+        playbackEntry.playbackQueue = playback;
+        void playback.then(() => {
+          if (playbackEntry.playbackQueue === playback) {
+            playbackEntry.playbackQueue = undefined;
+          }
+        });
       },
     };
   }
@@ -207,69 +190,71 @@ export class DiscordVoiceReceive {
   private async receiveSpeaker(
     entry: VoiceSessionEntry,
     userId: string,
-    reservation: ReturnType<typeof beginVoiceCapture>,
+    reservation: VoiceCaptureEntry,
     conversationAllowed: boolean,
     admittedIngress?: Promise<DiscordVoiceIngressContext | null>,
   ): Promise<void> {
-    const voiceSdk = loadDiscordVoiceSdk();
-    const realtime =
+    let activeRealtime =
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : undefined;
+    const pendingRealtime = activeRealtime ? undefined : entry.pendingRealtime;
+    const realtime = activeRealtime !== undefined || pendingRealtime !== undefined;
     const protectedPlayback = () =>
-      entry.player.state.status === voiceSdk.AudioPlayerStatus.Playing &&
-      !realtime?.isBargeInEnabled();
-    this.enableDaveReceivePassthrough(
-      entry,
+      entry.audio.playerStatus === "playing" && !activeRealtime?.canReceiveDuringPlayback();
+    entry.audio.enablePassthrough(
       `speaker ${userId} start`,
       DAVE_RECEIVE_PASSTHROUGH_REARM_EXPIRY_SECONDS,
     );
-    const stream = (reservation.stream = entry.connection.receiver.subscribe(userId, {
-      end: { behavior: voiceSdk.EndBehaviorType.Manual },
-    }));
-    if (!entry.audioInputBudget.enabled && !realtime) {
+    const audioInputBudget = entry.readAudioInputBudget();
+    if (!audioInputBudget.enabled && !realtime) {
       logger.warn(
         "discord voice: capture skipped: audio understanding is disabled; enable tools.media.audio.enabled to transcribe voice.",
       );
       return;
     }
-    // Reserve packets before identity/decoder awaits. Normal socket close ends this owned input
-    // without destroying packets already received under the source subscription.
+    const captureReceipts = this.params.bindCaptureReceipts(entry);
+    let stream: ReturnType<VoiceSessionEntry["audio"]["subscribe"]>;
+    try {
+      stream = entry.audio.subscribe(userId, captureReceipts.state);
+    } catch (error) {
+      captureReceipts.close();
+      throw error;
+    }
+    reservation.stream = stream;
+    reservation.stopInput = () => stream.stopInput();
+    clearVoiceCaptureFinalizeTimer(reservation);
+    const finalizeReservation = () => finishVoiceCapture(entry.capture, userId, reservation);
+    if (stream.physicalFinalized) {
+      finalizeReservation();
+    } else {
+      stream.once("finalized", finalizeReservation);
+    }
     const input = new PassThrough({ objectMode: true });
-    const receipts = new WeakMap<Buffer, DiscordVoiceAudioReceipt>();
     let failed = false;
-    let pendingPackets = 0;
-    let pendingBytes = 0;
-    const acceptPacket = (packet: Buffer) => {
-      if (
-        failed ||
-        !packet.length ||
-        !this.params.isEntryCurrent(entry) ||
-        entry.capture.get(userId) !== reservation
-      ) {
+    let resetReceiveRecovery = false;
+    const acceptPacket = (frame: DiscordAudioFrame) => {
+      const { pcm } = frame;
+      if (failed || !frame.packet.byteLength || stream.destroyed) {
+        stream.acknowledge(frame);
         return;
       }
-      const capture = entry.transcripts;
-      if (!capture && !conversationAllowed) {
+      const capture = captureReceipts.resolve(frame.recordingEpoch);
+      if (!capture && (!conversationAllowed || !this.params.isEntryCurrent(entry))) {
+        stream.acknowledge(frame);
         return;
       }
-      if (
-        pendingPackets >= MAX_PENDING_OPUS_PACKETS ||
-        packet.length > MAX_PENDING_OPUS_BYTES - pendingBytes
-      ) {
-        onError(new Error("Discord voice receive backlog exceeded; try speaking again."));
-        finishVoiceCapture(entry.capture, userId, reservation);
-        input.destroy();
-        stream.destroy();
-        return;
+      if (!resetReceiveRecovery && pcm.byteLength > 0 && this.params.isEntryCurrent(entry)) {
+        resetReceiveRecovery = true;
+        this.resetDecryptFailureState(entry);
       }
-      pendingPackets += 1;
-      pendingBytes += packet.length;
-      const receivedPacket = Buffer.from(packet);
-      receipts.set(receivedPacket, { capture, startedAt: Date.now() });
-      input.write(receivedPacket);
+      const receipt: DiscordVoiceAudioReceipt = {
+        capture,
+        startedAt: frame.receivedAt,
+        recordingEpoch: frame.recordingEpoch,
+      };
+      input.write({ pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), receipt, frame });
     };
     const endInput = () => input.end();
     let aborted = false;
-    let resetReceiveRecovery = false;
     const onError = (error: unknown) => {
       const analysis = analyzeVoiceReceiveError(error);
       if (analysis.isAbortLike && !analysis.countsAsDecryptFailure) {
@@ -291,23 +276,30 @@ export class DiscordVoiceReceive {
     stream.on("close", endInput);
     stream.on("error", onError);
     const realtimeRecording = realtime
-      ? new DiscordRealtimeRecordingInput(!entry.audioInputBudget.enabled)
+      ? new DiscordRealtimeRecordingInput(!audioInputBudget.enabled)
       : undefined;
+    let speakerIngress = admittedIngress;
     const conversation = conversationAllowed
       ? entry.conversations.start({
-          authorize: () =>
-            admittedIngress ??
-            (realtime
+          authorize: async () => {
+            speakerIngress ??= realtime
               ? this.resolveDiscordVoiceIngressContext(entry, userId)
-              : resolveDiscordVoiceIngressContext(this.responseContext(entry, userId))),
+              : resolveDiscordVoiceIngressContext(this.responseContext(entry, userId));
+            const context = await speakerIngress;
+            if (!context || !pendingRealtime) {
+              return context;
+            }
+            activeRealtime = (await pendingRealtime) ?? undefined;
+            return activeRealtime ? context : null;
+          },
           isCurrent: () => this.params.isEntryCurrent(entry),
           canAdmit: () => !protectedPlayback(),
           createTurn: realtime
             ? (context) => {
-                if (entry.player.state.status === voiceSdk.AudioPlayerStatus.Playing) {
-                  realtime.handleBargeIn("speaker-start");
+                if (!activeRealtime) {
+                  throw new Error("Discord realtime voice session is not active");
                 }
-                return realtime.beginSpeakerTurn(context, userId, realtimeRecording);
+                return activeRealtime.beginSpeakerTurn(context, userId, realtimeRecording);
               }
             : undefined,
           warn: (message) => logger.warn(message),
@@ -315,7 +307,8 @@ export class DiscordVoiceReceive {
       : undefined;
     const recording = new DiscordVoiceRecording({
       entry,
-      cfg: this.params.cfg,
+      maxBytes: audioInputBudget.enabled ? audioInputBudget.maxBytes : 0,
+      readConfig: this.params.readConfig,
       userId,
       isInputComplete: () => !failed,
       minimumSeconds: () => (aborted ? 0.2 : MIN_SEGMENT_SECONDS),
@@ -336,7 +329,7 @@ export class DiscordVoiceReceive {
         }
       },
       onExcluded: () => {
-        if (entry.audioInputBudget.enabled) {
+        if (audioInputBudget.enabled) {
           realtimeRecording?.exclude();
         }
         if (!realtime) {
@@ -349,47 +342,53 @@ export class DiscordVoiceReceive {
       if (!conversation && !entry.transcripts?.isCurrent()) {
         return;
       }
-      await decodeOpusStreamChunks(input, {
-        onChunk: async (pcm, packet) => {
-          const receipt = receipts.get(packet);
-          if (!receipt || failed) {
-            return;
-          }
-          pendingPackets -= 1;
-          pendingBytes -= packet.length;
-          receipts.delete(packet);
-          // Recovery counters are shared by speakers. Later healthy packets must not
-          // erase another speaker's failures after this stream's first successful decode.
-          if (!resetReceiveRecovery && pcm.length > 0) {
-            resetReceiveRecovery = true;
-            this.resetDecryptFailureState(entry);
-          }
-          if (!receipt.capture && conversation && !conversation.ingress) {
-            const admitted = await waitForVoiceCaptureAdmission({
-              capture: reservation,
-              conversationAuthorized: conversation.ready.then(() => conversation.ingress !== null),
-              isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
-            });
-            if (!admitted) {
-              finishVoiceCapture(entry.capture, userId, reservation);
-              stream.destroy();
-              return;
+      try {
+        for await (const decoded of input) {
+          const frame: {
+            pcm: Buffer;
+            receipt: DiscordVoiceAudioReceipt;
+            frame: DiscordAudioFrame;
+          } = decoded;
+          try {
+            if (failed) {
+              continue;
             }
+            const { pcm, receipt } = frame;
+            if (!receipt.capture && conversation && !conversation.ingress) {
+              if (
+                conversation.retired ||
+                ((!pendingRealtime || !admittedIngress) &&
+                  !(await waitForVoiceCaptureAdmission({
+                    capture: reservation,
+                    conversationAuthorized: pendingRealtime
+                      ? (speakerIngress?.then((c) => c !== null && !conversation.retired) ??
+                        Promise.resolve(false))
+                      : conversation.ready.then(() => conversation.ingress !== null),
+                    isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
+                  })))
+              ) {
+                stream.destroy();
+                continue;
+              }
+            }
+            if (failed) {
+              continue;
+            }
+            realtimeRecording?.noteReceipt(receipt);
+            conversation?.sendAudio(pcm, receipt);
+            if (!receipt.capture && conversation?.retired && !entry.transcripts?.isCurrent()) {
+              stream.destroy();
+              continue;
+            }
+            await recording.append(pcm, receipt);
+          } finally {
+            stream.acknowledge(frame.frame);
           }
-          if (failed) {
-            return;
-          }
-          realtimeRecording?.noteReceipt(receipt);
-          conversation?.sendAudio(pcm, receipt);
-          await recording.append(pcm, receipt);
-        },
-        onError,
-        onVerbose: logVoiceVerbose,
-        onWarn: (message) => logger.warn(message),
-      });
+        }
+      } catch (error) {
+        onError(error);
+      }
       await recording.finish();
-      // Conversation completion no longer owns this speaker's receive reservation.
-      finishVoiceCapture(entry.capture, userId, reservation);
       stream.destroy();
       if (conversation) {
         if (realtime) {
@@ -419,7 +418,7 @@ export class DiscordVoiceReceive {
         }
       }
     } finally {
-      realtimeRecording?.sealBatch();
+      realtimeRecording?.seal("batch");
       if (conversationCompletion) {
         void conversationCompletion.catch((error: unknown) =>
           logger.warn(`discord voice: conversation failed: ${formatErrorMessage(error)}`),
@@ -427,6 +426,7 @@ export class DiscordVoiceReceive {
       } else if (conversation) {
         entry.conversations.release(conversation);
       }
+      captureReceipts.close();
       stream.off("data", acceptPacket);
       stream.off("end", endInput);
       stream.off("close", endInput);
@@ -446,23 +446,9 @@ export class DiscordVoiceReceive {
       return;
     }
     logger.warn(`discord voice: receive error: ${analysis.message}`);
-    if (analysis.shouldAttemptPassthrough) {
-      if (this.params.isEntryCurrent(entry)) {
-        const recovery = tryRecoverDaveZeroTransition({
-          target: entry,
-          sdk: loadDiscordVoiceSdk(),
-          onWarn: (message) => logger.warn(message),
-        });
-        if (recovery === "failed") {
-          this.startDecryptRecovery(entry, true);
-          return;
-        }
-      }
-      this.enableDaveReceivePassthrough(
-        entry,
-        "receive decrypt error",
-        DAVE_RECEIVE_PASSTHROUGH_REARM_EXPIRY_SECONDS,
-      );
+    if (err instanceof Error && "daveRecoveryFailed" in err && err.daveRecoveryFailed === true) {
+      this.startDecryptRecovery(entry, true);
+      return;
     }
     if (!analysis.countsAsDecryptFailure) {
       return;
@@ -479,116 +465,62 @@ export class DiscordVoiceReceive {
     this.startDecryptRecovery(entry);
   }
 
-  enableDaveReceivePassthrough(
-    entry: Pick<VoiceSessionEntry, "guildId" | "channelId" | "connection">,
-    reason: string,
-    expirySeconds: number,
-  ): boolean {
-    const voiceSdk = loadDiscordVoiceSdk();
-    return tryEnableDaveReceivePassthrough({
-      target: {
-        guildId: entry.guildId,
-        channelId: entry.channelId,
-        connection: entry.connection as {
-          state: {
-            status: unknown;
-            networking?: {
-              state?: {
-                code?: unknown;
-                dave?: {
-                  session?: {
-                    setPassthroughMode: (passthrough: boolean, expirySeconds: number) => void;
-                  };
-                };
-              };
-            };
-          };
-        },
-      },
-      sdk: {
-        VoiceConnectionStatus: {
-          Ready: voiceSdk.VoiceConnectionStatus.Ready,
-        },
-        NetworkingStatusCode: {
-          Ready: voiceSdk.NetworkingStatusCode.Ready,
-          Resuming: voiceSdk.NetworkingStatusCode.Resuming,
-        },
-      },
-      reason,
-      expirySeconds,
-      onVerbose: logVoiceVerbose,
-      onWarn: (message) => logger.warn(message),
-    });
-  }
-
-  private async resolveDiscordVoiceIngressContext(
+  async resolveDiscordVoiceIngressContext(
     entry: VoiceSessionEntry,
     userId: string,
   ): Promise<DiscordVoiceIngressContext | null> {
     return await resolveDiscordVoiceIngressContextWithParticipants({
-      readPolicy: this.params.readPolicy,
-      client: this.params.client,
+      ...this.params,
+      cfg: this.params.readConfig(),
       entry,
       userId,
-      cfg: this.params.cfg,
-      discordConfig: this.params.discordConfig,
-      admissionAllowFrom: this.params.admissionAllowFrom,
-      botUserId: this.params.botUserId(),
-      speakerContext: this.params.speakerContext,
     });
   }
 
-  async runDiscordRealtimeAgentTurn(params: {
-    context: {
-      extraSystemPrompt?: string;
-      senderIsOwner: boolean;
-      speakerLabel: string;
-    };
-    entry: VoiceSessionEntry;
-    message: string;
-    toolsAllow?: string[];
-    userId: string;
-  }): Promise<string> {
-    const { context, entry, message, toolsAllow, userId } = params;
+  async runDiscordRealtimeAgentTurn(
+    params: VoiceRealtimeAgentTurnParams & { entry: VoiceSessionEntry },
+  ): Promise<string> {
+    const { context, entry, message, userId } = params;
+    params.signal?.throwIfAborted();
+    const currentContext = await this.resolveDiscordVoiceIngressContext(entry, userId);
+    params.signal?.throwIfAborted();
+    if (
+      !this.params.isEntryCurrent(entry) ||
+      !params.isCurrent() ||
+      !currentContext ||
+      currentContext.isCurrent?.() === false ||
+      currentContext.senderIsOwner !== context.senderIsOwner
+    ) {
+      throw new DOMException(
+        "Discord voice speaker authorization changed before delegation",
+        "AbortError",
+      );
+    }
     logger.info(
-      `discord voice: agent turn start guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId} user=${userId} speaker=${context.speakerLabel} owner=${context.senderIsOwner} model=${this.params.discordConfig.voice?.model ?? "route-default"} message=${formatVoiceLogPreview(message)}`,
+      `discord voice: agent turn start guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId} user=${userId} owner=${context.senderIsOwner} model=${this.params.discordConfig.voice?.model ?? "route-default"} chars=${message.length}`,
     );
-    const turn = await runDiscordVoiceAgentTurn({
-      entry,
-      accountId: this.params.accountId,
-      userId,
-      message,
-      cfg: this.params.cfg,
-      discordConfig: this.params.discordConfig,
-      runtime: this.params.runtime,
-      context,
-      toolsAllow,
-      admissionAllowFrom: this.params.admissionAllowFrom,
-      fetchGuildName: async (guildId) => {
-        const guild = await this.params.client.fetchGuild(guildId).catch(() => null);
-        return guild && typeof guild.name === "string" && guild.name.trim()
-          ? guild.name
-          : undefined;
-      },
-      speakerContext: this.params.speakerContext,
+    const text = await runDiscordVoiceAgentTurn({
+      ...this.params,
+      ...params,
+      context: currentContext,
     });
-    if (!turn) {
+    if (text === null) {
       logVoiceVerbose(
         `realtime agent unauthorized: guild ${entry.guildId} channel ${entry.channelId} user ${userId}`,
       );
       return "";
     }
     logger.info(
-      `discord voice: agent turn answer (${turn.text.length} chars) guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId}: ${formatVoiceLogPreview(turn.text)}`,
+      `discord voice: agent turn answer (${text.length} chars) guild=${entry.guildId} channel=${entry.channelId} voiceSession=${entry.voiceSessionKey} supervisorSession=${entry.route.sessionKey} agent=${entry.route.agentId}`,
     );
-    return turn.text;
+    return text;
   }
 
   private startDecryptRecovery(entry: VoiceSessionEntry, force = false): void {
     let recovery: Promise<unknown>;
     if (force) {
       if (
-        this.params.getSession(entry.guildId) !== entry ||
+        this.params.sessions.get(entry.guildId) !== entry ||
         entry.sessionLifecycle.status === "stopped" ||
         entry.receiveRecovery.decryptRecoveryInFlight
       ) {
@@ -612,7 +544,6 @@ export class DiscordVoiceReceive {
           { preserveFollowState: this.params.isFollowOwnedGuild(entry.guildId) },
         );
       } else {
-        // A partially invalidated DAVE session suppresses all later decrypt failures.
         this.daveRecoveryAttempts.set(entry.guildId, now);
         recovery = this.recoverFromDecryptFailures(entry);
       }
@@ -624,7 +555,7 @@ export class DiscordVoiceReceive {
         logger.warn(`discord voice: decrypt recovery failed: ${formatErrorMessage(recoverErr)}`),
       )
       .finally(() => {
-        finishVoiceDecryptRecovery(entry.receiveRecovery);
+        entry.receiveRecovery.decryptRecoveryInFlight = false;
       });
   }
 
@@ -636,8 +567,8 @@ export class DiscordVoiceReceive {
   }
 
   private async recoverFromDecryptFailures(entry: VoiceSessionEntry): Promise<void> {
-    const active = this.params.getSession(entry.guildId);
-    if (!active || active.connection !== entry.connection) {
+    const active = this.params.sessions.get(entry.guildId);
+    if (!active || active.audio !== entry.audio) {
       return;
     }
     const preserveFollowState = this.params.isFollowOwnedGuild(entry.guildId);

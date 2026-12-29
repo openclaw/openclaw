@@ -1,7 +1,7 @@
-// Benchmarks `pnpm test:changed` planning/runtime behavior across repeated runs.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { listChangedPathsFromGit } from "./changed-lanes.mts";
 import { parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { formatMs } from "./lib/vitest-report-cli-utils.mts";
 
@@ -35,28 +35,6 @@ function parsePositiveInteger(raw: string | undefined, label: string) {
   return parsed;
 }
 
-function positiveIntegerFlag(flag: string, key: "maxWorkers") {
-  return {
-    consume(argv: readonly string[], index: number) {
-      if (argv[index] !== flag) {
-        return null;
-      }
-      const rawValue = argv[index + 1];
-      if (!rawValue || rawValue.startsWith("--")) {
-        throw new Error(`${flag} requires a value`);
-      }
-      return {
-        flag,
-        nextIndex: index + 1,
-        repeatable: false,
-        apply(target: BenchOptions) {
-          target[key] = parsePositiveInteger(rawValue, flag);
-        },
-      };
-    },
-  };
-}
-
 export function parseArgs(argv: string[]): BenchOptions {
   const args = parseFlagArgs(
     argv,
@@ -69,7 +47,10 @@ export function parseArgs(argv: string[]): BenchOptions {
     [
       stringFlag("--cwd", "cwd"),
       stringFlag("--ref", "ref"),
-      positiveIntegerFlag("--max-workers", "maxWorkers"),
+      stringFlag("--max-workers", "maxWorkers", {
+        allowInline: false,
+        transform: (value) => parsePositiveInteger(value, "--max-workers"),
+      }),
     ],
     {
       onUnhandledArg(arg: string, target: BenchOptions) {
@@ -114,12 +95,7 @@ function runGitList(args: string[], cwd: string) {
 
 function listChangedPaths(opts: BenchOptions) {
   if (opts.mode === "worktree") {
-    return [
-      ...new Set([
-        ...runGitList(["diff", "--name-only", "--relative", "HEAD", "--"], opts.cwd),
-        ...runGitList(["ls-files", "--others", "--exclude-standard"], opts.cwd),
-      ]),
-    ].toSorted((left, right) => left.localeCompare(right));
+    return listChangedPathsFromGit({ base: "HEAD", cwd: opts.cwd });
   }
   return runGitList(["diff", "--name-only", `${opts.ref}...HEAD`], opts.cwd);
 }
@@ -194,9 +170,7 @@ function runBenchCommand(params: BenchCommandParams) {
   });
   return {
     elapsedMs,
-    maxRssBytes: normalized.maxRssBytes,
-    status: normalized.status,
-    output: normalized.output,
+    ...normalized,
   };
 }
 
@@ -238,42 +212,34 @@ function main() {
 
   const routedCommand: [string, ...string[]] =
     opts.mode === "worktree"
-      ? [process.execPath, "--import", "tsx", "scripts/test-projects.mts", ...changedPaths]
+      ? [process.execPath, "--import", "tsx", "scripts/test-projects.mts", "--changed", "HEAD"]
       : [process.execPath, "--import", "tsx", "scripts/test-projects.mts", "--changed", opts.ref];
   const rootCommand: [string, ...string[]] = [
     process.execPath,
     "scripts/run-vitest.mjs",
-    "run",
+    ...(opts.mode === "worktree"
+      ? ["related", ...changedPaths, "--run"]
+      : ["run", "--changed", opts.ref]),
+    // Vitest's related command accepts empty selections by default; benchmarks need tests.
+    "--passWithNoTests=false",
     "--config",
     "vitest.config.ts",
-    ...changedPaths,
   ];
 
-  console.log(`[bench-test-changed] routed: ${routedCommand.map(quoteArg).join(" ")}`);
-  const routed = runBenchCommand({
-    command: routedCommand,
-    cwd: opts.cwd,
-    label: "routed",
-    rss: opts.rss,
-    ...(typeof opts.maxWorkers === "number" ? { maxWorkers: opts.maxWorkers } : {}),
-  });
-  if (routed.status !== 0) {
-    process.stderr.write(routed.output);
-    process.exit(routed.status);
-  }
-
-  console.log(`[bench-test-changed] root:   ${rootCommand.map(quoteArg).join(" ")}`);
-  const root = runBenchCommand({
-    command: rootCommand,
-    cwd: opts.cwd,
-    label: "root",
-    rss: opts.rss,
-    ...(typeof opts.maxWorkers === "number" ? { maxWorkers: opts.maxWorkers } : {}),
-  });
-  if (root.status !== 0) {
-    process.stderr.write(root.output);
-    process.exit(root.status);
-  }
+  const run = (label: string, command: BenchCommandParams["command"]) => {
+    console.log(`[bench-test-changed] ${`${label}:`.padEnd(7)} ${command.map(quoteArg).join(" ")}`);
+    const result = runBenchCommand({ ...opts, command, label });
+    const empty = result.output.includes("[test] skipped 0 Vitest shards");
+    if (result.status !== 0 || empty) {
+      process.stderr.write(
+        `${result.output}${empty ? "[bench-test-changed] no tests selected\n" : ""}`,
+      );
+      process.exit(result.status || 1);
+    }
+    return result;
+  };
+  const routed = run("routed", routedCommand);
+  const root = run("root", rootCommand);
 
   printRunSummary("routed", routed);
   printRunSummary("root", root);

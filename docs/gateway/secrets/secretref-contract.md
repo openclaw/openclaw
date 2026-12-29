@@ -1,24 +1,28 @@
 ---
-summary: "SecretRef sources, id grammar, validation rules, and provider configuration"
+summary: "SecretRef sources, id formats, validation rules, and provider configuration"
 read_when:
-  - Writing SecretRefs for provider credentials and SQLite auth-profile refs
+  - Writing SecretRefs for provider credentials and auth profiles
   - Configuring the env, file, exec, and store providers
 title: "SecretRef contract and provider config"
 ---
 
-This page is the SecretRef reference: the accepted sources and their id grammars, the validation rules, and the provider configuration blocks that back them.
+This page lists the SecretRef sources, their `id` formats, and the settings for each provider.
 
 ## SecretRef contract
 
-One object shape everywhere:
+A SecretRef always has exactly these three fields:
 
 ```json5
 { source: "env" | "file" | "exec" | "store", provider: "default", id: "..." }
 ```
 
-`env` and `store` refs have an implicit provider at their source's effective default alias: `secrets.defaults.env` or `secrets.defaults.store`, falling back to `default` when unset. A matching same-source `secrets.providers` entry takes precedence; otherwise, the ref uses the built-in reader without a provider entry.
+`env` and `store` work without a provider entry when `provider` is the default alias (`default`, or `secrets.defaults.env` / `secrets.defaults.store`). Every other alias, and all `file` and `exec` refs, need a `secrets.providers` entry with the same `source`.
 
-Other aliases and all `file`/`exec` refs require a registered `secrets.providers` entry with the same `source`. Changing a source's default does not rewrite explicit refs: a ref that still names `default` after an override must match a registered same-source provider, or resolution fails.
+If you change a default alias, refs that still name the old alias need a matching provider entry.
+
+Run `openclaw doctor --fix` to update older refs that have no `provider`. Doctor backs up config and auth databases first, removes extra fields, and reports what it removed.
+
+In every tab, `provider` must match `^[a-z][a-z0-9_-]{0,63}$`.
 
 <Tabs>
   <Tab title="env">
@@ -26,17 +30,14 @@ Other aliases and all `file`/`exec` refs require a registered `secrets.providers
     { source: "env", provider: "default", id: "OPENAI_API_KEY" }
     ```
 
-    Shorthand strings are also accepted on SecretInput fields:
+    Shorthand strings also work on SecretRef fields:
 
     ```json5
     "${OPENAI_API_KEY}"
     "$OPENAI_API_KEY"
     ```
 
-    Validation:
-
-    - `provider` must match `^[a-z][a-z0-9_-]{0,63}$`
-    - `id` must match `^[A-Z][A-Z0-9_]{0,127}$`
+    `id` must match `^[A-Z][A-Z0-9_]{0,127}$`.
 
   </Tab>
   <Tab title="file">
@@ -44,11 +45,7 @@ Other aliases and all `file`/`exec` refs require a registered `secrets.providers
     { source: "file", provider: "filemain", id: "/providers/openai/apiKey" }
     ```
 
-    Validation:
-
-    - `provider` must match `^[a-z][a-z0-9_-]{0,63}$`
-    - `id` must be an absolute JSON pointer (`/...`), or the literal `value` for `singleValue` providers
-    - RFC 6901 escaping in segments: `~` becomes `~0`, `/` becomes `~1`
+    `id` must be an absolute JSON pointer (`/...`), or `value` for a `singleValue` provider. In a pointer, write `~` as `~0` and `/` as `~1`.
 
   </Tab>
   <Tab title="exec">
@@ -56,11 +53,7 @@ Other aliases and all `file`/`exec` refs require a registered `secrets.providers
     { source: "exec", provider: "vault", id: "providers/openai/apiKey#value" }
     ```
 
-    Validation:
-
-    - `provider` must match `^[a-z][a-z0-9_-]{0,63}$`
-    - `id` must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$` (supports selectors such as `secret#json_key`)
-    - `id` must not contain `.` or `..` as slash-delimited path segments (for example `a/../b` is rejected)
+    `id` must match `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,255}$`. It can include a selector such as `secret#json_key`, but not `.` or `..` as a path segment.
 
   </Tab>
   <Tab title="store">
@@ -68,11 +61,7 @@ Other aliases and all `file`/`exec` refs require a registered `secrets.providers
     { source: "store", provider: "default", id: "OPENAI_API_KEY" }
     ```
 
-    Validation:
-
-    - `provider` must match `^[a-z][a-z0-9_-]{0,63}$`
-    - `id` uses the environment-name grammar `^[A-Z][A-Z0-9_]{0,127}$`
-    - Only the Gateway-wide team scope is resolved
+    `id` must match `^[A-Z][A-Z0-9_]{0,127}$`. Only the Gateway-wide team scope is supported.
 
   </Tab>
 </Tabs>
@@ -117,41 +106,71 @@ Define providers under `secrets.providers`:
 }
 ```
 
-Provider aliases are source-specific. A matching explicit provider entry wins; if an `env` or `store` default alias is also used by an entry for another source, that source's built-in provider wins. Non-default aliases and `file` or `exec` providers must resolve to an explicit entry with the matching source.
-
-Read-only inspection recognizes valid `store` bindings without opening the database. That is configuration evidence, not proof that the value exists: credential availability stays unknown until runtime resolution.
-
 <Accordion title="Env provider">
-- Optional exact-name allowlist via `allowlist`. A matching explicit env provider enforces this list even when it is the selected default. Omit the list to allow any name; use `[]` to deny every name.
-- Missing or empty env values fail resolution. An explicit env SecretRef remains authoritative and does not fall through to another credential or auth profile.
+
+| Key         | Default  | Meaning                                                |
+| ----------- | -------- | ------------------------------------------------------ |
+| `allowlist` | Any name | Exact variable names to allow. `[]` denies every name. |
+
+A missing or empty variable fails. OpenClaw does not try another credential.
 
 </Accordion>
 
 <Accordion title="File provider">
-- Reads the local file at `path`.
-- `mode: "json"` (default) expects a JSON object payload and resolves `id` as a JSON pointer.
-- `mode: "singleValue"` expects ref id `"value"` and returns the raw file contents (trailing newline stripped).
-- Path must pass ownership/permission checks; `timeoutMs` (default 5000) and `maxBytes` (default 1 MiB) bound the read.
-- Windows fail-closed: if ACL verification is unavailable for the path, resolution fails. Move the secret to a path whose ACLs OpenClaw can verify; there is no provider-level bypass.
+
+| Key         | Default  | Meaning                                                                                         |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `path`      | Required | The file to read.                                                                               |
+| `mode`      | `json`   | `json` reads a JSON object. `singleValue` returns the file contents without a trailing newline. |
+| `timeoutMs` | `5000`   | Read timeout.                                                                                   |
+| `maxBytes`  | 1 MiB    | Largest file to read.                                                                           |
+
+The file must be private and owned by the Gateway user. Symlinks and hardlinks are rejected. On Windows, resolution fails if OpenClaw cannot verify the file's ACL; move the file to a path where it can.
+
+If you see `must not be hardlinked`, replace the file with a new private copy. On Linux or macOS, run this as the Gateway user with your credential path:
+
+```bash
+(
+  set -eu
+  umask 077
+  credential_path="$HOME/.openclaw/secrets.json"
+  replacement="$(mktemp "${credential_path}.XXXXXX")"
+  trap 'rm -f "$replacement"' EXIT
+  cat "$credential_path" > "$replacement"
+  chmod 600 "$replacement"
+  mv -f "$replacement" "$credential_path"
+)
+```
+
+Then run `openclaw secrets reload`, or start the Gateway if it was down. The [1Password integration](/gateway/secrets/integration-examples#1password) has its own setting for hardlinked token files.
 
 </Accordion>
 
 <Accordion title="Exec provider">
-- Runs the configured absolute binary path directly, no shell.
-- `command` must not be a symlink, must not be group- or world-writable, and on POSIX must be owned by the current user. For package-manager shims, resolve the real binary path (for example with `realpath "$(command -v vault)"`) and configure that absolute path. Use `trustedDirs` to restrict executables to approved directories.
-- [`config validate`](/cli/config#config-validate) checks every manual exec command path without executing providers. Config writes and dry runs check only changed or newly referenced providers, so an unrelated inactive provider does not block repairs. These are path trust checks, not proof that a provider can execute or return a secret.
-- Supports `timeoutMs` (default 5000), `noOutputTimeoutMs` (default equals `timeoutMs`), `maxOutputBytes` (default 1 MiB), `env`/`passEnv` allowlist, and `trustedDirs`.
-- `jsonOnly` defaults to `true`. With `jsonOnly: false` and a single requested id, plain non-JSON stdout is accepted as that id's value.
-- Windows fail-closed: if ACL verification is unavailable for the command path, resolution fails. Use a command path whose ACLs OpenClaw can verify; there is no provider-level bypass.
-- Plugin-managed exec providers can use `pluginIntegration` instead of a copied `command`/`args`. OpenClaw resolves the current command details from the installed plugin manifest during startup/reload; if the plugin is disabled, removed, untrusted, or no longer declares the integration, active SecretRefs on that provider fail closed.
 
-Request payload (stdin):
+| Key                 | Default             | Meaning                                                                                                      |
+| ------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `command`           | Required            | Absolute path to the program. It runs without a shell.                                                       |
+| `args`              | None                | Arguments.                                                                                                   |
+| `env`, `passEnv`    | None                | Variables to set, and names to pass through from the Gateway.                                                |
+| `trustedDirs`       | None                | Limit programs to these directories.                                                                         |
+| `timeoutMs`         | `5000`              | Total time limit.                                                                                            |
+| `noOutputTimeoutMs` | Same as `timeoutMs` | Time limit without output.                                                                                   |
+| `maxOutputBytes`    | 1 MiB               | Largest output.                                                                                              |
+| `jsonOnly`          | `true`              | Set `false` to accept plain text output when one id is requested.                                            |
+| `pluginIntegration` | None                | Use a plugin's resolver instead of `command` and `args`. The plugin must be installed, enabled, and trusted. |
+
+`command` must not be a symlink or writable by group or others. On Linux and macOS it must be owned by the Gateway user. For a package-manager shim, use the real path from `realpath "$(command -v vault)"`. On Windows, use a path whose ACL OpenClaw can verify.
+
+[`config validate`](/cli/config#config-validate) checks these path rules. It does not run the program.
+
+Request on stdin:
 
 ```json
 { "protocolVersion": 1, "provider": "vault", "ids": ["providers/openai/apiKey"] }
 ```
 
-Response payload (stdout):
+Response on stdout:
 
 ```jsonc
 { "protocolVersion": 1, "values": { "providers/openai/apiKey": "<openai-api-key>" } }
@@ -167,16 +186,12 @@ Optional per-id errors:
 }
 ```
 
-`code` is an optional machine-readable diagnostic. OpenClaw displays the recognized
-codes `NOT_FOUND` and `AMBIGUOUS_DUPLICATE_KEY` with the provider and ref id. Other
-codes and free-form fields such as `message` are accepted for protocol-v1 compatibility
-but are not displayed because resolver output can contain credential material.
+OpenClaw shows the codes `NOT_FOUND` and `AMBIGUOUS_DUPLICATE_KEY` with the provider and id. It accepts other codes and fields such as `message`, but does not show them because they could contain a secret.
 
 </Accordion>
 
 <Accordion title="Store provider">
-- Reads values from OpenClaw's shared state SQLite database.
-- The provider has no connection settings. `secrets.defaults.store` selects its default alias.
-- Only team scope is resolved. Identity scope is not supported yet.
+
+Reads the [shared secret store](/gateway/secrets/secret-store-and-egress#shared-secret-store). It has no settings. `secrets.defaults.store` chooses its default alias.
 
 </Accordion>

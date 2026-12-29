@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.SessionEditorAttachment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,6 +10,8 @@ import java.util.UUID
 internal enum class ChatComposerAttachmentNotice {
   Attachment,
   Image,
+  UnsupportedType,
+  UnreadableMetadata,
 }
 
 internal enum class ChatComposerSendStartResult {
@@ -21,7 +24,6 @@ internal enum class ChatComposerSendStartResult {
 internal data class ChatComposerSendRequest(
   val commandId: String,
   val owner: ChatComposerOwner,
-  val inputSnapshot: String,
   val message: String,
   val attachments: List<PendingAttachment>,
 )
@@ -56,8 +58,8 @@ internal class ChatComposerStateStore(
   val attachments = attachmentStore.attachments
 
   private val attachmentNoticesState =
-    MutableStateFlow<Map<ChatComposerOwner, ChatComposerAttachmentNotice>>(emptyMap())
-  val attachmentNotices: StateFlow<Map<ChatComposerOwner, ChatComposerAttachmentNotice>> =
+    MutableStateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>>(emptyMap())
+  val attachmentNotices: StateFlow<Map<ChatComposerOwner, Set<ChatComposerAttachmentNotice>>> =
     attachmentNoticesState.asStateFlow()
 
   private val recoveredSends = textDrafts.pendingAdmissions()
@@ -78,13 +80,13 @@ internal class ChatComposerStateStore(
   ) {
     synchronized(lock) {
       val resolvedOwner = textDrafts.resolveAdmission(commandId, admitted)?.owner ?: fallbackOwner
-      finishActiveSendLocked(setOf(fallbackOwner, resolvedOwner), resolvedOwner, commandId)
+      finishActiveSendLocked(fallbackOwner, resolvedOwner, commandId)
     }
   }
 
   fun tryBeginTrackedSend(owner: ChatComposerOwner): String? =
     synchronized(lock) {
-      if (hasSendGateLocked(owner)) return@synchronized null
+      if (owner in sendStatesState.value) return@synchronized null
       UUID.randomUUID().toString().also { id ->
         sendStatesState.value =
           sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(id)))
@@ -103,9 +105,17 @@ internal class ChatComposerStateStore(
 
   fun hasPendingImport(owner: ChatComposerOwner): Boolean = synchronized(lock) { attachmentStore.hasPendingImport(owner) }
 
+  /** Only unsettled work blocks leaving; completed send receipts await their UI without holding navigation. */
+  fun hasPendingGatewaySwitchWork(owner: ChatComposerOwner): Boolean =
+    synchronized(lock) {
+      sendStatesState.value[owner]?.activeOperationIds?.isNotEmpty() == true ||
+        attachmentStore.hasPendingImport(owner) ||
+        mediaOwners.containsValue(owner)
+    }
+
   fun beginSend(owner: ChatComposerOwner): ChatComposerSendStart =
     synchronized(lock) {
-      if (hasSendGateLocked(owner) || hasPendingImport(owner)) {
+      if (owner in sendStatesState.value || hasPendingImport(owner)) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.Unavailable)
       }
       val inputSnapshot = textDrafts[owner]
@@ -124,7 +134,7 @@ internal class ChatComposerStateStore(
         sendStatesState.value + (owner to ChatComposerSendState(activeOperationIds = setOf(commandId)))
       ChatComposerSendStart(
         result = ChatComposerSendStartResult.Started,
-        request = ChatComposerSendRequest(commandId, owner, inputSnapshot, inputSnapshot.trim(), attachments),
+        request = ChatComposerSendRequest(commandId, owner, inputSnapshot.trim(), attachments),
       )
     }
 
@@ -133,15 +143,15 @@ internal class ChatComposerStateStore(
     accepted: Boolean?,
   ) {
     synchronized(lock) {
-      if (accepted == null) {
-        val currentOwner = textDrafts.pendingAdmission(request.commandId)?.owner ?: request.owner
-        finishActiveSendLocked(setOf(request.owner, currentOwner), currentOwner, request.commandId)
-        return
-      }
-      val pending = textDrafts.resolveAdmission(request.commandId, accepted)
+      val pending =
+        if (accepted == null) {
+          textDrafts.pendingAdmission(request.commandId)
+        } else {
+          textDrafts.resolveAdmission(request.commandId, accepted)
+        }
       val resolvedOwner = pending?.owner ?: request.owner
-      if (pending == null) {
-        finishActiveSendLocked(setOf(request.owner), request.owner, request.commandId)
+      if (accepted == null || pending == null) {
+        finishActiveSendLocked(request.owner, resolvedOwner, request.commandId)
         return
       }
       if (accepted) {
@@ -151,7 +161,7 @@ internal class ChatComposerStateStore(
         )
       }
       finishActiveSendLocked(
-        owners = setOf(request.owner, resolvedOwner),
+        owner = request.owner,
         resolvedOwner = resolvedOwner,
         activeOperationId = request.commandId,
         pendingAdmissionId = request.commandId,
@@ -189,20 +199,44 @@ internal class ChatComposerStateStore(
   fun addAttachments(
     owner: ChatComposerOwner,
     candidates: List<PendingAttachment>,
+    omittedBeforeAdmission: Int = 0,
+    unsupportedCount: Int = 0,
+    unreadableMetadataCount: Int = 0,
   ): Int =
     synchronized(lock) {
       attachmentStore.add(owner, candidates).also { omitted ->
-        recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment)
+        recordImportOmissionsLocked(owner, omittedBeforeAdmission + omitted, unsupportedCount, unreadableMetadataCount)
       }
     }
 
-  fun replaceAttachments(
+  fun seedForkDraft(
     owner: ChatComposerOwner,
-    candidates: List<PendingAttachment>,
+    text: String?,
+    attachments: List<SessionEditorAttachment>,
   ) {
     synchronized(lock) {
-      val omitted = attachmentStore.replace(owner, candidates)
-      recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image)
+      if (textDrafts[owner].isNotEmpty() || attachmentStore.get(owner).isNotEmpty() || hasPendingGatewaySwitchWork(owner)) return
+      restoreSessionEditor(textDrafts.captureForRestore(owner), text, attachments)
+    }
+  }
+
+  fun restoreSessionEditor(
+    guard: ChatDraftTextGuard,
+    text: String?,
+    attachments: List<SessionEditorAttachment>,
+  ) {
+    synchronized(lock) {
+      val owner = textDrafts.takeRestoreOwner(guard) ?: return
+      textDrafts[owner] = text.orEmpty()
+      // Rewind replaces the whole prompt, including images staged during the round trip.
+      val omitted = attachmentStore.replace(owner, attachments.toPendingAttachments())
+      val notice =
+        if (attachments.all { it.mimeType.startsWith("image/", ignoreCase = true) }) {
+          ChatComposerAttachmentNotice.Image
+        } else {
+          ChatComposerAttachmentNotice.Attachment
+        }
+      recordAttachmentOmissionLocked(owner, omitted, setOf(notice))
     }
   }
 
@@ -213,9 +247,7 @@ internal class ChatComposerStateStore(
   ): Int? =
     synchronized(lock) {
       if (mediaOwners.remove(mediaAuthorizationId) != owner) return@synchronized null
-      attachmentStore.add(owner, candidates).also { omitted ->
-        recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment)
-      }
+      addAttachments(owner, candidates)
     }
 
   fun removeAttachments(
@@ -240,14 +272,12 @@ internal class ChatComposerStateStore(
     importId: Long,
     candidates: List<PendingAttachment>,
     failedCount: Int,
+    unsupportedCount: Int = 0,
+    unreadableMetadataCount: Int = 0,
   ) {
     synchronized(lock) {
       attachmentStore.completeImport(importId, candidates)?.let { (owner, omitted) ->
-        recordAttachmentOmissionLocked(
-          owner,
-          omitted + failedCount.coerceAtLeast(0),
-          ChatComposerAttachmentNotice.Attachment,
-        )
+        recordImportOmissionsLocked(owner, omitted + failedCount, unsupportedCount, unreadableMetadataCount)
       }
     }
   }
@@ -256,15 +286,26 @@ internal class ChatComposerStateStore(
 
   fun clearAttachmentOmission(owner: ChatComposerOwner) = synchronized(lock) { attachmentNoticesState.value = attachmentNoticesState.value - owner }
 
-  fun reportImageOmission(
-    owner: ChatComposerOwner,
-    omitted: Int,
-  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Image) }
-
   fun reportAttachmentOmission(
     owner: ChatComposerOwner,
     omitted: Int,
-  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, ChatComposerAttachmentNotice.Attachment) }
+  ) = synchronized(lock) { recordAttachmentOmissionLocked(owner, omitted, setOf(ChatComposerAttachmentNotice.Attachment)) }
+
+  private fun recordImportOmissionsLocked(
+    owner: ChatComposerOwner,
+    omitted: Int,
+    unsupportedCount: Int,
+    unreadableMetadataCount: Int,
+  ) {
+    if (omitted <= 0) return
+    val reasons =
+      buildSet {
+        if (unsupportedCount > 0) add(ChatComposerAttachmentNotice.UnsupportedType)
+        if (unreadableMetadataCount > 0) add(ChatComposerAttachmentNotice.UnreadableMetadata)
+        if (omitted > unsupportedCount + unreadableMetadataCount) add(ChatComposerAttachmentNotice.Attachment)
+      }
+    recordAttachmentOmissionLocked(owner, omitted, reasons)
+  }
 
   /** Migrates every state surface and returns aliases owned by external queues. */
   fun resolveAliases(
@@ -277,9 +318,7 @@ internal class ChatComposerStateStore(
           shouldMigrateComposerDraft(source, to, mainSessionKey)
         }
       if (mediaSources.isNotEmpty()) {
-        for ((id, owner) in mediaOwners.toMap()) {
-          if (owner in mediaSources) mediaOwners[id] = to
-        }
+        mediaOwners.replaceAll { _, owner -> if (owner in mediaSources) to else owner }
       }
 
       val textSources = textDrafts.migrateMatching(to = to, mainSessionKey = mainSessionKey)
@@ -298,20 +337,14 @@ internal class ChatComposerStateStore(
       }
 
       val currentNotices = attachmentNoticesState.value
-      val sourceNotices = sources.mapNotNull(currentNotices::get)
       var nextNotices = currentNotices - sources
-      val nextNotice =
-        when {
-          attachmentMigration.omittedCount > 0 ||
-            currentNotices[to] == ChatComposerAttachmentNotice.Attachment ||
-            ChatComposerAttachmentNotice.Attachment in sourceNotices -> ChatComposerAttachmentNotice.Attachment
-
-          currentNotices[to] == ChatComposerAttachmentNotice.Image ||
-            ChatComposerAttachmentNotice.Image in sourceNotices -> ChatComposerAttachmentNotice.Image
-
-          else -> null
+      val reasons =
+        buildSet {
+          sources.forEach { addAll(currentNotices[it].orEmpty()) }
+          addAll(currentNotices[to].orEmpty())
+          if (attachmentMigration.omittedCount > 0) add(ChatComposerAttachmentNotice.Attachment)
         }
-      if (nextNotice != null) nextNotices += (to to nextNotice)
+      if (reasons.isNotEmpty()) nextNotices += (to to reasons)
       attachmentNoticesState.value = nextNotices
       sources
     }
@@ -343,15 +376,13 @@ internal class ChatComposerStateStore(
     }
   }
 
-  private fun hasSendGateLocked(owner: ChatComposerOwner): Boolean = owner in sendStatesState.value
-
   private fun finishActiveSendLocked(
-    owners: Set<ChatComposerOwner>,
+    owner: ChatComposerOwner,
     resolvedOwner: ChatComposerOwner,
     activeOperationId: String,
     pendingAdmissionId: String? = null,
   ) {
-    val sources = owners + resolvedOwner
+    val sources = setOf(owner, resolvedOwner)
     val merged = mergeSendStatesLocked(sources)
     val pendingAdmissionIds =
       pendingAdmissionId?.let { merged.pendingAdmissionIds + it } ?: merged.pendingAdmissionIds
@@ -384,11 +415,10 @@ internal class ChatComposerStateStore(
   private fun recordAttachmentOmissionLocked(
     owner: ChatComposerOwner,
     omitted: Int,
-    notice: ChatComposerAttachmentNotice,
+    reasons: Set<ChatComposerAttachmentNotice>,
   ) {
     if (omitted <= 0) return
-    val current = attachmentNoticesState.value[owner]
-    val resolved = if (current == ChatComposerAttachmentNotice.Attachment) current else notice
+    val resolved = attachmentNoticesState.value[owner].orEmpty() + reasons
     attachmentNoticesState.value = attachmentNoticesState.value + (owner to resolved)
   }
 

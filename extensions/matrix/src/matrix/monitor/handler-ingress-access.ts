@@ -1,6 +1,5 @@
 import type { ChannelBotLoopProtectionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-runtime";
-import { resolveMatrixThreadRootId } from "../relations.js";
 import { resolveMatrixMonitorAccessState } from "./access-state.js";
 import { resolveMatrixAllowBotsMode } from "./handler-helpers.js";
 import { loadMatrixReactionEvents, loadMatrixSendModule } from "./handler-runtime.js";
@@ -10,7 +9,6 @@ import type { MatrixLocationPayload } from "./location.js";
 import type { ReservedHistorySlot } from "./room-history.js";
 import { createRoomHistoryTracker } from "./room-history.js";
 import { resolveMatrixRoomConfig } from "./rooms.js";
-import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent, RoomMessageEventContent } from "./types.js";
 
 export type MatrixIngressAccessParams = {
@@ -19,7 +17,7 @@ export type MatrixIngressAccessParams = {
   isDirectMessage: boolean;
   locationPayload: MatrixLocationPayload | null;
   selfUserId: string;
-  reservedHistorySlot?: ReservedHistorySlot;
+  reservedHistorySlot?: ReservedHistorySlot & { threadId?: string };
 };
 
 export async function resolveMatrixIngressAccess(config: {
@@ -36,7 +34,6 @@ export async function resolveMatrixIngressAccess(config: {
     typeof createMatrixHandlerState
   >["resolveLiveAccountAllowlists"];
   roomHistoryTracker: ReturnType<typeof createRoomHistoryTracker>;
-  commitInboundEventIfClaimed: () => Promise<void>;
 }) {
   const {
     handler,
@@ -50,7 +47,6 @@ export async function resolveMatrixIngressAccess(config: {
     shouldSendPairingReply,
     resolveLiveAccountAllowlists,
     roomHistoryTracker,
-    commitInboundEventIfClaimed,
   } = config;
   const {
     core,
@@ -62,8 +58,6 @@ export async function resolveMatrixIngressAccess(config: {
     groupPolicy,
     dmEnabled,
     dmPolicy,
-    dmThreadReplies,
-    threadReplies,
     roomsConfig,
     accountAllowBots,
     configuredBotUserIds,
@@ -77,31 +71,18 @@ export async function resolveMatrixIngressAccess(config: {
   const isRoom = !isDirectMessage;
   const { audioPreflightMode, locationPayload, reservedHistorySlot, selfUserId } = paramsLocal;
   const messageId = event.event_id ?? "";
-  const threadRootId = resolveMatrixThreadRootId(content);
-  const thread = resolveMatrixThreadRouting({
-    isDirectMessage,
-    threadReplies,
-    dmThreadReplies,
-    messageId,
-    threadRootId,
-  });
-  const historyThreadId = threadRootId ? thread.threadId : undefined;
   let reservedHistorySlotConsumed = false;
   const discardReservedHistorySlot = () => {
     if (reservedHistorySlot && !reservedHistorySlotConsumed) {
-      roomHistoryTracker.discardPending(roomId, reservedHistorySlot, historyThreadId);
+      roomHistoryTracker.discardPending(roomId, reservedHistorySlot, reservedHistorySlot.threadId);
       reservedHistorySlotConsumed = true;
     }
   };
   const markReservedHistorySlotConsumed = () => {
     reservedHistorySlotConsumed = true;
   };
-  const commitInboundEventIfClaimedAndDiscardReserved = async () => {
-    discardReservedHistorySlot();
-    await commitInboundEventIfClaimed();
-  };
   if (isRoom && groupPolicy === "disabled") {
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
 
@@ -132,7 +113,7 @@ export async function resolveMatrixIngressAccess(config: {
     logVerboseMessage(
       `matrix: drop configured bot sender=${senderId} (allowBots=false${isDirectMessage ? "" : `, ${roomMatchMeta}`})`,
     );
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
   const botLoopProtection: ChannelBotLoopProtectionFacts | undefined =
@@ -154,18 +135,18 @@ export async function resolveMatrixIngressAccess(config: {
 
   if (isRoom && roomConfig && !roomConfigInfo?.allowed) {
     logVerboseMessage(`matrix: room disabled room=${roomId} (${roomMatchMeta})`);
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
   if (isRoom && groupPolicy === "allowlist") {
     if (!roomConfigInfo?.allowlistConfigured) {
       logVerboseMessage(`matrix: drop room message (no allowlist, ${roomMatchMeta})`);
-      await commitInboundEventIfClaimedAndDiscardReserved();
+      discardReservedHistorySlot();
       return undefined;
     }
     if (!roomConfig) {
       logVerboseMessage(`matrix: drop room message (not in allowlist, ${roomMatchMeta})`);
-      await commitInboundEventIfClaimedAndDiscardReserved();
+      discardReservedHistorySlot();
       return undefined;
     }
   }
@@ -175,15 +156,15 @@ export async function resolveMatrixIngressAccess(config: {
     senderNamePromise ??= getMemberDisplayName(roomId, senderId).catch(() => senderId);
     return await senderNamePromise;
   };
-  const storeAllowFrom =
-    isDirectMessage && dmPolicy !== "allowlist" && dmPolicy !== "open"
-      ? await readStoreAllowFrom()
-      : [];
+  if (isDirectMessage && (!dmEnabled || dmPolicy === "disabled")) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
   const roomUsers = roomConfig?.users ?? [];
   const { liveCfg, liveDmAllowFrom, liveGroupAllowFrom } = await resolveLiveAccountAllowlists();
   const accessState = await resolveMatrixMonitorAccessState({
     allowFrom: liveDmAllowFrom,
-    storeAllowFrom,
+    readStoreAllowFrom,
     dmPolicy,
     groupPolicy,
     groupAllowFrom: liveGroupAllowFrom,
@@ -198,10 +179,6 @@ export async function resolveMatrixIngressAccess(config: {
   const ingressDecision = messageIngress.ingress;
 
   if (isDirectMessage) {
-    if (!dmEnabled || dmPolicy === "disabled") {
-      await commitInboundEventIfClaimedAndDiscardReserved();
-      return undefined;
-    }
     const senderReason = messageIngress.senderAccess.reasonCode;
     if (ingressDecision.decision !== "allow") {
       if (ingressDecision.admission === "pairing-required") {
@@ -212,6 +189,13 @@ export async function resolveMatrixIngressAccess(config: {
           accountId,
           meta: { name: senderName },
         });
+        if (!code) {
+          logVerboseMessage(
+            `matrix pairing request ignored sender=${senderId} (pending limit reached)`,
+          );
+          discardReservedHistorySlot();
+          return undefined;
+        }
         if (shouldSendPairingReply(senderId, created)) {
           const pairingReply = core.channel.pairing.buildPairingReply({
             channel: "matrix",
@@ -236,22 +220,21 @@ export async function resolveMatrixIngressAccess(config: {
                 accountId,
               },
             );
-            await commitInboundEventIfClaimed();
           } catch (err) {
             logVerboseMessage(`matrix pairing reply failed for ${senderId}: ${String(err)}`);
             discardReservedHistorySlot();
-            return undefined;
+            throw err;
           }
         } else {
           logVerboseMessage(`matrix pairing reminder suppressed sender=${senderId} (cooldown)`);
-          await commitInboundEventIfClaimedAndDiscardReserved();
+          discardReservedHistorySlot();
         }
       }
       if (isReactionEvent || dmPolicy !== "pairing") {
         logVerboseMessage(
           `matrix: blocked ${isReactionEvent ? "reaction" : "dm"} sender ${senderId} (dmPolicy=${dmPolicy}, reason=${senderReason})`,
         );
-        await commitInboundEventIfClaimedAndDiscardReserved();
+        discardReservedHistorySlot();
       }
       return undefined;
     }
@@ -261,7 +244,7 @@ export async function resolveMatrixIngressAccess(config: {
     logVerboseMessage(
       `matrix: blocked sender ${senderId} (ingress=${ingressDecision.reasonCode}, ${roomMatchMeta})`,
     );
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
   if (isRoom) {
@@ -284,7 +267,7 @@ export async function resolveMatrixIngressAccess(config: {
       isDirectMessage,
       logVerboseMessage,
     });
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
 
@@ -298,12 +281,8 @@ export async function resolveMatrixIngressAccess(config: {
     isRoom,
     locationPayload,
     reservedHistorySlot,
-    threadRootId,
-    thread,
-    historyThreadId,
     discardReservedHistorySlot,
     markReservedHistorySlotConsumed,
-    commitInboundEventIfClaimedAndDiscardReserved,
     roomConfig,
     allowBotsMode,
     isConfiguredBotSender,

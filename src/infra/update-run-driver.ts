@@ -1,11 +1,27 @@
 import { hostname } from "node:os";
+import type { z } from "zod";
 import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { captureNamespacedStateLeaseProcessOwner } from "./state-lease-process-owner.js";
+import {
+  RecordedUpdateRunDriverSchema,
+  type RecordedUpdateRunDriver,
+  type UpdateRunDriverSchema,
+} from "./update-run-driver-schema.js";
 
-export type UpdateRunDriver = {
-  host: string;
-  pid: number;
-  startIdentity: string;
-};
+export type { RecordedUpdateRunDriver } from "./update-run-driver-schema.js";
+export { toUpdateRunDriver } from "./update-run-record.js";
+export type UpdateRunDriver = z.infer<typeof UpdateRunDriverSchema>;
+
+export function readRecordedUpdateRunDriver(): RecordedUpdateRunDriver | undefined {
+  const driver = readUpdateRunDriver();
+  if (!driver || (process.platform !== "linux" && process.platform !== "darwin")) {
+    return driver;
+  }
+  const namespace = RecordedUpdateRunDriverSchema.shape.namespace.safeParse(
+    captureNamespacedStateLeaseProcessOwner().namespace,
+  );
+  return { ...driver, namespace: namespace.data ?? null };
+}
 
 export function sameUpdateRunDriver(left: UpdateRunDriver, right: UpdateRunDriver): boolean {
   return (
@@ -13,9 +29,12 @@ export function sameUpdateRunDriver(left: UpdateRunDriver, right: UpdateRunDrive
   );
 }
 
-export function readUpdateRunDriver(): UpdateRunDriver | undefined {
+export function readUpdateRunDriver(pid = process.pid): UpdateRunDriver | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return undefined;
+  }
   const host = hostname();
-  const startedAt = getFileLockProcessStartTime(process.pid);
+  const startedAt = getFileLockProcessStartTime(pid);
   if (
     !host ||
     host.length > 255 ||
@@ -25,11 +44,10 @@ export function readUpdateRunDriver(): UpdateRunDriver | undefined {
   ) {
     return undefined;
   }
-  return { host, pid: process.pid, startIdentity: String(startedAt) };
+  return { host, pid, startIdentity: String(startedAt) };
 }
 
 export function inspectUpdateRunDriver(driver: UpdateRunDriver): "alive" | "dead" | "unknown" {
-  // A PID on another host says nothing about this driver's lifetime.
   if (driver.host !== hostname()) {
     return "unknown";
   }
@@ -40,7 +58,5 @@ export function inspectUpdateRunDriver(driver: UpdateRunDriver): "alive" | "dead
   if (startedAt === null) {
     return "unknown";
   }
-  // A reused PID proves the recorded driver exited. An identical identity after
-  // a reboot remains conservatively live; identity coincidence never revokes it.
   return String(startedAt) === driver.startIdentity ? "alive" : "dead";
 }

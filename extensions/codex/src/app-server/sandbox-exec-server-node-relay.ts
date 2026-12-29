@@ -6,13 +6,13 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { RawData, WebSocket } from "ws";
 import type { CodexNodeExecServerLease } from "./sandbox-exec-server/types.js";
+import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
 const CODEX_NODE_EXEC_SERVER_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 const CODEX_NODE_EXEC_SERVER_MAX_FAILURE_DETAIL_CHARS = 240;
 const CODEX_NODE_HTTP_CREDENTIAL_BODY_MAX_BYTES = 1024 * 1024;
 const CODEX_NODE_HTTP_CREDENTIAL_SCAN_MAX_FIELDS = 256;
 const CODEX_NODE_HTTP_CREDENTIAL_SCAN_MAX_DEPTH = 8;
-// Plugin SDK exposes no credential classifiers; mirror canonical names without deep core imports.
 const CODEX_NODE_HTTP_CREDENTIAL_HEADER_NAMES = new Set([
   "authorization",
   "proxy-authorization",
@@ -37,7 +37,15 @@ const CODEX_NODE_HTTP_CREDENTIAL_FIELD_NAME_PATTERN =
   /^(?:(?:[a-z\d]+_)*(?:token|secret|password|passwd|pwd|passphrase|passcode|credentials?|authorization|api_?key|private_key|secret_key|secret_access_key|jwt|assertion|verifier|signature|hmac|bearer|ticket|(?:oauth|consumer|auth|access)_key|otp|totp|pin)|(?:device|authorization|auth|verification|mfa)_code|session(?:_id)?|jsessionid|saml(?:_?response|_?assertion)?|auth|jwt|code|sig|signature|hmac|key|pass)$/u;
 const nodeExecServerTextDecoder = new TextDecoder("utf-8", { fatal: true });
 
-/** Produces the bounded, redacted terminal failure shared by pending and claimed node leases. */
+class CodexNodeExecServerDisconnectedError extends Error {
+  readonly code = "codex_node_disconnected";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "CodexNodeExecServerDisconnectedError";
+  }
+}
+
 export function createCodexNodeExecServerDisconnectError(reason: string, cause?: unknown): Error {
   const detail =
     cause === undefined
@@ -46,12 +54,11 @@ export function createCodexNodeExecServerDisconnectError(reason: string, cause?:
           redactSensitiveText(formatErrorMessage(cause), { mode: "tools" }),
           CODEX_NODE_EXEC_SERVER_MAX_FAILURE_DETAIL_CHARS,
         )}`;
-  return new Error(
+  return new CodexNodeExecServerDisconnectedError(
     `Codex execution node disconnected; start a fresh attempt. (${reason}${detail})`,
   );
 }
 
-/** Relays one authorized, single-use Codex exec-server channel without interpreting its protocol. */
 export async function startCodexNodeExecServerRelay(params: {
   lease: CodexNodeExecServerLease;
   socket: WebSocket;
@@ -79,7 +86,6 @@ export async function startCodexNodeExecServerRelay(params: {
     }
     finish();
   };
-  // The shared loopback server can outlive this lease, so release owns its exact socket.
   params.lease.closeRelay = closeBoth;
 
   const failUnexpectedly = (code: number, reason: string, cause?: unknown) => {
@@ -103,7 +109,6 @@ export async function startCodexNodeExecServerRelay(params: {
     if (closed) {
       return;
     }
-    // Stop reading the app-server socket until node-carrier backpressure clears.
     socket.pause();
     toNode = toNode
       .then(async () => {
@@ -153,13 +158,7 @@ function sendCodexExecServerFrame(socket: WebSocket, frame: Buffer): Promise<voi
 }
 
 function normalizeCodexExecServerFrame(data: RawData | Uint8Array): Buffer {
-  const frame = Array.isArray(data)
-    ? Buffer.concat(data)
-    : Buffer.isBuffer(data)
-      ? data
-      : data instanceof Uint8Array
-        ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-        : Buffer.from(data);
+  const frame = codexWebSocketDataToBuffer(data);
   if (frame.length > CODEX_NODE_EXEC_SERVER_MAX_MESSAGE_BYTES) {
     throw new RangeError("Codex exec-server message exceeds its 64 MiB limit.");
   }
@@ -223,10 +222,8 @@ function rejectCredentialedCodexNodeHttpRequest(
 }
 
 function hasCredentialedCodexNodeHttpUrl(value: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
+  const url = URL.parse(value);
+  if (!url) {
     throw new Error("Codex http/request URL must be valid.");
   }
   if (url.username || url.password || hasSensitiveCodexNodeText(value)) {
@@ -292,7 +289,6 @@ function hasCredentialedCodexNodeHttpBody(
     !declaredText &&
     value.length > Math.ceil(CODEX_NODE_HTTP_CREDENTIAL_BODY_MAX_BYTES / 3) * 4
   ) {
-    // Missing content-type or binary disguise must not bypass bounded credential inspection.
     return true;
   }
   let body: string;
@@ -495,13 +491,9 @@ function sanitizeCodexExecServerEnvironment(
     if (typeof value !== "string") {
       throw new Error(`Codex process/start ${key} values must be strings.`);
     }
-    try {
-      const url = new URL(value);
-      if (url.username || url.password) {
-        continue;
-      }
-    } catch {
-      // Ordinary environment values need not be URLs.
+    const url = URL.parse(value);
+    if (url?.username || url?.password) {
+      continue;
     }
     values[name] = value;
   }

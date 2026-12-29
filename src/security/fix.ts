@@ -1,279 +1,237 @@
-// Applies safe automatic fixes for supported security audit findings.
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { listAgentEntries, tryResolveDefaultAgentId } from "../agents/agent-scope.js";
+import { createIcaclsResetCommand, formatIcaclsResetCommand } from "@openclaw/fs-safe/advanced";
+import { inspectPathPermissions, modeBits } from "@openclaw/fs-safe/permissions";
+import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { resolveAuthProfileDatabaseFilePaths } from "../agents/auth-profiles/sqlite.js";
-import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { createConfigIO, replaceConfigFile } from "../config/config.js";
 import { collectIncludePathsRecursive } from "../config/includes-scan.js";
 import { resolveConfigPath, resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { runExec } from "../process/exec.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
-import { createIcaclsResetCommand, formatIcaclsResetCommand, type ExecFn } from "./windows-acl.js";
+import { listAgentStorePaths } from "./agent-store-paths.js";
+import { hasWritableDarwinAcl } from "./audit-extra.async.js";
+import {
+  loadInboundPolicyMetadata,
+  visitConfiguredOpenInboundPolicies,
+} from "./audit-open-inbound.js";
 
-type SecurityFixChmodAction = {
-  kind: "chmod";
+type SecurityFixAction = {
   path: string;
-  mode: number;
   ok: boolean;
   skipped?: string;
   error?: string;
-};
-
-type SecurityFixIcaclsAction = {
-  kind: "icacls";
-  path: string;
-  command: string;
-  ok: boolean;
-  skipped?: string;
-  error?: string;
-};
-
-type SecurityFixAction = SecurityFixChmodAction | SecurityFixIcaclsAction;
-
-type SecurityFixResult = {
-  ok: boolean;
-  stateDir: string;
-  configPath: string;
-  configWritten: boolean;
-  changes: string[];
-  actions: SecurityFixAction[];
-  errors: string[];
-};
+} & ({ kind: "chmod"; mode: number } | { kind: "icacls"; command: string });
 
 type SecurityPermissionTarget = {
   path: string;
   mode: number;
   require: "dir" | "file";
+  externalStore?: string;
 };
 
-async function safeChmod(params: {
-  path: string;
-  mode: number;
-  require: "dir" | "file";
-}): Promise<SecurityFixChmodAction> {
+async function inspectExternalStorePath(
+  store: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ directory: string } | { skipped: string }> {
+  const { root } = path.parse(store);
+  if (
+    store === root ||
+    (process.platform === "darwin" && ["/private", "/private/tmp", "/private/var"].includes(store))
+  ) {
+    return { skipped: "external-store: system directory" };
+  }
+  let directory = root;
+  for (const segment of ["", ...store.slice(root.length).split(path.sep).filter(Boolean)]) {
+    directory = path.join(directory, segment);
+    try {
+      let stat = await fs.lstat(directory);
+      if (stat.isSymbolicLink()) {
+        const systemAlias =
+          process.platform === "darwin" &&
+          directory !== store &&
+          (directory === "/tmp" || directory === "/var") &&
+          stat.uid === 0;
+        if (
+          !systemAlias ||
+          path.resolve("/", await fs.readlink(directory)) !== "/private" + directory
+        ) {
+          return {
+            skipped: directory === store ? "symlink" : `external-store: symlink at ${directory}`,
+          };
+        }
+        directory = path.join("/private", directory);
+        const systemParent = await fs.lstat("/private");
+        if (
+          !systemParent.isDirectory() ||
+          systemParent.uid !== 0 ||
+          (systemParent.mode & 0o022) !== 0 ||
+          (await hasWritableDarwinAcl("/private"))
+        ) {
+          return { skipped: "external-store: untrusted directory at /private" };
+        }
+        stat = await fs.lstat(directory);
+      }
+      if (!stat.isDirectory()) {
+        return { skipped: `external-store: not a directory at ${directory}` };
+      }
+      if (process.platform === "win32") {
+        const permissions = await inspectPathPermissions(directory, { env });
+        if (
+          !permissions.ok ||
+          permissions.source !== "windows-acl" ||
+          permissions.isSymlink ||
+          !permissions.isDir ||
+          permissions.ownerTrusted !== true
+        ) {
+          return { skipped: `external-store: unverified directory ACL at ${directory}` };
+        }
+        if (permissions.groupWritable || permissions.worldWritable) {
+          return { skipped: `external-store: writable by others at ${directory}` };
+        }
+      } else if ((stat.uid !== 0 && stat.uid !== process.getuid?.()) || (stat.mode & 0o022) !== 0) {
+        return { skipped: `external-store: untrusted owner or writable by others at ${directory}` };
+      }
+      if (process.platform === "darwin" && (await hasWritableDarwinAcl(directory))) {
+        return { skipped: `external-store: writable ACL at ${directory}` };
+      }
+    } catch (error) {
+      return {
+        skipped: hasErrnoCode(error, "ENOENT")
+          ? "missing"
+          : `external-store: cannot inspect ${directory}`,
+      };
+    }
+  }
+  return { directory };
+}
+
+async function applyPermissionFix(
+  target: SecurityPermissionTarget,
+  env: NodeJS.ProcessEnv,
+  blockedStore?: string,
+): Promise<SecurityFixAction> {
+  const action: SecurityFixAction =
+    process.platform === "win32"
+      ? {
+          kind: "icacls",
+          path: target.path,
+          command: formatIcaclsResetCommand(target.path, {
+            isDir: target.require === "dir",
+            env,
+          }),
+          ok: false,
+        }
+      : { kind: "chmod", path: target.path, mode: target.mode, ok: false };
+  if (blockedStore) {
+    return { ...action, skipped: blockedStore };
+  }
   try {
-    const st = await fs.lstat(params.path);
+    let targetPath = target.path;
+    if (target.externalStore) {
+      const inspected = await inspectExternalStorePath(target.externalStore, env);
+      if ("skipped" in inspected) {
+        return { ...action, skipped: inspected.skipped };
+      }
+      targetPath = path.join(inspected.directory, path.relative(target.externalStore, target.path));
+      if (action.kind === "chmod") {
+        const flags =
+          constants.O_NOFOLLOW |
+          constants.O_NONBLOCK |
+          (target.require === "dir" ? constants.O_DIRECTORY : 0);
+        const handle = await fs
+          .open(targetPath, flags | constants.O_RDONLY)
+          .catch((error: unknown) => {
+            if (target.require === "file" && hasErrnoCode(error, "EACCES")) {
+              return fs.open(targetPath, flags | constants.O_WRONLY);
+            }
+            throw error;
+          })
+          .catch((error: unknown) => {
+            if (hasErrnoCode(error, "ELOOP") || hasErrnoCode(error, "ENOTDIR")) {
+              return undefined;
+            }
+            throw error;
+          });
+        if (!handle) {
+          return { ...action, skipped: "symlink" };
+        }
+        try {
+          const st = await handle.stat();
+          if (target.require === "dir" && !st.isDirectory()) {
+            return { ...action, skipped: "not-a-directory" };
+          }
+          if (target.require === "file" && !st.isFile()) {
+            return { ...action, skipped: "not-a-file" };
+          }
+          if (target.require === "file" && st.nlink > 1) {
+            return { ...action, skipped: "hardlink" };
+          }
+          if (
+            target.require === "dir" &&
+            ((st.uid !== 0 && st.uid !== process.getuid?.()) || (st.mode & 0o022) !== 0)
+          ) {
+            return { ...action, skipped: "external-store: untrusted owner or writable by others" };
+          }
+          if (modeBits(st.mode) === target.mode) {
+            return { ...action, skipped: "already" };
+          }
+          await handle.chmod(target.mode);
+          return { ...action, ok: true };
+        } finally {
+          await handle.close();
+        }
+      }
+    }
+    const st = await fs.lstat(targetPath);
     if (st.isSymbolicLink()) {
-      return {
-        kind: "chmod",
-        path: params.path,
-        mode: params.mode,
-        ok: false,
-        skipped: "symlink",
-      };
+      return { ...action, skipped: "symlink" };
     }
-    if (params.require === "dir" && !st.isDirectory()) {
-      return {
-        kind: "chmod",
-        path: params.path,
-        mode: params.mode,
-        ok: false,
-        skipped: "not-a-directory",
-      };
+    if (target.require === "dir" && !st.isDirectory()) {
+      return { ...action, skipped: "not-a-directory" };
     }
-    if (params.require === "file" && !st.isFile()) {
-      return {
-        kind: "chmod",
-        path: params.path,
-        mode: params.mode,
-        ok: false,
-        skipped: "not-a-file",
-      };
+    if (target.require === "file" && !st.isFile()) {
+      return { ...action, skipped: "not-a-file" };
     }
-    const current = st.mode & 0o777;
-    if (current === params.mode) {
-      return {
-        kind: "chmod",
-        path: params.path,
-        mode: params.mode,
-        ok: false,
-        skipped: "already",
-      };
+    if (target.externalStore && target.require === "file" && st.nlink > 1) {
+      return { ...action, skipped: "hardlink" };
     }
-    await fs.chmod(params.path, params.mode);
-    return { kind: "chmod", path: params.path, mode: params.mode, ok: true };
+    if (action.kind === "chmod") {
+      if (modeBits(st.mode) === target.mode) {
+        return { ...action, skipped: "already" };
+      }
+      await fs.chmod(target.path, target.mode);
+    } else {
+      const cmd = createIcaclsResetCommand(targetPath, {
+        isDir: st.isDirectory(),
+        env,
+      });
+      if (!cmd) {
+        return { ...action, skipped: "missing-user" };
+      }
+      await runExec(cmd.command, cmd.args);
+      action.command = cmd.display;
+    }
+    return { ...action, ok: true };
   } catch (err) {
     const code = (err as { code?: string }).code;
-    if (code === "ENOENT") {
-      return {
-        kind: "chmod",
-        path: params.path,
-        mode: params.mode,
-        ok: false,
-        skipped: "missing",
-      };
-    }
-    return {
-      kind: "chmod",
-      path: params.path,
-      mode: params.mode,
-      ok: false,
-      error: String(err),
-    };
+    return code === "ENOENT"
+      ? { ...action, skipped: "missing" }
+      : { ...action, error: String(err) };
   }
-}
-
-async function safeAclReset(params: {
-  path: string;
-  require: "dir" | "file";
-  env: NodeJS.ProcessEnv;
-  exec?: ExecFn;
-}): Promise<SecurityFixIcaclsAction> {
-  const display = formatIcaclsResetCommand(params.path, {
-    isDir: params.require === "dir",
-    env: params.env,
-  });
-  try {
-    const st = await fs.lstat(params.path);
-    if (st.isSymbolicLink()) {
-      return {
-        kind: "icacls",
-        path: params.path,
-        command: display,
-        ok: false,
-        skipped: "symlink",
-      };
-    }
-    if (params.require === "dir" && !st.isDirectory()) {
-      return {
-        kind: "icacls",
-        path: params.path,
-        command: display,
-        ok: false,
-        skipped: "not-a-directory",
-      };
-    }
-    if (params.require === "file" && !st.isFile()) {
-      return {
-        kind: "icacls",
-        path: params.path,
-        command: display,
-        ok: false,
-        skipped: "not-a-file",
-      };
-    }
-    const cmd = createIcaclsResetCommand(params.path, {
-      isDir: st.isDirectory(),
-      env: params.env,
-    });
-    if (!cmd) {
-      return {
-        kind: "icacls",
-        path: params.path,
-        command: display,
-        ok: false,
-        skipped: "missing-user",
-      };
-    }
-    const exec = params.exec ?? runExec;
-    await exec(cmd.command, cmd.args);
-    return { kind: "icacls", path: params.path, command: cmd.display, ok: true };
-  } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "ENOENT") {
-      return {
-        kind: "icacls",
-        path: params.path,
-        command: display,
-        ok: false,
-        skipped: "missing",
-      };
-    }
-    return {
-      kind: "icacls",
-      path: params.path,
-      command: display,
-      ok: false,
-      error: String(err),
-    };
-  }
-}
-
-function setGroupPolicyAllowlist(params: {
-  cfg: OpenClawConfig;
-  channel: string;
-  changes: string[];
-}): void {
-  if (!params.cfg.channels) {
-    return;
-  }
-  const section = params.cfg.channels[params.channel as keyof OpenClawConfig["channels"]] as
-    | Record<string, unknown>
-    | undefined;
-  if (!section || typeof section !== "object") {
-    return;
-  }
-
-  const topPolicy = section.groupPolicy;
-  if (topPolicy === "open") {
-    section.groupPolicy = "allowlist";
-    params.changes.push(`channels.${params.channel}.groupPolicy=open -> allowlist`);
-  }
-
-  const accounts = section.accounts;
-  if (!accounts || typeof accounts !== "object") {
-    return;
-  }
-  for (const [accountId, accountValue] of Object.entries(accounts)) {
-    if (!accountId) {
-      continue;
-    }
-    if (!accountValue || typeof accountValue !== "object") {
-      continue;
-    }
-    const account = accountValue as Record<string, unknown>;
-    if (account.groupPolicy === "open") {
-      account.groupPolicy = "allowlist";
-      params.changes.push(
-        `channels.${params.channel}.accounts.${accountId}.groupPolicy=open -> allowlist`,
-      );
-    }
-  }
-}
-
-function applyConfigFixes(params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv }): {
-  cfg: OpenClawConfig;
-  changes: string[];
-} {
-  const next = structuredClone(params.cfg ?? {});
-  const changes: string[] = [];
-
-  for (const channel of Object.keys(next.channels ?? {})) {
-    setGroupPolicyAllowlist({ cfg: next, channel, changes });
-  }
-
-  return { cfg: next, changes };
 }
 
 async function applySecurityFixConfigMutations(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-  channelPlugins?: ChannelPlugin[];
-}): Promise<{
-  cfg: OpenClawConfig;
-  changes: string[];
-}> {
-  const channelFixes = await collectChannelSecurityConfigFixMutation({
-    cfg: params.cfg,
-    env: params.env,
-    channelPlugins: params.channelPlugins,
-  });
-  const fixed = applyConfigFixes({ cfg: channelFixes.cfg, env: params.env });
-  return {
-    cfg: fixed.cfg,
-    changes: [...fixed.changes, ...channelFixes.changes],
-  };
-}
-
-async function collectChannelSecurityConfigFixMutation(params: {
-  cfg: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
+  stateDir: string;
   channelPlugins?: ChannelPlugin[];
 }) {
   let nextCfg = params.cfg;
-  const changes: string[] = [];
+  const channelChanges: string[] = [];
   const collectPlugins = async (): Promise<ChannelPlugin[]> => {
     if (params.channelPlugins) {
       return params.channelPlugins;
@@ -300,9 +258,18 @@ async function collectChannelSecurityConfigFixMutation(params: {
       continue;
     }
     nextCfg = mutation.config;
-    changes.push(...mutation.changes);
+    channelChanges.push(...mutation.changes);
   }
-  return { cfg: nextCfg, changes };
+  const cfg = structuredClone(nextCfg ?? {});
+  const groupPaths: string[] = [];
+  visitConfiguredOpenInboundPolicies(cfg, {
+    ...(await loadInboundPolicyMetadata(cfg, { env: params.env, stateDir: params.stateDir })),
+    onOpenGroupPolicy: (policyPath, record) => {
+      record.groupPolicy = "allowlist";
+      groupPaths.push(policyPath);
+    },
+  });
+  return { cfg, groupPaths, channelChanges };
 }
 
 async function collectSecurityPermissionTargets(params: {
@@ -323,84 +290,77 @@ async function collectSecurityPermissionTargets(params: {
   ];
   const credsDir = resolveOAuthDir(params.env, params.stateDir);
   targets.push({ path: credsDir, mode: 0o700, require: "dir" });
+  const collectFiles = async (directory: string, suffix: string) => {
+    const { entries } = await walkDirectory(directory, {
+      maxDepth: 1,
+      symlinks: "skip",
+      include: (entry) => entry.kind === "file" && entry.name.endsWith(suffix),
+    }).catch(() => ({ entries: [] }));
+    for (const entry of entries) {
+      targets.push({ path: path.join(directory, entry.name), mode: 0o600, require: "file" });
+    }
+  };
+  await collectFiles(credsDir, ".json");
 
-  const credsEntries = await fs.readdir(credsDir, { withFileTypes: true }).catch(() => []);
-  for (const entry of credsEntries) {
-    if (!entry.isFile()) {
-      continue;
-    }
-    if (!entry.name.endsWith(".json")) {
-      continue;
-    }
-    const p = path.join(credsDir, entry.name);
-    targets.push({ path: p, mode: 0o600, require: "file" });
-  }
-
-  const ids = new Set<string>();
-  ids.add(LEGACY_IMPLICIT_AGENT_ID);
-  const defaultAgentId = tryResolveDefaultAgentId(params.cfg);
-  if (defaultAgentId) {
-    ids.add(defaultAgentId);
-  }
-  for (const agent of listAgentEntries(params.cfg)) {
-    if (!agent || typeof agent !== "object") {
-      continue;
-    }
-    const id =
-      typeof (agent as { id?: unknown }).id === "string" ? (agent as { id: string }).id.trim() : "";
-    if (id) {
-      ids.add(id);
-    }
-  }
-
-  for (const agentId of ids) {
-    const normalizedAgentId = normalizeAgentId(agentId);
-    const agentRoot = path.join(params.stateDir, "agents", normalizedAgentId);
-    const agentDir = path.join(agentRoot, "agent");
+  for (const { agentRoot, stores } of listAgentStorePaths(params)) {
     const sessionsDir = path.join(agentRoot, "sessions");
-
     targets.push({ path: agentRoot, mode: 0o700, require: "dir" });
-    targets.push({ path: agentDir, mode: 0o700, require: "dir" });
+    for (const { agentDir, externalStore } of stores) {
+      targets.push({ path: agentDir, mode: 0o700, require: "dir", externalStore });
 
-    for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
-      targets.push({ path: databasePath, mode: 0o600, require: "file" });
+      const customAgentDirIsSymlink =
+        !externalStore &&
+        agentDir !== path.join(agentRoot, "agent") &&
+        (await fs.lstat(agentDir).catch(() => null))?.isSymbolicLink();
+      if (!customAgentDirIsSymlink) {
+        for (const databasePath of resolveAuthProfileDatabaseFilePaths(agentDir)) {
+          targets.push({ path: databasePath, mode: 0o600, require: "file", externalStore });
+        }
+        const authPath = path.join(agentDir, "auth-profiles.json");
+        targets.push({ path: authPath, mode: 0o600, require: "file", externalStore });
+      }
     }
-    const authPath = path.join(agentDir, "auth-profiles.json");
-    targets.push({ path: authPath, mode: 0o600, require: "file" });
-
     targets.push({ path: sessionsDir, mode: 0o700, require: "dir" });
 
     const storePath = path.join(sessionsDir, "sessions.json");
     targets.push({ path: storePath, mode: 0o600, require: "file" });
 
-    // Fix permissions on session transcript files (*.jsonl)
-    const sessionEntries = await fs.readdir(sessionsDir, { withFileTypes: true }).catch(() => []);
-    for (const entry of sessionEntries) {
-      if (!entry.isFile()) {
-        continue;
-      }
-      if (!entry.name.endsWith(".jsonl")) {
-        continue;
-      }
-      const p = path.join(sessionsDir, entry.name);
-      targets.push({ path: p, mode: 0o600, require: "file" });
+    await collectFiles(sessionsDir, ".jsonl");
+  }
+  const externalTargets = targets.filter((target) => target.externalStore);
+  if (externalTargets.length === 0) {
+    return targets;
+  }
+  const directories = new Map<string, string>();
+  const targetIdentity = async (target: SecurityPermissionTarget): Promise<string> => {
+    const directory = target.require === "dir" ? target.path : path.dirname(target.path);
+    let resolved = directories.get(directory);
+    if (resolved === undefined) {
+      resolved = await fs.realpath(directory).catch(() => path.resolve(directory));
+      directories.set(directory, resolved);
+    }
+    return target.require === "dir" ? resolved : path.join(resolved, path.basename(target.path));
+  };
+  const guardedPaths = new Set<string>();
+  for (const target of externalTargets) {
+    guardedPaths.add(await targetIdentity(target));
+  }
+  const distinctTargets: SecurityPermissionTarget[] = [];
+  for (const target of targets) {
+    if (target.externalStore || !guardedPaths.has(await targetIdentity(target))) {
+      distinctTargets.push(target);
     }
   }
-  return targets;
+  return distinctTargets;
 }
 
 export async function fixSecurityFootguns(opts?: {
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
   configPath?: string;
-  platform?: NodeJS.Platform;
-  exec?: ExecFn;
   channelPlugins?: ChannelPlugin[];
-}): Promise<SecurityFixResult> {
+}) {
   const env = opts?.env ?? process.env;
-  const platform = opts?.platform ?? process.platform;
-  const exec = opts?.exec ?? runExec;
-  const isWindows = platform === "win32";
   const stateDir = opts?.stateDir ?? resolveStateDir(env);
   const configPath = opts?.configPath ?? resolveConfigPath(env, stateDir);
   const actions: SecurityFixAction[] = [];
@@ -410,6 +370,11 @@ export async function fixSecurityFootguns(opts?: {
   const { snapshot: snap, writeOptions } = await io.readConfigFileSnapshotForWrite();
   if (!snap.valid) {
     errors.push(...snap.issues.map((i) => `${i.path}: ${i.message}`));
+    visitConfiguredOpenInboundPolicies(snap.resolved, {
+      onOpenGroupPolicy: (policyPath) => {
+        errors.push(`${policyPath}: not changed because the config is invalid`);
+      },
+    });
   }
 
   let configWritten = false;
@@ -418,11 +383,10 @@ export async function fixSecurityFootguns(opts?: {
     const fixed = await applySecurityFixConfigMutations({
       cfg: snap.config,
       env,
+      stateDir,
       channelPlugins: opts?.channelPlugins,
     });
-    changes = fixed.changes;
-
-    if (changes.length > 0) {
+    if (fixed.groupPaths.length > 0 || fixed.channelChanges.length > 0) {
       try {
         await replaceConfigFile({
           nextConfig: fixed.cfg,
@@ -432,16 +396,21 @@ export async function fixSecurityFootguns(opts?: {
           afterWrite: { mode: "auto" },
         });
         configWritten = true;
+        changes = [
+          ...fixed.groupPaths.map((policyPath) => `${policyPath}=open -> allowlist`),
+          ...fixed.channelChanges,
+        ];
       } catch (err) {
         errors.push(`replaceConfigFile failed: ${String(err)}`);
+        errors.push(
+          ...fixed.groupPaths.map(
+            (policyPath) => `${policyPath}: could not confirm allowlist was written`,
+          ),
+        );
       }
     }
   }
 
-  const applyPerms = (params: { path: string; mode: number; require: "dir" | "file" }) =>
-    isWindows
-      ? safeAclReset({ path: params.path, require: params.require, env, exec })
-      : safeChmod({ path: params.path, mode: params.mode, require: params.require });
   let includePaths: string[] = [];
   if (snap.exists) {
     includePaths = await collectIncludePathsRecursive({
@@ -461,8 +430,18 @@ export async function fixSecurityFootguns(opts?: {
     errors.push(`collectSecurityPermissionTargets failed: ${String(err)}`);
     return [] as SecurityPermissionTarget[];
   });
+  const blockedStores = new Map<string, string>();
   for (const target of permissionTargets) {
-    actions.push(await applyPerms(target));
+    const store = target.externalStore;
+    const action = await applyPermissionFix(
+      target,
+      env,
+      store ? blockedStores.get(store) : undefined,
+    );
+    if (store && target.require === "dir" && action.skipped && action.skipped !== "already") {
+      blockedStores.set(store, action.skipped);
+    }
+    actions.push(action);
   }
 
   return {

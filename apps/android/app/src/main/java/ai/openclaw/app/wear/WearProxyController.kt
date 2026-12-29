@@ -1,18 +1,29 @@
 package ai.openclaw.app.wear
 
+import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.parseGatewayModelCatalog
+import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
-import ai.openclaw.app.ui.chat.providerQualifiedRef
+import ai.openclaw.app.takeCodePoints
+import ai.openclaw.app.takeUtf8Bytes
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
+import ai.openclaw.wear.shared.WearReplyText
+import ai.openclaw.wear.shared.WearReplyTextPage
+import ai.openclaw.wear.shared.WearReplyTextStatus
 import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -22,28 +33,27 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
+import kotlin.time.TimeSource
 
 internal class WearProxyGatewayException(
   val code: String,
   override val message: String,
 ) : IllegalStateException(message)
 
-internal data class WearProxyAgent(
-  val id: String,
-  val name: String?,
-  val emoji: String?,
-)
-
 internal class WearProxyController(
-  private val requestGateway: suspend (method: String, params: JsonObject) -> JsonElement,
+  private val requestGateway: suspend (method: String, params: JsonObject, sendRoute: String?) -> JsonElement,
   private val isGatewayConnected: () -> Boolean,
   private val gatewayStatusText: () -> String,
+  private val gatewayRoute: String? = null,
+  private val gatewayProblemCode: () -> String? = { null },
   private val hasOperatorAdminScope: () -> Boolean = { false },
   private val supportsSessionModelCatalog: () -> Boolean = { false },
   private val activeAgentId: () -> String? = { null },
   private val activeSessionKey: () -> String? = { null },
+  private val activeReplySessionKey: () -> String? = activeSessionKey,
+  private val isProvisionalReplySession: (String) -> Boolean = { false },
   private val selectedModelRef: () -> String? = { null },
-  private val agents: () -> List<WearProxyAgent> = { emptyList() },
+  private val agents: () -> List<GatewayAgentSummary> = { emptyList() },
   private val selectGatewayAgent: suspend (agentId: String) -> Boolean = { false },
   private val selectSessionModel: suspend (sessionKey: String, modelRef: String) -> Boolean = { _, _ -> false },
   private val connectGateway: suspend () -> Unit = {},
@@ -53,6 +63,8 @@ internal class WearProxyController(
   },
   private val startRealtimeTalk:
     suspend (nodeId: String, sessionKey: String, attemptId: String, language: String?, attemptScopedAudio: Boolean) -> WearRealtimeTalkSnapshot? = { _, _, _, _, _ -> null },
+  private val readChatReply: suspend (String, String, String, Int, String?) -> WearReplyTextPage = { _, _, _, _, _ -> WearReplyTextPage(WearReplyTextStatus.Unsupported) },
+  private val readTalkReply: (String, String, String, String, Int, String?) -> WearReplyTextPage = { _, _, _, _, _, _ -> WearReplyTextPage(WearReplyTextStatus.Unavailable) },
   private val stopRealtimeTalk: suspend (nodeId: String, attemptId: String) -> WearRealtimeTalkSnapshot? = { _, _ -> null },
 ) {
   suspend fun handle(
@@ -69,8 +81,9 @@ internal class WearProxyController(
           WearRpcMethod.AgentsSelect -> selectAgent(request.params)
           WearRpcMethod.ModelsList -> listModels(request.params)
           WearRpcMethod.ModelsSelect -> selectModel(request.params)
-          WearRpcMethod.GatewayConnect -> gatewayConnect(request.params)
-          WearRpcMethod.GatewayDisconnect -> gatewayDisconnect(request.params)
+          WearRpcMethod.GatewayConnect -> setGatewayEnabled(request.params, enabled = true)
+          WearRpcMethod.GatewayDisconnect -> setGatewayEnabled(request.params, enabled = false)
+          WearRpcMethod.ReplyText -> replyText(sourceNodeId, request.params)
           WearRpcMethod.ChatHistory -> chatHistory(request.params)
           WearRpcMethod.ChatSend -> sendChat(request.params)
           WearRpcMethod.ChatAbort -> abortChat(request.params)
@@ -87,6 +100,26 @@ internal class WearProxyController(
     } catch (_: Throwable) {
       failure(request.requestId, code = "unavailable", message = "Phone gateway request failed")
     }
+
+  private suspend fun replyText(
+    sourceNodeId: String,
+    params: JsonObject,
+  ): JsonElement {
+    if (sourceNodeId.isBlank()) throw WearProxyInvalidRequest("Missing Watch node")
+    params.requireOnly("source", "sessionKey", "agentId", "entryId", "attemptId", "offset", "revision")
+    val source = params.stringParam("source", 8)
+    val session = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
+    val entry = params.stringParam("entryId", 512)
+    val offset = params.intParam("offset", 0, 0..WearReplyText.MAX_TEXT_LENGTH)
+    val revision = params.optionalStringParam("revision", 64)
+    val page =
+      when (source) {
+        "chat" -> readChatReply(session, params.stringParam("agentId", MAX_AGENT_ID_CHARS), entry, offset, revision)
+        "talk" -> readTalkReply(sourceNodeId, session, params.stringParam("attemptId", MAX_ATTEMPT_ID_CHARS), entry, offset, revision)
+        else -> throw WearProxyInvalidRequest("Invalid reply source")
+      }
+    return WearReplyText.encode(page)
+  }
 
   private suspend fun agentPulse(params: JsonObject): JsonObject {
     params.requireOnly("sessionKey")
@@ -130,9 +163,13 @@ internal class WearProxyController(
 
   private fun proxyStatus(params: JsonObject): JsonObject {
     params.requireOnly()
+    val connected = isGatewayConnected()
+    val status = gatewayStatusText()
     return buildJsonObject {
-      put("connected", isGatewayConnected())
-      put("status", gatewayStatusText().takeCodePoints(MAX_STATUS_CHARS))
+      put("connected", connected)
+      gatewayRoute?.let { put("gatewayRoute", it) }
+      put("status", status.takeCodePoints(MAX_STATUS_CHARS))
+      if (!connected) put("failure", wearConnectionFailure(gatewayProblemCode(), status).wireValue)
       put(
         "capabilities",
         buildJsonArray {
@@ -144,7 +181,21 @@ internal class WearProxyController(
                 WearProxyCapability.ModelCatalogSearch,
                 -> hasOperatorAdminScope() && supportsSessionModelCatalog()
 
-                else -> true
+                // Only a captured connection can keep the roster and the lookup on one Gateway.
+                WearProxyCapability.ScopedSessionSelectionLookup,
+                WearProxyCapability.NotificationSessionSelectionLookup,
+                -> gatewayRoute != null
+
+                WearProxyCapability.SessionSelectionLookup -> false
+
+                WearProxyCapability.ReplyText,
+                WearProxyCapability.ChatHistoryInputReceipt,
+                WearProxyCapability.AgentControls,
+                WearProxyCapability.GatewayControls,
+                WearProxyCapability.SessionSearchPagination,
+                WearProxyCapability.AgentPulse,
+                WearProxyCapability.AttemptScopedRealtimeAudio,
+                -> true
               }
             }.forEach { capability -> add(JsonPrimitive(capability.wireValue)) }
         },
@@ -170,27 +221,21 @@ internal class WearProxyController(
       .firstOrNull { (id) -> id == selected }
       ?.takeIf { selectedAgent -> boundedAgents.none { (id) -> id == selectedAgent.first } }
       ?.let { selectedAgent ->
-        if (boundedAgents.size == MAX_AGENT_COUNT) {
-          boundedAgents[boundedAgents.lastIndex] = selectedAgent
-        } else {
-          boundedAgents += selectedAgent
-        }
+        boundedAgents[boundedAgents.lastIndex] = selectedAgent
       }
     return buildJsonObject {
       put(
         "agents",
-        buildJsonArray {
-          boundedAgents.forEach { (id, agent) ->
-            add(
-              buildJsonObject {
-                put("id", id.takeCodePoints(MAX_AGENT_ID_CHARS))
-                agent.name?.takeIf(String::isNotBlank)?.let { put("name", it.takeCodePoints(MAX_AGENT_NAME_CHARS)) }
-                agent.emoji?.takeIf(String::isNotBlank)?.let { put("emoji", it.takeCodePoints(MAX_AGENT_EMOJI_CHARS)) }
-                put("selected", id == selected)
-              },
-            )
-          }
-        },
+        JsonArray(
+          boundedAgents.map { (id, agent) ->
+            buildJsonObject {
+              put("id", id.takeCodePoints(MAX_AGENT_ID_CHARS))
+              agent.name?.takeIf(String::isNotBlank)?.let { put("name", it.takeCodePoints(MAX_AGENT_NAME_CHARS)) }
+              agent.emoji?.takeIf(String::isNotBlank)?.let { put("emoji", it.takeCodePoints(MAX_AGENT_EMOJI_CHARS)) }
+              put("selected", id == selected)
+            }
+          },
+        ),
       )
     }
   }
@@ -219,18 +264,15 @@ internal class WearProxyController(
     }
     val catalog =
       parseGatewayModelCatalog(
-        requestGateway(
-          "models.list",
-          buildJsonObject {
-            put("sessionKey", sessionKey)
-            put("view", "configured")
-            put("includeDetails", true)
-          },
-        ).asObject("models.list"),
+        requestObject("models.list") {
+          put("sessionKey", sessionKey)
+          put("view", "configured")
+          put("includeDetails", true)
+        },
       )
     val availableModels =
       catalog.models
-        .filter { it.available != false }
+        .filter { it.manualSelectionAllowed != false && it.available != false }
         .mapNotNull { model -> canonicalModelRef(model.providerQualifiedRef())?.let { ref -> ref to model } }
         .distinctBy { (ref) -> ref }
     val matchingModels =
@@ -256,16 +298,14 @@ internal class WearProxyController(
       put("refreshFailed", catalog.refreshFailed)
       put(
         "models",
-        buildJsonArray {
-          boundedModels.forEach { (ref, model) ->
-            add(
-              buildJsonObject {
-                put("ref", ref)
-                put("name", model.name.takeCodePoints(MAX_MODEL_NAME_CHARS))
-              },
-            )
-          }
-        },
+        JsonArray(
+          boundedModels.map { (ref, model) ->
+            buildJsonObject {
+              put("ref", ref)
+              put("name", model.name.takeCodePoints(MAX_MODEL_NAME_CHARS))
+            }
+          },
+        ),
       )
     }
   }
@@ -290,68 +330,103 @@ internal class WearProxyController(
       ?.trim()
       ?.takeIf { ref -> ref.isNotEmpty() && ref.codePointCount() <= MAX_MODEL_REF_CHARS }
 
-  private suspend fun gatewayConnect(params: JsonObject): JsonObject {
+  private suspend fun setGatewayEnabled(
+    params: JsonObject,
+    enabled: Boolean,
+  ): JsonObject {
     params.requireOnly()
-    connectGateway()
-    return proxyStatus(buildJsonObject {})
-  }
-
-  private suspend fun gatewayDisconnect(params: JsonObject): JsonObject {
-    params.requireOnly()
-    disconnectGateway()
+    if (enabled) connectGateway() else disconnectGateway()
     return proxyStatus(buildJsonObject {})
   }
 
   private suspend fun listSessions(params: JsonObject): JsonObject {
-    params.requireOnly("limit", "offset", "search", "selectedSessionKey")
+    val started = TimeSource.Monotonic.markNow()
+    params.requireOnly("limit", "offset", "search", "selectedSessionKey", "gatewayRoute", "notification")
+    val fromNotification = params.optionalBooleanParam("notification") == true
     val limit = params.intParam("limit", default = DEFAULT_SESSION_LIMIT, range = 1..MAX_SESSION_LIMIT)
     val offset = params.optionalIntParam("offset", range = 0..MAX_SESSION_OFFSET)
     val search = params.optionalStringParam("search", MAX_SEARCH_QUERY_CHARS)?.trim()?.takeIf(String::isNotEmpty)
-    val selectedSessionKey = params.optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
+    // The key may be resolved only on its originating connection. Unqualified callers get the roster.
+    val expectedRoute = params.optionalStringParam("gatewayRoute", 64)
+    val selectedSessionKey =
+      params
+        .optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
+        ?.takeIf { expectedRoute != null && expectedRoute == gatewayRoute }
     val agentId = activeAgentId()?.trim()?.takeIf(String::isNotEmpty)
+    val includePhoneSession = search == null && offset == null && gatewayRoute != null
+    val phoneSessionKey =
+      activeReplySessionKey()?.takeIf { key ->
+        includePhoneSession && agentId != null && resolveAgentIdFromMainSessionKey(key) == agentId
+      }
     val gatewayResult =
-      requestGateway(
-        "sessions.list",
-        buildJsonObject {
-          put("limit", limit)
-          offset?.let { put("offset", it) }
-          search?.let { put("search", it) }
-          put("includeGlobal", false)
-          put("includeUnknown", false)
-          agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
-        },
-      ).asObject("sessions.list")
+      requestObject("sessions.list") {
+        put("limit", limit)
+        offset?.let { put("offset", it) }
+        search?.let { put("search", it) }
+        put("includeGlobal", false)
+        put("includeUnknown", false)
+        agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
+      }
     val sessions =
       gatewayResult["sessions"]
         .asArrayOrNull()
         ?.mapNotNull { projectSession(it, agentId) }
         .orEmpty()
-        .toMutableList()
-    val selectedSessionValid =
-      selectedSessionKey
-        ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
-        ?.let { selectedKey ->
-          val lookupResult =
-            requestGateway(
-              "sessions.resolve",
-              buildJsonObject {
-                put("key", selectedKey)
-                put("allowMissing", true)
-                put("includeGlobal", false)
-                put("includeUnknown", false)
-                agentId?.let { put("agentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
-              },
-            ).asObject("sessions.resolve")
-          val resolvedKey = lookupResult.stringOrNull("key")
-          lookupResult["ok"].booleanPrimitiveOrNull() == true &&
-            resolvedKey == selectedKey &&
-            agentId != null &&
-            resolveAgentIdFromMainSessionKey(resolvedKey) == agentId
-        } ?: false
+    val selectedAgentId =
+      resolveAgentIdFromMainSessionKey(selectedSessionKey)?.takeIf { fromNotification || it == agentId }
+    val selectedLookupKey =
+      selectedSessionKey?.takeIf { key -> selectedAgentId != null && sessions.none { session -> session.stringOrNull("key") == key } }
+    val describedSessions =
+      listOfNotNull(selectedLookupKey, phoneSessionKey)
+        .distinct()
+        .filter { key -> sessions.none { session -> session.stringOrNull("key") == key } }
+        .associateWith { key ->
+          suspend fun describe() =
+            runCatching {
+              val lookupResult =
+                requestObject("sessions.describe", sendRoute = gatewayRoute) {
+                  put("key", key)
+                  put("agentId", checkNotNull(resolveAgentIdFromMainSessionKey(key)).takeCodePoints(MAX_AGENT_ID_CHARS))
+                }
+              when (val session = lookupResult["session"]) {
+                is JsonObject -> session
+                JsonNull -> null
+                else -> error("sessions.describe returned no session")
+              }
+            }.onFailure { if (it is CancellationException || key == selectedLookupKey) throw it }
+          if (key == selectedLookupKey) {
+            describe()
+          } else {
+            withTimeoutOrNull(8_000L - started.elapsedNow().inWholeMilliseconds) { describe() }
+          }
+        }
+    val selectedSession = selectedSessionKey?.let { describedSessions[it]?.getOrNull() }?.takeIf { it.stringOrNull("key") == selectedSessionKey }
+    val selectedSessionValid = selectedSession?.get("archived").booleanPrimitiveOrNull() == false
+    val phoneReplyKey =
+      phoneSessionKey
+        ?.let { key ->
+          if (sessions.any { it.stringOrNull("key") == key }) {
+            key
+          } else {
+            describedSessions[key]?.takeIf { it.isSuccess }?.let { lookup ->
+              val session = lookup.getOrNull()
+              if (session == null) {
+                key.takeIf(isProvisionalReplySession)
+              } else {
+                val returnedKey = session.stringOrNull("key")
+                val returnedAgent = resolveAgentIdFromMainSessionKey(returnedKey) ?: session.stringOrNull("agentId")
+                key.takeIf { returnedKey != null && session["archived"].booleanPrimitiveOrNull() == false && (returnedAgent == null || returnedAgent == agentId) }
+              }
+            }
+          }
+        }?.takeIf { it == activeReplySessionKey() && agentId == activeAgentId()?.trim() }
     return buildJsonObject {
       put("sessions", JsonArray(sessions))
+      if (includePhoneSession) put("activeSessionKey", phoneReplyKey)
+      gatewayRoute?.let { put("gatewayRoute", it) }
       agentId?.let { put("activeAgentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
       if (selectedSessionKey != null) put("selectedSessionValid", selectedSessionValid)
+      if (selectedSessionValid) put("selectedSessionAgentId", selectedAgentId)
       gatewayResult["nextOffset"].longPrimitiveOrNull()?.let { put("nextOffset", it) }
       gatewayResult["hasMore"].booleanPrimitiveOrNull()?.let { put("hasMore", it) }
       gatewayResult["totalCount"].longPrimitiveOrNull()?.let { put("totalCount", it) }
@@ -359,51 +434,52 @@ internal class WearProxyController(
   }
 
   private suspend fun chatHistory(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "limit", "maxChars", "offset")
+    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute", "inputRunId")
+    val expected = params.optionalStringParam("gatewayRoute", 64)
+    if (expected != null && expected != gatewayRoute) throw WearProxyGatewayException("gateway_changed", "Chat is on another Gateway")
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val limit = params.intParam("limit", default = DEFAULT_HISTORY_LIMIT, range = 1..MAX_HISTORY_LIMIT)
     val maxChars = params.intParam("maxChars", default = DEFAULT_HISTORY_CHARS, range = 1..MAX_HISTORY_CHARS)
     val offset = params.optionalIntParam("offset", range = 0..MAX_HISTORY_OFFSET)
+    val inputRunId = params.optionalStringParam("inputRunId", MAX_RUN_ID_CHARS)
     val result =
-      requestGateway(
-        "chat.history",
-        buildJsonObject {
-          put("sessionKey", sessionKey)
-          put("limit", limit)
-          put("maxChars", maxChars)
-          offset?.let { put("offset", it) }
-        },
-      ).asObject("chat.history")
-    return projectHistory(result)
+      requestObject("chat.history") {
+        put("sessionKey", sessionKey)
+        put("limit", limit)
+        put("maxChars", maxChars)
+        offset?.let { put("offset", it) }
+        inputRunId?.let { put("inputRunIds", JsonArray(listOf(JsonPrimitive(it)))) }
+      }
+    return projectHistory(result, inputRunId)
   }
 
   private suspend fun sendChat(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "message", "idempotencyKey")
+    params.requireOnly("sessionKey", "message", "idempotencyKey", "gatewayRoute")
     val result =
-      requestGateway(
-        "chat.send",
-        buildJsonObject {
-          put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
-          put("message", params.stringParam("message", MAX_MESSAGE_CHARS))
-          put("idempotencyKey", params.stringParam("idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS))
-          put("deliver", false)
-        },
-      ).asObject("chat.send")
+      requestObject("chat.send", sendRoute = params.optionalStringParam("gatewayRoute", 64)) {
+        put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
+        put("message", params.stringParam("message", WearProtocol.MAX_MESSAGE_CHARS))
+        put("idempotencyKey", params.stringParam("idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS))
+        put("deliver", false)
+      }
     return projectAck(result)
   }
 
   private suspend fun abortChat(params: JsonObject): JsonObject {
     params.requireOnly("sessionKey", "runId")
     val result =
-      requestGateway(
-        "chat.abort",
-        buildJsonObject {
-          put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
-          params.optionalStringParam("runId", MAX_RUN_ID_CHARS)?.let { put("runId", it) }
-        },
-      ).asObject("chat.abort")
+      requestObject("chat.abort") {
+        put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
+        params.optionalStringParam("runId", MAX_RUN_ID_CHARS)?.let { put("runId", it) }
+      }
     return projectAck(result)
   }
+
+  private suspend fun requestObject(
+    method: String,
+    sendRoute: String? = null,
+    params: JsonObjectBuilder.() -> Unit,
+  ): JsonObject = requestGateway(method, buildJsonObject(params), sendRoute).asObject(method)
 
   private fun failure(
     requestId: String,
@@ -426,11 +502,7 @@ internal class WearProxyController(
     const val DEFAULT_HISTORY_CHARS = 2_000
     const val MAX_HISTORY_CHARS = 2_000
     const val MAX_HISTORY_OFFSET = 100_000
-    const val MAX_SESSION_KEY_CHARS = 512
     const val MAX_ATTEMPT_ID_CHARS = 128
-    const val MAX_MESSAGE_CHARS = 4_000
-    const val MAX_IDEMPOTENCY_KEY_CHARS = 128
-    const val MAX_RUN_ID_CHARS = 128
     const val MAX_STATUS_CHARS = 200
     const val MAX_AGENT_COUNT = 32
     const val MAX_AGENT_ID_CHARS = 200
@@ -439,10 +511,7 @@ internal class WearProxyController(
     const val MAX_MODEL_COUNT = 50
     const val MAX_MODEL_REF_CHARS = 200
     const val MAX_MODEL_NAME_CHARS = 200
-    const val MAX_SESSION_LABEL_CHARS = 200
-    const val MAX_EVENT_TEXT_CHARS = 2_000
     const val MAX_ERROR_CODE_CHARS = 64
-    const val MAX_ERROR_MESSAGE_CHARS = 300
   }
 }
 
@@ -458,36 +527,31 @@ internal fun projectWearChatEvent(payload: JsonElement): JsonObject? {
     copyBoolean(source, "replace")
     copyString(source, "errorMessage", MAX_ERROR_MESSAGE_CHARS)
     copyString(source, "stopReason", 100)
-    projectMessage(source["message"])?.let { put("message", it) }
+    projectMessage(source["message"])?.let { message ->
+      val anonymousFinal =
+        source.stringOrNull("state") == "final" && message.stringOrNull("role") == "assistant" &&
+          message["id"] == null && message["entryId"] == null && message["idempotencyKey"] == null
+      // Anonymous final timestamps describe broadcast time, not the stored reply.
+      // History owns its canonical timestamp; retaining this clock duplicates the reply on Wear.
+      put("message", if (anonymousFinal) JsonObject(message - "timestamp") else message)
+    }
   }
 }
 
-internal fun projectedWearMessageText(message: JsonElement?): String? {
-  val content = (message as? JsonObject)?.get("content")
-  val text =
-    when (content) {
-      is JsonPrimitive -> {
-        content.contentOrNull
-      }
-
-      is JsonArray -> {
-        content.joinToString(separator = "") { part ->
-          when (part) {
-            is JsonPrimitive -> part.contentOrNull.orEmpty()
-            is JsonObject -> part.stringOrNull("text").orEmpty()
-            else -> ""
-          }
-        }
-      }
-
-      else -> {
-        null
-      }
-    }
-  return text?.takeIf { it.isNotEmpty() }
+internal fun wearStreamMessageText(message: JsonElement?): String? {
+  val source = message as? JsonObject ?: return null
+  if (source.stringOrNull("role") == null) return null
+  // Empty canonical content is a replacement, not an absent message/delta.
+  return when (source["content"]) {
+    is JsonPrimitive, is JsonArray -> wearReplyText(source)
+    else -> null
+  }
 }
 
-private fun projectHistory(source: JsonObject): JsonObject =
+private fun projectHistory(
+  source: JsonObject,
+  inputRunId: String?,
+): JsonObject =
   buildJsonObject {
     copyString(source, "sessionKey", MAX_SESSION_KEY_CHARS)
     copyString(source, "sessionId", MAX_SESSION_KEY_CHARS)
@@ -497,7 +561,31 @@ private fun projectHistory(source: JsonObject): JsonObject =
     copyLong(source, "nextOffset")
     copyLong(source, "totalMessages")
     copyBoolean(source, "hasMore")
-    ((source["sessionInfo"] as? JsonObject)?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
+    if (
+      inputRunId != null &&
+      source["inputReceipts"].asArrayOrNull().orEmpty().any { element ->
+        val receipt = element as? JsonObject ?: return@any false
+        receipt.stringOrNull("runId") == inputRunId &&
+          (
+            receipt.stringOrNull("state") == "consumed" ||
+              (receipt.stringOrNull("state") == "pending" && receipt["cancelled"].booleanPrimitiveOrNull() == true)
+          )
+      }
+    ) {
+      put("resolvedInputRunId", inputRunId)
+    }
+    val sessionInfo = source["sessionInfo"] as? JsonObject
+    if (sessionInfo != null && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {
+      sessionInfo.stringOrNull("lastRunId")?.takeIf { it.length <= MAX_RUN_ID_CHARS }?.let { runId ->
+        when (sessionInfo.stringOrNull("status")) {
+          "done" -> put("completedRunId", runId)
+          "killed" -> put("abortedRunId", runId)
+          "failed", "timeout" -> put("failedRunId", runId)
+          else -> Unit
+        }
+      }
+    }
+    (sessionInfo?.providerQualifiedModelRef() ?: source.providerQualifiedModelRef())
       ?.let { put("selectedModelRef", it) }
     val inFlight = source["inFlightRun"] as? JsonObject
     if (inFlight != null) {
@@ -539,7 +627,14 @@ private fun projectMessage(element: JsonElement?): JsonObject? {
     put("role", role.takeCodePoints(32))
     copyLong(source, "timestamp")
     copyString(source, "idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS)
-    projectContent(source["content"])?.let { put("content", it) }
+    val content = projectContent(source["content"])
+    content?.let { put("content", it) }
+    // Lookup identity is not the display row ID. Never shorten an opaque reference.
+    if (!wearReplyIsSynthetic(source)) {
+      wearReplyEntryId(source)?.takeIf { it.length <= 512 }?.let { put("entryId", it) }
+    }
+    val projectedText = wearReplyText(buildJsonObject { content?.let { put("content", it) } })
+    put("textTruncated", wearReplyIsTruncated(source, 2_000) || projectedText != wearReplyText(source))
   }
 }
 
@@ -555,22 +650,7 @@ private fun projectContent(content: JsonElement?): JsonElement? =
         var partCount = 0
         for (part in content) {
           if (remainingBytes == 0 || partCount == MAX_PROJECTED_CONTENT_PARTS) break
-          val text =
-            when (part) {
-              is JsonPrimitive -> {
-                part.contentOrNull
-              }
-
-              is JsonObject -> {
-                val type = part.stringOrNull("type")
-                if (type != null && type != "text") continue
-                part.stringOrNull("text")
-              }
-
-              else -> {
-                null
-              }
-            } ?: continue
+          val text = part.wearTextPart() ?: continue
           val projectedText = text.takeUtf8Bytes(remainingBytes)
           if (projectedText.isEmpty() && text.isNotEmpty()) break
 
@@ -627,10 +707,7 @@ private fun JsonObject.stringParam(
 private fun JsonObject.optionalStringParam(
   name: String,
   maxChars: Int,
-): String? {
-  if (name !in this) return null
-  return stringParam(name, maxChars)
-}
+): String? = if (name in this) stringParam(name, maxChars) else null
 
 private fun JsonObject.intParam(
   name: String,
@@ -656,8 +733,6 @@ private fun JsonObject.optionalBooleanParam(name: String): Boolean? {
 }
 
 private fun JsonElement.asObject(method: String): JsonObject = this as? JsonObject ?: throw WearProxyGatewayException("invalid_response", "$method returned an invalid response")
-
-private fun JsonElement?.asArrayOrNull(): JsonArray? = this as? JsonArray
 
 private fun JsonObject.stringOrNull(name: String): String? = (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
@@ -695,32 +770,6 @@ private fun kotlinx.serialization.json.JsonObjectBuilder.copyBoolean(
 }
 
 private fun String.codePointCount(): Int = codePointCount(0, length)
-
-private fun String.takeCodePoints(maxCodePoints: Int): String {
-  if (codePointCount() <= maxCodePoints) return this
-  return substring(0, offsetByCodePoints(0, maxCodePoints))
-}
-
-private fun String.takeUtf8Bytes(maxBytes: Int): String {
-  var end = 0
-  var usedBytes = 0
-  while (end < length) {
-    val codePoint = codePointAt(end)
-    val charCount = Character.charCount(codePoint)
-    val byteCount =
-      when {
-        codePoint <= 0x7f -> 1
-        codePoint <= 0x7ff -> 2
-        codePoint <= 0xffff -> 3
-        else -> 4
-      }
-    if (usedBytes + byteCount > maxBytes) break
-    usedBytes += byteCount
-    end += charCount
-  }
-  if (end == length) return this
-  return substring(0, end)
-}
 
 private const val MAX_SESSION_KEY_CHARS = 512
 private const val MAX_PROJECTED_AGENT_ID_CHARS = 200

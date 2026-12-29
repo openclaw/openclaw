@@ -1,36 +1,35 @@
-// Provides model selection, usage, and thinking-level utility helpers.
 import {
   calculateUsageCost,
   resolveClaudeNativeThinkingLevelMap,
   requiresClaudeMandatoryAdaptiveThinking,
 } from "@openclaw/llm-core";
+import {
+  resolveOpenAIThinkingApi,
+  listMappedModelThinkingLevels,
+  MODEL_CATALOG_THINKING_LEVELS,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { resolveOpenAIModelReasoningEfforts } from "./providers/openai-reasoning-effort.js";
 import type { Api, Model, ModelThinkingLevel, Usage } from "./types.js";
 
-/** Calculates and stores model cost fields from token usage and per-million pricing. */
 export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage): Usage["cost"] {
-  Object.assign(usage.cost, calculateUsageCost(usage, model.cost));
+  const cost = calculateUsageCost(usage, model.cost);
+  if (usage.cost.totalOrigin === "provider-billed") {
+    cost.total = usage.cost.total;
+    delete cost.status;
+  }
+  delete usage.cost.status;
+  Object.assign(usage.cost, cost);
   return usage.cost;
 }
 
-/** Replaces the catalog estimate when the provider reports an authoritative billed total. */
 export function applyProviderReportedUsageCost(usage: Usage, reportedCost: unknown): void {
   if (typeof reportedCost !== "number" || !Number.isFinite(reportedCost) || reportedCost < 0) {
     return;
   }
+  delete usage.cost.status;
   usage.cost.total = reportedCost;
   usage.cost.totalOrigin = "provider-billed";
 }
-
-const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-];
 
 function resolveThinkingLevelMap<TApi extends Api>(model: Model<TApi>) {
   return model.api === "anthropic-messages"
@@ -38,7 +37,6 @@ function resolveThinkingLevelMap<TApi extends Api>(model: Model<TApi>) {
     : model.thinkingLevelMap;
 }
 
-/** Returns thinking levels exposed by a reasoning-capable model. */
 export function getSupportedThinkingLevels<TApi extends Api>(
   model: Model<TApi>,
 ): ModelThinkingLevel[] {
@@ -48,27 +46,28 @@ export function getSupportedThinkingLevels<TApi extends Api>(
     return ["off"];
   }
   const thinkingLevelMap = resolveThinkingLevelMap(model);
-  const reasoningEfforts =
-    model.api === "openai-completions" ||
-    model.api === "openai-responses" ||
-    model.api === "azure-openai-responses" ||
-    model.api === "openai-chatgpt-responses"
-      ? resolveOpenAIModelReasoningEfforts(model)
-      : undefined;
+  const reasoningEfforts = resolveOpenAIThinkingApi(model.api)
+    ? resolveOpenAIModelReasoningEfforts(model)
+    : undefined;
+  const mappedLevels = listMappedModelThinkingLevels(model);
 
-  return EXTENDED_THINKING_LEVELS.filter((level) => {
+  return MODEL_CATALOG_THINKING_LEVELS.filter((level) => {
     const mapped = thinkingLevelMap?.[level];
     if (mapped === null) {
       return false;
     }
     if (level === "xhigh" || level === "max") {
-      return mapped !== undefined || reasoningEfforts?.includes(level) === true;
+      return (
+        reasoningEfforts?.length !== 0 &&
+        (mapped !== undefined ||
+          mappedLevels.includes(level) ||
+          reasoningEfforts?.includes(level) === true)
+      );
     }
     return true;
   });
 }
 
-/** Clamps a requested thinking level to the closest supported level for a model. */
 export function clampThinkingLevel<TApi extends Api>(
   model: Model<TApi>,
   level: ModelThinkingLevel,
@@ -78,37 +77,25 @@ export function clampThinkingLevel<TApi extends Api>(
     return level;
   }
 
-  const requestedIndex = EXTENDED_THINKING_LEVELS.indexOf(level);
+  const requestedIndex = MODEL_CATALOG_THINKING_LEVELS.indexOf(level);
   if (requestedIndex === -1) {
     return availableLevels[0] ?? "off";
   }
 
-  // Explicit provider opt-outs are hard caps. Downgrade them before considering
-  // stronger levels so unsupported xhigh/max requests cannot increase cost.
   const thinkingLevelMap = resolveThinkingLevelMap(model);
-  if ((level === "xhigh" || level === "max") && thinkingLevelMap?.[level] === null) {
-    for (const candidate of EXTENDED_THINKING_LEVELS.slice(0, requestedIndex).toReversed()) {
-      if (availableLevels.includes(candidate)) {
-        return candidate;
-      }
-    }
-  }
-
-  // Prefer the next stronger available level, then walk down if the request was above the model cap.
-  for (const candidate of EXTENDED_THINKING_LEVELS.slice(requestedIndex)) {
-    if (availableLevels.includes(candidate)) {
-      return candidate;
-    }
-  }
-  for (const candidate of EXTENDED_THINKING_LEVELS.slice(0, requestedIndex).toReversed()) {
-    if (availableLevels.includes(candidate)) {
-      return candidate;
-    }
-  }
-  return availableLevels[0] ?? "off";
+  const lowerFirst = (level === "xhigh" || level === "max") && thinkingLevelMap?.[level] === null;
+  const lowerLevels = MODEL_CATALOG_THINKING_LEVELS.slice(0, requestedIndex).toReversed();
+  const upperLevels = MODEL_CATALOG_THINKING_LEVELS.slice(requestedIndex);
+  const candidates = lowerFirst
+    ? [...lowerLevels, ...upperLevels]
+    : [...upperLevels, ...lowerLevels];
+  return (
+    candidates.find((candidate) => availableLevels.includes(candidate)) ??
+    availableLevels[0] ??
+    "off"
+  );
 }
 
-/** Compares model identity by provider and id. */
 export function modelsAreEqual<TApi extends Api>(
   a: Model<TApi> | null | undefined,
   b: Model<TApi> | null | undefined,

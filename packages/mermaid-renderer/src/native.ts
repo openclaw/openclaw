@@ -1,5 +1,10 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { MermaidTransientError, renderMermaidSvg, type MermaidTheme } from "./renderer.ts";
+import {
+  MermaidTooLargeError,
+  MermaidTransientError,
+  renderMermaidSvg,
+  type MermaidTheme,
+} from "./renderer.ts";
 
 type NativeMermaidJob = {
   id: string;
@@ -8,20 +13,18 @@ type NativeMermaidJob = {
   theme: MermaidTheme;
 };
 
-declare global {
-  interface Window {
-    renderMermaid: (job: NativeMermaidJob) => Promise<void>;
-    ChatMermaidBridge?: { postMessage: (message: string) => void };
-    webkit?: {
-      messageHandlers: { ChatMermaidBridge?: { postMessage: (message: string) => void } };
-    };
-  }
-}
+export type NativeMermaidWindow = Window & {
+  renderMermaid: (job: NativeMermaidJob) => Promise<void>;
+  ChatMermaidBridge?: { postMessage: (message: string) => void };
+  webkit?: {
+    messageHandlers: { ChatMermaidBridge?: { postMessage: (message: string) => void } };
+  };
+};
+
+declare const window: NativeMermaidWindow;
 
 function postResult(result: object) {
   const bridge = window.ChatMermaidBridge ?? window.webkit?.messageHandlers.ChatMermaidBridge;
-  // Hosts accept native results only from this top-level local document.
-  // Diagram input and Mermaid execute in the opaque child frame.
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Native bridges accept one JSON string, not Window.postMessage arguments.
   bridge?.postMessage(JSON.stringify(result));
 }
@@ -34,7 +37,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
     const root = new DOMParser().parseFromString(svg, "image/svg+xml").querySelector("svg")!;
     const bounds = root.viewBox.baseVal;
     const width = Math.ceil(job.widthCssPx);
-    const height = Math.ceil((bounds.height * width) / bounds.width);
+    const height = Math.ceil(bounds.height * Math.min(1, width / bounds.width));
     if (
       !Number.isFinite(width) ||
       !Number.isFinite(height) ||
@@ -44,7 +47,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
       height > 8_192 ||
       width * height > 4_194_304
     ) {
-      throw new Error("Diagram image is too large.");
+      throw new MermaidTooLargeError("Diagram image is too large.");
     }
     const image = new Image();
     const previousUrl = imageUrl;
@@ -67,6 +70,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
     ]);
     image.width = width;
     image.height = height;
+    image.style.objectFit = "contain";
     document.getElementById("diagram")!.replaceChildren(image);
     postResult({ id: job.id, success: true, svg, widthCssPx: image.width, heightCssPx: height });
   } catch (error) {
@@ -75,6 +79,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
       id: job.id,
       success: false,
       retryable: error instanceof MermaidTransientError,
+      ...(error instanceof MermaidTooLargeError ? { tooLarge: true } : {}),
       error: truncateUtf16Safe(String(error instanceof Error ? error.message : error), 1_000),
     });
   } finally {
@@ -82,8 +87,6 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
   }
 }
 
-// Keep image decoding and native result delivery in the same queue as layout.
-// A second request must not replace the first image before its result arrives.
 let renderQueue = Promise.resolve();
 window.renderMermaid = (job) => {
   const result = renderQueue.then(() => renderNativeMermaid(job));

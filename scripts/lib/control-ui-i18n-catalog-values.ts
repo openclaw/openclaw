@@ -1,9 +1,14 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import type { TranslationMap, TranslationMemoryEntry } from "./control-ui-i18n-sync-plan.ts";
+import {
+  indexControlUiTranslationSegments,
+  type TranslationMap,
+  type TranslationMemoryEntry,
+  type TranslationMemoryRow,
+} from "./control-ui-i18n-sync-plan.ts";
 
 export function hashControlUiTranslationText(text: string): string {
-  return createHash("sha256").update(text.trim().split(/\s+/).join(" ")).digest("hex");
+  return hash("sha256", text.trim().split(/\s+/).join(" "), "hex");
 }
 
 export function mergeControlUiTranslationMaps(
@@ -30,18 +35,61 @@ export function mergeControlUiTranslationMaps(
 
 export function loadControlUiTranslationMemory(
   filePath: string,
-): Map<string, TranslationMemoryEntry> {
-  const entries = new Map<string, TranslationMemoryEntry>();
-  if (!existsSync(filePath)) {
-    return entries;
-  }
-  for (const line of readFileSync(filePath, "utf8").split("\n")) {
+): Map<string, TranslationMemoryRow> {
+  return existsSync(filePath)
+    ? parseControlUiTranslationMemory(readFileSync(filePath, "utf8"))
+    : new Map();
+}
+
+type MemoryHeader = Pick<TranslationMemoryRow, "source_path" | "src_lang" | "tgt_lang">;
+
+export function parseControlUiTranslationMemory(raw: string): Map<string, TranslationMemoryRow> {
+  const entries = new Map<string, TranslationMemoryRow>();
+  let header: MemoryHeader | undefined;
+  for (const line of raw.split("\n")) {
     if (!line.trim()) {
       continue;
     }
-    const entry = JSON.parse(line) as TranslationMemoryEntry;
-    if (entry.cache_key && entry.translated.trim()) {
-      entries.set(entry.cache_key, entry);
+    const row: MemoryHeader | TranslationMemoryEntry | unknown[] = JSON.parse(line);
+    if (Array.isArray(row)) {
+      if (!header || !row.every((field) => typeof field === "string")) {
+        throw new Error("Invalid Control UI translation memory row");
+      }
+      const [segment_id, text, translated, updated_at, ...aliases] = row;
+      if (
+        !segment_id ||
+        entries.has(segment_id) ||
+        text === undefined ||
+        !translated?.trim() ||
+        !updated_at
+      ) {
+        throw new Error("Invalid Control UI translation memory row");
+      }
+      entries.set(segment_id, {
+        source_path: header.source_path,
+        src_lang: header.src_lang,
+        tgt_lang: header.tgt_lang,
+        segment_id,
+        text,
+        translated,
+        updated_at,
+        segment_ids: aliases.length ? aliases : undefined,
+      });
+    } else if ("cache_key" in row && !header) {
+      if (row.cache_key && row.text_hash && row.translated.trim()) {
+        entries.set(row.cache_key, row);
+      }
+    } else if (
+      (header || entries.size === 0) &&
+      typeof row.source_path === "string" &&
+      typeof row.src_lang === "string" &&
+      typeof row.tgt_lang === "string" &&
+      !("segment_id" in row) &&
+      !("cache_key" in row)
+    ) {
+      header = row;
+    } else {
+      throw new Error("Invalid Control UI translation memory header");
     }
   }
   return entries;
@@ -66,23 +114,42 @@ export function setControlUiCatalogValue(
 
 export function materializeControlUiLocaleCatalog(
   sourceFlat: ReadonlyMap<string, string>,
-  memory: ReadonlyMap<string, TranslationMemoryEntry>,
+  memory: ReadonlyMap<string, TranslationMemoryRow>,
 ): TranslationMap {
-  const translations = new Map<string, string>();
+  return materializePreparedControlUiLocaleCatalog(
+    prepareControlUiCatalogSource(sourceFlat),
+    memory,
+  );
+}
 
-  for (const entry of memory.values()) {
-    for (const key of [entry.segment_id, ...(entry.segment_ids ?? [])]) {
-      const source = sourceFlat.get(key);
-      if (source === undefined || entry.text_hash !== hashControlUiTranslationText(source)) {
-        continue;
-      }
-      translations.set(key, entry.translated);
+export type PreparedControlUiCatalogSource = {
+  readonly textByKey: ReadonlyMap<string, string>;
+  readonly hashText: (text: string) => string;
+};
+
+export function prepareControlUiCatalogSource(
+  sourceFlat: ReadonlyMap<string, string>,
+): PreparedControlUiCatalogSource {
+  const hashes = new Map<string, string>();
+  for (const text of sourceFlat.values()) {
+    if (!hashes.has(text)) {
+      hashes.set(text, hashControlUiTranslationText(text));
     }
   }
+  return {
+    textByKey: sourceFlat,
+    hashText: (text) => hashes.get(text) ?? hashControlUiTranslationText(text),
+  };
+}
 
+export function materializePreparedControlUiLocaleCatalog(
+  source: PreparedControlUiCatalogSource,
+  memory: ReadonlyMap<string, TranslationMemoryRow>,
+): TranslationMap {
+  const translations = indexControlUiTranslationSegments(source.textByKey, memory, source.hashText);
   const catalog: TranslationMap = {};
-  for (const key of sourceFlat.keys()) {
-    const translated = translations.get(key);
+  for (const key of source.textByKey.keys()) {
+    const translated = translations.get(key)?.translated;
     if (translated !== undefined) {
       setControlUiCatalogValue(catalog, key, translated);
     }

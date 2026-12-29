@@ -1,13 +1,15 @@
-import { createHash } from "node:crypto";
-import { readSync, type BigIntStats } from "node:fs";
-import type { FileHandle } from "node:fs/promises";
+import fs, { type BigIntStats } from "node:fs";
+import path from "node:path";
+import { openRootFileSync } from "@openclaw/fs-safe/advanced";
+import { sha256FileSync } from "@openclaw/fs-safe/durability";
+
+export { copyFileHandle, writeFileWindowFully } from "@openclaw/fs-safe/advanced";
 
 export type FileMutationFingerprint = Pick<
   BigIntStats,
   "birthtimeNs" | "ctimeNs" | "dev" | "ino" | "mtimeNs" | "size"
 >;
 
-/** Strict field equality; callers own any platform-specific identity tolerance. */
 export function sameFileMutationFingerprint(
   left: FileMutationFingerprint,
   right: FileMutationFingerprint,
@@ -22,50 +24,91 @@ export function sameFileMutationFingerprint(
   );
 }
 
-/** Hashes from offset zero without moving or closing the caller's descriptor. */
-export function hashFileDescriptorSync(fd: number): { sha256: string; sizeBytes: number } {
-  const hash = createHash("sha256");
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  let position = 0;
-  while (true) {
-    const bytesRead = readSync(fd, buffer, 0, buffer.length, position);
-    if (bytesRead === 0) {
-      break;
-    }
-    hash.update(buffer.subarray(0, bytesRead));
-    position += bytesRead;
-  }
-  return { sha256: hash.digest("hex"), sizeBytes: position };
+export type FileMutationMetadata = FileMutationFingerprint &
+  Pick<BigIntStats, "mode" | "uid" | "gid">;
+
+export function sameFileMutationMetadata(
+  left: FileMutationMetadata,
+  right: FileMutationMetadata,
+): boolean {
+  const derivedBirthtime =
+    (process.platform === "linux" || process.platform === "android") &&
+    left.birthtimeNs === left.ctimeNs &&
+    right.birthtimeNs === right.ctimeNs;
+  return (
+    sameFileMutationFingerprint(left, {
+      ...right,
+      ctimeNs: left.ctimeNs,
+      birthtimeNs: derivedBirthtime ? left.birthtimeNs : right.birthtimeNs,
+    }) &&
+    left.mode === right.mode &&
+    left.uid === right.uid &&
+    left.gid === right.gid
+  );
 }
 
-/** Copies pinned handles; their owner retains mutation checks, sync, and publication. */
-export async function copyFileHandle(
-  source: FileHandle,
-  target: FileHandle,
-  options: { noProgressMessage: string; onChunk?: (chunk: Uint8Array) => void },
-): Promise<number> {
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  let offset = 0;
-  while (true) {
-    const { bytesRead } = await source.read(buffer, 0, buffer.length, offset);
-    if (bytesRead === 0) {
-      return offset;
+export function hashFileMutationSnapshotSync(
+  filePath: string,
+  expected: FileMutationMetadata,
+): string {
+  const changed = () => new Error(`File changed while hashing snapshot: ${filePath}`);
+  const opened = openRootFileSync({
+    absolutePath: filePath,
+    rootPath: path.dirname(filePath),
+    boundaryLabel: "file snapshot",
+    maxBytes: Number(expected.size),
+    rejectHardlinks: false,
+  });
+  if (!opened.ok) {
+    throw new Error(`Cannot open file snapshot: ${filePath}`, { cause: opened.error });
+  }
+  const assertStat = (current: BigIntStats) => {
+    if (!current.isFile() || !sameFileMutationMetadata(expected, current)) {
+      throw changed();
     }
-    // A source digest must observe the bytes before any awaited target write.
-    options.onChunk?.(buffer.subarray(0, bytesRead));
-    let bytesWritten = 0;
-    while (bytesWritten < bytesRead) {
-      const result = await target.write(
-        buffer,
-        bytesWritten,
-        bytesRead - bytesWritten,
-        offset + bytesWritten,
-      );
-      if (result.bytesWritten === 0) {
-        throw new Error(options.noProgressMessage);
+    return current;
+  };
+  try {
+    let digest: string | undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const before = assertStat(fs.fstatSync(opened.fd, { bigint: true }));
+      const content = hashFileDescriptorSync(opened.fd, Number(expected.size));
+      const after = assertStat(fs.fstatSync(opened.fd, { bigint: true }));
+      const current = assertStat(fs.lstatSync(filePath, { bigint: true }));
+      if (
+        content.sizeBytes !== Number(expected.size) ||
+        (digest !== undefined && content.sha256 !== digest)
+      ) {
+        throw changed();
       }
-      bytesWritten += result.bytesWritten;
+      digest = content.sha256;
+      if (
+        sameFileMutationFingerprint(before, after) &&
+        sameFileMutationFingerprint(after, current)
+      ) {
+        return digest;
+      }
     }
-    offset += bytesRead;
+    throw changed();
+  } finally {
+    fs.closeSync(opened.fd);
+  }
+}
+
+export function hashFileDescriptorSync(
+  fd: number,
+  maxBytes?: number,
+): { sha256: string; sizeBytes: number } {
+  const { digest, bytes } = sha256FileSync(fd, { maxBytes });
+  return { sha256: digest, sizeBytes: bytes };
+}
+
+export function flushAndHashFileSync(filePath: string): { sha256: string; sizeBytes: number } {
+  const descriptor = fs.openSync(filePath, "r+");
+  try {
+    fs.fsyncSync(descriptor);
+    return hashFileDescriptorSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
   }
 }

@@ -1,29 +1,49 @@
-// Renders TUI overlays for help, sessions, status, and command UI.
 import type { Component, OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import { BtwOverlay } from "./components/btw-overlay.js";
+import { QuestionPrompt } from "./components/question-prompt.js";
+import { SelectListInput } from "./components/select-list-input.js";
+import { SelectionCursor } from "./components/selection-cursor.js";
 
-// Small adapter around pi-tui overlay focus behavior.
-type OverlayHost = Pick<TUI, "showOverlay" | "hideOverlay" | "hasOverlay" | "setFocus">;
+type OverlayHost = Pick<
+  TUI,
+  "showOverlay" | "hasOverlay" | "setFocus" | "setShowHardwareCursor"
+> & {
+  terminal?: Pick<TUI["terminal"], "rows">;
+};
 
-/** Creates open/close handlers that restore focus when no overlay is active. */
-export function createOverlayHandlers(host: OverlayHost, fallbackFocus: Component) {
-  const openOverlay: TUI["showOverlay"] = (...args) => {
-    return host.showOverlay(...args);
+export function createOverlayHandlers(
+  host: OverlayHost,
+  fallbackFocus: () => Component,
+  screenReaderBell?: () => void,
+) {
+  if (screenReaderBell) {
+    host.setShowHardwareCursor(true);
+  }
+  const closeOverlay = (handle: OverlayHandle) => {
+    handle.hide();
+    if (!host.hasOverlay()) {
+      host.setFocus(fallbackFocus());
+    }
   };
 
-  const closeOverlay = (handle?: OverlayHandle) => {
-    if (handle) {
-      handle.hide();
-      if (!host.hasOverlay()) {
-        host.setFocus(fallbackFocus);
-      }
-      return;
+  const openOverlay: OverlayHost["showOverlay"] = (component, options) => {
+    if (!screenReaderBell) {
+      return options ? host.showOverlay(component, options) : host.showOverlay(component);
     }
-    if (host.hasOverlay()) {
-      host.hideOverlay();
-      return;
+    screenReaderBell();
+    if (component instanceof SelectListInput) {
+      component.screenReaderRows = () => host.terminal?.rows ?? (process.stdout.rows || 24);
     }
-    host.setFocus(fallbackFocus);
+    const parked =
+      component instanceof BtwOverlay || component instanceof QuestionPrompt
+        ? component
+        : new SelectionCursor(component);
+    return host.showOverlay(parked, {
+      ...options,
+      width: "100%",
+      offsetX: 0,
+      margin: 0,
+    });
   };
-
   return { openOverlay, closeOverlay };
 }

@@ -1,7 +1,6 @@
-// Workboard plugin module implements store behavior.
-import { randomUUID } from "node:crypto";
 import type {
   WorkboardAttachment,
+  WorkboardBoardMetadata,
   WorkboardCard,
   WorkboardDiagnostic,
   WorkboardExecution,
@@ -11,14 +10,16 @@ import type {
   WorkboardStaleState,
   WorkboardStatus,
 } from "@openclaw/workboard-contract";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createWorkboardSqliteStores } from "./sqlite-store.js";
 import {
   buildWorkerContext,
   assertCanMutateClaimedCard,
   cardBoardId,
+  cardParentIds,
   cardRunId,
   cardSessionKey,
-  closeRunningAttempts,
   computeCardDiagnostics,
   isDependencyPromotableStatus,
   latestRunningAttempt,
@@ -27,24 +28,24 @@ import {
   shouldSkipPersistedLifecycleStatusUpdate,
   shouldSyncWorkboardLifecycleStatus,
 } from "./store-card-helpers.js";
-import {
-  isWorkboardClaimReclaimable,
-  MAX_CARD_NOTIFICATIONS,
-  secondsToDurationMs,
-} from "./store-constants.js";
+import { isWorkboardClaimReclaimable, secondsToDurationMs } from "./store-constants.js";
 import type {
   WorkboardBulkInput,
-  WorkboardCardPatch,
   WorkboardDiagnosticsResult,
   WorkboardDispatchOptions,
   WorkboardDispatchResult,
   WorkboardMutationScope,
+  WorkboardOwnedCardPatch,
 } from "./store-inputs.js";
 import { capText, normalizeBoardId, normalizeTimestamp } from "./store-normalizers.js";
 import { WorkboardNotificationStore } from "./store-notifications.js";
+import { readCards } from "./store-read.js";
+import { finishRun } from "./store-status-write.js";
 
 export type { WorkboardDispatchResult } from "./store-inputs.js";
 export { WorkboardCardConflictError } from "./store-core.js";
+
+const log = createSubsystemLogger("workboard");
 
 type WorkboardExecutionAssociationInput = {
   expectedSessionKey?: string;
@@ -60,10 +61,32 @@ type WorkboardExecutionAssociationPatchInput = WorkboardExecutionAssociationInpu
 type WorkboardLifecycleAssociation = Omit<WorkboardExecutionAssociationInput, "execution"> & {
   acceptedAt?: number;
 };
-type WorkboardExecutionAssociationPatch = WorkboardCardPatch & {
+type WorkboardLifecycleSync = {
+  targetStatus: WorkboardStatus | undefined;
+  executionStatus: WorkboardExecutionStatus | undefined;
+  turnEnded?: boolean;
+  sourceUpdatedAt: number | undefined;
+  stale: WorkboardStaleState | undefined;
+  now: number;
+  association?: WorkboardLifecycleAssociation;
+};
+
+type WorkboardExecutionAssociationPatch = WorkboardOwnedCardPatch & {
   metadata?: WorkboardMetadata;
 };
 type WorkboardPreparedLaunch = Extract<WorkboardLaunchState, { phase: "prepared" }>;
+
+function runtimeTimeoutReason(card: WorkboardCard, now: number): string | undefined {
+  const limit = card.metadata?.automation?.maxRuntimeSeconds;
+  if (!limit) {
+    return undefined;
+  }
+  const startedAt =
+    latestRunningAttempt(card)?.startedAt ?? card.metadata?.claim?.claimedAt ?? card.startedAt;
+  return startedAt && now - startedAt > secondsToDurationMs(limit)
+    ? "Run exceeded the card max runtime."
+    : undefined;
+}
 
 function preparedLaunchMatchesCard(
   card: WorkboardCard,
@@ -141,101 +164,67 @@ function executionAssociationPatch(
     if (attempt) {
       attempts[attemptIndex] = {
         ...attempt,
-        id: input.runId ?? attempt.id,
         sessionKey: input.sessionKey,
         ...(input.runId ? { runId: input.runId } : {}),
       };
     }
   }
-  const metadata =
-    attemptIndex >= 0 || input.launch
-      ? {
-          ...card.metadata,
-          ...(attemptIndex >= 0 ? { attempts } : {}),
-          ...(input.launch
-            ? { automation: { ...card.metadata?.automation, launch: input.launch } }
-            : {}),
-        }
-      : undefined;
   return {
     sessionKey: input.sessionKey,
     ...(input.runId ? { runId: input.runId } : {}),
     execution: input.execution,
-    ...(metadata ? { metadata } : {}),
+    ownedLaunch: input.launch,
+    ...(attemptIndex >= 0 ? { metadata: { ...card.metadata, attempts } } : {}),
   };
 }
 
-function lifecycleExecution(params: {
-  card: WorkboardCard;
-  association: WorkboardLifecycleAssociation;
-  status?: WorkboardExecutionStatus;
-  now: number;
-}): WorkboardExecution {
-  const existing = params.card.execution;
-  const runId = params.association.runId ?? existing?.runId;
-  return {
-    id: existing?.id ?? `${params.card.id}:agent-session`,
-    kind: "agent-session",
-    mode: existing?.mode ?? "autonomous",
-    status: params.status ?? existing?.status ?? "running",
-    ...(existing?.engine ? { engine: existing.engine } : {}),
-    ...(existing?.model ? { model: existing.model } : {}),
-    sessionKey: params.association.sessionKey,
-    ...(runId ? { runId } : {}),
-    startedAt: existing?.startedAt ?? params.card.startedAt ?? params.card.updatedAt,
-    updatedAt: params.now,
-  };
-}
-
-// Capability layers split review boundaries only; the core still owns persistence and mutation order.
 export class WorkboardStore extends WorkboardNotificationStore {
+  readTerminalSession?: (
+    card: WorkboardCard,
+    now: number,
+  ) => Promise<{ input: WorkboardLifecycleSync; onMatched: () => Promise<void> } | undefined>;
+
   async prepareExecutionLaunch(
     id: string,
     input: {
       requestedSessionKey: string;
       now: number;
       scope: WorkboardMutationScope;
+      assertOwnerCurrent?: () => void;
     },
   ): Promise<{ card: WorkboardCard; launch: WorkboardPreparedLaunch }> {
     return await this.enqueueMutation(async () => {
-      const result = await this.updateLatestCard(
-        id,
-        (card) => {
-          assertCanMutateClaimedCard(card, input.scope);
-          const provisionalRunId = `workboard:${card.id}:${card.updatedAt}`;
-          const launch: WorkboardPreparedLaunch = {
-            phase: "prepared",
-            requestedSessionKey: input.requestedSessionKey,
-            provisionalRunId,
-            preparedAt: card.updatedAt,
-          };
-          return {
+      const result = await this.updateLatestCard(id, (card) => {
+        assertCanMutateClaimedCard(card, input.scope);
+        const provisionalRunId = `workboard:${card.id}:${card.updatedAt}`;
+        const launch: WorkboardPreparedLaunch = {
+          phase: "prepared",
+          requestedSessionKey: input.requestedSessionKey,
+          provisionalRunId,
+          preparedAt: card.updatedAt,
+        };
+        return {
+          sessionKey: input.requestedSessionKey,
+          runId: provisionalRunId,
+          execution: {
+            id: card.execution?.id ?? `${card.id}:agent-session`,
+            kind: "agent-session",
+            mode: "autonomous",
+            status: "running",
             sessionKey: input.requestedSessionKey,
             runId: provisionalRunId,
-            execution: {
-              id: card.execution?.id ?? `${card.id}:agent-session`,
-              kind: "agent-session",
-              mode: "autonomous",
-              status: "running",
-              sessionKey: input.requestedSessionKey,
-              runId: provisionalRunId,
-              startedAt: input.now,
-              updatedAt: input.now,
-            },
-            metadata: {
-              ...card.metadata,
-              automation: { ...card.metadata?.automation, launch },
-            },
-          };
-        },
-        { allowAutomationLaunch: true },
-      );
+            startedAt: input.now,
+            updatedAt: input.now,
+          },
+          ownedLaunch: launch,
+        };
+      });
       const launch = result.card.metadata?.automation?.launch;
       if (launch?.phase !== "prepared") {
         throw new Error("prepared Workboard launch was not persisted");
       }
       return { card: result.card, launch };
-    });
+    }, input.assertOwnerCurrent);
   }
 
   async acceptExecutionLaunch(
@@ -246,26 +235,22 @@ export class WorkboardStore extends WorkboardNotificationStore {
     },
   ): Promise<WorkboardCard | undefined> {
     return await this.enqueueMutation(async () => {
-      const result = await this.updateLatestCard(
-        id,
-        (card) => {
-          if (
-            !preparedLaunchMatchesCard(card, input.expectedLaunch) ||
-            input.acceptedAt < input.expectedLaunch.preparedAt
-          ) {
-            return undefined;
-          }
-          const launch: WorkboardLaunchState = {
-            ...input.expectedLaunch,
-            phase: "accepted",
-            acceptedAt: input.acceptedAt,
-            acceptedSessionKey: input.sessionKey,
-            ...(input.runId ? { acceptedRunId: input.runId } : {}),
-          };
-          return executionAssociationPatch(card, { ...input, launch });
-        },
-        { allowAutomationLaunch: true },
-      );
+      const result = await this.updateLatestCard(id, (card) => {
+        if (
+          !preparedLaunchMatchesCard(card, input.expectedLaunch) ||
+          input.acceptedAt < input.expectedLaunch.preparedAt
+        ) {
+          return undefined;
+        }
+        const launch: WorkboardLaunchState = {
+          ...input.expectedLaunch,
+          phase: "accepted",
+          acceptedAt: input.acceptedAt,
+          acceptedSessionKey: input.sessionKey,
+          ...(input.runId ? { acceptedRunId: input.runId } : {}),
+        };
+        return executionAssociationPatch(card, { ...input, launch });
+      });
       return result.updated ? result.card : undefined;
     });
   }
@@ -278,160 +263,219 @@ export class WorkboardStore extends WorkboardNotificationStore {
     const reason = capText(input.reason, 2000) ?? "Dispatcher could not start worker.";
     const launchReason = capText(reason, 800) ?? "Prepared launch failed.";
     return await this.enqueueMutation(async () => {
-      const result = await this.updateLatestCard(
-        id,
-        (card) => {
-          if (!preparedLaunchMatchesCard(card, input.expectedLaunch)) {
-            return undefined;
-          }
-          const blocked = this.buildBlockedCardPatch(card, reason, failedAt, {
-            clearExecutionAssociation: true,
-          });
-          return {
-            ...blocked,
-            metadata: {
-              ...blocked.metadata,
-              automation: {
-                ...card.metadata?.automation,
-                launch: {
-                  ...input.expectedLaunch,
-                  phase: "failed",
-                  failedAt,
-                  reason: launchReason,
-                },
-              },
-            },
-          };
-        },
-        { allowAutomationLaunch: true },
-      );
+      const result = await this.updateLatestCard(id, (card) => {
+        if (!preparedLaunchMatchesCard(card, input.expectedLaunch)) {
+          return undefined;
+        }
+        const blocked = this.buildBlockedCardPatch(card, reason, failedAt, {
+          clearExecutionAssociation: true,
+        });
+        return {
+          ...blocked,
+          ownedLaunch: {
+            ...input.expectedLaunch,
+            phase: "failed",
+            failedAt,
+            reason: launchReason,
+          },
+        };
+      });
       return result.updated;
     });
   }
 
-  async syncLifecycle(
+  async syncLifecycle(id: string, input: WorkboardLifecycleSync): Promise<boolean> {
+    return await this.enqueueMutation(async () => (await this.applyLifecycle(id, input)).updated);
+  }
+
+  private async applyLifecycle(
     id: string,
-    input: {
-      targetStatus: WorkboardStatus | undefined;
-      executionStatus: WorkboardExecutionStatus | undefined;
-      sourceUpdatedAt: number | undefined;
-      stale: WorkboardStaleState | undefined;
-      now: number;
-      association?: WorkboardLifecycleAssociation;
-    },
-  ): Promise<boolean> {
-    return await this.enqueueMutation(async () => {
-      const result = await this.updateLatestCard(
-        id,
-        (card) => {
-          if (card.metadata?.archivedAt) {
-            return undefined;
-          }
-          const patch: WorkboardCardPatch = {};
-          let metadata: Record<string, unknown> | undefined;
-          const launch = card.metadata?.automation?.launch;
-          const associationIsCurrent =
-            !input.association ||
-            ((input.sourceUpdatedAt === undefined ||
-              !shouldSkipPersistedLifecycleStatusUpdate(card, input.sourceUpdatedAt)) &&
-              (launch?.phase !== "prepared" ||
-                (input.association.acceptedAt !== undefined &&
-                  input.association.acceptedAt >= launch.preparedAt)) &&
-              cardSessionKey(card) === input.association.expectedSessionKey &&
-              cardRunId(card) === input.association.expectedRunId);
-          // Recompute from the latest row after every cross-host CAS conflict.
-          if (
-            associationIsCurrent &&
-            input.sourceUpdatedAt !== undefined &&
-            shouldSyncWorkboardLifecycleStatus(card, input.targetStatus)
-          ) {
-            patch.status = input.targetStatus;
-            metadata = { lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt };
-          }
-          const acceptedLaunch = input.association
-            ? acceptedLaunchForAssociation(card, input.association)
-            : undefined;
-          const associationNeedsUpdate =
-            input.association &&
-            (card.sessionKey !== input.association.sessionKey ||
-              (input.association.runId !== undefined && card.runId !== input.association.runId) ||
-              !card.execution ||
-              card.execution.sessionKey !== input.association.sessionKey ||
-              (input.association.runId !== undefined &&
-                card.execution.runId !== input.association.runId) ||
-              (input.executionStatus !== undefined &&
-                card.execution.status !== input.executionStatus) ||
-              Boolean(acceptedLaunch));
-          if (associationIsCurrent && input.association && associationNeedsUpdate) {
-            const associationPatch = executionAssociationPatch(card, {
-              ...input.association,
-              execution: lifecycleExecution({
-                card,
-                association: input.association,
-                status: input.executionStatus,
-                now: input.now,
-              }),
-              ...(acceptedLaunch ? { launch: acceptedLaunch } : {}),
+    input: WorkboardLifecycleSync,
+    expectedUpdatedAt?: number,
+  ) {
+    return await this.updateLatestCard(
+      id,
+      (card) => {
+        if (card.metadata?.archivedAt) {
+          return undefined;
+        }
+        const patch: WorkboardOwnedCardPatch = {};
+        let metadata: Record<string, unknown> | undefined;
+        const launch = card.metadata?.automation?.launch;
+        const association = input.association;
+        const retiredAttempt =
+          launch &&
+          association &&
+          card.metadata?.attempts?.findLast(
+            (attempt) =>
+              attempt.status === "blocked" &&
+              (association.runId
+                ? attempt.runId === association.runId
+                : launch.phase === "accepted" &&
+                  launch.acceptedSessionKey === association.sessionKey &&
+                  attempt.runId === launch.acceptedRunId),
+          );
+        if (retiredAttempt) {
+          log.info("Ignored lifecycle observation for a retired Workboard attempt", {
+            cardId: card.id,
+            attemptId: retiredAttempt.id,
+            runId: retiredAttempt.runId,
+          });
+          return undefined;
+        }
+        const reviewedTurn =
+          input.turnEnded &&
+          card.status === "review" &&
+          card.execution?.status === "running" &&
+          association?.sessionKey === card.execution.sessionKey &&
+          !association?.runId &&
+          input.sourceUpdatedAt !== undefined &&
+          input.sourceUpdatedAt >= card.execution.startedAt;
+        const associationIsCurrent =
+          !input.association ||
+          ((reviewedTurn ||
+            input.sourceUpdatedAt === undefined ||
+            !shouldSkipPersistedLifecycleStatusUpdate(card, input.sourceUpdatedAt)) &&
+            (launch?.phase !== "prepared" ||
+              (input.association.acceptedAt !== undefined &&
+                input.association.acceptedAt >= launch.preparedAt)) &&
+            cardSessionKey(card) === input.association.expectedSessionKey &&
+            cardRunId(card) === input.association.expectedRunId);
+        if (!associationIsCurrent) {
+          return undefined;
+        }
+        let { targetStatus, executionStatus } = input;
+        const turnClaim =
+          input.turnEnded && card.status === "running" ? card.metadata?.claim : undefined;
+        const expired = isWorkboardClaimReclaimable(turnClaim, input.now);
+        const timeout =
+          expired && input.sourceUpdatedAt !== undefined && runtimeTimeoutReason(card, input.now);
+        if (turnClaim?.expiresAt && !expired) {
+          targetStatus = "running";
+          executionStatus = "running";
+        } else if (timeout) {
+          targetStatus = "blocked";
+          executionStatus = "blocked";
+        }
+        if (
+          input.sourceUpdatedAt !== undefined &&
+          shouldSyncWorkboardLifecycleStatus(card, targetStatus)
+        ) {
+          patch.status = targetStatus;
+          metadata = {
+            lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt,
+            ...(targetStatus === "blocked" || expired ? { claim: null } : {}),
+          };
+          if (timeout) {
+            metadata.notifications = this.appendNotification(card.metadata, input.now, {
+              kind: "failed",
+              message: timeout,
             });
-            if (associationPatch) {
-              Object.assign(patch, associationPatch);
-              metadata = { ...associationPatch.metadata, ...metadata };
-            }
-          } else if (
-            !input.association &&
-            card.execution &&
-            input.executionStatus &&
-            card.execution.status !== input.executionStatus
+          }
+        }
+        const acceptedLaunch = input.association
+          ? acceptedLaunchForAssociation(card, input.association)
+          : undefined;
+        const associationNeedsUpdate =
+          input.association &&
+          (card.sessionKey !== input.association.sessionKey ||
+            (input.association.runId !== undefined && card.runId !== input.association.runId) ||
+            !card.execution ||
+            card.execution.sessionKey !== input.association.sessionKey ||
+            (input.association.runId !== undefined &&
+              card.execution.runId !== input.association.runId) ||
+            (executionStatus !== undefined && card.execution.status !== executionStatus) ||
+            Boolean(acceptedLaunch));
+        if (input.association && associationNeedsUpdate) {
+          const existing = card.execution;
+          const runId = input.association.runId ?? existing?.runId;
+          const execution: WorkboardExecution = {
+            id: existing?.id ?? `${card.id}:agent-session`,
+            kind: "agent-session",
+            mode: existing?.mode ?? "autonomous",
+            status: executionStatus ?? existing?.status ?? "running",
+            ...(existing?.engine ? { engine: existing.engine } : {}),
+            ...(existing?.model ? { model: existing.model } : {}),
+            sessionKey: input.association.sessionKey,
+            ...(runId ? { runId } : {}),
+            startedAt: existing?.startedAt ?? card.startedAt ?? card.updatedAt,
+            updatedAt: input.now,
+          };
+          const associationPatch = executionAssociationPatch(card, {
+            ...input.association,
+            execution,
+            ...(acceptedLaunch ? { launch: acceptedLaunch } : {}),
+          });
+          if (associationPatch) {
+            Object.assign(patch, associationPatch);
+            metadata = { ...associationPatch.metadata, ...metadata };
+          }
+        } else if (
+          !input.association &&
+          card.execution &&
+          executionStatus &&
+          card.execution.status !== executionStatus
+        ) {
+          patch.execution = {
+            ...card.execution,
+            status: executionStatus,
+            updatedAt: input.now,
+          };
+        }
+        if (input.stale) {
+          const existing = card.metadata?.stale;
+          if (
+            !existing ||
+            existing.lastSessionUpdatedAt !== input.stale.lastSessionUpdatedAt ||
+            existing.reason !== input.stale.reason
           ) {
-            patch.execution = {
-              ...card.execution,
-              status: input.executionStatus,
-              updatedAt: input.now,
+            metadata = {
+              ...metadata,
+              stale: {
+                ...input.stale,
+                detectedAt: existing?.detectedAt ?? input.stale.detectedAt,
+              },
             };
           }
-          if (associationIsCurrent && input.stale) {
-            const existing = card.metadata?.stale;
-            if (
-              !existing ||
-              existing.lastSessionUpdatedAt !== input.stale.lastSessionUpdatedAt ||
-              existing.reason !== input.stale.reason
-            ) {
-              metadata = {
-                ...metadata,
-                stale: {
-                  ...input.stale,
-                  detectedAt: existing?.detectedAt ?? input.stale.detectedAt,
-                },
-              };
-            }
-          } else if (associationIsCurrent && card.metadata?.stale) {
-            metadata = { ...metadata, stale: null };
-          }
-          if (metadata) {
-            patch.metadata = metadata;
-          }
-          return Object.keys(patch).length === 0 ? undefined : patch;
-        },
-        { allowAutomationLaunch: true },
-      );
-      return result.updated;
-    });
+        } else if (card.metadata?.stale) {
+          metadata = { ...metadata, stale: null };
+        }
+        if (metadata) {
+          patch.metadata = metadata;
+        }
+        return Object.keys(patch).length === 0 ? undefined : patch;
+      },
+      { expectedUpdatedAt },
+    );
   }
 
-  async prepareStart(id: string, now = Date.now()): Promise<WorkboardCard> {
-    return await this.enqueueMutation(async () => await this.promoteDependencyReady(id, now));
+  async prepareStart(
+    id: string,
+    now = Date.now(),
+    assertOwnerCurrent?: () => void,
+  ): Promise<WorkboardCard> {
+    return await this.enqueueMutation(
+      async () => await this.promoteDependencyReady(await this.requireCard(id), now),
+      assertOwnerCurrent,
+    );
   }
 
-  private async shouldAutoOrchestrate(card: WorkboardCard): Promise<boolean> {
+  private async getAutoOrchestrationBoard(
+    card: WorkboardCard,
+  ): Promise<WorkboardBoardMetadata | undefined> {
     if (
       card.status !== "triage" ||
       card.metadata?.archivedAt ||
       card.metadata?.workerProtocol?.state === "idle"
     ) {
-      return false;
+      return undefined;
     }
     const board = await this.boardStore.lookup(cardBoardId(card));
-    return board?.version === 1 && board.board.orchestration?.autoDecompose === true;
+    return board?.board.orchestration?.autoDecompose === true ? board.board : undefined;
+  }
+
+  countActiveByOwner(now: number): Promise<Map<string, number>> {
+    return this.store.countActiveByOwner(now);
   }
 
   async dispatch(
@@ -439,103 +483,87 @@ export class WorkboardStore extends WorkboardNotificationStore {
   ): Promise<WorkboardDispatchResult> {
     const now = typeof input === "number" ? input : normalizeTimestamp(input.now, Date.now());
     const boardId = typeof input === "number" ? undefined : normalizeBoardId(input.boardId);
+    const assertOwnerCurrent = typeof input === "number" ? undefined : input.assertOwnerCurrent;
     return await this.enqueueMutation(async () => {
+      if (boardId) {
+        await this.assertCardsBoard(boardId);
+      }
       const promoted: WorkboardCard[] = [];
       const reclaimed: WorkboardCard[] = [];
       const blocked: WorkboardCard[] = [];
       const orchestrated: WorkboardCard[] = [];
       const orchestratedByBoard = new Map<string, number>();
       for (const card of await this.list({ boardId })) {
-        // Archived cards remain readable and restorable, but must never re-enter automation.
         if (card.metadata?.archivedAt) {
           continue;
         }
-        let latest = await this.promoteDependencyReady(card.id, now);
-        const wasPromoted = latest.status !== card.status;
-        const claim = latest.metadata?.claim;
-        const latestAttempt = latestRunningAttempt(latest);
-        const maxRuntimeSeconds = latest.metadata?.automation?.maxRuntimeSeconds;
-        const runtimeStartedAt = latestAttempt?.startedAt ?? claim?.claimedAt ?? latest.startedAt;
-        const timedOut =
-          Boolean(maxRuntimeSeconds && runtimeStartedAt) &&
-          now - runtimeStartedAt! > secondsToDurationMs(maxRuntimeSeconds!);
-        const claimExpired = isWorkboardClaimReclaimable(claim, now);
-        const retriesExhausted = retryBudgetExhausted(latest);
-        if (latest.status === "running" && (timedOut || claimExpired)) {
-          const reason = timedOut
-            ? "Run exceeded the card max runtime."
-            : "Claim expired without a recent heartbeat.";
-          const execution =
-            latest.execution?.status === "running"
-              ? { ...latest.execution, status: "blocked" as const, updatedAt: now }
-              : latest.execution;
-          latest = await this.updateCard(latest.id, {
-            status: "blocked",
-            ...(execution ? { execution } : {}),
-            metadata: {
-              ...latest.metadata,
-              claim: undefined,
-              attempts: closeRunningAttempts(latest.metadata?.attempts, now, "blocked", reason),
-              failureCount: (latest.metadata?.failureCount ?? 0) + 1,
-              notifications: [
-                ...(latest.metadata?.notifications ?? []),
-                {
-                  id: randomUUID(),
-                  kind: "failed" as const,
-                  createdAt: now,
-                  sequence: this.nextNotificationSequence(now),
-                  message: reason,
-                },
-              ].slice(-MAX_CARD_NOTIFICATIONS),
-            },
-          });
-          blocked.push(latest);
-        } else if (claimExpired) {
-          latest = await this.updateCard(latest.id, {
-            metadata: { ...latest.metadata, claim: undefined },
-          });
-          reclaimed.push(latest);
-        }
-        if (
-          !latest.metadata?.claim &&
-          retriesExhausted &&
-          isDependencyPromotableStatus(latest.status)
-        ) {
-          latest = await this.updateCard(latest.id, {
-            status: "blocked",
-            metadata: {
-              ...latest.metadata,
-              notifications: [
-                ...(latest.metadata?.notifications ?? []),
-                {
-                  id: randomUUID(),
-                  kind: "failed" as const,
-                  createdAt: now,
-                  sequence: this.nextNotificationSequence(now),
-                  message: "Card exhausted its retry budget.",
-                },
-              ].slice(-MAX_CARD_NOTIFICATIONS),
-            },
-          });
-          blocked.push(latest);
-        }
-        if (latest.status === "ready" && !latest.metadata?.archivedAt) {
-          latest = await this.recordDispatch(latest, now);
-        }
-        if (await this.shouldAutoOrchestrate(latest)) {
-          const latestBoardId = cardBoardId(latest);
-          const board = await this.boardStore.lookup(latestBoardId);
-          const cap = board?.board.orchestration?.autoDecomposePerDispatch ?? 3;
-          const boardCount = orchestratedByBoard.get(latestBoardId) ?? 0;
-          if (boardCount < cap) {
-            latest = await this.recordOrchestrationCandidate(latest, now);
-            orchestrated.push(latest);
-            orchestratedByBoard.set(latestBoardId, boardCount + 1);
+        await this.withMutationAuthority(async () => {
+          let latest = await this.promoteDependencyReady(await this.requireCard(card.id), now);
+          const wasPromoted = latest.status !== card.status;
+          const timeout = runtimeTimeoutReason(latest, now);
+          const claimExpired = isWorkboardClaimReclaimable(latest.metadata?.claim, now);
+          const retriesExhausted = retryBudgetExhausted(latest);
+          const completed =
+            latest.status === "running" && claimExpired
+              ? await this.readTerminalSession?.(latest, now)
+              : undefined;
+          if (completed) {
+            latest = (await this.applyLifecycle(latest.id, completed.input, latest.updatedAt)).card;
           }
-        }
-        if (wasPromoted && latest.status !== "blocked") {
-          promoted.push(latest);
-        }
+          if (completed && latest.status !== "running") {
+            (latest.status === "blocked" ? blocked : reclaimed).push(latest);
+            await completed.onMatched();
+          } else if (latest.status === "running" && (timeout || claimExpired)) {
+            const reason = timeout ?? "Claim expired without a recent heartbeat.";
+            const launch = latest.metadata?.automation?.launch;
+            const finished = finishRun(latest, "blocked", now, reason);
+            finished.metadata.notifications = this.appendNotification(latest.metadata, now, {
+              kind: "failed",
+              message: reason,
+            });
+            latest = await this.updateCard(latest, finished, {
+              automationLaunch:
+                launch?.phase === "prepared"
+                  ? { ...launch, phase: "failed", failedAt: now, reason }
+                  : undefined,
+            });
+            blocked.push(latest);
+          } else if (claimExpired) {
+            latest = await this.updateCard(latest, { metadata: { claim: null } });
+            reclaimed.push(latest);
+          }
+          if (
+            !latest.metadata?.claim &&
+            retriesExhausted &&
+            isDependencyPromotableStatus(latest.status)
+          ) {
+            latest = await this.updateCard(latest, {
+              status: "blocked",
+              metadata: {
+                ...latest.metadata,
+                notifications: this.appendNotification(latest.metadata, now, {
+                  kind: "failed",
+                  message: "Card exhausted its retry budget.",
+                }),
+              },
+            });
+            blocked.push(latest);
+          }
+          const orchestrationBoard = await this.getAutoOrchestrationBoard(latest);
+          if (orchestrationBoard) {
+            const latestBoardId = cardBoardId(latest);
+            const cap = orchestrationBoard.orchestration?.autoDecomposePerDispatch ?? 3;
+            const boardCount = orchestratedByBoard.get(latestBoardId) ?? 0;
+            if (boardCount < cap) {
+              latest = await this.recordOrchestrationCandidate(latest, now);
+              orchestrated.push(latest);
+              orchestratedByBoard.set(latestBoardId, boardCount + 1);
+            }
+          }
+          if (wasPromoted && latest.status !== "blocked") {
+            promoted.push(latest);
+          }
+        }, assertOwnerCurrent);
       }
       return {
         promoted,
@@ -554,10 +582,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
     if (ids.length === 0) {
       throw new Error("ids are required.");
     }
-    const patch =
-      input.patch && typeof input.patch === "object" && !Array.isArray(input.patch)
-        ? (input.patch as WorkboardCardPatch)
-        : {};
+    const patch = asNonArrayRecord(input.patch);
     const cards: WorkboardCard[] = [];
     for (const id of ids) {
       const updated =
@@ -569,12 +594,20 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return { cards };
   }
 
-  async archive(id: string, archived: unknown): Promise<WorkboardCard> {
+  async archive(
+    id: string,
+    archived: unknown,
+    options: { expectedUpdatedAt?: number } = {},
+  ): Promise<WorkboardCard> {
     const shouldArchive = archived !== false;
-    return await this.updateMetadata(id, (existing) => ({
-      ...existing.metadata,
-      archivedAt: shouldArchive ? Date.now() : 0,
-    }));
+    return await this.updateMetadata(
+      id,
+      (existing) => ({
+        ...existing.metadata,
+        archivedAt: shouldArchive ? Date.now() : 0,
+      }),
+      options,
+    );
   }
 
   async exportCards(): Promise<{
@@ -630,15 +663,32 @@ export class WorkboardStore extends WorkboardNotificationStore {
   }
 
   async buildWorkerContext(id: string): Promise<string> {
-    const card = await this.get(id);
-    if (!card) {
-      throw new Error(`card not found: ${id}`);
-    }
-    return buildWorkerContext(card, await this.list());
+    return (await this.readWithWorkerContext(id)).workerContext;
   }
 
-  static openSqlite() {
-    const stores = createWorkboardSqliteStores();
+  async readWithWorkerContext(
+    id: string,
+    options?: { allowPrefix?: boolean },
+  ): Promise<{ card: WorkboardCard; workerContext: string }> {
+    const card = options?.allowPrefix
+      ? await this.requireCardByIdOrPrefix(id)
+      : await this.requireCard(id);
+    const parentIds = cardParentIds(card);
+    const relatedCards =
+      parentIds.length > 0 || card.agentId
+        ? await readCards(this.store, {
+            kind: "worker-context",
+            cardId: card.id,
+            boardId: cardBoardId(card),
+            agentId: card.agentId,
+            parentIds,
+          })
+        : [];
+    return { card, workerContext: buildWorkerContext(card, relatedCards) };
+  }
+
+  static openSqlite(workerModuleUrl: URL, options?: { lazy?: boolean }) {
+    const stores = createWorkboardSqliteStores({ ...options, workerModuleUrl });
     return new WorkboardStore(stores.cards, stores);
   }
 }

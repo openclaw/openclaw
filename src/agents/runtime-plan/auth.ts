@@ -1,8 +1,3 @@
-/**
- * Builds auth forwarding decisions for prepared runtime plans. Provider aliases
- * and harness auth owners are resolved before session auth profiles can be
- * safely forwarded.
- */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
@@ -13,8 +8,6 @@ import {
 import type { AgentRuntimeAuthPlan } from "./types.js";
 
 const CODEX_HARNESS_AUTH_PROVIDER = "openai";
-// Empty metadata disables plugin alias lookups without changing the downstream
-// resolver contract, matching the "plugins disabled" runtime-plan state.
 const EMPTY_PROVIDER_AUTH_ALIAS_METADATA = {
   plugins: [],
 } satisfies NonNullable<ProviderAuthAliasLookupParams["metadataSnapshot"]>;
@@ -28,12 +21,12 @@ function resolveHarnessAuthProvider(params: {
   return harnessId === "codex" || runtime === "codex" ? CODEX_HARNESS_AUTH_PROVIDER : undefined;
 }
 
-/** Builds the auth forwarding plan for one resolved agent runtime. */
 export function buildAgentRuntimeAuthPlan(params: {
   provider: string;
   modelId?: string;
   authProfileProvider?: string;
   authProfileMode?: string;
+  authProfileFlow?: string;
   sessionAuthProfileId?: string;
   sessionAuthProfileSource?: "auto" | "user" | "user-link";
   sessionAuthProfileCandidateIds?: string[];
@@ -81,8 +74,6 @@ export function buildAgentRuntimeAuthPlan(params: {
   const canForwardProfile = providerCanForwardProfile || harnessCanForwardProfile;
   const forwardedAuthProfileId = canForwardProfile ? params.sessionAuthProfileId : undefined;
 
-  // Forward only when the selected provider/harness resolves to the same auth
-  // owner as the stored session profile; otherwise the runtime must choose auth.
   return {
     providerForAuth,
     ...(params.modelId ? { modelId: params.modelId } : {}),
@@ -91,8 +82,6 @@ export function buildAgentRuntimeAuthPlan(params: {
     ...(canForwardProfile ? { forwardedAuthProfileId } : {}),
     ...(canForwardProfile && params.sessionAuthProfileId && params.sessionAuthProfileSource
       ? {
-          // Person-linked pins forward at user-pin strength; the wire plan
-          // keeps the closed auto/user contract.
           forwardedAuthProfileSource: params.sessionAuthProfileSource === "auto" ? "auto" : "user",
         }
       : {}),
@@ -101,6 +90,9 @@ export function buildAgentRuntimeAuthPlan(params: {
       : {}),
     ...(canForwardProfile && params.authProfileMode
       ? { selectedAuthMode: params.authProfileMode }
+      : {}),
+    ...(canForwardProfile && params.authProfileFlow
+      ? { selectedAuthFlow: params.authProfileFlow }
       : {}),
     ...(params.modelRoute ? { modelRoute: params.modelRoute } : {}),
     ...(params.deferredRouteSupport ? { deferredRouteSupport: params.deferredRouteSupport } : {}),

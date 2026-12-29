@@ -4,25 +4,21 @@ import {
   meetsIdentifierAuthentication,
   type IdentifierAuthentication,
 } from "./identifier-authentication.js";
-/**
- * Channel ingress identity adapter helpers.
- *
- * Builds stable sender identity descriptors and normalizes matchable allowlist material.
- */
 import type {
-  ChannelIngressAdapter,
-  ChannelIngressAdapterEntry,
   ChannelIngressIdentityDescriptor,
   ChannelIngressIdentityField,
   ChannelIngressIdentitySubjectInput,
   StableChannelIngressIdentityParams,
 } from "./runtime-types.js";
-import type { NormalizedIngressEntry, NormalizedIngressSubject } from "./types.js";
+import type {
+  InternalChannelIngressAdapter,
+  NormalizedIngressEntry,
+  NormalizedIngressSubject,
+} from "./types.js";
 
 type ResolvedIdentityField = Required<Pick<ChannelIngressIdentityField, "key" | "kind">> &
   Omit<ChannelIngressIdentityField, "key" | "kind">;
 
-/** Build an identity descriptor for channels with one stable id and optional aliases. */
 export function defineStableChannelIngressIdentity(
   params: StableChannelIngressIdentityParams = {},
 ): ChannelIngressIdentityDescriptor {
@@ -47,7 +43,6 @@ export function defineStableChannelIngressIdentity(
   };
 }
 
-/** Classify configured entries without needing a sender or granting admission. */
 export function identityEntryAuthenticationClassifier(
   identity: ChannelIngressIdentityDescriptor | StableChannelIngressIdentityParams,
 ) {
@@ -60,7 +55,6 @@ export function identityEntryAuthenticationClassifier(
       return undefined;
     }
     let strongest: IdentifierAuthentication | undefined;
-    // An entry accepted by a stable field does not depend solely on its alias match.
     for (const field of fields) {
       if (!normalizeFieldValue(field, raw, "entry")) {
         continue;
@@ -74,10 +68,6 @@ export function identityEntryAuthenticationClassifier(
   };
 }
 
-function defaultNormalize(value: string): string {
-  return value;
-}
-
 function normalizeFieldValue(
   field: ResolvedIdentityField,
   value: string,
@@ -85,9 +75,9 @@ function normalizeFieldValue(
 ): string | null {
   const normalize =
     mode === "entry"
-      ? (field.normalizeEntry ?? field.normalize ?? defaultNormalize)
-      : (field.normalizeSubject ?? field.normalize ?? defaultNormalize);
-  const normalized = normalize(value);
+      ? (field.normalizeEntry ?? field.normalize)
+      : (field.normalizeSubject ?? field.normalize);
+  const normalized = normalize ? normalize(value) : value;
   return normalized == null ? null : normalized.trim() || null;
 }
 
@@ -122,10 +112,6 @@ function identityFields(identity: ChannelIngressIdentityDescriptor): ResolvedIde
   return fields;
 }
 
-function identityMatchKey(entry: Pick<ChannelIngressAdapterEntry, "kind" | "value">): string {
-  return `${entry.kind}:${entry.value}`;
-}
-
 function adapterEntry(params: {
   identity: ChannelIngressIdentityDescriptor;
   field: ResolvedIdentityField;
@@ -133,7 +119,6 @@ function adapterEntry(params: {
   entry: string;
   entryIndex: number;
   value: string;
-  fallbackSuffix?: string;
   wildcard?: boolean;
 }): NormalizedIngressEntry {
   const dangerous = fieldDangerous(params.field, params.entry);
@@ -144,7 +129,7 @@ function adapterEntry(params: {
         entryIndex: params.entryIndex,
         fieldKey: params.field.key,
         fieldIndex: params.fieldIndex,
-      }) ?? `entry-${params.entryIndex + 1}:${params.fallbackSuffix ?? params.field.key}`,
+      }) ?? `entry-${params.entryIndex + 1}:${params.wildcard ? "wildcard" : params.field.key}`,
     kind: params.field.kind,
     value: params.value,
     identityFieldKey: params.field.key,
@@ -157,7 +142,7 @@ function adapterEntry(params: {
 
 export function createIdentityAdapter(
   identity: ChannelIngressIdentityDescriptor,
-): ChannelIngressAdapter {
+): InternalChannelIngressAdapter {
   const fields = identityFields(identity);
   const isWildcardEntry = identity.isWildcardEntry ?? ((value: string) => value === "*");
   return {
@@ -172,7 +157,6 @@ export function createIdentityAdapter(
               entry,
               entryIndex,
               value: "*",
-              fallbackSuffix: "wildcard",
               wildcard: true,
             }),
           ];
@@ -214,28 +198,19 @@ export function createIdentityAdapter(
               ({ identifier, value }) =>
                 identifier.opaqueId === entry.identityFieldKey &&
                 identifier.kind === entry.kind &&
-                identityMatchKey({ kind: identifier.kind, value }) === identityMatchKey(entry),
+                value === entry.value,
             );
         if (candidates.length === 0) {
-          // A legacy positive whole-subject matcher has no exact subject provenance. Preserve
-          // its shipped asserted behavior, but never reinterpret it as a stronger claim.
-          return legacyMatch === true
+          return legacyMatch === true || entry.wildcard
             ? [
                 {
                   opaqueEntryId: entry.opaqueEntryId,
-                  opaqueSubjectId: "legacy-subject-match",
+                  opaqueSubjectId:
+                    legacyMatch === true ? "legacy-subject-match" : "wildcard-subject",
                   subjectAuthentication: "asserted" as const,
                 },
               ]
-            : entry.wildcard
-              ? [
-                  {
-                    opaqueEntryId: entry.opaqueEntryId,
-                    opaqueSubjectId: "wildcard-subject",
-                    subjectAuthentication: "asserted" as const,
-                  },
-                ]
-              : [];
+            : [];
         }
         return candidates.map(({ identifier }) => ({
           opaqueEntryId: entry.opaqueEntryId,
@@ -265,8 +240,6 @@ export function createIdentitySubject(
     }
     const value = String(rawValue);
     const dangerous = fieldDangerous(field, value);
-    // A supplied map owns every per-message claim; omitted fields must not inherit
-    // a stronger static declaration from the identity descriptor.
     const authentication =
       input.authentication !== undefined
         ? (input.authentication[field.key] ?? "unverified")

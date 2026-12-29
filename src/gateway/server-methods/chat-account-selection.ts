@@ -1,21 +1,90 @@
 import { toUSVString } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ChatAccountSelection } from "../../../packages/gateway-protocol/src/schema/users.js";
+import { resolveAuthProfileDisplayName } from "../../agents/auth-profiles/identity.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
+import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import {
   isUserModelAuthProfileId,
   parseUserModelAuthProfileId,
 } from "../../state/user-model-account-id.js";
-import { readUserModelAccountSummary } from "../../state/user-model-accounts.js";
-import { getUserProfileDisplay, resolveUserProfileId } from "../../state/user-profiles.js";
+import { readUserModelAccountSelectionAsync } from "../../state/user-model-account-operations.js";
+import type { UserModelAccount } from "../../state/user-model-accounts.js";
+import {
+  captureUserProfileAuthorityRead,
+  captureUserProfileModelAccountLinksAuthority,
+  readUserProfileVersion,
+} from "../../state/user-profile-events.js";
 import type { ChatMetadataSessionEntry } from "./chat-metadata-contract.js";
 
-/** The session owns this preference; it is not a receipt for the account that served a turn. */
-export function resolveChatAccountSelection(params: {
+export async function prepareChatAccountSelection(params: {
+  cfg?: OpenClawConfig;
   authStore: AuthProfileStore;
   sessionEntry?: ChatMetadataSessionEntry;
   requesterProfileId?: string;
+}): Promise<() => ChatAccountSelection> {
+  const requesterProfileId = params.requesterProfileId;
+  const authProfileId = params.sessionEntry?.authProfileOverride?.trim();
+  let personal: UserModelAccount | undefined;
+  let ownerDisplayName: string | null | undefined;
+  let isCurrent: (() => boolean) | undefined;
+  if (authProfileId && isUserModelAuthProfileId(authProfileId)) {
+    const { admission } = captureOpenClawStateReadContext();
+    const linksCurrent = requesterProfileId
+      ? captureUserProfileModelAccountLinksAuthority(admission, requesterProfileId)
+      : undefined;
+    const authority = await captureUserProfileAuthorityRead(admission);
+    const displayVersion = readUserProfileVersion();
+    const selection = await readUserModelAccountSelectionAsync(
+      { profileId: requesterProfileId, authProfileId },
+      { path: admission.databasePath },
+    );
+    personal = selection?.personal;
+    ownerDisplayName = selection?.owner?.displayName;
+    const locator = parseUserModelAuthProfileId(authProfileId);
+    const identityCurrent = authority.bind(
+      [requesterProfileId, locator?.ownerProfileId, selection?.owner?.profileId].filter(
+        (id): id is string => id !== undefined,
+      ),
+    );
+    isCurrent = () => {
+      if (admission.identity.key.startsWith("file:")) {
+        assertExistingDatabaseIdentity(
+          admission.databasePath,
+          admission.identity.key,
+          admission.identity.birthtime,
+        );
+      }
+      return (
+        Boolean(identityCurrent?.()) &&
+        linksCurrent?.() !== false &&
+        readUserProfileVersion() === displayVersion
+      );
+    };
+  }
+  return () => {
+    if (
+      isCurrent?.() === false ||
+      params.sessionEntry?.authProfileOverride?.trim() !== authProfileId
+    ) {
+      throw new PreparedModelRuntimePublicationSupersededError(
+        "Personal account changed while preparing its metadata. Retry the request.",
+      );
+    }
+    return resolveChatAccountSelection({ ...params, personal, ownerDisplayName });
+  };
+}
+
+export function resolveChatAccountSelection(params: {
+  cfg?: OpenClawConfig;
+  authStore: AuthProfileStore;
+  sessionEntry?: ChatMetadataSessionEntry;
+  personal?: UserModelAccount;
+  ownerDisplayName?: string | null;
 }): ChatAccountSelection {
   const authProfileId = params.sessionEntry?.authProfileOverride?.trim();
   if (!authProfileId) {
@@ -23,25 +92,23 @@ export function resolveChatAccountSelection(params: {
   }
   const source = resolveSessionAuthProfileOverrideSource(params.sessionEntry);
   if (!isUserModelAuthProfileId(authProfileId)) {
-    const credential = params.authStore.profiles[authProfileId];
+    const name = resolveAuthProfileDisplayName({
+      cfg: params.cfg,
+      store: params.authStore,
+      profileId: authProfileId,
+    });
     return {
       kind: "shared",
       authProfileId,
-      label: truncateUtf16Safe(toUSVString(credential?.displayName?.trim() || authProfileId), 256),
+      label: truncateUtf16Safe(toUSVString(name || authProfileId), 256),
       source,
     };
   }
-  const personal = params.requesterProfileId
-    ? readUserModelAccountSummary({ profileId: params.requesterProfileId, authProfileId })
-    : undefined;
+  const personal = params.personal;
   if (personal) {
     return { kind: "personal", authProfileId, label: personal.label, source };
   }
-  // Session access permits using its established selection, not inspecting
-  // another person's provider identity or discovering a credential locator.
-  const locator = parseUserModelAuthProfileId(authProfileId);
-  const owner = locator ? resolveUserProfileId(locator.ownerProfileId) : undefined;
-  const rawDisplayName = owner ? getUserProfileDisplay(owner).displayName?.trim() : undefined;
+  const rawDisplayName = params.ownerDisplayName?.trim();
   const displayName = rawDisplayName ? toUSVString(rawDisplayName) : undefined;
   return {
     kind: "personal",

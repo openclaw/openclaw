@@ -1,0 +1,13 @@
+import type { PersistedTemplateInstall } from "../templates/provenance-types.js";
+import type { OpenClawStateLeaseIdentity } from "./openclaw-state-lease.types.js";
+
+export type AgentDeletionWorkerPredicate = {
+  agentId: string;
+  operationId: string;
+  expectedTemplateInstall?: PersistedTemplateInstall | null;
+};
+
+export type AgentDeletionWorkerGuard = {
+  lease: OpenClawStateLeaseIdentity;
+  predicate: AgentDeletionWorkerPredicate;
+};

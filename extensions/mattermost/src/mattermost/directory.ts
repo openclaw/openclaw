@@ -1,41 +1,19 @@
-// Mattermost plugin module implements directory behavior.
-import { isPrivateNetworkOptInEnabled } from "openclaw/plugin-sdk/ssrf-runtime";
+import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectMattermostAccount, listMattermostAccountIds } from "./accounts.js";
 import {
   createMattermostClient,
   fetchMattermostMe,
+  parseMattermostApiStatus,
   type MattermostChannel,
   type MattermostClient,
   type MattermostUser,
 } from "./client.js";
 import { resolveMattermostTrustedChatKind } from "./monitor-auth.js";
-import type { ChannelDirectoryEntry, OpenClawConfig, RuntimeEnv } from "./runtime-api.js";
+import type { ChannelDirectoryEntry } from "./runtime-api.js";
 
-type MattermostDirectoryParams = {
-  cfg: OpenClawConfig;
-  accountId?: string | null;
-  query?: string | null;
-  limit?: number | null;
-  runtime: RuntimeEnv;
-};
+type MattermostDirectoryParams = Parameters<NonNullable<ChannelDirectoryAdapter["listPeers"]>>[0];
 
-function buildClient(params: {
-  cfg: OpenClawConfig;
-  accountId?: string | null;
-}): MattermostClient | null {
-  const account = inspectMattermostAccount({ cfg: params.cfg, accountId: params.accountId });
-  if (!account.enabled || !account.botToken || !account.baseUrl) {
-    return null;
-  }
-  return createMattermostClient({
-    baseUrl: account.baseUrl,
-    botToken: account.botToken,
-    allowPrivateNetwork: isPrivateNetworkOptInEnabled(account.config),
-  });
-}
-
-/** Build the requested account client, or aggregate accounts for an explicitly unscoped lookup. */
 function buildClients(params: MattermostDirectoryParams): MattermostClient[] {
   const requestedAccountId = params.accountId?.trim();
   const accountIds = requestedAccountId
@@ -44,22 +22,25 @@ function buildClients(params: MattermostDirectoryParams): MattermostClient[] {
   const seen = new Set<string>();
   const clients: MattermostClient[] = [];
   for (const id of accountIds) {
-    const client = buildClient({ cfg: params.cfg, accountId: id });
-    if (client && !seen.has(client.token)) {
-      seen.add(client.token);
+    const account = inspectMattermostAccount({ cfg: params.cfg, accountId: id });
+    if (!account.enabled || !account.botToken || !account.baseUrl) {
+      continue;
+    }
+    const allowPrivateNetwork = account.config.network?.dangerouslyAllowPrivateNetwork === true;
+    const client = createMattermostClient({
+      baseUrl: account.baseUrl,
+      botToken: account.botToken,
+      allowPrivateNetwork,
+    });
+    const key = JSON.stringify([client.baseUrl, client.token, allowPrivateNetwork]);
+    if (!seen.has(key)) {
+      seen.add(key);
       clients.push(client);
     }
   }
   return clients;
 }
 
-/**
- * List channels (public + private) visible to any configured bot account.
- *
- * NOTE: Uses per_page=200 which covers most instances. Mattermost does not
- * return a "has more" indicator, so very large instances (200+ channels per bot)
- * may see incomplete results. Pagination can be added if needed.
- */
 export async function listMattermostDirectoryGroups(
   params: MattermostDirectoryParams,
 ): Promise<ChannelDirectoryEntry[]> {
@@ -67,7 +48,7 @@ export async function listMattermostDirectoryGroups(
   if (!clients.length) {
     return [];
   }
-  const q = normalizeLowercaseStringOrEmpty(params.query);
+  const q = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const seenIds = new Set<string>();
   const entries: ChannelDirectoryEntry[] = [];
 
@@ -84,31 +65,26 @@ export async function listMattermostDirectoryGroups(
         if (seenIds.has(ch.id)) {
           continue;
         }
-        if (q) {
-          const name = normalizeLowercaseStringOrEmpty(ch.name);
-          const display = normalizeLowercaseStringOrEmpty(ch.display_name);
+        const id = `channel:${ch.id}`;
+        if (q && q !== ch.id && q !== id) {
+          const name = normalizeLowercaseStringOrEmpty(ch.name).normalize("NFC");
+          const display = normalizeLowercaseStringOrEmpty(ch.display_name).normalize("NFC");
           if (!name.includes(q) && !display.includes(q)) {
             continue;
           }
         }
         seenIds.add(ch.id);
         entries.push({
-          // Authoritative per-channel kind: a public `O` channel is a `channel`;
-          // only private `P` / group `G` map to `group`. Emitting a blanket
-          // `group` here mislabels public channels, so a name-resolved public
-          // channel would fork a phantom `group:<id>` session on outbound
-          // routing (#95646).
           kind:
             resolveMattermostTrustedChatKind({ channelType: ch.type }) === "group"
               ? ("group" as const)
               : ("channel" as const),
-          id: `channel:${ch.id}`,
+          id,
           name: ch.name ?? undefined,
           handle: ch.display_name ?? undefined,
         });
       }
     } catch (err) {
-      // Token may be expired/revoked — skip this account and try others
       console.debug?.(
         "[mattermost-directory] listGroups: skipping account:",
         (err as Error)?.message,
@@ -119,25 +95,10 @@ export async function listMattermostDirectoryGroups(
   return params.limit && params.limit > 0 ? entries.slice(0, params.limit) : entries;
 }
 
-/**
- * List team members as peer directory entries.
- *
- * Uses only the first available client since all bots in a team see the same
- * user list (unlike channels where membership varies). Uses the first team
- * returned — multi-team setups will only see members from that team.
- *
- * Uses paginated member listing with per_page=200, the Mattermost API maximum.
- */
 export async function listMattermostDirectoryPeers(
   params: MattermostDirectoryParams,
 ): Promise<ChannelDirectoryEntry[]> {
-  const clients = buildClients(params);
-  if (!clients.length) {
-    return [];
-  }
-  // All bots see the same user list, so one client suffices (unlike channels
-  // where private channel membership varies per bot).
-  const client = clients[0];
+  const client = buildClients(params)[0];
   if (!client) {
     return [];
   }
@@ -147,40 +108,45 @@ export async function listMattermostDirectoryPeers(
     if (!teams.length) {
       return [];
     }
-    // Uses first team — multi-team setups may need iteration in the future
-    const team = teams[0];
-    if (!team) {
-      return [];
-    }
-    const teamId = team.id;
     const q = normalizeLowercaseStringOrEmpty(params.query);
 
-    let users: MattermostUser[];
-    if (q) {
-      users = await client.request<MattermostUser[]>("/users/search", {
+    const teamReq = <T>(...a: Parameters<MattermostClient["request"]>) =>
+      client.request<T[]>(...a).catch((e: unknown): T[] | Promise<T[]> => {
+        const ok = [403, 404].includes(parseMattermostApiStatus(e) ?? 0);
+        return ok ? [] : Promise.reject(e instanceof Error ? e : new Error(String(e)));
+      });
+    const search = (teamId: string) =>
+      teamReq<MattermostUser>("/users/search", {
         method: "POST",
         body: JSON.stringify({ term: q, team_id: teamId }),
       });
-    } else {
-      const pageSize = 200;
-      const userIds: string[] = [];
+    const pageSize = 200;
+    const ids = new Set<string>();
+    const users: MattermostUser[] = [];
+    for (const { id: teamId } of teams) {
+      if (q) {
+        users.push(...(await search(teamId)).filter((u) => !ids.has(u.id) && ids.add(u.id)));
+        continue;
+      }
       for (let page = 0; ; page += 1) {
-        const pageMembers = await client.request<ReadonlyArray<{ user_id: string }>>(
+        const pageMembers = await teamReq<{ user_id: string }>(
           `/teams/${teamId}/members?page=${page}&per_page=${pageSize}`,
         );
         for (const member of pageMembers) {
           if (member.user_id !== me.id) {
-            userIds.push(member.user_id);
+            ids.add(member.user_id);
           }
         }
         if (pageMembers.length < pageSize) {
           break;
         }
       }
+    }
+    if (!q) {
+      const userIds = [...ids];
       if (!userIds.length) {
         return [];
       }
-      users = [];
       for (let index = 0; index < userIds.length; index += pageSize) {
         const userIdBatch = userIds.slice(index, index + pageSize);
         users.push(

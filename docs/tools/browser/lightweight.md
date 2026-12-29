@@ -1,0 +1,245 @@
+---
+summary: "Use externally managed Lightpanda and Kitesurf browser engines"
+title: "Lightweight browsers"
+read_when:
+  - You want browser tasks to use a lightweight engine instead of Chromium
+  - You run OpenClaw or its browser in Docker
+  - You need the limits of the Lightpanda browser profile
+---
+
+# Lightweight browsers
+
+Lightpanda and Kitesurf are opt-in engines for text and DOM browser tasks. You run the
+engine yourself and select it with a profile of the normal `browser` tool. OpenClaw does
+not download, launch, or bundle either engine. Keep a Chromium profile for visual work, PDF
+output, and sites that need full browser support.
+
+## Kitesurf (experimental)
+
+[Cloudflare Kitesurf](https://github.com/cloudflare/kitesurf) runs HTML, CSS, JavaScript,
+and image rendering in Workers without Chromium. Its source has an
+[Apache-2.0 license](https://github.com/cloudflare/kitesurf/blob/main/LICENSE).
+
+Build and start a local engine with the upstream README, then add a profile:
+
+```json5
+{
+  browser: {
+    profiles: {
+      kitesurf: {
+        engine: "kitesurf",
+        cdpUrl: "ws://127.0.0.1:8787/devtools/browser",
+        attachOnly: true,
+      },
+    },
+  },
+}
+```
+
+Use `profile: "kitesurf"` on browser calls. Each profile needs its own endpoint.
+Disconnecting loses all pages, so do not use this profile to keep logins.
+
+| Supported                                                          | Not supported                                           |
+| ------------------------------------------------------------------ | ------------------------------------------------------- |
+| Navigation, tabs, text, efficient AI snapshots with `refs: "aria"` | PDF, downloads, uploads, dialogs, emulation, logs       |
+| Click, type, fill, select, press, wait, evaluate, close            | Visual actions, scoped/native snapshots, action batches |
+| Screenshots (experimental; may differ from Chromium)               | —                                                       |
+
+Deploying to Cloudflare is optional and requires the Workers Paid plan and Dynamic
+Workers. Upstream has no built-in authentication, so protect a deployed endpoint. Do not
+put service-token secrets in a CDP URL.
+
+<a id="browser-plugin-architecture" />
+<a id="alternatives-reviewed" />
+<a id="obscura-audit-boundary" />
+
+## Licensing and distribution
+
+The Lightpanda engine is **AGPL** (see its
+[licensing document](https://github.com/lightpanda-io/browser/blob/c5f7bb29b127040c899d4e181b5709f76fc71a6f/LICENSING.md)).
+If your deployment excludes copyleft software, do not select this engine. Mirroring,
+bundling, or modifying it needs your own license review, including AGPL section 13 for a
+modified engine served over a network. OpenClaw's adapter is MIT-licensed. See the
+[artifact and dependency review](https://github.com/openclaw/openclaw/blob/main/deploy/lightpanda/README.md).
+
+Chromium's headless shell avoids the AGPL engine, but it includes LGPL and MPL components.
+
+## Choose where the engine runs
+
+| OpenClaw location       | Lightpanda location                              | Profile CDP URL        |
+| ----------------------- | ------------------------------------------------ | ---------------------- |
+| Host, including Windows | Docker/Podman with a loopback-published port     | `ws://127.0.0.1:9222`  |
+| Linux or macOS host     | Native binary on the same host                   | `ws://127.0.0.1:9222`  |
+| Docker Compose          | Sidecar in the same Compose project              | `ws://lightpanda:9222` |
+| WSL                     | Native Linux binary in the same WSL distribution | `ws://127.0.0.1:9222`  |
+
+Inside an OpenClaw container, `localhost` means that container; use the service name
+instead. Lightpanda has no native Windows binary: use Docker Desktop in **Linux container**
+mode, or run OpenClaw and the engine inside WSL. Linux and macOS have x86-64 and ARM64
+binaries. See
+[upstream installation](https://github.com/lightpanda-io/browser#install). The examples pin
+Lightpanda **1.0.2**.
+
+<Warning>
+CDP gives a client full control of the browser, and the samples add no authentication. Do
+not change the loopback binding to a public address. Use an authenticated tunnel for access
+from another host.
+</Warning>
+
+## Docker with OpenClaw on the host
+
+From the repository root:
+
+```sh
+docker compose -f deploy/lightpanda/compose.yaml -f deploy/lightpanda/compose.host.yaml up -d --wait
+docker compose -f deploy/lightpanda/compose.yaml -f deploy/lightpanda/compose.host.yaml ps
+docker compose -f deploy/lightpanda/compose.yaml -f deploy/lightpanda/compose.host.yaml exec lightpanda /bin/lightpanda version
+```
+
+The sample publishes CDP on `127.0.0.1:9222` only. Set `LIGHTPANDA_PORT` for another port
+and update the profile URL to match.
+
+- The sample sets no memory, CPU, or PID limits. Set them in your Compose configuration or
+  with [`docker update`](https://docs.docker.com/reference/cli/docker/container/update/)
+  (`--memory`, `--cpus`, `--pids-limit`).
+- `restart: unless-stopped` restarts a crashed engine, not an unhealthy one that still runs.
+  Monitor its health status.
+- A restart loses page and login state. Do not replay clicks or submissions automatically.
+
+To remove only this sample's container and network:
+
+```sh
+docker compose -f deploy/lightpanda/compose.yaml -f deploy/lightpanda/compose.host.yaml down
+```
+
+## Docker Compose with OpenClaw in a container
+
+Add the sidecar to the repository's Compose project:
+
+```sh
+docker compose -f docker-compose.yml -f deploy/lightpanda/compose.yaml up -d --wait lightpanda
+```
+
+Set `cdpUrl: "ws://lightpanda:9222"` in the profile below, and use the same Compose files
+and project name when you start the Gateway. No browser port is published to the host.
+
+For Podman, verify that service names resolve before you use the sidecar URL. netavark
+without its `aardvark-dns` helper leaves container DNS broken even when the engine starts.
+
+## Native Linux and macOS
+
+Run from the repository root. The commands download
+[Lightpanda 1.0.2](https://github.com/lightpanda-io/browser/releases/tag/1.0.2), check it
+against `deploy/lightpanda/SHA256SUMS`, and run it in the foreground (Ctrl+C stops it).
+
+For Linux x86-64:
+
+```sh
+curl --fail --location --output lightpanda-x86_64-linux https://github.com/lightpanda-io/browser/releases/download/1.0.2/lightpanda-x86_64-linux &&
+  sha256sum --check --ignore-missing deploy/lightpanda/SHA256SUMS &&
+  chmod +x lightpanda-x86_64-linux &&
+  LIGHTPANDA_DISABLE_TELEMETRY=1 LIGHTPANDA_DISABLE_CORE_DUMP=1 ./lightpanda-x86_64-linux serve --host 127.0.0.1 --port 9222
+```
+
+For macOS Apple silicon:
+
+```sh
+curl --fail --location --output lightpanda-aarch64-macos https://github.com/lightpanda-io/browser/releases/download/1.0.2/lightpanda-aarch64-macos &&
+  shasum --algorithm 256 --check --ignore-missing deploy/lightpanda/SHA256SUMS &&
+  chmod +x lightpanda-aarch64-macos &&
+  LIGHTPANDA_DISABLE_TELEMETRY=1 LIGHTPANDA_DISABLE_CORE_DUMP=1 ./lightpanda-aarch64-macos serve --host 127.0.0.1 --port 9222
+```
+
+Use `lightpanda-aarch64-linux` for Linux ARM64 or `lightpanda-x86_64-macos` for Intel
+macOS. Only run the binary after its checksum matches. Linux binaries require glibc; use
+the container image on musl-based systems such as Alpine.
+
+## Configure an opt-in profile
+
+```json5
+{
+  browser: {
+    profiles: {
+      lightpanda: {
+        engine: "lightpanda",
+        cdpUrl: "ws://127.0.0.1:9222",
+        attachOnly: true,
+      },
+    },
+  },
+}
+```
+
+Use `profile: "lightpanda"` on browser tool calls. To make it the default, set
+`browser.defaultProfile` to `"lightpanda"`, and select your Chromium profile explicitly for
+visual work. Do not set `executablePath` to Lightpanda: its CLI is not Chrome's launch CLI.
+
+<a id="lightpanda-1-0-2-compatibility" />
+<a id="lightpanda-1.0.2-compatibility" />
+
+## Session and capability limits
+
+These limits apply to Lightpanda 1.0.2.
+
+- Page and login state lasts only for the CDP connection. Closing it or restarting the
+  engine loses that state.
+- One CDP connection supports one page, not several tabs.
+- After a failed action, inspect the result before you repeat it. A click or form submission
+  may already have happened. After a successful click, wait for the expected page state.
+- Screenshots are text-layout previews. They do not show real CSS, images, or fonts.
+- Snapshots use AI format with `aria` references. Role references, selector or frame-scoped
+  snapshots, labeled screenshots, and the `aria` snapshot format are unsupported.
+- Lightpanda enforces CORS and takes its language from `--locale`.
+- Clicking a button in an open shadow root fails with
+  `root.elementsFromPoint is not a function`. Use Chromium for those sites.
+- Not every website works. Verify the sites you use.
+
+See [browser profiles](/tools/browser/profiles) and
+[remote browsers](/tools/browser/remote).
+
+## Page classification and judge
+
+Browser `action="judge"` asks the calling agent's
+[Decision model](/concepts/decision-models) whether a page is blocked: loading, empty
+results, login, consent, bot challenge, paywall, error, or unsupported browser. It reads up
+to 6,000 characters of page text and does not return that text to the primary model. It
+works with text-capable Chromium and Lightpanda profiles.
+
+- Page text goes to the selected Decision provider, which can be hosted and can charge. Use
+  it only when the data may be sent there.
+- The result is advisory. Low scores do not prove that the content is usable, especially on
+  blank or truncated pages.
+- Consent, login, CAPTCHA, and payment actions still need their normal authorization.
+
+<a id="compare-engines" />
+<a id="chromium-headless-shell-baseline" />
+<a id="native-engine-comparison" />
+<a id="an-externally-managed-engine" />
+
+## Verification and benchmarks
+
+A synthetic benchmark checks an engine end to end: it opens a local form, takes a snapshot,
+types, clicks, submits once, and reads the result. It uses no LLM. Run it from a repository
+checkout with development dependencies installed:
+
+```sh
+node --import ./scripts/tsx.mjs extensions/browser/scripts/bench-lightweight.ts --lightpanda /path/to/lightpanda --chromium /path/to/chrome --iterations 10 --output lightweight-benchmark.json
+```
+
+| Flag                                                        | Use                                                                                                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--lightpanda`, `--chromium`, `--headless-shell`            | Path to an engine binary. Each can be used alone.                                                                                           |
+| `--endpoint <url>` with `--engine lightpanda` or `kitesurf` | Test an engine you already run. Use a dedicated instance.                                                                                   |
+| `--iterations`                                              | Number of tasks, 1 through 100.                                                                                                             |
+| `--fixture-bind`, `--fixture-host`                          | Where the test page listens, and its host name as the browser sees it. Both default to `127.0.0.1`. `0.0.0.0` exposes the page on the host. |
+| `--output`                                                  | Result file.                                                                                                                                |
+
+For an engine in Docker Desktop, use `--fixture-bind 0.0.0.0 --fixture-host host.docker.internal`.
+For Kitesurf, start the **local test engine only** with `KITESURF_ALLOW_PRIVATE_NETWORK=1` so it
+can reach the test page. Do not enable this on an exposed service.
+
+## Related
+
+- [Browser configuration](/tools/browser/configuration)
+- [Browser profiles](/tools/browser/profiles)
+- [Remote and hosted browsers](/tools/browser/remote)

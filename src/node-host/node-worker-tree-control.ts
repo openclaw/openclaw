@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { signalProcessTree } from "../process/kill-tree.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   inspectNodeWorkerProcessIdentity,
   type NodeWorkerProcessIdentity,
@@ -20,16 +22,13 @@ function inspectPosixProcessGroup(pid: number): NodeWorkerTreeState {
 
 export function inspectOwnedNodeWorkerTree(worker: NodeWorkerProcessIdentity): NodeWorkerTreeState {
   const root = inspectNodeWorkerProcessIdentity(worker);
-  if (root === "reused") {
-    return "dead";
+  if (root === "live" || root === "unknown") {
+    return root;
   }
-  if (root === "live") {
-    return "live";
-  }
-  if (root === "unknown") {
+  if (process.platform === "win32") {
     return "unknown";
   }
-  return process.platform === "win32" ? "dead" : inspectPosixProcessGroup(worker.pid);
+  return root === "reused" ? "dead" : inspectPosixProcessGroup(worker.pid);
 }
 
 export async function signalOwnedNodeWorkerTree(
@@ -44,8 +43,6 @@ export async function signalOwnedNodeWorkerTree(
     if (inspectPosixProcessGroup(worker.pid) !== "live") {
       return;
     }
-    // The detached worker PID is also its process-group id. Never fall back to
-    // direct PID signaling after restart; a reused PID belongs to another tree.
     const revalidatedRoot = inspectNodeWorkerProcessIdentity(worker);
     if (revalidatedRoot === "reused" || revalidatedRoot === "unknown") {
       return;
@@ -67,15 +64,51 @@ export async function signalOwnedNodeWorkerTree(
   });
 }
 
+export async function signalOwnedNodeWorkerAnchor(
+  worker: NodeWorkerProcessIdentity,
+  isOwnerCurrent: () => boolean | Promise<boolean>,
+): Promise<void> {
+  if (!(await isOwnerCurrent()) || inspectNodeWorkerProcessIdentity(worker) !== "live") {
+    return;
+  }
+  try {
+    process.kill(worker.pid, "SIGTERM");
+  } catch (error) {
+    if (extractErrorCode(error) !== "ESRCH") {
+      throw error;
+    }
+  }
+}
+
 export async function waitForOwnedNodeWorkerTreeDeath(
   worker: NodeWorkerProcessIdentity,
-  timeoutMs: number,
+  timeoutMs?: number,
+  isOwnerCurrent?: () => boolean | Promise<boolean>,
 ): Promise<NodeWorkerTreeState> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = timeoutMs === undefined ? Infinity : monotonicNow() + timeoutMs;
   let state = inspectOwnedNodeWorkerTree(worker);
-  while (state === "live" && Date.now() < deadline) {
+  while (state === "live" && monotonicNow() < deadline) {
+    if ((await isOwnerCurrent?.()) === false) {
+      break;
+    }
     await delay(RECOVERY_POLL_MS);
     state = inspectOwnedNodeWorkerTree(worker);
   }
   return state;
+}
+
+export async function stopOwnedNodeWorkerTree(
+  worker: NodeWorkerProcessIdentity,
+  graceMs: number,
+  forceWaitMs: number,
+): Promise<void> {
+  let treeState = inspectOwnedNodeWorkerTree(worker);
+  if (treeState === "live") {
+    await signalOwnedNodeWorkerTree(worker, "SIGTERM");
+    treeState = await waitForOwnedNodeWorkerTreeDeath(worker, graceMs);
+  }
+  if (treeState === "live") {
+    await signalOwnedNodeWorkerTree(worker, "SIGKILL");
+    await waitForOwnedNodeWorkerTreeDeath(worker, forceWaitMs);
+  }
 }

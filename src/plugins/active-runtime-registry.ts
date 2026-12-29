@@ -1,4 +1,3 @@
-// Stores active runtime plugin registry state and activation metadata.
 import { normalizeSortedUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
 import type { PluginLoadOptions } from "./loader-types.js";
@@ -12,11 +11,8 @@ import {
 } from "./runtime.js";
 import { getPluginRuntimeLoadContextState } from "./runtime/load-context-state.js";
 
-export function getActiveRuntimePluginRegistry(): PluginRegistry | null {
-  return getActivePluginRegistry();
-}
+export { getActivePluginRegistry as getActiveRuntimePluginRegistry } from "./runtime.js";
 
-/** Return the exact active registry without triggering a fresh load on cache miss. */
 export function resolveCompatibleRuntimePluginRegistry(
   options?: PluginLoadOptions,
 ): PluginRegistry | undefined {
@@ -33,7 +29,9 @@ export function resolveCompatibleRuntimePluginRegistry(
     return activeRegistry;
   }
   const identity = getPluginRuntimeLoadContextState(activeRegistry)?.loaderCacheIdentity;
-  return identity?.requestKey === activeCacheKey && identity.resolvedKey === requestedKey
+  return identity &&
+    ((identity.requestKey === activeCacheKey && identity.resolvedKey === requestedKey) ||
+      (identity.resolvedKey === activeCacheKey && identity.requestKey === requestedKey))
     ? activeRegistry
     : undefined;
 }
@@ -42,11 +40,16 @@ function isRuntimePluginRecordLoaded(plugin: PluginRecord): boolean {
   return plugin.status === "loaded" && (plugin.format === "bundle" || plugin.imported !== false);
 }
 
-/** Lists runtime-loaded plugin ids from an immutable/request-scoped registry handle. */
 export function listRuntimePluginIdsFromRegistry(registry: PluginRegistry): string[] {
   return normalizeSortedUniqueStringEntries(
     registry.plugins.filter(isRuntimePluginRecordLoaded).map((plugin) => plugin.id),
   );
+}
+
+const explicitScopedRegistries = new WeakSet<PluginRegistry>();
+
+export function markRegistryExplicitPluginScope(registry: PluginRegistry): void {
+  explicitScopedRegistries.add(registry);
 }
 
 export function listLoadedRuntimePluginIds(): string[] {
@@ -54,11 +57,16 @@ export function listLoadedRuntimePluginIds(): string[] {
   return registry ? listRuntimePluginIdsFromRegistry(registry) : [];
 }
 
-function normalizeRequiredPluginIds(ids?: readonly string[]): string[] | undefined {
-  if (ids === undefined) {
+export function resolveActiveRuntimePluginBaseIds(): string[] | undefined {
+  const registry = getActivePluginRegistry();
+  if (!registry) {
     return undefined;
   }
-  return normalizeSortedUniqueStringEntries(ids);
+  const activePluginIds = listRuntimePluginIdsFromRegistry(registry);
+  if (activePluginIds.length > 0) {
+    return activePluginIds;
+  }
+  return explicitScopedRegistries.has(registry) ? [] : undefined;
 }
 
 export function registryContainsRuntimePluginIds(
@@ -80,8 +88,6 @@ export function registryContainsRuntimePluginIds(
   if (pluginIds.length > 0 && missing.size === 0) {
     return true;
   }
-  // Loader records decide runtime availability. Direct SDK registrations can
-  // lack a record, but must never revive a disabled, failed, or deferred owner.
   if (registry.plugins.some((plugin) => missing.has(plugin.id))) {
     return false;
   }
@@ -107,13 +113,11 @@ export function registryContainsRuntimePluginIds(
   return pluginIds.length === 0;
 }
 
-/** Indexes selected owners; omitted artifact preference retains the loaded owner's policy. */
 export function createRuntimePluginManifestLookup(
   registry: PluginRegistry,
   manifestPlugins: readonly PluginManifestRecord[],
   preferBuiltPluginArtifacts?: boolean,
 ): (pluginId: string) => PluginRecord | undefined {
-  // Loader order chooses the owner; later disabled duplicates are diagnostics only.
   const records = new Map(
     registry.plugins.filter(isRuntimePluginRecordLoaded).map((plugin) => [plugin.id, plugin]),
   );
@@ -138,12 +142,10 @@ export function getLoadedRuntimePluginRegistry(
     requiredPluginIds?: readonly string[];
   } = {},
 ): PluginRegistry | undefined {
-  const requiredPluginIds = normalizeRequiredPluginIds(
-    params.requiredPluginIds ?? params.loadOptions?.onlyPluginIds,
-  );
+  const requiredIds = params.requiredPluginIds ?? params.loadOptions?.onlyPluginIds;
+  const requiredPluginIds =
+    requiredIds === undefined ? undefined : normalizeSortedUniqueStringEntries(requiredIds);
   if (params.loadOptions && requiredPluginIds === undefined) {
-    // Unscoped requests need the full load identity. Bounded manifest scopes
-    // can compare their prepared ownership facts below.
     return resolveCompatibleRuntimePluginRegistry(params.loadOptions);
   }
 
@@ -175,8 +177,6 @@ export function getLoadedRuntimePluginRegistry(
   ) {
     return undefined;
   }
-  // Raw discovery has not established manifest winners, so ID containment alone
-  // cannot prove which candidate would load. Prepared manifests keep the fast path.
   if (params.loadOptions?.discovery && !params.loadOptions.manifestRegistry) {
     return resolveCompatibleRuntimePluginRegistry(params.loadOptions);
   }

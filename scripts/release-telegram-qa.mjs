@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Trusted helpers for the release Telegram workflow. Keep policy here so it can
-// be exercised directly rather than inferred from a workflow shell snippet.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 
 const SHA = /^[a-f0-9]{40}$/u;
@@ -36,11 +34,14 @@ function advisoryStatus() {
   const status = cancelled ? "cancelled" : succeeded ? "success" : "failure";
   const runId = required("GITHUB_RUN_ID");
   const runAttempt = required("GITHUB_RUN_ATTEMPT");
+  const candidateRunAttempt = required("CANDIDATE_RUN_ATTEMPT");
   const targetSha = required("TARGET_SHA");
   const candidateArtifact =
+    POSITIVE_ID.test(candidateRunAttempt) &&
     POSITIVE_ID.test(env.CANDIDATE_ARTIFACT_ID ?? "") &&
     DIGEST.test(env.CANDIDATE_ARTIFACT_DIGEST ?? "") &&
-    env.ARCHIVE_NAME === `release-telegram-candidate-${runId}-${runAttempt}-${targetSha}.tar.zst` &&
+    env.ARCHIVE_NAME ===
+      `release-telegram-candidate-${runId}-${candidateRunAttempt}-${targetSha}.tar.zst` &&
     DIGEST.test(env.ARCHIVE_SHA256 ?? "") &&
     Boolean(env.CANDIDATE_VERSION)
       ? {
@@ -48,7 +49,7 @@ function advisoryStatus() {
           name: env.ARCHIVE_NAME,
           digest: env.CANDIDATE_ARTIFACT_DIGEST,
           runId,
-          runAttempt: Number(runAttempt),
+          runAttempt: Number(candidateRunAttempt),
           fileName: env.ARCHIVE_NAME,
           sha256: env.ARCHIVE_SHA256,
           sourceSha: targetSha,

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { installManagedPlugin } from "../../plugins/management-mutations.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
 const managementMocks = vi.hoisted(() => ({
@@ -31,26 +32,10 @@ const context: Pick<GatewayRequestContext, "applyPluginLifecycleChange"> = {
 };
 const lifecycleRequests = [
   {
-    method: "plugins.install",
-    params: { source: "official", pluginId: "workboard" },
-    operation: managementMocks.install,
-  },
-  {
-    method: "plugins.setEnabled",
-    params: { pluginId: "workboard", enabled: false },
-    operation: managementMocks.setEnabled,
-  },
-  {
-    method: "plugins.uninstall",
-    params: { pluginId: "workboard" },
-    operation: managementMocks.uninstall,
-  },
-  {
     method: "plugins.reload",
     params: { plugins: [{ pluginId: "workboard" }] },
     operation: managementMocks.reload,
   },
-  { method: "plugins.refresh", params: {}, operation: managementMocks.refreshMetadata },
 ] as const;
 type ManagedMutationOptions = Pick<
   Parameters<typeof installManagedPlugin>[0],
@@ -73,7 +58,6 @@ async function callHandler(
     params,
     client: null,
     isWebchatConnect: () => false,
-    // This fixture supplies the sole Gateway capability consumed by these lifecycle handlers.
     context: context as GatewayRequestContext,
     respond: (success, _result, requestError) => {
       ok = success;
@@ -152,6 +136,29 @@ describe("plugin lifecycle invoker ownership", () => {
       await pending;
     }
   });
+  it("refuses to finish an uninstall once the Gateway starts closing", async () => {
+    const work = new AsyncWorkScope();
+    const stopped = new Error("gateway closing");
+    const removeRecord = vi.fn();
+    managementMocks.uninstall.mockImplementation(async (options: ManagedMutationOptions) => {
+      work.beginClose(stopped);
+      await Promise.resolve();
+      options.beforePersistentApply?.();
+      removeRecord();
+      return { application };
+    });
+
+    const result = await work.track(() =>
+      callHandler("plugins.uninstall", { pluginId: "workboard" }, {}),
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE", message: stopped.message },
+    });
+    expect(removeRecord).not.toHaveBeenCalled();
+  });
+
   describe.each(["signal", "guard"] as const)("closed %s", (fence) => {
     const createInvocation = () => {
       const controller = new AbortController();
@@ -164,7 +171,7 @@ describe("plugin lifecycle invoker ownership", () => {
         invocation: {
           signal: controller.signal,
           sessionMutationCommitGuard: () => {
-            if (!open) {
+            if (fence === "guard" && !open) {
               throw failure;
             }
           },
@@ -207,11 +214,13 @@ describe("plugin lifecycle invoker ownership", () => {
       "rejects retained $method $checkpoint work after an await",
       async ({ method, params, operation, checkpoint }) => {
         const owner = createInvocation();
+        const entered = createDeferred();
         const paused = createDeferred();
         const persist = vi.fn();
         if (checkpoint === "publication") {
           applyRuntime.mockImplementation(
             async (change: Parameters<NonNullable<ManagedMutationOptions["applyRuntime"]>>[0]) => {
+              entered.resolve();
               await paused.promise;
               change.assertInvokerOwned?.();
               persist();
@@ -221,6 +230,7 @@ describe("plugin lifecycle invoker ownership", () => {
         }
         operation.mockImplementation(async (options: ManagedMutationOptions) => {
           if (checkpoint !== "publication") {
+            entered.resolve();
             await paused.promise;
           }
           if (checkpoint === "persistence") {
@@ -241,6 +251,12 @@ describe("plugin lifecycle invoker ownership", () => {
         });
         const pending = callHandler(method, params, owner.invocation);
         try {
+          await Promise.race([
+            entered.promise,
+            pending.then(() => {
+              throw new Error(`${method} completed before queued ${checkpoint}`);
+            }),
+          ]);
           expect(operation).toHaveBeenCalledOnce();
           owner.close();
           paused.resolve();

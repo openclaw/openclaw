@@ -1,12 +1,42 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, createReadStream, createWriteStream, type WriteStream } from "node:fs";
+import { closeSync } from "node:fs";
+import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
-import { pipeline, type Readable } from "node:stream";
+import type { Readable } from "node:stream";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type * as lineageWriter from "../../node-host/node-worker-lineage-completion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { monotonicNow, remainingMonotonicMs as left } from "../../shared/monotonic-time.js";
+import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
+import { enterAgentExecCgroup } from "../linux-exec-cgroup.js";
+import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
+import { releaseProcessStdin } from "../release-stdin.js";
+import {
+  terminateRetainedProcessGroup,
+  type BrokerChildGroupIdentity,
+} from "../spawn-broker/cleanup.js";
+import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
-import { hasLiveOwnedProcessGroupMembers } from "./service-child-group-ownership.js";
+import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import { createServiceChildCleanupTrace } from "./service-child-cleanup-trace.js";
+import { readServiceChildControl } from "./service-child-control-reader.js";
+import {
+  closeFds,
+  commandStdio,
+  delay,
+  finishAnchorTransport,
+  relayCommandOutput,
+  waitForCommandOutput,
+  type CommandOutputRelay,
+} from "./service-child-group-anchor-io.js";
+import {
+  describeReleasedProcesses,
+  findEscapedDescendants,
+  hasLiveOwnedProcessGroupMembers,
+  killOwnedProcessGroupMembers,
+} from "./service-child-group-ownership.js";
 import {
   encodeServiceChildMessage,
   type ServiceChildAnchorMessage,
@@ -14,61 +44,64 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
+import { releaseInheritedStdin } from "./service-child-stdio.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
-type StdioEntry = "ignore" | "inherit" | "pipe" | number;
-
-function commandStdio(start: ServiceChildStart): {
-  stdio: StdioEntry[];
-  lineageFd: number;
-} {
-  const stdio: StdioEntry[] = [start.stdinMode === "inherit" ? "inherit" : "pipe", "pipe", "pipe"];
-  if (start.secretFd !== undefined) {
-    while (stdio.length <= start.secretFd) {
-      stdio.push("ignore");
-    }
-    stdio[start.secretFd] = start.secretFd;
-  }
-  let lineageFd = 3;
-  while (stdio[lineageFd] !== undefined && stdio[lineageFd] !== "ignore") {
-    lineageFd += 1;
-  }
-  while (stdio.length <= lineageFd) {
-    stdio.push("ignore");
-  }
-  stdio[lineageFd] = start.lineageFd ?? "pipe";
-  return { stdio, lineageFd };
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
-  });
-}
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 export function runServiceChildGroupAnchor(): void {
+  const launchGrant = createDeferredCore();
   let start: ServiceChildStart | undefined;
+  let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
+  let descendantsReaped = false;
   let state: AnchorState = "starting";
   let sequence = 0;
   let lastHostSequence = 0;
   let command: ChildProcess | undefined;
-  let control: Socket | WriteStream | undefined;
-  let rootSettlementStarted = false;
+  let payloadGroup: BrokerChildGroupIdentity | undefined;
+  let groupStop: ReturnType<typeof terminateRetainedProcessGroup> | undefined;
+  let lineageCompletion: typeof lineageWriter | undefined;
+  let inheritedLineageClosed = false;
+  let workerStarted = false;
+  let workerLineageFds: number[] = [];
+  let control: Socket | undefined;
+  let ownedLineage: Readable | undefined;
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
-  let stdoutDrained = false;
-  let stderrDrained = false;
-  let lineageClosed = false;
+  const pendingOutput = new Set(["stdout", "stderr"] as const);
+  let outputRelays: CommandOutputRelay[] = [];
+  let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
+  let forcedAtCompletion = false;
+  let parentLost = false;
   const forceCleanupRequested = createDeferredCore();
   const lineageDone = createDeferredCore();
   const rootExited = createDeferredCore();
   const rootSettledDone = createDeferredCore();
   const startupErrorAcknowledged = createDeferredCore();
   const retirementReady = createDeferredCore<boolean>();
+  const waitForRetirement = (ms: number) =>
+    Promise.race([retirementReady.promise, delay(ms).then(() => false)]);
   let closingSequence: number | undefined;
+  let inputEndRequested = false;
+  let finishInput: (() => void) | undefined;
+
+  const traceCleanup = createServiceChildCleanupTrace(() => ({
+    parentPid: process.ppid,
+    commandPid: command?.pid,
+    state,
+    rootExited: rootExit !== undefined,
+    rootCode: rootExit?.code,
+    rootSignal: rootExit?.signal,
+    stdoutEof: command?.stdout?.readableEnded,
+    stderrEof: command?.stderr?.readableEnded,
+    stdoutSettled: !pendingOutput.has("stdout"),
+    stderrSettled: !pendingOutput.has("stderr"),
+    lineageClosed,
+    descendantsReaped,
+    parentLost,
+  }));
 
   const send = async (message: ServiceChildAnchorPayload) => {
     if (!start || !control || control.destroyed) {
@@ -76,43 +109,64 @@ export function runServiceChildGroupAnchor(): void {
     }
     sequence += 1;
     await new Promise<void>((resolve) => {
-      const framed = {
-        ...message,
-        generation: start!.generation,
-        sequence,
-      };
       control!.write(
-        encodeServiceChildMessage(framed as ServiceChildAnchorMessage), // SAFETY: typed payload plus live envelope forms the protocol union.
-        () => resolve(),
+        encodeServiceChildMessage({ ...message, generation: start!.generation, sequence }),
+        (error) => {
+          if (message.type === "root-result" || message.type === "closing") {
+            traceCleanup(message.type + (error ? "-write-failed" : "-written"));
+          }
+          resolve();
+        },
       );
     });
+  };
+
+  const finish = (code: number) => finishAnchorTransport(control, code);
+  const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
+    for (const { pid } of findEscapedDescendants(command?.pid) ?? []) {
+      try {
+        process.kill(pid, signal);
+      } catch {}
+    }
   };
 
   const closeAuthority = async (
     reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     hardKill: boolean,
-    deadline = Date.now() + GRACEFUL_CANCEL_TIMEOUT_MS,
+    deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS,
   ) => {
     if (!start || state === "closed") {
       return;
     }
+    if (start.treeOwnership === "linux-subreaper") {
+      if (command && !descendantsReaped) {
+        throw new Error("native owner cannot close before descendant extinction");
+      }
+      traceCleanup("closing-receipt");
+      state = "closed";
+      closeFds(start.parentLineageFds);
+      closingSequence = sequence + 1;
+      await send({
+        type: "closing",
+        reason,
+        ...(forcedAtCompletion && { forced: true }),
+        ...(descendantsReaped ? { descendantsReaped: true } : {}),
+      });
+      const acknowledged = await waitForRetirement(Math.max(0, deadline - monotonicNow()));
+      finish(acknowledged ? 0 : 1);
+      return;
+    }
     state = "closed";
-    // Retained hosts have no observer outside this group. Killing the local
-    // reader with unresolved lineage must not certify escaped descendants gone.
     if (hardKill && start.lineageFd === undefined && !lineageClosed) {
       process.kill(0, "SIGKILL");
       return;
     }
-    // Kernel acceptance is not host consumption. Keep the read side alive so a
-    // crossing cancellation cannot destroy the host's unread closing receipt.
     const requiresAcknowledgement = start.acknowledgeClosing === true;
     closingSequence = requiresAcknowledgement ? sequence + 1 : undefined;
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - monotonicNow();
     if (remainingMs > 0) {
-      void send({ type: "closing", reason }).then(
+      void send({ type: "closing", reason, ...(forcedAtCompletion && { forced: true }) }).then(
         () => {
-          // --no-restart can retain an old host across replacement of these workers.
-          // Preserve its prior protocol until restart; new hosts always request ACKs.
           if (!requiresAcknowledgement) {
             retirementReady.resolve(true);
           }
@@ -122,90 +176,263 @@ export function runServiceChildGroupAnchor(): void {
     }
     if (
       remainingMs <= 0 ||
-      !(await Promise.race([retirementReady.promise, delay(remainingMs).then(() => false)])) ||
-      Date.now() >= deadline ||
+      !(await waitForRetirement(remainingMs)) ||
+      monotonicNow() >= deadline ||
       hardKill
     ) {
       process.kill(0, "SIGKILL");
       return;
     }
-    control?.end(() => process.exit(0));
+    finish(0);
   };
 
-  const reportStartupFailure = async (error: string) => {
-    await send({ type: "startup-error", error });
-    // A write callback only proves kernel acceptance. Keep the exact anchor alive until the
-    // host records the authoritative spawn failure and acknowledges it on this same channel.
-    await startupErrorAcknowledged.promise;
-    await closeAuthority("lineage-lost", false);
+  const closeInheritedLineage = () => {
+    if (start?.lineageFd !== undefined && !inheritedLineageClosed) {
+      inheritedLineageClosed = true;
+      closeSync(start.lineageFd);
+    }
+  };
+
+  const reportStartupFailure = async (cause: unknown, hardKill = false) => {
+    const error = toErrorObject(cause, "Service child failed to start");
+    closeInheritedLineage();
+    await send({
+      type: "startup-error",
+      anchorPid: process.pid,
+      error: error.message,
+      errorDetails: serializeBrokerError(error),
+    });
+    await Promise.race([startupErrorAcknowledged.promise, retirementReady.promise]);
+    if (subreaper) {
+      while (!(descendantsReaped = subreaper.drain("SIGKILL"))) {
+        await delay(10, true);
+      }
+    }
+    await closeAuthority("lineage-lost", hardKill);
+  };
+
+  const settleLostHostLineage = () => {
+    if (parentLost && start?.terminateOnHostLoss && descendantsReaped) {
+      lineageClosed = true;
+      lineageDone.resolve();
+    }
   };
 
   const requestCleanup = async (
-    reason: "cancel" | "lineage-lost" | "parent-lost",
+    reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     signal: "SIGTERM" | "SIGKILL" = "SIGTERM",
   ) => {
     if (!start || state === "closed") {
       return;
     }
+    traceCleanup("cancel-received", signal);
+    parentLost ||= reason === "parent-lost";
+    const force = signal === "SIGKILL" || (parentLost && start.terminateOnHostLoss === true);
+    settleLostHostLineage();
     if (state === "closing") {
-      forceCleanup ||= signal === "SIGKILL";
+      forceCleanup ||= force;
       if (forceCleanup) {
+        groupStop?.force();
         forceCleanupRequested.resolve();
       }
       return;
     }
     state = "closing";
-    forceCleanup = signal === "SIGKILL";
-    const cleanupDeadline = Date.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
-    const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
-    if (!forceCleanup) {
-      // The anchor catches its own signal while every command-group member receives it.
-      process.kill(0, "SIGTERM");
-      await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
+    forceCleanup = force;
+    if (!command) {
+      await reportStartupFailure("command startup cancelled before spawn", true);
+      return;
     }
-    if (state !== "closing" || !start) {
+    if (payloadGroup && !subreaper) {
+      try {
+        groupStop ??= terminateRetainedProcessGroup(payloadGroup, force ? "SIGKILL" : "SIGTERM");
+        if (force) {
+          groupStop.force();
+        }
+        await groupStop.settled;
+        await rootExited.promise;
+        await rootResultDelivery;
+        await closeAuthority(reason, forceCleanup || !lineageClosed);
+      } catch (error) {
+        await send({ type: "result-error", error: String(error) });
+        finish(1);
+      }
+      return;
+    }
+    const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
+    const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
+    const waitWithinGrace = (done: Promise<unknown>) =>
+      Promise.race([done, termGraceDone, forceCleanupRequested.promise]);
+    if (!start.ownedWorker && !forceCleanup && rootExit && pendingOutput.size > 0) {
+      traceCleanup("root-output-grace-wait");
+      await waitWithinGrace(rootSettledDone.promise);
+      traceCleanup("root-output-grace-settled");
+    }
+    if (subreaper) {
+      try {
+        traceCleanup("descendants-wait");
+        while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
+          await delay(10, true);
+        }
+        descendantsReaped = true;
+        traceCleanup("root-result-output-wait");
+        await rootSettledDone.promise;
+        traceCleanup("root-result-output-settled");
+        settleLostHostLineage();
+        traceCleanup("lineage-wait");
+        await lineageDone.promise;
+        traceCleanup("lineage-settled");
+        if (!lineageClosed) {
+          throw new Error("native owner lost lineage observation before EOF");
+        }
+        if (start.ownedWorker && lineageCompletion) {
+          let recorded = false;
+          try {
+            recorded = lineageCompletion.recordNodeWorkerDescendantsReaped(start.cleanupBinding);
+          } catch {}
+          if (!recorded) {
+            await send({
+              type: "output",
+              stream: "stderr",
+              chunk:
+                "node worker descendant extinction was not recorded; restart recovery retains capacity\n",
+            });
+          }
+        }
+        await closeAuthority(reason, false);
+      } catch (error) {
+        traceCleanup("cleanup-error");
+        await send({
+          type: "result-error",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+    const settled = start.ownedWorker
+      ? Promise.all([rootExited.promise, lineageDone.promise])
+      : lineageDone.promise;
+    if (!forceCleanup) {
+      if (!start.ownedWorker) {
+        signalEscapedDescendants("SIGTERM");
+      }
+      process.kill(0, "SIGTERM");
+      await waitWithinGrace(settled);
+    }
+    if (start.ownedWorker) {
+      if (!rootExit) {
+        command.kill("SIGKILL");
+      }
+      if (!lineageClosed) {
+        killOwnedProcessGroupMembers();
+      }
+      await settled;
+      await rootResultDelivery;
+      let lineageRecorded = false;
+      if (lineageClosed && lineageCompletion) {
+        try {
+          lineageRecorded = lineageCompletion.recordNodeWorkerLineageSettled(start.cleanupBinding);
+        } catch {}
+      }
+      if (!lineageRecorded) {
+        await send({
+          type: "output",
+          stream: "stderr",
+          chunk:
+            "node worker lineage completion was not recorded; restart recovery will retain capacity until cleanup can be verified\n",
+        });
+      }
+      if (!forceCleanup) {
+        await waitWithinGrace(rootSettledDone.promise);
+      }
+      await closeAuthority(reason, true);
       return;
     }
     if (lineageClosed && !rootExit && !forceCleanup) {
-      // Cleanup already owns the group. A normal root exit may race lineage EOF,
-      // but the short observation window must not replace the configured TERM grace.
-      await Promise.race([rootExited.promise, termGraceDone, forceCleanupRequested.promise]);
-    }
-    if (state !== "closing" || !start) {
-      return;
+      await waitWithinGrace(rootExited.promise);
     }
     if (rootExit && !forceCleanup) {
-      // Output can outlive lineage and the root. It may preserve the authentic root
-      // result only within the existing TERM grace, and KILL must wake this wait.
-      await Promise.race([rootSettledDone.promise, termGraceDone, forceCleanupRequested.promise]);
-      if (state !== "closing" || !start) {
-        return;
-      }
+      await waitWithinGrace(rootSettledDone.promise);
+    }
+    if (state !== "closing") {
+      return;
     }
     for (;;) {
-      // Process and control events can change these facts during the awaited observation.
-      if (forceCleanup || !rootExit || !stdoutDrained || !stderrDrained || !lineageClosed) {
+      if (forceCleanup || !rootExit || pendingOutput.size > 0 || !lineageClosed) {
         break;
       }
-      const remainingMs = cleanupDeadline - Date.now();
+      const remainingMs = Math.max(0, left(deadline));
       if (remainingMs <= 0) {
         break;
       }
-      // This census only schedules retirement or escalation; it cannot certify closure.
-      // The outside-group host must observe kernel group disappearance after we exit.
       if (hasLiveOwnedProcessGroupMembers(remainingMs) === false) {
-        await closeAuthority(reason, false, cleanupDeadline);
+        await closeAuthority(reason, false, deadline);
         return;
       }
-      const nextObservationMs = Math.min(100, cleanupDeadline - Date.now());
+      const nextObservationMs = Math.min(100, Math.max(0, left(deadline)));
       if (nextObservationMs <= 0) {
         break;
       }
       await Promise.race([delay(nextObservationMs), forceCleanupRequested.promise]);
     }
-    // Forced retirement needs the same bounded receipt join, even after TERM
-    // grace expires. Only the outside-group host can certify extinction after KILL.
+    signalEscapedDescendants("SIGKILL");
     await closeAuthority(reason, true);
+  };
+
+  const settleDescendants = async () => {
+    if (!start || start.ownedWorker || !command || state !== "active") {
+      return;
+    }
+    if (payloadGroup) {
+      if (rootExit?.code !== 0 || rootExit.signal) {
+        return;
+      }
+      try {
+        const reaped = subreaper?.drain();
+        if (!reaped && (!subreaper || start.releaseOnRootExit)) {
+          groupStop ??= terminateRetainedProcessGroup(payloadGroup, "SIGKILL");
+          await groupStop.settled;
+          forcedAtCompletion = groupStop.signaled;
+          if (state !== "active") {
+            return;
+          }
+        } else {
+          forcedAtCompletion = !reaped;
+        }
+        if (reaped || !start.releaseOnRootExit) {
+          await requestCleanup(
+            forcedAtCompletion ? "cancel" : "lineage-closed",
+            forcedAtCompletion ? "SIGKILL" : "SIGTERM",
+          );
+          return;
+        }
+      } catch {
+        forcedAtCompletion = true;
+        await requestCleanup("cancel", "SIGKILL");
+        return;
+      }
+    }
+    if (!start.releaseOnRootExit) {
+      return;
+    }
+    const survivors = describeReleasedProcesses(command.pid, subreaper?.children());
+    if (!survivors) {
+      void requestCleanup("cancel");
+      return;
+    }
+    state = "closed";
+    closingSequence = sequence + 1;
+    await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
+    await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
+    closeFds(start.parentLineageFds);
+    ownedLineage?.destroy();
+    const drained = Promise.all(outputRelays.map((relay) => relay.release()));
+    command.unref();
+    const transportClosed =
+      control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
+    finish(0);
+    await Promise.race([transportClosed, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
+    await drained;
   };
 
   const onControlMessage = (message: ServiceChildControlMessage) => {
@@ -224,6 +451,7 @@ export function runServiceChildGroupAnchor(): void {
         message.closingSequence === closingSequence
       ) {
         lastHostSequence = message.sequence;
+        traceCleanup("closing-acknowledged");
         retirementReady.resolve(true);
       }
       return;
@@ -232,120 +460,207 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     lastHostSequence = message.sequence;
-    if (message.type === "startup-error-ack") {
-      startupErrorAcknowledged.resolve();
-      return;
+    switch (message.type) {
+      case "launch":
+        launchGrant.resolve();
+        return;
+      case "startup-error-ack":
+        startupErrorAcknowledged.resolve();
+        return;
+      case "lineage-closed":
+        markHostLineageClosed?.();
+        return;
+      case "stdin-end":
+        inputEndRequested = true;
+        finishInput?.();
+        return;
+      case "release":
+        void settleDescendants();
+        return;
+      case "worker-close":
+        if (!start.ownedWorker) {
+          return;
+        }
+        if (!command) {
+          void requestCleanup("cancel");
+        } else if (command.connected) {
+          command.disconnect();
+        }
+        return;
+      case "worker-start":
+        if (!start.ownedWorker || workerStarted || state !== "active") {
+          return;
+        }
+        if (!command?.connected) {
+          void requestCleanup("parent-lost");
+          return;
+        }
+        workerStarted = true;
+        command.send(
+          {
+            type: "openclaw-worker-start-v1",
+            lineageFds: workerLineageFds,
+            ...(start.nativeProcessOwner ? { nativeProcessOwner: start.nativeProcessOwner } : {}),
+          },
+          (error) => {
+            if (error) {
+              void requestCleanup("parent-lost");
+            }
+          },
+        );
+        return;
+      default:
+        if (command && message.signal === "SIGKILL") {
+          void send({ type: "cancel-received" });
+        }
+        void requestCleanup("cancel", message.signal);
     }
-    if (message.type === "lineage-closed") {
-      markHostLineageClosed?.();
-      return;
-    }
-    void requestCleanup("cancel", message.signal);
+  };
+
+  const onControlLoss = () => {
+    retirementReady.resolve(false);
+    void requestCleanup("parent-lost");
   };
 
   const startCommand = async (next: ServiceChildStart) => {
-    if (next.controlFd === undefined) {
-      process.exitCode = 1;
+    const controlFd = next.controlFd;
+    if (controlFd === undefined) {
+      state = "closed";
+      finish(1);
       return;
     }
     start = next;
-    let controlInput: Readable;
-    if (process.versions.bun) {
-      // Bun cannot wrap a duplex inherited fd in Socket. The anchor process owns
-      // this shared descriptor until exit; neither stream may close the other direction.
-      controlInput = createReadStream("", { fd: start.controlFd, autoClose: false });
-      control = createWriteStream("", { fd: start.controlFd, autoClose: false });
-    } else {
-      // Node must use nonblocking socket IO: a pending fs read prevents process exit.
-      const socket = new Socket({ fd: start.controlFd, readable: true, writable: true });
-      controlInput = socket;
-      control = socket;
-    }
-    controlInput.setEncoding("utf8");
-    let pending = "";
-    controlInput.on("data", (chunk: string) => {
-      pending += chunk;
-      for (;;) {
-        const newline = pending.indexOf("\n");
-        if (newline < 0) {
-          break;
-        }
-        const line = pending.slice(0, newline);
-        pending = pending.slice(newline + 1);
+    const socket = process.versions.bun
+      ? new Socket({ readable: true, writable: true })
+      : new Socket({ fd: controlFd, readable: true, writable: true });
+    control = socket;
+    readServiceChildControl(
+      socket,
+      (line) => {
         try {
           // SAFETY: the private host control channel only writes encoded control messages.
           onControlMessage(JSON.parse(line) as ServiceChildControlMessage);
         } catch {
           void requestCleanup("parent-lost");
         }
-      }
-    });
-    const onControlLoss = () => {
-      if (state === "closed") {
-        retirementReady.resolve(false);
-      } else {
-        void requestCleanup("parent-lost");
-      }
-    };
-    controlInput.once("end", onControlLoss);
-    controlInput.once("close", onControlLoss);
-    controlInput.once("error", onControlLoss);
-    if (controlInput !== control) {
-      control.once("error", onControlLoss);
+      },
+      () => void requestCleanup("parent-lost"),
+    );
+    socket.once("end", onControlLoss);
+    socket.once("close", onControlLoss);
+    socket.once("error", onControlLoss);
+    if (process.versions.bun) {
+      // SAFETY: Bun 1.4+ uses this fd overload for its own inherited stdio.
+      (socket as Socket & { connect(options: { fd: number }): Socket }).connect({ fd: controlFd });
     }
 
-    const { stdio, lineageFd } = commandStdio(start);
+    if (next.executionIntent === "agent-tool") {
+      enterAgentExecCgroup(next.executionScopeKey);
+    }
+    lineageCompletion =
+      next.ownedWorker && (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD)
+        ? await import("../../node-host/node-worker-lineage-completion.js").catch(() => undefined)
+        : undefined;
+    if (next.treeOwnership === "linux-subreaper") {
+      try {
+        const nativeOwner =
+          typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD
+            ? undefined
+            : await import("./linux-child-subreaper.js");
+        if (!nativeOwner) {
+          throw new Error("portable workers require their admitted host-native process owner");
+        }
+        subreaper = nativeOwner.acquireLinuxChildSubreaper();
+      } catch (error) {
+        await reportStartupFailure(error);
+        return;
+      }
+    }
+    if (next.type === "prepare") {
+      await send({ type: "prepared" });
+      await Promise.race([launchGrant.promise, retirementReady.promise]);
+    }
+    if (
+      state !== "starting" ||
+      socket.destroyed ||
+      socket.readableEnded ||
+      socket.writableEnded ||
+      !process.connected
+    ) {
+      await requestCleanup("parent-lost");
+      return;
+    }
+    const { stdio, lineageFd, inheritedLineageFds } = commandStdio(start);
+    workerLineageFds = inheritedLineageFds;
+    let shutdownOutput: ((fd: number, how: number) => number) | undefined;
     try {
-      command = spawn(start.command, start.args, {
+      if (process.versions.bun && (process.platform === "darwin" || process.platform === "linux")) {
+        // SAFETY: Bun's built-in FFI binds only the POSIX socket shutdown ABI here.
+        const ffi = createRequire(import.meta.url)("bun:ffi") as {
+          dlopen(
+            path: string,
+            symbols: Record<string, { args: string[]; returns: string }>,
+          ): {
+            symbols: { shutdown: (fd: number, how: number) => number };
+          };
+        };
+        const library = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
+        shutdownOutput = ffi.dlopen(library, {
+          shutdown: { args: ["i32", "i32"], returns: "i32" },
+        }).symbols.shutdown;
+      }
+      command = spawnWithInheritedOomScore(start.command, start.args, {
         cwd: start.cwd,
         env: start.env,
         argv0: start.argv0,
+        sandboxTransport: start.sandboxTransport,
         stdio,
-        detached: false,
+        detached: start.detachedPayload === true,
         windowsHide: true,
       });
-      // Failed Bun spawns have no stdio. Preserve the spawn error before checking lineage.
-      await once(command, "spawn");
-    } catch (error) {
-      if (start.lineageFd !== undefined) {
-        closeSync(start.lineageFd);
+      if (command.pid) {
+        if (start.detachedPayload) {
+          const root = command;
+          payloadGroup = {
+            pid: command.pid,
+            startedAt: getProcessInstanceStartTime(command.pid),
+            isLeaderAlive: () => root.exitCode === null && root.signalCode === null,
+          };
+        }
+        subreaper?.retainSpawnedChild(command.pid, command);
       }
-      await reportStartupFailure(error instanceof Error ? error.message : String(error));
+      await once(command, "spawn");
+      releaseInheritedStdin(next);
+    } catch (error) {
+      await reportStartupFailure(error);
       return;
     }
-    const markLineageClosed = () => {
-      if (lineageClosed) {
+    const settleLineage = async (closed: boolean) => {
+      if (lineageClosed !== undefined) {
         return;
       }
-      lineageClosed = true;
+      lineageClosed = closed;
       lineageDone.resolve();
-      if (state === "active") {
-        // Programs can close inherited descriptors while still running. Keep this
-        // observer waiting for the direct child's exit before reclaiming descendants.
-        void (async () => {
-          await rootExited.promise;
-          if (state !== "active") {
-            return;
-          }
-          if (rootSettlementStarted) {
-            await rootSettledDone.promise;
-          }
-          if (state !== "active") {
-            return;
-          }
-          // Root settlement can only complete after output EOF. If lineage is gone
-          // while output remains owned by a descendant, cleanup must reclaim the group.
-          void requestCleanup("lineage-lost");
-        })();
+      traceCleanup(closed ? "lineage-eof" : "lineage-failed");
+      if (closed) {
+        if (state !== "active" || next.releaseOnRootExit || next.detachedPayload) {
+          return;
+        }
+        await rootExited.promise;
+        if (pendingOutput.size === 0) {
+          await rootSettledDone.promise;
+        }
+        if (state !== "active") {
+          return;
+        }
       }
+      await requestCleanup("lineage-lost");
     };
+    const markLineageClosed = () => void settleLineage(true);
     if (start.lineageFd !== undefined) {
-      // Install the notification consumer before releasing the duplicate writer;
-      // actual EOF is observed by the host even when this group is killed.
       markHostLineageClosed = markLineageClosed;
-      closeSync(start.lineageFd);
+      closeInheritedLineage();
     } else {
-      // Retained --no-restart hosts still delegate observation to the anchor.
       // SAFETY: without a host descriptor, commandStdio reserves this entry as a pipe.
       const lineage = command.stdio[lineageFd] as Readable | null;
       if (!lineage) {
@@ -353,105 +668,142 @@ export function runServiceChildGroupAnchor(): void {
         await requestCleanup("lineage-lost", "SIGKILL");
         return;
       }
+      ownedLineage = lineage;
       lineage.once("end", markLineageClosed);
-      lineage.once("close", markLineageClosed);
-      lineage.once("error", markLineageClosed);
+      const markLineageFailed = () => void settleLineage(false);
+      lineage.once("close", () => {
+        if (!lineage.readableEnded) {
+          markLineageFailed();
+        }
+      });
+      lineage.once("error", markLineageFailed);
+      lineage.resume();
     }
-    const settleRoot = async () => {
-      if (rootSettlementStarted || !rootResultDelivery || !stdoutDrained || !stderrDrained) {
-        return;
-      }
-      rootSettlementStarted = true;
-      await rootResultDelivery;
-      rootSettledDone.resolve();
-      if (lineageClosed && state === "active") {
-        await requestCleanup("lineage-lost");
+    const settleRoot = () => {
+      if (rootResultDelivery && pendingOutput.size === 0) {
+        rootSettledDone.resolve(rootResultDelivery);
       }
     };
-    // Bun's global streams retain output writers after pipeline completion. Node's
-    // stdio streams must preserve fd 1/2: closing them aborts its later Linux spawnSync census.
-    const stdout = process.versions.bun
-      ? createWriteStream("", { fd: 1, autoClose: true })
-      : process.stdout;
-    const stderr = process.versions.bun
-      ? createWriteStream("", { fd: 2, autoClose: true })
-      : process.stderr;
-    pipeline(command.stdout!, stdout, () => {
-      stdoutDrained = true;
-      void settleRoot();
-    });
-    pipeline(command.stderr!, stderr, () => {
-      stderrDrained = true;
-      void settleRoot();
-    });
+    const outputCommand = command;
+    outputRelays = (["stdout", "stderr"] as const).map((stream) =>
+      relayCommandOutput(outputCommand[stream]!, process[stream], () => {
+        shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
+        pendingOutput.delete(stream);
+        traceCleanup("output-settled-" + stream);
+        settleRoot();
+      }),
+    );
     if (start.stdinMode !== "inherit" && command.stdin) {
-      const input = process.stdin;
       const destination = command.stdin;
-      const endInput = () => destination.end();
-      // Own EOF explicitly: pipe's default end check initializes global Bun output writers.
-      input.pipe(destination, { end: false });
-      destination.once("close", () => input.off("end", endInput));
-      if (input.readableEnded) {
+      const endInput = () => {
+        if (!next.terminateOnHostLoss || inputEndRequested) {
+          destination.end();
+        }
+      };
+      finishInput = () => {
+        if (process.stdin.readableEnded) {
+          endInput();
+        }
+      };
+      let inputClosed = false;
+      const stopInput = () => {
+        process.stdin.unpipe(destination);
+        process.stdin.off("end", endInput);
+        releaseProcessStdin();
+        if (!inputClosed) {
+          inputClosed = true;
+          void send({ type: "stdin-closed" });
+        }
+      };
+      destination.once("error", stopInput);
+      destination.once("close", stopInput);
+      process.stdin.pipe(destination, { end: false });
+      if (process.stdin.readableEnded) {
         endInput();
       } else {
-        input.once("end", endInput);
+        process.stdin.once("end", endInput);
       }
     }
     command.once("error", (error) => {
       if (state === "starting") {
-        void reportStartupFailure(error.message);
+        void reportStartupFailure(error);
       }
     });
+    if (start.ownedWorker) {
+      command.on("message", (message: unknown) => {
+        if (state === "active") {
+          void send({ type: "worker-message", message });
+        }
+      });
+    }
     if (command.pid && state === "starting") {
       state = "active";
       void send({
         type: "ready",
         commandPid: command.pid,
         anchorPid: process.pid,
+        ...(subreaper ? { treeOwnership: "linux-subreaper" as const } : {}),
       });
     }
     command.once("exit", (code, signal) => {
       rootExit = { code, signal };
-      // The host gates public settlement on output EOF, so record the authentic root
-      // result before cleanup can hard-close an output-holding descendant.
+      traceCleanup("root-exit");
       rootResultDelivery = send({ type: "root-result", code, signal });
       rootExited.resolve();
-      void settleRoot();
+      settleRoot();
+      if (next.releaseOnRootExit && !next.terminateOnHostLoss && state === "active") {
+        void (async () => {
+          await waitForCommandOutput(outputRelays, rootSettledDone.promise);
+          await rootResultDelivery;
+          await settleDescendants();
+        })();
+      }
+      if (subreaper && next.ownedWorker && state === "active") {
+        void requestCleanup("lineage-lost");
+      }
     });
   };
 
-  process.on("SIGTERM", () => {
-    if (state === "active") {
+  const onParentSignal = () => {
+    if (state === "active" || state === "starting") {
       void requestCleanup("parent-lost");
     }
-  });
-  process.on("SIGINT", () => {
-    if (state === "active") {
-      void requestCleanup("parent-lost");
-    }
-  });
-  process.once("disconnect", () => {
-    retirementReady.resolve(false);
-    if (state !== "closed") {
-      void requestCleanup("parent-lost");
-    }
-  });
+  };
+  process.on("SIGTERM", onParentSignal);
+  process.on("SIGINT", onParentSignal);
+  process.once("disconnect", onControlLoss);
   process.on("message", (raw: unknown) => {
     // SAFETY: the spawned relay is the sole sender on this private IPC channel.
     const message = raw as ServiceChildStart | { type: "parent-loss"; generation?: string };
-    if (message.type === "start" && state === "starting") {
+    if (
+      (message.type === "start" || message.type === "prepare") &&
+      !start &&
+      state === "starting"
+    ) {
       if (
         isRecord(raw) &&
         raw.acknowledgeClosing !== undefined &&
         raw.acknowledgeClosing !== true
       ) {
-        process.exit(1);
+        state = "closed";
+        finish(1);
+        return;
       }
       void startCommand(message);
     } else if (message.type === "parent-loss" && message.generation === start?.generation) {
-      void requestCleanup("parent-lost");
+      onControlLoss();
     }
   });
 }
 
-runServiceChildGroupAnchor();
+if (process.argv[2] === "--internal-worker-prewarm") {
+  if (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD) {
+    await import("../../node-host/node-worker-lineage-completion.js");
+    if (process.platform === "linux") {
+      await import("./linux-child-subreaper.js");
+    }
+  }
+  flushCompileCache();
+} else {
+  runServiceChildGroupAnchor();
+}

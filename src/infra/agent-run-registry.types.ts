@@ -1,46 +1,97 @@
+import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
+import type { AutomationChecks } from "../cron/automation-checks-schema.js";
+import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
+import type { ReplyRunLane } from "../process/lanes.js";
+import type { AutomationCreationPlan } from "../shared/automation-creation.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
 } from "./agent-run-approval-leases.js";
 import type { AgentRunDelegatedAuthority } from "./agent-run-authority.types.js";
 
-/** Per-run metadata used to stamp events and gate Control UI visibility. */
+export type AgentRunModel = { provider: string; model: string };
+
+export type RestartResumeNotice = (signal: AbortSignal) => Promise<void>;
+
+export type AgentRunEventState = { seq: number; terminalPublication?: symbol };
+
+export type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
+
 export type AgentRunContext = {
-  /** Queued reply delivery, rather than runtime execution, owns chat completion. */
+  iosCompletion?: Readonly<{
+    deviceId: string;
+    profileId?: string;
+    peerKey?: string;
+    currentVersion: () => number | undefined;
+    claim: () => boolean;
+  }>;
+  execSourceRunId?: string;
+  resumesRunId?: string;
+  wakeSource?: import("../sessions/input-provenance.js").HiddenWakeSource;
+  replyLane?: ReplyRunLane;
+  watchdogStopped?: true;
+  onRestartResumeSaved?: RestartResumeNotice;
+  providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
+  sessionEventDelivery?: false;
+  privateParentCompletion?: true;
+  sessionEventScheduledOrigin?: true;
+  sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
+  sessionEventRequesterSteerEligible?: true;
   sessionKey?: string;
-  /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
-  /** Owning run's sessionId; stamped onto lifecycle events. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
   sessionId?: string;
-  /** Gateway lifecycle generation captured when the run was registered. */
   lifecycleGeneration?: string;
-  /** Producer-owned start captured from this run's accepted lifecycle event. */
   lifecycleStartedAt?: number;
+  eventState?: AgentRunEventState;
+  modelCallSequence?: { value: number };
+  projectMemoryBudget?: ProjectMemoryBudget;
+  transcriptContinuation?: { unsettledTail: boolean; includeToolFailureInstruction?: boolean };
+  reactivelyRefreshedAccounts?: Set<string>;
+  localModelWait?: { requestId: string };
+  activeModel?: AgentRunModel;
   verboseLevel?: VerboseLevel;
-  isHeartbeat?: boolean;
-  /** Whether control UI clients should receive chat/agent updates for this run. */
   isControlUiVisible?: boolean;
+  webchatCompactionNotices?: boolean;
   projectSessionActive?: boolean;
-  /** Exact scheduler wait leases; absent during ordinary runtime preparation. */
   capacityWaits?: Set<symbol>;
-  /** Whether hidden events may reach exact sessions.messages subscribers.
-   * Internal maintenance sharing a foreground key disables this to prevent selected-chat leaks. */
   projectSessionMessages?: boolean;
-  /** Whether lifecycle events may update the shared session row. */
+  projectNodePermissionNotices?: boolean;
+  replyOwnedByPeerSession?: boolean;
   projectSessionLifecycle?: boolean;
-  /** Sticky diagnostic provenance only; never authorization for recovery work. */
+  preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;
-  /** Active cadence state by job; admission permits one invocation per job. */
-  cronRunsByJobId?: Map<string, { pacingEnabled: boolean; nextCheckMs?: number }>;
-  /** Timestamp when this context was first registered (for TTL-based cleanup). */
+  automationCreationPlans?: {
+    declared?: AutomationCreationPlan;
+    pending: Map<string, Set<string>>;
+  };
+  cronRunsByJobId?: Map<
+    string,
+    {
+      nextCheckEnabled: boolean;
+      nextCheckMs?: number;
+      assertCurrent?: () => void;
+      closed?: boolean;
+      result?: AutomationResult;
+      checks?: AutomationChecks;
+    }
+  >;
   registeredAt?: number;
-  /** Timestamp of last activity (updated on every emitAgentEvent). */
+  executionActivity?: {
+    tools: Array<{ id: string; name: string }>;
+    pendingApprovalIds: string[];
+    approvalOverflow?: true;
+    execution?: {
+      state: "running" | "waiting" | "unknown";
+      sourceId?: string;
+      id?: string;
+      wait?: "approval" | "user_input" | "agent_messages" | "children" | "external";
+    };
+  };
   lastActiveAt?: number;
-  /** Exact approval authority owned by this operational execution. */
   delegatedAuthority?: AgentRunDelegatedAuthority;
-  /** Exact in-process source owner, intentionally absent from serialized authority. */
   assertSourceCurrent?: () => void;
   approvalLeases?: AgentRunApprovalLeases;
 };
@@ -48,16 +99,24 @@ export type AgentRunContext = {
 export type AgentRunContextOwnership = {
   lifecycleGeneration: string;
   claimIds: Set<string>;
-  /** Live execution claims are lifecycle-owned and must not be expired by the projection sweeper. */
   sweepProtectedClaimIds: Set<string>;
   preserveAfterRelease: boolean;
   clearRequested: boolean;
+  clearRequestedAt?: number;
   exclusiveClaimId?: string;
   clearListeners?: Map<string, (claimId: string) => void>;
 };
 
 export type AgentRunRegistryState = {
   contexts: Map<string, AgentRunContext>;
+  metrics?: {
+    subscribers: number;
+    startedAt: number;
+    installs: number;
+    replacements: number;
+    clears: number;
+    sweeps: number;
+  };
   owners: Map<string, AgentRunContextOwnership>;
   queuedRunContextLeases?: WeakMap<AgentRunContext, number>;
   lifecycleGeneration: string;
@@ -71,6 +130,7 @@ export type AgentRunRegistryState = {
 export type ProjectedAgentRunState = "queued" | "running" | "capacity-wait";
 
 export type ProjectedAgentRunIndex = {
+  modelsBySessionId: ReadonlyMap<string, AgentRunModel | null>;
   sessionKeys: ReadonlyMap<string, ProjectedAgentRunState>;
   sessionIds: ReadonlyMap<string, ProjectedAgentRunState>;
   ownerlessSessionKeys: ReadonlyMap<string, ProjectedAgentRunState>;

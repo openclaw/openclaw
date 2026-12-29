@@ -1,33 +1,27 @@
-// Memory Lancedb helper module supports config behavior.
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  parseFiniteNumber,
+  resolveOptionalIntegerOption,
+} from "openclaw/plugin-sdk/number-runtime";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { DEFAULT_CAPTURE_MAX_CHARS, DEFAULT_RECALL_MAX_CHARS } from "./memory-policy-data.js";
 
-export type MemoryConfig = {
-  embedding: {
-    provider: string;
-    model: string;
-    apiKey?: string;
-    baseUrl?: string;
-    dimensions?: number;
+type ProducedMemoryConfig = ReturnType<typeof memoryConfigSchema.parse>;
+type OptionalMemoryFields = "dbPath" | "autoCapture" | "autoRecall";
+type OptionalEmbeddingFields = "apiKey" | "baseUrl" | "dimensions";
+export type MemoryConfig = Omit<ProducedMemoryConfig, "embedding" | OptionalMemoryFields> &
+  Partial<Pick<ProducedMemoryConfig, OptionalMemoryFields>> & {
+    embedding: Omit<ProducedMemoryConfig["embedding"], OptionalEmbeddingFields> &
+      Partial<Pick<ProducedMemoryConfig["embedding"], OptionalEmbeddingFields>>;
   };
-  dreaming?: Record<string, unknown>;
-  dbPath?: string;
-  autoCapture?: boolean;
-  autoRecall?: boolean;
-  captureMaxChars: number;
-  customTriggers?: string[];
-  recallMaxChars: number;
-  storageOptions?: Record<string, string>;
-};
-
-export const MEMORY_CATEGORIES = ["preference", "fact", "decision", "entity", "other"] as const;
-export type MemoryCategory = (typeof MEMORY_CATEGORIES)[number];
 
 const DEFAULT_MODEL = "text-embedding-3-small";
-export const DEFAULT_CAPTURE_MAX_CHARS = 500;
-export const DEFAULT_RECALL_MAX_CHARS = 1000;
-const DEFAULT_DB_PATH = join(homedir(), ".openclaw", "memory", "lancedb");
+
+export function resolveDefaultDbPath(stateDir: string = resolveStateDir()): string {
+  return join(stateDir, "memory", "lancedb");
+}
 
 const EMBEDDING_DIMENSIONS: Record<string, number> = {
   "text-embedding-3-small": 1536,
@@ -51,14 +45,53 @@ export function vectorDimsForModel(model: string): number {
   return dims;
 }
 
-function resolveEnvVars(value: string): string {
+function resolveEnvVars(value: string, env: NodeJS.ProcessEnv = process.env): string {
   return value.replace(/\$\{([^}]+)\}/g, (_, envVar) => {
-    const envValue = process.env[envVar];
+    const envValue = env[envVar];
     if (!envValue) {
       throw new Error(`Environment variable ${envVar} is not set`);
     }
     return envValue;
   });
+}
+
+function configuredDbPath(value: unknown, stateDir?: string): string {
+  return typeof value === "string" ? value : resolveDefaultDbPath(stateDir);
+}
+
+export function resolveMemoryDbPath(
+  value: unknown,
+  resolvePath: (input: string) => string,
+  stateDir?: string,
+): string {
+  const dbPath = configuredDbPath(value, stateDir);
+  return dbPath.includes("://") ? dbPath : resolvePath(dbPath);
+}
+
+export function resolveStorageOptions(
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const pluginConfig = asOptionalRecord(config.plugins?.entries?.["memory-lancedb"]?.config);
+  const rawOptions = asOptionalRecord(pluginConfig?.storageOptions);
+  return rawOptions
+    ? normalizeStorageOptions(rawOptions, env, "memory-lancedb storageOptions")
+    : undefined;
+}
+
+function normalizeStorageOptions(
+  rawOptions: Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+  label: string,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(rawOptions).map(([key, value]) => {
+      if (typeof value !== "string") {
+        throw new Error(`${label}.${key} must be a string`);
+      }
+      return [key, resolveEnvVars(value, env)];
+    }),
+  );
 }
 
 function resolveEmbeddingModel(
@@ -72,24 +105,10 @@ function resolveEmbeddingModel(
   return model;
 }
 
-function resolveFiniteIntegerConfig(value: unknown): number | undefined {
-  if (typeof value !== "number") {
-    return undefined;
-  }
-  const parsed = parseFiniteNumber(value);
-  return parsed === undefined ? undefined : Math.floor(parsed);
-}
-
-function resolveBoundedIntegerConfig(params: {
-  value: unknown;
-  fallback: number;
-  min: number;
-  max: number;
-  label: string;
-}): number {
-  const resolved = resolveFiniteIntegerConfig(params.value) ?? params.fallback;
-  if (resolved < params.min || resolved > params.max) {
-    throw new Error(`${params.label} must be between ${params.min} and ${params.max}`);
+function resolveTextLimit(value: unknown, fallback: number, label: string): number {
+  const resolved = resolveOptionalIntegerOption(value) ?? fallback;
+  if (resolved < 100 || resolved > 10_000) {
+    throw new Error(`${label} must be between 100 and 10000`);
   }
   return resolved;
 }
@@ -107,16 +126,15 @@ function resolveEmbeddingDimensions(embedding: Record<string, unknown>): number 
 }
 
 export const memoryConfigSchema = {
-  parse(value: unknown): MemoryConfig {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
+  parse(value: unknown) {
+    if (!isRecord(value)) {
       throw new Error("memory config required");
     }
-    const cfg = value as Record<string, unknown>;
+    const cfg = value;
     assertAllowedKeys(
       cfg,
       [
         "embedding",
-        "dreaming",
         "dbPath",
         "autoCapture",
         "autoRecall",
@@ -128,8 +146,8 @@ export const memoryConfigSchema = {
       "memory config",
     );
 
-    const embedding = cfg.embedding as Record<string, unknown> | undefined;
-    if (!embedding || typeof embedding !== "object" || Array.isArray(embedding)) {
+    const embedding = cfg.embedding;
+    if (!isRecord(embedding)) {
       throw new Error("embedding config required");
     }
     assertAllowedKeys(embedding, [...EMBEDDING_CONFIG_KEYS], "embedding config");
@@ -144,20 +162,16 @@ export const memoryConfigSchema = {
       throw new Error("embedding.provider must not be empty");
     }
 
-    const captureMaxChars = resolveBoundedIntegerConfig({
-      value: cfg.captureMaxChars,
-      fallback: DEFAULT_CAPTURE_MAX_CHARS,
-      min: 100,
-      max: 10_000,
-      label: "captureMaxChars",
-    });
-    const recallMaxChars = resolveBoundedIntegerConfig({
-      value: cfg.recallMaxChars,
-      fallback: DEFAULT_RECALL_MAX_CHARS,
-      min: 100,
-      max: 10_000,
-      label: "recallMaxChars",
-    });
+    const captureMaxChars = resolveTextLimit(
+      cfg.captureMaxChars,
+      DEFAULT_CAPTURE_MAX_CHARS,
+      "captureMaxChars",
+    );
+    const recallMaxChars = resolveTextLimit(
+      cfg.recallMaxChars,
+      DEFAULT_RECALL_MAX_CHARS,
+      "recallMaxChars",
+    );
     let customTriggers: string[] | undefined;
     if (cfg.customTriggers !== undefined) {
       if (!Array.isArray(cfg.customTriggers)) {
@@ -181,30 +195,13 @@ export const memoryConfigSchema = {
       }
     }
 
-    const dreaming =
-      cfg.dreaming === undefined
-        ? undefined
-        : cfg.dreaming && typeof cfg.dreaming === "object" && !Array.isArray(cfg.dreaming)
-          ? (cfg.dreaming as Record<string, unknown>)
-          : (() => {
-              throw new Error("dreaming config must be an object");
-            })();
-
-    // Parse storageOptions (object with string values)
     let storageOptions: Record<string, string> | undefined;
-    const storageOpts = cfg.storageOptions as Record<string, unknown> | undefined;
+    const storageOpts = cfg.storageOptions;
     if (storageOpts !== undefined && storageOpts !== null) {
-      if (!storageOpts || typeof storageOpts !== "object" || Array.isArray(storageOpts)) {
+      if (!isRecord(storageOpts)) {
         throw new Error("storageOptions must be an object");
       }
-      storageOptions = {};
-      // Validate all values are strings
-      for (const [key, valueLocal] of Object.entries(storageOpts)) {
-        if (typeof valueLocal !== "string") {
-          throw new Error(`storageOptions.${key} must be a string`);
-        }
-        storageOptions[key] = resolveEnvVars(valueLocal);
-      }
+      storageOptions = normalizeStorageOptions(storageOpts, process.env, "storageOptions");
     }
 
     return {
@@ -216,8 +213,7 @@ export const memoryConfigSchema = {
           typeof embedding.baseUrl === "string" ? resolveEnvVars(embedding.baseUrl) : undefined,
         dimensions,
       },
-      dreaming,
-      dbPath: typeof cfg.dbPath === "string" ? cfg.dbPath : DEFAULT_DB_PATH,
+      dbPath: configuredDbPath(cfg.dbPath),
       autoCapture: cfg.autoCapture === true,
       autoRecall: cfg.autoRecall !== false,
       captureMaxChars,

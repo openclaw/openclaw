@@ -1,7 +1,23 @@
-// Wire-client contract types shared by GatewayProtocolClient and its adapters.
 import type { ErrorShape, EventFrame, HelloOk } from "@openclaw/gateway-protocol";
-import type { GatewayProtocolRequestTiming } from "./pending-request.js";
+import type { GatewayClientMode, GatewayClientName } from "@openclaw/gateway-protocol/client-info";
+import type { GatewayProtocolRequestTiming, GatewayRequestTrace } from "./pending-request.js";
 import type { GatewayProtocolRequestError } from "./protocol-request.js";
+
+export type GatewayClientCloseInfo = {
+  phase: "pre-hello" | "post-hello";
+  socketOpened: boolean;
+  transportValidated: boolean;
+  connectRequestSent?: boolean;
+  transientPreHelloCleanClose: boolean;
+  connectError?: Error;
+};
+
+export type GatewayClientConnectionMetadata = {
+  clientName?: GatewayClientName;
+  hasDeviceIdentity: boolean;
+  mode?: GatewayClientMode;
+  preauthHandshakeTimeoutMs?: number;
+};
 
 export type GatewayProtocolSocket = {
   isOpen: () => boolean;
@@ -14,7 +30,11 @@ export type GatewayProtocolSocketHandlers = {
   close: (code: number, reason: string) => void;
   error: (error: Error) => void;
 };
-type GatewayProtocolConnectContext<TPlan> = {
+export type GatewayProtocolConnectAuthority = {
+  signal: AbortSignal;
+  assertCurrent: () => void;
+};
+type GatewayProtocolConnectContext<TPlan> = GatewayProtocolConnectAuthority & {
   generation: number;
   nonce: string | null;
   challengeTs: number | null | undefined;
@@ -29,11 +49,29 @@ export type GatewayProtocolCloseContext = {
   connectRequestSent: boolean;
   connectFailure?: { error: Error; reconnectDelayMs?: number };
 };
+
+export function describeGatewayClientClose(
+  context: GatewayProtocolCloseContext,
+  transportValidated: boolean,
+  error = context.connectFailure?.error,
+): GatewayClientCloseInfo {
+  return {
+    phase: context.helloReceived ? "post-hello" : "pre-hello",
+    socketOpened: context.socketOpened,
+    transportValidated,
+    connectRequestSent: context.connectRequestSent,
+    transientPreHelloCleanClose:
+      !context.helloReceived && context.code === 1000 && context.reason === "",
+    ...(error ? { connectError: error } : {}),
+  };
+}
+
 type GatewayProtocolConnectDecision = {
   closeCode: number;
   closeReason: string;
   reconnectDelayMs?: number;
   stop?: boolean;
+  keepOpen?: boolean;
   error?: Error;
 };
 type GatewayProtocolCloseDecision = {
@@ -66,32 +104,37 @@ export type GatewayProtocolClientOptions<TPlan> = {
   createRequestError?: (error: Partial<ErrorShape>) => GatewayProtocolRequestError;
   createRequestTimeoutError?: (method: string, timeoutMs: number, requestSent: boolean) => Error;
   createRequestAbortError?: (method: string) => Error;
-  buildConnectPlan: (params: {
-    nonce: string | null;
-    challengeTs: number | null | undefined;
-    serverCapabilities: readonly string[];
-    generation: number;
-  }) => TPlan | Promise<TPlan>;
+  buildConnectPlan: (
+    params: GatewayProtocolConnectAuthority & {
+      nonce: string | null;
+      challengeTs: number | null | undefined;
+      serverCapabilities: readonly string[];
+      generation: number;
+    },
+  ) => TPlan | Promise<TPlan>;
   buildConnectParams: (plan: TPlan) => unknown;
   onConnectPlanError?: (error: Error) => GatewayProtocolConnectDecision;
-  onConnectHello?: (hello: HelloOk, context: GatewayProtocolConnectContext<TPlan>) => void;
+  onConnectHello?: (hello: HelloOk, context: GatewayProtocolConnectContext<TPlan>) => unknown;
   onHello?: (hello: HelloOk) => void;
   onConnectFailure?: (
     error: GatewayProtocolRequestError,
     context: GatewayProtocolConnectContext<TPlan>,
-  ) => GatewayProtocolConnectDecision;
+  ) => GatewayProtocolConnectDecision | Promise<GatewayProtocolConnectDecision>;
   resolveClose: (context: GatewayProtocolCloseContext) => GatewayProtocolCloseDecision;
   onClose?: (context: GatewayProtocolCloseContext, decision: GatewayProtocolCloseDecision) => void;
   notifyStoppedClose?: boolean;
   onConnectError?: (error: Error) => void;
   onSocketFactoryError?: (error: Error) => void;
   onReconnectStopped?: (error: Error) => void;
+  onReconnectScheduled?: (delayMs: number, signal: AbortSignal) => void;
   onParseError?: (error: unknown) => void;
   onEvent?: (event: EventFrame) => void;
   onGap?: (info: { expected: number; received: number }) => void;
-  onActivity?: () => void;
+  onActivity?: (responseId?: string) => void;
   onTiming?: (timing: GatewayProtocolTiming<TPlan>) => void;
   onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
+  /** Starts a client span for one request; its W3C traceparent rides on the request frame. */
+  traceRequest?: (method: string) => GatewayRequestTrace | undefined;
   onCallbackError?: (label: string, error: unknown) => void;
   handshake:
     | { mode: "fallback"; timeoutMs: number }
@@ -101,6 +144,7 @@ export type GatewayProtocolClientOptions<TPlan> = {
         timeoutMessage?: (elapsedMs: number) => string;
       };
   reconnect: { initialMs: number; multiplier: number; maxMs: number };
+  connectTimeoutMs?: number;
   requestTimeoutMs?: number;
   nowMs?: () => number;
   shouldRetrySocketFactoryError?: (error: Error) => boolean;

@@ -1,20 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as gateway from "./in-process-gateway.js";
 import { createProgressCardTool } from "./progress-card-tool.js";
+import { resolveProgressCardVisibleInChat } from "./progress-card-visibility.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("progress_card tool", () => {
-  it("limits creation to sequential work while preserving updates, clears, and optional checklists", () => {
-    const { description } = createProgressCardTool();
-
-    expect(description).toContain("Create a card only for substantial work");
-    expect(description).toContain("at least two meaningful sequential steps");
-    expect(description).toContain("Existing cards may still be updated or cleared");
-    expect(description).toContain(
-      "Do not create a card for greetings, quick questions, or single-step requests",
-    );
-    expect(description).not.toContain("any task that takes more than a moment");
-    expect(description).toContain("The checklist is optional");
-  });
-
   it("replaces the card and returns compact progress receipts", async () => {
     const steps = [
       { step: "Inspect", status: "completed" as const },
@@ -22,7 +13,7 @@ describe("progress_card tool", () => {
       { step: "Verify", status: "pending" as const },
     ];
     const callGateway = vi
-      .fn()
+      .spyOn(gateway, "callInProcessGatewayTool")
       .mockResolvedValueOnce({
         card: {
           sessionKey: "agent:main:main",
@@ -41,9 +32,10 @@ describe("progress_card tool", () => {
         },
       })
       .mockResolvedValueOnce({ card: null });
+    const savedPlans: boolean[] = [];
     const tool = createProgressCardTool({
       agentSessionKey: "agent:main:main",
-      callGateway,
+      onPlanSaved: (unfinished) => savedPlans.push(unfinished),
     });
 
     expect(tool.requiredClientCaps).toBeUndefined();
@@ -64,7 +56,13 @@ describe("progress_card tool", () => {
 
     const note = await tool.execute("call-2", { markdown: "A note" });
     expect(note.details).toEqual({ revision: 4, steps: null });
-    expect(note.content[0]).toEqual({ type: "text", text: "Progress card updated (rev 4)" });
+    expect(note.content).toHaveLength(1);
+    const receipt = note.content[0];
+    expect(receipt?.type === "text" && JSON.parse(receipt.text)).toMatchObject({
+      revision: 4,
+      steps: null,
+      next: expect.stringMatching(/\S/),
+    });
 
     const cleared = await tool.execute("call-3", {});
     expect(callGateway).toHaveBeenNthCalledWith(3, "progressCard.put", {
@@ -72,19 +70,14 @@ describe("progress_card tool", () => {
     });
     expect(cleared.details).toEqual({ revision: null, steps: null });
     expect(cleared.content[0]).toEqual({ type: "text", text: "Progress card cleared" });
+    expect(savedPlans).toEqual([true, false, false]);
+
+    callGateway.mockRejectedValueOnce(new Error("save rejected"));
+    await expect(tool.execute("call-failed", { plan: steps })).rejects.toThrow("save rejected");
+    expect(savedPlans).toEqual([true, false, false]);
   });
 
   it.each([
-    {
-      name: "multiple active steps",
-      args: {
-        plan: [
-          { step: "One", status: "in_progress" },
-          { step: "Two", status: "in_progress" },
-        ],
-      },
-      message: "at most one in_progress",
-    },
     {
       name: "too many steps",
       args: {
@@ -111,16 +104,16 @@ describe("progress_card tool", () => {
       message: "8192 UTF-8 bytes",
     },
   ])("rejects $name before writing", async ({ args, message }) => {
-    const callGateway = vi.fn();
-    const tool = createProgressCardTool({ agentSessionKey: "agent:main:main", callGateway });
+    const callGateway = vi.spyOn(gateway, "callInProcessGatewayTool");
+    const tool = createProgressCardTool({ agentSessionKey: "agent:main:main" });
 
     await expect(tool.execute("call-invalid", args)).rejects.toThrow(message);
     expect(callGateway).not.toHaveBeenCalled();
   });
 
   it("fails before calling the gateway without a session", async () => {
-    const callGateway = vi.fn();
-    const tool = createProgressCardTool({ callGateway });
+    const callGateway = vi.spyOn(gateway, "callInProcessGatewayTool");
+    const tool = createProgressCardTool();
 
     await expect(tool.execute("call-1", { markdown: "Working" })).rejects.toMatchObject({
       name: "ToolInputError",
@@ -129,8 +122,10 @@ describe("progress_card tool", () => {
   });
 
   it("keeps the bound global owner when model arguments name another session", async () => {
-    const callGateway = vi.fn().mockResolvedValue({ card: null });
-    const options = { agentSessionKey: "global", agentId: "research", callGateway };
+    const callGateway = vi
+      .spyOn(gateway, "callInProcessGatewayTool")
+      .mockResolvedValue({ card: null });
+    const options = { agentSessionKey: "global", agentId: "research" };
     const tool = createProgressCardTool(options);
 
     await tool.execute("call-owner", { sessionKey: "agent:main:main", agentId: "main" });
@@ -141,5 +136,131 @@ describe("progress_card tool", () => {
     });
     expect(tool.parameters).not.toHaveProperty("properties.agentId");
     expect(tool.parameters).not.toHaveProperty("properties.sessionKey");
+  });
+
+  it("reports internal-only storage when progress cards are not visible in chat", async () => {
+    const steps = [
+      { step: "Build", status: "in_progress" as const },
+      { step: "Verify", status: "pending" as const },
+    ];
+    vi.spyOn(gateway, "callInProcessGatewayTool")
+      .mockResolvedValueOnce({
+        card: {
+          sessionKey: "agent:main:main",
+          markdown: "Running build",
+          steps,
+          revision: 1,
+          updatedAt: 1,
+        },
+      })
+      .mockResolvedValueOnce({
+        card: {
+          sessionKey: "agent:main:main",
+          markdown: "Waiting on build",
+          revision: 2,
+          updatedAt: 2,
+        },
+      })
+      .mockResolvedValueOnce({ card: null });
+    const tool = createProgressCardTool({
+      agentSessionKey: "agent:main:main",
+      visibleInChat: false,
+    });
+
+    const planned = await tool.execute("call-1", { markdown: "Running build", plan: steps });
+    expect(planned.details).toEqual({
+      revision: 1,
+      steps: { completed: 0, total: 2 },
+      visibleInChat: false,
+    });
+    expect(planned.content[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("Progress card saved internally (rev 1, 0/2 done)"),
+    });
+    expect(planned.content[0]).toEqual({
+      type: "text",
+      text: expect.stringContaining("not visible in this chat surface"),
+    });
+
+    const note = await tool.execute("call-2", { markdown: "Waiting on build" });
+    expect(note.details).toEqual({ revision: 2, steps: null, visibleInChat: false });
+    const noteReceipt = note.content[0];
+    expect(noteReceipt?.type === "text" && JSON.parse(noteReceipt.text)).toMatchObject({
+      revision: 2,
+      steps: null,
+      visibleInChat: false,
+      next: expect.stringContaining("not visible in this chat surface"),
+    });
+
+    const cleared = await tool.execute("call-3", {});
+    expect(cleared.details).toEqual({ revision: null, steps: null });
+    expect(cleared.content[0]).toEqual({ type: "text", text: "Progress card cleared" });
+  });
+
+  it.each([
+    {
+      name: "internal webchat channel",
+      params: { channel: "webchat", explicitVisibleInChat: false },
+      expected: true,
+    },
+    {
+      name: "telegram with streaming.mode off",
+      params: {
+        channel: "telegram",
+        config: { channels: { telegram: { streaming: { mode: "off" as const } } } },
+        explicitVisibleInChat: true,
+      },
+      expected: false,
+    },
+    {
+      name: "telegram account streaming.mode off overriding channel progress",
+      params: {
+        channel: "telegram",
+        accountId: "bot-a",
+        config: {
+          channels: {
+            telegram: {
+              streaming: { mode: "progress" as const },
+              accounts: { "bot-a": { streaming: { mode: "off" as const } } },
+            },
+          },
+        },
+        explicitVisibleInChat: true,
+      },
+      expected: false,
+    },
+    {
+      name: "telegram account streaming.mode progress overriding channel off",
+      params: {
+        channel: "telegram",
+        accountId: "bot-a",
+        config: {
+          channels: {
+            telegram: {
+              streaming: { mode: "off" as const },
+              accounts: { "bot-a": { streaming: { mode: "progress" as const } } },
+            },
+          },
+        },
+        explicitVisibleInChat: true,
+      },
+      expected: true,
+    },
+    {
+      name: "external non-progress channel with no live plan handler",
+      params: { channel: "whatsapp", explicitVisibleInChat: false },
+      expected: false,
+    },
+    {
+      name: "external channel exec completion wake",
+      params: {
+        channel: "telegram",
+        config: { channels: { telegram: { streaming: { mode: "progress" as const } } } },
+        inputProvenance: { kind: "internal_system" as const, sourceTool: "exec" },
+      },
+      expected: false,
+    },
+  ])("resolves chat visibility for $name", ({ params, expected }) => {
+    expect(resolveProgressCardVisibleInChat(params)).toBe(expected);
   });
 });

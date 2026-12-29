@@ -7,7 +7,9 @@ read_when:
 title: "Configuration examples"
 ---
 
-Examples below are aligned with the current config schema. For the exhaustive reference and per-field notes, see [Configuration](/gateway/configuration).
+Configurations you can copy. For every setting, see [Configuration](/gateway/configuration).
+
+If your config still has an `agents.list` array, run `openclaw doctor --fix` before you start the Gateway.
 
 ## Quick start
 
@@ -20,7 +22,7 @@ Examples below are aligned with the current config schema. For the exhaustive re
 }
 ```
 
-Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
+Save this to `~/.openclaw/openclaw.json`. You can then message the bot from that number.
 
 ### Recommended starter
 
@@ -50,7 +52,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
   messages: {
     visibleReplies: "automatic",
     groupChat: {
-      visibleReplies: "message_tool", // opt-in; visible output requires message(action=send)
+      visibleReplies: "message_tool", // the agent must call message(action=send) to post
       unmentionedInbound: "room_event",
     },
   },
@@ -59,7 +61,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
 
 ## Expanded example (major options)
 
-> JSON5 lets you use comments and trailing commas. Regular JSON works too.
+This example shows many settings at once. Copy the parts you need. The file is JSON5, so comments and trailing commas are allowed.
 
 ```json5
 {
@@ -94,7 +96,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
   // Logging
   logging: {
     level: "info",
-    file: "/tmp/openclaw/openclaw.log",
+    file: "~/.openclaw/logs/openclaw.log",
     consoleLevel: "info",
     consoleStyle: "pretty",
   },
@@ -107,7 +109,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
     ackReactionScope: "group-mentions",
     groupChat: {
       historyLimit: 50,
-      visibleReplies: "message_tool", // opt in for shared rooms with tool-reliable models
+      visibleReplies: "message_tool", // for shared rooms, with a model that calls tools reliably
       unmentionedInbound: "room_event",
     },
     queue: {
@@ -210,8 +212,11 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
 
   // Agent runtime
   agents: {
+    ownership: "explicit",
     defaults: {
       workspace: "~/.openclaw/workspace",
+      systemAgent: { agentId: "main" },
+      sessionStore: { agentId: "main" },
       userTimezone: "America/Chicago",
       model: {
         primary: "anthropic/claude-sonnet-4-6",
@@ -225,7 +230,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
         "anthropic/claude-sonnet-4-6": { alias: "sonnet" },
         "openai/gpt-5.4": { alias: "gpt" },
       },
-      skills: ["github", "weather"], // inherited by agents that omit list[].skills
+      skills: ["github", "weather"], // inherited by agents that omit entries.*.skills
       thinkingDefault: "low",
       verboseDefault: "off",
       toolProgressDetail: "explain",
@@ -244,24 +249,15 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
       humanDelay: {
         mode: "natural",
       },
-      timeoutSeconds: 600,
       mediaMaxMb: 5,
       typingIntervalSeconds: 5,
       maxConcurrent: 3,
-      heartbeat: {
-        every: "30m",
-        model: "anthropic/claude-sonnet-4-6",
-        target: "whatsapp",
-        directPolicy: "allow", // allow (default) | block
-        to: "+15555550123",
-        prompt: "HEARTBEAT",
-      },
       sandbox: {
         mode: "non-main",
-        scope: "session", // preferred over legacy perSession: true
+        scope: "session",
         workspaceRoot: "~/.openclaw/sandboxes",
         docker: {
-          image: "openclaw-sandbox:bookworm-slim",
+          image: "openclaw-sandbox:trixie-slim",
           workdir: "/workspace",
           readOnlyRoot: true,
           tmpfs: ["/tmp", "/var/tmp", "/run"],
@@ -275,7 +271,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
     },
     entries: {
       main: {
-        default: true,
+        workspace: "~/.openclaw/workspace",
         identity: {
           name: "Samantha",
           theme: "helpful sloth",
@@ -297,6 +293,14 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
     },
   },
 
+  bindings: [
+    { agentId: "main", match: { channel: "discord", accountId: "*" } },
+    { agentId: "main", match: { channel: "slack", accountId: "*" } },
+    { agentId: "main", match: { channel: "telegram", accountId: "*" } },
+    { agentId: "main", match: { channel: "whatsapp", accountId: "*" } },
+  ],
+  talk: { agentId: "main" },
+
   memory: {
     search: {
       provider: "gemini",
@@ -311,7 +315,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
   tools: {
     media: {
       models: [
-        { provider: "openai", model: "gpt-4o-transcribe", capabilities: ["audio"] },
+        { provider: "openai", model: "gpt-transcribe", capabilities: ["audio"] },
         { provider: "google", model: "gemini-3-flash-preview", capabilities: ["video"] },
       ],
       audio: { enabled: true, maxBytes: 20971520, timeoutSeconds: 120 },
@@ -456,7 +460,7 @@ Save to `~/.openclaw/openclaw.json` and you can DM the bot from that number.
 
 ### Symlinked sibling skill repo
 
-Use this when a built-in skill root contains a symlink into a sibling repo, for
+Use this when a skill folder is a symlink into another repo, for
 example `~/.agents/skills/manager -> ~/path/to/skills`.
 
 ```json5
@@ -470,34 +474,56 @@ example `~/.agents/skills/manager -> ~/path/to/skills`.
 }
 ```
 
-- `extraDirs` scans the sibling repo as an explicit skill root.
-- `allowSymlinkTargets` lets symlinked skill folders resolve into that trusted
-  real target root without allowing arbitrary symlink escapes.
-- Skill Workshop does not use these configured symlink targets. It writes only
-  inside the active agent's `<state-dir>/agents/<agentId>/agent/workshop-skills`.
+- `extraDirs` loads skills from the other repo.
+- `allowSymlinkTargets` lets skill symlinks point into it.
 
 ## Common patterns
+
+### Periodic monitoring
+
+Use an automation for regular checks. This one runs every 30 minutes between 08:00
+and 22:00 and sends useful results to WhatsApp:
+
+```bash
+openclaw automations add \
+  --name "Project monitor" \
+  --agent main \
+  --every 30m \
+  --session isolated \
+  --message "Check for newly blocked work. Report only changes that need attention; otherwise reply NO_REPLY." \
+  --model anthropic/claude-sonnet-4-6 \
+  --active-hours-start 08:00 \
+  --active-hours-end 22:00 \
+  --active-hours-timezone user \
+  --idle-only \
+  --announce --channel whatsapp --to "+15555550123"
+```
+
+Change it with `automations edit <job-id>` or stop it with `automations disable
+<job-id>`. See [Monitoring policies](/automation/cron-jobs/schedules#monitoring-policies).
+To move an old heartbeat config, see [Heartbeat migration](/gateway/heartbeat).
 
 ### Shared skill baseline with one override
 
 ```json5
 {
   agents: {
+    ownership: "explicit",
     defaults: {
       workspace: "~/.openclaw/workspace",
       skills: ["github", "weather"],
+      systemAgent: { agentId: "main" },
     },
     entries: {
-      main: { default: true },
+      main: { workspace: "~/.openclaw/workspace" },
       docs: { workspace: "~/.openclaw/workspace-docs", skills: ["docs-search"] },
     },
   },
+  talk: { agentId: "main" },
 }
 ```
 
-- `agents.defaults.skills` is the shared baseline.
-- `agents.entries.*.skills` replaces that baseline for one agent.
-- Use `skills: []` when an agent should see no skills.
+An agent's `skills` list replaces the defaults. Use `skills: []` for no skills.
 
 ### Multi-platform setup
 
@@ -522,9 +548,7 @@ example `~/.agents/skills/manager -> ~/path/to/skills`.
 
 ### Trusted node network auto-approval
 
-Keep device pairing manual unless you control the network path. For a dedicated
-lab or tailnet subnet, you can opt in to first-time node device auto-approval
-with exact CIDRs or IPs:
+Approve new nodes automatically only on a network you control, such as a lab or tailnet:
 
 ```json5
 {
@@ -538,13 +562,12 @@ with exact CIDRs or IPs:
 }
 ```
 
-This remains off when unset. It only applies to fresh `role: node` pairing with
-no requested scopes. Operator/browser clients and role, scope, metadata, or
-public-key upgrades still require manual approval.
+This covers first-time node pairing with no requested scopes. Browsers, operators, and
+upgrades still need approval.
 
 ### Secure DM mode (shared inbox / multi-user DMs)
 
-If more than one person can DM your bot (multiple entries in `allowFrom`, pairing approvals for multiple people, or `dmPolicy: "open"`), enable **secure DM mode** so DMs from different senders don't share one context by default:
+If more than one person can message your bot, give each person their own session. Otherwise all DMs share one context:
 
 ```json5
 {
@@ -568,8 +591,7 @@ If more than one person can DM your bot (multiple entries in `allowFrom`, pairin
 }
 ```
 
-For Discord/Google Chat/IRC/Mattermost/Microsoft Teams/Slack, sender authorization is ID-first by default.
-Only enable direct mutable name/email/nick matching with each channel's `dangerouslyAllowNameMatching: true` if you explicitly accept that risk.
+Channels match senders by ID. `dangerouslyAllowNameMatching: true` also matches names and email addresses, which people can change.
 
 ### Anthropic API key + MiniMax fallback
 
@@ -600,7 +622,7 @@ Only enable direct mutable name/email/nick matching with each channel's `dangero
       workspace: "~/.openclaw/workspace",
       model: {
         primary: "anthropic/claude-opus-4-6",
-        fallbacks: ["minimax/MiniMax-M2.7"],
+        fallbacks: ["minimax/MiniMax-M3"],
       },
     },
   },
@@ -674,10 +696,9 @@ Only enable direct mutable name/email/nick matching with each channel's `dangero
 
 ## Tips
 
-- If you set `dmPolicy: "open"`, the matching `allowFrom` list must include `"*"`.
-- Provider IDs differ (phone numbers, user IDs, channel IDs). Use the provider docs to confirm the format.
-- Optional sections to add later: `web`, `browser`, `ui`, `discovery`, `plugins`, `talk`, `signal`, `imessage`.
-- See [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting) for deeper setup notes.
+- `dmPolicy: "open"` admits everyone when `allowFrom` includes `"*"`. Otherwise that list decides who can DM. See [DM policies](/channels/pairing#dm-policies), including the QQBot exception.
+- Each channel uses its own ID format. Check the [channel page](/channels).
+- For help, see [Providers](/providers) and [Troubleshooting](/gateway/troubleshooting).
 
 ## Related
 

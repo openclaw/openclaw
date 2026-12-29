@@ -1,50 +1,40 @@
 ---
-summary: "Optional dashboard workboard for agent-owned cards and session handoff"
+summary: "Optional Workboard boards for agent-owned cards and rule-based session views"
 read_when:
   - You want a Kanban-style workboard in the Control UI
   - You are enabling or disabling the bundled Workboard plugin
   - You want to track planned agent work without an external project manager
+  - You want sessions grouped by session status, observer health, and pull-request state
 title: "Workboard plugin"
+doc-schema-version: 1
 ---
 
-The Workboard plugin adds an optional Kanban-style board to the
-[Control UI](/web/control-ui): agent-sized work cards, assignment to agents,
-and a link back to the card's task, run, and Control UI session.
+Workboard adds an optional Kanban-style board to the [Control UI](/web/control-ui).
+It has two kinds of board:
 
-Workboard is intentionally small: it tracks local operating work for one
-OpenClaw Gateway. It is not a replacement for GitHub Issues, Linear, Jira, or
-other team project management systems.
+- **Cards** boards track agent-sized work, with links to each card's task, run, and session.
+- **Sessions** boards group existing sessions into columns using rules.
+
+Workboard tracks local work for one OpenClaw Gateway. It does not replace GitHub
+Issues, Linear, or Jira.
 
 ## Enable it
 
-Workboard is bundled but disabled by default:
-
-1. Open **Plugins** in the Control UI, or use `/plugins` relative to the
-   configured Control UI base path. For example, a base path of `/openclaw`
-   uses `/openclaw/plugins`.
-2. Open the **Workboard** plugin, select **Lifecycle**, and turn on the enabled
-   switch. Because Workboard is included with OpenClaw, it does not need an
-   **Install** action.
-3. If the UI reports that a restart is required, restart the Gateway.
-
-The Workboard tab appears in the Control UI nav after the plugin runtime loads.
-While it is disabled, the tab stays hidden from navigation. Opening the
-`/workboard` route directly while the plugin is disabled or blocked by
-`plugins.allow`/`plugins.deny` shows a plugin-unavailable state instead of card
-data.
-
-The equivalent CLI workflow is:
+Workboard is bundled but disabled by default. In the Control UI, open **Plugins**,
+select **Workboard**, then **Lifecycle**, and turn it on. Or use the CLI:
 
 ```bash
 openclaw plugins enable workboard
-openclaw gateway restart
 openclaw dashboard
 ```
 
+Enablement applies to a running Gateway automatically. The Workboard tab appears in
+the navigation after the plugin loads. See
+[Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+
 ## Configuration
 
-Workboard has no plugin-specific config. Enable/disable it with the standard
-plugin entry:
+Workboard has no plugin-specific config:
 
 ```json5
 {
@@ -59,228 +49,267 @@ plugin entry:
 }
 ```
 
-```bash
-openclaw plugins disable workboard
-openclaw gateway restart
-```
+To turn it off, run `openclaw plugins disable workboard`.
+
+## Board appearance
+
+- **Create:** choose **New board**, then **Cards** (the default) or **Sessions**. A board's kind is permanent.
+- **Pin:** right-click a board in the sidebar, or press **Shift+F10** on its link, to **Pin to sidebar** or **Unpin from sidebar**. Drag pins to reorder them. Boards you create are pinned automatically.
+- **Edit:** **Edit board** changes the name, icon, and color. **Reset to default** clears the icon and color when you save.
+- **Delete:** the same menu offers **Delete board…** for boards with no active or archived cards.
+- **Archive a card:** use **Archive card**. To restore it, turn on **Filters → Show archived**, open the card menu, and choose **Restore from archive**.
+
+With more than one board, use the **Board** filter. Each board has a bookmarkable
+page at `/workboard/<boardId>`; `/workboard?board=<boardId>` still redirects there.
+Cards without a board id belong to the `default` board.
+
+### Automation link
+
+A board can reference an automation job (`automationJobId`) that categorizes its cards.
+Matching session events trigger that job, at most once every 60 seconds per board, in
+addition to its own schedule. Disabled automations are not triggered. To remove the link,
+open **Edit board** and select **Unlink**, or send `"automationJobId": null` to
+`workboard.boards.upsert`. Deleting the board does not delete the automation.
+
+## Sessions board
+
+A Sessions board shows where your conversations stand without creating cards. By default it
+includes sessions, including subagents, from all configured agents with activity in the last
+72 hours. It excludes archived, automation (cron), system, home, and dock sessions. Draft and
+incognito sessions never appear.
+
+- Open a tile to continue its conversation. A tile shows the agent, run state, observer headline, up to four pull requests, and recent activity.
+- **Hide from this board** in the tile menu hides a session for everyone on this board. To show it again, ask the Board agent.
+- **Load more sessions** appears when more than 100 sessions match.
+
+Under **Edit board**, choose optional session types and edit column labels, colors,
+descriptions, order, and the fallback column. These settings apply to everyone. Under
+**Advanced**, limit the board to **Only selected sessions**, or filter by sidebar group, linked
+project, or title text. Filters apply together.
+
+**People filter:** choose **Everyone** (the default), **Involving me**, or a person. This choice
+is yours only and does not change the shared board.
+
+New Sessions boards use these columns, in this order:
+
+| Column      | Rule                                                              |
+| ----------- | ----------------------------------------------------------------- |
+| Needs input | Observer health is `waiting-on-user`.                             |
+| Stuck       | Observer health is `stuck` or `failed`, or run state is `failed`. |
+| Working     | Run is active.                                                    |
+| In review   | A pull request is open or draft.                                  |
+| Merged      | A pull request is merged.                                         |
+| Done        | Observer health is `done`. This is also the fallback column.      |
+
+Placement uses an operator pin, then the first matching column, then the fallback column. Drag a
+session to another column to pin it there. If a pinned column is removed, the rules apply again.
+
+Health exists only for sessions someone watched in the Control UI. Sessions with no known facts use
+the fallback column.
+
+### Board agent
+
+**Board agent** opens a conversation beside the board that can change columns, rules, scope, and pins.
+It stays out of session lists and people counts. It uses these tools:
+
+| Tool                              | Arguments and behavior                                                                                                        |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `workboard_sessions_board_read`   | Optional `boardId`; returns board, columns, sessions, and any warning.                                                        |
+| `workboard_sessions_board_update` | Optional `boardId`, plus `columns` or `scope`. `columns` replaces the complete ordered list; retain ids when renaming labels. |
+| `workboard_sessions_board_move`   | Optional `boardId`, required `sessionKey` and `columnId`; pins that session's placement.                                      |
+
+Every agent has these three tools once the plugin is enabled, with no `tools.allow` entry. They follow the
+calling agent's [session-tool visibility](/concepts/session-tool), including `tools.sessions.visibility` and
+`tools.agentToAgent`. Omit `boardId` only when exactly one Sessions board exists.
+
+### Columns and scope
+
+A board has 2–12 columns. Each has a unique lowercase slug id (1–48 characters), a label (1–60), a
+description (1–400), and an optional color. Exactly one column must have `fallback: true`.
+
+`match` accepts one rule or an any-of array, such as `[{health:["stuck","failed"]},{run:["failed"]}]`. Every field
+in a rule must match; values within a field are alternatives.
+
+| Rule field    | Values                                                                    |
+| ------------- | ------------------------------------------------------------------------- |
+| `health`      | Observer health, such as `waiting-on-user`, `stuck`, `failed`, `done`     |
+| `run`         | `active`, `idle`, `failed`                                                |
+| `pullRequest` | `none`, `open`, `draft`, `merged`, `closed`. Unknown state is not `none`. |
+| `archived`    | Archive state                                                             |
+
+| Scope field                                           | Default | Description                                               |
+| ----------------------------------------------------- | ------- | --------------------------------------------------------- |
+| `agentIds`                                            | all     | Included agents                                           |
+| `includeSessionKeys`                                  | all     | Only these sessions. An empty array selects none.         |
+| `hiddenSessionKeys`                                   | none    | Hidden sessions, up to 500                                |
+| `group`, `projectId`                                  | unset   | Exact match. An empty `group` matches ungrouped sessions. |
+| `titleContains`                                       | unset   | Case-insensitive title text                               |
+| `includeSubagents`                                    | `true`  | Include subagent sessions                                 |
+| `includeArchived`, `includeAutomation`, `includeHome` | `false` | Include those session types                               |
+| `maxAgeHours`                                         | 72      | Activity window                                           |
+
+A scope update replaces the whole scope: read the board first and keep the fields you are not changing.
+
+Sessions boards never hold cards. Deleting one removes its pins but no sessions.
 
 ## Card fields
 
 | Field       | Values                                                                                                        |
 | ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `title`     | required, up to 180 characters                                                                                |
+| `notes`     | optional, up to 4000 characters                                                                               |
 | `status`    | `triage`, `backlog`, `todo`, `scheduled`, `ready`, `running`, `review`, `blocked`, `done`                     |
 | `priority`  | `low`, `normal`, `high`, `urgent`                                                                             |
-| `labels`    | free-form strings                                                                                             |
+| `labels`    | free-form strings, up to 40 characters each; only the first 12 distinct labels are kept                       |
 | `agentId`   | optional assigned agent                                                                                       |
 | linked refs | optional task, run, session, or source URL                                                                    |
 | `execution` | optional metadata for a Codex/Claude run started from the card (engine, mode, model, session, run id, status) |
+| `parents`   | on create: up to 20 card ids or unique prefixes, up to 120 characters each                                    |
+| `skills`    | on create: up to 20 entries, up to 80 characters each                                                         |
+| comments    | up to 2000 characters each                                                                                    |
 
-Cards also carry compact metadata:
+Values over a length limit are rejected, for example `labels must be 40 characters or fewer.` Create and update
+RPCs also reject unsupported top-level `metadata` keys.
+
+Cards also keep attempts, comments, links, proof, artifacts, attachments, worker logs, claims, diagnostics,
+notifications, and these recent events:
 
 | Metadata      | Values                                                                                                                                                                                                                                                                                                                                                       |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| card state    | attempts, comments, links, proof, artifacts, automation settings, attachments, worker logs, worker protocol state, claims, diagnostics, notifications, template id, archive state, stale-session detection                                                                                                                                                   |
 | recent events | `created`, `edited`, `moved`, `linked`, `specified`, `decomposed`, `claimed`, `heartbeat`, `execution_updated`, `attempt_started`, `attempt_updated`, `comment_added`, `link_added`, `proof_added`, `artifact_added`, `attachment_added`, `diagnostic`, `notification`, `dispatch`, `orchestration`, `protocol_violation`, `archived`, `unarchived`, `stale` |
 
-This metadata lets an operator see how a card moved through the board without
-opening the linked session. It is local operating context, not a replacement for session
-transcripts or GitHub issue history.
-
-The plugin and Control UI use one Workboard card contract. Control UI refreshes
-therefore preserve workspace provenance and authority, claim state, diagnostic
-actions, and notification sequence numbers instead of projecting a smaller
-UI-only copy of the card. Unknown diagnostic kinds, diagnostic severities, and
-notification kinds are ignored until both surfaces support them. They are never
-rewritten into another valid state.
-
-The open Workboard tab updates from `plugin.workboard.changed` invalidations. Each
-event contains only a store epoch and revision. The UI then rereads canonical
-cards through the normal `operator.read` RPC. Multiple revisions coalesce into
-one follow-up read. Workboard defers that read while a card is being dragged,
-edited, or written, then resumes after the local interaction finishes. A
-reconnect always performs a canonical reload. There is no routine full-card
-poll, and **Refresh** remains available as manual recovery.
-
-When more than one board exists, the toolbar includes a **Board** filter backed
-by persisted board metadata rather than only the currently visible cards. Empty
-and archived boards therefore remain selectable. Cards without an explicit
-board id belong to the canonical `default` board. Each board has a canonical
-`/workboard/<boardId>` page that can be bookmarked, shared, or pinned in the
-sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
-compatibility alias and redirects to that page while preserving other query
-parameters. Choosing **All boards** returns to `/workboard`.
-
-A board can store an `automationJobId` reference to the automation job that
-owns its AI-categorization prompt, model, schedule, and run history. The board
-page shows an **Automation** link when that reference is present. Matching
-session events nudge the attached automation to run immediately, with events
-for the same board coalesced for 60 seconds. The automation's schedule remains
-the backstop. Disabled and auto-disabled automations are never nudged. Deleting
-the board does not delete or otherwise mutate the
-operator-owned automation job.
-
-Cards are stored in the plugin's own Gateway state and move with the rest of
-that Gateway's OpenClaw state (see [Storage](#storage)).
+The open tab reloads cards when they change; **Refresh** reloads manually. Card search, filters, and counts apply to
+loaded cards, so use **Load more cards** until all are loaded before you reorder them.
 
 ## Starting work from a card
 
-Unlinked cards without an active or unresolved task association can start work directly:
+- **Run Claude** / **Run OpenAI** starts a task-tracked agent run, sends the card prompt, and marks the card `running`. Claude runs use `anthropic/claude-sonnet-4-6`. OpenAI runs use `openai/gpt-6-astra`.
+- **Open Claude** / **Open OpenAI** creates a linked session without sending the prompt, for manual work. It clears any schedule and moves a `scheduled` card to `todo`.
 
-- **Run Claude** / **Run OpenAI** starts a task-tracked agent run with an
-  explicit engine, sends the card prompt, and marks the card `running`. Claude
-  runs use `anthropic/claude-sonnet-4-6`. OpenAI runs use `openai/gpt-6-astra`.
-- **Open Claude** / **Open OpenAI** creates a linked Control UI session without
-  sending the card prompt, for manual work that stays attached to the board.
-  Opening it clears any schedule and moves a `scheduled` card to `todo`.
-  Other cards keep their status.
-
-Autonomous starts use the Gateway's task-tracked agent run path (default agent
-and model unless Claude/OpenAI is chosen explicitly). Workboard then links the
-resulting task, run id, and session key back onto the card. Each linked
-execution also records an attempt summary (engine, mode, model, run id,
-timestamps, status, rolling failure count) so repeated failures stay visible.
-
-The Control UI refreshes task status from the Gateway task ledger for its
-lifecycle display, matching tasks to cards by task id, run id, or an exact
-linked session. Card status changes are persisted by the Gateway-side Workboard
-plugin using the linked run and session lifecycle (see
-[Session lifecycle sync](#session-lifecycle-sync)).
+These actions need an unlinked card without an active or unresolved task. If the card does not show the link at once, do not
+start another worker.
 
 ## Agent tools
 
-| Tool                                                                                                                                             | Purpose                                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workboard_list`                                                                                                                                 | List compact cards with claim/diagnostic state; optional board filter.                                                                                                                    |
-| `workboard_read`                                                                                                                                 | Return one card plus bounded worker context (notes, attempts, comments, links, proof, artifacts, parent results, recent assignee work, active diagnostics).                               |
-| `workboard_create`                                                                                                                               | Create a card with optional parents, tenant, skills, board, workspace metadata, idempotency key, runtime limit, retry budget.                                                             |
-| `workboard_link`                                                                                                                                 | Link a parent to a child card. Children stay `todo` until every parent reaches `done`, then dispatch promotion moves them to `ready`.                                                     |
-| `workboard_claim`                                                                                                                                | Claim a card for the calling agent; moves `backlog`/`todo`/`ready` into `running`.                                                                                                        |
-| `workboard_heartbeat`                                                                                                                            | Refresh the claim heartbeat during a longer run.                                                                                                                                          |
-| `workboard_release`                                                                                                                              | Release the claim after completion, pause, or handoff; can move the card to a next status.                                                                                                |
-| `workboard_complete` / `workboard_block`                                                                                                         | Structured lifecycle tools for final summaries, proof, artifacts, and created-card manifests (must reference cards linked back to the completed card) or blocker reasons.                 |
-| `workboard_attachment_add` / `workboard_attachment_read` / `workboard_attachment_delete`                                                         | Store small card attachments in plugin SQLite state, index on the card, expose in worker context.                                                                                         |
-| `workboard_worker_log` / `workboard_protocol_violation`                                                                                          | Record worker log lines and block a card when an automated worker stops without calling `workboard_complete`/`workboard_block`.                                                           |
-| `workboard_board_create` / `workboard_board_archive` / `workboard_board_delete`                                                                  | Manage persisted board metadata (display name, description, archive state, default workspace).                                                                                            |
-| `workboard_runs`                                                                                                                                 | Return the persisted run-attempt history for a card.                                                                                                                                      |
-| `workboard_specify`                                                                                                                              | Turn a rough triage/backlog card into a clarified `todo` card; records the spec summary on the card.                                                                                      |
-| `workboard_decompose`                                                                                                                            | Fan a parent orchestration card into linked children, inheriting board/tenant metadata; can complete the parent with a created-card manifest.                                             |
-| `workboard_notify_subscribe` / `workboard_notify_list` / `workboard_notify_events` / `workboard_notify_advance` / `workboard_notify_unsubscribe` | Manage notification subscriptions. Event reads are replay-safe; `advance` moves the durable cursor so callers resume without losing or double-reading completed/failed/stale card events. |
-| `workboard_boards` / `workboard_stats`                                                                                                           | Inspect board namespaces and queue stats.                                                                                                                                                 |
-| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off stuck work.                                                                                                                                                           |
-| `workboard_comment` / `workboard_proof`                                                                                                          | Add handoff notes or attach proof/artifact references.                                                                                                                                    |
-| `workboard_unblock`                                                                                                                              | Move blocked work back to `todo`.                                                                                                                                                         |
-| `workboard_move`                                                                                                                                 | Move a card to another status; claimed cards require the caller's agent claim scope.                                                                                                      |
-| `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                        |
+Except for the three Sessions board tools, agents need Workboard tools allowed. Add the plugin id to allow all of them,
+or list tool names or a pattern such as `workboard_*`:
 
-Proof statuses are worker-reported outcomes, not independent verification. A `passed`
-entry means the worker reports that its command or check succeeded. Consumers that need
-an independent quality gate should inspect the attached command, URL, or artifact and
-run their own verifier. `workboard_proof` returns the new record's `proofId`. When
-`workboard_complete` reports that same proof's terminal status, pass `proofId` so the
-pending record is resolved in place without losing its identity or timestamp. A proof that
-already has the same terminal status is reused unchanged. Completion proof without
-`proofId` remains append-only, so a later retry cannot rewrite older history merely because
-its command or note is identical.
+```json5
+{
+  agents: {
+    entries: {
+      main: {
+        tools: { alsoAllow: ["workboard"] },
+      },
+    },
+  },
+}
+```
 
-Claimed cards reject agent-tool mutations from other agents unless the caller
-holds the claim token returned by `workboard_claim`. Every card returned by an
-agent tool or Gateway RPC call redacts `metadata.claim.token` to `[redacted]`
-(the token itself is returned once, top-level, only from `workboard_claim`),
-so Control UI operators and other agents can inspect claim state without ever
-seeing a usable token. Recovery goes through
-`workboard_promote`/`workboard_reassign`/`workboard_reclaim`, which do not
-require the token.
+Workers that Workboard starts from a card do not need this. Each gets `workboard_heartbeat`, `workboard_complete`, and
+`workboard_block` for its card.
+
+| Tool                                                                                                                                             | Purpose                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `workboard_list`                                                                                                                                 | List compact cards with claim/diagnostic state; optional board filter.                                                        |
+| `workboard_read`                                                                                                                                 | Return one card plus bounded worker context.                                                                                  |
+| `workboard_create`                                                                                                                               | Create a card with optional parents, tenant, skills, board, workspace metadata, idempotency key, runtime limit, retry budget. |
+| `workboard_link`                                                                                                                                 | Link a parent to a child card. See [Dependency promotion](#dependency-promotion).                                             |
+| `workboard_claim`                                                                                                                                | Claim a card for the calling agent; moves `backlog`/`todo`/`ready` into `running`.                                            |
+| `workboard_heartbeat`                                                                                                                            | Refresh the claim heartbeat during a longer run.                                                                              |
+| `workboard_release`                                                                                                                              | Release the claim. Pass `status` to pause or hand off; otherwise the status stays, including `running`.                       |
+| `workboard_complete` / `workboard_block`                                                                                                         | Finish with a summary, proof, artifacts, and created-card manifest, or block with a reason.                                   |
+| `workboard_attachment_add` / `workboard_attachment_read` / `workboard_attachment_delete`                                                         | Manage small card attachments.                                                                                                |
+| `workboard_worker_log` / `workboard_protocol_violation`                                                                                          | Record worker log lines, or block a card when a worker stops without completing or blocking it.                               |
+| `workboard_board_create` / `workboard_board_archive` / `workboard_board_delete`                                                                  | Manage boards.                                                                                                                |
+| `workboard_runs`                                                                                                                                 | Return a card's run-attempt history.                                                                                          |
+| `workboard_specify`                                                                                                                              | Turn a rough triage/backlog card into a clarified `todo` card.                                                                |
+| `workboard_decompose`                                                                                                                            | Split a parent card into linked children; can complete the parent.                                                            |
+| `workboard_notify_subscribe` / `workboard_notify_list` / `workboard_notify_events` / `workboard_notify_advance` / `workboard_notify_unsubscribe` | Manage notification subscriptions. Event reads are replay-safe; `advance` moves the durable cursor.                           |
+| `workboard_boards` / `workboard_stats`                                                                                                           | Inspect boards and queue stats.                                                                                               |
+| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off stuck work. No claim token needed.                                                                        |
+| `workboard_comment` / `workboard_proof`                                                                                                          | Add handoff notes or attach proof/artifact references.                                                                        |
+| `workboard_verify`                                                                                                                               | Record a checker's conclusion. See [Verification](#verification).                                                             |
+| `workboard_unblock`                                                                                                                              | Move blocked work back to `todo`.                                                                                             |
+| `workboard_move`                                                                                                                                 | Move a card to another status; claimed cards require the caller's agent claim scope.                                          |
+| `workboard_dispatch`                                                                                                                             | Run dependency promotion and stale-claim cleanup without starting workers.                                                    |
+
+- **Claims:** other agents cannot change a claimed card without the token that `workboard_claim` returns once. Everywhere else the token shows as `[redacted]`.
+- **Partial failures:** linking and decomposition save one card at a time and do not roll back. Inspect the board before you retry.
+- **Promotion** only moves `todo` to `ready`. Use `workboard_unblock` first for blocked cards. `force` bypasses only dependency or schedule holds.
+- **Proof** is worker-reported, not independent verification. `workboard_proof` returns a `proofId`; pass it to `workboard_complete` to resolve that record. Without it, completion appends a new proof.
+- **Completion** fails without changing the card if its proof, artifacts, or notification do not validate. Run IDs can have up to 512 characters.
+
+### Verification
+
+`workboard_verify` records `scope` (what was checked), `outcome` (`confirmed`, `disputed`, or `inconclusive`), and
+optionally a `proofId`, `artifactId`, or `runId`, a note, and an http(s) URL. Workboard adds `checkerId` and sets
+`checkedOwnWork` when the caller is the card's assignee, session, or claim owner. `false` does not establish independence.
+
+Verifications are evidence only. They never block completion, and a `disputed` one leaves a `done` card `done`. A card keeps
+its 4 newest within its 24 KiB metadata budget; `workboard_verify` returns an error when a new one cannot fit.
 
 ## Dispatch
 
-Dispatch is Gateway-local: it does not spawn arbitrary OS processes. Normal
-OpenClaw subagent sessions still own execution. One dispatch pass:
+One dispatch pass:
 
 1. Promotes dependency-ready cards.
-2. Records dispatch metadata on ready cards.
-3. Blocks expired claims or timed-out runs.
-4. Marks board-configured triage cards as orchestration candidates.
-5. Claims a small batch of ready cards and starts worker runs through the
-   Gateway subagent runtime.
+2. Blocks timed-out runs. After a claim and its grace period expire, the Gateway moves completed sessions to review and blocks the rest.
+3. Marks board-configured triage cards as orchestration candidates.
+4. Claims a small batch of ready cards and starts workers for them.
 
-Workers get bounded card context plus the claim token needed to heartbeat,
-complete, or block the card through the Workboard tools.
+A card marked for planning is not yet specified or decomposed.
 
-Workspace paths follow the caller's existing filesystem authority:
+### Dependency promotion
+
+With open parents, `backlog` and `triage` children become `todo`. When all parents are `done`, eligible children move to
+`ready`. Blocked children are skipped until `workboard_unblock`. A future `scheduledAt` holds the card in `scheduled` until the
+next dispatch at or after that time. A `scheduled` card without `scheduledAt` stays scheduled until you open a session from it.
+
+### Workspace access
+
+Workspace paths follow the caller's filesystem authority, at assignment and again at dispatch:
 
 - Gateway clients with `operator.write` can use configured agent workspaces.
 - `operator.admin` clients can use other host checkouts.
 - Sandboxed agent tools use their sandbox workspace access.
 - Unsandboxed workspace-only tools use their configured workspace root.
 
-Workboard records that authority when a workspace is
-assigned and intersects it with the current caller's authority again at dispatch,
-so a persisted card cannot widen a later caller's access. Older cards with an
-explicit host workspace but no recorded authority must have that workspace
-re-saved before a full-host dispatch. Cards without a host path adopt the
-current caller's authority when first dispatched.
+Re-save the workspace of an older card if an error says its authority is unknown.
 
-Workspace-bound dispatch accepts a directory or Git checkout only when its
-repository root exactly matches the target agent workspace. A worktree request
-is narrowed to that directory and persisted as a directory workspace, so the
-host does not materialize the checkout or execute repository setup code. The
-target worker must use a writable, non-shared Docker sandbox for that exact
-workspace, without elevated execution, persisted host/node exec overrides, or
-unclassified plugin and MCP tools. Workboard enumerates its registered tools
-instead of trusting a `workboard_*` prefix, and dispatch refuses a hot Docker
-container whose live mount/config hash is stale. Dispatch reports the
-incompatible target policy instead of starting a less-confined worker.
-Full-host dispatch may target other local checkouts and keeps normal managed-
-worktree setup.
-
-Workspace authority does not create a second card-lifecycle permission model.
-Callers that may mutate Workboard cards can manually move them through the same
-statuses on every surface. Read-only workspace access only prevents worker
-dispatch that needs writes.
+Unless the caller has full host access, the repository root must exactly match the target agent's workspace, and a worktree
+request becomes a directory workspace. The target worker must use a writable, non-shared Docker sandbox for that workspace, with no
+elevated execution, host/node exec overrides, or unclassified plugin and MCP tools.
 
 ### Worker selection
 
-Each pass starts **at most 3 workers by default**. Ready cards are ordered by
-priority, then position, then creation time. A pass starts only one card per
-owner/agent and skips owners that already have running or review work on the
-board. Archived cards, cards with an active claim, and cards not in `ready`
-status are never selected for worker starts (they can still be affected by the
-data side of dispatch: stale-claim cleanup, dependency promotion, timeout
-cleanup).
+Each pass starts **at most 3 workers by default**, ordered by priority, position, then creation time. Each agent may hold one active
+card at a time across all boards. Raise this per board with `maxActivePerOwner` (1 to 20). Unassigned cards share one owner,
+`workboard-dispatcher`. A card is active while it is `running`, its run is running, or its claim has not expired. Archived, claimed, and
+non-`ready` cards are never selected.
 
-Session keys are deterministic per board/card, so repeated dispatches route
-back to the same worker lane instead of creating unrelated sessions:
+Repeated dispatches of a card reuse the same session. Unassigned cards run on the configured default agent.
 
-- Assigned cards: `agent:<agentId>:subagent:workboard-<boardId>-<cardId>`
-- Unassigned cards: `subagent:workboard-<boardId>-<cardId>` (Gateway resolves
-  the configured default agent)
+If a worker does not start, read `startFailures` in `openclaw workboard dispatch --json`:
 
-If a worker cannot be started after a card is claimed, Workboard blocks the
-card, clears the claim, records the run-start failure, and appends a worker
-log line - visible in the Control UI, CLI JSON, agent tools, and card
-diagnostics.
+| Failure                    | Fix                                                                                                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace refused          | The card stays `ready`. Select a workspace that meets the [workspace rules](#workspace-access).                                                                              |
+| Target policy refused      | The card stays `ready`. Check the agent with [sandbox explain](/cli/sandbox), then use a compatible sandboxed target. Recreate the sandbox if its Docker settings are stale. |
+| Worker session is archived | Restore the worker session.                                                                                                                                                  |
+| Failed after the claim     | The card is blocked and the reason is in its comments and under **Details → Technical details**.                                                                             |
+
+To pause scheduled dispatch for a card, archive it and restore it later.
 
 ### Entry points
 
-- Control UI dispatch action
-- `openclaw workboard dispatch`
-- `/workboard dispatch` on a command-capable channel
+Dispatch from the Control UI, `openclaw workboard dispatch`, or `/workboard dispatch` in a channel. If the CLI cannot reach a local
+Gateway, it runs data-only dispatch: it promotes dependencies, cleans stale claims, and blocks timed-out runs, but starts no workers. It does
+not do this when you pass `--url`/`--token`, when a remote Gateway is configured (`OPENCLAW_GATEWAY_URL` or `gateway.mode: remote`), or on auth,
+permission, and validation failures.
 
-All three use the Gateway subagent runtime when the Gateway is available. The
-CLI has one operator fallback: if the Gateway call fails with a
-connection/unavailable error (or an `unknown method` error for older
-Gateways), and no explicit `--url`/`--token` target and no configured remote
-Gateway (`OPENCLAW_GATEWAY_URL` or `gateway.mode: remote`) apply, the CLI runs
-data-only dispatch against local SQLite state - it can promote dependencies,
-clean stale claims, and block timed-out runs, but cannot start workers. Auth,
-permission, and validation failures from a reachable Gateway are not treated
-as unavailable. They surface as command errors, and so does any Gateway
-failure when an explicit `--url`/`--token` target was given.
-
-Board metadata can set `autoDecompose`, `autoDecomposePerDispatch`,
-`defaultAssignee`, and `orchestratorProfile`. OpenClaw records this intent and
-exposes it in worker context. Actual specification/decomposition still runs
-through the normal Workboard tools.
+Board metadata can also set `autoDecompose`, `autoDecomposePerDispatch`, `defaultAssignee`, and `orchestratorProfile`. OpenClaw passes these
+to workers as intent; agents still specify and decompose cards with the Workboard tools.
 
 ## CLI and slash command
 
@@ -292,70 +321,28 @@ openclaw workboard move <card-id> --status <status> [--json]
 openclaw workboard dispatch [--board <id>] [--json]
 ```
 
-`list` text output hides archived cards by default (`--include-archived`
-overrides). `--json` always includes archived cards, matching the full-card
-contract used by existing scripts. `show` and `move` accept an unambiguous id
-prefix. `list`, `create`, `show`, and `move` always read/write local plugin
-state directly. Only `dispatch` calls the running Gateway, with the fallback
-described above.
+`list` hides archived cards unless you pass `--include-archived`; `--json` always includes them. `show` and `move` accept an unambiguous
+id prefix.
 
-See [Workboard CLI](/cli/workboard) for full flags, JSON output, Gateway
-fallback behavior, id-prefix handling, dispatch selection rules, and
-troubleshooting.
+<Warning>
+After an update, let the Gateway finish activation or rollback. Stop it before the first local command: even `list` can upgrade the database.
+Stop it before `create`, `move`, or data-only dispatch. A connection error does not confirm shutdown. While running, use the Control UI or RPC.
 
-`/workboard list`, `/workboard show <card-id>`, `/workboard create <title>`,
-`/workboard move <card-id> --status <status>`, and `/workboard dispatch` mirror
-the CLI. List and show are read operations for any authorized command sender.
-Create, move, and dispatch require owner status on chat surfaces, or a Gateway
-client with `operator.write`/`operator.admin`. Manual operator moves use the
-same claim-override behavior as Control UI drag-and-drop. Their worktree access
-still follows the same workspace boundary described above.
+Before downgrading, [restore a matching backup](/cli/update/repair-and-recovery#downgrade). An older writer can leave new session links invisible.
+</Warning>
+
+See [Workboard CLI](/cli/workboard) for full flags and JSON output.
+
+`/workboard list`, `/workboard show <card-id>`, `/workboard create <title>`, `/workboard move <card-id> --status <status>`, and
+`/workboard dispatch` mirror the CLI. Any authorized command sender can list and show. Create, move, and dispatch require owner status on chat
+surfaces, or a Gateway client with `operator.write`/`operator.admin`.
 
 ## Session lifecycle sync
 
-Cards can link to an existing Control UI session, or one created when you
-start work from the card. Linked cards show the session lifecycle inline:
-running, stale, linked idle, done, or failed. You can also capture an
-existing session from its header or the Sessions tab with **Add to Workboard**. The card
-links to that session, uses the session label or recent user prompt as title,
-and seeds notes from the recent user prompt plus the latest assistant response
-when available.
+Use **Add to Workboard** in a session's header or the Sessions tab to capture it as a card. Its header then shows the linked card's title and
+status; select it to open the card.
 
-Capture keeps the destination board selected when you start the action. It
-reloads an inactive board's cards before reusing one, restores an archived
-exact match, and never infers session ownership from a provisional link.
-
-Captured sessions show **Open Workboard card** and a linked-card chip. Both use
-the same card state, including after a browser reload. Opening a card outside
-the current agent filter switches the board to **All agents** without changing
-the selected chat agent.
-
-Opening a card loads its linked session details independently of the sidebar's
-agent filter and pagination. While details are loading or unavailable, the
-card keeps its link and shows **Session state unknown** or **Session
-unavailable**. An ambiguous provisional link shows **Session link ambiguous**.
-Edit the card to select an exact session. Use **Refresh** to retry. To continue
-an existing session, select its exact link in **Edit card** and choose **Open
-session**. To start fresh, clear the link in **Edit card**. Clearing the link
-retains its task association, so **Start** remains unavailable while that task
-is active or unresolved. Changing a card's assignee does not change the owner
-of its existing session.
-
-Bare `global` and `unknown` links do not identify a session owner. They show
-**Session link ambiguous** when opened. Use **Edit card** to select an explicit
-session. Workboard does not offer these bare links for new captures or links.
-
-If an active linked session stops reporting recent activity, Workboard marks the card
-`stale` and stores that as metadata until the lifecycle clears it.
-
-Lifecycle writes are owned by the Gateway-side Workboard plugin, so they do
-not depend on an open browser tab. Agent and subagent completion hooks persist
-terminal outcomes immediately. A bounded session sweep runs once per minute to
-reconcile active, idle, missing, and stale session state. Each store mutation
-emits the normal `plugin.workboard.changed` invalidation, so an open Workboard tab
-reloads the canonical card instead of writing its own lifecycle projection.
-
-While a card is in an active work state, Workboard follows the linked session:
+Active cards follow their sessions even with the browser closed. A timed claim keeps work `running` between turns through the heartbeat grace period.
 
 | Linked session state                  | Card status |
 | ------------------------------------- | ----------- |
@@ -363,55 +350,44 @@ While a card is in an active work state, Workboard follows the linked session:
 | completed                             | `review`    |
 | failed, killed, timed out, or aborted | `blocked`   |
 
-**Manual review states win.** Moving a card to `review`, `blocked`, or `done`
-stops auto-sync for that card until you move it back to `todo` or `running`.
+**Manual review states win.** Moving a card to `review`, `blocked`, or `done` stops auto-sync for that card until you move it back to `todo` or
+`running`.
 
-Starting a card uses normal Gateway sessions. Workboard only stores card
-metadata and links. Conversation transcript, model selection, and run
-lifecycle stay owned by the regular session system. Use **Stop** on a live
-linked card to abort the active run - Workboard marks that card `blocked` so
-it stays visible for follow-up.
+- A session that stops reporting activity marks the card `stale`.
+- Archived sessions still update their cards.
+- A failed run releases the worker's claim, so the card can be dispatched again.
+- **Stop** on a live linked card aborts the run and marks the card `blocked`.
 
-New cards can start from Workboard templates (`bugfix`, `docs`, `release`,
-`pr_review`, `plugin`). Templates prefill title, notes, labels, and priority.
-The template id is stored as card metadata.
+If a card shows **Session state unknown** or **Session unavailable**, use **Refresh**. For **Session link ambiguous**, choose an exact session in
+**Edit card**. To start fresh, clear the link there; **Start** stays unavailable while the old task is active or unresolved. Changing a card's
+assignee does not change its session's owner.
 
 <a id="dashboard-workflow" />
 
 ## Control UI workflow
 
-1. Open the Workboard tab in the Control UI.
-2. Create a card with a title, notes, priority, labels, optional agent, and
-   optional linked session - or open Sessions and choose **Add to Workboard**
-   for an existing session.
-3. Drag the card between columns, or focus its compact status control and use
-   the menu or ArrowLeft/ArrowRight. During a drag, the source card dims and
-   available drop columns gain an outline.
-4. Start an unlinked card when it has no active or unresolved task association.
-5. Open the linked session from the card while the agent works.
-6. Let lifecycle sync move running work into `review`/`blocked`, then manually
-   move the card to `done` when accepted.
+1. Create a card, or capture a session with **Add to Workboard**. Templates (`bugfix`, `docs`, `release`, `pr_review`, `plugin`) prefill the title, notes, labels, and priority.
+2. Drag the card between columns, or focus its status control and use the menu or ArrowLeft/ArrowRight.
+3. Start the card, and open its session while the agent works.
+4. Lifecycle sync moves the card to `review` or `blocked`. Move it to `done` when you accept the work.
+
+In bulk edits, the label modes are Keep unchanged, Add, Replace (empty clears labels), and Remove. Commas are part of a label, not a separator.
 
 ### Session-board widgets
 
-Workboard ships three native widgets for session dashboards (see
-[Dashboards](/web/dashboards)). The agent pins them with its `dashboard` tool
-using `content: { kind: "plugin", pluginKind, props }`, and they render as
-first-party UI with live data — no sandbox frame or capability grant:
+The agent can pin three native widgets to a [session dashboard](/web/dashboards) with its `dashboard` tool, using
+`content: { kind: "plugin", pluginKind, props }`:
 
-- `workboard:card` with `props: { cardId }` shows one card with its status
-  control, priority, and assigned agent.
-- `workboard:board` with optional `props: { boardId }` shows the full Kanban
-  board with draggable cards and status controls. Without `boardId` it shows
-  every board. With `boardId` it shows only that board.
-- `workboard:mini` with optional `props: { boardId, limit }` shows per-status
-  counts plus the top ready/running cards, and links to the full board page.
-  Without `boardId` it aggregates every board. With `boardId` it scopes to that
-  board (cards created without an explicit board id live on `default`).
+- `workboard:card` with `props: { cardId }`: one card with its status control, priority, and agent.
+- `workboard:board` with optional `props: { boardId }`: the full Kanban board.
+- `workboard:mini` with optional `props: { boardId, limit }`: per-status counts plus the top ready/running cards.
+
+Without `boardId`, the board widgets cover every board.
+
+Granted HTML dashboard widgets can use the read bindings `workboard.cards.list`, `workboard.stats`, and `workboard.boards.list`, and the action verb
+`workboard.dispatch` (see [plugin capability declarations](/web/dashboard-architecture#plugin-capability-declarations)).
 
 ## Diagnostics
-
-Diagnostics are computed from local card metadata. Built-in checks flag:
 
 | Kind                        | Condition                                                                      |
 | --------------------------- | ------------------------------------------------------------------------------ |
@@ -427,29 +403,32 @@ Diagnostics are computed from local card metadata. Built-in checks flag:
 
 Gateway RPC methods live under `workboard.*`:
 
-| Scope            | Methods                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operator.read`  | `cards.list`, `cards.export`, `cards.diagnostics`, attachment list/get, notification event reads, `boards.list`, `cards.stats`, `cards.runs`                                                                                                                                                                                                                                                            |
-| `operator.write` | `cards.diagnostics.refresh`, create/captureSession/update/move/delete/comment/link/linkDependency/proof/artifact, attachment add/delete, worker log, protocol violation, claim/heartbeat/release/promote/reassign/reclaim/complete/block/unblock/start, `cards.dispatch`, `cards.bulk`, archive, `boards.upsert`/`archive`/`delete`, `cards.specify`/`decompose`, notification subscribe/delete/advance |
+| Scope            | Methods                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operator.read`  | `cards.list`, `cards.export`, `cards.diagnostics`, attachment list/get, notification event reads, `boards.list`, `cards.stats`, `cards.runs`, `sessionsBoard.read`                                                                                                                                                                                                                                                                                    |
+| `operator.write` | `cards.diagnostics.refresh`, create/captureSession/update/move/delete/comment/link/linkDependency/proof/artifact, attachment add/delete, worker log, protocol violation, claim/heartbeat/release/promote/reassign/reclaim/complete/block/unblock/start, `cards.dispatch`, `cards.bulk`, archive, `boards.upsert`/`archive`/`delete`, `cards.specify`/`decompose`, notification subscribe/delete/advance, `sessionsBoard.update`, `sessionsBoard.move` |
 
-No RPC method requires `operator.admin`. Browsers connected with read-only
-operator access can inspect the board but cannot mutate cards. An admin scope
-widens accepted Workboard host paths. It does not change the methods available.
+No method requires `operator.admin`; an admin scope only widens accepted host paths.
+
+### API notes
+
+- **Guarded writes:** `workboard.cards.update`, `workboard.cards.move`, `workboard.cards.archive`, and `workboard.cards.delete` accept an optional `expectedUpdatedAt`, the `updatedAt` of the card you read. If the card changed, the request fails with `workboard_conflict` and returns the latest card in `error.details.card` (`error.details.type` is `workboard_card_conflict`).
+- **Paging:** `workboard.cards.list` and `workboard.sessionsBoard.read` return up to 100 entries. Pass `nextCursor` as `after` with the same query for the next page; the last page omits it. Sessions also return a `total`. For cards the cursor is a `{ position, createdAt, id }` object, for sessions a string.
+- **Change checks:** the first page returns `revision`. Repeat the query with `{ sinceRevision: revision }` to get `{ unchanged: true, revision }` when nothing changed.
+- **Change events:** `plugin.workboard.changed` carries `revision`, `cardsRevision`, and `sessionsRevision`.
+- **Card filters:** `workboard.cards.list` accepts `boardId` and `sessionKey` (cards linked directly, through their execution, or through a recorded attempt or event).
+- **Sessions boards:** create one with `workboard.boards.upsert` and `kind: "sessions"`, or `workboard_board_create`. `workboard.sessionsBoard.read`, `.update`, and `.move` require `boardId`. Update takes a `patch` object, which can include the dock's `agentSessionKey`; move also needs `sessionKey` and `columnId`. Read accepts `view: { agentId?: string, involvingMe?: boolean, involvingProfileId?: string, includePeople?: boolean }`.
+- **Appearance:** in `workboard.boards.upsert`, an omitted, `null`, or empty `icon` or `color` keeps the current value. To clear them, send `clearAppearance: ["icon", "color"]`.
 
 ## Storage
 
-Workboard stores durable data in a plugin-owned relational SQLite database
-under the OpenClaw state directory: boards, cards, labels, lifecycle events,
-run attempts, comments, dependency links, proof, artifact references,
-attachment metadata and blobs, diagnostics, notifications, worker logs,
-protocol state, and subscriptions all live in Workboard tables (not
-plugin key-value entries). A card export preserves the board narrative
-without inlining attachment blob contents.
+Workboard keeps its data in its own SQLite database under the OpenClaw state directory. A card export omits attachment contents.
 
-Installations that used Workboard in the `.28` release can run
-`openclaw doctor --fix` to migrate the shipped legacy plugin-state namespaces
-(`workboard.cards`, `workboard.boards`, `workboard.notify`, and, if present,
-`workboard.attachments`) into the relational database.
+If you roll back to a release without Sessions boards, each one shows as an empty Cards board. Do not add cards to it: they are rejected once
+the newer release runs again.
+
+Installations with Workboard data from before July 2026 must upgrade through OpenClaw `2026.9.7` and run `openclaw doctor --fix` before
+upgrading to the latest version.
 
 ## Troubleshooting
 
@@ -459,18 +438,20 @@ Installations that used Workboard in the `.28` release can run
 openclaw plugins inspect workboard --runtime --json
 ```
 
-If `plugins.allow` is configured, add `workboard` to it. If `plugins.deny`
-contains `workboard`, remove it before enabling the plugin.
+If `plugins.allow` is configured, add `workboard` to it. If `plugins.deny` contains `workboard`, remove it.
 
 **Cards do not save**
 
-Confirm the browser connection has `operator.write` access. Read-only operator
-sessions can list cards but cannot create, edit, move, or delete them.
+Confirm the browser connection has `operator.write` access.
+
+<a id="storage-recovery" />
+
+After a storage error, a save can fail or have an unknown outcome. Workboard does not repeat it. Check the board before you
+retry. You do not need to restart the Gateway once the storage problem is fixed.
 
 **Starting a card does not open the expected session**
 
-Check the card's agent id and linked session, then open Sessions or Chat to
-inspect the actual run state.
+Check the card's agent id and linked session, then open Sessions or Chat to inspect the run state.
 
 **Dispatch does not start a worker**
 
@@ -480,12 +461,8 @@ Confirm there is at least one `ready` card without an active claim:
 openclaw workboard list --status ready
 ```
 
-If the CLI reports data-only dispatch, start or restart the Gateway and
-retry - data-only dispatch updates local board state but cannot start
-subagent worker runs. Cards can also be skipped when another card for the
-same owner or agent is already running or waiting for review. Complete,
-block, or release that active work before dispatching more for the same
-owner.
+If the CLI reports data-only dispatch, start the Gateway and retry. If the agent already holds its limit of active cards, finish, block, or
+release that work, or raise `maxActivePerOwner`. For other failures, see [Worker selection](#worker-selection).
 
 ## Related
 

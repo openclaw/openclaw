@@ -11,7 +11,7 @@ describe("resolveSkillsAgentWorkspace", () => {
   const config: OpenClawConfig = {
     agents: {
       ownership: "explicit",
-      list: [{ id: "ops" }, { id: "research" }],
+      entries: { ops: {}, research: {} },
     },
   };
 
@@ -28,5 +28,18 @@ describe("resolveSkillsAgentWorkspace", () => {
     const result = resolveSkillsAgentWorkspace({ agentId: "research" }, context(config));
 
     expect(result).toMatchObject({ ok: true, agentId: "research" });
+  });
+
+  it("rejects a selector that only matches after rewriting or is blank", () => {
+    for (const agentId of ["research 中文", "   "]) {
+      expect(resolveSkillsAgentWorkspace({ agentId }, context(config))).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: `unknown agent id "${agentId}"` },
+      });
+    }
+    expect(resolveSkillsAgentWorkspace({ agentId: "RESEARCH" }, context(config))).toMatchObject({
+      ok: true,
+      agentId: "research",
+    });
   });
 });

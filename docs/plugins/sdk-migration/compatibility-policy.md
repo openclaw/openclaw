@@ -7,286 +7,382 @@ title: "Compatibility policy and records"
 sidebarTitle: "Compatibility records"
 ---
 
-The order compatibility work follows, and the per-surface records that say what is retained, why, and on what condition it can be removed. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
+What each retained contract still does, and when it can be removed. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide.
 
 ## Compatibility policy
 
-External-plugin compatibility work follows this order:
+When a plugin API is replaced, the old form normally keeps working, warns, and names its replacement. It is removed in an announced stable release.
 
-1. Add the new contract.
-2. Keep the old behavior wired through a compatibility adapter.
-3. Emit a diagnostic or warning naming the old path and replacement.
-4. Cover both paths in tests.
-5. Document the deprecation and migration path.
-6. Remove only after the announced migration window, usually in a major
-   release.
+**Removal column values:**
+
+| Value    | Meaning                                                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Jan 2027 | Synchronous SQLite window. Supported through **2026-12-31**, the final compatibility day. Removed in the **first January 2027 stable release**, no SDK major. |
+| Later    | Deprecated. Removed in an announced later stable release, after a separately announced window and explicit maintainer approval. No date is set.               |
+| Active   | Supported. No deprecation warning and no required migration. A break needs a separately approved and announced compatibility window.                          |
+
+See the [synchronous SQLite APIs](/plugins/sdk-migration/sqlite-async) for the complete member list and the [removal timeline](/plugins/sdk-migration/removal-timeline) for dates.
+
+Unless a record says otherwise:
+
+- Deprecated methods keep their signatures, results, and timing until removal.
+- Awaited replacements take the same arguments. Missing stores return an empty or `undefined` result, and read failures propagate.
+- Warnings fire on use, not on import: once per plugin and API family (for SQLite, per method) in each Gateway process. The code is `DEP_PLUGIN_SDK` or `DEP_SESSION_PERSISTENCE` unless a record names another.
+- A prepared value or snapshot never grants current session, channel, or caller authority.
+- Migrations do not change schemas, stored data, or retention.
+
+### Session-controller cutover exception
+
+These three approved breaks are immediate, with no alias or deprecation window:
+
+| Change                                                                          | Effect                                                                                                                        |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Session-keyed `setActiveEmbeddedRun(...)` needs a host-admitted harness attempt | Unadmitted calls throw `AgentHarnessPreflightError` with code `SESSION_CONTROLLER_ADMISSION_REQUIRED` and migration guidance. |
+| Gateway handler context has no `chatAbortControllers` or `chatQueuedTurns` maps | Compose authorized Gateway methods and read session projections instead of mutating session ownership.                        |
+| `AgentTurnStartOwner.observe()` uses `startDeadlineAtMs`, not `expiresAtMs`     | `startDeadlineAtMs` is the deadline for execution to start. It is optional and nullable.                                      |
+
+Reading a removed map or the old property fails with code `PLUGIN_CAPABILITY_REMOVED`. Follow the [session-controller migration](/plugins/sdk-migration#session-keyed-harness-registration) before you upgrade.
+
+`abortAndDrainAgentHarnessRun` with `forceClear: true` revokes the captured writer's authority. `forceCleared: true` means cleanup succeeded; it stays false when the writer cannot be revoked safely. `drained` stays false while the backend is still settling.
+
+### Implicit default model
+
+`resolveDefaultModelForAgent` from `openclaw/plugin-sdk/agent-runtime` and `runtime.modelConfig.resolveDefaultModelForAgent` return `undefined` when no model is configured. Handle that case, usually by telling the user to choose a model. This change has no alias.
+
+| Deprecated                                           | Value                      | Record                              | Removal |
+| ---------------------------------------------------- | -------------------------- | ----------------------------------- | ------- |
+| `openclaw/plugin-sdk/agent-runtime.DEFAULT_PROVIDER` | `openai`                   | `plugin-sdk-implicit-default-model` | Later   |
+| `runtime.agent.defaults`                             | The retired implicit model | `plugin-sdk-implicit-default-model` | Later   |
+
+`DEFAULT_PROVIDER` is only the provider assumed for a legacy bare model id. Do not run either value as a fallback model.
+
+### Channel prepared tool policy
+
+| Deprecated                                                                                     | Replacement                                                                                                    | Warning                            | Removal |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------- | ------- |
+| `BuildChannelInboundEventContextParams.access.toolPolicy`, `MsgContext.ConversationToolPolicy` | `security.resolveDirectToolPolicy` (direct conversations) or `groups.resolveToolPolicy` (shared conversations) | `DEP_CHANNEL_PREPARED_TOOL_POLICY` | Later   |
+
+The deprecated policy applies only to the original external request, including its queue time. It does not refresh on config changes and does not pass to a new delegation. The host calls the replacement adapters when execution starts, with current configuration and the authenticated sender, account, and conversation.
+
+### Harness deletion companions
+
+| Deprecated                                              | Replacement                                                                                                                    | Removal  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| Unbound `AgentHarnessSessionDeletionMutation` callbacks | `createNativeSessionCommitFinalizer` from `openclaw/plugin-sdk/agent-harness-session-runtime` for best-effort external cleanup | Jan 2027 |
+
+For durable deletion and context resets, the Gateway runs `commit` only after the change is confirmed and skips `rollback`. Offline maintenance, incognito deletion, and incognito resets can still roll back. A failed legacy callback logs a warning and does not undo the deletion. Cleanup must tolerate an absent session and be safe to retry.
 
 ### Retained helper contracts
 
-Discord and llama.cpp retain their declared OpenClaw 2026.9.2 host support.
-They use the newer prepared-expiry, DM-policy refinement, and live-catalog outcome
-helpers when those exports are available, with plugin-local fallbacks for the
-2026.9.2 SDK. The fallbacks preserve Discord's timestamp validation, idle-first
-expiry ties, and root/account DM-policy validation through the older SDK
-validators, and llama.cpp's ready, authentication-rejected, and unavailable catalog outcomes
-with credential-profile attribution. They do not retry or suppress errors from
-an available newer helper. Remove these fallbacks only when the declared plugin
-API floor no longer includes 2026.9.2; test built plugin imports against that
-minimum host before changing unconditional SDK imports.
+| Surface                                                                                          | Status                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Question-reaction helpers in `openclaw/plugin-sdk/question-gateway-runtime`                      | Active. No removal date.                                                                                                                                                                                                                                                              |
+| `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus`                                        | Deprecated (Later). Await `resolveSandboxRuntimeStatusAsync`, or call `resolvePreparedSandboxRuntimeStatus` with a selected full session entry (or `null` for known absence). Warns once per plugin as `sandbox-runtime-status`.                                                      |
+| Old transcript lock functions, `prepareMessageAfterIdempotencyCheck`, `beforeFreshMessageCommit` | Jan 2027. Records `transcript-lock-sync-message-preparation` and `transcript-strict-sync-message-preparation`. Use [`preparation.prepareMessage`, `preparation.source`, and `withSessionTranscriptWrite`](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation). |
+| `text-chunking` `isInsideCode`                                                                   | Accepts positional `CodeRegion` inputs with `start` and `end`. `findCodeRegions` results also carry `block` metadata; your own ranges do not need it.                                                                                                                                 |
 
-Voice Call also retains its declared 2026.9.2 host support. Its realtime upgrade
-handler keeps the two HTTP rejection responses local because that SDK has no
-`websocket-runtime` subpath. Rejection bytes flush before the socket is destroyed,
-and socket errors retain their normal cleanup behavior. Remove this local
-transport compatibility code only when the declared plugin API floor excludes
-2026.9.2.
+Mark runtime context on text messages with `runtimeContext: {}`, and map `runtimeContextCarrierRetained` to `runtimeContext.retained`. Workers through 2026.9.35 need `runtimeContextCarrier: true`, and 2026.10.1 reads either, so write both while your [plugin API floor](/plugins/manifest/package-json) includes 2026.9.7.
 
-Retained compatibility entrypoints keep their shipped caller names:
-`inbound-envelope` uses `resolveStorePath`, `provider-catalog-runtime` exports
-`resolvePluginProviders`, and `agent-runtime`'s
-`resolveThinkingDefaultWithRuntimeCatalog` accepts `loadModelCatalog`.
+For new question integrations, declare [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns) or let the agent ask in plain text. Native controls use `questionGatewayRuntime.resolveOption` with `version: 2` and the verified channel, account, and sender identity in `caller`. It can return `denied`; keep the controls usable.
 
-`resolvePluginProviders` remains synchronous and returns the existing provider
-array. When it borrows from an owned inspection, the Gateway lifecycle or
-executable CLI invocation retains the backing resources until its actual work
-and cleanup finish. Finish calls using those providers before the host closes;
-keeping the array does not authorize use after host retirement. A released
-inspection stays retired, and a new lookup through that inspection is refused.
-Callers outside an OpenClaw host retain the standalone process lifetime of this
-SDK contract; process exit does not guarantee asynchronous plugin disposal.
+Entrypoints keep their shipped names: `inbound-envelope` uses `resolveStorePath`, `provider-catalog-runtime` exports `resolvePluginProviders` (synchronous), and `agent-runtime`'s `resolveThinkingDefaultWithRuntimeCatalog` accepts `loadModelCatalog`.
 
-Inspection release relinquishes the inspection's own claim. If an SDK host
-still borrows the same source, final disposal belongs to that host. The host
-reports later disposal failures during teardown; they cannot retroactively
-change an already returned inspection result. Internal provider resolvers do
-not acquire this compatibility lifetime.
+### Session header link helper
 
-`text-chunking` retains positional `CodeRegion` inputs with `start` and `end`
-offsets for `isInsideCode`. Regions returned by `findCodeRegions` additionally
-include parser-owned `block` metadata; callers supplying their own ranges do not
-need to provide it.
+`createSessionHeaderLink` from `openclaw/plugin-sdk/control-ui` (2026.10.1) is deprecated. Plugins that use it still load, but the link never renders. Render a custom accessory instead. The `plugin-sdk-session-header-link` record allows removal after 2027-01-12.
+
+### Private runtime facade exports
+
+Some `openclaw/plugin-sdk/*` subpaths ship as JavaScript-only facades without a `types` export condition. They are not a typed third-party contract, and a missing named export stops the whole plugin from loading.
+
+Exports that published external plugins import can be removed after 2027-01-15. Examples: `readApprovalReactionDeliveryMetadata` from `approval-reaction-runtime`, web-search credential setters from `provider-web-search`, and `wrapWebContent` from `provider-web-fetch`. Move to a typed public subpath or keep a plugin-local copy.
+
+### Harness tool construction
+
+| Deprecated (shipped 2026.9.8)                                        | Replacement                                                                                  | Removal  |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------- |
+| `createToolSurface`                                                  | `await params.hostCapabilities.createToolSurfaceAsync(options, bindingOptions?)` (harnesses) | Jan 2027 |
+| `createOpenClawCodingTools` from `openclaw/plugin-sdk/agent-harness` | `await createOpenClawCodingToolsAsync(options?)` (non-harness callers)                       | Jan 2027 |
+
+Each awaited call reads the current exec policy. If that read fails, exec approvals are denied by default. Do not retry through the synchronous factory.
+
+### WebSocket options and constructors
+
+`websocket-runtime` keeps the `ws.ClientOptions` alias and `WebSocket` constructor signatures. Status: Active.
+
+### Gateway worker environment creation
+
+`context.workerEnvironmentService.create` on `GatewayRequestHandlerOptions` (`core`, `gateway-runtime`) keeps its positional arguments: `profileId`, `idempotencyKey`, `machineClass?`, `executionMode?`, `projectPath?`, `signal?`, `os?`, and `runSetupScript?`. Status: Active.
+
+### Gateway placement and publication readers
+
+The Gateway context from `GatewayRequestHandlerOptions` (`core`, `gateway-runtime`) and `getPluginRuntimeGatewayRequestScope()` (`plugin-runtime`) keeps the deprecated synchronous signatures, but most of them now throw and name their replacement. Removal: Later. Custom service objects keep their own contracts.
+
+- `workerSessionPlacementService` and `placementStandingGrants`: see [placement preparation](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
+- `githubPublicationService` and the managed and personal OAuth methods: see [GitHub publication](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations). The OAuth methods still return synchronous results.
+
+### Approval callback timing
+
+The deprecated `GatewayRequestHandlerOptions.sessionMutationCommitGuard` callback still runs before an approval commit, and a throw rolls back that write. It can inspect live host authority but not uncommitted rows. Use host-bound `api.runtime.gateway.request` approval methods instead.
+
+### Channel pairing allowlists
+
+| Deprecated (Oct 3, 2026)                                                   | Replacement                                                                        | Warning                          | Removal  |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------- | -------- |
+| `readChannelAllowFromStoreSync` from `openclaw/plugin-sdk/channel-pairing` | `await readChannelAllowFromStore` (same channel, environment, optional account ID) | `channel-pairing-sync-allowlist` | Jan 2027 |
+
+Ingress blocks requests when the allowlist cannot be read.
+
+### Inbound envelope timestamps
+
+| Deprecated (shipped 2026.9.8)                                           | Replacement                                                                                                                                | Removal  |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| `readSessionUpdatedAt` (SDK subpath or `runtime.channel.session`)       | `await readSessionUpdatedAtAsync` from `openclaw/plugin-sdk/session-store-runtime` or `runtime.channel.session`                            | Jan 2027 |
+| Synchronous envelope APIs and callback-based `inbound-envelope` helpers | `await createChannelInboundEnvelopeBuilderAsync` or `resolveInboundSessionEnvelopeContextAsync` from `openclaw/plugin-sdk/channel-inbound` | Jan 2027 |
+| `dispatchInboundDirectDmWithRuntime`                                    | `dispatchInboundDirectDm`                                                                                                                  | Jan 2027 |
+
+Resolve the route through `resolveAgentRoute` from `openclaw/plugin-sdk/routing` first. Create a fresh builder for each inbound message; its formatter is synchronous. `previousTimestamp: null` still suppresses timestamps for history entries.
+
+### Combined session-store reads
+
+<a id="session-transcript-search-views" />
+
+| Deprecated                           | Replacement                                                                                       | Removal  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------- | -------- |
+| `loadCombinedSessionStoreForGateway` | `await loadCombinedSessionStoreForGatewayAsync` from `openclaw/plugin-sdk/session-transcript-hit` | Jan 2027 |
+
+### Progress card handoff
+
+| Deprecated (Oct 6, 2026)                                                                               | Replacement                 | Removal |
+| ------------------------------------------------------------------------------------------------------ | --------------------------- | ------- |
+| `ReplyDispatchRuntimeInfo.adoptProgressContinuation(receipt)` from `openclaw/plugin-sdk/reply-runtime` | `adoptProgressDraft(draft)` | Later   |
+
+With `adoptProgressDraft`, your adapter keeps the card and its rendering; the host pushes prepared items and retires the card once. The host no longer offers a receipt, so old adapters use ordinary waiting-reply delivery. See [progress card handoff](/plugins/sdk-channel-plugins/status-and-media#progress-card-handoff).
+
+### Watched-session harness context
+
+| Deprecated (Oct 3, 2026)                                                              | Replacement                                                 | Removal  |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------- | -------- |
+| `buildWatchedSessionsHarnessContext` from `openclaw/plugin-sdk/agent-harness-runtime` | `await prepareWatchedSessionsHarnessContext` (same subpath) | Jan 2027 |
+
+Pass the same prompt inputs and a required `assertCurrent` callback bound to the current host capability and attempt cancellation. It must throw when that authority is no longer current.
+
+### Reply tool authority preparation
+
+The synchronous fingerprint, projection, binding, and V2 queue methods on `EmbeddedRunAttemptParams.replyOperation` and `AgentHarnessAttemptParams.replyOperation` are deprecated (record `reply-tool-authority-sync-preparation`). Removal: Jan 2027. See [awaited reply tool authority](/plugins/sdk-migration/how-to-migrate#await-reply-tool-authority) for the replacements and the optional companions.
 
 ### Harness attempt result migration
 
-In OpenClaw 2026.8.1, `EmbeddedRunAttemptResult` from
-`openclaw/plugin-sdk/agent-harness-runtime` requires the canonical `terminal`
-field. Source written against the 2026.7 direct alias must migrate when it
-constructs results with legacy fields such as `aborted`, `timedOut`, and
-`promptError`; retaining the alias name does not make those old constructors
-source-compatible.
+`EmbeddedRunAttemptResult` from `openclaw/plugin-sdk/agent-harness-runtime` requires the `terminal` field. Source that constructs results with legacy fields such as `aborted`, `timedOut`, and `promptError` must migrate.
 
-Use `AgentHarnessAttemptResult` from the same subpath while migrating a
-legacy result producer. That union accepts both the legacy fields and the
-canonical result, and the host lifecycle normalizes legacy results before
-core consumes them. New producers should construct `terminal`; consumers of
-the union must narrow the result before reading it. The current
-`EmbeddedRunAttemptResult` contract keeps `terminal` required.
+While you migrate, use `AgentHarnessAttemptResult` from the same subpath. That union accepts both shapes. Consumers must narrow it before they read it.
+
+### Session observer and progress visibility
+
+`context.sessionObserver.handleEvent`, `getCompanionSnapshot`, and `dispose`, the `PluginHookReplyDispatchEvent.shouldSendToolSummaries` and `shouldSendFullToolDetails` booleans, and `GetReplyOptions.onVerboseProgressVisibility` are deprecated (record `session-observer-progress-sync-reads`). Removal: Jan 2027. Use the [awaited replacements](/plugins/sdk-migration/how-to-migrate#await-session-observer-and-progress-visibility).
+
+### Mention Inbox persistence
+
+`mentionInbox.validateRecipients`, `list`, `dismiss`, `invalidate`, and `recordCommittedInput` are deprecated (record `mention-inbox-sync-persistence`). Removal: Later. `list` and `dismiss` return `UNAVAILABLE`, and `invalidate` throws. A queued `recordCommittedInput` can be lost on an abrupt exit. See [awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations).
+
+### Personal model-account control plane
+
+The synchronous `modelAccountConnectService` methods `listLinks`, `link`, `unlink`, `list`, `select`, `status`, and `cancel` are deprecated (record `model-account-connect-sync-persistence`). Removal: Jan 2027. Use the matching `Async` methods; see [personal model-account operations](/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations).
+
+### Awaited session persistence
+
+The synchronous transcript APIs are deprecated under the `session-manager-sync-persistence`, `extension-session-sync-persistence`, and `provider-replay-sync-persistence` records. Removal: Jan 2027. Incognito sessions refuse them. See the [session persistence migration](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence).
+
+### Reply run-start transcript facts
+
+| Deprecated (shipped 2026.9.8)                                                                                          | Replacement                                                                        | Removal  |
+| ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------- |
+| `onAgentRunStart(runId, executionIdentityToken?, options?) => unknown`, with optional fourth transcript-facts argument | `GetReplyOptions.onPreparedAgentRunStart` from `openclaw/plugin-sdk/reply-runtime` | Jan 2027 |
+
+`onPreparedAgentRunStart` is also provided to `reply_dispatch` hooks. It receives one `PreparedAgentRunStart` with `runId`, optional `executionIdentityToken` and `options`, and required `transcriptStart` facts (`null` when there is no transcript). Prepare the transcript boundary before you call it.
+
+Forward the complete object and return the callback's result synchronously. To take over completion, return `"reply-dispatch"` synchronously, not a Promise.
+
+### Agent execution preparation compatibility
+
+Active. `openclaw/plugin-sdk/sqlite-runtime.openOpenClawAgentSqliteWorkerStore` keeps the `prepare(source, signal?) => Promise<void>` contract and accepts the `v2026.9.9` execution object shape. Record: `agent-execution-preparation-released-signature`.
+
+### ACP metadata binding compatibility
+
+| Surface in `openclaw/plugin-sdk/acp-runtime`                                                            | Status                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| One-argument `readAcpSessionEntryAsync` (`v2026.9.8`)                                                   | Active (`acp-session-metadata-released-signatures`)                                                                                    |
+| ACP manager `loadSessionEntryAsync` and `upsertSessionMeta` one-argument callbacks with Promise results | Active (`acp-session-metadata-released-signatures`)                                                                                    |
+| Synchronous `readAcpSessionEntry` (`v2026.9.4`)                                                         | Deprecated (Jan 2027). Await `readAcpSessionEntryAsync`. Warns once per plugin and ACP-session family per process as `DEP_PLUGIN_SDK`. |
+
+### Memory session binding compatibility
+
+Record `memory-session-released-signatures`: Active. `openclaw/plugin-sdk/memory-core-host-engine-sessions` keeps `buildSessionEntry(path, options?)`, `listSessionTranscriptCorpusEntriesForAgent(agentId, options?)`, and `readSessionResetRecallCutoff(scope)`, with their Promise results and the synchronous `onTranscriptMessage(message, observedAt)` observer. Pass `options.config` to corpus discovery to use your prepared config instead of the host's.
+
+### Session upstream-link writes
+
+| Deprecated (released `v2026.9.8`)                                                             | Replacement                            | Removal  |
+| --------------------------------------------------------------------------------------------- | -------------------------------------- | -------- |
+| `upsertSessionUpstreamLink` from `openclaw/plugin-sdk/session-catalog`                        | `await upsertSessionUpstreamLinkAsync` | Jan 2027 |
+| `deleteSessionUpstreamLink` from `openclaw/plugin-sdk/session-catalog`                        | `await deleteSessionUpstreamLinkAsync` | Jan 2027 |
+| `prepare().link(input)` on the production-private `agent-harness-session-runtime` initializer | `await linkAsync`                      | Jan 2027 |
+
+Record: `session-upstream-links-sync-persistence`. See [await session upstream links](/plugins/sdk-migration/how-to-migrate#await-session-upstream-links).
+
+### Native session generation authority
+
+The private `agent-harness-session-runtime` subpath is not a public SDK. It keeps the forms that official harness packages from 2026.9.8 use. See [native session bindings](/plugins/sdk-migration/sqlite-async#conversation-and-native-session-bindings) for each replacement.
+
+`resolvePreparedNativeSessionBinding` awaits its `readBinding` callback and returns `{ binding, authority, release }`. Call `release()` after final effects and cleanup. `NativeSessionGenerationOperationsV2` mutation callbacks accept `(expectedPreviousSessionId, authority)`. Use `authority.withCurrent` to admit synchronous native actions; `assertCurrent` checks lifecycle only.
 
 ### Model-provider result compatibility
 
-`openclaw/plugin-sdk/models-provider-runtime` preserves the `ModelsProviderData`
-construction shape and `buildModelsProviderData` return signature published in
-`v2026.7.1-2`, including typed adapters that return that shape. These contracts
-remain supported until an explicitly approved SDK-breaking boundary.
+`openclaw/plugin-sdk/models-provider-runtime` keeps the `ModelsProviderData` shape and `buildModelsProviderData` signature. Status: Active.
 
-Call `buildPreparedModelsProviderData` when forwarding model selections. Its
-result includes the required `modelCatalog` with
-the selected physical-route metadata. Both builders use one metadata producer;
-callers must carry prepared rows forward rather than reconstructing them from IDs.
+| API                                                         | Use                                                                                                                                                                         |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `buildPreparedModelsProviderData`                           | Forward model selections. The result includes the required `modelCatalog` with selected physical-route metadata. Carry prepared rows forward; do not rebuild them from IDs. |
+| `getModelsRuntimeChoices(data, provider, model)`            | Runtime choices for a selected model. Omit `model` for the provider's browsing union, which does not authorize a runtime for every model.                                   |
+| `prepareSyntheticAuth` with `nativeAuth: { runtime, mode }` | Publish native login presence. `mode` is `api-key`, `oauth`, or `token`.                                                                                                    |
 
-Use `getModelsRuntimeChoices(data, provider, model)` from the same SDK subpath
-for a selected model. A nonempty array contains that model's eligible runtime
-choices. An empty array means the current observation permits no runtime for
-that model. `undefined` means the choice is unknown: the model has no observation,
-the caller supplied the older result shape, or `data.isCurrent()` reports that
-the prepared owner has retired. Do not replace either result with a provider
-default or a runtime inferred from its name. Refresh retired data through its
-owning catalog before selecting again.
+Both builders can return partial results. `pendingProviders` lists providers still refreshing; call the builder again when the menu reopens. Pass `sessionEntry` when you browse for a session, so its profile preference, pin, and runtime override apply.
 
-Omitting `model` returns the provider's browsing union. That union does not
-authorize a runtime for every model in the provider. Pass `sessionEntry` to the
-builder when browsing for a session so its profile preference, explicit profile
-pin, and runtime override participate in the choices. Keep the prepared physical
-row and revalidate the selection through the normal command owner; a displayed
-choice is not authority to use a retired generation or bypass a session lock.
+`getModelsRuntimeChoices` returns the eligible choices, an empty array when no runtime is permitted, or `undefined` when unknown. Do not replace an unknown result with a provider default; refresh the catalog instead.
 
-Provider plugins can publish native login presence through `prepareSyntheticAuth`
-with `nativeAuth: { runtime, mode }`, where `mode` is `api-key`, `oauth`, or
-`token`. These facts apply only to the named runtime in the prepared generation.
-They do not supply a provider bearer credential or authorize importing one into
-an OpenClaw profile. The optional `pluginRoot` context comes from the plugin
-loader; use it to resolve the declared dependency from that plugin's installation.
+`nativeAuth` applies only to the named runtime. It does not supply a bearer credential or authorize importing one.
+
+### Memory session inventory readers
+
+Replacements are in `openclaw/plugin-sdk/memory-core-host-engine-sessions` unless noted.
+
+| Deprecated                                   | Replacement                                                                         | Removal  |
+| -------------------------------------------- | ----------------------------------------------------------------------------------- | -------- |
+| `loadArchivedSessions` (Oct 1, 2026)         | `await loadArchivedSessionsAsync`                                                   | Jan 2027 |
+| `resolveMemorySessionTargets` (Oct 1, 2026)  | `await resolveMemorySessionTargetsAsync`                                            | Jan 2027 |
+| `loadMemorySessionMetadata`                  | `await loadMemorySessionMetadataAsync`, `await loadMemorySessionMetadataBatchAsync` | Jan 2027 |
+| Synchronous batch transcript statistics      | `await readTranscriptStatsBatchReadOnlyAsync`                                       | Jan 2027 |
+| Synchronous individual transcript statistics | `await readTranscriptStatsAsync` from `session-store-runtime`                       | Jan 2027 |
+| `statSessionEntrySync`                       | `await statSessionEntry`                                                            | Jan 2027 |
+
+Incognito targets refuse synchronous storage access with `IncognitoSessionSyncAccessError`; await the replacement it names.
 
 ### Memory read missing results
 
-Memory managers now return `status: "ok"` for successful excerpts and
-`status: "not_found"` when an allowed file is missing. This keeps empty files
-and empty ranges distinct from missing files without relying on pagination
-metadata.
+Memory managers return `status: "ok"` for successful excerpts, including empty files and ranges, and `status: "not_found"` when an allowed file is missing. New managers must emit `not_found`. A result without a status, from an older external manager, still counts as `status: "ok"`.
 
-At registration, every statusless result from an older external memory manager
-preserves its legacy successful-read semantics and becomes `status: "ok"`,
-including empty results without range metadata. Only an explicit
-`status: "not_found"` reports absence. New producers must emit that status for
-missing files; registered-input normalization remains available through the
-next Plugin SDK major.
+### Runtime config snapshot reads
+
+| Deprecated                                                                                   | Replacement                                                                                                                | Removal  |
+| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `runtime-config-snapshot.getRuntimeConfig`, `memory-core-host-runtime-core.getRuntimeConfig` | `readRuntimeConfig` for a prepared snapshot, or `await captureRuntimeConfigAsyncReader()()` at a cold preparation boundary | Jan 2027 |
 
 ### Config record migrations
 
-Use `mergeMissing(canonical, legacy)` from
-`openclaw/plugin-sdk/runtime-doctor-migrations` to fill undefined fields without
-replacing authored values. It fills existing nested records in place and keeps
-authored arrays, nulls, and scalars. Missing values are assigned by reference;
-callers own any cloning needed to isolate the migration from its input.
+`mergeMissing(canonical, legacy)` from `openclaw/plugin-sdk/runtime-doctor-migrations` fills undefined fields without replacing authored values, arrays, nulls, or scalars.
 
-The helper skips undefined source values and `__proto__`, `prototype`, and
-`constructor` keys at each level it merges. It does not recursively sanitize
-newly assigned subtrees.
+- It fills nested records in place and assigns missing values by reference. Clone the input if the migration must not share it.
+- It skips undefined values and `__proto__`, `prototype`, and `constructor` keys at each merged level, but does not sanitize newly assigned subtrees.
 
 ### Plugin state migration declarations
 
-Bundled plugins should list every migration under
-`doctorContract.stateMigrations` in `openclaw.plugin.json` and export the
-matching `stateMigrations` array from their doctor-contract artifact. Keep the
-IDs, order, `doctorOnly` flags, and phases identical. Read-only Doctor planning
-uses candidate-bundled descriptors to record exact plugin owners without
-loading the plugin.
+Bundled plugins list every migration under `doctorContract.stateMigrations` in `openclaw.plugin.json` and export the matching `stateMigrations` array from their doctor-contract artifact. Keep IDs, order, `doctorOnly` flags, and phases identical.
 
-Installed external plugin artifacts are not part of the copied-state or
-candidate content identity. Copied-state planning refuses their migrations,
-including manifests that contain descriptor arrays, until candidate validation
-binds those artifacts separately. The legacy value `true` continues to locate
-their dynamic contract for non-planning Doctor flows.
+From `openclaw/plugin-sdk/runtime-doctor-migrations`:
 
-Plan-based migrations can use
-`definePluginDoctorMigrationFromPlans(...)` from
-`openclaw/plugin-sdk/runtime-doctor-migrations` to preserve existing move, copy, preview,
-and plugin-state import behavior.
+| Helper or field                                                                      | Use                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `definePluginDoctorMigrationFromPlans(...)`                                          | Plan-based migrations. Keeps move, copy, preview, and plugin-state import behavior.                                                                                                                |
+| `sqliteOnly: { family: "state" }` on `PluginDoctorStateMigration`                    | Legacy SQLite migrations (or another configurable database family). Optional `postgresNote` explains retained legacy artifacts or rebuilding from authoritative sources.                           |
+| `collectBackupResources` callback                                                    | Read-only backup inventory. Return absolute paths with kind `sqlite`, `file`, or `directory`, including destinations that do not exist yet.                                                        |
+| `defineLegacyJsonStateMigration(...)`                                                | Single-file imports. Skips missing sources (`ENOENT`) and values the plugin parser rejects with `null`.                                                                                            |
+| `defineRetiredPluginStateMigration({ id, label, intermediateVersion, findSources })` | Formats outside the [supported upgrade window](/gateway/doctor/config-migrations#retention-policy). Optional `recoveryInstructions`; `assertSupportedState(input, sources?)` at runtime admission. |
+| `phase: "after-session-repair"`                                                      | Migrations that need repaired session ownership evidence.                                                                                                                                          |
+| `inspectCronJobs`, `repairCronJobs(inventory, changes)` context methods              | Explicit cron migrations for trusted bundled and official plugins.                                                                                                                                 |
 
-For single-file imports, `defineLegacyJsonStateMigration(...)` skips missing
-sources (`ENOENT`) and values the plugin parser rejects with `null`. Other read
-errors and invalid JSON reach Doctor's detection or migration warnings; the
-source remains untouched so the operator can fix it and retry.
+- **`sqliteOnly`:** before a port to PostgreSQL, the host refuses pending work with `openclaw doctor --fix` guidance. When the family already uses PostgreSQL, the host skips the migration.
+- **`collectBackupResources`:** never open a writable store or run the migration. When `requireLocalResources` is true, reject remote or unlisted data. Return an empty list when there are no extra resources; a missing callback gives an `undeclared-migration-resources` warning.
+- **`defineLegacyJsonStateMigration`:** other read errors and invalid JSON become Doctor warnings. The source stays untouched so the operator can fix it and retry.
+- **`defineRetiredPluginStateMigration`:** supply absolute candidate paths or `{ directory, prefix?, suffix }` selections. Doctor refuses retained files; Gateway start only warns.
+- **`after-session-repair`:** the context provides `readPluginStateEntriesInKeyRange`, `readSessionIdentityEvidenceBatch`, and, during a repair, `deletePluginStateEntriesIfUnchanged`. Keep rows with unknown or ambiguous ownership.
+- **Cron jobs:** `inspectCronJobs` returns the stored job definitions without creating storage. `repairCronJobs` works only during offline repair. It saves a SQLite backup, applies all changes in one transaction, and reports `changed` and `backupPath`. Keep ambiguous rows. Older hosts can omit both methods.
 
-Use `phase: "after-session-repair"` when a migration needs canonical session
-ownership evidence. Ordinary Doctor detects these migrations; `--fix` applies
-them after session repair under SQLite maintenance ownership. The context
-provides bounded `readPluginStateEntriesInKeyRange` and
-`readSessionIdentityEvidenceBatch` reads, plus
-`deletePluginStateEntriesIfUnchanged` only during a fenced repair. Preserve
-unknown or ambiguous ownership. Delete only the observed raw rows; callbacks
-retained after maintenance ends cannot authorize later writes.
-
-The setup-entry `legacyStateMigrations` option and feature flag,
-`setupFeatures.legacyStateMigrations`,
-`BundledChannelLegacyStateMigrationDetector`, and
-`ChannelPlugin.lifecycle.detectLegacyStateMigrations` remain supported through
-one doctor-pipeline adapter for external plugins, but are deprecated. Removal
-plan: remove that adapter after OpenClaw 2027.1 only when a published-plugin
-reader sweep finds no remaining users.
+Deprecated but still supported for external plugins until after OpenClaw 2027.1: the setup-entry `legacyStateMigrations` option and feature flag, `setupFeatures.legacyStateMigrations`, `BundledChannelLegacyStateMigrationDetector`, and `ChannelPlugin.lifecycle.detectLegacyStateMigrations`.
 
 ### AuthStorage SQLite migration
 
-`AuthStorage.forAgent(agentDir)` is the canonical constructor for host session
-storage. It persists provider-default credentials through the agent's
-`openclaw-agent.sqlite` auth-profile rows and never creates `auth.json`.
-Harness plugins receive the prepared storage instance as `params.authStorage`.
+| API                                         | Status                                                                                                                                                                                             |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `await AuthStorage.forAgentAsync(agentDir)` | Standard constructor. Persists provider-default credentials in the agent's auth-profile rows and never creates `auth.json`. Harness plugins receive the prepared instance as `params.authStorage`. |
+| `AuthStorage.create(authPath)`              | Deprecated, Jan 2027. Emits `AUTH_STORAGE_CREATE_DEPRECATED`. The path only derives the owning agent directory; it reads and writes the auth-profile database, not the named JSON file.            |
+| `FileAuthStorageBackend`                    | Internal, not exported from `openclaw/plugin-sdk/agent-sessions`. Emits `FILE_AUTH_STORAGE_BACKEND_DEPRECATED` and never reads or writes the legacy file.                                          |
 
-`AuthStorage.create(authPath)` remains as a named deprecated adapter for
-existing plugins. The path is used only to derive the owning agent directory;
-the adapter reads and writes SQLite, not the named JSON file. Migrate to
-`forAgent(...)` now. The path-taking form emits
-`AUTH_STORAGE_CREATE_DEPRECATED` and is eligible for removal after
-2026-10-01, provided the published-plugin reader sweep is clean.
+### Auth display-path compatibility
 
-`FileAuthStorageBackend` is an internal SQLite-backed adapter, not an exported
-Plugin SDK backend. It is not available as a named import from
-`openclaw/plugin-sdk/agent-sessions`. Harness plugins should use the
-host-prepared `params.authStorage`; host code that constructs storage should
-use `AuthStorage.forAgent(agentDir)`. The internal adapter emits
-`FILE_AUTH_STORAGE_BACKEND_DEPRECATED` and never reads or writes the legacy
-file. Its internal deprecation window does not preserve the former SDK import.
+`resolveAuthStorePathForDisplay` is supported through 2026-12-31 and removed in the first January 2027 stable release, with no public async replacement. Display provider and profile identifiers instead. Bundled plugins can await `AuthStorage.resolvePathForDisplayAsync` from the private `openclaw/plugin-sdk/agent-sessions` surface. `resolveProviderAuthProfileMetadataAsync` returns identifiers, not a path.
 
-If a manifest field is still accepted, keep using it until docs and
-diagnostics say otherwise. New code should prefer the documented replacement;
-existing plugins should not break during ordinary minor releases.
+### Dated compatibility records
 
-The dated compatibility registry also tracks shipped annotations that do not
-belong to one legacy subpath. Unless a later date is listed below, these records
-use 2026-10-01 as the earliest review date; removal still requires the reader
-condition in the final column.
+If a manifest field is still accepted, keep using it until docs and diagnostics say otherwise.
 
-| Compatibility code                                | Replacement                                                                                    | Removal condition                                                                                                    |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `plugin-sdk-broad-runtime-barrels`                | Focused capability subpaths                                                                    | No bundled or published imports of the seven enumerated broad barrels remain.                                        |
-| `plugin-sdk-provider-owned-helper-shims`          | Provider-local auth/model/replay/OAuth/stream APIs                                             | Every enumerated helper is migrated in official providers and absent from published plugins.                         |
-| `message-presentation-legacy-bridges`             | `MessagePresentation` and channel presentation renderers                                       | Producers and official channel packages no longer emit or read legacy interactive replies.                           |
-| `plugin-sdk-focused-compat-aliases`               | The focused replacement named by each `@deprecated` annotation                                 | Every enumerated alias has zero bundled and published readers.                                                       |
-| `agent-harness-terminal-result-aliases`           | `AgentHarnessAttemptResult.terminal` and `visibleReplies`                                      | Harness plugins no longer read legacy terminal booleans or `sourceVisibleReplies`.                                   |
-| `official-plugin-export-aliases`                  | Canonical Google Meet testing, presentation renderers, and host-owned Discord timeout behavior | Minimum supported official plugin packages no longer import the aliases.                                             |
-| `memory-host-compatibility-aliases`               | Canonical memory tables and prepared runtime config                                            | Memory integrations no longer pass table overrides or call legacy `loadConfig`.                                      |
-| `plugin-runtime-api-compat-aliases`               | Namespaced plugin APIs and focused runtime methods                                             | All enumerated flat API/runtime aliases have no readers.                                                             |
-| `plugin-provider-manifest-compat-aliases`         | Manifest-owned kind/setup metadata and model catalog registration                              | Providers no longer publish runtime kind or legacy catalog hooks.                                                    |
-| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                                                     | Deprecated and warnings start 2026-09-09; supported through 2026-11-30. Remove after that date once callers migrate. |
+Unless the table lists a later date, these records came up for review on 2026-10-01. Each one stays until its condition in the last column is met.
+
+| Compatibility code                                | Replacement                                                       | Removal condition                                                                            |
+| ------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `plugin-sdk-broad-runtime-barrels`                | Focused capability subpaths                                       | No bundled or published imports of the seven enumerated broad barrels remain.                |
+| `plugin-sdk-provider-owned-helper-shims`          | Provider-local auth/model/replay/OAuth/stream APIs                | Every enumerated helper is migrated in official providers and absent from published plugins. |
+| `message-presentation-legacy-bridges`             | `MessagePresentation` and channel presentation renderers          | Producers and official channel packages no longer emit or read legacy interactive replies.   |
+| `plugin-sdk-focused-compat-aliases`               | The focused replacement named by each `@deprecated` annotation    | Every enumerated alias has zero bundled and published readers.                               |
+| `agent-harness-terminal-result-aliases`           | `AgentHarnessAttemptResult.terminal` and `visibleReplies`         | Harness plugins no longer read legacy terminal booleans or `sourceVisibleReplies`.           |
+| `official-plugin-export-aliases`                  | Presentation renderers and host-owned Discord timeout behavior    | Minimum supported official plugin packages no longer import the aliases.                     |
+| `memory-host-compatibility-aliases`               | Current memory cache/FTS tables                                   | Supported artifacts no longer pass table overrides, and legacy table data remains preserved. |
+| `plugin-runtime-api-compat-aliases`               | Namespaced plugin APIs and focused runtime methods                | All enumerated flat API/runtime aliases have no readers.                                     |
+| `plugin-provider-manifest-compat-aliases`         | Manifest-owned kind/setup metadata and model catalog registration | Providers no longer publish runtime kind or legacy catalog hooks.                            |
+| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated since 2026-09-09. Stays past 2026-11-30 until no published plugin uses it.        |
+
+For `sourceVisibleReplies`, migrate to [`deliveryDefaults.visibleReplies`](/plugins/sdk-agent-harness/sessions-and-results#harness-delivery-defaults).
+
+**Removed exports.** Update plugins that import these before you update the host.
+
+| Removed                                                                                                                                 | Use instead                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`, `resolveCopilotApiToken`, `CachedCopilotToken` from `provider-auth` | Registered auth hooks. The GitHub Copilot plugin owns authentication. `normalizeGithubCopilotDomain` stays available.           |
+| Private memory-host `loadConfig` re-exports                                                                                             | `readRuntimeConfig` or caller-provided config; cold entrypoints await `captureRuntimeConfigAsyncReader()()`.                    |
+| Eight stream and replay hook constants (below)                                                                                          | `buildProviderStreamFamilyHooks` from `provider-stream-family` or `buildProviderReplayFamilyHooks` from `provider-model-shared` |
+
+| Removed constant                   | Constructor argument               |
+| ---------------------------------- | ---------------------------------- |
+| `GOOGLE_THINKING_STREAM_HOOKS`     | `"google-thinking"`                |
+| `KILOCODE_THINKING_STREAM_HOOKS`   | `"kilocode-thinking"`              |
+| `MINIMAX_FAST_MODE_STREAM_HOOKS`   | `"minimax-fast-mode"`              |
+| `OPENAI_RESPONSES_STREAM_HOOKS`    | `"openai-responses-defaults"`      |
+| `OPENROUTER_THINKING_STREAM_HOOKS` | `"openrouter-thinking"`            |
+| `TOOL_STREAM_DEFAULT_ON_HOOKS`     | `"tool-stream-default-on"`         |
+| `ANTHROPIC_BY_MODEL_REPLAY_HOOKS`  | `{ family: "anthropic-by-model" }` |
+| `OPENAI_COMPATIBLE_REPLAY_HOOKS`   | `{ family: "openai-compatible" }`  |
+
+The stream constants are removed from both `provider-stream` and `provider-stream-family`. These aliases stay: `MOONSHOT_THINKING_STREAM_HOOKS` (`provider-stream`, `provider-stream-family`), and `NATIVE_ANTHROPIC_REPLAY_HOOKS` and `PASSTHROUGH_GEMINI_REPLAY_HOOKS` (`provider-model-shared`).
 
 ### Published channel setup compatibility
 
-Slack, Discord, Signal, and Microsoft Teams packages published through
-`2026.7.1` import channel-specific config schemas from
-`openclaw/plugin-sdk/bundled-channel-config-schema`. The published Slack and
-Discord packages also import `createLegacyCompatChannelDmPolicy` and
-`promptLegacyChannelAllowFromForAccount` from
-`openclaw/plugin-sdk/setup-runtime`.
+These exports stay for published channel packages through `2026.7.1`. New and republished plugins should own their schemas and setup policy:
 
-Those exports remain available as deprecated runtime compatibility adapters.
-New and republished plugins should own their config schemas and setup policy
-locally, using generic primitives from `channel-config-schema` and
-`setup-runtime`. The compatibility exports can be removed only after the
-minimum supported published package versions no longer import them.
+| Deprecated                               | Replacement                                                                 |
+| ---------------------------------------- | --------------------------------------------------------------------------- |
+| Channel-specific config schemas          | `buildChannelConfigSchema` from `openclaw/plugin-sdk/channel-config-schema` |
+| `createLegacyCompatChannelDmPolicy`      | `createChannelDmPolicy` from `openclaw/plugin-sdk/channel-dm-policy`        |
+| `promptLegacyChannelAllowFromForAccount` | `promptResolvedAllowFrom` from `openclaw/plugin-sdk/setup-runtime`          |
 
 ### Channel setup input field compatibility
 
-`ChannelSetupInput` now keeps only the cross-channel setup envelope typed
-permanently. Channel-specific fields remain typed in a deprecated compatibility
-tier so existing external plugins still compile while plugin authors move those
-fields into plugin-local setup input types.
+`ChannelSetupInput` permanently types only the setup fields common to all channels. Channel-specific fields are deprecated, and each one is deleted when no published plugin reads it. Runtime input objects are unchanged. Record: `plugin-sdk-channel-setup-input-fields`.
 
-OpenClaw does not ship major releases. A registry sweep on 2026-07-22 inspected
-426 published out-of-tree channel plugins and removed 21 fields with no readers.
-The 22 retained fields each have a known published reader. Each further field is
-deleted as soon as no published plugin reads it; the retained set shrinks as
-plugin authors migrate to plugin-local setup input types.
+Declare your channel's fields in a plugin-local type that intersects `ChannelSetupInput`, or narrow them through your setup schema. Declare `singleAccountKeysToMove`, with an empty array when you need no extra promotion keys.
 
-The same sweep removed 23 legacy undeclared-adapter promotion keys with no
-published dependents. Six common keys and the setup-only `rooms` key remain.
-That set also shrinks as published plugins declare `singleAccountKeysToMove`.
+<a id="verifying-readers" />
 
-The shared type has no index signature. Plugin-owned keys can still be present
-on runtime input objects; declare them in a plugin-local intersection or narrow
-them through the owning plugin's setup schema.
+### Boundary report
 
-| `code`                                  | `owner`   | `replacement`                                                                                    | Removal condition                                                     |
-| --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `plugin-sdk-channel-setup-input-fields` | `channel` | Intersect `ChannelSetupInput` with a plugin-local type that declares the owning channel's fields | Delete a field when the published-plugin registry sweep has no reader |
-
-The legacy undeclared-adapter promotion tier follows the same reader-driven
-policy. Declare `singleAccountKeysToMove`, including an empty array when the
-plugin needs no extra promotion keys, so the shared fallback can be retired one
-key at a time.
-
-#### Verifying readers
-
-1. Page through `https://clawhub.ai/api/v1/packages?family=code-plugin&limit=100` with each `nextCursor`, and keep packages whose `categories` include `channels`.
-2. Add npm candidates from `npm search --json --searchlimit=1000 "openclaw channel plugin"`. Add source-only candidates from GitHub code searches for `openclaw/plugin-sdk/channel-setup`, `openclaw/plugin-sdk/setup`, and `openclaw/plugin-sdk/core`.
-3. Resolve each candidate's latest published version. Run `npm pack <package>@<version> --json --pack-destination <temp-dir>`, unpack it, and inspect shipped `dist` JavaScript and declarations for direct or destructured field reads. Download the ClawHub artifact when a package has no npm release.
-4. Record package, version, field or promotion key, and matching file. A field or key is deletable only when no published plugin artifact reads it. Keep the reader names in the code comments beside the retained field and key lists synchronized with the sweep.
-
-This is a source/type compatibility record only. The registry entry has
-`removeAfter: 2026-10-01`, but setup input runtime objects and behavior are
-unchanged. The date starts a review; each field remains until its published
-artifact reader count is zero.
-
-Audit the current migration queue with `pnpm plugins:boundary-report`:
+From an OpenClaw checkout, `pnpm plugins:boundary-report` lists deprecated surfaces with their dates and blockers.
 
 | Flag                                                    | Effect                                                                                             |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -295,40 +391,27 @@ Audit the current migration queue with `pnpm plugins:boundary-report`:
 | `--owner <id>`                                          | Filter to one compatibility owner.                                                                 |
 | `--fail-on-eligible-compat`                             | Exit non-zero for dated `deprecated` records starting at 00:00 UTC on the day after `removeAfter`. |
 
-`pnpm plugins:boundary-report:ci` runs with the compatibility fail flag.
-For dated `deprecated` records, `removeAfter` is the final compatibility day:
-`2026-09-01` becomes eligible at `2026-09-02T00:00:00Z`, not at the start of
-September 1. `removal-pending` records are separate: they become due for review
-at 00:00 UTC on their `removeAfter` date and are reported with blockers, but do
-not trigger this fail flag. Neither state authorizes automatic removal.
+A date in the report does not remove anything by itself.
 
-Deprecated records normally have an explicit `removeAfter` date. A contract
-tied to a version boundary instead declares a `removalGate`;
-`next-plugin-sdk-major` is an approved major-version gate, not a pending owner
-decision, and is never date-eligible. A record with neither field appears as
-`no-date` and remains ineligible until its owner publishes a gate. The report
-displays either the date or named gate, counts local code/doc references, lists
-`removal-pending` records with their blockers and surface-token reader
-references, and summarizes the private memory-host SDK bridge. Those reader
-references are triage signals, not published-artifact proof.
+### TTS preference resolution
+
+| Deprecated                                       | Replacement                                                                                                            | Record                            | Removal  |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------- | -------- |
+| `resolveTtsPrefsPath(config)` (returns `string`) | `await resolveTtsPrefsPathAsync(config)` from `openclaw/plugin-sdk/agent-runtime` or `openclaw/plugin-sdk/tts-runtime` | `tts-preferences-sync-resolution` | Jan 2027 |
+
+Explicit config and environment paths keep their precedence. `buildTtsSystemPromptHint(config, agentId, options)` stays synchronous when you pass prepared preferences. See [TTS prompts](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 
 ### Media legacy projection
 
-The `media-legacy-projection` compatibility record covers the old parallel
-media fields, payload builders, hook metadata aliases, and media template
-names. Its approved `removeAfter` date is **2026-10-01** (two release trains
-after the facts-first replacements shipped). Removal additionally requires a
-clean published-plugin artifact sweep at that time; migrate before the date.
+The old parallel media fields, payload builders, hook metadata aliases, and template names are deprecated. Their review date was **2026-10-01**, and they stay until no published plugin uses them.
 
-The unused `buildChannelTurnMediaPayload` alias has been removed from
-`openclaw/plugin-sdk/channel-inbound`. Its canonical
-`buildChannelInboundMediaPayload` export remains available for the compatibility
-window above. New ingress code should pass ordered media facts directly.
-
-For channel ingress, replace singular/plural `MediaPath`, `MediaUrl`,
-`MediaType`, `MediaPaths`, `MediaUrls`, `MediaTypes`,
-`MediaTranscribedIndexes`, `MediaWorkspaceDir`, and `MediaStaged` with ordered
-facts:
+| Deprecated                                                                                                                                   | Replacement                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `MediaPath`, `MediaUrl`, `MediaType`, `MediaPaths`, `MediaUrls`, `MediaTypes`, `MediaTranscribedIndexes`, `MediaWorkspaceDir`, `MediaStaged` | Ordered facts from `toInboundMediaFacts` (`openclaw/plugin-sdk/channel-inbound`)                                                    |
+| Singular and plural media properties in hook `event.metadata`                                                                                | `event.media` in `inbound_claim` and `message_received` hooks                                                                       |
+| `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, `{{MediaDir}}`                                                                             | `{{AttachmentPath}}`, `{{AttachmentUrl}}`, `{{AttachmentContentType}}`, `{{AttachmentDir}}`; `{{AttachmentIndex}}` for position     |
+| `openclaw/plugin-sdk/agent-media-payload` and `buildAgentMediaPayload(...)`                                                                  | `getAgentScopedMediaLocalRoots(...)` or `getAgentScopedMediaLocalRootsForSources(...)` from `openclaw/plugin-sdk/media-local-roots` |
+| `buildChannelInboundMediaPayload` (`channel-inbound`)                                                                                        | Pass ordered media facts directly. The export stays for this window; the `buildChannelTurnMediaPayload` alias is removed.           |
 
 ```ts
 import { toInboundMediaFacts } from "openclaw/plugin-sdk/channel-inbound";
@@ -340,19 +423,18 @@ const media = toInboundMediaFacts([
 const ctx = finalizeInboundContext({ Body: caption, media });
 ```
 
-Use `event.media` in `inbound_claim` and `message_received` hooks. If remote
-media is not locally staged, use `event.originalMedia` for identity/diagnostics
-and wait for `event.media`; `event.mediaStagingPending` distinguishes that
-state. Do not read the deprecated singular/plural properties from
-`event.metadata`.
+If remote media is not staged locally, `event.mediaStagingPending` is set. Use `event.originalMedia` for identity and diagnostics, and wait for `event.media`.
 
-For CLI media models, replace `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`,
-and `{{MediaDir}}` with `{{AttachmentPath}}`, `{{AttachmentUrl}}`,
-`{{AttachmentContentType}}`, and `{{AttachmentDir}}`. Use
-`{{AttachmentIndex}}` when attachment position matters.
+### Cron store path resolution
 
-For local media read policy, import `getAgentScopedMediaLocalRoots(...)` or
-`getAgentScopedMediaLocalRootsForSources(...)` from
-`openclaw/plugin-sdk/media-local-roots`. The
-`openclaw/plugin-sdk/agent-media-payload` facade and its
-`buildAgentMediaPayload(...)` projection are deprecated.
+| Deprecated                                       | Replacement                                                                                 | Record                 | Removal  |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------- | ---------------------- | -------- |
+| `resolveCronStorePath(storePath?)` (synchronous) | `await resolveCronStorePathAsync(storePath?)` from `openclaw/plugin-sdk/cron-store-runtime` | `cron-store-sync-path` | Jan 2027 |
+
+Resolve the path before you call `loadCronStore` or `saveCronStore`. An explicit path still takes precedence.
+
+### Web search provider lists
+
+| Deprecated                                    | Replacement                                              | Removal  |
+| --------------------------------------------- | -------------------------------------------------------- | -------- |
+| `runtime.webSearch.listProviders({ config })` | `await runtime.webSearch.listProvidersAsync({ config })` | Jan 2027 |

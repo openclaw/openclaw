@@ -8,138 +8,112 @@ title: "Other update methods"
 sidebarTitle: "Update methods"
 ---
 
-Install-type switching, the source-server reference script, the installer, and manual package-manager updates. Part of the [Updating](/install/updating) guide.
+Ways to install or update OpenClaw other than a plain [`openclaw update`](/install/updating).
 
 ## Switch between npm and git installs
 
-Installer-driven switches verify the replacement before the working owner is retired. Source wrappers are published atomically; same-path npm shim transitions use an identity-checked backup that is restored on failure, so a failed candidate leaves the previous command runnable. The `openclaw update` command prints its final success result only after post-core convergence and requested restart health checks succeed.
-
-Candidate validation failures leave the old Gateway serving. After activation,
-package recovery can restore the retained previous package only when the shared
-and affected pre-existing per-agent database schema versions are unchanged and
-configuration has not changed since the candidate’s activation Doctor pass. A database first created by the candidate is neutral only
-at its supported schema version for that database kind. The restored
-Gateway must pass the same runtime checks before recovery is reported as
-complete. A schema migration prevents automatic package rollback; replacing
-code cannot undo migrated state. Incomplete file rollback retains its backups
-for inspection. See [Automatic rollback](/install/updating#automatic-schema-neutral-rollback).
-If an older target does not support preserving the service definition, automatic
-recovery stops and reports the error without retrying with weaker options. Repair
-the reported failure, rerun `openclaw update`, and check `openclaw gateway status --deep`.
-See [Failed update recovery](/gateway/restart-recovery#recovery-after-a-failed-update).
-
-On macOS, if Doctor reports an installed but unloaded and disabled Gateway
-LaunchAgent after an interrupted update, finish update verification or Doctor and
-triage first. Then use the printed `openclaw gateway start` command, preserving
-its profile and state/config or custom-label overrides. `doctor --fix` diagnoses
-the disabled label but leaves an already-stopped Gateway stopped.
-
-Use channels to change the install type. The updater keeps your state, config,
-credentials, and workspace in `~/.openclaw`; it only changes which OpenClaw
-code install the CLI and gateway use.
-
-```bash
-# npm package install -> editable git checkout
-openclaw update --channel dev
-
-# git checkout -> npm package install
-openclaw update --channel stable
-```
-
-Preview the install-mode switch first:
+Your state, config, credentials, and workspace in `~/.openclaw` stay in place. Preview first:
 
 ```bash
 openclaw update --channel dev --dry-run
 openclaw update --channel stable --dry-run
 ```
 
-`dev` ensures a git checkout, builds it, and installs the global CLI from that
-checkout. The `stable`, `extended-stable`, and `beta` channels use package
-installs. Extended-stable is rejected on a git checkout without mutating or
-converting it. If the gateway is already installed, `openclaw update` refreshes
-the service metadata and restarts it unless you pass `--no-restart`.
+Then switch:
 
-Automatic package-to-Git conversion currently requires an npm-owned package
-symlink. A pnpm- or Bun-owned install rejects `--channel dev` before stopping
-the Gateway; use the [Git installer](/install/installer) when changing that
-installation's owner. Normal package-to-package updates keep using pnpm or Bun.
+```bash
+# npm package install -> Git source checkout and built release
+openclaw update --channel dev
 
-Git updates build the complete runtime, including plugins and the Control UI,
-in a temporary candidate worktree. Dev updates preserve local commits by
-rebasing the candidate before its build. The updater publishes that prepared
-runtime during activation instead of repeating the build while stopped.
-Candidate installs and nested build commands use a private pnpm virtual store,
-so preparing an update cannot prune dependencies used by the serving Gateway.
-The candidate's temporary workspace settings are restored before checking for
-source changes; the live checkout's workspace settings are preserved.
+# git checkout -> npm package install
+openclaw update --channel stable
+```
 
-For package installs with a managed Gateway service, `openclaw update` targets
-the package root used by that service. If the shell `openclaw` command comes
-from a different install, the updater prints both roots and the managed
-service's Node path, and checks that Node version against the target release's
-`engines.node` requirement before replacing the package.
+| Channel           | Result                                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dev`             | Creates or reuses a Git checkout and builds a release from it. Needs an npm-owned package; for pnpm or Bun installs use the [Git installer](/install/installer). |
+| `stable`, `beta`  | Package install. On a Git install, only an explicit `--channel` switches. A saved channel or Gateway `update.run` stays on Git.                                  |
+| `extended-stable` | Package install. Rejected on a Git checkout.                                                                                                                     |
+
+- The old Gateway serves until the new release is verified, then restarts. With `--no-restart`, a Git or switched release stays pending until the next Gateway start. Doctor maintenance can still restart the service.
+- If the new release fails its checks, the previous install keeps working. A schema migration or config edit after activation prevents [automatic rollback](/cli/update/repair-and-recovery#automatic-schema-neutral-rollback). See also [failed update recovery](/gateway/restart-recovery#recovery-after-a-failed-update).
+- Git updates build in a separate worktree and do not move your checkout's `HEAD` or its `dist`. Local commits are rebased or merged onto the target.
+- If another managed Gateway shares the installation, the update refuses. Stop it through its own service manager or Startup entry, retry, then start it again.
+- If the Gateway service uses a different package root than your CLI, see [managed-service updates](/install/updating#recommended-openclaw-update). A Bun service is updated at its own root and needs Bun 1.4.4+ with WAL-safe `node:sqlite`. On Node, the Node version must satisfy the target's `engines.node`.
+- On macOS, if Doctor reports a disabled Gateway LaunchAgent after an interrupted update, finish the update or Doctor first. Then run the printed `openclaw gateway start` command with the same profile and overrides. `doctor --fix` does not start a stopped Gateway.
 
 ## Source-checkout servers (reference script)
 
-Teams running a gateway directly from a git checkout on a server can update it
-with `scripts/update-gateway.sh` from inside that checkout. It is the reference
-for a source-server update: it fails closed on all tracked local changes,
-including build outputs, fast-forwards `main` (or rebases a local server branch
-onto `origin/main`), installs dependencies with a frozen lockfile, builds clean,
-and restarts the gateway only after the build succeeds.
+To run local source changes directly from a checkout, stop every Gateway that serves its `dist`, rebuild, and start them again. `openclaw update` does not rebuild this `dist`; for a plain single-user source install, prefer `openclaw update --channel dev`.
 
-Like `openclaw update`, the script builds runtime JavaScript, plugin assets, and
-the Control UI without generating TypeScript declarations by default. Set
-`OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` when invoking the script if this checkout
-also needs fresh declarations for plugin development.
+```bash
+openclaw gateway stop &&
+git pull --ff-only &&
+pnpm install --frozen-lockfile &&
+pnpm build &&
+openclaw doctor --fix &&
+openclaw gateway start
+```
 
-This reference script requires **Corepack** and creates temporary shims without
-global activation before fetching. After fetching, it freezes the target commit
-and checks that its exact pnpm pin can run through those shims in a private probe
-workspace. The probe contains only package-manager metadata, not the target's
-dependencies, hooks, or configuration. Missing or invalid metadata, provisioning
-failure, or a version mismatch stops before checkout update or restart; repair
-the target pin or install a compatible Corepack, then retry.
+- Omit `git pull` and `pnpm install` when you rebuild local changes only.
+- The build refuses while a live managed Gateway uses that output, including other profiles. Follow the printed stop commands. For a launchd job, use the printed domain, job, and plist; for a Startup-only Gateway, use its Startup entry.
+- The check cannot find every service, for example extra systemd template instances. Stop those yourself.
+- `gateway stop` and `gateway restart` do not rebuild. If the CLI cannot run because `dist` is missing, use the native service commands.
+- `dist`, `dist-runtime`, and package `dist` directories must be real directories, not symbolic links.
 
-The same fetched commit is used for fast-forward or rebase. This is a fetched-target
-toolchain preflight, not a complete preflight of a rebased local branch or its
-build, and the script does not roll back later install or build failures. Local
-branch overrides remain in effect: install and build resolve the resulting
-checkout's pin, which may differ from the probed target pin. Operators must verify
-those overrides and maintain a recovery path. The same shim directory leads
-nested commands' `PATH`, and child workspace and lockfile roots follow each
-operation's directory. Bootstrap, install, or build failure prevents restart.
-The hosted [installers](/install/installer) also support npm-owned temporary provisioning
-when Corepack is unavailable; this server script deliberately requires Corepack.
+### Update a server with the script
 
-<Warning>
-A running older updater or server script keeps its old bootstrap code even if it
-checks out files containing this repair. If that older entry point invokes
-ambient pnpm, the operator must select a target-compatible pnpm launcher before
-the first update across the pin change. Validate that launcher against both the
-intended target and the known-good rollback ref before starting the update.
-Updating target files alone does not repair an older running binary.
-</Warning>
-
-Generated output roots such as `dist`, `dist-runtime`, and package-local
-`dist` directories must be real directories. Builds refuse symbolic-link roots
-before reading or mutating their contents so cleanup cannot affect the link
-target. Replace an output-root symlink with a real directory before updating or
-building a source checkout.
+`scripts/update-gateway.sh` updates a server that runs a Gateway from a checkout. It requires **Corepack**; without it, use the [installers](/install/installer).
 
 ```bash
 ssh you@server 'cd /path/to/openclaw && scripts/update-gateway.sh'
 ```
 
-Override the restart for custom service units, or skip it entirely:
+The script refuses tracked local changes, builds the target in a private checkout, and checks your config and state before it stops the service. A refusal leaves the Gateway running. `main` must fast-forward; other branches are rebased onto `main` with `--rebase-merges`. Stop other Gateways that share the checkout first; the script does not manage them.
+
+| Variable                                                  | Effect                                                                                                                                                     |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCLAW_UPDATE_STOP_CMD`, `OPENCLAW_UPDATE_RESTART_CMD` | Commands for a custom service. Set both. The default stop is `openclaw gateway stop --force`.                                                              |
+| `OPENCLAW_UPDATE_RESTART_CMD=''`                          | Manual mode. Stop the Gateway yourself before the script and start it afterward. No automatic stop, restart, or build rollback. Do not set a stop command. |
+| `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0`                      | Also build TypeScript declarations for plugin development.                                                                                                 |
 
 ```bash
-OPENCLAW_UPDATE_RESTART_CMD='systemctl --user restart openclaw-gateway.service' scripts/update-gateway.sh
-OPENCLAW_UPDATE_RESTART_CMD='' scripts/update-gateway.sh
+OPENCLAW_UPDATE_STOP_CMD='systemctl --user stop openclaw-gateway.service' \
+OPENCLAW_UPDATE_RESTART_CMD='systemctl --user restart openclaw-gateway.service' \
+  scripts/update-gateway.sh
 ```
 
-For a plain single-user source install, prefer `openclaw update --channel dev`
-instead — it manages the checkout, build, and gateway restart for you.
+If publishing fails after the stop, the script restores the previous revision and output before it restarts the service. It does not restore configuration or data. If only the restart fails, the new version stays in place. Inspect the paths it reports, and remove its temporary pnpm directory only after all update processes have stopped.
+
+If the target's pnpm version cannot run, fix the target's pin or install a compatible Corepack, then retry.
+
+<Warning>
+A running older updater or server script keeps its old code, even after it checks out newer files. If it uses your ambient pnpm, select a pnpm that works for both the target and your rollback version before you update across a pnpm version change.
+</Warning>
+
+### Git update fails at git-update-history
+
+Git installs on stable releases before **2026.12.1** can fail to update to dev with `fetch-failed` and `outputLimitExceeded: true` at `git-update-history`.
+
+Recover once from a clean checkout at a release tag. Check that `origin` is the official OpenClaw repository and `git status --short` is empty. Keep the same service account and profile, and stop other Gateways that share the checkout.
+
+```bash
+mkdir -p "$HOME/openclaw-backups" &&
+openclaw backup create --output "$HOME/openclaw-backups" --verify &&
+git fetch --no-tags origin refs/heads/main &&
+target=$(git rev-parse 'FETCH_HEAD^{commit}') &&
+openclaw gateway stop --force &&
+git switch --detach "$target" &&
+pnpm install --frozen-lockfile &&
+pnpm build &&
+openclaw doctor --fix --non-interactive &&
+openclaw gateway start &&
+openclaw gateway health &&
+openclaw update --channel dev &&
+openclaw gateway status --deep
+```
+
+If a step fails, stop there and keep the [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup). Switching Git back does not undo a database migration.
 
 ## Alternative: re-run the installer
 
@@ -147,62 +121,110 @@ instead — it manages the checkout, build, and gateway restart for you.
 curl -fsSL https://openclaw.ai/install.sh | bash
 ```
 
-Add `--no-onboard` to skip onboarding. To force a specific install type, pass
-`--install-method git --no-onboard` or `--install-method npm --no-onboard`.
+Add `--no-onboard` to skip onboarding. To force an install type, add `--install-method git --no-onboard` or `--install-method npm --no-onboard`.
 
-If `openclaw triage` cannot start after a failed npm package replacement, re-run
-the installer. It runs the global package install directly and can recover a
-partially updated npm install. Keep an unverified Gateway stopped while repairing it.
-
-```bash
-curl -fsSL https://openclaw.ai/install.sh | bash -s -- --install-method npm
-```
-
-Pin the recovery to a specific version or dist-tag with `--version`:
+If `openclaw triage` cannot start after a failed npm update, the installer can recover the install. Keep an unverified Gateway stopped meanwhile. Omit `--version` for the latest release:
 
 ```bash
 curl -fsSL https://openclaw.ai/install.sh | bash -s -- --install-method npm --version <version-or-dist-tag>
 ```
 
-## Alternative: manual npm, pnpm, or bun
+## Homebrew formula installs
 
-The npm command below is for npm 12 or npm 11.16+. On npm 11.15 and earlier,
-omit `--allow-scripts=openclaw`.
-
-```bash
-npm i -g openclaw@latest --allow-scripts=openclaw
-```
-
-Prefer `openclaw update` for supervised installs: it can coordinate the package
-swap with the running Gateway service. If you update manually on a supervised
-install, stop the managed Gateway first. Package managers replace files in
-place, and a running Gateway can otherwise try to load core or plugin files
-mid-swap. Restart the Gateway after the package manager finishes so it picks up
-the new install.
-
-Release packages include generated compatibility files for lazy imports from
-updaters in the supported upgrade window, including the 2026.9.1 service restart path. These
-files let the old updater finish after its installation is replaced. They do not
-preserve a running Gateway's old module state, cover arbitrary plugin imports,
-or make rollback into an older published package safe without restarting.
-
-For a root-owned Linux system-global install, if `openclaw update` fails with
-`EACCES`, recover with system npm while keeping the Gateway stopped for the
-manual replacement. Use the same profile flags/environment you normally use for
-that Gateway. Replace `/usr/bin/npm` with the system npm that owns the
-root-owned global prefix on your host:
-
-The npm command below follows the same version contract: use the flag on npm 12
-or npm 11.16+, and omit it on npm 11.15 and earlier.
+`openclaw update` leaves the `openclaw-cli` formula unchanged and prints these commands. Back up and stop a running Gateway first, and run `openclaw doctor --fix` before you restart it:
 
 ```bash
-openclaw gateway stop
-sudo /usr/bin/npm i -g openclaw@latest --allow-scripts=openclaw
-openclaw gateway install --force
+brew upgrade openclaw-cli
 openclaw gateway restart
 ```
 
-Then verify:
+If a service still points at a versioned `Cellar` path, run `openclaw gateway install --force` from the upgraded CLI. It then uses the stable `opt/openclaw-cli` path. Global npm packages under the Homebrew prefix still update through npm.
+
+## System-package and image-based installs
+
+When the operating system owns the package, nothing runs Doctor for you.
+
+1. [Create a verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
+2. Update through the system. `openclaw update` skips only pacman and FreeBSD pkg installs. It does not detect bootc or rpm-ostree images, so do not run it there.
+3. Run `openclaw doctor --fix`.
+
+An image-based system reboots straight into the new release. If state needs a migration, the Gateway exits with status 78. The generated systemd unit sets `RestartPreventExitStatus=78`, so it stays `failed` until you run Doctor. The log names the cause:
+
+```text
+OpenClaw agent database /home/user/.openclaw/agents/main/agent/openclaw-agent.sqlite uses schema version 24; stop active agents and run openclaw doctor --fix to upgrade it to schema version 38 before using it.
+```
+
+After each image upgrade:
+
+```bash
+# Is the unit failed? The log tail names the cause.
+systemctl --user status openclaw-gateway.service
+# Migrate state and restart the Gateway.
+openclaw doctor --fix --non-interactive
+```
+
+Doctor backs up the database beside it, migrates, and restarts the managed Gateway. For a system service, use `sudo systemctl status` on its unit, and run Doctor as the service account with its profile and `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`. If the unit does not restart, use `sudo systemctl restart`.
+
+`bootc rollback` and `rpm-ostree rollback` do not roll back migrated state. Restore a verified backup with its matching release; see [Downgrade](/cli/update/repair-and-recovery#downgrade).
+
+To be notified of a failed unit, add your own drop-in. `openclaw gateway install --force` never removes it:
+
+```ini
+# ~/.config/systemd/user/openclaw-gateway.service.d/10-on-failure.conf
+[Unit]
+OnFailure=openclaw-gateway-failed@%n.service
+```
+
+```ini
+# ~/.config/systemd/user/openclaw-gateway-failed@.service
+[Unit]
+Description=Notify that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/path/to/notify-script "%i failed"
+```
+
+Then run `systemctl --user daemon-reload`. For a system service, use the matching `/etc/systemd/system` paths and drop `--user`.
+
+## Alternative: manual npm, pnpm, or bun
+
+Prefer `openclaw update`, which coordinates the swap with the running Gateway. Use this procedure when a message sends you here, for example to get past an older installed updater once.
+
+1. Create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
+2. Stop the Gateway, so it cannot load files mid-swap.
+3. Install the target with the package manager that owns the installation.
+4. Run `openclaw doctor --fix`.
+5. If a message sent you here so that a newer CLI can run `openclaw update repair`, run it now, before the Gateway starts.
+6. Refresh and start the service with `openclaw gateway install --force`.
+7. Confirm with `openclaw gateway start` and `openclaw gateway status --deep`.
+
+```bash
+openclaw gateway stop
+npm i -g openclaw@latest --allow-scripts=openclaw
+openclaw doctor --fix
+openclaw gateway install --force
+openclaw gateway start
+openclaw gateway status --deep
+```
+
+Run each command only after the previous one succeeds. Keep the same service account, package manager, prefix, profile, and state/config overrides. Replace `latest` with an exact version when a message names one. In a non-interactive shell, `openclaw gateway stop` requires `--force`. Stop and start a custom supervisor or foreground Gateway through its owner instead.
+
+| Package manager                | Install command                                                                                       |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| npm 12 or npm 11.16+           | `npm i -g openclaw@latest --allow-scripts=openclaw`                                                   |
+| npm 11.15 and earlier          | `npm i -g openclaw@latest`                                                                            |
+| npm, root-owned prefix (Linux) | `sudo /usr/bin/npm i -g openclaw@latest --allow-scripts=openclaw`, with the npm that owns that prefix |
+| pnpm                           | `pnpm add -g --allow-build=openclaw openclaw@latest`                                                  |
+| Bun                            | `bun add -g --trust openclaw@latest`                                                                  |
+
+- **npm**: use the root-owned form when `openclaw update` fails with `EACCES`. For local tarballs on npm 12, the file name and every parent directory must be comma-free; see [Installer path requirements](/install/installer).
+- **pnpm**: if OpenClaw shares a global install group with another package, `openclaw update` refuses. Update the original comma-separated group manually. It also refuses when the `pnpm` on `PATH` owns a different global root, or the install is orphaned; use the pnpm that owns the installation. OpenClaw 2026.7.1 installed by pnpm 11 needs the manual command once.
+- **Bun on Windows**: `openclaw update` refuses. Use `bun add -g --trust openclaw@<resolved-target-version>`, then verify with `openclaw update status`.
+
+If you started the Gateway before `openclaw update repair`, repair can refuse with `Handoff descendants remain alive or unverified`. Run `openclaw gateway stop`, `openclaw update repair`, then `openclaw gateway start`. See [`update repair`](/cli/update/repair-and-recovery#update-repair).
+
+Check `openclaw update status` for unfinished plugin upgrades and their repair commands. For a deeper check:
 
 ```bash
 openclaw --version
@@ -212,101 +234,53 @@ openclaw gateway status --deep --json
 openclaw doctor --lint --json
 ```
 
-When `openclaw update` manages a global npm install, it installs the target
-into a temporary npm prefix first. The candidate package validates the host
-Node version during `preinstall`; OpenClaw verifies the packaged `dist` inventory
-before swapping the clean package tree into the real global prefix. Pending
-lifecycle work is recorded in `.openclaw-lifecycle-pending` at the package root,
-outside the `dist` inventory. `postinstall` removes that marker after completion.
-If package scripts were skipped, the CLI completes the pending lifecycle before
-running any command, including `--version`; failure stops the command with
-reinstall guidance. The updater probes the owning npm before mutation. On npm
-11.15 and earlier it omits the unsupported lifecycle-policy flag. On npm 12 and
-npm 11.16+, it approves only the candidate OpenClaw lifecycle; transitive
-dependency scripts remain unapproved.
-This avoids npm overlaying a new package onto stale files from the old one. If
-the install command fails, OpenClaw retries once with `--omit=optional`, which
-helps hosts where native optional dependencies cannot compile.
+If you replace the package while the Gateway runs, the Gateway detects it, finishes active work, and restarts through its service manager. A foreground Gateway exits and tells you to run `openclaw gateway run` again. With `--ignore-scripts`, a `.openclaw-lifecycle-pending` marker stays until the next `openclaw` command; restart the Gateway after it.
 
-For local tarball targets on npm 12, the archive filename and every parent
-directory must be comma-free. See [Installer path requirements](/install/installer).
+OpenClaw-managed npm updates ignore npm's `min-release-age` (and older `before`) quarantine for the selected release. If the install fails, the updater retries once with `--omit=optional`.
 
-OpenClaw-managed npm update and plugin-update commands also clear npm's
-`min-release-age` supply-chain quarantine (or the older `before` config key)
-for the child npm process. That policy exists for general protection, but an
-explicit OpenClaw update means "install the selected release now."
+### Installed versions that need the manual procedure
+
+A newer target cannot repair the updater that is already running. Install the target once with the procedure above:
+
+| Installed version    | Symptom                                                                                                                                                                                                                       |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026.9.3             | The update stops after five minutes                                                                                                                                                                                           |
+| 2026.9.3, 2026.9.4   | `Installation recovery is unverified`, `Package rollback verification timed out`, or `retained package tree changed`                                                                                                          |
+| 2026.9.7, 2026.9.8   | `Package publication recovery permissions are unsafe` at `package-swap`. Keep the `.openclaw.package-activation-<key>.control` receipt. Permission changes, `openclaw doctor --fix`, and `openclaw update repair` do not help |
+| 2026.10.10–2026.11.2 | `spawnSync node ETIMEDOUT`, or `Could not determine whether backup files are SQLite databases` with `Invalid string length`                                                                                                   |
+
+For `spawnSync node ETIMEDOUT` on 2026.10.10 through 2026.11.2, first try warming the file cache. Add any workspace directories outside the state directory:
 
 ```bash
-pnpm add -g --allow-build=openclaw openclaw@latest
+find "${OPENCLAW_STATE_DIR:-$HOME/.openclaw}" -type f -exec head -c 16 {} + > /dev/null
+openclaw update
 ```
 
-If pnpm 11 installed OpenClaw 2026.7.1, run that manual command once. That
-release predates pnpm 11's isolated global-package layout, so its updater can
-mistake another npm installation for the running CLI. Later releases retain
-pnpm ownership and follow the replacement package root during updates. They
-also use the owning manager's reported global bin directory and stop before
-mutation when the available pnpm command reports another global root,
-or when the invoking package is orphaned or not the only active OpenClaw
-install there.
-
-pnpm 12 retains the `global/v11` layout; the layout number does not need to match
-the pnpm CLI major version.
-Staged pnpm updates isolate both the global project and its launchers. OpenClaw
-sets the staging bin through CLI configuration for pnpm 10/11 and child-process
-environment configuration for pnpm 12, then verifies both destinations before
-installation. A manager that still reports a live destination stops the update
-before activation.
-
-If OpenClaw shares a pnpm global install group with another package, the
-automatic updater stops before changing the group. Update the original
-comma-separated group manually so its sibling packages and build policy stay
-intact.
-
-```bash
-bun add -g --trust openclaw@latest
-```
-
-`--trust` allows OpenClaw's lifecycle scripts. The canonical `openclaw update`
-path applies the same OpenClaw-only Bun trust when it owns the install.
-On Windows, the staged updater rejects Bun installs before stopping the Gateway
-because it cannot relocate Bun's binary launchers. Run
-`bun add -g --trust openclaw@<resolved-target-version>` manually, then
-`openclaw gateway restart`; verify with `openclaw update status`.
+Removing regenerable directories such as `node_modules` from workspaces also helps, and is the only option for `Invalid string length` besides the manual procedure. For its backup step, use `openclaw backup create --no-include-workspace --verify` and preserve workspaces separately. If that also times out, stop the Gateway and other writers and take a verified filesystem or volume snapshot of the state, config, credentials, agent, and workspace directories. Do not copy only the main file of a live SQLite database.
 
 ### Package lifecycle and operator state
 
-Package lifecycle hooks validate the Node runtime and update only package-local
-artifacts: the installed `dist` tree and lifecycle markers. Plugin-registry and
-operator-state migration belong to Doctor, not package installation. Doctor also
-removes genuinely dangling global plugin-runtime links, but preserves shared and
-versioned runtime caches and valid links to them: other installs or profiles may
-still use them. `openclaw update` still runs Doctor after installing the candidate;
-after a manual package replacement, run `openclaw doctor --fix` before restarting
-the Gateway.
+Installing a package does not migrate state or plugins. `openclaw update` runs Doctor for you; after a manual install, run `openclaw doctor --fix` before you restart the Gateway. Doctor also updates official npm plugins to match the installed release, and keeps non-default tags and newer pins. It does not change third-party plugins. If a plugin is unavailable, restore registry access and rerun it.
 
-`OPENCLAW_DISABLE_BUNDLED_PLUGIN_POSTINSTALL=1` skips package-local postinstall
-cleanup, but still completes the lifecycle marker. It does not disable Doctor or
-Gateway startup migrations.
+`OPENCLAW_DISABLE_BUNDLED_PLUGIN_POSTINSTALL=1` skips package postinstall cleanup only. Doctor migrations stay enabled.
 
 <Warning>
-Older packages, including `2026.8.1`, can migrate the state database during
-installation even with that postinstall opt-out set. Back up before upgrading.
-To evaluate an affected package without changing a working Gateway, use a
-disposable environment with separate home, config, and state directories. A
-different npm prefix alone does not isolate operator state.
+Older packages, including `2026.8.1`, can migrate the state database during installation even with that variable set. Back up before upgrading. To try such a package safely, use a disposable environment with separate home, config, and state directories. A different npm prefix does not isolate state.
 </Warning>
+
+<a id="stuck-on-2026-9-3" />
+
+If the installed release still prints **Fix each drifted plugin** after `openclaw doctor --fix` (2026.9.5 and earlier), run its printed `openclaw plugins update` commands before you start the Gateway.
 
 ### Advanced npm install topics
 
 <AccordionGroup>
   <Accordion title="Read-only package tree">
-    After package lifecycle completion, OpenClaw treats packaged global installs as read-only at runtime, even when the global package directory is writable by the current user. Plugin package installs live in OpenClaw-owned npm/git roots under the user config directory, and Gateway startup does not mutate the OpenClaw package tree.
-
-    Some Linux npm setups install global packages under root-owned directories such as `/usr/lib/node_modules/openclaw`. OpenClaw supports that layout because plugin install/update commands write outside that global package directory.
+    OpenClaw does not write to its global package directory at runtime, so root-owned locations such as `/usr/lib/node_modules/openclaw` work. Plugins install under the user config directory.
 
   </Accordion>
   <Accordion title="Hardened systemd units">
-    Give OpenClaw write access to its config/state roots so explicit plugin installs, plugin updates, and doctor cleanup can persist their changes:
+    Give OpenClaw write access to its config and state roots, so plugin installs, updates, and Doctor can save changes:
 
     ```ini
     ReadWritePaths=/var/lib/openclaw /home/openclaw/.openclaw /tmp
@@ -314,6 +288,28 @@ different npm prefix alone does not isolate operator state.
 
   </Accordion>
   <Accordion title="Disk-space preflight">
-    Before package updates and explicit plugin installs, OpenClaw tries a best-effort disk-space check for the target volume. Low space produces a warning with the checked path, but does not block the update because filesystem quotas, snapshots, and network volumes can change after the check. The actual package-manager install and post-install verification remain authoritative.
+    | Check | When space is low |
+    | --- | --- |
+    | Package volume, before updates and plugin installs | Warns and continues |
+    | Candidate database copies (all databases, plus the largest, plus 64 MiB) | Refuses if no location has room |
+    | Pre-migration snapshot | Warns, skips it, and continues. **The previous version then cannot be restored after the migration** |
+    | Migration on the database volume (largest database plus 64 MiB) | Refuses and names how much to free |
+
+    A refusal lists the required and free bytes. An interactive update offers to remove old recovery copies ([details](/cli/update/how-updates-run)). `openclaw update status --json` lists database sizes. Builds and plugins can use more space later, so leave a margin.
+
+    For candidate copies, free the named volume or set `TMPDIR`, for example `TMPDIR="$HOME/.cache" openclaw update`. `TMPDIR`, `TMP`, and `TEMP` from your shell override the service's values. Changing `TMPDIR` does not help the other checks:
+
+    | Data | Location |
+    | --- | --- |
+    | Candidate copies, plugin captures, retained updater runtime | `TMPDIR` when set |
+    | SQLite inspection snapshots | `XDG_CACHE_HOME`, then `TMPDIR` during updates |
+    | Original-state captures | `<state-dir>.update-captures` |
+    | Doctor migration backups | Beside the database |
+    | Package candidates and rollback images | Beside the package-manager installation |
+    | Installed plugins | npm and git roots in the state directory |
+    | npm cache | npm's own location; move it with `npm_config_cache` |
+
+    Do not delete recovery journals or captures to free space. After a failed update, run the reported command or `openclaw update repair`.
+
   </Accordion>
 </AccordionGroup>

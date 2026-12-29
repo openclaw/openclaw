@@ -1,4 +1,5 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatOpenClawPathLookupCommand } from "../infra/openclaw-path-lookup.js";
 import { VERSION } from "../version.js";
 import { hashConfigRaw } from "./io.read-helpers.js";
 import {
@@ -8,21 +9,6 @@ import {
 } from "./io.state.js";
 import type { OpenClawConfig } from "./types.js";
 import { shouldWarnOnTouchedVersion } from "./version.js";
-
-export function warnOnConfigMiskeys(raw: unknown, logger: Pick<typeof console, "warn">): void {
-  if (!raw || typeof raw !== "object") {
-    return;
-  }
-  const gateway = (raw as Record<string, unknown>).gateway;
-  if (!gateway || typeof gateway !== "object") {
-    return;
-  }
-  if ("token" in (gateway as Record<string, unknown>)) {
-    logger.warn(
-      'Config uses "gateway.token". This key is ignored; use "gateway.auth.token" instead.',
-    );
-  }
-}
 
 export function logConfigWarningsOnce(params: {
   configPath: string;
@@ -40,12 +26,11 @@ export function logConfigWarningsOnce(params: {
     )
     .join("; ");
   const fingerprint = hashConfigRaw(details);
-  if (loggedConfigWarningFingerprints.get(params.configPath) === fingerprint) {
-    setBoundedConfigIoWarningEntry(loggedConfigWarningFingerprints, params.configPath, fingerprint);
-    return;
-  }
+  const repeated = loggedConfigWarningFingerprints.get(params.configPath) === fingerprint;
   setBoundedConfigIoWarningEntry(loggedConfigWarningFingerprints, params.configPath, fingerprint);
-  params.logger.warn(`Config warnings: ${details}`);
+  if (!repeated) {
+    params.logger.warn(`Config warnings: ${details}`);
+  }
 }
 
 export function warnIfConfigFromFuture(
@@ -62,7 +47,7 @@ export function warnIfConfigFromFuture(
   logger.warn(
     [
       `Your OpenClaw config was written by version ${touched}, but this command is running ${VERSION}.`,
-      "Check: `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`.",
+      `Check: \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`.`,
       "If unexpected, update PATH so `openclaw` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.",
     ].join("\n"),
   );

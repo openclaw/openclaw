@@ -1,198 +1,343 @@
-import type { AgentEventPayload } from "../../../infra/agent-events.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../../../process/gateway-work-admission.js";
+import {
+  type AgentEventPayload,
+  getAgentEventLifecycleGeneration,
+  isAgentEventLifecycleGenerationCurrent,
+  onAgentEvent,
+} from "../../../infra/agent-events.js";
+import {
+  buildProjectedAgentRunIndex,
+  getAgentRunContext,
+  resolveProjectedAgentRunProgressState,
+  type ProjectedAgentRunIndex,
+} from "../../../infra/agent-run-registry.js";
+import {
+  isGatewayRestartDraining,
+  runWithGatewayDetachedWorkContinuation,
+  runWithGatewayIndependentRootWorkContinuation,
+} from "../../../process/gateway-work-admission.js";
+import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
+import { sessionChanges } from "../../../sessions/session-row-changes.js";
+import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
-import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
+import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { watchdogWorkFor } from "./subagent-delivery-state.js";
 import {
-  SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
+import {
+  persistWatchdogDecision,
+  prepareSubagentTerminalObservation,
+} from "./subagent-registry-completion-runtime.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
+import {
+  getSubagentRunsForChildSession,
+  getSubagentRunsForRequesterSession,
+} from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import {
-  markSubagentRunPausedAfterYield,
-  preserveSubagentRunForRestart,
-} from "./subagent-registry-run-manager.js";
+  assertSubagentRegistryWriteSourceCurrent,
+  mutateSubagentRuns,
+} from "./subagent-registry-persistence.js";
+import {
+  hasRestartResumeCustody,
+  settleUnreachableYieldedSubagentRun,
+} from "./subagent-registry-sweep-settle.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
+import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
+import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 export function createSubagentRegistryListener(config: {
   runs: Map<string, SubagentRunRecord>;
   pendingLifecycle: ReturnType<typeof createPendingLifecycleScheduler>;
-  onAgentEvent: (listener: (event: AgentEventPayload) => void) => () => void;
-  persist: (...runIds: string[]) => void;
-  refreshFrozenResultFromSession: (sessionKey: string) => Promise<unknown>;
+  resumeRequesterSettleWake: (runId: string, entry: SubagentRunRecord) => void;
+  adoptPausedSubagentRunIntoSuccessor: (entry: SubagentRunRecord) => Promise<boolean>;
   completeSubagentRunWithRecovery: (
     params: SubagentCompletionRequest,
     source: string,
   ) => Promise<void>;
-  warn: (message: string, meta?: Record<string, unknown>) => void;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
 }) {
-  const {
-    runs,
-    pendingLifecycle,
-    onAgentEvent,
-    persist,
-    refreshFrozenResultFromSession,
-    completeSubagentRunWithRecovery,
-    warn,
-  } = config;
-  let listenerStarted = false;
+  const { runs, pendingLifecycle, completeSubagentRunWithRecovery } = config;
   let listenerStop: (() => void) | null = null;
 
   function ensureListener() {
-    if (listenerStarted) {
+    if (listenerStop) {
       return;
     }
-    listenerStarted = true;
-    listenerStop = onAgentEvent((evt) => {
-      void (async () => {
-        if (!evt || evt.stream !== "lifecycle") {
+    const isRunning = (child: SubagentRunRecord, index: ProjectedAgentRunIndex) =>
+      resolveProjectedAgentRunProgressState({
+        sessionKeys: [child.childSessionKey],
+        agentId: child.childAgentId,
+        index,
+      }) === "running";
+    const collectors = [...runs.values()].filter((child) => child.collect);
+    const runningCollectors = new WeakSet<object>();
+    if (collectors.length > 0) {
+      const index = buildProjectedAgentRunIndex();
+      for (const child of collectors) {
+        if (isRunning(child, index)) {
+          runningCollectors.add(getSubagentRunRuntimeKey(child));
+        }
+      }
+    }
+    const stopSession = sessionChanges.subscribe((evt) => {
+      if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
+        return;
+      }
+      const parents = new Map<string, { sessionKey: string; agentId: string }>();
+      let index: ProjectedAgentRunIndex | undefined;
+      for (const child of getSubagentRunsForChildSession(evt.sessionKey, evt.agentId)) {
+        if (
+          child.collect &&
+          child.swarmRequesterSessionKey &&
+          child.requesterAgentId &&
+          child.groupId
+        ) {
+          const running = isRunning(child, (index ??= buildProjectedAgentRunIndex()));
+          const runtimeKey = getSubagentRunRuntimeKey(child);
+          if (running === runningCollectors.has(runtimeKey)) {
+            continue;
+          }
+          if (running) {
+            runningCollectors.add(runtimeKey);
+          } else {
+            runningCollectors.delete(runtimeKey);
+          }
+          const target = {
+            sessionKey: child.swarmRequesterSessionKey,
+            agentId: child.requesterAgentId,
+          };
+          parents.set(JSON.stringify([target.sessionKey, target.agentId]), target);
+        }
+      }
+      for (const target of parents.values()) {
+        emitSessionLifecycleEvent({ ...target, reason: "subagent-status", scope: "runtime" });
+      }
+      void runWithGatewayIndependentRootWorkContinuation(async () => {
+        for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {
+          if (child.waitForMessage && isYieldedSubagentRun(child)) {
+            await settleUnreachableYieldedSubagentRun({
+              runId: child.runId,
+              entry: child,
+              complete: completeSubagentRunWithRecovery,
+              detachRequester: config.detachRequester,
+            });
+          }
+        }
+      }, "subagents:requester-settlement").catch((err: unknown) => {
+        subagentRegistryLog.warn("requester settlement handler failed", { err });
+      });
+    });
+    const stopAgent = onAgentEvent((evt) => {
+      if (evt.stream !== "lifecycle") {
+        return;
+      }
+      const entry = runs.get(evt.runId);
+      if (entry) {
+        void handleLifecycleEvent(evt, entry).catch((err: unknown) => {
+          subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
+        });
+      }
+    });
+
+    async function handleLifecycleEvent(evt: AgentEventPayload, original: SubagentRunRecord) {
+      const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
+      const watchdogStopped = run?.watchdogStopped === true;
+      // Capture before admission so emitter teardown cannot erase the event owner.
+      // A closing database rejects this handler through the same warning as a failed write.
+      const lifecycleGeneration = evt.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
+      const context = captureOpenClawStateWorkerContext();
+      return runWithGatewayDetachedWorkContinuation(async () => {
+        let entry = original;
+        const runId = entry.runId;
+        const isCurrent = () =>
+          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+          isSameSubagentRunOwner(runs.get(runId), entry);
+        if (!isCurrent()) {
           return;
         }
+        assertSubagentRegistryWriteSourceCurrent(context);
         const phase = evt.data?.phase;
-        const entry = runs.get(evt.runId);
-        if (!entry) {
-          if (phase === "end" && typeof evt.sessionKey === "string") {
-            const sessionKey = evt.sessionKey;
-            // A replacement generation can finish after its predecessor row is
-            // terminal. Keep capture + persistence inside the suspension fence.
-            await runWithGatewayIndependentRootWorkAdmission(async () => {
-              await refreshFrozenResultFromSession(sessionKey);
-            }, "subagents:result-refresh");
+        const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
+        const assertCurrent = () => {
+          assertSubagentRegistryWriteSourceCurrent(context);
+          if (!isCurrent()) {
+            throw new Error("Subagent lifecycle event lost its original run");
           }
-          return;
-        }
+        };
         if (phase === "start") {
-          pendingLifecycle.clear(evt.runId);
-          const startedAt =
-            typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
           if (startedAt) {
-            if (typeof entry.sessionStartedAt !== "number") {
-              entry.sessionStartedAt = startedAt;
-            }
-            entry.execution = { ...entry.execution, status: "running", startedAt };
-            persist(entry.runId);
+            await mutateSubagentRuns(
+              [runId],
+              (rows) => {
+                const current = rows.get(runId)!;
+                if (
+                  current.execution.status === "terminal" ||
+                  current.killIntent ||
+                  current.killReconciliation ||
+                  (shouldSuppressSubagentSessionEffects(current) &&
+                    resolveSubagentChildAuthority(current).status !== "legacy-unverified") ||
+                  (current.execution.status === "running" &&
+                    current.execution.startedAt === startedAt &&
+                    typeof current.sessionStartedAt === "number")
+                ) {
+                  return { value: undefined };
+                }
+                return {
+                  value: undefined,
+                  postimages: new Map([
+                    [
+                      runId,
+                      {
+                        ...current,
+                        sessionStartedAt: current.sessionStartedAt ?? startedAt,
+                        execution: { ...current.execution, status: "running" as const, startedAt },
+                      },
+                    ],
+                  ]),
+                };
+              },
+              { runs, context, assertCurrent },
+            );
           }
+          assertCurrent();
+          pendingLifecycle.clearPriorAttempt(runId);
           return;
         }
         if (phase !== "end" && phase !== "error") {
           return;
         }
-        const endedAt = typeof evt.data?.endedAt === "number" ? evt.data.endedAt : Date.now();
-        const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
-        const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data?.terminalReply);
-        // sessions_yield ends the turn by aborting the run signal, so a yielded
-        // terminal can also look aborted. An explicit yield is authoritative — pause,
-        // don't kill — else the tracking task settles `cancelled` with a false notice (#92448).
-        if (evt.data?.yielded === true) {
-          // Drop any grace timer from an earlier aborted/error terminal so it can't
-          // later fire and settle this now-paused run with a false notice.
-          pendingLifecycle.clear(evt.runId);
-          if (
-            markSubagentRunPausedAfterYield({
-              entry,
-              endedAt,
-              startedAt: startedAt ?? entry.execution.startedAt,
-            })
-          ) {
-            persist(entry.runId);
-          }
+        if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
           return;
         }
+        const observe = () =>
+          mutateSubagentRuns(
+            [runId],
+            (rows) => {
+              const current = rows.get(runId)!;
+              if (
+                watchdogStopped &&
+                current.completionTarget === "parent" &&
+                current.childSessionKey === evt.sessionKey &&
+                current.watchdogStopped !== true &&
+                (startedAt === undefined || current.execution.startedAt === startedAt)
+              ) {
+                const next = { ...current, watchdogStopped: true as const };
+                return { value: next, postimages: new Map([[runId, next]]) };
+              }
+              return { value: current };
+            },
+            { runs, context, assertCurrent },
+          );
+        let observed: SubagentRunRecord | undefined;
+        if (watchdogStopped) {
+          const work = watchdogWorkFor(entry);
+          const marker = persistWatchdogDecision({
+            runId,
+            runs,
+            context,
+            isCurrent,
+            write: observe,
+          });
+          work.marker = marker;
+          try {
+            observed = await marker;
+          } finally {
+            if (work.marker === marker) {
+              work.marker = undefined;
+            }
+          }
+        } else {
+          observed = await observe();
+        }
+        if (!observed) {
+          return;
+        }
+        if (
+          startedAt !== undefined &&
+          observed.execution.startedAt !== undefined &&
+          observed.execution.startedAt !== startedAt
+        ) {
+          return;
+        }
+        entry = observed;
+        const endedAt = typeof evt.data?.endedAt === "number" ? evt.data.endedAt : Date.now();
+        const terminalReply = normalizeAgentRunTerminalReplySnapshot(evt.data?.terminalReply);
         const terminalOutcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
           phase,
           data: evt.data,
           startedAt,
           endedAt,
         });
-        if (preserveSubagentRunForRestart({ entry, terminal: terminalOutcome, persist })) {
-          pendingLifecycle.clear(evt.runId);
+        const completion = await prepareSubagentTerminalObservation({
+          entry,
+          terminal: terminalOutcome,
+          yielded:
+            evt.data?.yielded === true &&
+            (!entry.collect ||
+              (terminalOutcome.status !== "timeout" && terminalOutcome.reason !== "blocked")),
+          terminalReply,
+          runs,
+          context,
+          assertCurrent,
+          clearPending: () => pendingLifecycle.clear(runId),
+          adoptPaused: config.adoptPausedSubagentRunIntoSuccessor,
+          resumePaused: (paused) => config.resumeRequesterSettleWake(paused.runId, paused),
+        });
+        if (!completion) {
           return;
         }
-        const classification = classifySubagentTerminalOutcome(terminalOutcome);
+        assertCurrent();
+        const pendingTerminal = {
+          runId,
+          expectedEntry: completion.expectedEntry,
+          endedAt,
+          startedAt,
+          terminalReply,
+        };
         if (
-          classification === "cancellation" &&
+          completion.reason === SUBAGENT_ENDED_REASON_KILLED &&
           evt.data?.aborted === true &&
           evt.data.stopReason === undefined &&
           evt.data.status === undefined &&
           evt.data.timeoutPhase === undefined
         ) {
-          pendingLifecycle.scheduleCancellation({
-            runId: evt.runId,
-            endedAt,
-            startedAt,
-            terminalReply,
-          });
+          pendingLifecycle.scheduleCancellation(pendingTerminal);
           return;
         }
-        if (classification === "timeout") {
-          pendingLifecycle.scheduleTimeout({
-            runId: evt.runId,
-            endedAt,
-            startedAt,
-            terminalReply,
-          });
+        if (completion.outcome.status === "timeout") {
+          pendingLifecycle.scheduleTimeout(pendingTerminal);
           return;
         }
-        if (phase === "error" && classification === "failure") {
+        if (phase === "error" && completion.reason === SUBAGENT_ENDED_REASON_ERROR) {
           pendingLifecycle.scheduleError({
-            runId: evt.runId,
-            endedAt,
-            startedAt,
-            terminalReply,
+            ...pendingTerminal,
             error: terminalOutcome.error,
           });
           return;
         }
-        if (classification !== "success") {
-          const cancelled = classification === "cancellation";
-          pendingLifecycle.clear(evt.runId);
-          await completeSubagentRunWithRecovery(
-            {
-              runId: evt.runId,
-              endedAt,
-              outcome: {
-                status: "error" as const,
-                error: cancelled ? "subagent run terminated" : terminalOutcome.error,
-              },
-              reason: cancelled ? SUBAGENT_ENDED_REASON_KILLED : SUBAGENT_ENDED_REASON_ERROR,
-              sendFarewell: true,
-              accountId: entry.requesterOrigin?.accountId,
-              triggerCleanup: true,
-              startedAt,
-              terminalReply,
-            },
-            cancelled ? "lifecycle-killed-event" : `lifecycle-${terminalOutcome.reason}-event`,
-          );
-          return;
-        }
-        pendingLifecycle.clear(evt.runId);
-        const completionParams = {
-          runId: evt.runId,
-          endedAt,
-          outcome: { status: "ok" as const },
-          reason: SUBAGENT_ENDED_REASON_COMPLETE,
-          sendFarewell: true,
-          accountId: entry.requesterOrigin?.accountId,
-          triggerCleanup: true,
-          startedAt,
-          terminalReply,
-        };
-        await completeSubagentRunWithRecovery(completionParams, "lifecycle-ok-event");
-      })().catch((err: unknown) => {
-        warn("lifecycle event handler failed", { err, runId: evt.runId });
-      });
-    });
+        pendingLifecycle.clear(runId);
+        await completeSubagentRunWithRecovery(
+          completion,
+          `lifecycle-${terminalOutcome.reason}-event`,
+        );
+      }, "subagents:lifecycle-event");
+    }
+
+    listenerStop = () => {
+      stopAgent();
+      stopSession();
+    };
   }
 
   return {
     ensure: ensureListener,
     reset: () => {
-      if (listenerStop) {
-        listenerStop();
-        listenerStop = null;
-      }
-      listenerStarted = false;
+      listenerStop?.();
+      listenerStop = null;
     },
   };
 }

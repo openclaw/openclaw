@@ -3,13 +3,9 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import {
-  CallToolRequestSchema,
-  CallToolResultSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/core";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { Server, type CallToolResult } from "@modelcontextprotocol/server";
 import { Value } from "typebox/value";
 import { readJsonBodyWithLimit } from "../infra/http-body.js";
 import {
@@ -26,7 +22,6 @@ import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { materializeSkillResources } from "../skills/runtime/resources.js";
 
-/** The local MCP endpoint is a transport proxy only; no library, profile, or admin access. */
 export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCommandIo) {
   const frames = io.frames;
   if (!frames) {
@@ -34,7 +29,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
   }
   const initialized = createDeferredCore<NodeClaudeSkillInit>();
   void initialized.promise.catch(() => {});
-  const pending = new Map<string, ReturnType<typeof createDeferredCore<unknown>>>();
+  const pending = new Map<string, ReturnType<typeof createDeferredCore<CallToolResult>>>();
   let receivedInit = false;
   let closed = false;
   let artifacts: Awaited<ReturnType<typeof materializeSkillResources>> | undefined;
@@ -99,8 +94,14 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
       if (!call) {
         throw new Error("Claude Workshop response has no pending caller.");
       }
-      pending.delete(value.id);
-      call.resolve(CallToolResultSchema.parse(value.result));
+      try {
+        call.resolve(CallToolResultSchema.parse(value.result));
+      } catch (error) {
+        call.reject(error);
+        throw error;
+      } finally {
+        pending.delete(value.id);
+      }
     });
     const init = await initialized.promise;
     assertCurrent();
@@ -108,15 +109,11 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
       artifacts = await materializeSkillResources(init.resources, assertCurrent);
       assertCurrent();
     }
-    // Claude's native Read permission covers the project plus --add-dir roots.
-    // Expose only verified resources, never the separate MCP configuration file.
     const argv: string[] = artifacts ? ["--add-dir", artifacts.directory] : [];
     const workshop = init.workshop;
     if (workshop) {
       directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-node-claude-skills-"));
       assertCurrent();
-      // An unguessable local route prevents unrelated browser traffic; the
-      // Gateway's exact pending invocation remains the privileged effect owner.
       const route = `/mcp/${randomUUID()}`;
       server = http.createServer((req, res) => {
         void (async () => {
@@ -133,7 +130,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
             { name: "openclaw-node-skills", version: "1" },
             { capabilities: { tools: {} } },
           );
-          const transport = new StreamableHTTPServerTransport({
+          const transport = new NodeStreamableHTTPServerTransport({
             sessionIdGenerator: undefined,
             enableJsonResponse: true,
           });
@@ -142,25 +139,25 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
             mcpServers.delete(mcp);
             void mcp.close().catch(revoke);
           });
-          mcp.setRequestHandler(ListToolsRequestSchema, async () => {
+          mcp.setRequestHandler("tools/list", async () => {
             assertCurrent();
             return {
               tools: [
                 {
-                  name: "skill_workshop",
+                  name: "skill_library",
                   description: workshop.description,
                   inputSchema: { ...workshop.inputSchema, type: "object" as const },
                 },
               ],
             };
           });
-          mcp.setRequestHandler(CallToolRequestSchema, async (request) => {
+          mcp.setRequestHandler("tools/call", async (request) => {
             assertCurrent();
-            if (request.params.name !== "skill_workshop" || pending.size >= 8) {
-              throw new Error("Only this turn's Skill Workshop is available.");
+            if (request.params.name !== "skill_library" || pending.size >= 8) {
+              throw new Error("Only this turn's Skill Library is available.");
             }
             const id = randomUUID();
-            const call = createDeferredCore<unknown>();
+            const call = createDeferredCore<CallToolResult>();
             void call.promise.catch(() => {});
             pending.set(id, call);
             try {
@@ -172,7 +169,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
               );
               const result = await call.promise;
               assertCurrent();
-              return CallToolResultSchema.parse(result);
+              return result;
             } finally {
               pending.delete(id);
             }
@@ -220,9 +217,7 @@ export async function prepareNodeClaudeSkillSession(io: OpenClawPluginNodeHostCo
         { mode: 0o600, flag: "wx" },
       );
       assertCurrent();
-      // Only this host-controlled tool may skip Claude's prompt. Native tools
-      // retain the node's existing execution and permission policy.
-      argv.push("--mcp-config", configPath, "--allowedTools", "mcp__openclaw__skill_workshop");
+      argv.push("--mcp-config", configPath, "--allowedTools", "mcp__openclaw__skill_library");
     }
     return {
       argv,

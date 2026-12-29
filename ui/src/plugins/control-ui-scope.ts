@@ -1,22 +1,34 @@
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
+import { listen } from "../lib/reactive/listener.ts";
 
-/** A mounted view cannot retain host calls or listeners after its own lifetime ends. */
-export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): ControlUiHost {
+export type PluginViewNavigation = {
+  sessionKey: string;
+  openPage: ControlUiHost["navigation"]["openPage"];
+  openPanel: ControlUiHost["ui"]["openPanel"];
+};
+
+export function scopeControlUiHost(
+  host: ControlUiHost,
+  signal: AbortSignal,
+  isCurrent?: () => boolean,
+  navigation?: PluginViewNavigation,
+): ControlUiHost {
+  const active = () => !signal.aborted && !host.signal.aborted && (isCurrent?.() ?? true);
   const check = () => {
-    if (signal.aborted || host.signal.aborted) {
+    if (!active()) {
       throw new Error("This plugin UI view has ended.");
     }
   };
   const bindCallback =
     <Args extends unknown[]>(listener: (...args: Args) => void) =>
     (...args: Args) => {
-      if (!signal.aborted && !host.signal.aborted) {
+      if (active()) {
         listener(...args);
       }
     };
   const disposers = new Set<() => void>();
   const keep = (dispose: () => void) => {
-    if (signal.aborted || host.signal.aborted) {
+    if (!active()) {
       dispose();
       check();
     }
@@ -35,7 +47,8 @@ export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): Co
           return next;
         })
       : result;
-  signal.addEventListener(
+  listen(
+    signal,
     "abort",
     () => {
       for (const dispose of disposers) {
@@ -52,6 +65,7 @@ export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): Co
   const services = <T extends object>(
     source: T,
     callbackArguments: Readonly<Partial<Record<PropertyKey, number>>> = {},
+    overrides?: Partial<T>,
     disposeHandle?: () => void,
   ): T =>
     new Proxy(source, {
@@ -60,13 +74,13 @@ export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): Co
           return disposeHandle;
         }
         check();
-        const value = Reflect.get(target, property, receiver) as unknown;
+        const service = overrides && Object.hasOwn(overrides, property) ? overrides : target;
+        const value = Reflect.get(service, property, receiver) as unknown;
         if (typeof value !== "function") {
           return value;
         }
         return (...args: unknown[]) => {
           check();
-          // An initial callback can retire the view before we retain its disposer.
           const callbackIndex = callbackArguments[property];
           if (callbackIndex !== undefined) {
             const callback = args[callbackIndex];
@@ -88,7 +102,7 @@ export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): Co
           ) {
             const dispose = result.dispose;
             const stop = keep(() => dispose.call(result));
-            return services(result, {}, stop);
+            return services(result, {}, undefined, stop);
           }
           return checkCompletion(result);
         };
@@ -105,6 +119,11 @@ export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): Co
       check();
       return host.locale;
     },
+    get recoveryStorage() {
+      check();
+      const storage = host.recoveryStorage;
+      return storage ? services(storage) : storage;
+    },
     request: async <T>(method: string, params?: Record<string, unknown>): Promise<T> => {
       check();
       const result = await host.request<T>(method, params);
@@ -119,10 +138,15 @@ export function scopeControlUiHost(host: ControlUiHost, signal: AbortSignal): Co
       check();
       return keep(host.subscribe(bindCallback(listener)));
     },
-    sessions: services(host.sessions, { observe: 1 }),
+    sessions: services(
+      host.sessions,
+      { observe: 1 },
+      navigation && { selectedKey: navigation.sessionKey },
+    ),
     agents: services(host.agents),
-    navigation: services(host.navigation),
-    ui: services(host.ui),
+    navigation: services(host.navigation, {}, navigation && { openPage: navigation.openPage }),
+    dock: host.dock ? services(host.dock) : undefined,
+    ui: services(host.ui, {}, navigation && { openPanel: navigation.openPanel }),
     components: services(host.components),
   };
 }

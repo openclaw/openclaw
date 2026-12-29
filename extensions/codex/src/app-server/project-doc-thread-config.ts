@@ -17,9 +17,6 @@ export function buildCodexProjectDocThreadConfig(
 function resolveCodexNativeProjectDocMaxBytes(
   effectiveNativeConfig?: CodexConfigReadResponse,
 ): number | undefined {
-  // config/read materializes Codex's built-in 32 KiB default in `config`, but
-  // deliberately omits packaged defaults from `origins`. Only an origin proves
-  // that an operator or administrator actually authored this setting.
   if (effectiveNativeConfig?.origins?.project_doc_max_bytes === undefined) {
     return undefined;
   }

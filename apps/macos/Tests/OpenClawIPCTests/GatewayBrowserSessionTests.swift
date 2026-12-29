@@ -119,6 +119,7 @@ private final class BrowserSessionWebSocketRecorder: WebSocketSessioning, @unche
     }
 }
 
+@Suite(.testWaitLimit)
 struct GatewayConnectionBrowserSessionTests {
     @Test(arguments: [false, true])
     func `browser credential replacement retires route and preserves subscribed observers`(
@@ -126,7 +127,8 @@ struct GatewayConnectionBrowserSessionTests {
     {
         let url = try #require(URL(string: "wss://gateway.example.test/team/"))
         let original = try gatewayBrowserSessionFixture(token: "first-browser-session")
-        let replacement = try gatewayBrowserSessionFixture(token: "second-browser-session")
+        let replacement = try gatewayBrowserSessionFixture(
+            token: "second-browser-session", expiresAt: original.expiresAt.addingTimeInterval(86400))
         let source = GatewayConnectionEndpointSource(endpoint: .init(
             config: (url, "stale-owner-token", "stale-owner-password"),
             routeAuthority: 1,
@@ -150,17 +152,20 @@ struct GatewayConnectionBrowserSessionTests {
                 browserSession: replacement))
             #expect(await connection.isCurrentServerLease(oldLease) == false)
             _ = try await connection.request(method: "health", params: nil)
-            let successor = try await AsyncTimeout.withTimeout(
-                seconds: 2, onTimeout: { URLError(.timedOut) }, operation: {
-                    for await delivery in subscription {
-                        if case .snapshot = delivery.push, delivery.isCurrent {
-                            return delivery.serverLease
-                        }
-                    }
-                    throw CancellationError()
-                })
+            var successorLease: GatewayConnection.ServerLease?
+            for await delivery in subscription {
+                if case .snapshot = delivery.push, delivery.isCurrent {
+                    successorLease = delivery.serverLease
+                    break
+                }
+            }
+            guard let successor = successorLease, !Task.isCancelled else {
+                Issue.record("Still waiting for replacement browser session")
+                throw CancellationError()
+            }
             #expect(successor != oldLease)
             #expect(successor.route.browserSession == replacement)
+            #expect(successor.route.browserSession?.expiresAt == replacement.expiresAt)
             #expect(recorder.requests.value.map { $0.value(forHTTPHeaderField: "CF-Access-Token") } == [
                 "first-browser-session", "second-browser-session",
             ])
@@ -206,13 +211,17 @@ struct GatewayConnectionBrowserSessionTests {
             let lease = try #require(await connection.captureServerLease())
             #expect(await connection.isCurrentServerLease(lease))
             let sentBeforeExpiry = recorder.sentMessageCount.value
-            let retirement = try await AsyncTimeout.withTimeout(
-                seconds: 20, onTimeout: { URLError(.timedOut) }, operation: {
-                    for await delivery in subscription {
-                        if case .disconnected = delivery.event { return delivery }
-                    }
-                    throw CancellationError()
-                })
+            var retiredDelivery: GatewayConnection.PushDelivery?
+            for await delivery in subscription {
+                if case .disconnected = delivery.event {
+                    retiredDelivery = delivery
+                    break
+                }
+            }
+            guard let retirement = retiredDelivery, !Task.isCancelled else {
+                Issue.record("Still waiting for expired browser session retirement")
+                throw CancellationError()
+            }
             #expect(retirement.serverLease == lease)
             guard case let .disconnected(reason) = retirement.event else {
                 throw CancellationError()
@@ -233,8 +242,144 @@ struct GatewayConnectionBrowserSessionTests {
     }
 }
 
-@Suite(.serialized)
+@Suite(.serialized, .gatewayTLSStoreIsolated, .testWaitLimit)
 struct MacGatewayBrowserSessionStoreTests {
+    @Test @MainActor
+    func `accepts a delayed Dashboard handshake`() async throws {
+        try await self.withIsolatedStore { store in
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], helloDelay: .seconds(12))
+            defer { server.stop() }
+            server.acceptedOperatorScopes = ["operator.read"]
+            server.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
+            let profile = try await GatewayBrowserSignInCoordinator.connect(
+                name: "Studio",
+                address: server.url().absoluteString,
+                token: "owner",
+                password: "",
+                progress: GatewayBrowserSignInProgress())
+            #expect(try await store.endpoint(profileID: profile.id).config.token == "owner")
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test @MainActor
+    func `personal reconnect does not request shared sign-in`() async throws {
+        try await self.withIsolatedStore { store in
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+                message: "token missing", detailCode: "AUTH_TOKEN_MISSING", requestId: "personal")
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], connectFailures: [0: failure])
+            defer { server.stop() }
+            let profile = try await store.saveConnection(
+                name: "Serve", token: "owner", password: nil, attempt: store.beginBrowserSignIn(url: server.url()))
+            try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: true)
+            await #expect {
+                try await GatewayBrowserSignInCoordinator.connect(
+                    name: "Serve",
+                    address: profile.url.absoluteString,
+                    token: "",
+                    password: "",
+                    progress: GatewayBrowserSignInProgress())
+            } throws: { error in
+                guard case let MacGatewayProfileError.connectionFailed(reason) = error else { return false }
+                return reason.contains("Tailscale")
+            }
+            let auth = try #require(server.capturedAuth(at: 0))
+            #expect(auth.token == nil)
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test @MainActor
+    func `explicit reconnect retries a previously rejected saved password`() async throws {
+        try await self.withIsolatedStore { store in
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+                message: "password mismatch", detailCode: "AUTH_PASSWORD_MISMATCH", requestId: "retry")
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], connectFailures: [0: failure])
+            defer { server.stop() }
+            server.acceptedOperatorScopes = ["operator.read"]
+            server.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
+            let profile = try await store.saveConnection(
+                name: "Saved", token: nil, password: "original", attempt: store.beginBrowserSignIn(url: server.url()))
+            let dashboard = await MacGatewayConnectionFleet.shared.connection(profileID: profile.id)
+            await #expect(throws: GatewayConnectAuthError.self) { try await dashboard.acquireServerLease() }
+            _ = try await GatewayBrowserSignInCoordinator.connect(
+                name: "Saved",
+                address: profile.url.absoluteString,
+                token: "",
+                password: "",
+                progress: GatewayBrowserSignInProgress())
+            #expect(await dashboard.authSource() == .password)
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test(arguments: ["", "replacement"])
+    @MainActor
+    func `paired device retry applies only to a saved sign-in`(_ token: String) async throws {
+        try await self.withIsolatedStore { store in
+            let failure = NativeGatewayWebSocketFixture.ConnectFailure(
+                message: "token mismatch",
+                detailCode: "AUTH_TOKEN_MISMATCH",
+                requestId: "retry",
+                canRetryWithDeviceToken: true)
+            let server = try await NativeGatewayWebSocketFixture.start(
+                issuedDeviceTokens: [], connectFailures: [0: failure])
+            defer { server.stop() }
+            server.acceptedOperatorScopes = ["operator.read"]
+            server.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
+            let profile = try await store.saveConnection(
+                name: "Saved", token: "original", password: nil, attempt: store.beginBrowserSignIn(url: server.url()))
+            _ = DeviceAuthStore.storeToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId,
+                role: "operator",
+                token: "paired",
+                scopes: GatewayChannelActor.defaultOperatorConnectScopes,
+                gatewayID: profile.id)
+            do {
+                _ = try await GatewayBrowserSignInCoordinator.connect(
+                    name: "Saved",
+                    address: profile.url.absoluteString,
+                    token: token,
+                    password: "",
+                    progress: GatewayBrowserSignInProgress())
+                #expect(token.isEmpty)
+                #expect(server.capturedAuth(at: 1)?.deviceToken == "paired")
+                let dashboard = await MacGatewayConnectionFleet.shared.connection(profileID: profile.id)
+                #expect(await dashboard.authSource() == .deviceToken)
+            } catch MacGatewayProfileError.signInRequired {
+                #expect(!token.isEmpty)
+            }
+            #expect(try await store.endpoint(profileID: profile.id).config.token == "original")
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
+    @Test @MainActor
+    func `cancelled admission leaves an existing sign in current`() async throws {
+        try await self.withIsolatedStore { store in
+            let url = try #require(URL(string: "wss://cancelled-admission-\(UUID().uuidString).example.test/"))
+            let current = try await store.beginBrowserSignIn(url: url)
+            let gate = GatewayConnectionSuspensionGate()
+            let pending = Task {
+                await gate.suspend()
+                return try await store.beginBrowserSignIn(url: url)
+            }
+            await gate.waitUntilStarted()
+            pending.cancel()
+            await gate.open()
+            var admitted: MacGatewayProfileStore.BrowserSignInAttempt?
+            var cancelled = false
+            do { admitted = try await pending.value } catch { cancelled = error is CancellationError }
+            #expect(cancelled)
+            #expect(current.isCurrent)
+            if let admitted { await store.cancelBrowserSignIn(admitted) }
+            await store.cancelBrowserSignIn(current)
+        }
+    }
+
     @Test @MainActor
     func `failed same-account renewal refreshes the surviving browser credentials`() async throws {
         try await self.withIsolatedStore { store in
@@ -248,11 +393,13 @@ struct MacGatewayBrowserSessionStoreTests {
             let oldLease = browser.lease(for: original)
             try await oldLease.prepare(for: original.origin, in: WKUserContentController())
             let refreshes = LockIsolated(0)
+            let refreshed = AsyncTestSignal()
             let observation = NotificationCenter.default.addObserver(
                 forName: MacGatewayProfileStore.didChangeNotification, object: nil, queue: .main)
             { notification in
                 if notification.userInfo?[MacGatewayProfileStore.changedProfileIDKey] as? String == profile.id {
                     refreshes.withValue { $0 += 1 }
+                    refreshed.notify()
                 }
             }
             defer { NotificationCenter.default.removeObserver(observation) }
@@ -270,12 +417,9 @@ struct MacGatewayBrowserSessionStoreTests {
                         try await store.saveBrowserSession(name: "Failed", session: replacement, attempt: attempt)
                     }
                 }
-                let deadline = ContinuousClock.now + .seconds(2)
-                while refreshes.value == 0, ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
+                try await refreshed.wait("surviving browser credentials") { refreshes.value > 0 }
                 #expect(refreshes.value == 1)
-                #expect(!oldLease.isCurrent)
+                #expect(oldLease.isCurrent)
                 let surviving = try #require(await store.endpoint(profileID: profile.id).browserSession)
                 #expect(surviving == original)
                 try await browser.lease(for: surviving).prepare(for: surviving.origin, in: WKUserContentController())
@@ -377,6 +521,37 @@ struct MacGatewayBrowserSessionStoreTests {
                 result = .failure(error)
             }
             await connection.shutdown()
+            try await store.remove(profileID: profile.id)
+            try result.get()
+        }
+    }
+
+    @Test @MainActor
+    func `automatic renewal rejects another account before any side effect`() async throws {
+        try await self.withIsolatedStore { store in
+            let host = "renewal-account-\(UUID().uuidString.lowercased()).example.test"
+            let url = try #require(URL(string: "wss://\(host)/"))
+            let accountA = try gatewayBrowserSessionFixture(origin: "https://\(host)/", subject: "account-a")
+            let accountB = try gatewayBrowserSessionFixture(origin: "https://\(host)/", subject: "account-b")
+            let initial = try await store.beginBrowserSignIn(url: url)
+            let profile = try await store.saveBrowserSession(name: "Saved", session: accountA, attempt: initial)
+            let result: Result<Void, Error>
+            do {
+                let binding = try await MacGatewayConnectionFleet.shared.binding(profileID: profile.id)
+                let attempt = try await store.beginBrowserSignIn(url: url)
+                await #expect(throws: GatewayBrowserSessionError.superseded) {
+                    try await store.saveBrowserSession(
+                        name: "Saved", session: accountB, attempt: attempt, renewingOnly: true)
+                }
+                await store.cancelBrowserSignIn(attempt)
+                #expect(try await store.endpoint(profileID: profile.id).browserSession == accountA)
+                let current = try await MacGatewayConnectionFleet.shared.binding(profileID: profile.id)
+                #expect(current.connection === binding.connection)
+                #expect(current.chatStoreID == binding.chatStoreID)
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
             try await store.remove(profileID: profile.id)
             try result.get()
         }
@@ -542,6 +717,45 @@ struct MacGatewayBrowserSessionStoreTests {
         }
     }
 
+    @Test @MainActor
+    func `tailscale sign-in stops sending the saved secret and survives credential updates`() async throws {
+        try await self.withIsolatedStore { store in
+            let url = try #require(URL(string: "wss://serve-\(UUID().uuidString.lowercased()).tail1.ts.net"))
+            let profile = try await store.saveConnection(
+                name: "Serve", token: "owner", password: nil, attempt: store.beginBrowserSignIn(url: url))
+            // Off is the absent key: the row older apps write and read.
+            let offRow = try JSONEncoder().encode(MacGatewayProfileStore.Credentials(token: "owner"))
+            let encoded = try #require(String(data: offRow, encoding: .utf8))
+            #expect(!encoded.contains("personalTailscaleAuthentication"))
+            try #require(GatewayTLSStoreFixture.current != nil)
+            let fingerprint = String(repeating: "a", count: 64)
+            GatewayTLSStore.saveFingerprint(fingerprint, stableID: "profile:\(profile.id)")
+            let direct = try await store.endpoint(profileID: profile.id)
+            #expect(direct.config.token == "owner")
+            #expect(direct.tls?.params.expectedFingerprint == fingerprint)
+
+            try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: true)
+            let personal = try await store.endpoint(profileID: profile.id)
+            #expect(personal.config.token == nil)
+            #expect(personal.config.password == nil)
+            // The paired device grant stays available to the operator connection and Dashboard.
+            #expect(personal.deviceAuthGatewayID == profile.id)
+            // Reconnect with a new secret does not own the sign-in choice.
+            _ = try await GatewayBrowserSignInCoordinator.connect(
+                name: "Serve",
+                address: url.absoluteString,
+                token: "rotated",
+                password: "",
+                progress: GatewayBrowserSignInProgress(),
+                verifyConnection: false)
+            #expect(try await store.endpoint(profileID: profile.id).config.token == nil)
+
+            try await store.setPersonalTailscaleAuthentication(profileID: profile.id, enabled: false)
+            #expect(try await store.endpoint(profileID: profile.id).config.token == "rotated")
+            try await store.remove(profileID: profile.id)
+        }
+    }
+
     @Test(arguments: ["cancelled", "superseded", "edited", "removed"])
     @MainActor
     func `late sign-in and direct discovery cannot resurrect changed profiles`(_ mutation: String) async throws {
@@ -556,6 +770,9 @@ struct MacGatewayBrowserSessionStoreTests {
                 password: nil,
                 attempt: initial)
             let attempt = try await store.beginBrowserSignIn(url: url)
+            let browserAction = GatewayBrowserHandoff(url: session.origin) { attempt.isCurrent }
+            var launches = 0
+            try browserAction.perform { _ in launches += 1 }
             let result: Result<Void, Error>
             do {
                 switch mutation {
@@ -572,6 +789,11 @@ struct MacGatewayBrowserSessionStoreTests {
                         attempt: edit)
                 default: try await store.remove(profileID: profile.id)
                 }
+                #expect(!browserAction.isAvailable)
+                #expect(throws: CancellationError.self) {
+                    try browserAction.perform { _ in launches += 1 }
+                }
+                #expect(launches == 1)
                 await #expect(throws: GatewayBrowserSessionError.superseded) {
                     try await store.saveBrowserSession(name: "Late", session: session, attempt: attempt)
                 }

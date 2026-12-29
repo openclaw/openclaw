@@ -6,88 +6,52 @@ read_when:
 title: "Session Dashboards"
 ---
 
-Every thread in the Control UI can own a **dashboard** — a grid of live widgets
-your agent builds for you. Choose **Dashboard** in the side panel to open the
-current task's board, even before it has widgets. This leaves your chat draft
-unchanged. When its first widget is pinned, the dashboard opens beside the
-conversation in a resizable side panel, unless you have already chosen a layout
-for that task. Use the task toolbar's **Swap** button to exchange the dashboard and
-chat, or its **Layout** menu to move the side panel left, right, or below the
-main area. Later widget updates leave your current panel layout unchanged.
-Closing and reopening the panel does not restart loaded widgets or discard their
-unsaved input. Reloading the page starts fresh widget views.
+Every thread in the Control UI can have a **dashboard**: a grid of live widgets
+that your agent builds for you. There is nothing to set up.
 
-There is nothing to set up and no separate app to configure: dashboards are a
-core feature, owned by the thread, stored with the agent, and they survive
-`/new` and `/reset` (the conversation context clears; the board stays).
+Choose **Dashboard** in the side panel to open the current thread's board. The
+first pinned widget also opens it, unless a plugin pinned its own full-page
+board. The board survives `/new` and `/reset`.
+
+On iPhone, tap the chat title and choose **Dashboard**. A plugin panel can make
+this shortcut available before you pin a widget if the Gateway advertises
+`control-ui-dashboard-panels`. With older Gateways or a custom Control UI,
+the shortcut still opens saved boards. On Android,
+open **Chat actions → Dashboard**, then use **+** to choose a panel.
 
 ## Find your dashboards
 
-Open `/dashboards` to browse dashboard-enabled threads as a card gallery. Search
-by thread or author, filter by author, and sort by recent activity or title.
-Select a card to open its owning task with the dashboard as the focused main
-view. Choose **Restore split** to bring the side panel alongside it. An open
-Dashboards page updates as threads are renamed, archived, or deleted, including
-after a Gateway reconnect.
-If a refresh fails, the page keeps the last loaded dashboards visible with a
-stale-data warning. Choose **Retry** to load the list again.
+Open `/dashboards` to browse threads that have dashboards. Search by thread or
+author, filter by author, and sort by recent activity or title. Select a card to
+open its thread. If the list fails to refresh, choose **Retry**.
 
-The dashboard and its server-side thread preference follow you when you connect
-to the same Gateway from another device. The active dashboard tab and task
-layout remain per-device UI state. The browser retains layout and tab preferences
-for up to 500 sessions, keeping the most recently changed entries when it reaches
-that limit. Ordinary task revisits restore the browser's saved arrangement for
-that task; opening a gallery card explicitly focuses the dashboard. Increasing
-the limit does not recover preferences already evicted by an older version.
-
-The browser keeps the three most recently visited tasks in each pane loaded,
-including their dashboard widgets, while you switch tasks or visit Settings.
-Returning to a retained task preserves widget interactions and reading position;
-changed content refreshes in place. Older tasks may reload when reopened. A browser
-reload or a change of Gateway or signed-in user clears these retained views.
+You see the same boards on every device that connects to the Gateway. Your layout
+choices stay in the browser.
 
 ## Arrange your task
 
-The main area and side panel can show either the dashboard or chat. Browser,
-Terminal, Files, and Review use the same layout controls:
+| Control                                                   | Effect                                                                 |
+| --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| **Swap** (task toolbar)                                   | Exchange the main view and the active side-panel tab.                  |
+| **Layout** (task toolbar)                                 | Move the side panel left, right, or below. Drag the divider to resize. |
+| **Focus** (task toolbar)                                  | Give the main view the full area.                                      |
+| **Expand** (beside **×**), or click the **Dashboard** tab | Give the side-panel tab the full area.                                 |
+| **Restore split**                                         | Return to the earlier layout.                                          |
 
-- **Swap** in the task toolbar exchanges the main view and active side-panel
-  tab. Its tooltip names both views, for example **Swap Chat and Dashboard**.
-  The previous main view becomes the active side-panel tab; other tabs stay
-  available.
-- **Layout** in the task toolbar moves the side panel left, right, or below the
-  main area. Drag the divider to resize it. Narrow panes use a bottom panel
-  until there is room for a side-by-side layout again.
-- Click the **Dashboard** side-panel tab to expand the dashboard to the full
-  task area in one step, even when another tab is selected. Click it again to
-  restore the split. Arrow-key tab navigation only selects the tab; Enter or
-  Space expands or restores Dashboard. Other tabs keep their normal selection
-  behavior.
-- **Expand** beside the side panel’s close **×** expands its active tab. The
-  same control becomes **Restore split** and stays beside **×** while expanded.
-  Restoring returns the original main view, panel placement, and size without
-  swapping chat and dashboard. Closing the expanded panel returns to the main
-  view instead.
-- **Focus** in the task toolbar gives the main view the full task area.
-  **Restore split** brings back the side panel with its previous placement and
-  size.
+These controls keep your chat draft and widget state. Reloading the page restarts
+widgets. Closing the Dashboard tab does not delete the board; reopen it from the
+panel's **+** menu.
 
-Swapping, moving, and focusing preserve the live views, including chat drafts
-and widget interactions. Closing the whole side panel hides its tabs and leaves
-the main view in place. Closing the Dashboard tab removes that view from the
-layout; it does not delete the board. Reopen it from the panel's **+** menu.
-An empty dashboard stays open so you can add its first widget without changing
-your chosen layout. The task toolbar sits above the main pane, aligned with the
-side-panel tabs when the panes are side by side. In a stacked layout, each
-header stays above its own pane. Side-panel tabs appear only when there are
-views to switch between.
+**Set the opening view.** Choose **Layout → Use current view as default** in the task
+menu to open this session with the current dashboard view, for everyone. A person's own
+**Focus** or **Restore split** choice takes precedence. A link with
+`?dashboard=expanded` opens the dashboard fullscreen for that visit only.
 
 ## Build a dashboard by asking
 
-For a pinned data summary, ask for a **native report** with text, metrics, tables,
-charts, or links. Reports render directly on the dashboard without an iframe or
-inline preview. The agent updates the report's data when you ask; use an HTML
-widget when you need custom interactivity. See [Native dashboard reports](/tools/show-widget#native-dashboard-reports).
+For text, metrics, tables, charts, or links, ask for a **native report**. The agent
+updates its data when you ask. For custom interaction, ask for an HTML widget. See
+[Native dashboard reports](/tools/show-widget#native-dashboard-reports).
 
 Watch Patrick Erichsen build an OpenClaw 2.0 release dashboard from one prompt:
 
@@ -106,136 +70,186 @@ Ask your agent for what you want to see:
 > revenue. Add "Bars" and "Trend" buttons that switch views. Pin it to my
 > dashboard.
 
-For this interactive HTML widget, the agent renders an inline chat preview first.
-From there:
-
-- **You pin it**: hover an inline widget and choose **Pin to dashboard**.
-- **Or the agent pins it** directly when you ask, and updates it later by
-  name — widgets have stable names, so "update revenue-graph with June's
-  numbers" replaces the content in place while the board stays put.
-
-The first dashboard created for an unarranged thread opens in the side panel once.
-Updates after that do not reopen the panel or take focus from your current work.
-
-Widgets are self-contained little apps (HTML/JS/SVG in a hard sandbox). Buttons
-and view toggles inside a widget work immediately — switching a chart view
-never needs the agent.
+The agent shows an HTML widget in chat first. To pin it yourself, hover over it and
+choose **Pin to dashboard**. Widgets have stable names, so you can later ask "update
+revenue-graph with June's numbers".
 
 ## The board
 
-- **Fluid grid.** Drag widgets by their handle; everything reflows and
-  compacts automatically. Resize by handle or pick a size preset (small,
-  medium, large, extra large) from the widget menu. Nobody places pixels —
-  not you, not the agent. On narrow boards, widgets stack at full width in
-  their saved order; widening the board restores their saved column widths.
-- **Automatic height.** HTML widgets adjust their height to fit their content.
-  Resizing by handle or choosing a size preset fixes the height. Choose
-  **Auto height** from the widget menu to fit the content again.
-- **Tabs.** A board can have several pages — say, an overview tab and a
-  focused tab with one big widget. Each tab remembers its widget layout.
-- **Dashboard view.** The board can occupy the main area or a resizable side
-  panel. With Dashboard active in the side panel, choose **Swap** in the task
-  toolbar, then **Focus** for a dashboard-only view. **Restore split** brings
-  the side panel back. A tab with one full-width widget fills the focused
-  dashboard edge to edge, without a card border or surrounding padding.
-  Restoring the split or adding another widget brings back the normal spacing.
-- **Agent parity.** The agent's `dashboard` tool creates or updates trusted
-  plugin widgets, moves, resizes, and removes widgets, manages tabs, switches
-  the visible tab, and requests a split or expanded dashboard with
-  `set_presentation` and `presentation: "split"` or `"expanded"`. The `show_widget` tool
-  creates or refreshes native reports, custom HTML, and registered-source widgets.
-  An update uses `pin: true`, the same `name`, and new `widget_code` for HTML or
-  registered source, or a new `report` object for a native report.
-  Board snapshots identify each widget's `contentOwner` and, when applicable,
-  `registeredContentKind`; remove a widget before replacing its content owner
-  or registered source kind.
-  Ask "show the finance tab and expand the dashboard" and watch it happen.
+- **Move and resize.** Drag widgets by their handle. Resize by handle, or pick a size
+  in the widget menu. On narrow boards, widgets stack at full width.
+- **Height.** HTML widgets fit their content. Resizing fixes the height; choose **Auto
+  height** to undo that.
+- **Tabs.** A board can have several tabs, each with its own layout. Tabs that do not
+  fit are under **More dashboard tabs**.
+- **Full-width widgets.** When a tab has one full-width widget, its controls move to the
+  task toolbar's **…** menu. In the iPhone and iPad app, they stay in the widget bar.
 
-  Switching the visible tab or dashboard presentation requires a connected
-  Control UI. If none is connected, the command returns `UNAVAILABLE`; open the
-  Control UI and retry.
-  `focus_tab` shows the dashboard in its current position. Call
-  `set_presentation` after focusing the tab: `presentation: "expanded"` makes
-  the dashboard main and focuses it; `"split"` reveals it using the current
-  arrangement, bringing chat alongside when Dashboard is main.
+If a change fails, the board shows the error. Retry from the widget menu.
+
+### What your agent can do
+
+Your agent can do the same with its tools. Ask, for example, "show the finance tab and
+expand the dashboard".
+
+| Tool call                                             | Effect                                                                                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `show_widget`                                         | Create or refresh a report or HTML widget. To update one, use `pin: true`, the same `name`, and new `widget_code` or `report`. |
+| `dashboard`                                           | Add plugin widgets; move, resize, and remove widgets; manage tabs.                                                             |
+| `dashboard` with `action: "focus_tab"`                | Show a tab.                                                                                                                    |
+| `dashboard` with `action: "set_presentation"`         | Show the dashboard now, with `presentation: "split"` or `"expanded"`.                                                          |
+| `dashboard` with `action: "set_default_presentation"` | Set the opening view for everyone. `action: "read"` returns it as `defaultPresentation` (`"split"` when unset).                |
+
+`focus_tab` and `set_presentation` need an open Control UI. Without one, they return
+`UNAVAILABLE`.
+
+To replace a widget with a different kind, remove it first. API clients can save the
+opening view with `sessions.patch`: `boardFace: "dashboard"` and `boardPresentation`.
+Set `boardPresentation: null` to restore the default.
+
+A plugin can pin its own full-page board with `board.widget.put`,
+`placement: { size: "full" }`, and `presentation: "full-bleed"`. Alone on its tab, it
+fills the dashboard beside chat. In the iPhone and iPad app, it fills the space below
+its widget bar unless someone picked another size.
+
+## Show a website fullscreen
+
+Ask your agent:
+
+> Put <https://status.example.com> on this dashboard, expand it to fill the task,
+> and pin this session in the sidebar as Status.
+
+The built-in **Website** widget loads the live site in your browser. It uses the
+site's own sign-in and your browser's cookie policy. The site gets no Gateway access.
+
+The agent creates it with the `dashboard` tool:
+
+```json
+{
+  "action": "widget_put",
+  "name": "status",
+  "title": "Status",
+  "pluginKind": "session:website",
+  "props": { "url": "https://status.example.com" },
+  "size": "full"
+}
+```
+
+URLs must use HTTPS, contain no username or password, and be at most 2048 characters.
+The Control UI and Gateway hostnames are refused, on any port.
+
+Some websites refuse embedding or need a separate tab for sign-in. If the frame stays
+blank, use **Open website**.
+
+## Share a browser dashboard with your agent
+
+Ask for a **Browser dashboard** when you want your agent to read and use the same page
+that you see:
+
+> Open this HTTP status app as a fullscreen dashboard. Pin this session as
+> Service Status, and use that same page when I ask you to change its filters.
+
+The page runs in a browser that OpenClaw manages, so HTTP apps work too. It does not
+have the cookies from your phone or laptop. To show the browser beside chat without
+saving a widget, use the
+[Browser side panel](/web/control-ui/panels#browser-panel).
+
+The agent creates the widget through `dashboard`:
+
+```json
+{
+  "action": "widget_put",
+  "name": "service-status",
+  "title": "Service Status",
+  "pluginKind": "browser:dashboard",
+  "props": { "url": "http://status.example.com" },
+  "size": "full"
+}
+```
+
+It then uses the `browser` tool with the widget name. `act` and `navigate` accept the
+same `dashboard` value:
+
+```json
+{ "action": "snapshot", "dashboard": "service-status", "refs": "aria" }
+```
+
+The browser tab stays open when you hide the dashboard. Use **Stop browser** to release
+it and **Resume browser** to open it again. Resume loads the saved URL; unsaved page
+state is lost. Agents use `browser` with `action: "close"` or `"open"`. Removing the
+widget closes the tab.
+
+### Session writer access
+
+| Who                                                                                           | Browser used                                                                                               |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Administrators                                                                                | The `openclaw` managed profile and its sign-ins. Set `props.profile` to use another local managed profile. |
+| Other session writers (`operator.write`, or `operator.sessions.write` for their own sessions) | A **Session browser** with its own cookies and storage, for that session and widget.                       |
+
+Attached personal browsers, node browsers, and remote profiles are not supported.
+
+A Session browser supports navigation, inspection, screenshots, and interaction. It has
+no profile management, file transfers, or cookie administration. It closes when you
+reset or delete the session, remove the widget, or restart the Gateway. The Gateway
+keeps at most 64; remove unused browser widgets if you reach the limit.
+
+A Session browser is not a sandbox. It isolates only this dashboard, not the agent's other
+browser tools. Sessions that require a sandbox or have a locked model cannot use a Session browser.
 
 ## What widgets are allowed to do
 
-A widget that only renders needs no approval — it appears instantly, exactly
-like inline chat widgets, and its network access is fully disabled.
+HTML widgets run in a sandbox. Widgets that only render need no approval and have no
+network access. A widget that needs more must declare it:
 
-Widgets that want **reach** must declare it. An explicit [session permission mode](/gateway/permission-modes)
-decides what happens: **Full access** grants immediately; **Workspace** uses an
-AI reviewer and rejects anything it does not allow; **Guarded** shows an
-**Allow** / **Reject** card; **Read only** rejects the request. Without an
-explicit session mode, the equivalent configured exec approval policy applies.
+- **Network** (`net`): fetch data from the HTTPS origins it declares.
+- **Gateway data** (`data`): read-only feeds such as sessions, usage, or cron status.
+  The widget never gets your token.
+- **Automation** (`actions`): run a specific cron job.
+- **Prompt** (`prompt`): send messages into your thread without asking on each click.
 
-- **Network** (`net`): fetch declared HTTPS origins directly from the sandbox —
-  a weather card that refreshes itself from an API, for example.
-- **Gateway data** (`data`): read-only feeds like sessions, usage, or cron
-  status, resolved by the gateway — the widget never holds your token.
-- **Automation** (`actions`): trigger a specific cron job, so a button can run
-  a real task (which may use a smaller model) without waking your main
-  conversation.
-- **Prompt** (`prompt`): send messages into your thread without the per-click
-  confirmation that unapproved widgets require.
+Plugins can add their own feeds and actions.
 
-Enabled plugins can add their own named read-only feeds and actions to these capability lists; disabling the plugin removes those integrations.
+The [session permission mode](/gateway/permission-modes) decides what happens:
 
-Grants are bound to the exact widget bytes approved by your session policy.
-Changed HTML or registered-source bytes require a new decision even when the
-permissions stay the same or shrink. A grant is preserved only when the
-approved bytes still match and the requested permissions do not widen.
-The authoring result distinguishes pending, rejected, and granted access;
-saving a widget does not imply its capabilities were approved.
-Widget interactions the agent should know about (filters you clicked, views
-you switched) reach it quietly as session notices — it stays informed without
-being interrupted.
+| Mode            | Result                                                          |
+| --------------- | --------------------------------------------------------------- |
+| **Full access** | Granted at once.                                                |
+| **Auto-review** | An AI reviewer decides. Anything it does not allow is rejected. |
+| **Ask me**      | You see an **Allow** / **Reject** card.                         |
+| **Read only**   | Rejected.                                                       |
+
+Without a session mode, the configured exec approval policy applies. Changing a widget's
+HTML needs a new decision.
+
+Your agent is told quietly about your widget interactions, such as filters you clicked.
 
 ## MCP apps on the board
 
-If your gateway has MCP servers configured, interactive MCP apps that appear
-in chat can be pinned like any widget. Pinned apps come back to life on the
-board with fresh sessions. By default they render without server tools or
-same-server resource access. Granting the widget its declared server tools
-enables both bridges while that revision-bound grant remains active.
+You can pin interactive MCP apps from chat like any widget. They have no access to
+server tools until you grant it.
 
-## A2UI widgets
-
-When the Canvas plugin is enabled, agents can render A2UI JSONL as a dashboard
-widget. A2UI widgets use the same stable name, tab, size, pinning, sandbox, and
-update-in-place behavior as HTML widgets. The renderer is loaded from the
-Gateway's `/__openclaw__/a2ui/` asset route, so the renderer bundle is not
-copied into each widget. The Canvas plugin and its hosted routes must be
-enabled; both are enabled by default.
-
-A2UI actions use the normal widget bridge. By default, clicks become quiet
-session notices that the agent sees on its next turn. If the widget declares
-and receives the `prompt` grant, its actions can instead send a visible prompt
-into the thread. Disabling the Canvas plugin removes the A2UI kind and leaves
-stored widgets visibly unavailable until the plugin is enabled again.
+<a id="a2ui-widgets" />
+<a id="retired-widget-formats" />
 
 ## Retired Workspaces
 
-The experimental Workspaces plugin, its Control UI tab, `openclaw workspaces`
-CLI, and `workspace_*` tools have been removed. Session dashboards use a
-different storage model: each board belongs to a session and lives in the
-owning agent's database. Legacy Workspaces documents and databases are not
-automatically converted.
+<Warning>
+Before you run `openclaw doctor --fix`, save any documents, data, and widget assets from the retired Workspaces plugin. Doctor deletes its files under `<stateDir>/workspaces`. They are not converted to dashboards.
+</Warning>
 
-Preserve any legacy documents, data, and widget assets before running
-`openclaw doctor --fix`: its Workspaces repair deletes identified legacy state
-under `<stateDir>/workspaces`, without importing that content into a dashboard.
+A2UI widgets are also retired. Doctor backs up the agent database and then deletes them.
+Ask your agent to recreate them as [HTML widgets](/tools/show-widget). See
+[migration repairs](/gateway/doctor/config-migrations#retired-a2ui-widgets).
 
 ## Good to know
 
-- Resetting a thread that has a board asks for confirmation and keeps the
-  board.
+- Resetting a thread that has a board asks for confirmation and keeps the board.
 - Deleting a thread deletes its board.
-- Boards live on your gateway (in the owning agent's database) and appear on
-  every device you connect from.
-- Dashboard-enabled threads appear in `/dashboards`. Closing the Dashboard tab
-  or side panel does not delete the dashboard or remove it from the gallery.
-- The security model, storage details, and design rationale live in
-  [Dashboard Architecture](/web/dashboard-architecture), including the
-  documented sandbox tradeoffs.
+- For the security design, see
+  [Dashboard Architecture](https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md).
+
+## Related
+
+- [Show widget tool](/tools/show-widget)
+- [Control UI](/web/control-ui)
+- [Browser tool](/tools/browser-control)

@@ -13,34 +13,18 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
 
-type XaiRealtimeVoice = "eve" | "ara" | "rex" | "sal" | "leo";
+type XaiRealtimeVoice = (typeof XAI_REALTIME_VOICES)[number];
 type XaiRealtimeReasoningEffort = "high" | "none";
 
-type XaiRealtimeVoiceProviderConfig = {
-  apiKey?: string;
-  baseUrl?: string;
-  model?: string;
-  voice?: string;
-  vadThreshold?: number;
-  silenceDurationMs?: number;
-  prefixPaddingMs?: number;
-  interruptResponseOnInputAudio?: boolean;
-  reasoningEffort?: XaiRealtimeReasoningEffort;
-  sessionResumption?: boolean;
-};
+type XaiRealtimeVoiceProviderConfig = Partial<
+  ReturnType<typeof normalizeXaiRealtimeProviderConfig>
+>;
 
-export type XaiRealtimeVoiceBridgeConfig = RealtimeVoiceBridgeCreateRequest & {
-  apiKey?: string;
-  baseUrl: string;
-  model?: string;
-  voice?: string;
-  vadThreshold?: number;
-  silenceDurationMs?: number;
-  prefixPaddingMs?: number;
-  reasoningEffort?: XaiRealtimeReasoningEffort;
-  sessionResumption?: boolean;
-  resolveApiKey?: () => Promise<string>;
-};
+export type XaiRealtimeVoiceBridgeConfig = RealtimeVoiceBridgeCreateRequest &
+  Omit<XaiRealtimeVoiceProviderConfig, "interruptResponseOnInputAudio" | "apiKey"> & {
+    baseUrl: string;
+    resolveApiKey: () => Promise<string>;
+  };
 
 type XaiRealtimeResponseItem = {
   id?: string;
@@ -109,22 +93,12 @@ export const XAI_REALTIME_BASE_RECONNECT_DELAY_MS = 1000;
 export const XAI_REALTIME_MAX_PENDING_TOOL_RESULTS = 128;
 export const XAI_REALTIME_MAX_PENDING_USER_MESSAGES = 128;
 export const XAI_REALTIME_MAX_PENDING_PLAYBACK_MARKS = 1_024;
-export const XAI_REALTIME_DEFAULT_VAD_THRESHOLD = 0.85;
-export const XAI_REALTIME_DEFAULT_PREFIX_PADDING_MS = 333;
-export const XAI_REALTIME_DEFAULT_SILENCE_DURATION_MS = 500;
-export const XAI_REALTIME_INPUT_TRANSCRIPTION_MODEL = "grok-transcribe";
 export const XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX =
   "Conversation already has an active response in progress:";
 export const XAI_REALTIME_NO_ACTIVE_RESPONSE_CANCEL_ERROR =
   "Cancellation failed: no active response found";
 
-export const XAI_REALTIME_VOICES = [
-  "eve",
-  "ara",
-  "rex",
-  "sal",
-  "leo",
-] as const satisfies readonly XaiRealtimeVoice[];
+export const XAI_REALTIME_VOICES = ["eve", "ara", "rex", "sal", "leo"] as const;
 
 export function serializeXaiRealtimeToolResult(result: unknown): string {
   const message = "xAI realtime voice tool result is not JSON-serializable";
@@ -160,10 +134,6 @@ function normalizeXaiRealtimeVoice(value: unknown): string | undefined {
     : normalized;
 }
 
-function asXaiVadThreshold(value: unknown): number | undefined {
-  return asFiniteNumberInRange(value, { min: 0.1, max: 0.9 });
-}
-
 function asXaiDurationMs(value: unknown): number | undefined {
   return asSafeIntegerInRange(value, { min: 0, max: 10_000 });
 }
@@ -179,9 +149,7 @@ function asXaiReasoningEffort(value: unknown): XaiRealtimeReasoningEffort | unde
   throw new Error('xAI realtime voice reasoningEffort must be "high" or "none"');
 }
 
-export function normalizeXaiRealtimeProviderConfig(
-  config: RealtimeVoiceProviderConfig,
-): XaiRealtimeVoiceProviderConfig {
+export function normalizeXaiRealtimeProviderConfig(config: RealtimeVoiceProviderConfig) {
   const raw = readNestedXaiConfig(config);
   return {
     apiKey: normalizeResolvedSecretInputString({
@@ -191,7 +159,7 @@ export function normalizeXaiRealtimeProviderConfig(
     baseUrl: normalizeOptionalString(raw.baseUrl),
     model: normalizeOptionalString(raw.model),
     voice: normalizeXaiRealtimeVoice(raw.speakerVoice ?? raw.voice),
-    vadThreshold: asXaiVadThreshold(raw.vadThreshold),
+    vadThreshold: asFiniteNumberInRange(raw.vadThreshold, { min: 0.1, max: 0.9 }),
     silenceDurationMs: asXaiDurationMs(raw.silenceDurationMs),
     prefixPaddingMs: asXaiDurationMs(raw.prefixPaddingMs),
     interruptResponseOnInputAudio: parseBooleanValue(raw.interruptResponseOnInputAudio),

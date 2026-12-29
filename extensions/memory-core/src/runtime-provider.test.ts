@@ -1,4 +1,3 @@
-// Memory Core provider tests cover plugin runtime integration.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { describe, expect, it, vi } from "vitest";
@@ -17,7 +16,7 @@ const getMemorySearchManagerMock = vi.hoisted(() =>
   })),
 );
 const filterMemorySearchHitsBySessionVisibilityMock = vi.hoisted(() => vi.fn());
-const configureMemoryCoreDreamingStateMock = vi.hoisted(() => vi.fn());
+const configureMemoryCoreStateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("./memory/index.js", () => ({
   closeAllMemorySearchManagers: vi.fn(async () => {}),
@@ -29,11 +28,17 @@ vi.mock("./session-search-visibility.js", () => ({
   filterMemorySearchHitsBySessionVisibility: filterMemorySearchHitsBySessionVisibilityMock,
 }));
 
-vi.mock("./dreaming-state.js", () => ({
-  configureMemoryCoreDreamingState: configureMemoryCoreDreamingStateMock,
+vi.mock("./memory-core-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./memory-core-state.js")>()),
+  configureMemoryCoreState: configureMemoryCoreStateMock,
 }));
 
-import { createMemoryRuntime, memoryRuntime } from "./runtime-provider.js";
+import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
+import { createMemoryRuntime } from "./runtime-provider.js";
+
+const memoryRuntime = createMemoryRuntime({
+  runInBackgroundContext: runInMemoryTestBackgroundContext,
+});
 
 describe("memoryRuntime", () => {
   it("preserves manager debug metadata", async () => {
@@ -48,6 +53,7 @@ describe("memoryRuntime", () => {
     expect(getMemorySearchManagerMock).toHaveBeenCalledWith({
       cfg,
       agentId: "main",
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
     });
   });
 
@@ -66,6 +72,7 @@ describe("memoryRuntime", () => {
       agentId: "main",
       purpose: "status",
       inspectSources: true,
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
     });
   });
 
@@ -100,14 +107,14 @@ describe("memoryRuntime", () => {
   it("binds the scoped state opener inside each lazy runtime instance", async () => {
     const cfg = {} as OpenClawConfig;
     const openKeyedStore = vi.fn();
-    configureMemoryCoreDreamingStateMock.mockClear();
+    configureMemoryCoreStateMock.mockClear();
 
     await createMemoryRuntime({ openKeyedStore }).getMemorySearchManager({
       cfg,
       agentId: "main",
     });
 
-    expect(configureMemoryCoreDreamingStateMock).toHaveBeenCalledWith(openKeyedStore);
+    expect(configureMemoryCoreStateMock).toHaveBeenCalledWith(openKeyedStore);
   });
 
   it("delegates raw-hit authorization to the canonical session visibility filter", async () => {

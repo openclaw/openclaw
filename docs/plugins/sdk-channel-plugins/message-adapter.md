@@ -1,5 +1,5 @@
 ---
-summary: "The channel message adapter surface: live and finalizer capabilities, progress visibility, commentary delivery, and native TTS voice delivery"
+summary: "The channel message adapter: live preview capabilities, progress visibility, commentary delivery, and native TTS voice delivery"
 read_when:
   - You are declaring `message` adapter capabilities for a channel
   - You need progress, quiet-progress, or commentary delivery rules
@@ -8,137 +8,113 @@ title: "Channel message adapter"
 sidebarTitle: "Message adapter"
 ---
 
-Declare and wire the `message` adapter that core uses to send through your
-channel. Part of the [Building channel
-plugins](/plugins/sdk-channel-plugins) guide.
+Declare the `message` adapter that OpenClaw uses to send through your channel. Part of the
+[Building channel plugins](/plugins/sdk-channel-plugins) guide.
 
 ## Message adapter
 
-Expose a `message` adapter with `defineChannelMessageAdapter` from
-`openclaw/plugin-sdk/channel-outbound`. Declare only the durable final-send
-capabilities your native transport actually supports, backed by a contract
-test that proves the native side effect and returned receipt. Point text/media
-sends at the same transport functions the legacy `outbound` adapter uses. For
-the full API contract, capability matrix, receipt rules, live preview
-finalization, receive ack policy, tests, and migration table, see
-[Channel outbound API](/plugins/sdk-channel-outbound).
+Create the adapter with `defineChannelMessageAdapter` from
+`openclaw/plugin-sdk/channel-outbound`. If you already have a complete `outbound` adapter, use
+`createChannelMessageAdapterFromOutbound(...)`. Declare only what your transport really
+supports. See [Channel outbound API](/plugins/sdk-channel-outbound) for the full contract.
 
-If your existing `outbound` adapter already has the right send methods and
-capability metadata, derive the `message` adapter with
-`createChannelMessageAdapterFromOutbound(...)` instead of hand-writing another
-bridge. Adapter sends return `MessageReceipt` values. For legacy ids, derive
-them with `listMessageReceiptPlatformIds(...)` or
-`resolveMessageReceiptPrimaryId(...)` instead of keeping parallel `messageIds`
-fields.
+Sends return `MessageReceipt` values. To get message IDs from one, use
+`listMessageReceiptPlatformIds(...)` or `resolveMessageReceiptPrimaryId(...)`.
 
-For turn adapters that aggregate confirmed visible sends, use
-`createAcceptedChannelDeliveryResult(...)` from
-`openclaw/plugin-sdk/channel-inbound`. It combines native `results` followed by
-logical `deliveryResults`, including a partial-delivery error's accepted subset.
-A logical result's receipt takes precedence over its legacy message IDs.
-The result carries a receipt, `messageIds` (including an empty array), and
-`visibleReplySent: true`; routing fields stay in the receipt. Optional `content`
-is passed through, and `kind` and `replyToId` use the receipt builder's rules.
-Keep acceptance side effects, content joining,
-suppression, and whether an identityless outcome needs a receipt in the adapter.
+When one reply needs several sends, combine the results:
 
-Channel actions and adapter capabilities come from the selected plugin
-registration. An omitted `actions`, `message`, or `outbound` surface is not
-filled from another plugin with the same channel ID. Prepared delivery handlers
-created inside a registry scope retain that handle when invoked after the caller
-leaves the scope.
+- `createAcceptedChannelDeliveryResult(...)` from `openclaw/plugin-sdk/channel-inbound` merges
+  native `results` and `deliveryResults` into one receipt with `visibleReplySent: true`.
+- `createChannelDeliveryAccumulator({ kind?, replyToId? })` from
+  `openclaw/plugin-sdk/channel-outbound` collects sends as they happen. Call
+  `add(source, acceptedText?)` only after a send succeeds, then `result()`. On failure, throw
+  `partialError(error)` to keep the sends that worked.
 
-Declare live and finalizer capabilities precisely - core uses these to decide
-what a channel can do, and drift between the declared and actual behavior is a
-contract test failure:
+Declare preview capabilities precisely:
 
 | Surface                               | Values                                                                                           |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `message.live.capabilities`           | `draftPreview`, `previewFinalization`, `progressUpdates`, `nativeStreaming`, `quietFinalization` |
 | `message.live.finalizer.capabilities` | `finalEdit`, `normalFallback`, `discardPending`, `previewReceipt`, `retainOnAmbiguousFailure`    |
 
-Channels that finalize a draft preview in place should route the runtime logic
-through `defineFinalizableLivePreviewAdapter(...)` plus
-`deliverWithFinalizableLivePreviewAdapter(...)`, and keep the declared
-capabilities backed by `verifyChannelMessageLiveCapabilityAdapterProofs(...)`
-and `verifyChannelMessageLiveFinalizerProofs(...)` tests so native preview,
-progress, edit, fallback/retention, cleanup, and receipt behavior cannot drift
-silently.
+For previews, use
+[`createLivePreviewLifecycle(...)`](/plugins/sdk-channel-outbound#progress-and-preview-delivery-ownership).
+Test your declarations with `verifyChannelMessageLiveCapabilityAdapterProofs(...)` and
+`verifyChannelMessageLiveFinalizerProofs(...)`.
+
+If your channel delays platform acknowledgements, declare `message.receive.defaultAckPolicy` and
+`supportedAckPolicies`. Test them with `verifyChannelMessageReceiveAckPolicyAdapterProofs(...)`.
 
 ### Progress visibility acceptance
 
-Progress callbacks report what the operator can see, not merely what a plugin queued. Return
-`true` after accepting visible progress and `false` while delivery is pending or when no visible
-update occurred. Existing synchronous and asynchronous callbacks that return `void` remain
-backward-compatible and are treated as visible; new acceptance-aware implementations should use
-an explicit boolean.
+Progress callbacks report what the user can see. Return `true` after visible progress was
+accepted, and `false` when nothing was visible or delivery is still pending. `void` counts as
+visible.
 
 ### Quiet progress presentation
 
-Native progress renderers must retain approval requests when tool rows are
-disabled, alongside authored progress text and plan rows. Intermediate tool
-failures and nonzero command exits follow the tool-row visibility setting;
-they must not bypass quiet mode. Terminal task errors still use normal error
-delivery. The shared progress compositor applies this policy to its snapshots.
+When tool rows are turned off, still show approval requests, authored progress text, and plan
+rows. Hide intermediate tool failures and nonzero command exits. Final task errors use normal
+error delivery.
 
-`resolveChannelStreamingPreviewToolProgress(entry, defaultValue?, mode?)` keeps
-its shipped default of `true` when the second argument is omitted or
-`undefined`. Bundled channels pass `mode !== "progress"` as the second argument
-and their resolved streaming mode as the third argument, so unconfigured
-`progress` drafts hide ordinary tool rows while `partial` and `block` previews
-show them.
+- `resolveChannelStreamingPreviewToolProgress(entry, defaultValue?, mode?)` defaults to `true`.
+  To match bundled channels, pass `mode !== "progress"` and the streaming mode, so `progress`
+  drafts hide tool rows by default.
+- Pass `preparedItems: true` to the progress compositor when you feed it prepared agent items
+  through `pushItemEvent`. Omit it if you use the raw tool callbacks.
+- Pass `showWorkStatus: true` to show one current-operation status and subagent status rows while
+  `toolProgress` is unset. Setting `toolProgress: false` hides them too. Telegram uses this.
+- Pass `progressRequiresReply: true` in the reply options when drafts are on by default, so quiet
+  turns stay private. Approvals and media are still delivered.
 
-The compositor and formatter's `presentation: "summary"` option and the
-checklist formatter's `plain: true` option are deprecated but retain their
-explicit output until the next breaking SDK release. New callers should omit
-them and use `streaming.progress.toolProgress` to control tool rows with the
-standard progress markers.
+The compositor's `presentation: "summary"` and the checklist formatter's `plain: true` are
+deprecated until the next breaking SDK release. Use `streaming.progress.toolProgress` instead.
 
-### Quiet acknowledgement and coalesced progress
+<a id="quiet-acknowledgement-and-coalesced-progress"></a>
 
-`createStatusReactionController({ presentation: "acknowledgement", ... })`
-keeps the initial reaction through work and success, skips inactivity warnings,
-and retains the existing error/cleanup lifecycle. The default `activity` policy
-continues to expose detailed lifecycle reactions.
+### Status reactions and draft streams
 
-For edited or native progress, `createDraftStreamLoop` and finalizable draft
-controls accept `coalesceInFlight: true` to keep background updates arriving
-during a send in the next throttle window. Explicit `flush()` still bypasses
-the delay for attention and finalization. Cancel pending updates and await
-in-flight work before closing or rotating a stream.
+`createStatusReactionController({ presentation: "acknowledgement", ... })` keeps the first
+reaction through work and success. The default, `activity`, shows each stage.
 
-### Commentary delivery ownership
+Pass `coalesceInFlight: true` to `createDraftStreamLoop` or the finalizable draft controls to
+combine updates that arrive during a send. `flush()` sends at once. Before you close or rotate a
+stream, cancel pending updates and await the send in progress.
 
-Set `commentaryPayloadsEnabled: true` when the channel supports durable commentary messages.
-Channels that normally render commentary in one evolving progress draft can also provide
-`shouldDeliverCommentaryPayloads`. Core freezes verbose visibility for the turn, registers that
-getter through `onVerboseProgressVisibility`, evaluates the delivery callback once before
-dispatch, and snapshots that result for the whole turn. Session changes apply on the next turn.
-The callback is inert unless `commentaryPayloadsEnabled` is also `true`; without that static
-opt-in, core neither evaluates the callback nor freezes the registered visibility getter.
+`createFinalizableDraftLifecycle` deletes old previews for you:
 
-Return `false` while the draft owns normal progress and `true` when verbose progress makes that
-draft yield to durable commentary. Keep the callback synchronous and read only channel-owned,
-already prepared state. Omitting it preserves durable delivery for existing plugins that use the
-static opt-in. The callback does not control reasoning, partial replies, tool progress, or final
-answers.
+| Call                                       | Effect                                                                                                     |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `retire(id)`                               | Deletes a preview you no longer use. `{ defer: true }` only records it.                                    |
+| `cleanupPending(prepareCleanup?)`          | Retries failed deletions. It does not delete the current preview.                                          |
+| `createMessage(send, publish, { defer? })` | Creates a preview. `publish` runs only if the turn has not changed.                                        |
+| `reset()`                                  | Starts a new turn and advances `generation`. `reset("discard")` also deletes previews still being created. |
+| `retireCurrent(stopForClear)`              | Deletes the current preview after an awaited stop.                                                         |
+| `resetMessage()`                           | Clears the current message without starting a new turn. Use it when all sends have finished.               |
 
-Inbound receivers that defer platform acknowledgements should declare
-`message.receive.defaultAckPolicy` and `supportedAckPolicies` instead of hiding
-ack timing in monitor-local state. Cover every declared policy with
-`verifyChannelMessageReceiveAckPolicyAdapterProofs(...)`.
+Check `generation` before and after each edit. To keep the current throttle window, pass `"keep"`:
+`resetMessage("keep")` or `reset("discard", "keep")`.
+
+<a id="commentary-delivery-ownership"></a>
+
+### Commentary messages
+
+Set `commentaryPayloadsEnabled: true` when the channel can deliver commentary as separate
+messages. If you normally show commentary inside a progress draft, also provide
+`shouldDeliverCommentaryPayloads`:
+
+- Return `false` while the draft shows it, and `true` when verbose progress replaces the draft.
+- Keep it synchronous. Core reads it once per turn, so changes apply to the next turn.
+- It does not affect reasoning, partial replies, tool progress, or final answers.
 
 ### TTS voice delivery
 
-Declare native voice-note behavior under `capabilities.tts.voice`. Set
-`synthesisTarget: "voice-note"` when TTS providers should produce a native
-voice-note format. Set `captionedFinalText: true` only when the outbound voice
-operation accepts visible final text and enforces its transport's caption and
-overflow rules. Core then holds final-mode streamed text for that operation and
-falls back to text when the voice payload is proven unsent.
+Declare native voice notes under `capabilities.tts.voice`:
 
-The legacy `dispatchInboundReplyWithBase` helper remains available from the
-deprecated `openclaw/plugin-sdk/inbound-reply-dispatch` compatibility shim.
-Do not use it for new channel code; start with the `message` adapter, receipts,
-and receive/send lifecycle helpers on `openclaw/plugin-sdk/channel-outbound`
-instead.
+| Field                           | Set it when                                                                                                                            |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `synthesisTarget: "voice-note"` | TTS providers should produce a native voice-note format.                                                                               |
+| `captionedFinalText: true`      | The voice send accepts visible text and enforces caption limits. Core then sends the text with the voice note, or as text if it fails. |
+
+`dispatchInboundReplyWithBase` and `openclaw/plugin-sdk/inbound-reply-dispatch` are deprecated.
+Do not use them in new code.

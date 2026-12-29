@@ -1,94 +1,108 @@
 import { STATE_DIR } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getGatewayProcessInstanceId } from "../gateway/process-instance.js";
-import type { GatewayPluginEventBroadcastFn } from "../gateway/server-broadcast-types.js";
-import {
-  emitTrustedDiagnosticEventWithPrivateData,
-  onTrustedInternalDiagnosticEvent,
-  waitForDiagnosticEventsDrained,
-} from "../infra/diagnostic-events.js";
-import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-listener-provenance.js";
-import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
+import { runOutsideOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
+import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
+import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import {
-  recordDiagnosticExporterHealth,
-  type DiagnosticExporterHealthUpdate,
-} from "../logging/diagnostic-stability.js";
+import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  captureGatewayRootWorkAdmissionContinuationScope,
+  isInsideGatewayShutdownCleanupChain,
+} from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveRuntimeServiceBuildId } from "../version.js";
-import {
-  createPluginRuntimeCapabilityLease,
-  type PluginRuntimeCapabilityLease,
-} from "./capability-lease.js";
-import { subscribePluginSessionsChanged } from "./gateway-events.js";
-import { isPluginJsonValue, type PluginJsonValue } from "./host-hook-json.js";
+import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
+import { createPluginServiceGatewayEvents } from "./gateway-events.js";
 import { withPluginHttpRouteRegistry } from "./http-registry.js";
-import { getPluginInstance, runPluginCleanup } from "./plugin-instance-scope.js";
-import type { PluginInstanceConsumer } from "./plugin-instance.types.js";
+import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
+import {
+  getPluginInstance,
+  pluginInvocationContext,
+  runPluginCleanup,
+} from "./plugin-instance-scope.js";
+import { withPluginRetentionOwner } from "./plugin-retention-diagnostics.js";
 import { resolvePluginReturnPromise } from "./plugin-return-value.js";
 import { getPluginRecordRegistry } from "./registry-lifecycle.js";
+import { getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import type { PluginServiceRegistration } from "./registry-types.js";
-import type { PluginRegistry } from "./registry.js";
-import { createPluginServiceCronGetter, type PluginServiceCronHost } from "./service-cron.js";
+import { getGatewayContextResolver } from "./runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
+import { pluginRuntimeLoaderLogger } from "./runtime/load-context.js";
+import { createPluginServiceAutomationCapabilities } from "./service-automation-capabilities.js";
+import { createPluginServiceCatalogExports } from "./service-catalog-exports.js";
+import { createPluginServiceControlUiIngress } from "./service-control-ui-ingress.js";
+import { createPluginServiceDiagnostics } from "./service-diagnostics.js";
 import { createPluginServiceHealthReporter } from "./service-health.js";
+import { preparePluginServicesOwner } from "./service-lifecycle-owner.js";
+import type {
+  OwnedPluginService,
+  PluginServicesHandle,
+  PluginServicesOwner,
+  PreparedPluginServicesParams,
+  StartPluginServicesParams,
+} from "./service-lifecycle.types.js";
+import { createPluginServiceNodeInvoker } from "./service-nodes.js";
+import { withPluginServiceScheduler } from "./service-scheduler-binding.js";
+import { createPluginServiceSchedulerRunner } from "./service-scheduler-context.js";
+import { createPluginServiceScheduler } from "./service-scheduler.js";
 import { encodeStartupTraceSegment } from "./startup-trace-segment.js";
-import type { OpenClawPluginServiceContext } from "./types.js";
+import type { OpenClawPluginServiceContextV3 } from "./types.js";
+
+export type { PluginServiceStop, PluginServicesHandle } from "./service-lifecycle.types.js";
 
 const log = createSubsystemLogger("plugins");
 export const PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS = 5_000;
 
 class PluginServiceTimeoutError extends Error {}
 
-type TrustedExporterInternalDiagnostics = NonNullable<
-  OpenClawPluginServiceContext["internalDiagnostics"]
-> & {
-  reportExporterHealth: (update: DiagnosticExporterHealthUpdate) => void;
-};
+class PluginServiceStopPendingError extends Error {
+  constructor(
+    message: string,
+    readonly settled: Promise<void>,
+    cause: unknown,
+  ) {
+    super(message, { cause });
+    void settled.catch(() => {});
+  }
+}
 
-type PluginServiceStopResult = { errors: readonly unknown[] };
+export function getPluginServiceCleanupSettlement(
+  error: unknown,
+): { error: AggregateError; settled: Promise<void> } | undefined {
+  if (
+    !(error instanceof AggregateError) ||
+    error.errors.length === 0 ||
+    !error.errors.every((failure) => failure instanceof PluginServiceStopPendingError)
+  ) {
+    return undefined;
+  }
+  const settled = Promise.all(
+    error.errors.map((failure: PluginServiceStopPendingError) => failure.settled),
+  ).then(() => {});
+  void settled.catch(() => {});
+  return { error, settled };
+}
 
-export type PluginServicesHandle = {
-  reload: (config: OpenClawConfig, serviceIds: ReadonlySet<string>) => Promise<void>;
-  stop: (options?: {
-    strict: true;
-    deadlineAtMs?: number;
-    pluginIds?: ReadonlySet<string>;
-  }) => Promise<void | PluginServiceStopResult>;
-};
-
-type OwnedPluginService = {
-  owner: PluginServicesOwner;
-  id: string;
-  pluginId: string;
-  registration: PluginServiceRegistration;
-  registry: PluginRegistry;
-  diagnosticsExporter: boolean;
-  stop?: () => unknown;
-  startup?: Promise<void>;
-  startupConsumer?: PluginInstanceConsumer;
-  stopping?: Promise<unknown>;
-  reloading?: Promise<void>;
-  cleaned: boolean;
-  cleanupErrors: unknown[];
-  cleanupReporting?: Promise<unknown>;
-  stopRequested: boolean;
-  health: NonNullable<OpenClawPluginServiceContext["serviceHealth"]>;
-  lease: PluginRuntimeCapabilityLease;
-};
-
-type PluginServicesOwner = {
-  services: OwnedPluginService[];
-  attempts: WeakMap<PluginServiceRegistration, OwnedPluginService>;
-  registrations: Set<PluginServiceRegistration>;
-  stopped: Set<PluginServiceRegistration>;
-  closed: boolean;
-};
 const serviceOwners = new WeakMap<PluginServicesHandle, PluginServicesOwner>();
 
-// Long-lived callbacks must not capture the startup-only predecessor and publication callback.
-export async function startPluginServices({
+export function startPluginServices({
+  previous,
+  onHandle,
+  ...params
+}: StartPluginServicesParams): Promise<PluginServicesHandle> {
+  return startPreparedPluginServices({
+    ...params,
+    owner: preparePluginServicesOwner(
+      params.registry,
+      previous ? serviceOwners.get(previous) : undefined,
+    ),
+    publication: { callback: onHandle },
+  });
+}
+
+async function startPreparedPluginServices({
+  scheduler,
   registry,
   config: initialConfig,
   workspaceDir,
@@ -96,54 +110,15 @@ export async function startPluginServices({
   broadcastPluginEvent,
   getCronService,
   oneShotStopTimeouts,
-  previous: previousHandle,
-  onHandle,
+  deferStartForPluginIds,
   throwOnStartError,
-}: {
-  registry: PluginRegistry;
-  config: OpenClawConfig;
-  workspaceDir?: string;
-  startupTrace?: NonNullable<OpenClawPluginServiceContext["startupTrace"]>;
-  broadcastPluginEvent?: GatewayPluginEventBroadcastFn;
-  getCronService?: () => PluginServiceCronHost | null | undefined;
-  oneShotStopTimeouts?: { eventDrainMs: number; serviceStopMs: number };
-  previous?: PluginServicesHandle | null;
-} & (
-  | { throwOnStartError: true; onHandle: (handle: PluginServicesHandle) => void }
-  | { throwOnStartError?: false; onHandle?: (handle: PluginServicesHandle) => void }
-)): Promise<PluginServicesHandle> {
-  // Failed starts still own their cleanup and remain selectable for a later retry.
-  const ownedServices: OwnedPluginService[] = [];
-  const previous = previousHandle && serviceOwners.get(previousHandle);
-  const owner: PluginServicesOwner = {
-    services: ownedServices,
-    attempts: previous?.attempts ?? new WeakMap(),
-    registrations: new Set(registry.services),
-    stopped: new Set(),
-    closed: false,
-  };
-  if (previous) {
-    for (const registration of owner.registrations) {
-      previous.registrations.delete(registration);
-      const entry = owner.attempts.get(registration);
-      if (!entry) {
-        continue;
-      }
-      // Rollback can reclaim an earlier attempt that the rejected candidate did not select.
-      const source = entry.owner;
-      source.registrations.delete(registration);
-      source.services.splice(source.services.indexOf(entry), 1);
-      // Explicitly stopped, fully cleaned registrations can start again in a new
-      // generation. Failed attempts stay in the inventory until an explicit reload.
-      if (source.stopped.has(registration) && entry.cleaned && !entry.startup) {
-        owner.attempts.delete(registration);
-        continue;
-      }
-      if (source.stopped.has(registration)) {
-        owner.stopped.add(registration);
-      }
-      entry.owner = owner;
-      ownedServices.push(entry);
+  owner,
+  publication,
+}: PreparedPluginServicesParams): Promise<PluginServicesHandle> {
+  const { services: ownedServices } = owner;
+  for (const entry of ownedServices) {
+    if (entry.pendingReload) {
+      entry.pendingReload = initialConfig;
     }
   }
   const canStart = (registration: PluginServiceRegistration) =>
@@ -158,7 +133,7 @@ export async function startPluginServices({
     if (deadline === undefined) {
       return operation;
     }
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     const timeoutError = () =>
       new PluginServiceTimeoutError(
         `${label} timed out after ${Math.max(0, remaining)}ms${serviceOwner ? ` (${serviceOwner})` : ""}`,
@@ -179,64 +154,94 @@ export async function startPluginServices({
     }
     return undefined;
   };
+  const beginServiceStop = (entry: OwnedPluginService) => {
+    entry.stopRequested = true;
+    entry.scheduling.scheduler.beginClose();
+    entry.stopNodeInvocations?.();
+    void entry.stopControlUiIngress?.();
+  };
   const stopService = async (
     entry: OwnedPluginService,
     failures?: unknown[],
     deadline?: number,
     beforeStop?: Promise<unknown>,
   ) => {
-    entry.stopRequested = true;
-    const recordFailure = (error: unknown) =>
-      failures?.push(
-        deadline === undefined
-          ? error
-          : new Error(
-              `plugin service stop failed (plugin=${entry.pluginId}, service=${entry.id}): ${
-                error instanceof PluginServiceTimeoutError
-                  ? error.message
-                  : `rejected: ${formatErrorMessage(error)}`
-              }`,
-              { cause: error },
-            ),
+    beginServiceStop(entry);
+    const recordFailure = (error: unknown) => {
+      if (!failures) {
+        return;
+      }
+      if (deadline === undefined) {
+        failures.push(error);
+        return;
+      }
+      const message = `plugin service stop failed (plugin=${entry.pluginId}, service=${entry.id}): ${
+        error instanceof PluginServiceTimeoutError
+          ? error.message
+          : `rejected: ${formatErrorMessage(error)}`
+      }`;
+      failures.push(
+        error instanceof PluginServiceTimeoutError && entry.stopping
+          ? new PluginServiceStopPendingError(
+              message,
+              entry.stopping.then(async () => {
+                await entry.cleanupReporting;
+                if (entry.cleanupErrors.length) {
+                  throw new AggregateError(entry.cleanupErrors, message);
+                }
+              }),
+              error,
+            )
+          : new Error(message, { cause: error }),
       );
+    };
     try {
       const invokeStop = () => {
         const record = entry.registry.plugins.find((candidate) => candidate.id === entry.pluginId);
         const stopRegistry = record
           ? getPluginRecordRegistry(entry.registry, record)
           : entry.registry;
-        return withPluginHttpRouteRegistry(stopRegistry, () => entry.stop?.(), entry.lease);
+        const scheduled = entry.scheduling.close();
+        const ingress = entry.stopControlUiIngress?.();
+        const cleanup = () =>
+          withPluginHttpRouteRegistry(stopRegistry, () => entry.stop?.(), entry.lease);
+        return scheduled || ingress
+          ? Promise.resolve().then(async () => {
+              try {
+                return await cleanup();
+              } finally {
+                await scheduled;
+                await ingress;
+              }
+            })
+          : cleanup();
       };
       const cleanup = () => {
         if (!entry.stopping) {
           try {
-            // A caller can stop waiting, but raw startup must finish before the one final cleanup.
             const ready = beforeStop ? beforeStop.then(() => entry.startup) : entry.startup;
             const stop = () => (ready ? ready.then(invokeStop) : Promise.resolve(invokeStop()));
-            // A timed-out start loses execution authority now, but still owns its final stop.
-            const stopping = entry.startupConsumer
+            entry.stopping = entry.startupConsumer
               ? entry.startupConsumer.close(async () => {
                   await stop();
                 })
               : stop();
-            entry.stopping = stopping;
-            // Completion follows the attempt across handoff, independently of an observer's deadline.
-            void stopping.then(
+            void entry.stopping.then(
               () => {
                 entry.cleaned = entry.cleanupErrors.length === 0;
+                if (entry.cleaned && entry.pendingReload) {
+                  entry.owner.resumeReload?.(entry);
+                }
               },
               () => {},
             );
           } catch (error) {
-            // Cache the exact rejection, including non-Error values thrown by plugin hooks.
             const failure = createDeferredCore();
             failure.reject(error);
             entry.stopping = failure.promise;
           }
         }
         const cleanupPromise = entry.stopping;
-        // Track custody separately: an async wrapper can change a zero-budget deadline race.
-        // The deadline path already reports the original cleanup rejection.
         void trackAsyncWork(() => cleanupPromise).catch(() => {});
         return cleanupPromise;
       };
@@ -248,18 +253,17 @@ export async function startPluginServices({
       await entry.cleanupReporting;
       entry.cleanupErrors.forEach(recordFailure);
     } catch (err) {
-      // Only this issued callback can record its rejection; host admission stays exceptional.
       if (entry.cleanupErrors.includes(err)) {
         await entry.cleanupReporting;
         entry.cleanupErrors.forEach(recordFailure);
         return;
       }
-      // A startup observer timeout is not a failure reported by the still-running service.
       if (!entry.startup) {
         entry.health.reportFailure(err);
       }
-      log.warn(`plugin service stop failed (${entry.id}): ${formatErrorMessage(err)}`);
-      // Callback failures are recorded inside their admission; other host failures stay exceptional.
+      log.warn(
+        `plugin service degraded (plugin=${entry.pluginId}, service=${entry.id}): ${formatErrorMessage(err)}`,
+      );
       if (!(err instanceof PluginServiceTimeoutError)) {
         throw err;
       }
@@ -271,53 +275,85 @@ export async function startPluginServices({
   const stopServices = async (
     reversed: OwnedPluginService[],
     strict: boolean,
-    failures: unknown[],
-    deadline?: number,
+    failures: unknown[] | undefined,
+    deadline?: number | (() => number),
   ) => {
+    const resolveDeadline = () => (typeof deadline === "function" ? deadline() : deadline);
     const oneShotTimeouts = deadline === undefined ? oneShotStopTimeouts : undefined;
-    // One-shot registries are already scoped; every cleanup follows the drain, without changing grants.
     const afterDrain = oneShotTimeouts
       ? reversed
       : reversed.filter((entry) => entry.diagnosticsExporter);
     const producers = oneShotTimeouts ? [] : reversed.filter((entry) => !entry.diagnosticsExporter);
     for (const entry of producers) {
-      await stopService(entry, failures, deadline);
+      await stopService(entry, failures, resolveDeadline());
     }
     let exporterReady: Promise<unknown> | undefined;
     if (afterDrain.length > 0) {
       const owners = afterDrain
         .map((entry) => `plugin=${entry.pluginId}, service=${entry.id}`)
         .join("; ");
-      // Final exporter cleanup follows actual producer cleanup, even after an observer times out.
       const draining = Promise.allSettled([
         ...afterDrain.map((entry) => entry.startup),
         ...producers.map((entry) => entry.stopping),
       ]).then(() =>
         runBeforeDeadline(
           waitForDiagnosticEventsDrained,
-          oneShotTimeouts ? Date.now() + oneShotTimeouts.eventDrainMs : deadline,
+          oneShotTimeouts ? performance.now() + oneShotTimeouts.eventDrainMs : resolveDeadline(),
           "plugin diagnostic event drain",
           owners,
         ),
       );
-      // A bounded drain failure must not prevent the exporter's final stop from running.
       exporterReady = draining.catch(() => {});
       try {
-        await runBeforeDeadline(() => draining, deadline, "plugin diagnostic event drain", owners);
+        await runBeforeDeadline(
+          () => draining,
+          resolveDeadline(),
+          "plugin diagnostic event drain",
+          owners,
+        );
       } catch (error) {
+        log.warn(`plugin diagnostic event drain failed (${owners}): ${formatErrorMessage(error)}`);
         if (!strict && !oneShotTimeouts) {
           throw error;
         }
-        failures.push(error);
+        failures?.push(error);
       }
     }
-    // Fresh one-shot flush budgets start after drain; absolute replacement deadlines span all phases.
-    const stopDeadline = oneShotTimeouts ? Date.now() + oneShotTimeouts.serviceStopMs : deadline;
+    const stopDeadline = oneShotTimeouts && performance.now() + oneShotTimeouts.serviceStopMs;
     for (const entry of afterDrain) {
-      await stopService(entry, failures, stopDeadline, exporterReady);
+      await stopService(entry, failures, stopDeadline ?? resolveDeadline(), exporterReady);
     }
   };
   let reloadTail = Promise.resolve();
+  const restartService = async (entry: OwnedPluginService, deferred = false) => {
+    const config = entry.pendingReload;
+    if (
+      !config ||
+      !entry.cleaned ||
+      !canStart(entry.registration) ||
+      deferStartForPluginIds?.has(entry.pluginId)
+    ) {
+      return;
+    }
+    delete entry.pendingReload;
+    if (deferred) {
+      log.warn(
+        `plugin service cleanup completed; restarting deferred reload (plugin=${entry.pluginId}, service=${entry.id})`,
+      );
+    }
+    await startService(entry.registration, config, undefined, true);
+  };
+  owner.resumeReload = (entry) => {
+    const resuming = reloadTail.then(async () => {
+      await startupSettled;
+      await restartService(entry, true);
+    });
+    reloadTail = resuming.catch((error: unknown) => {
+      log.warn(
+        `plugin service deferred reload failed (plugin=${entry.pluginId}, service=${entry.id}): ${formatErrorMessage(error)}`,
+      );
+    });
+  };
   const handle: PluginServicesHandle = {
     reload: (config, serviceIds) => {
       const reloading = reloadTail.then(async () => {
@@ -331,26 +367,23 @@ export async function startPluginServices({
         }
         for (const entry of selected) {
           entry.reloading = reloading;
-          entry.stopRequested = true;
+          entry.pendingReload = config;
+          beginServiceStop(entry);
         }
-        const failures: unknown[] = [];
         try {
           await stopServices(
             selected.toReversed(),
             true,
-            failures,
-            Date.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+            undefined,
+            () => performance.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
           );
-          if (failures.length > 0) {
-            throw new AggregateError(failures, "plugin service reload cleanup failed");
-          }
           for (const entry of selected) {
-            if (!canStart(entry.registration)) {
-              continue;
+            if (!entry.cleaned && entry.cleanupErrors.length === 0 && entry.pendingReload) {
+              log.warn(
+                `plugin service restart deferred until cleanup completes (plugin=${entry.pluginId}, service=${entry.id})`,
+              );
             }
-            if (!(await startService(entry.registration, config, failures))) {
-              throw new AggregateError(failures, "plugin service reload startup failed");
-            }
+            await restartService(entry);
           }
         } finally {
           for (const entry of selected) {
@@ -363,35 +396,52 @@ export async function startPluginServices({
       reloadTail = reloading.catch(() => {});
       return reloading;
     },
-    stop: (options) => {
+    stop: (request) => {
+      const options = request && "strict" in request ? request : undefined;
       owner.closed ||= options?.pluginIds === undefined;
       for (const registration of owner.registrations) {
         if (!options?.pluginIds || options.pluginIds.has(registration.pluginId)) {
           owner.stopped.add(registration);
         }
       }
-      // Stop retains its issued selection even if another handle takes the registrations.
       const selected = ownedServices.filter(
         (entry) => !options?.pluginIds || options.pluginIds.has(entry.pluginId),
       );
       for (const entry of selected) {
-        entry.stopRequested = true;
+        delete entry.pendingReload;
+        beginServiceStop(entry);
       }
       const strict = options?.strict === true;
-      const deadline = strict ? options.deadlineAtMs : undefined;
-      return Promise.resolve().then(async () => {
-        const failures: unknown[] = [];
-        await stopServices(selected.toReversed(), strict, failures, deadline);
-        if (strict && failures.length > 0) {
-          throw new AggregateError(failures, "plugin service replacement cleanup failed");
+      const deadline =
+        strict && options?.deadlineAtMs !== undefined
+          ? performance.now() + Math.max(0, options.deadlineAtMs - Date.now())
+          : undefined;
+      const stopEntries = (entries: OwnedPluginService[]) =>
+        Promise.resolve().then(async () => {
+          const failures: unknown[] = [];
+          await stopServices(entries.toReversed(), strict, failures, deadline);
+          if (strict && failures.length > 0) {
+            throw new AggregateError(failures, "plugin service replacement cleanup failed");
+          }
+          return failures.length > 0 ? { errors: failures } : undefined;
+        });
+      if (request && "deferDiagnosticsExporters" in request && !oneShotStopTimeouts) {
+        const exporters = selected.filter((entry) => entry.diagnosticsExporter);
+        if (exporters.length) {
+          const producers = stopEntries(selected.filter((entry) => !entry.diagnosticsExporter));
+          request.deferDiagnosticsExporters(async () => {
+            await Promise.allSettled([producers]);
+            return stopEntries(exporters);
+          });
+          return producers;
         }
-        return failures.length > 0 ? { errors: failures } : undefined;
-      });
+      }
+      return stopEntries(selected);
     },
   };
   serviceOwners.set(handle, owner);
-  // The issued handle keeps retained services and failed cleanup even when startup rejects.
-  onHandle?.(handle);
+  publication.callback?.(handle);
+  publication.callback = undefined;
 
   const startService = async (
     entry: PluginServiceRegistration,
@@ -399,149 +449,154 @@ export async function startPluginServices({
     failures?: unknown[],
     candidate = false,
   ): Promise<boolean> => {
-    const service = entry.service;
+    const { service, id } = entry;
     const record = registry.plugins.find((plugin) => plugin.id === entry.pluginId);
     const instance = record && getPluginInstance(record);
-    // Native service receivers retain their brands; registration owns their invocation scope.
-    const runServiceCleanup = <T>(run: () => T): T =>
-      instance ? instance.runCleanup(run) : runPluginCleanup(service, run);
-    const traceName = `sidecars.plugin-services.${encodeStartupTraceSegment(entry.pluginId)}.${encodeStartupTraceSegment(entry.service.id)}`;
+    const runInServiceContext =
+      instance?.lifecycle.runInBackgroundContext ??
+      (<T>(run: () => T) => readOnlyWorkerScope.exit(run));
+    const runServiceCleanup = <T>(run: () => T): T => {
+      const shutdownCleanup = isInsideGatewayShutdownCleanupChain()
+        ? captureGatewayRootWorkAdmissionContinuationScope()
+        : null;
+      return pluginInvocationContext.exit(() => {
+        const cleanup = () =>
+          withPluginRetentionOwner({ serviceId: id }, () =>
+            shutdownCleanup ? shutdownCleanup.runSync(run) : run(),
+          );
+        return instance
+          ? instance.runCleanup(() => runInServiceContext(cleanup))
+          : runPluginCleanup(service, cleanup);
+      });
+    };
+    const traceName = `sidecars.plugin-services.${encodeStartupTraceSegment(entry.pluginId)}.${encodeStartupTraceSegment(entry.id)}`;
     const lease = createPluginRuntimeCapabilityLease("plugin service");
-    const pluginId = entry.pluginId;
-    const broadcast = broadcastPluginEvent;
-    // The broadcaster owns delivery and sessions.changed scheduling. Without it,
-    // omit this capability so plugins can detect absence and choose their fallback.
-    const gatewayEvents: OpenClawPluginServiceContext["gatewayEvents"] = broadcast
-      ? {
-          emit: (event, payload: PluginJsonValue, opts) => {
-            lease.assertActive("gateway event emitter");
-            if (!/^[a-z][a-z0-9_-]*$/u.test(event)) {
-              throw new Error(`invalid plugin gateway event name: ${event}`);
-            }
-            if (!isPluginJsonValue(payload)) {
-              throw new Error("plugin gateway event payload must be bounded JSON");
-            }
-            if (
-              opts?.scope !== "operator.read" &&
-              opts?.scope !== "operator.write" &&
-              opts?.scope !== "operator.admin"
-            ) {
-              throw new Error("plugin gateway event scope must be an operator scope");
-            }
-            broadcast(`plugin.${pluginId}.${event}`, payload, opts.scope);
-          },
-          onSessionsChanged: (handler) => {
-            lease.assertActive("gateway event subscriber");
-            return lease.retain(subscribePluginSessionsChanged(handler));
-          },
-        }
-      : undefined;
+    const gatewayEvents = createPluginServiceGatewayEvents({
+      pluginId: entry.pluginId,
+      broadcast: broadcastPluginEvent,
+      lease,
+    });
     const { health, revoke } = createPluginServiceHealthReporter(entry);
     lease.retain(revoke);
-    const getCron = getCronService
-      ? createPluginServiceCronGetter({
-          getCron: getCronService,
+    const runtime = getPluginRegistryRuntime(registry);
+    const scheduling = runInServiceContext(() => {
+      const runScheduled = createPluginServiceSchedulerRunner({
+        registry,
+        record,
+        instance,
+        lease,
+      });
+      return createPluginServiceScheduler(scheduler, (work) =>
+        runScheduled(() => {
+          instance?.markServiceSchedulerCall();
+          return work();
+        }),
+      );
+    });
+    const resolveGatewayContext = runtime ? getGatewayContextResolver(runtime) : undefined;
+    const runServiceStart = runInServiceContext(() =>
+      createScheduledGatewayRunner(resolveGatewayContext),
+    );
+    const { getCron, mcpEvents, sessionWork } = createPluginServiceAutomationCapabilities({
+      pluginId: entry.pluginId,
+      serviceId: entry.id,
+      registry,
+      signal: scheduling.scheduler.signal,
+      lease,
+      getCronService,
+      resolveGatewayContext,
+      isStopping: () => ownedService.owner.closed || ownedService.stopRequested,
+    });
+    const nodeInvoker = record
+      ? createPluginServiceNodeInvoker({
+          registry,
+          record,
           lease,
           isStopping: () => ownedService.owner.closed || ownedService.stopRequested,
         })
       : undefined;
-    const isDiagnosticsExporter =
-      entry?.pluginId === entry?.service.id &&
-      (entry?.service.id === "diagnostics-otel" || entry?.service.id === "diagnostics-prometheus");
-    const isOtelExporter = isDiagnosticsExporter && entry.service.id === "diagnostics-otel";
-    const grantsInternalDiagnostics =
-      isDiagnosticsExporter &&
-      (entry?.origin === "bundled" || entry?.trustedOfficialInstall === true);
-    const internalDiagnostics: TrustedExporterInternalDiagnostics | undefined =
-      grantsInternalDiagnostics
-        ? {
-            getRuntimeIdentity: () => {
-              lease.assertActive("runtime diagnostic identity");
-              const buildId = resolveRuntimeServiceBuildId();
-              return {
-                processInstanceId: getGatewayProcessInstanceId(),
-                ...(buildId ? { buildId } : {}),
-              };
-            },
-            emit: (event, privateData) => {
-              lease.assertActive("internal diagnostic emitter");
-              emitTrustedDiagnosticEventWithPrivateData(event, privateData);
-            },
-            onEvent: (listener, filter, options) => {
-              lease.assertActive("internal diagnostic listener");
-              const trustedListener = isOtelExporter
-                ? markTrustedOtelDiagnosticListener(listener)
-                : listener;
-              return lease.retain(
-                onTrustedInternalDiagnosticEvent(trustedListener, filter, options),
-              );
-            },
-            registerTracePropagationBridge: (bridge) => {
-              lease.assertActive("diagnostic trace propagation bridge");
-              return lease.retain(registerDiagnosticTracePropagationBridge(bridge));
-            },
-            reportExporterHealth: (update) => {
-              if (lease.isActive()) {
-                recordDiagnosticExporterHealth(entry.service.id, update);
-              }
-            },
-          }
-        : undefined;
+    const internalDiagnostics = createPluginServiceDiagnostics(entry, lease);
+    const controlUiIngress = record
+      ? createPluginServiceControlUiIngress({
+          registry,
+          record,
+          lease,
+          isStopping: () => ownedService.owner.closed || ownedService.stopRequested,
+        })
+      : undefined;
 
     const scopeTraceName = (name: string) =>
       `${traceName}.${name.split(".").map(encodeStartupTraceSegment).join(".")}`;
-    const serviceContext: OpenClawPluginServiceContext = {
+    const serviceContext: OpenClawPluginServiceContextV3 = {
+      sessionWork,
+      ...(service.catalogExports && {
+        catalogExports: createPluginServiceCatalogExports({
+          pluginId: entry.pluginId,
+          configPath: service.catalogExports.allowlistPath,
+          registry,
+          signal: scheduling.scheduler.signal,
+          getConfig: () => resolveGatewayContext?.()?.getRuntimeConfig(),
+          assertActive: () => {
+            lease.assertActive("catalog export");
+            if (ownedService.owner.closed || ownedService.stopRequested) {
+              throw new Error("Plugin service catalog export stopped");
+            }
+          },
+        }),
+      }),
+      scheduler: scheduling.scheduler,
       config,
       workspaceDir,
       stateDir: STATE_DIR,
-      logger: {
-        info: (msg) => log.info(msg),
-        warn: (msg) => log.warn(msg),
-        error: (msg) => log.error(msg),
-        debug: (msg) => log.debug(msg),
-      },
+      logger: pluginRuntimeLoaderLogger,
       serviceHealth: health,
       ...(getCron ? { getCron } : {}),
-      ...(gatewayEvents ? { gatewayEvents } : {}),
-      ...(startupTrace
-        ? {
-            startupTrace: {
-              measure: (name, run) => startupTrace.measure(scopeTraceName(name), run),
-              ...(startupTrace.detail
-                ? {
-                    detail: (name, metrics) => startupTrace.detail?.(scopeTraceName(name), metrics),
-                  }
-                : {}),
-            },
-          }
+      ...(mcpEvents ? { mcpEvents } : {}),
+      ...(nodeInvoker
+        ? { invokeNode: nodeInvoker.invoke, openNodeDuplex: nodeInvoker.openDuplex }
         : {}),
+      ...(gatewayEvents ? { gatewayEvents } : {}),
+      ...(controlUiIngress ? { controlUiIngress: controlUiIngress.factory } : {}),
+      ...(startupTrace && {
+        startupTrace: {
+          measure: (name, run) => startupTrace.measure(scopeTraceName(name), run),
+          ...(startupTrace.detail && {
+            detail: (name, metrics) => startupTrace.detail?.(scopeTraceName(name), metrics),
+          }),
+        },
+      }),
       ...(internalDiagnostics ? { internalDiagnostics } : {}),
     };
     const recordCleanupFailure = (error: unknown) => {
       ownedService.cleanupErrors.push(error);
       health.reportFailure(error);
-      log.warn(`plugin service stop failed (${service.id}): ${formatErrorMessage(error)}`);
+      log.warn(
+        `plugin service degraded (plugin=${entry.pluginId}, service=${id}): ${formatErrorMessage(error)}`,
+      );
     };
     const ownedService: OwnedPluginService = {
       owner,
       cleaned: false,
       cleanupErrors: [],
-      id: service.id,
+      id,
       pluginId: entry.pluginId,
       registration: entry,
       registry,
       stopRequested: false,
+      stopNodeInvocations: nodeInvoker?.stop,
+      stopControlUiIngress: controlUiIngress?.stop,
       diagnosticsExporter: serviceContext.internalDiagnostics !== undefined,
       stop: service.stop
         ? () =>
             runServiceCleanup(() => {
               try {
-                const result = service.stop?.(serviceContext);
+                const result = withPluginServiceScheduler(scheduling.scheduler, () =>
+                  service.stop?.(serviceContext),
+                );
                 const completion = resolvePluginReturnPromise(result);
                 if (!completion) {
                   return result;
                 }
-                // Keep the original completion for deadlines; join reporting only after settlement.
                 ownedService.cleanupReporting = completion.catch(recordCleanupFailure);
                 void ownedService.cleanupReporting.catch(() => {});
                 return completion;
@@ -552,9 +607,8 @@ export async function startPluginServices({
         : undefined,
       health,
       lease,
+      scheduling,
     };
-    // Retry in place. A new registration is inserted before retained later declarations,
-    // so transfer cannot reorder a dependency behind its already-running consumer.
     const existingIndex = ownedServices.findIndex((current) => current.registration === entry);
     if (existingIndex >= 0) {
       ownedServices[existingIndex] = ownedService;
@@ -571,50 +625,61 @@ export async function startPluginServices({
         const settled = createDeferredCore();
         ownedService.startup = settled.promise;
         try {
-          ownedService.startupConsumer = instance?.retainConsumer();
-          const start = () => service.start(serviceContext);
-          await withPluginHttpRouteRegistry(
-            registry,
-            () =>
-              ownedService.startupConsumer ? ownedService.startupConsumer.run(start) : start(),
-            lease,
+          ownedService.startupConsumer = instance?.retainConsumer(undefined, registry, "work", {
+            reason: "service-start",
+            owner: { serviceId: id },
+          });
+          const start = () =>
+            withPluginRetentionOwner({ serviceId: id }, () =>
+              withPluginServiceScheduler(scheduling.scheduler, () => service.start(serviceContext)),
+            );
+          await runOutsideOperatorToolGatewayAuthority(() =>
+            runOutsidePluginRuntimeGenerationScope(() =>
+              pluginInvocationContext.exit(() =>
+                pluginInstanceInvocation.exit(() =>
+                  runServiceStart(async () =>
+                    withPluginHttpRouteRegistry(
+                      registry,
+                      () =>
+                        ownedService.startupConsumer
+                          ? ownedService.startupConsumer.run(start)
+                          : start(),
+                      lease,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           );
         } finally {
-          // Failed-start rollback waits on raw work, never on the rollback that follows it.
           ownedService.startupConsumer?.release();
           ownedService.startupConsumer = undefined;
           ownedService.startup = undefined;
           settled.resolve();
         }
       };
-      // Bound candidate observation only; raw completion remains owned by the entry.
       await runBeforeDeadline(
         () => (startupTrace ? startupTrace.measure(traceName, invokeStart) : invokeStart()),
-        candidate ? Date.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS : undefined,
+        candidate ? performance.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS : undefined,
         "plugin service startup",
-        `${entry.pluginId}/${service.id}`,
+        `${entry.pluginId}/${id}`,
       );
     } catch (err) {
       failures?.push(err);
       serviceContext.serviceHealth?.reportFailure(err);
       log.error(
-        `plugin service failed (${service.id}, plugin=${entry.pluginId}, root=${entry.rootDir ?? "unknown"}): ${formatErrorMessage(err)}`,
+        `plugin service failed (${id}, plugin=${entry.pluginId}, root=${entry.rootDir ?? "unknown"}): ${formatErrorMessage(err)}`,
       );
       if (candidate && err instanceof PluginServiceTimeoutError) {
         ownedService.owner.stopped.add(entry);
         ownedService.lease.revoke();
-        // Detached cleanup already logs failures; its original entry.stopping
-        // rejection remains owned by every later awaited stop.
         void stopService(ownedService).catch(() => {});
         return false;
       }
-      // A failed start can already own resources; revoke events only after its cleanup runs.
-      // Bound the cleanup: callers await startPluginServices without a timeout, so a hung
-      // stop here would wedge plugin reload/startup forever.
       await stopService(
         ownedService,
         failures,
-        Date.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
+        performance.now() + PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS,
       );
       return false;
     }
@@ -622,28 +687,33 @@ export async function startPluginServices({
   };
   let failedCount = 0;
   const startupSettled = (async () => {
+    const reloads = new Map(ownedServices.map((entry) => [entry.registration, entry.reloading]));
     for (const entry of registry.services) {
       if (owner.closed) {
         break;
       }
+      if (deferStartForPluginIds?.has(entry.pluginId)) {
+        continue;
+      }
       if (!canStart(entry)) {
         if (throwOnStartError && owner.stopped.has(entry)) {
           throw new Error(
-            `Previous plugin service cleanup remains pending (${entry.pluginId}/${entry.service.id})`,
+            `Previous plugin service cleanup remains pending (${entry.pluginId}/${entry.id})`,
           );
         }
         continue;
       }
       const retained = ownedServices.find((service) => service.registration === entry);
       if (retained) {
-        const reloading = retained.reloading;
-        if (!reloading) {
+        const reloading = reloads.get(entry);
+        if (!reloading && !retained.pendingReload) {
           continue;
         }
         await reloading;
-        if (!canStart(entry)) {
+        if (!retained.cleaned || !canStart(entry)) {
           continue;
         }
+        delete retained.pendingReload;
       }
       const failures: unknown[] = [];
       if (!(await startService(entry, initialConfig, failures, throwOnStartError === true))) {

@@ -1,3 +1,5 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
 import {
   DEFAULT_MAIN_KEY,
   isUiGlobalSessionKey,
@@ -10,14 +12,36 @@ import {
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 
-type ChatSnapshotKeyHost = Pick<UiSessionDefaultsHost, "assistantAgentId" | "agentsList" | "hello">;
+type ChatSnapshotKeyHost = Pick<
+  UiSessionDefaultsHost,
+  "assistantAgentId" | "agentsList" | "hello"
+> & {
+  settings?: { gatewayUrl?: string | null };
+  client?: OfflineStorageClient | null;
+  connected?: boolean;
+};
 
 type ChatSnapshotKeyTarget = {
   sessionKey: string;
   agentId?: string | null;
 };
 
-export function resolveChatSnapshotKey(
+const sourceIds = new WeakMap<object, number>();
+let nextSourceId = 0;
+
+// Scalar identity distinguishes replacement clients without retaining them.
+// Account-backed snapshot keys still use their durable scope below.
+export function resolveChatSnapshotSourceId(host: ChatSnapshotKeyHost): number {
+  const source = host.client ?? host;
+  let id = sourceIds.get(source);
+  if (id === undefined) {
+    id = ++nextSourceId;
+    sourceIds.set(source, id);
+  }
+  return id;
+}
+
+export function resolveChatSnapshotSessionKey(
   host: ChatSnapshotKeyHost,
   target: ChatSnapshotKeyTarget,
 ): string {
@@ -42,4 +66,20 @@ export function resolveChatSnapshotKey(
       ? DEFAULT_MAIN_KEY
       : normalized;
   return `agent:${agentId}:${sessionKey}`;
+}
+
+export function resolveChatSnapshotKey(
+  host: ChatSnapshotKeyHost,
+  target: ChatSnapshotKeyTarget,
+): string {
+  return `${resolveChatSnapshotScopeKey(host)}\u0000${resolveChatSnapshotSessionKey(host, target)}`;
+}
+
+export function resolveChatSnapshotScopeKey(host: ChatSnapshotKeyHost): string {
+  const gateway = host.settings?.gatewayUrl;
+  const account = readOfflineStorageScope({ client: host.client });
+  if (gateway && account) {
+    return `scope:${JSON.stringify([gatewayCredentialScope(gateway), account])}`;
+  }
+  return `scope:unowned:${resolveChatSnapshotSourceId(host)}`;
 }

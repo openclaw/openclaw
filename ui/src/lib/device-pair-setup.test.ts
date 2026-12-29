@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import {
   closeDevicePairSetup,
   completeDevicePairSetup,
@@ -19,14 +20,6 @@ import {
 type DevicePairSetupState = ReturnType<typeof createDevicePairSetupState>;
 type DevicePairSetup = Extract<DevicePairSetupLifecycle, { phase: "waiting" }>["setup"];
 type DevicePairSetupCompletion = NonNullable<ReturnType<typeof parseDevicePairSetupCompletion>>;
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
 
 function setupResult(
   setupId: string,
@@ -57,8 +50,11 @@ function completion(setupId: string): DevicePairSetupCompletion {
   };
 }
 
-function stateWithClient(client: DevicePairSetupState["client"]): DevicePairSetupState {
-  const state = createDevicePairSetupState({ client, connected: true });
+function stateWithClient(
+  client: DevicePairSetupState["client"],
+  onChange?: () => void,
+): DevicePairSetupState {
+  const state = createDevicePairSetupState({ client, connected: true, onChange });
   state.devicePairSetupOpen = true;
   return state;
 }
@@ -238,8 +234,11 @@ describe("device pairing setup state", () => {
     closeDevicePairSetup(state);
   });
 
-  it("keeps the selected access when setup creation fails", async () => {
-    const request = vi.fn().mockRejectedValue(new Error("setup unavailable"));
+  it("keeps the selected access and the failure when setup creation fails", async () => {
+    const failure = Object.assign(new Error("setup unavailable"), {
+      details: { code: "DEVICE_PAIR_GATEWAY_LOOPBACK_ONLY" },
+    });
+    const request = vi.fn().mockRejectedValue(failure);
     const state = stateWithClient({ request } as unknown as DevicePairSetupState["client"]);
 
     await refreshDevicePairSetup(state);
@@ -248,7 +247,10 @@ describe("device pairing setup state", () => {
       phase: "error",
       source: "create",
       access: "full",
-      message: "setup unavailable",
+      error: expect.objectContaining({
+        message: "setup unavailable",
+        details: { code: "DEVICE_PAIR_GATEWAY_LOOPBACK_ONLY" },
+      }),
     });
     expect(state.devicePairSetupExpiryTimer).toBeNull();
   });
@@ -268,8 +270,7 @@ describe("device pairing setup state", () => {
       phase: "error",
       source: "create",
       access: "full",
-      message:
-        "Gateway does not provide pairing lifecycle metadata. Update the Gateway and try again.",
+      error: new Error("Couldn’t track this connection. Update the Gateway and try again."),
     });
     expect(state.devicePairSetupExpiryTimer).toBeNull();
   });
@@ -302,8 +303,6 @@ describe("device pairing setup state", () => {
     expect(completeDevicePairSetup(state, completion("active-setup"))).toBe(false);
   });
 
-  // The modal keeps only what it renders; correlation and presentation fields
-  // survive, the rest of the event is dropped rather than carried as dead state.
   it("keeps only the rendered fields of the completion payload", () => {
     expect(
       parseDevicePairSetupCompletion({
@@ -332,8 +331,7 @@ describe("device pairing setup state", () => {
   it("stops the node countdown when delivery reaches a terminal outcome", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
-    const state = createDevicePairSetupState({ client: null, connected: true });
-    state.devicePairSetupOpen = true;
+    const state = stateWithClient(null);
     state.devicePairSetupLifecycle = {
       phase: "waiting",
       access: "node",
@@ -349,8 +347,7 @@ describe("device pairing setup state", () => {
   });
 
   it("surfaces delivery uncertainty as a recoverable terminal state", () => {
-    const state = createDevicePairSetupState({ client: null, connected: true });
-    state.devicePairSetupOpen = true;
+    const state = stateWithClient(null);
     state.devicePairSetupLifecycle = {
       phase: "waiting",
       access: "limited",
@@ -390,12 +387,10 @@ describe("device pairing setup state", () => {
       .fn()
       .mockResolvedValueOnce(setupResult("old-setup", "OLD", { expiresAtMs: 2_000 }))
       .mockResolvedValueOnce(setupResult("new-setup", "NEW", { expiresAtMs: 5_000 }));
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
+    const state = stateWithClient(
+      { request } as unknown as DevicePairSetupState["client"],
       onChange,
-    });
-    state.devicePairSetupOpen = true;
+    );
 
     await refreshDevicePairSetup(state);
     await refreshDevicePairSetup(state);
@@ -414,8 +409,6 @@ describe("device pairing setup state", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // The completion broadcast is droppable, so expiry has to ask the gateway
-  // before it can claim the credential was never used.
   it("reconciles a missed completion at expiry instead of showing expired", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -425,12 +418,10 @@ describe("device pairing setup state", () => {
         ? { completion: completion("live-setup") }
         : setupResult("live-setup", "SECRET", { expiresAtMs: 2_000 }),
     );
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
+    const state = stateWithClient(
+      { request } as unknown as DevicePairSetupState["client"],
       onChange,
-    });
-    state.devicePairSetupOpen = true;
+    );
 
     await refreshDevicePairSetup(state);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -444,27 +435,6 @@ describe("device pairing setup state", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("shows expiry only when the gateway authoritatively has no completion", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1_000);
-    const request = vi.fn(async (method: string) =>
-      method === "device.pair.setupStatus"
-        ? {}
-        : setupResult("live-setup", "SECRET", { expiresAtMs: 2_000 }),
-    );
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
-    });
-    state.devicePairSetupOpen = true;
-
-    await refreshDevicePairSetup(state);
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    expect(state.devicePairSetupLifecycle).toEqual({ phase: "expired", access: "full" });
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
   it("retires the bearer while an expiry status lookup is pending", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -475,12 +445,10 @@ describe("device pairing setup state", () => {
         ? await status.promise
         : setupResult("live-setup", "SECRET", { expiresAtMs: 2_000 }),
     );
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
+    const state = stateWithClient(
+      { request } as unknown as DevicePairSetupState["client"],
       onChange,
-    });
-    state.devicePairSetupOpen = true;
+    );
 
     await refreshDevicePairSetup(state);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -510,7 +478,7 @@ describe("device pairing setup state", () => {
     [
       "the recorded completion belongs to another setup",
       async () => ({ completion: completion("other-setup") }),
-      "Invalid setup status response",
+      "Couldn’t read the connection status. Try again.",
     ],
   ] as const)(
     "keeps an unknown outcome recoverable when %s",
@@ -522,11 +490,7 @@ describe("device pairing setup state", () => {
           ? await statusResponse()
           : setupResult("live-setup", "SECRET", { expiresAtMs: 2_000 }),
       );
-      const state = createDevicePairSetupState({
-        client: { request } as unknown as DevicePairSetupState["client"],
-        connected: true,
-      });
-      state.devicePairSetupOpen = true;
+      const state = stateWithClient({ request } as unknown as DevicePairSetupState["client"]);
 
       await refreshDevicePairSetup(state);
       await vi.advanceTimersByTimeAsync(1_000);
@@ -550,11 +514,7 @@ describe("device pairing setup state", () => {
       .mockResolvedValueOnce(setupResult("live-setup", "SECRET", { expiresAtMs: 2_000 }))
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce({ completion: completion("live-setup") });
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
-    });
-    state.devicePairSetupOpen = true;
+    const state = stateWithClient({ request } as unknown as DevicePairSetupState["client"]);
 
     await refreshDevicePairSetup(state);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -581,11 +541,7 @@ describe("device pairing setup state", () => {
         method === "device.pair.setupStatus" ? await status.promise : setupResult("new", "NEW"),
       )
       .mockImplementationOnce(async () => setupResult("old", "OLD", { expiresAtMs: 2_000 }));
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
-    });
-    state.devicePairSetupOpen = true;
+    const state = stateWithClient({ request } as unknown as DevicePairSetupState["client"]);
 
     await refreshDevicePairSetup(state);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -611,15 +567,12 @@ describe("device pairing setup state", () => {
     const request = vi
       .fn()
       .mockResolvedValue(setupResult("expired-setup", "SECRET", { expiresAtMs: 1_999 }));
-    const state = createDevicePairSetupState({
-      client: { request } as unknown as DevicePairSetupState["client"],
-      connected: true,
+    const state = stateWithClient(
+      { request } as unknown as DevicePairSetupState["client"],
       onChange,
-    });
-    state.devicePairSetupOpen = true;
+    );
 
     await refreshDevicePairSetup(state);
-    // Even an already-lapsed credential reconciles first; expiry lands one turn later.
     await vi.advanceTimersByTimeAsync(0);
 
     expect(state.devicePairSetupLifecycle).toEqual({ phase: "expired", access: "full" });

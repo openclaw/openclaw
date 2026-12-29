@@ -1,38 +1,48 @@
-/**
- * File chooser, dialog, and download helpers for Playwright-backed browser
- * tools.
- */
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  fileExists,
+  isPrivateNetworkAllowedByPolicy,
+  normalizeHostname,
+} from "openclaw/plugin-sdk/security-runtime";
+import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { Frame, Page } from "playwright-core";
-import { isPrivateNetworkAllowedByPolicy } from "../infra/net/ssrf.js";
-import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { normalizeHostname } from "../sdk-security-runtime.js";
 import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import {
   assertBrowserNavigationAllowed,
+  assertBrowserNavigationResultAllowed,
+  type BrowserNavigationPolicyOptions,
   InvalidBrowserNavigationUrlError,
   parseBrowserNavigationUrl,
 } from "./navigation-guard.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
-import { createDownloadCaptureForPage } from "./pw-download-capture.js";
+import {
+  createDownloadCaptureForPage,
+  type PendingBrowserDownload,
+} from "./pw-download-capture.js";
 import {
   armObservedDialogResponseOnPage,
   ensurePageState,
   getPageForTargetId,
+  isPolicyDenyNavigationError,
   refLocator,
   respondToObservedDialogOnPage,
   restoreRoleRefsForTarget,
+  withPageNavigationRequestGuard,
 } from "./pw-session.js";
-import {
-  clickViaPlaywright,
-  setFileChooserFilesViaPlaywright,
-} from "./pw-tools-core.interactions.js";
+import { clickViaPlaywright } from "./pw-tools-core.interactions.actions.js";
+import { setFileChooserFilesViaPlaywright } from "./pw-tools-core.interactions.content.js";
 import {
   awaitActionWithAbort,
-  createAbortPromiseWithListener,
+  assertInteractionCurrent,
+  BrowserInteractionAuthorityError,
+  hasInteractionNavigationPolicy,
+  interactionNavigationPolicy,
+  type InteractionTargetOptions,
   type NavigationTargetOptions,
+  runCancellablePageInteraction,
 } from "./pw-tools-core.interactions.navigation.js";
 import {
   bumpDownloadArmId,
@@ -53,28 +63,44 @@ type ActiveUpload = {
 
 const activeUploads = new WeakMap<Page, ActiveUpload>();
 
-function createExplicitDownloadCapture(params: {
-  page: Page;
-  state: ReturnType<typeof ensurePageState>;
-  timeoutMs: number;
-  outPath?: string;
-  rootDir?: string;
-  signal?: AbortSignal;
-  beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
-}) {
-  params.state.armIdDownload = bumpDownloadArmId();
+function createExplicitDownloadCapture(
+  params: BrowserNavigationPolicyOptions & {
+    page: Page;
+    state: ReturnType<typeof ensurePageState>;
+    timeoutMs: number;
+    outPath?: string;
+    rootDir?: string;
+    signal?: AbortSignal;
+    beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+    pendingDownload?: PendingBrowserDownload;
+  },
+) {
+  const pending = params.pendingDownload;
+  if (!pending) {
+    params.state.armIdDownload = bumpDownloadArmId();
+  }
   const armId = params.state.armIdDownload;
   return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
+    pendingDownload: params.pendingDownload,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
-    beforeSave: async (download) => {
-      if (params.state.armIdDownload !== armId) {
+    cancelOnBeforeSaveError: () => params.state.armIdDownload === armId,
+    beforeSave: async (download, signal = params.signal) => {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
+      if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
+        await assertBrowserNavigationResultAllowed({
+          url: download.url,
+          ssrfPolicy: params.ssrfPolicy,
+          browserProxyMode: params.browserProxyMode,
+          signal,
+        });
+      }
       await params.beforeSave?.(download);
-      if (params.state.armIdDownload !== armId) {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
     },
@@ -101,13 +127,12 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, controller.signal])
     : controller.signal;
-  const { abortPromise, cleanup } = createAbortPromiseWithListener(signal);
   const armed = createDeferred<void>();
   let started = false;
   let deadline = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const startDeadline = () => {
-    deadline = Date.now() + timeout;
+    deadline = performance.now() + timeout;
     timer = setTimeout(
       () =>
         controller.abort(new Error(`Timeout ${timeout}ms exceeded while completing file upload`)),
@@ -118,45 +143,52 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
     startDeadline();
   }
   const completion = (async () => {
-    const page = await awaitActionWithAbort(getPageForTargetId(opts), abortPromise);
+    const page = await awaitActionWithAbort(getPageForTargetId(opts), signal);
     signal.throwIfAborted();
+    if (opts.assertCurrent) {
+      await assertInteractionCurrent(opts);
+      signal.throwIfAborted();
+    }
     const state = ensurePageState(page);
-    // Page lookup may finish out of order. Only a newer request can replace
-    // this page's owner; unrelated tabs share no chooser or cleanup queue.
     if (state.armIdUpload > armId) {
       throw new Error("File upload was superseded by another waiter");
     }
     state.armIdUpload = armId;
     const previous = activeUploads.get(page);
     const execution = Promise.resolve().then(async () => {
-      // A cancelled queued caller may return early, but its successor must
-      // still join every older native action before installing a new waiter.
       await previous?.settled;
       signal.throwIfAborted();
+      if (opts.assertCurrent) {
+        await assertInteractionCurrent(opts);
+        signal.throwIfAborted();
+      }
       started = true;
       if (!atomic) {
         startDeadline();
       }
       const chooser = page.waitForEvent("filechooser", { timeout: 0, signal });
       void chooser.catch(() => {});
+      const completionOptions = atomic ? opts : { ...opts, assertCurrent: undefined };
       armed.resolve();
+      let chooserAcquired = false;
       try {
         if (atomic) {
           await clickViaPlaywright({
             ...opts,
             ref: opts.ref!,
-            timeoutMs: Math.max(1, deadline - Date.now()),
+            timeoutMs: Math.max(1, deadline - performance.now()),
             resolvedPage: page,
             signal,
           });
         }
         const fileChooser = await chooser;
+        chooserAcquired = true;
         signal.throwIfAborted();
         let paths = opts.paths ?? [];
         if (!atomic) {
           const resolved = await awaitActionWithAbort(
             resolveStrictExistingUploadPaths({ requestedPaths: paths }),
-            abortPromise,
+            signal,
           );
           signal.throwIfAborted();
           if (!paths.length || !resolved.ok) {
@@ -166,16 +198,19 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
           paths = resolved.paths;
         }
         await setFileChooserFilesViaPlaywright({
-          ...opts,
+          ...completionOptions,
           page,
           fileChooser,
           paths,
-          timeoutMs: Math.max(1, deadline - Date.now()),
+          timeoutMs: Math.max(1, deadline - performance.now()),
           signal,
         });
         signal.throwIfAborted();
       } catch (error) {
         controller.abort(error);
+        if (chooserAcquired && error instanceof BrowserInteractionAuthorityError) {
+          await dismissFileChooser(page);
+        }
         if (
           error instanceof Error &&
           error.name === "AbortError" &&
@@ -206,14 +241,12 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
     }
   })().finally(() => {
     clearTimeout(timer);
-    cleanup();
   });
-  // Passive arming intentionally outlives this call; its errors are contained.
   void completion.catch(() => {});
   try {
     await awaitActionWithAbort(
       atomic ? completion : Promise.race([armed.promise, completion]),
-      abortPromise,
+      signal,
     );
   } catch (error) {
     if (atomic && started) {
@@ -223,31 +256,31 @@ async function runFileUpload(opts: UploadOptions): Promise<void> {
   }
 }
 
-/** Arms the next page file chooser and fills it with strict existing paths. */
 export async function armFileUploadViaPlaywright(
   opts: Omit<UploadOptions, "ref" | "signal">,
 ): Promise<void> {
   await runFileUpload(opts);
 }
 
-/** Clicks a ref and completes its file chooser as one request-owned operation. */
 export async function uploadViaPlaywright(
   opts: UploadOptions & { ref: string; paths: string[] },
 ): Promise<void> {
   await runFileUpload(opts);
 }
 
-/** Accepts or dismisses a pending dialog, or arms the next matching dialog response. */
-export async function armDialogViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  dialogId?: string;
-  accept: boolean;
-  promptText?: string;
-  timeoutMs?: number;
-}): Promise<void> {
+export async function armDialogViaPlaywright(
+  opts: InteractionTargetOptions & {
+    dialogId?: string;
+    accept: boolean;
+    promptText?: string;
+    timeoutMs?: number;
+  },
+): Promise<void> {
   const page = await getPageForTargetId(opts);
   const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
+  if (opts.assertCurrent) {
+    await assertInteractionCurrent(opts);
+  }
   try {
     await respondToObservedDialogOnPage({
       page,
@@ -263,6 +296,9 @@ export async function armDialogViaPlaywright(opts: {
     }
   }
 
+  if (opts.assertCurrent) {
+    await assertInteractionCurrent(opts);
+  }
   armObservedDialogResponseOnPage({
     page,
     accept: opts.accept,
@@ -271,47 +307,106 @@ export async function armDialogViaPlaywright(opts: {
   });
 }
 
-/** Waits for the next page download and writes it under the configured output root. */
-export async function waitForDownloadViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  path?: string;
-  rootDir?: string;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-}): Promise<BrowserDownloadResult> {
+export async function waitForDownloadViaPlaywright(
+  opts: NavigationTargetOptions & {
+    path?: string;
+    rootDir?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+): Promise<BrowserDownloadResult> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
   const timeout = normalizeTimeoutMs(opts.timeoutMs, 120_000);
-
-  const capture = createExplicitDownloadCapture({
-    page,
-    state,
-    timeoutMs: timeout,
-    outPath: opts.path,
-    rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
-    signal: opts.signal,
-  });
-  return await capture.promise;
+  const navigationPolicy = interactionNavigationPolicy(opts);
+  const policyDenial = new AbortController();
+  const signal = opts.signal
+    ? AbortSignal.any([opts.signal, policyDenial.signal])
+    : policyDenial.signal;
+  let pendingDownload: PendingBrowserDownload | undefined;
+  let retirePendingDownload = false;
+  const waitForCapture = async () => {
+    if (opts.assertCurrent) {
+      await assertInteractionCurrent(opts);
+    }
+    signal.throwIfAborted();
+    pendingDownload = state.unreportedDownloads?.find((download) => !download.claimed);
+    if (pendingDownload) {
+      pendingDownload.claimed = true;
+    }
+    const capture = createExplicitDownloadCapture({
+      page,
+      state,
+      timeoutMs: timeout,
+      outPath: opts.path,
+      rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
+      signal,
+      ...navigationPolicy,
+      pendingDownload,
+    });
+    return await capture.promise.catch((error: unknown) => {
+      retirePendingDownload = !signal.aborted && isPolicyDenyNavigationError(error);
+      throw error;
+    });
+  };
+  try {
+    const result = !hasInteractionNavigationPolicy(navigationPolicy)
+      ? await waitForCapture()
+      : await withPageNavigationRequestGuard({
+          page,
+          ...navigationPolicy,
+          onPolicyDenied: (event) => {
+            if (event.state === "detected") {
+              policyDenial.abort(
+                event.error instanceof Error
+                  ? event.error
+                  : new Error("Browser navigation blocked by policy", { cause: event.error }),
+              );
+            }
+          },
+          action: waitForCapture,
+        });
+    if (pendingDownload) {
+      signal.throwIfAborted();
+      retirePendingDownload = true;
+      if (!fileExists(result.path)) {
+        throw new Error("Saved download is no longer available");
+      }
+    }
+    return result;
+  } finally {
+    if (pendingDownload) {
+      if (retirePendingDownload) {
+        const index = state.unreportedDownloads?.indexOf(pendingDownload) ?? -1;
+        if (index >= 0) {
+          state.unreportedDownloads?.splice(index, 1);
+        }
+      } else {
+        pendingDownload.claimed = false;
+      }
+    }
+  }
 }
 
-/** Clicks an element ref and saves the download triggered by that click. */
-export async function downloadViaPlaywright(opts: {
-  cdpUrl: string;
-  targetId?: string;
-  ref: string;
-  path: string;
-  rootDir?: string;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-}): Promise<BrowserDownloadResult> {
+export async function downloadViaPlaywright(
+  opts: NavigationTargetOptions & {
+    ref: string;
+    path: string;
+    rootDir?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+): Promise<BrowserDownloadResult> {
   const page = await getPageForTargetId(opts);
+  if (opts.assertCurrent) {
+    await assertInteractionCurrent(opts);
+  }
   const state = ensurePageState(page);
   restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
   const timeout = normalizeTimeoutMs(opts.timeoutMs, 120_000);
 
   const ref = requireRef(opts.ref);
-  const outPath = opts.path?.trim() ?? "";
+  const outPath = readNonBlankString(opts.path);
   if (!outPath) {
     throw new Error("path is required");
   }
@@ -323,11 +418,18 @@ export async function downloadViaPlaywright(opts: {
     outPath,
     rootDir: opts.rootDir,
     signal: opts.signal,
+    ssrfPolicy: opts.ssrfPolicy,
+    browserProxyMode: opts.browserProxyMode,
   });
   void capture.promise.catch(() => {});
   try {
     const locator = refLocator(page, ref);
-    await locator.click({ timeout, signal: opts.signal });
+    await runCancellablePageInteraction(
+      page,
+      opts,
+      async (signal) => await locator.click({ timeout, signal }),
+      ref,
+    );
   } catch (err) {
     capture.cancel();
     throw opts.signal?.aborted && opts.signal.reason instanceof Error
@@ -337,7 +439,6 @@ export async function downloadViaPlaywright(opts: {
   return await capture.promise;
 }
 
-/** Save the displayed document using its browser session without navigating its preview. */
 export async function downloadCurrentDocumentViaPlaywright(
   opts: NavigationTargetOptions & {
     expectedUrl: string;
@@ -352,9 +453,6 @@ export async function downloadCurrentDocumentViaPlaywright(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new InvalidBrowserNavigationUrlError("Only HTTP(S) documents can be downloaded");
   }
-  // Chromium hides native download redirect requests from page.route. A starting
-  // host's trust does not authorize the next host, and save-time checks are too late.
-  // Shared policy normalization treats blank/lone-wildcard entries as unconstrained.
   const hasHostnameRestrictions = [
     ...(opts.ssrfPolicy?.hostnameAllowlist ?? []),
     ...(opts.ssrfPolicy?.blockedHostnames ?? []),
@@ -369,7 +467,6 @@ export async function downloadCurrentDocumentViaPlaywright(
   }
   const operation = new AbortController();
   const signal = opts.signal ? AbortSignal.any([opts.signal, operation.signal]) : operation.signal;
-  const { abortPromise, cleanup } = createAbortPromiseWithListener(signal);
   let page: Page | undefined;
   const changedError = () => new Error("The tab changed before its download completed. Try again.");
   const assertCurrentDocument = () => {
@@ -385,7 +482,7 @@ export async function downloadCurrentDocumentViaPlaywright(
     }
   };
   try {
-    page = await awaitActionWithAbort(getPageForTargetId(opts), abortPromise);
+    page = await awaitActionWithAbort(getPageForTargetId(opts), signal);
     page.on("close", onClose);
     page.on("framenavigated", onNavigation);
     assertCurrentDocument();
@@ -396,9 +493,13 @@ export async function downloadCurrentDocumentViaPlaywright(
         browserProxyMode: opts.browserProxyMode,
         signal,
       }),
-      abortPromise,
+      signal,
     );
     assertCurrentDocument();
+    if (opts.assertCurrent) {
+      await assertInteractionCurrent(opts);
+      assertCurrentDocument();
+    }
     const timeout = normalizeTimeoutMs(opts.timeoutMs, DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS);
     const capture = createExplicitDownloadCapture({
       page,
@@ -430,8 +531,6 @@ export async function downloadCurrentDocumentViaPlaywright(
           if (location.href !== documentUrl || Date.now() >= deadline) {
             throw new Error("The tab changed before its download started. Try again.");
           }
-          // The browser owns cookies, streaming and Content-Disposition. A detached,
-          // same-origin download link leaves the inline document and its playback intact.
           const anchor = document.createElement("a");
           anchor.href = location.href;
           anchor.download = "";
@@ -448,6 +547,5 @@ export async function downloadCurrentDocumentViaPlaywright(
   } finally {
     page?.off("close", onClose);
     page?.off("framenavigated", onNavigation);
-    cleanup();
   }
 }

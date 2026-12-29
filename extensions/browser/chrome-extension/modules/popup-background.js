@@ -1,19 +1,8 @@
-import {
-  ACCESS_MODE_ALL,
-  ACCESS_MODE_SELECTED,
-  nearestGroupColor,
-  parsePairingString,
-} from "./relay-core.js";
+import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED, parsePairingString } from "./relay-core.js";
 import { isTabSelected } from "./relay-tab-groups.js";
 import { isValidTabId } from "./tab-eligibility.js";
 
-function errorResponse(sendResponse, error) {
-  sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
-}
-
-/** Own manual/native pairing transactions and compact popup/options messages. */
 export function createPopupMessageHandler({
-  chromeApi = chrome,
   pairingConfigStore,
   policy,
   accessReady,
@@ -44,68 +33,96 @@ export function createPopupMessageHandler({
   scheduleTabsSync,
   pauseTab,
 }) {
+  const chrome = globalThis.chrome;
   let pairingGeneration = 0;
 
-  const assertPairingCurrent = (generation) => {
-    if (generation !== pairingGeneration) {
-      throw new Error("Pairing was superseded by a newer request.");
-    }
-  };
-
-  async function applyPairing({ pairing, pairingString, accessMode, source = "manual" }) {
+  async function applyPairing({
+    pairing,
+    pairingString,
+    accessMode,
+    source = "manual",
+    isCurrent = () => true,
+  }) {
+    const generation = pairingGeneration;
+    const pairingIsCurrent = () => generation === pairingGeneration && isCurrent();
     await requireAutomationAllowed();
     const parsed = pairing ?? parsePairingString(pairingString);
     if (!parsed) {
       return { ok: false, error: "Invalid pairing string." };
     }
-    if (source === "native" && (await getConfig()).relayUrl) {
-      return { ok: false, existing: true };
-    }
-    if (source === "manual") {
-      await onManualPairing();
-    }
-    const generation = ++pairingGeneration;
-    suspendRelayConnections();
-    closeRelaySocket();
     await accessReady;
-    assertPairingCurrent(generation);
-    await runAccessMutation(async () => {
-      assertPairingCurrent(generation);
-      if (source === "native" && (await getConfig()).relayUrl) {
-        return;
+    return await runAccessMutation(async () => {
+      const currentPairing = await getConfig();
+      if (!pairingIsCurrent()) {
+        return { ok: false };
+      }
+      if (
+        (source === "native" && currentPairing.relayUrl) ||
+        (source === "native-migration" &&
+          (currentPairing.authVersion !== 2 ||
+            currentPairing.relayUrl !== parsed.relayUrl ||
+            currentPairing.token !== parsed.token))
+      ) {
+        return { ok: false, existing: true };
+      }
+      const saved = currentPairing.relayUrl ? new URL(currentPairing.relayUrl) : null;
+      const next = new URL(parsed.relayUrl);
+      const upgrade =
+        currentPairing.authVersion === 2 &&
+        parsed.listener &&
+        currentPairing.token === parsed.token &&
+        saved?.origin === next.origin &&
+        saved.pathname === next.pathname &&
+        (saved.searchParams.get("profile") === next.searchParams.get("profile") ||
+          (!saved.searchParams.has("profile") &&
+            (saved.pathname === "/extension" ||
+              parsed.defaultProfile === next.searchParams.get("profile"))));
+      const candidate = upgrade ? { ...parsed, gatewayUrl: currentPairing.gatewayUrl } : parsed;
+      const pairingAccessMode = upgrade ? currentPairing.accessMode : accessMode;
+      const normalizedMode =
+        pairingAccessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
+      await pairingConfigStore.save(
+        candidate,
+        upgrade ? currentPairing.groupColor : "orange",
+        normalizedMode,
+      );
+      if (!pairingIsCurrent()) {
+        if (source === "native" && !isCurrent()) {
+          await pairingConfigStore.clear();
+        }
+        return { ok: false };
+      }
+      if (source === "manual") {
+        await onManualPairing();
+      }
+      if (!pairingIsCurrent()) {
+        return { ok: false };
       }
       suspendRelayConnections();
       closeRelaySocket();
-      const normalizedMode =
-        accessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
       const downgrading =
         policy.mode === ACCESS_MODE_ALL && normalizedMode === ACCESS_MODE_SELECTED;
       if (downgrading) {
         policy.beginTransition();
       }
       try {
-        await pairingConfigStore.save(parsed, nearestGroupColor(), normalizedMode);
-        assertPairingCurrent(generation);
         await reconcileAccessMode(normalizedMode, { transitioning: downgrading });
-        assertPairingCurrent(generation);
+        if (!pairingIsCurrent()) {
+          return { ok: false };
+        }
         policy.setEnabled(true);
-      } catch (error) {
+      } finally {
         if (downgrading) {
           policy.endTransition();
         }
-        throw error;
+        if (pairingIsCurrent()) {
+          resetRelayState();
+          resumeRelayConnections();
+          await connectRelay(pairingIsCurrent);
+        }
       }
-      resetRelayState();
-      assertPairingCurrent(generation);
-      resumeRelayConnections();
-      await connectRelay(() => generation === pairingGeneration);
-      if (generation !== pairingGeneration) {
-        closeRelaySocket();
-        setBadge("off");
-        assertPairingCurrent(generation);
-      }
+      return { ok: true };
     });
-    return { ok: true };
   }
 
   async function unpair() {
@@ -155,43 +172,36 @@ export function createPopupMessageHandler({
             const nativeBootstrap = await getNativeBootstrapStatus();
             const { relayUrl, accessMode } = await getConfig();
             await reconcilePairingInvalidation();
-            const accessible = await policy.listAccessibleTabs();
+            await policy.listAccessibleTabs();
             const hint = getRelayStatusHint();
-            sendResponse({
+            return sendResponse({
               paired: Boolean(relayUrl),
               state: getRelayState(),
               accessMode,
-              accessibleTabCount: accessible.length,
               relayUrl: relayUrl ?? "",
               nativeBootstrap,
               retiredCopilotCustodyBlocked,
               ...(hint ? { hint } : {}),
             });
-            return;
           }
           case "pair":
-            sendResponse(
+            return sendResponse(
               await applyPairing({
                 pairingString: msg.pairingString,
                 accessMode: msg.accessMode,
                 source: "manual",
               }),
             );
-            return;
           case "unpair":
-            sendResponse(await unpair());
-            return;
+            return sendResponse(await unpair());
           case "setNativeBootstrapEnabled":
             if (typeof msg.enabled !== "boolean") {
-              sendResponse({ ok: false, error: "Invalid automatic setup setting." });
-              return;
+              return sendResponse({ ok: false, error: "Invalid automatic setup setting." });
             }
-            sendResponse({ ok: true, result: await enableNativeBootstrap(msg.enabled) });
-            return;
+            return sendResponse({ ok: true, result: await enableNativeBootstrap(msg.enabled) });
           case "setAccessMode": {
             if (msg.accessMode !== ACCESS_MODE_ALL && msg.accessMode !== ACCESS_MODE_SELECTED) {
-              sendResponse({ ok: false, error: "Invalid access mode." });
-              return;
+              return sendResponse({ ok: false, error: "Invalid access mode." });
             }
             await requireAutomationAllowed();
             const restricting = msg.accessMode === ACCESS_MODE_SELECTED;
@@ -212,8 +222,7 @@ export function createPopupMessageHandler({
               }
               throw error;
             }
-            sendResponse({ ok: true, accessMode: storedMode });
-            return;
+            return sendResponse({ ok: true, accessMode: storedMode });
           }
           case "toggleTabAccess": {
             const tabId = msg.tabId;
@@ -222,14 +231,15 @@ export function createPopupMessageHandler({
               (msg.accessMode !== ACCESS_MODE_ALL && msg.accessMode !== ACCESS_MODE_SELECTED) ||
               typeof msg.grant !== "boolean"
             ) {
-              sendResponse({ ok: false, error: "Invalid tab access action." });
-              return;
+              return sendResponse({ ok: false, error: "Invalid tab access action." });
             }
             await accessReady;
             await requireAutomationAllowed();
             if (policy.mode !== msg.accessMode) {
-              sendResponse({ ok: false, error: "Browser access mode changed. Refresh and retry." });
-              return;
+              return sendResponse({
+                ok: false,
+                error: "Browser access mode changed. Refresh and retry.",
+              });
             }
             const revocation = policy.beginRevocation(tabId);
             try {
@@ -244,14 +254,13 @@ export function createPopupMessageHandler({
                     await pauseTab(tabId);
                   }
                 } else {
-                  const selected = await isTabSelected(await chromeApi.tabs.get(tabId));
-                  if (!msg.grant && selected) {
+                  const selected = await isTabSelected(await chrome.tabs.get(tabId));
+                  if (msg.grant !== selected) {
                     policy.invalidateTab(tabId);
-                    await detachDebugger(tabId);
-                    await removeTabFromOpenClawGroup(tabId);
-                  } else if (msg.grant && !selected) {
-                    policy.invalidateTab(tabId);
-                    await addTabToOpenClawGroup(tabId);
+                    if (!msg.grant) {
+                      await detachDebugger(tabId);
+                    }
+                    await (msg.grant ? addTabToOpenClawGroup : removeTabFromOpenClawGroup)(tabId);
                   }
                 }
                 scheduleTabsSync();
@@ -261,31 +270,28 @@ export function createPopupMessageHandler({
               policy.endRevocation(revocation);
             }
             const state = await policy.inspectTab(tabId);
-            sendResponse({ ok: true, accessible: state.accessible, denied: state.denied });
-            return;
+            return sendResponse({ ok: true, accessible: state.accessible, denied: state.denied });
           }
           case "getTabAccess": {
             await accessReady;
             const state = await policy.inspectTab(msg.tabId);
-            sendResponse({
+            return sendResponse({
               accessMode: policy.mode,
               accessible: state.accessible,
               eligible: state.eligible,
               denied: state.denied,
             });
-            return;
           }
           default:
             sendResponse({ ok: false, error: "unknown message" });
         }
       } catch (error) {
-        errorResponse(sendResponse, error);
+        sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) });
       }
     })();
     return true;
   };
 
   handler.applyPairing = applyPairing;
-  handler.unpair = unpair;
   return handler;
 }

@@ -11,6 +11,7 @@ import type {
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
   resolveProviderContext,
   type ProviderContextHandoff,
   type ProviderStreamOptions,
@@ -21,20 +22,24 @@ import {
   type ProviderModel,
   type ProviderStreamFunction,
   type ProviderUserMessage,
+  type AudioContent,
   type VideoContent,
 } from "./provider-types.js";
 
 describe("provider call types", () => {
-  it("keeps video at the provider boundary without widening canonical contracts", () => {
+  it("keeps audio and video at the provider boundary without widening canonical contracts", () => {
+    expectTypeOf<AudioContent>().toEqualTypeOf<Omit<ImageContent, "type"> & { type: "audio" }>();
     expectTypeOf<VideoContent>().toEqualTypeOf<Omit<ImageContent, "type"> & { type: "video" }>();
-    expectTypeOf<MediaContent>().toEqualTypeOf<ImageContent | VideoContent>();
+    expectTypeOf<MediaContent>().toEqualTypeOf<ImageContent | AudioContent | VideoContent>();
     expectTypeOf<ModelInputContent>().toEqualTypeOf<TextContent | MediaContent>();
     expectTypeOf<ProviderUserMessage["content"]>().toEqualTypeOf<string | ModelInputContent[]>();
     expectTypeOf<ProviderMessage>().toEqualTypeOf<
       ProviderUserMessage | Exclude<Message, UserMessage>
     >();
     expectTypeOf<ProviderContext["messages"][number]>().toEqualTypeOf<ProviderMessage>();
-    expectTypeOf<ProviderModel["input"][number]>().toEqualTypeOf<"text" | "image" | "video">();
+    expectTypeOf<ProviderModel["input"][number]>().toEqualTypeOf<
+      "text" | "image" | "audio" | "video"
+    >();
     expectTypeOf<Parameters<ProviderStreamFunction>[0]>().toEqualTypeOf<ProviderModel>();
     expectTypeOf<Parameters<ProviderStreamFunction>[1]>().toEqualTypeOf<ProviderContext>();
     expectTypeOf<Parameters<ProviderStreamFunction>[2]>().toEqualTypeOf<
@@ -42,6 +47,9 @@ describe("provider call types", () => {
     >();
     expectTypeOf<ProviderStreamOptions[typeof PROVIDER_CONTEXT_HANDOFF]>().toEqualTypeOf<
       ProviderContextHandoff | undefined
+    >();
+    expectTypeOf<ProviderStreamOptions[typeof PROVIDER_MODEL_INPUT]>().toEqualTypeOf<
+      ProviderModel["input"] | undefined
     >();
     expectTypeOf<Parameters<ProviderContextHandoff>>().toEqualTypeOf<[]>();
 

@@ -1,5 +1,3 @@
-// Public OpenClaw SDK entrypoint. Re-export client namespaces, event helpers,
-// transport, and stable SDK types from focused modules.
 export {
   Agent,
   AgentsNamespace,
@@ -12,7 +10,6 @@ export {
   RunsNamespace,
   Session,
   SessionsNamespace,
-  TasksNamespace,
   ToolsNamespace,
   type OpenClawOptions,
 } from "./client.js";
@@ -68,12 +65,6 @@ export type {
   SessionCreateParams,
   SessionSendParams,
   SessionTarget,
-  TaskStatus,
-  TaskSummary,
-  TasksCancelResult,
-  TasksGetResult,
-  TasksListParams,
-  TasksListResult,
   ToolsEffectiveParams,
   ToolInvokeParams,
   ToolInvokeResult,

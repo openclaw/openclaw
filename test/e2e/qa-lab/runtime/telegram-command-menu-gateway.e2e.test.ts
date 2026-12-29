@@ -10,22 +10,21 @@ import {
   writeJson,
 } from "../../../../extensions/qa-lab/api.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
-import { createQaPreparedRepoCliCommand } from "../../../helpers/qa-prepared-repo-cli.js";
+import {
+  readTelegramRequest,
+  telegramGatewayOptions,
+  settleTelegramCleanup as settleCleanup,
+  succeedTelegram as succeed,
+} from "./telegram-gateway.test-support.js";
 type BotCommand = { command: string; description: string };
-type Body = { commands?: BotCommand[]; language_code?: string; scope?: { type?: string } };
-const LOCALIZED_PLUGIN_ID = "telegram-menu-localization-e2e";
-const LOCALIZED_PLUGIN_COMMANDS = Array.from({ length: 24 }, (_, index) => ({
-  name: `menu_locale_${String(index).padStart(3, "0")}`,
-  description: `Menu locale ${index}`,
-  descriptionLocalizations: {
-    fr: `Menu français ${index}`,
-    ko: "한".repeat(250),
-  },
-}));
-const TOKENS = ["A", "B", "C", "D", "E"].map(
+type Body = { commands?: BotCommand[]; scope?: { type?: string } };
+const MENU = ["new", "stop", "status", "model", "skill", "commands", "help"];
+const PLUGIN_ID = "telegram-menu-plugin-e2e";
+const PLUGIN_COMMANDS = [{ name: "menu_plugin", description: "Menu plugin" }];
+const TOKENS = ["A", "B", "C", "D"].map(
   (letter, index) => `${100001 + index}:${letter.repeat(35)}`,
-) as [string, string, string, string, string];
-const [COUNT_TOKEN, TEXT_TOKEN, RETRY_TOKEN, SKILL_TOKEN, LOCALIZED_TOKEN] = TOKENS;
+) as [string, string, string, string];
+const [COUNT_TOKEN, TEXT_TOKEN, RETRY_TOKEN, SKILL_TOKEN] = TOKENS;
 function customCommands(prefix: string, count: number, description = "Configured command") {
   return Array.from({ length: count }, (_, index) => ({
     command: `${prefix}_${String(index).padStart(3, "0")}`,
@@ -33,50 +32,25 @@ function customCommands(prefix: string, count: number, description = "Configured
   }));
 }
 const names = (commands: BotCommand[]) => commands.map(({ command }) => command);
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  let text = "";
-  for await (const chunk of req) {
-    text += chunk;
-  }
-  return text ? (JSON.parse(text) as Record<string, unknown>) : {};
-}
-const succeed = (res: ServerResponse, result: unknown = true) =>
-  writeJson(res, 200, { ok: true, result });
 const LIMIT = { ok: false, error_code: 400, description: "Bad Request: BOT_COMMANDS_TOO_MUCH" };
-async function writeLocalizedCommandPlugin(params: { repoRoot: string; workspace: string }) {
-  const pluginDir = path.join(params.workspace, "plugins", LOCALIZED_PLUGIN_ID);
+async function writeCommandPlugin(params: { repoRoot: string; workspace: string }) {
+  const pluginDir = path.join(params.workspace, "plugins", PLUGIN_ID);
   await fs.mkdir(pluginDir, { recursive: true });
-  await fs.writeFile(
-    path.join(pluginDir, "package.json"),
-    `${JSON.stringify(
-      {
-        name: `@openclaw/${LOCALIZED_PLUGIN_ID}`,
-        version: "0.0.0",
-        type: "module",
-        openclaw: { extensions: ["./index.js"] },
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  await fs.writeFile(
-    path.join(pluginDir, "openclaw.plugin.json"),
-    `${JSON.stringify(
-      {
-        id: LOCALIZED_PLUGIN_ID,
-        name: "Telegram Menu Localization E2E",
-        description: "Provides localized command-menu fixtures for Gateway proof.",
-        activation: { onStartup: true },
-        configSchema: {
-          type: "object",
-          additionalProperties: false,
-          properties: {},
-        },
-      },
-      null,
-      2,
-    )}\n`,
-  );
+  const writePluginJson = (name: string, value: unknown) =>
+    fs.writeFile(path.join(pluginDir, name), `${JSON.stringify(value, null, 2)}\n`);
+  await writePluginJson("package.json", {
+    name: `@openclaw/${PLUGIN_ID}`,
+    version: "0.0.0",
+    type: "module",
+    openclaw: { extensions: ["./index.js"] },
+  });
+  await writePluginJson("openclaw.plugin.json", {
+    id: PLUGIN_ID,
+    name: "Telegram Menu Plugin E2E",
+    description: "Provides a command-menu fixture for Gateway proof.",
+    activation: { onStartup: true },
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+  });
   const pluginEntryUrl = pathToFileURL(
     path.join(params.repoRoot, "dist", "plugin-sdk", "plugin-entry.js"),
   ).href;
@@ -84,10 +58,10 @@ async function writeLocalizedCommandPlugin(params: { repoRoot: string; workspace
     path.join(pluginDir, "index.js"),
     [
       `import { definePluginEntry } from ${JSON.stringify(pluginEntryUrl)};`,
-      `const commands = ${JSON.stringify(LOCALIZED_PLUGIN_COMMANDS, null, 2)};`,
+      `const commands = ${JSON.stringify(PLUGIN_COMMANDS, null, 2)};`,
       "export default definePluginEntry({",
-      `  id: ${JSON.stringify(LOCALIZED_PLUGIN_ID)},`,
-      "  name: 'Telegram Menu Localization E2E',",
+      `  id: ${JSON.stringify(PLUGIN_ID)},`,
+      "  name: 'Telegram Menu Plugin E2E',",
       "  register(api) {",
       "    for (const command of commands) {",
       "      api.registerCommand({",
@@ -103,16 +77,7 @@ async function writeLocalizedCommandPlugin(params: { repoRoot: string; workspace
   );
   return pluginDir;
 }
-async function settleCleanup(...cleanups: Array<() => Promise<void>>) {
-  const failures: unknown[] = [];
-  for (const cleanup of cleanups) {
-    await cleanup().catch((error: unknown) => failures.push(error));
-  }
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Telegram command-menu gateway cleanup failed");
-  }
-}
-test("registers pressure-prioritized Telegram menus through a real Gateway", async () => {
+test("registers short Telegram menus through a real Gateway", async () => {
   const calls: Array<{ token: string; body: Body }> = [];
   const polled = new Set<string>();
   let retryRejected = false;
@@ -123,7 +88,8 @@ test("registers pressure-prioritized Telegram menus through a real Gateway", asy
       succeed(res, { id: Number(token.split(":")[0]), is_bot: true, first_name: "QA" });
       return;
     }
-    const body = await readJson(req);
+    const raw = await readTelegramRequest(req);
+    const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     if (method === "getUpdates") {
       if (!polled.has(token)) {
         polled.add(token);
@@ -157,7 +123,7 @@ test("registers pressure-prioritized Telegram menus through a real Gateway", asy
         const gatewayOwner = createQaGatewayChild();
         try {
           const repoRoot = path.resolve(import.meta.dirname, "../../../..");
-          const localizedPluginDir = await writeLocalizedCommandPlugin({ repoRoot, workspace });
+          const pluginDir = await writeCommandPlugin({ repoRoot, workspace });
           const skillDir = path.join(workspace, "skills", "menu-proof");
           await fs.mkdir(skillDir, { recursive: true });
           await fs.writeFile(
@@ -168,7 +134,6 @@ test("registers pressure-prioritized Telegram menus through a real Gateway", asy
           const textCustom = customCommands("text", 24, "x".repeat(256));
           const retryCustom = customCommands("retry", 2);
           const skillCustom = customCommands("skillcustom", 100);
-          const localizedCustom = customCommands("localized", 1);
           const baseAccount = {
             enabled: true,
             dmPolicy: "disabled" as const,
@@ -183,132 +148,72 @@ test("registers pressure-prioritized Telegram menus through a real Gateway", asy
             customCommands: commands,
           });
           mock = await startQaMockOpenAiServer();
-          await gatewayOwner.start({
-            repoRoot,
-            command: createQaPreparedRepoCliCommand(repoRoot),
-            providerBaseUrl: `${mock.baseUrl}/v1`,
-            transportBaseUrl: apiRoot,
-            transport: {
-              requiredPluginIds: ["telegram"],
-              createGatewayConfig: () => ({
-                channels: {
-                  telegram: {
-                    ...baseAccount,
-                    defaultAccount: "count",
-                    accounts: {
-                      count: account(COUNT_TOKEN, countCustom),
-                      text: account(TEXT_TOKEN, textCustom),
-                      retry: account(RETRY_TOKEN, retryCustom),
-                      skill: account(SKILL_TOKEN, skillCustom, true),
-                      localized: account(LOCALIZED_TOKEN, localizedCustom),
-                    },
+          await gatewayOwner.start(
+            telegramGatewayOptions({
+              workspace,
+              apiRoot,
+              providerBaseUrl: `${mock.baseUrl}/v1`,
+              telegram: {
+                ...baseAccount,
+                defaultAccount: "count",
+                accounts: {
+                  count: account(COUNT_TOKEN, countCustom),
+                  text: account(TEXT_TOKEN, textCustom),
+                  retry: account(RETRY_TOKEN, retryCustom),
+                  skill: account(SKILL_TOKEN, skillCustom, true),
+                },
+              },
+              runtimeEnvPatch: {
+                OPENCLAW_SKIP_CHANNELS: undefined,
+                OPENCLAW_SKIP_PROVIDERS: undefined,
+              },
+              mutateConfig: (cfg) => {
+                cfg.bindings = [
+                  ...(cfg.bindings ?? []),
+                  { agentId: "qa", match: { channel: "telegram", accountId: "skill" } },
+                ];
+                cfg.plugins = {
+                  ...cfg.plugins,
+                  allow: [...new Set([...(cfg.plugins?.allow ?? []), PLUGIN_ID])],
+                  entries: {
+                    ...cfg.plugins?.entries,
+                    [PLUGIN_ID]: { enabled: true },
                   },
-                },
-              }),
-            },
-            controlUiEnabled: false,
-            runtimeEnvPatch: {
-              OPENCLAW_SKIP_CHANNELS: undefined,
-              OPENCLAW_SKIP_PROVIDERS: undefined,
-              OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-              TELEGRAM_BOT_TOKEN: undefined,
-            },
-            mutateConfig: (cfg) => {
-              cfg.agents!.defaults!.workspace = workspace;
-              cfg.bindings = [
-                ...(cfg.bindings ?? []),
-                { agentId: "qa", match: { channel: "telegram", accountId: "skill" } },
-              ];
-              cfg.plugins = {
-                ...cfg.plugins,
-                allow: [...new Set([...(cfg.plugins?.allow ?? []), LOCALIZED_PLUGIN_ID])],
-                entries: {
-                  ...cfg.plugins?.entries,
-                  [LOCALIZED_PLUGIN_ID]: { enabled: true },
-                },
-                load: {
-                  ...cfg.plugins?.load,
-                  paths: [...new Set([...(cfg.plugins?.load?.paths ?? []), localizedPluginDir])],
-                },
-              };
-              return cfg;
-            },
-          });
-          const scoped = (token: string, group = false, languageCode?: string) =>
-            calls.filter((call) => {
-              const isGroup = call.body.scope?.type === "all_group_chats";
-              return (
-                call.token === token &&
-                isGroup === group &&
-                call.body.language_code === languageCode
-              );
-            });
-          const payload = (token: string, group = false, index = -1, languageCode?: string) =>
-            scoped(token, group, languageCode).at(index)?.body.commands ?? [];
-          await expect
-            .poll(
-              () =>
-                TOKENS.every(
-                  (token) => scoped(token).length >= 1 && scoped(token, true).length >= 1,
-                ) &&
-                scoped(RETRY_TOKEN).length >= 2 &&
-                ["fr", "ko"].every(
-                  (languageCode) =>
-                    scoped(LOCALIZED_TOKEN, false, languageCode).length >= 1 &&
-                    scoped(LOCALIZED_TOKEN, true, languageCode).length >= 1,
-                ),
-              { interval: 50, timeout: 30_000 },
-            )
-            .toBe(true);
-          expect(payload(COUNT_TOKEN)).toEqual(countCustom);
-          const textPayload = payload(TEXT_TOKEN);
-          expect(textPayload.length).toBeLessThan(100);
-          expect(names(textPayload).slice(0, textCustom.length)).toEqual(names(textCustom));
-          expect(textPayload[0]?.description.length).toBeLessThan(256);
-          const retryPayload = payload(RETRY_TOKEN, false, 1);
-          expect(retryPayload).toHaveLength(
-            Math.floor(payload(RETRY_TOKEN, false, 0).length * 0.8),
+                  load: {
+                    ...cfg.plugins?.load,
+                    paths: [...new Set([...(cfg.plugins?.load?.paths ?? []), pluginDir])],
+                  },
+                };
+                return cfg;
+              },
+            }),
           );
-          expect(retryPayload.slice(0, retryCustom.length)).toEqual(retryCustom);
-          expect(retryPayload.some(({ command }) => command === "btw")).toBe(true);
-          expect(retryPayload.some(({ command }) => command === "side")).toBe(false);
-          expect(names(payload(SKILL_TOKEN))).toEqual([
-            "skill",
-            ...names(skillCustom.slice(0, 99)),
-          ]);
-          const localizedDefault = payload(LOCALIZED_TOKEN);
-          const localizedFrench = payload(LOCALIZED_TOKEN, false, -1, "fr");
-          const localizedKorean = payload(LOCALIZED_TOKEN, false, -1, "ko");
-          const localizedKoreanNames = names(localizedKorean);
-          expect(names(localizedFrench)).toEqual(names(localizedDefault));
-          expect(localizedKoreanNames[0]).toBe(localizedCustom[0]?.command);
-          expect(localizedKoreanNames.indexOf("help")).toBeGreaterThan(0);
-          expect(localizedKoreanNames.indexOf(LOCALIZED_PLUGIN_COMMANDS[0]!.name)).toBeGreaterThan(
-            localizedKoreanNames.indexOf("help"),
-          );
-          expect(localizedKoreanNames.indexOf("side")).toBeGreaterThan(
-            localizedKoreanNames.indexOf(LOCALIZED_PLUGIN_COMMANDS.at(-1)!.name),
-          );
-          expect(
-            localizedKorean.find(({ command }) => command === "menu_locale_000")?.description
-              .length,
-          ).toBeLessThan(250);
-          for (const languageCode of ["fr", "ko"]) {
-            expect(payload(LOCALIZED_TOKEN, true, -1, languageCode)).toEqual(
-              payload(LOCALIZED_TOKEN, false, -1, languageCode),
+          const scoped = (token: string, group = false) =>
+            calls.filter(
+              (call) =>
+                call.token === token && (call.body.scope?.type === "all_group_chats") === group,
             );
-          }
+          const payload = (token: string, group = false, index = -1) =>
+            scoped(token, group).at(index)?.body.commands ?? [];
+          await expect
+            .poll(() => TOKENS.every((token) => scoped(token, true).length >= 1), {
+              interval: 50,
+              timeout: 30_000,
+            })
+            .toBe(true);
+          expect(names(payload(COUNT_TOKEN))).toEqual(names(countCustom.slice(0, 100)));
+          const textPayload = payload(TEXT_TOKEN);
+          expect(names(textPayload)).toEqual([...names(textCustom), ...MENU]);
+          expect(textPayload[0]?.description.length).toBeLessThan(256);
+          expect(names(payload(RETRY_TOKEN, false, 0))).toEqual([...names(retryCustom), ...MENU]);
+          expect(names(payload(RETRY_TOKEN, false, 1))).toEqual([
+            ...names(retryCustom),
+            ...MENU.slice(0, 5),
+          ]);
+          expect(names(payload(SKILL_TOKEN))).toEqual(names(skillCustom.slice(0, 100)));
           for (const token of TOKENS) {
             expect(payload(token, true)).toEqual(payload(token));
           }
-          expect(
-            calls.every(
-              (call) =>
-                call.body.language_code === undefined ||
-                call.body.language_code === "fr" ||
-                call.body.language_code === "ko",
-            ),
-          ).toBe(true);
           expect(
             calls
               .flatMap((call) => call.body.commands ?? [])

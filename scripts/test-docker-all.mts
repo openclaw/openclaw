@@ -1,18 +1,21 @@
-// Docker E2E aggregate scheduler.
-// Builds shared Docker images, prepares one OpenClaw npm tarball, assigns lanes
-// to bare/functional images, and runs lanes through weighted resource pools.
-
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { mkdir, open, readFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import {
+  clampPositiveTimerTimeoutMs,
+  resolveTimerTimeoutMs,
+} from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   DEFAULT_E2E_BARE_IMAGE,
   DEFAULT_E2E_FUNCTIONAL_IMAGE,
-  DEFAULT_LIVE_RETRIES,
   DEFAULT_PARALLELISM,
   DEFAULT_PROFILE,
   DEFAULT_RESOURCE_LIMITS,
@@ -32,11 +35,11 @@ import {
 } from "./lib/docker-e2e-plan.mts";
 import { liveDockerScriptCommand, type DockerE2eLane } from "./lib/docker-e2e-scenarios.mts";
 import {
+  hasUnjoinedWork,
   inspectManagedProcessGroup,
   terminateManagedChild,
   waitForManagedProcessGroupExit,
 } from "./lib/managed-child-process.mts";
-import { sleep } from "./lib/sleep.mjs";
 import {
   createPrepublishPluginRegistryArtifact,
   inspectNpmPackageTarball,
@@ -59,7 +62,7 @@ export const SHELL_CAPTURE_MAX_CHARS = 1024 * 1024;
 export const LOG_TAIL_MAX_BYTES = 1024 * 1024;
 const SHELL_TIMEOUT_KILL_GRACE_MS = 10_000;
 const SHELL_POST_FORCE_KILL_WAIT_MS = 1_000;
-const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
+const CLEANUP_FAILURE_EXIT_CODE = 2;
 const DEFAULT_TIMINGS_FILE = path.join(ROOT_DIR, ".artifacts/docker-tests/lane-timings.json");
 const DEFAULT_GITHUB_WORKFLOW = "openclaw-live-and-e2e-checks-reusable.yml";
 const CANDIDATE_ENV_KEYS =
@@ -72,6 +75,7 @@ const REGISTRY_ENV_KEYS =
   );
 
 type SchedulerLimits = ReturnType<typeof parseSchedulerOptions>;
+type PreparedDockerLane = DockerE2eLane & { bundledPluginSweepIds?: string };
 type DockerCandidatePlan = ReturnType<typeof resolveDockerE2ePlan>["plan"];
 
 type SchedulerActiveState = {
@@ -85,10 +89,18 @@ type SchedulerLane = Pick<DockerE2eLane, "name"> &
 
 type TimingStore = Awaited<ReturnType<typeof loadTimingStore>>;
 
-type ShellCommandResult = Omit<ReturnType<typeof shellCommandSkippedForShutdown>, "signal"> & {
+type ShellCommandResult = Omit<
+  ReturnType<typeof shellCommandSkippedForShutdown>,
+  "signal" | "cancelled"
+> & {
+  cancelled?: true;
   signal: ChildProcess["signalCode"];
 };
-type ShellCaptureResult = Omit<ReturnType<typeof shellCaptureSkippedForShutdown>, "signal"> & {
+type ShellCaptureResult = Omit<
+  ReturnType<typeof shellCaptureSkippedForShutdown>,
+  "signal" | "cancelled"
+> & {
+  cancelled?: true;
   signal: ChildProcess["signalCode"];
 };
 
@@ -97,6 +109,7 @@ type ShellCommandOptions = {
   env: NodeJS.ProcessEnv;
   label: string;
   logFile?: string;
+  captureUpgradeFailure?: boolean;
   noOutputTimeoutMs?: number;
   timeoutKillGraceMs?: number;
   timeoutMs?: number;
@@ -132,11 +145,10 @@ type ForegroundEntry = {
   command: string;
   env?: NodeJS.ProcessEnv;
   label: string;
-  phaseDetails?: Record<string, unknown>;
-  phases?: Array<Record<string, unknown>>;
+  phaseDetails: Record<string, unknown>;
 };
 
-type ShutdownSignal = "SIGINT" | "SIGKILL" | "SIGTERM";
+type ShutdownSignal = "SIGHUP" | "SIGINT" | "SIGKILL" | "SIGTERM";
 
 const IS_MAIN = (() => {
   const entrypoint = process.argv[1];
@@ -144,7 +156,6 @@ const IS_MAIN = (() => {
     return false;
   }
   try {
-    // Node resolves ESM URLs through symlinks, but argv keeps the invoked path.
     return fs.realpathSync(entrypoint) === fs.realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
@@ -153,9 +164,10 @@ const IS_MAIN = (() => {
 
 function dockerAllUsage() {
   return [
-    "Usage: node scripts/test-docker-all.mjs [--plan-json | --prepare-only=<manifest> | --prepare-plugin-registry]",
+    "Usage: node scripts/test-docker-all.mjs [--lanes=<names>] [--plan-json | --prepare-only=<manifest> | --prepare-plugin-registry]",
     "",
     "Options:",
+    "  --lanes=<names>          Select comma-separated lanes instead of the lane-selection env vars.",
     "  --plan-json              Print the resolved Docker E2E plan as JSON and exit.",
     "  --prepare-only=<manifest> Prepare one immutable candidate manifest and exit.",
     "  --prepare-plugin-registry Prepare only the selected lanes' plugin registry.",
@@ -168,6 +180,7 @@ function dockerAllUsage() {
 export function parseDockerAllCliArgs(argv: readonly string[]) {
   const options: {
     help: boolean;
+    lanes?: string;
     planJson: boolean;
     prepareOnly?: string;
     preparePluginRegistry: boolean;
@@ -177,7 +190,12 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
     preparePluginRegistry: false,
   };
   for (const arg of argv) {
-    if (arg === "--plan-json") {
+    if (arg.startsWith("--lanes=")) {
+      options.lanes = arg.slice("--lanes=".length);
+      if (parseLaneSelection(options.lanes).length === 0) {
+        throw new Error(`--lanes requires at least one lane name\n\n${dockerAllUsage()}`);
+      }
+    } else if (arg === "--plan-json") {
       options.planJson = true;
     } else if (arg.startsWith("--prepare-only=")) {
       options.prepareOnly = arg.slice("--prepare-only=".length);
@@ -218,32 +236,16 @@ if (IS_MAIN) {
   }
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, label: string) {
+function parseInteger(raw: string | undefined, fallback: number, label: string, min: 0 | 1 = 1) {
   if (raw === undefined || raw === "") {
     return fallback;
   }
   const text = raw.trim();
-  if (!/^\d+$/u.test(text)) {
-    throw new Error(`${label} must be a positive integer. Got: ${JSON.stringify(raw)}`);
-  }
   const parsed = Number(text);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new Error(`${label} must be a positive integer. Got: ${JSON.stringify(raw)}`);
-  }
-  return parsed;
-}
-
-function parseNonNegativeInt(raw: string | undefined, fallback: number, label: string) {
-  if (raw === undefined || raw === "") {
-    return fallback;
-  }
-  const text = raw.trim();
-  if (!/^\d+$/u.test(text)) {
-    throw new Error(`${label} must be a non-negative integer. Got: ${JSON.stringify(raw)}`);
-  }
-  const parsed = Number(text);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new Error(`${label} must be a non-negative integer. Got: ${JSON.stringify(raw)}`);
+  if (!/^\d+$/u.test(text) || !Number.isSafeInteger(parsed) || parsed < min) {
+    throw new Error(
+      `${label} must be a ${min === 0 ? "non-negative" : "positive"} integer. Got: ${JSON.stringify(raw)}`,
+    );
   }
   return parsed;
 }
@@ -255,38 +257,8 @@ function parseBool(raw: string | undefined, fallback: boolean) {
   return !/^(?:0|false|no)$/i.test(raw);
 }
 
-function normalizeReleaseProfileEnv(raw: string | undefined) {
-  const profile = raw?.trim();
-  if (!profile) {
-    return normalizeReleaseProfile(undefined);
-  }
-  if (profile === "minimum" || profile === "beta" || profile === "stable" || profile === "full") {
-    return normalizeReleaseProfile(profile);
-  }
-  throw new Error(
-    `release profile must be one of: beta, stable, full. Got: ${JSON.stringify(raw)}`,
-  );
-}
-
-function numericTimerValueMs(valueMs: unknown) {
-  const value = Number(valueMs);
-  return Number.isFinite(value) ? Math.floor(value) : undefined;
-}
-
-function resolveDockerSchedulerTimeoutMs(
-  valueMs: unknown,
-  fallbackMs: unknown = MAX_TIMER_TIMEOUT_MS,
-) {
-  const value = numericTimerValueMs(valueMs) ?? numericTimerValueMs(fallbackMs);
-  return Math.min(Math.max(value ?? MAX_TIMER_TIMEOUT_MS, 1), MAX_TIMER_TIMEOUT_MS);
-}
-
 function resolveOptionalTimerTimeoutMs(valueMs: unknown) {
-  const value = numericTimerValueMs(valueMs);
-  if (value === undefined || value <= 0) {
-    return undefined;
-  }
-  return resolveDockerSchedulerTimeoutMs(value);
+  return clampPositiveTimerTimeoutMs(Math.floor(Number(valueMs)));
 }
 
 function resourceLimitsSummary(resourceLimits: Record<string, number>) {
@@ -295,14 +267,14 @@ function resourceLimitsSummary(resourceLimits: Record<string, number>) {
     .join(" ");
 }
 
-export function describeDockerSchedulerLimits(parallelism: number, options: SchedulerLimits) {
+function describeDockerSchedulerLimits(parallelism: number, options: SchedulerLimits) {
   return `parallelism=${parallelism} weightLimit=${options.weightLimit} resources=${resourceLimitsSummary(
     options.resourceLimits,
   )}`;
 }
 
 function parseSchedulerOptions(env: NodeJS.ProcessEnv, parallelism: number) {
-  const weightLimit = parsePositiveInt(
+  const weightLimit = parseInteger(
     env.OPENCLAW_DOCKER_ALL_WEIGHT_LIMIT,
     parallelism,
     "OPENCLAW_DOCKER_ALL_WEIGHT_LIMIT",
@@ -310,11 +282,7 @@ function parseSchedulerOptions(env: NodeJS.ProcessEnv, parallelism: number) {
   const resourceLimits: Record<string, number> = {};
   for (const [resource, fallback] of Object.entries(DEFAULT_RESOURCE_LIMITS)) {
     const envName = `OPENCLAW_DOCKER_ALL_${resource.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_LIMIT`;
-    resourceLimits[resource] = parsePositiveInt(
-      env[envName],
-      Math.min(parallelism, fallback),
-      envName,
-    );
+    resourceLimits[resource] = parseInteger(env[envName], Math.min(parallelism, fallback), envName);
   }
   return {
     resourceLimits,
@@ -512,29 +480,16 @@ export function githubWorkflowRerunCommand(
   if (allowUnreleasedChangelog) {
     fields.push("-f", "allow_unreleased_changelog=true");
   }
-  if (env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC) {
-    fields.push(
-      "-f",
-      `published_upgrade_survivor_baseline=${shellQuote(env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC)}`,
-    );
-  }
-  if (env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS) {
-    fields.push(
-      "-f",
-      `published_upgrade_survivor_baselines=${shellQuote(env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS)}`,
-    );
-  }
-  if (env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS) {
-    fields.push(
-      "-f",
-      `published_upgrade_survivor_scenarios=${shellQuote(env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS)}`,
-    );
-  }
-  if (bareImage) {
-    fields.push("-f", `docker_e2e_bare_image=${shellQuote(bareImage)}`);
-  }
-  if (functionalImage) {
-    fields.push("-f", `docker_e2e_functional_image=${shellQuote(functionalImage)}`);
+  for (const [name, value] of [
+    ["published_upgrade_survivor_baseline", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC],
+    ["published_upgrade_survivor_baselines", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS],
+    ["published_upgrade_survivor_scenarios", env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS],
+    ["docker_e2e_bare_image", bareImage],
+    ["docker_e2e_functional_image", functionalImage],
+  ]) {
+    if (value) {
+      fields.push("-f", `${name}=${shellQuote(value)}`);
+    }
   }
   if (bareImage || functionalImage) {
     fields.push("-f", "shared_image_policy=existing-only");
@@ -584,11 +539,7 @@ function prepareHarnessCommand(command: string, env: NodeJS.ProcessEnv, envPrefi
     /(^|\s)pnpm(?=\s)/g,
     (_, prefix: string) => `${prefix}${executable ? shellQuote(executable) : "pnpm"}`,
   );
-  // Quoted environment values may themselves contain " pnpm ". Substitute only
-  // the catalog invocation, then add the already-quoted rerun assignments.
   const prepared = envPrefix ? `${envPrefix} ${invocation}` : invocation;
-  // Corepack selects the package-manager pin before pnpm parses --dir. Enter
-  // the harness first; candidate paths have already been prepared as absolute.
   return HARNESS_ROOT_DIR === ROOT_DIR
     ? prepared
     : `(cd ${shellQuote(HARNESS_ROOT_DIR)} && ${prepared})`;
@@ -630,9 +581,6 @@ async function writeTimingStore(timingStore: TimingStore, results: LaneResult[])
     version: 1,
   };
   for (const result of results) {
-    if (!result || typeof result.elapsedSeconds !== "number") {
-      continue;
-    }
     next.lanes[result.name] = {
       durationSeconds: result.elapsedSeconds,
       status: result.status,
@@ -640,8 +588,10 @@ async function writeTimingStore(timingStore: TimingStore, results: LaneResult[])
       updatedAt: new Date().toISOString(),
     };
   }
-  await mkdir(path.dirname(timingStore.file), { recursive: true });
-  await fs.promises.writeFile(timingStore.file, `${JSON.stringify(next, null, 2)}\n`);
+  await mkdir(path.dirname(timingStore.file), { recursive: true }).catch(recordPublicationFailure);
+  await fs.promises
+    .writeFile(timingStore.file, `${JSON.stringify(next, null, 2)}\n`)
+    .catch(recordPublicationFailure);
   timingStore.lanes = next.lanes;
   console.log(`==> Docker lane timings: ${timingStore.file}`);
 }
@@ -661,15 +611,9 @@ function githubRunSummary(env: NodeJS.ProcessEnv) {
   };
 }
 
-export async function writeRunSummary(
-  logDir: string,
-  summary: RunSummary,
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  const file = path.join(logDir, "summary.json");
-  const payload = {
+function runSummaryPayload(summary: RunSummary, env: NodeJS.ProcessEnv) {
+  return {
     ...summary,
-    // Summary reruns do not carry failure-index commands, so preserve this exact package intent.
     allowUnreleasedChangelog:
       env.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG === "true" ? true : undefined,
     packageArtifactName: env.OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME || undefined,
@@ -677,12 +621,44 @@ export async function writeRunSummary(
     github: githubRunSummary(env),
     version: 1,
   };
-  await fs.promises.writeFile(file, `${JSON.stringify(payload, null, 2)}\n`);
-  await writeFailureIndex(logDir, payload, env);
+}
+
+export async function writeRunSummary(
+  logDir: string,
+  summary: RunSummary,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const file = path.join(logDir, "summary.json");
+  const payload = runSummaryPayload(summary, env);
+  await fs.promises
+    .writeFile(file, `${JSON.stringify(payload, null, 2)}\n`)
+    .catch(recordPublicationFailure);
+  await writeFailureIndex(logDir, payload, env).catch(recordPublicationFailure);
   console.log(`==> Docker run summary: ${file}`);
 }
 
-async function writeFailureIndex(logDir: string, summary: RunSummary, env: NodeJS.ProcessEnv) {
+function commitJoinedSummary(logDir: string, summary: RunSummary, env: NodeJS.ProcessEnv) {
+  const temporary = path.join(logDir, `.summary-${randomUUID()}.tmp`);
+  const payload = { ...runSummaryPayload(summary, env), cleanup: { joined: true } };
+  const descriptor = fs.openSync(temporary, "wx");
+  try {
+    try {
+      fs.writeFileSync(descriptor, `${JSON.stringify(payload, null, 2)}\n`);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    fs.writeFileSync(
+      path.join(logDir, "failures.json"),
+      `${JSON.stringify(failureIndexPayload(payload, env), null, 2)}\n`,
+    );
+    fs.renameSync(temporary, path.join(logDir, "summary.json"));
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+function failureIndexPayload(summary: RunSummary, env: NodeJS.ProcessEnv) {
   const ref =
     summary.github?.selectedSha ||
     env.OPENCLAW_DOCKER_E2E_SELECTED_SHA ||
@@ -710,7 +686,7 @@ async function writeFailureIndex(logDir: string, summary: RunSummary, env: NodeJ
     targetable: failure.targetable,
     timedOut: failure.timedOut,
   }));
-  const failureIndex = {
+  return {
     combinedGhWorkflowCommand:
       workflowRerunFailures.length > 0
         ? githubWorkflowRerunCommand(
@@ -726,13 +702,15 @@ async function writeFailureIndex(logDir: string, summary: RunSummary, env: NodeJ
     packageArtifactName: env.OPENCLAW_DOCKER_E2E_PACKAGE_ARTIFACT_NAME || undefined,
     ref,
     runUrl: summary.github?.runUrl,
-    status: summary.status,
     version: 1,
     workflow: env.OPENCLAW_DOCKER_E2E_WORKFLOW || DEFAULT_GITHUB_WORKFLOW,
   };
+}
+
+async function writeFailureIndex(logDir: string, summary: RunSummary, env: NodeJS.ProcessEnv) {
   await fs.promises.writeFile(
     path.join(logDir, "failures.json"),
-    `${JSON.stringify(failureIndex, null, 2)}\n`,
+    `${JSON.stringify(failureIndexPayload(summary, env), null, 2)}\n`,
   );
 }
 
@@ -761,9 +739,10 @@ function cleanupSmokeResult(
   logFile: string,
   command: string,
   startedAtMs: number,
-  result: Pick<ShellCommandResult, "noOutputTimedOut" | "status" | "timedOut">,
+  result: Pick<ShellCommandResult, "cancelled" | "noOutputTimedOut" | "status" | "timedOut">,
 ) {
   return {
+    ...(result.cancelled ? { cancelled: true as const } : {}),
     command,
     attempts: [laneAttempt(1, startedAtMs, result)],
     elapsedSeconds: phaseElapsedSeconds(startedAtMs),
@@ -791,8 +770,7 @@ async function runPhase<T>(
   let status: "failed" | "passed" = "passed";
   let errorMessage: string | undefined;
   try {
-    const result = await fn();
-    return result;
+    return await fn();
   } catch (error) {
     status = "failed";
     errorMessage = error instanceof Error ? error.message : String(error);
@@ -844,47 +822,100 @@ export function dockerPreflightSmokeCommand(arch: NodeJS.Architecture = process.
   return `docker run --rm --platform ${shellQuote(platform)} alpine:3.24 true`;
 }
 
-export function runShellCommand({
+export function runShellCommand(options: ShellCommandOptions) {
+  if (activeChildrenShutdownPromise) {
+    return activeChildrenShutdownPromise.then(() => shellCommandSkippedForShutdown());
+  }
+  return runOwnedShellCommand(options);
+}
+
+function runOwnedShellCommand({
   command,
   env,
   label,
   logFile,
+  captureUpgradeFailure = false,
   timeoutMs,
   noOutputTimeoutMs,
   timeoutKillGraceMs = SHELL_TIMEOUT_KILL_GRACE_MS,
 }: ShellCommandOptions) {
-  if (activeChildrenShutdownPromise) {
-    return activeChildrenShutdownPromise.then(() => shellCommandSkippedForShutdown());
-  }
-  return new Promise<ShellCommandResult>((resolve) => {
+  return new Promise<ShellCommandResult>((resolve, reject) => {
     const resolvedTimeoutMs = resolveOptionalTimerTimeoutMs(timeoutMs);
     const resolvedNoOutputTimeoutMs = resolveOptionalTimerTimeoutMs(noOutputTimeoutMs);
-    const resolvedTimeoutKillGraceMs = resolveDockerSchedulerTimeoutMs(
+    const resolvedTimeoutKillGraceMs = resolveTimerTimeoutMs(
       timeoutKillGraceMs,
       SHELL_TIMEOUT_KILL_GRACE_MS,
     );
-    const pipeOutput = Boolean(logFile || resolvedNoOutputTimeoutMs);
+    const pipeOutput = Boolean(logFile || resolvedNoOutputTimeoutMs || captureUpgradeFailure);
     const child = spawn("bash", ["-c", command], {
       cwd: ROOT_DIR,
       detached: process.platform !== "win32",
-      env,
-      stdio: pipeOutput ? ["ignore", "pipe", "pipe"] : "inherit",
+      env: captureUpgradeFailure ? { ...env, OPENCLAW_DOCKER_FAILURE_METADATA_FD: "3" } : env,
+      stdio: captureUpgradeFailure
+        ? ["ignore", "pipe", "pipe", "pipe"]
+        : pipeOutput
+          ? ["ignore", "pipe", "pipe"]
+          : "inherit",
     });
+    let failureMetadata: Buffer | undefined = Buffer.alloc(0);
+    const metadataPipe = captureUpgradeFailure ? child.stdio[3] : undefined;
+    if (metadataPipe instanceof Readable) {
+      metadataPipe.on("data", (chunk: Buffer) => {
+        failureMetadata =
+          failureMetadata && failureMetadata.length + chunk.length <= 1024
+            ? Buffer.concat([failureMetadata, chunk])
+            : undefined;
+      });
+      metadataPipe.on("error", () => {
+        failureMetadata = undefined;
+      });
+    }
     activeChildren.set(child, resolvedTimeoutKillGraceMs);
+    if (activeChildrenShutdownPromise) {
+      shutdownChildren.push(child);
+    }
     let timedOut = false;
     let noOutputTimedOut = false;
+    let cancelled: boolean | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let killAt: number | undefined;
     const stream = logFile ? fs.createWriteStream(logFile, { flags: "a" }) : undefined;
+    const logErrors: unknown[] = [];
+    const recordLogError = (error: unknown) => {
+      requiredPublicationFailed = true;
+      if (!logErrors.includes(error)) {
+        logErrors.push(error);
+      }
+      void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
+        () => undefined,
+      );
+    };
+    stream?.on("error", recordLogError);
+    const logSettled = stream
+      ? finished(stream, { error: false, cleanup: true }).catch(recordLogError)
+      : undefined;
+    const writeLog = (chunk: string | Uint8Array) => {
+      if (stream && !stream.destroyed && !stream.errored) {
+        stream.write(chunk, (error) => {
+          if (error) {
+            recordLogError(error);
+          }
+        });
+      }
+    };
     let noOutputTimer: ReturnType<typeof setTimeout> | undefined;
+    child.once("exit", () => {
+      cancelled ??= Boolean(activeChildrenShutdownPromise);
+    });
     const terminateForTimeout = (message: string, options: { noOutput?: boolean } = {}) => {
       if (timedOut) {
         return;
       }
+      cancelled ??= Boolean(activeChildrenShutdownPromise);
       timedOut = true;
       noOutputTimedOut = options.noOutput === true;
       if (stream) {
-        stream.write(`\n==> [${label}] ${message}; sending SIGTERM\n`);
+        writeLog(`\n==> [${label}] ${message}; sending SIGTERM\n`);
       } else {
         console.error(`==> [${label}] ${message}; sending SIGTERM`);
       }
@@ -914,14 +945,14 @@ export function runShellCommand({
     timeoutTimer?.unref?.();
 
     if (stream) {
-      stream.write(`==> [${label}] command: ${command}\n`);
-      stream.write(`==> [${label}] started: ${utcStamp()}\n`);
+      writeLog(`==> [${label}] command: ${command}\n`);
+      writeLog(`==> [${label}] started: ${utcStamp()}\n`);
     }
     if (pipeOutput && child.stdout && child.stderr) {
       const writeOutput = (target: NodeJS.WriteStream, chunk: Uint8Array) => {
         resetNoOutputTimer();
         if (stream) {
-          stream.write(chunk);
+          writeLog(chunk);
         } else {
           target.write(chunk);
         }
@@ -932,37 +963,64 @@ export function runShellCommand({
     }
 
     child.on("close", (status, signal) => {
+      cancelled ??= Boolean(activeChildrenShutdownPromise);
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
       }
       if (noOutputTimer) {
         clearTimeout(noOutputTimer);
       }
-      const finish = () => {
+      const finish = async (error?: unknown) => {
         if (killTimer) {
           clearTimeout(killTimer);
         }
         killAt = undefined;
-        activeChildren.delete(child);
+        if (error === undefined) {
+          activeChildren.delete(child);
+        }
         const exitCode = typeof status === "number" ? status : signal ? 128 : 1;
         if (stream) {
-          stream.write(
+          writeLog(
             `\n==> [${label}] finished: ${utcStamp()} status=${exitCode}${
               noOutputTimedOut ? " noOutputTimedOut=true" : ""
             }\n`,
           );
-          stream.end();
+          if (!stream.destroyed) {
+            stream.end();
+          }
         }
-        resolve({ signal, status: exitCode, timedOut, noOutputTimedOut });
+        await logSettled;
+        if (stream?.errored) {
+          recordLogError(stream.errored);
+        }
+        stream?.removeListener("error", recordLogError);
+        const errors = [...new Set([...(error === undefined ? [] : [error]), ...logErrors])];
+        if (errors.length > 0) {
+          throw errors.length === 1
+            ? errors[0]
+            : new AggregateError(errors, "Docker command cleanup and log publication failed", {
+                cause: errors[0],
+              });
+        }
+        if (env.GITHUB_ACTIONS === "true") {
+          printUpgradeFailureMetadata(failureMetadata);
+        }
+        resolve({
+          signal,
+          status: exitCode,
+          timedOut: timedOut || exitCode === 124,
+          noOutputTimedOut,
+          ...(cancelled ? { cancelled: true as const } : {}),
+        });
       };
-      if (timedOut) {
-        void finishTimedOutShellProcessTree(child, killAt, resolvedTimeoutKillGraceMs).then(
-          finish,
-          finish,
-        );
-        return;
-      }
-      finish();
+      void finishShellProcessTree(
+        child,
+        killAt,
+        resolvedTimeoutKillGraceMs,
+        timedOut ? undefined : "SIGTERM",
+      )
+        .then(() => finish(), finish)
+        .catch(reject);
     });
   });
 }
@@ -989,9 +1047,9 @@ export function runShellCaptureCommand({
   if (activeChildrenShutdownPromise) {
     return activeChildrenShutdownPromise.then(() => shellCaptureSkippedForShutdown(label));
   }
-  return new Promise<ShellCaptureResult>((resolve) => {
+  return new Promise<ShellCaptureResult>((resolve, reject) => {
     const resolvedTimeoutMs = resolveOptionalTimerTimeoutMs(timeoutMs);
-    const resolvedTimeoutKillGraceMs = resolveDockerSchedulerTimeoutMs(
+    const resolvedTimeoutKillGraceMs = resolveTimerTimeoutMs(
       timeoutKillGraceMs,
       SHELL_TIMEOUT_KILL_GRACE_MS,
     );
@@ -1007,11 +1065,16 @@ export function runShellCaptureCommand({
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let timedOut = false;
+    let cancelled: boolean | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     let killAt: number | undefined;
+    child.once("exit", () => {
+      cancelled ??= Boolean(activeChildrenShutdownPromise);
+    });
     const timeoutTimer =
       resolvedTimeoutMs !== undefined
         ? setTimeout(() => {
+            cancelled ??= Boolean(activeChildrenShutdownPromise);
             timedOut = true;
             terminateChild(child, "SIGTERM");
             killAt = Date.now() + resolvedTimeoutKillGraceMs;
@@ -1034,14 +1097,23 @@ export function runShellCaptureCommand({
       stderrTruncated ||= next.truncated;
     });
     child.on("close", (status, signal) => {
+      cancelled ??= Boolean(activeChildrenShutdownPromise);
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
       }
-      const finish = () => {
+      const finish = (error?: unknown) => {
         if (killTimer) {
           clearTimeout(killTimer);
         }
         killAt = undefined;
+        if (error !== undefined) {
+          reject(
+            error instanceof Error
+              ? error
+              : new Error("Docker lane cleanup failed", { cause: error }),
+          );
+          return;
+        }
         activeChildren.delete(child);
         const exitCode = typeof status === "number" ? status : signal ? 128 : 1;
         resolve({
@@ -1052,17 +1124,16 @@ export function runShellCaptureCommand({
           stderrTruncated,
           stdout,
           stdoutTruncated,
-          timedOut,
+          timedOut: timedOut || exitCode === 124,
+          ...(cancelled ? { cancelled: true as const } : {}),
         });
       };
-      if (timedOut) {
-        void finishTimedOutShellProcessTree(child, killAt, resolvedTimeoutKillGraceMs).then(
-          finish,
-          finish,
-        );
-        return;
-      }
-      finish();
+      void finishShellProcessTree(
+        child,
+        killAt,
+        resolvedTimeoutKillGraceMs,
+        timedOut ? undefined : "SIGTERM",
+      ).then(() => finish(), finish);
     });
   });
 }
@@ -1070,6 +1141,7 @@ export function runShellCaptureCommand({
 async function runForeground(label: string, command: string, env: NodeJS.ProcessEnv) {
   console.log(`==> ${label}`);
   const result = await runShellCommand({ command, env, label });
+  throwIfSchedulerStopping(result);
   if (result.status !== 0) {
     throw new Error(`${label} failed with status ${result.status}`);
   }
@@ -1103,51 +1175,47 @@ export async function runCleanupSmokePhase(
     });
   } catch (error) {
     if (!failure) {
-      const status = 1;
-      const message = error instanceof Error ? error.message : String(error);
-      await fs.promises.writeFile(
-        logFile,
-        [
-          `==> [${CLEANUP_SMOKE_NAME}] command: ${command}`,
-          `==> [${CLEANUP_SMOKE_NAME}] status: ${status}`,
-          `==> [${CLEANUP_SMOKE_NAME}] error: ${message}`,
-        ].join("\n"),
-      );
-      failure = cleanupSmokeResult(baseEnv, logFile, command, startedAtMs, {
-        noOutputTimedOut: false,
-        status,
-        timedOut: false,
-      });
+      throw error;
     }
   }
   return failure;
 }
 
-async function runForegroundGroup(entries: ForegroundEntry[], env: NodeJS.ProcessEnv) {
+async function runForegroundGroup(
+  entries: ForegroundEntry[],
+  env: NodeJS.ProcessEnv,
+  phases: Array<Record<string, unknown>>,
+) {
   const failures: Array<{ entry: ForegroundEntry; error: unknown }> = [];
   for (const entry of entries) {
     try {
-      const { command, label, phaseDetails = {}, phases } = entry;
-      const entryEnv = { ...env, ...entry.env };
-      if (phases) {
-        await runPhase(phases, `build:${label}`, phaseDetails, async () => {
-          await runForeground(label, command, entryEnv);
-        });
-      } else {
-        await runForeground(label, command, entryEnv);
-      }
+      await runPhase(phases, `build:${entry.label}`, entry.phaseDetails, () =>
+        runForeground(entry.label, entry.command, { ...env, ...entry.env }),
+      );
     } catch (error) {
+      if (hasUnjoinedWork(error) && failures.length === 0) {
+        throw error;
+      }
+      if (error === schedulerShutdownError && failures.length === 0) {
+        throw error;
+      }
       failures.push({ entry, error });
+      if (hasUnjoinedWork(error) || activeChildrenShutdownPromise) {
+        break;
+      }
     }
   }
   if (failures.length > 0) {
-    throw new Error(
+    const primary = failures.find(({ error }) => hasUnjoinedWork(error)) ?? failures[0]!;
+    throw new AggregateError(
+      failures.map(({ error }) => error),
       failures
         .map(
           ({ entry, error }) =>
             `${entry.label}: ${error instanceof Error ? error.message : String(error)}`,
         )
         .join("\n"),
+      { cause: primary.error },
     );
   }
 }
@@ -1167,6 +1235,7 @@ async function runDockerPreflight(
     label: "docker-version",
     timeoutMs: 20_000,
   });
+  throwIfSchedulerStopping(version);
   if (version.status !== 0) {
     throw new Error(
       `Docker preflight failed: docker version status=${version.status}\n${version.stderr}${version.stdout}`,
@@ -1182,6 +1251,7 @@ async function runDockerPreflight(
       label: "docker-stale-list",
       timeoutMs: 20_000,
     });
+    throwIfSchedulerStopping();
     if (stale.status === 0) {
       const names = dockerPreflightContainerNames(stale.stdout);
       if (names.length > 0) {
@@ -1192,6 +1262,7 @@ async function runDockerPreflight(
           label: "docker-stale-cleanup",
           timeoutMs: 90_000,
         });
+        throwIfSchedulerStopping(cleanup);
         if (cleanup.status !== 0) {
           throw new Error(`Docker preflight cleanup failed with status ${cleanup.status}`);
         }
@@ -1206,6 +1277,7 @@ async function runDockerPreflight(
     label: "docker-run-smoke",
     timeoutMs: options.runTimeoutMs,
   });
+  throwIfSchedulerStopping(run);
   const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
   if (run.status !== 0) {
     throw new Error(
@@ -1217,27 +1289,21 @@ async function runDockerPreflight(
 
 async function prepareOpenClawPackage(baseEnv: NodeJS.ProcessEnv, logDir: string) {
   const existing = baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ;
+  let packageTgz: string;
   if (existing) {
-    const packageTgz = path.resolve(existing);
-    baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ = packageTgz;
-    baseEnv.OPENCLAW_BUNDLED_CHANNEL_HOST_BUILD = "0";
-    baseEnv.OPENCLAW_NPM_ONBOARD_HOST_BUILD = "0";
-    console.log(`==> OpenClaw package: ${packageTgz}`);
-    return;
+    packageTgz = path.resolve(existing);
+  } else {
+    const packDir = path.join(logDir, "openclaw-package");
+    await mkdir(packDir, { recursive: true });
+    packageTgz = path.join(packDir, "openclaw-current.tgz");
+    await runForeground(
+      "Prepare OpenClaw package once",
+      `node ${shellQuote(path.join(HARNESS_ROOT_DIR, "scripts/package-openclaw-for-docker.mjs"))} --source-dir ${shellQuote(ROOT_DIR)} --allow-unreleased-changelog --output-dir ${shellQuote(packDir)} --output-name openclaw-current.tgz`,
+      baseEnv,
+    );
+    await fs.promises.access(packageTgz);
+    baseEnv.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG = "true";
   }
-
-  const packDir = path.join(logDir, "openclaw-package");
-  await mkdir(packDir, { recursive: true });
-  const packageTgz = path.join(packDir, "openclaw-current.tgz");
-  await runForeground(
-    "Prepare OpenClaw package once",
-    `node ${shellQuote(path.join(HARNESS_ROOT_DIR, "scripts/package-openclaw-for-docker.mjs"))} --source-dir ${shellQuote(ROOT_DIR)} --allow-unreleased-changelog --output-dir ${shellQuote(packDir)} --output-name openclaw-current.tgz`,
-    baseEnv,
-  );
-  await fs.promises.access(packageTgz);
-  // Preserve current-tree package intent in generated GitHub reruns; otherwise a local QA
-  // failure would retry through the strict release path and fail before reaching its lane.
-  baseEnv.OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG = "true";
   baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ = packageTgz;
   baseEnv.OPENCLAW_BUNDLED_CHANNEL_HOST_BUILD = "0";
   baseEnv.OPENCLAW_NPM_ONBOARD_HOST_BUILD = "0";
@@ -1293,14 +1359,21 @@ async function prepareDockerCandidate(
       registry,
     };
   }
-  await mkdir(path.dirname(manifestPath), { recursive: true });
-  fs.writeFileSync(
-    manifestPath,
-    `${JSON.stringify({ schema: "openclaw.qa-docker-candidate/v1", schemaVersion: 1, sourceSha, candidate }, null, 2)}\n`,
-  );
+  await mkdir(path.dirname(manifestPath), { recursive: true }).catch(recordPublicationFailure);
+  try {
+    fs.writeFileSync(
+      manifestPath,
+      `${JSON.stringify({ schema: "openclaw.qa-docker-candidate/v1", schemaVersion: 1, sourceSha, candidate }, null, 2)}\n`,
+    );
+  } catch (error) {
+    recordPublicationFailure(error);
+  }
 }
 
-function e2eImageForLane(poolLane: DockerE2eLane, baseEnv: NodeJS.ProcessEnv) {
+function e2eImageForLane(
+  poolLane: Pick<DockerE2eLane, "e2eImageKind">,
+  baseEnv: NodeJS.ProcessEnv,
+) {
   if (poolLane.e2eImageKind === "bare") {
     return baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE;
   }
@@ -1316,14 +1389,55 @@ type DockerLaneEnv = {
   OPENCLAW_DOCKER_CLI_TOOLS_DIR: string;
 };
 
+async function prepareBundledPluginSweepInventory(
+  lanes: PreparedDockerLane[],
+  baseEnv: NodeJS.ProcessEnv,
+) {
+  const configured = baseEnv.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS?.trim();
+  delete baseEnv.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS;
+  const sweepLanes = lanes.filter(({ name }) =>
+    name.startsWith("bundled-plugin-install-uninstall-"),
+  );
+  if (sweepLanes.length === 0) {
+    return;
+  }
+  let sweepIds =
+    configured
+      ?.split(/[,\s]+/u)
+      .filter(Boolean)
+      .join(",") || undefined;
+  if (sweepIds === undefined) {
+    const { listBundledPluginPackArtifacts } =
+      await import("./lib/bundled-plugin-build-entries.mjs");
+    const artifacts = listBundledPluginPackArtifacts({
+      cwd: ROOT_DIR,
+      env: {
+        ...baseEnv,
+        OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS: undefined,
+        OPENCLAW_INTERNAL_DOCKER_BUILD_PLUGIN_IDS: undefined,
+      },
+    });
+    const expectedIds = artifacts.flatMap((artifact) => {
+      const match = /^dist\/extensions\/([^/]+)\/openclaw\.plugin\.json$/u.exec(artifact);
+      return match?.[1] ? [match[1]] : [];
+    });
+    if (expectedIds.length === 0) {
+      throw new Error("frozen target has no packaged bundled plugin manifests to verify");
+    }
+    sweepIds = expectedIds.join(",");
+  }
+  for (const lane of sweepLanes) {
+    lane.bundledPluginSweepIds = sweepIds;
+  }
+}
+
 function laneEnv(
-  poolLane: DockerE2eLane,
+  poolLane: PreparedDockerLane,
   baseEnv: NodeJS.ProcessEnv,
   logDir: string,
-  cacheKey: string | undefined,
 ): DockerLaneEnv {
   const name = poolLane.name;
-  const cacheName = cacheKey || name;
+  const cacheName = poolLane.cacheKey || name;
   const env: DockerLaneEnv = {
     ...baseEnv,
     OPENCLAW_DOCKER_CACHE_HOME_DIR: path.resolve(
@@ -1334,6 +1448,9 @@ function laneEnv(
     ),
   };
   env.OPENCLAW_DOCKER_ALL_LANE_NAME = name;
+  if (poolLane.bundledPluginSweepIds !== undefined) {
+    env.OPENCLAW_BUNDLED_PLUGIN_SWEEP_IDS = poolLane.bundledPluginSweepIds;
+  }
   const image = e2eImageForLane(poolLane, baseEnv);
   if (image) {
     env.OPENCLAW_DOCKER_E2E_IMAGE = image;
@@ -1354,66 +1471,55 @@ async function runLane(
   const timeoutMs = lane.timeoutMs ?? fallbackTimeoutMs;
   const noOutputTimeoutMs = lane.noOutputTimeoutMs;
   const logFile = path.join(logDir, `${name}.log`);
-  const env = laneEnv(lane, baseEnv, logDir, lane.cacheKey);
+  const env = laneEnv(lane, baseEnv, logDir);
+  delete env.DOCKER_E2E_CONTAINER_CIDFILE;
   const command = prepareHarnessCommand(lane.command, env);
   await mkdir(env.OPENCLAW_DOCKER_CLI_TOOLS_DIR, { recursive: true });
   await mkdir(env.OPENCLAW_DOCKER_CACHE_HOME_DIR, { recursive: true });
-  await fs.promises.writeFile(
-    logFile,
-    [
-      `==> [${name}] cli tools dir: ${env.OPENCLAW_DOCKER_CLI_TOOLS_DIR}`,
-      `==> [${name}] cache dir: ${env.OPENCLAW_DOCKER_CACHE_HOME_DIR}`,
-      `==> [${name}] timeout: ${timeoutMs}ms`,
-      `==> [${name}] no output timeout: ${noOutputTimeoutMs ?? 0}ms`,
-      `==> [${name}] retries: ${lane.retries ?? 0}`,
-      `==> [${name}] e2e image kind: ${lane.e2eImageKind ?? "none"}`,
-      `==> [${name}] e2e image: ${env.OPENCLAW_DOCKER_E2E_IMAGE ?? ""}`,
-      `==> [${name}] trusted harness: ${HARNESS_ROOT_DIR}`,
-      `==> [${name}] candidate source: ${ROOT_DIR}`,
-      "",
-    ].join("\n"),
-  );
+  await fs.promises
+    .writeFile(
+      logFile,
+      [
+        `==> [${name}] cli tools dir: ${env.OPENCLAW_DOCKER_CLI_TOOLS_DIR}`,
+        `==> [${name}] cache dir: ${env.OPENCLAW_DOCKER_CACHE_HOME_DIR}`,
+        `==> [${name}] timeout: ${timeoutMs}ms`,
+        `==> [${name}] no output timeout: ${noOutputTimeoutMs ?? 0}ms`,
+        `==> [${name}] e2e image kind: ${lane.e2eImageKind ?? "none"}`,
+        `==> [${name}] e2e image: ${env.OPENCLAW_DOCKER_E2E_IMAGE ?? ""}`,
+        `==> [${name}] trusted harness: ${HARNESS_ROOT_DIR}`,
+        `==> [${name}] candidate source: ${ROOT_DIR}`,
+        "",
+      ].join("\n"),
+    )
+    .catch(recordPublicationFailure);
   console.log(`==> [${name}] start`);
   const startedAt = Date.now();
   const startedAtIso = new Date(startedAt).toISOString();
-  let result: ShellCommandResult;
-  const attempts: ReturnType<typeof laneAttempt>[] = [];
-  const maxAttempts = 1 + Math.max(0, lane.retries ?? 0);
-  for (let attempt = 1; ; attempt += 1) {
-    const attemptStartedAt = Date.now();
-    if (attempt > 1) {
-      await fs.promises.appendFile(logFile, `\n==> [${name}] retry attempt ${attempt}\n`);
-      console.log(`==> [${name}] retry ${attempt}/${maxAttempts}`);
-    }
-    result = await runShellCommand({
-      command,
-      env,
-      label: name,
-      logFile,
-      timeoutMs,
-      noOutputTimeoutMs,
-    });
-    attempts.push(laneAttempt(attempt, attemptStartedAt, result));
-    if (result.status === 0 || attempt >= maxAttempts) {
-      break;
-    }
-    // An exhausted lane deadline alone does not diagnose a transient failure.
-    if (!(await laneLogMatchesRetryPattern(logFile, lane.retryPatterns))) {
-      break;
-    }
-  }
+  const result = await runShellCommand({
+    command,
+    env,
+    label: name,
+    logFile,
+    captureUpgradeFailure:
+      env.GITHUB_ACTIONS === "true" && lane.stateScenario === "upgrade-survivor",
+    timeoutMs,
+    noOutputTimeoutMs,
+  });
+  const attempts = [laneAttempt(1, startedAt, result)];
+  const status = result.status;
   const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
-  if (result.status === 0) {
+  if (status === 0) {
     console.log(`==> [${name}] pass ${elapsedSeconds}s`);
   } else {
     const timeoutLabel = result.timedOut ? " timeout" : "";
     console.error(
-      `==> [${name}] fail${timeoutLabel} status=${result.status} ${elapsedSeconds}s log=${logFile}`,
+      `==> [${name}] fail${timeoutLabel} status=${status} ${elapsedSeconds}s log=${logFile}`,
     );
   }
-  return {
+  const completed = {
     command,
     attempts,
+    ...(result.cancelled ? { cancelled: true as const } : {}),
     finishedAt: new Date().toISOString(),
     image: env.OPENCLAW_DOCKER_E2E_IMAGE,
     imageKind: lane.e2eImageKind,
@@ -1422,10 +1528,11 @@ async function runLane(
     elapsedSeconds,
     rerunCommand: buildLaneRerunCommand(name, baseEnv),
     startedAt: startedAtIso,
-    status: result.status,
+    status,
     noOutputTimedOut: result.noOutputTimedOut,
     timedOut: result.timedOut,
   };
+  return completed;
 }
 
 async function runLanePool(
@@ -1434,11 +1541,11 @@ async function runLanePool(
   logDir: string,
   parallelism: number,
   options: LanePoolOptions,
+  { failures, results }: { failures: LaneResult[]; results: LaneResult[] },
 ) {
-  const failures: LaneResult[] = [];
-  const results: LaneResult[] = [];
   const pending = [...poolLanes];
-  const running = new Map<symbol, Promise<{ id: symbol; result: LaneResult }>>();
+  const running = new Map<symbol, Promise<symbol>>();
+  let firstError: { error: unknown } | undefined;
   const active = {
     count: 0,
     resources: new Map<string, number>(),
@@ -1446,7 +1553,6 @@ async function runLanePool(
   } satisfies SchedulerActiveState;
   const activeLanes = new Map<string, number>();
   let lastLaneStartAt = 0;
-  let laneStartQueue: Promise<void> = Promise.resolve();
   const statusTimer =
     options.statusIntervalMs > 0
       ? setInterval(() => {
@@ -1469,22 +1575,19 @@ async function runLanePool(
     if (options.startStaggerMs <= 0) {
       return;
     }
-    const previous = laneStartQueue;
-    let releaseNext = () => {};
-    laneStartQueue = new Promise<void>((resolve) => {
-      releaseNext = resolve;
-    });
-    await previous;
     const waitMs = Math.max(0, lastLaneStartAt + options.startStaggerMs - Date.now());
     if (waitMs > 0) {
-      await sleep(waitMs);
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          cancelLaneStartWait = undefined;
+          resolve();
+        };
+        const timer = setTimeout(finish, waitMs);
+        cancelLaneStartWait = finish;
+      });
     }
     lastLaneStartAt = Date.now();
-    releaseNext();
-  }
-
-  function canStartLane(candidate: DockerE2eLane) {
-    return canStartSchedulerLane(candidate, active, parallelism, options);
   }
 
   function reserve(candidate: DockerE2eLane) {
@@ -1512,28 +1615,56 @@ async function runLanePool(
 
   async function startLane(poolLane: DockerE2eLane) {
     await waitForLaneStartSlot();
+    if (firstError) {
+      throw firstError.error;
+    }
+    if (activeChildrenShutdownPromise || (options.failFast && failures.length > 0)) {
+      return;
+    }
     reserve(poolLane);
     activeLanes.set(poolLane.name, Date.now());
     const id = Symbol(poolLane.name);
+    const recordResult = (result: LaneResult) => {
+      results.push(result);
+      if (result.status !== 0) {
+        failures.push(result);
+        schedulerFailed ||= !result.cancelled;
+        if (options.failFast) {
+          cancelLaneStartWait?.();
+        }
+      }
+    };
     const promise = runLane(poolLane, baseEnv, logDir, options.timeoutMs)
-      .then((result) => ({ id, result }))
+      .then((result) => {
+        recordResult(result);
+        return id;
+      })
       .finally(() => {
         activeLanes.delete(poolLane.name);
         release(poolLane);
       });
+    void promise.catch((error: unknown) => {
+      firstError ??= { error };
+      void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
+        () => undefined,
+      );
+    });
     running.set(id, promise);
   }
 
   try {
     while (pending.length > 0 || running.size > 0) {
       let started = false;
-      if (!options.failFast || failures.length === 0) {
+      if (!activeChildrenShutdownPromise && (!options.failFast || failures.length === 0)) {
         for (let index = 0; index < pending.length;) {
+          if (activeChildrenShutdownPromise || (options.failFast && failures.length > 0)) {
+            break;
+          }
           const candidate = pending[index];
           if (!candidate) {
             break;
           }
-          if (!canStartLane(candidate)) {
+          if (!canStartSchedulerLane(candidate, active, parallelism, options)) {
             index += 1;
             continue;
           }
@@ -1547,6 +1678,9 @@ async function runLanePool(
         continue;
       }
       if (running.size === 0) {
+        if (activeChildrenShutdownPromise) {
+          break;
+        }
         const blocked = pending.map(laneSummary).join(", ");
         throw new Error(
           `No Docker lanes fit scheduler limits (${describeDockerSchedulerLimits(
@@ -1556,31 +1690,34 @@ async function runLanePool(
         );
       }
 
-      const { id, result } = await Promise.race(running.values());
+      const id = await Promise.race(running.values());
       running.delete(id);
-      results.push(result);
-      if (result.status !== 0) {
-        failures.push(result);
-      }
       if (options.failFast && failures.length > 0) {
-        const remainingResults = await Promise.all(running.values());
+        await Promise.all(running.values());
         running.clear();
-        for (const remaining of remainingResults) {
-          results.push(remaining.result);
-          if (remaining.result.status !== 0) {
-            failures.push(remaining.result);
-          }
-        }
         break;
       }
     }
+  } catch (error) {
+    const primaryError = firstError ? firstError.error : error;
+    await (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
+      () => undefined,
+    );
+    const errors = [primaryError];
+    for (const result of await Promise.allSettled(running.values())) {
+      if (result.status === "rejected" && !errors.includes(result.reason)) {
+        errors.push(result.reason);
+      }
+    }
+    throw errors.length === 1
+      ? primaryError
+      : new AggregateError(errors, "Docker lane pool failed", { cause: primaryError });
   } finally {
+    cancelLaneStartWait?.();
     if (statusTimer) {
       clearInterval(statusTimer);
     }
   }
-
-  return { failures, results };
 }
 
 export async function tailFile(file: string, lines: number, maxBytes = LOG_TAIL_MAX_BYTES) {
@@ -1603,17 +1740,46 @@ export async function tailFile(file: string, lines: number, maxBytes = LOG_TAIL_
   return tail.trimEnd();
 }
 
-async function laneLogMatchesRetryPattern(logFile: string, patterns: RegExp[]) {
-  if (!patterns || patterns.length === 0) {
-    return false;
+function printUpgradeFailureMetadata(bytes: Buffer | undefined) {
+  if (!bytes?.length) {
+    return;
   }
-  const tail = await tailFile(logFile, 160);
-  return patterns.some((pattern) => pattern.test(tail));
+  let failure: unknown;
+  try {
+    failure = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return;
+  }
+  if (
+    !isRecord(failure) ||
+    Object.keys(failure).length !== 3 ||
+    typeof failure.phase !== "string" ||
+    !/^[a-z0-9-]{1,80}$/u.test(failure.phase) ||
+    typeof failure.exitStatus !== "number" ||
+    !Number.isInteger(failure.exitStatus) ||
+    failure.exitStatus < 0 ||
+    failure.exitStatus > 255 ||
+    (failure.signal !== null &&
+      failure.signal !== "SIGHUP" &&
+      failure.signal !== "SIGINT" &&
+      failure.signal !== "SIGTERM")
+  ) {
+    return;
+  }
+  console.error(
+    `::error title=Upgrade survivor failure::phase=${failure.phase}; exitStatus=${failure.exitStatus}; signal=${failure.signal ?? "none"}`,
+  );
 }
 
 async function printFailureSummary(failures: LaneResult[], tailLines: number) {
   console.error(`ERROR: ${failures.length} Docker lane(s) failed.`);
   for (const failure of failures) {
+    if (process.env.GITHUB_ACTIONS === "true") {
+      const status = Number.isInteger(failure.status) ? failure.status : "unknown";
+      console.error(
+        `::error title=Docker lane failure::status=${status}; timedOut=${failure.timedOut}; noOutputTimedOut=${failure.noOutputTimedOut}`,
+      );
+    }
     console.error(`---- ${failure.name} failed (status=${failure.status}): ${failure.logFile}`);
     const tail = await tailFile(failure.logFile, tailLines);
     if (tail) {
@@ -1623,21 +1789,42 @@ async function printFailureSummary(failures: LaneResult[], tailLines: number) {
 }
 
 const activeChildren = new Map<ChildProcess, number>();
-let activeChildrenShutdownPromise: Promise<unknown> | undefined;
+const childCleanups = new WeakMap<ChildProcess, Promise<void>>();
+const cleanupFailures: unknown[] = [];
+let activeChildrenShutdownPromise: Promise<number> | undefined;
+let shutdownChildren: ChildProcess[] = [];
+let cancelLaneStartWait: (() => void) | undefined;
+let schedulerFailed = false;
+let requiredPublicationFailed = false;
+let finalizeRunSummary: (() => Promise<void>) | undefined;
+const schedulerShutdownError = new Error("Docker scheduler interrupted");
 
-function shellCommandSkippedForShutdown(signal: ShutdownSignal | null = null) {
+function recordPublicationFailure(error: unknown): never {
+  requiredPublicationFailed = true;
+  throw error;
+}
+
+function throwIfSchedulerStopping(result?: Pick<ShellCommandResult, "status" | "cancelled">) {
+  if (activeChildrenShutdownPromise && (!result || result.cancelled || result.status === 0)) {
+    throw schedulerShutdownError;
+  }
+}
+
+function shellCommandSkippedForShutdown() {
   return {
+    cancelled: true as const,
     noOutputTimedOut: false,
-    signal,
+    signal: null,
     status: 143,
     timedOut: false,
   };
 }
 
-function shellCaptureSkippedForShutdown(label: string, signal: ShutdownSignal | null = null) {
+function shellCaptureSkippedForShutdown(label: string) {
   return {
+    cancelled: true as const,
     label,
-    signal,
+    signal: null,
     status: 143,
     stderr: "",
     stderrTruncated: false,
@@ -1647,31 +1834,73 @@ function shellCaptureSkippedForShutdown(label: string, signal: ShutdownSignal | 
   };
 }
 
+const shellProcessGroupOptions = {
+  errorPolicy: "alive-on-eperm",
+  inspectLeaderWhenNoGroup: true,
+} as const;
+
 function shellProcessGroupAlive(child: ChildProcess) {
-  return inspectManagedProcessGroup(child, { errorPolicy: "alive-on-eperm" }) === "live";
+  return inspectManagedProcessGroup(child, shellProcessGroupOptions) !== "dead";
 }
 
 function waitForShellProcessGroupExit(child: ChildProcess, timeoutMs: number) {
-  return waitForManagedProcessGroupExit(child, timeoutMs, { errorPolicy: "alive-on-eperm" });
+  return waitForManagedProcessGroupExit(child, timeoutMs, shellProcessGroupOptions);
 }
 
-async function finishTimedOutShellProcessTree(
+function finishShellProcessTree(
   child: ChildProcess,
   killAt: number | undefined,
   timeoutKillGraceMs: number,
+  initialSignal?: ShutdownSignal,
 ) {
-  if (!shellProcessGroupAlive(child)) {
-    return;
+  const existing = childCleanups.get(child);
+  if (existing) {
+    return existing;
   }
-  const graceRemainingMs =
-    killAt === undefined ? timeoutKillGraceMs : Math.max(0, killAt - Date.now());
-  if (graceRemainingMs > 0) {
-    await waitForShellProcessGroupExit(child, graceRemainingMs);
-  }
-  if (shellProcessGroupAlive(child)) {
-    terminateChild(child, "SIGKILL");
-  }
-  await waitForShellProcessGroupExit(child, SHELL_POST_FORCE_KILL_WAIT_MS);
+  const cleanup = (async () => {
+    if (!shellProcessGroupAlive(child)) {
+      return;
+    }
+    if (initialSignal) {
+      terminateChild(child, initialSignal);
+    }
+    const graceRemainingMs =
+      killAt === undefined ? timeoutKillGraceMs : Math.max(0, killAt - Date.now());
+    if (graceRemainingMs > 0) {
+      await waitForShellProcessGroupExit(child, graceRemainingMs);
+    }
+    if (shellProcessGroupAlive(child)) {
+      terminateChild(child, "SIGKILL");
+    }
+    await waitForShellProcessGroupExit(child, SHELL_POST_FORCE_KILL_WAIT_MS);
+    const state = inspectManagedProcessGroup(child, shellProcessGroupOptions);
+    if (state !== "dead") {
+      throw Object.assign(new Error(`Docker lane process group did not stop: ${child.pid}`), {
+        code: "EPROCESSGROUP_CLEANUP_FAILED",
+        processGroupId: child.pid,
+        processTreeState: state,
+      });
+    }
+  })().catch((error: unknown) => {
+    throw recordShellCleanupFailure(error, child);
+  });
+  childCleanups.set(child, cleanup);
+  return cleanup;
+}
+
+function recordShellCleanupFailure(error: unknown, child: ChildProcess) {
+  const failure = hasUnjoinedWork(error)
+    ? error
+    : Object.assign(new Error("Docker lane cleanup could not be verified", { cause: error }), {
+        code: "EPROCESSGROUP_CLEANUP_FAILED",
+        processGroupId: child.pid,
+        processTreeState: "indeterminate",
+      });
+  cleanupFailures.push(failure);
+  void (activeChildrenShutdownPromise ?? shutdownActiveChildren("SIGTERM", 1)).catch(
+    () => undefined,
+  );
+  return failure;
 }
 
 function terminateChild(child: ChildProcess, signal: ShutdownSignal) {
@@ -1683,70 +1912,107 @@ function terminateChild(child: ChildProcess, signal: ShutdownSignal) {
   });
 }
 
-function terminateActiveChildren(signal: ShutdownSignal) {
-  for (const child of activeChildren.keys()) {
-    terminateChild(child, signal);
-  }
-}
-
-async function shutdownActiveChildren(signal: ShutdownSignal, exitCode: number) {
+function shutdownActiveChildren(signal: ShutdownSignal, exitCode: number) {
+  cancelLaneStartWait?.();
   if (activeChildrenShutdownPromise) {
-    terminateActiveChildren("SIGKILL");
+    for (const child of shutdownChildren) {
+      if (!activeChildren.has(child)) {
+        continue;
+      }
+      try {
+        terminateChild(child, "SIGKILL");
+      } catch (error) {
+        recordShellCleanupFailure(error, child);
+      }
+    }
     return activeChildrenShutdownPromise;
   }
   const children = [...activeChildren.entries()];
-  terminateActiveChildren(signal);
-  activeChildrenShutdownPromise = Promise.all(
-    children.map(([child, timeoutKillGraceMs]) =>
-      finishTimedOutShellProcessTree(child, Date.now() + timeoutKillGraceMs, timeoutKillGraceMs),
+  shutdownChildren = children.map(([child]) => child);
+  activeChildrenShutdownPromise = Promise.allSettled(
+    children.map(([child, grace]) =>
+      finishShellProcessTree(child, Date.now() + grace, grace, signal),
     ),
-  ).finally(() => {
-    process.exit(exitCode);
+  ).then(() => {
+    if (cleanupFailures.length > 0) {
+      throw new AggregateError(cleanupFailures, "Docker process cleanup failed");
+    }
+    return schedulerFailed ? 1 : exitCode;
   });
   return activeChildrenShutdownPromise;
 }
 
+function setSchedulerExitCode(exitCode?: number) {
+  process.exitCode =
+    cleanupFailures.length > 0
+      ? CLEANUP_FAILURE_EXIT_CODE
+      : schedulerFailed || requiredPublicationFailed
+        ? 1
+        : (exitCode ?? process.exitCode);
+}
+
+let signalDisposition: Promise<void> | undefined;
+function handleShutdownSignal(signal: ShutdownSignal, exitCode: number) {
+  const shutdown = shutdownActiveChildren(signal, exitCode);
+  signalDisposition ??= shutdown.then(
+    (result) => {
+      setSchedulerExitCode(result);
+    },
+    (error: unknown) => {
+      if (!IS_MAIN) {
+        console.error(error);
+      }
+      setSchedulerExitCode(CLEANUP_FAILURE_EXIT_CODE);
+    },
+  );
+}
+
 process.on("SIGINT", () => {
-  void shutdownActiveChildren("SIGINT", 130);
+  handleShutdownSignal("SIGINT", 130);
 });
 process.on("SIGTERM", () => {
-  void shutdownActiveChildren("SIGTERM", 143);
+  handleShutdownSignal("SIGTERM", 143);
+});
+process.on("SIGHUP", () => {
+  handleShutdownSignal("SIGHUP", 129);
 });
 
 async function main() {
   const runStartedAt = new Date().toISOString();
   const phases: Array<Record<string, unknown>> = [];
-  const parallelism = parsePositiveInt(
+  const parallelism = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_PARALLELISM,
     DEFAULT_PARALLELISM,
     "OPENCLAW_DOCKER_ALL_PARALLELISM",
   );
-  const tailParallelism = parsePositiveInt(
+  const tailParallelism = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM,
     Math.min(parallelism, DEFAULT_TAIL_PARALLELISM),
     "OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM",
   );
-  const tailLines = parsePositiveInt(
+  const tailLines = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_FAILURE_TAIL_LINES,
     DEFAULT_FAILURE_TAIL_LINES,
     "OPENCLAW_DOCKER_ALL_FAILURE_TAIL_LINES",
   );
-  const laneTimeoutMs = parsePositiveInt(
+  const laneTimeoutMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS,
     DEFAULT_LANE_TIMEOUT_MS,
     "OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS",
   );
-  const laneStartStaggerMs = parseNonNegativeInt(
+  const laneStartStaggerMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_START_STAGGER_MS,
     DEFAULT_LANE_START_STAGGER_MS,
     "OPENCLAW_DOCKER_ALL_START_STAGGER_MS",
+    0,
   );
-  const statusIntervalMs = parseNonNegativeInt(
+  const statusIntervalMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_STATUS_INTERVAL_MS,
     DEFAULT_STATUS_INTERVAL_MS,
     "OPENCLAW_DOCKER_ALL_STATUS_INTERVAL_MS",
+    0,
   );
-  const preflightRunTimeoutMs = parsePositiveInt(
+  const preflightRunTimeoutMs = parseInteger(
     process.env.OPENCLAW_DOCKER_ALL_PREFLIGHT_RUN_TIMEOUT_MS,
     DEFAULT_PREFLIGHT_RUN_TIMEOUT_MS,
     "OPENCLAW_DOCKER_ALL_PREFLIGHT_RUN_TIMEOUT_MS",
@@ -1765,7 +2031,7 @@ async function main() {
     cliOptions.planJson || parseBool(process.env.OPENCLAW_DOCKER_ALL_PLAN_JSON, false);
   const planReleaseAll = parseBool(process.env.OPENCLAW_DOCKER_ALL_PLAN_RELEASE_ALL, false);
   const profile = parseProfile(process.env.OPENCLAW_DOCKER_ALL_PROFILE);
-  const releaseProfile = normalizeReleaseProfileEnv(
+  const releaseProfile = normalizeReleaseProfile(
     process.env.OPENCLAW_DOCKER_ALL_RELEASE_PROFILE || process.env.OPENCLAW_RELEASE_PROFILE,
   );
   const releaseChunk = process.env.OPENCLAW_DOCKER_ALL_CHUNK || process.env.DOCKER_E2E_CHUNK || "";
@@ -1774,17 +2040,13 @@ async function main() {
     true,
   );
   const selectedLaneNamesRaw =
-    process.env.OPENCLAW_DOCKER_ALL_LANES || process.env.DOCKER_E2E_LANES || "";
+    cliOptions.lanes ??
+    (process.env.OPENCLAW_DOCKER_ALL_LANES || process.env.DOCKER_E2E_LANES || "");
   const selectedLaneNames = parseLaneSelection(selectedLaneNamesRaw);
   if (selectedLaneNamesRaw && selectedLaneNames.length === 0) {
     throw new Error("OPENCLAW_DOCKER_ALL_LANES must include at least one lane name");
   }
   const liveMode = parseLiveMode(process.env.OPENCLAW_DOCKER_ALL_LIVE_MODE);
-  const liveRetries = parseNonNegativeInt(
-    process.env.OPENCLAW_DOCKER_ALL_LIVE_RETRIES,
-    DEFAULT_LIVE_RETRIES,
-    "OPENCLAW_DOCKER_ALL_LIVE_RETRIES",
-  );
   const timingsFile = path.resolve(
     process.env.OPENCLAW_DOCKER_ALL_TIMINGS_FILE || DEFAULT_TIMINGS_FILE,
   );
@@ -1809,7 +2071,11 @@ async function main() {
   });
   baseEnv.OPENCLAW_DOCKER_E2E_IMAGE =
     process.env.OPENCLAW_DOCKER_E2E_IMAGE || baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE;
-  const writeSummary = (summary: RunSummary) => writeRunSummary(logDir, summary, baseEnv);
+  let summaryAttempted = false;
+  const writeSummary = (summary: RunSummary) => {
+    summaryAttempted = true;
+    return writeRunSummary(logDir, { ...summary, status: "failed", runId }, baseEnv);
+  };
   appendExtension(baseEnv, "matrix");
   appendExtension(baseEnv, "acpx");
   appendExtension(baseEnv, "codex");
@@ -1819,7 +2085,6 @@ async function main() {
     resolveDockerE2ePlan({
       includeOpenWebUI,
       liveMode,
-      liveRetries,
       orderLanes,
       planReleaseAll: planJson && planReleaseAll,
       profile,
@@ -1870,12 +2135,49 @@ async function main() {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
     return;
   }
+  const failures: LaneResult[] = [];
+  const allResults: LaneResult[] = [];
+  const summarySnapshot = (status: "failed" | "passed"): RunSummary => ({
+    chunk: releaseChunk || undefined,
+    failures,
+    image: baseEnv.OPENCLAW_DOCKER_E2E_IMAGE,
+    images: {
+      bare: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
+      functional: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
+    },
+    lanes: allResults,
+    omittedUnsupportedLanes,
+    phases,
+    profile,
+    runId,
+    selectedLanes: selectedLaneNames.length > 0 ? selectedLaneNames : undefined,
+    startedAt: runStartedAt,
+    status,
+  });
+  if (!dryRun || cliOptions.prepareOnly) {
+    finalizeRunSummary = async () => {
+      const summary = () =>
+        summarySnapshot(
+          schedulerFailed || activeChildrenShutdownPromise || failures.length > 0
+            ? "failed"
+            : "passed",
+        );
+      if (!summaryAttempted) {
+        await mkdir(logDir, { recursive: true }).catch(recordPublicationFailure);
+        await writeSummary(summary());
+      }
+      await activeChildrenShutdownPromise;
+      if (!requiredPublicationFailed && cleanupFailures.length === 0 && activeChildren.size === 0) {
+        commitJoinedSummary(logDir, summary(), baseEnv);
+      }
+    };
+  }
   if (cliOptions.prepareOnly) {
     await prepareDockerCandidate(plan, logDir, path.resolve(cliOptions.prepareOnly));
     return;
   }
 
-  await mkdir(logDir, { recursive: true });
+  await mkdir(logDir, { recursive: true }).catch(recordPublicationFailure);
   console.log(`==> Docker test logs: ${logDir}`);
   console.log(`==> Profile: ${profile}${releaseChunk ? ` chunk=${releaseChunk}` : ""}`);
   if (profile === RELEASE_PATH_PROFILE) {
@@ -1885,7 +2187,6 @@ async function main() {
   console.log(`==> Tail parallelism: ${tailParallelism}`);
   console.log(`==> Lane timeout: ${laneTimeoutMs}ms`);
   console.log(`==> Live mode: ${liveMode}`);
-  console.log(`==> Live retries: ${liveRetries}`);
   console.log(`==> Lane start stagger: ${laneStartStaggerMs}ms`);
   console.log(`==> Status interval: ${statusIntervalMs}ms`);
   console.log(`==> Fail fast: ${failFast ? "yes" : "no"}`);
@@ -1927,8 +2228,6 @@ async function main() {
   }
   validateDockerCandidateEnvironment(baseEnv, plan);
 
-  // An authorized frozen target can prove that a selected scenario did not exist yet.
-  // Preserve that explicit non-outcome instead of fabricating a failed execution.
   if (scheduledLanes.length === 0) {
     await writeSummary({
       chunk: releaseChunk || undefined,
@@ -1941,9 +2240,13 @@ async function main() {
       startedAt: runStartedAt,
       status: "passed",
     });
-    console.log("==> Docker test suite passed: no selected lane is supported by the frozen target");
+    console.log(
+      "==> No selected Docker lane is supported by the frozen target; finalizing run summary",
+    );
     return;
   }
+
+  await prepareBundledPluginSweepInventory(scheduledLanes, baseEnv);
 
   await runPhase(
     phases,
@@ -1985,37 +2288,24 @@ async function main() {
         command: liveDockerScriptCommand("test-live-build-docker.sh", "", { skipBuild: false }),
         label: "shared live-test image once",
         phaseDetails: { imageKind: "live" },
-        phases,
       });
     }
-    if (lanesNeedE2eImageKind(scheduledLanes, "bare")) {
+    for (const imageKind of ["bare", "functional"] as const) {
+      if (!lanesNeedE2eImageKind(scheduledLanes, imageKind)) {
+        continue;
+      }
+      const image = e2eImageForLane({ e2eImageKind: imageKind }, baseEnv);
       buildEntries.push({
         command: prepareHarnessCommand("pnpm test:docker:e2e-build", baseEnv),
         env: {
-          OPENCLAW_DOCKER_E2E_IMAGE: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
-          OPENCLAW_DOCKER_E2E_TARGET: "bare",
+          OPENCLAW_DOCKER_E2E_IMAGE: image,
+          OPENCLAW_DOCKER_E2E_TARGET: imageKind,
         },
-        label: `shared bare Docker E2E image once: ${baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE}`,
-        phaseDetails: { image: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE, imageKind: "bare" },
-        phases,
+        label: `shared ${imageKind} Docker E2E image once: ${image}`,
+        phaseDetails: { image, imageKind },
       });
     }
-    if (lanesNeedE2eImageKind(scheduledLanes, "functional")) {
-      buildEntries.push({
-        command: prepareHarnessCommand("pnpm test:docker:e2e-build", baseEnv),
-        env: {
-          OPENCLAW_DOCKER_E2E_IMAGE: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-          OPENCLAW_DOCKER_E2E_TARGET: "functional",
-        },
-        label: `shared functional Docker E2E image once: ${baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE}`,
-        phaseDetails: {
-          image: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-          imageKind: "functional",
-        },
-        phases,
-      });
-    }
-    await runForegroundGroup(buildEntries, baseEnv);
+    await runForegroundGroup(buildEntries, baseEnv, phases);
   } else {
     console.log(`==> Shared Docker image builds: skipped`);
   }
@@ -2028,124 +2318,136 @@ async function main() {
     statusIntervalMs,
     timeoutMs: laneTimeoutMs,
   } satisfies LanePoolOptions;
-  const mainResult = await runPhase(phases, "main-lane-pool", { lanes: orderedLanes.length }, () =>
-    runLanePool(orderedLanes, baseEnv, logDir, parallelism, options),
-  );
-  const failures = [...mainResult.failures];
-  const allResults = [...mainResult.results];
-  await writeTimingStore(timingStore, mainResult.results);
-  if (failFast && failures.length > 0) {
-    await writeSummary({
-      chunk: releaseChunk || undefined,
-      failures,
-      image: baseEnv.OPENCLAW_DOCKER_E2E_IMAGE,
-      images: {
-        bare: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
-        functional: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-      },
-      lanes: allResults,
-      omittedUnsupportedLanes,
-      phases,
-      profile,
-      selectedLanes: selectedLaneNames.length > 0 ? selectedLaneNames : undefined,
-      startedAt: runStartedAt,
-      status: "failed",
-    });
+  const writeLaneSummary = (status: "failed" | "passed") => writeSummary(summarySnapshot(status));
+  async function runPool(
+    poolLanes: DockerE2eLane[],
+    poolParallelism: number,
+    poolOptions: LanePoolOptions,
+  ) {
+    const firstResult = allResults.length;
+    try {
+      await runPhase(
+        phases,
+        `${poolOptions.poolLabel}-lane-pool`,
+        { lanes: poolLanes.length },
+        () =>
+          runLanePool(poolLanes, baseEnv, logDir, poolParallelism, poolOptions, {
+            failures,
+            results: allResults,
+          }),
+      );
+    } catch (error) {
+      const errors = [error];
+      try {
+        await writeLaneSummary("failed");
+      } catch (publicationError) {
+        errors.push(publicationError);
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(
+          errors,
+          "Docker lane pool failed and its partial summary could not be published",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    await writeTimingStore(timingStore, allResults.slice(firstResult));
+  }
+  await runPool(orderedLanes, parallelism, options);
+  if (activeChildrenShutdownPromise || (failFast && failures.length > 0)) {
+    await writeLaneSummary("failed");
     await printFailureSummary(failures, tailLines);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   if (orderedTailLanes.length > 0) {
     console.log("==> Running provider-sensitive Docker tail lanes");
-    const tailResult = await runPhase(
-      phases,
-      "tail-lane-pool",
-      { lanes: orderedTailLanes.length },
-      () =>
-        runLanePool(orderedTailLanes, baseEnv, logDir, tailParallelism, {
-          ...options,
-          ...tailSchedulerOptions,
-          poolLabel: "tail",
-        }),
-    );
-    failures.push(...tailResult.failures);
-    allResults.push(...tailResult.results);
-    await writeTimingStore(timingStore, tailResult.results);
+    await runPool(orderedTailLanes, tailParallelism, {
+      ...options,
+      ...tailSchedulerOptions,
+      poolLabel: "tail",
+    });
   } else {
     console.log("==> Provider-sensitive Docker tail lanes: none");
   }
-  if (failures.length > 0) {
-    await writeSummary({
-      chunk: releaseChunk || undefined,
-      failures,
-      image: baseEnv.OPENCLAW_DOCKER_E2E_IMAGE,
-      images: {
-        bare: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
-        functional: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-      },
-      lanes: allResults,
-      omittedUnsupportedLanes,
-      phases,
-      profile,
-      selectedLanes: selectedLaneNames.length > 0 ? selectedLaneNames : undefined,
-      startedAt: runStartedAt,
-      status: "failed",
-    });
+  if (activeChildrenShutdownPromise || failures.length > 0) {
+    await writeLaneSummary("failed");
     await printFailureSummary(failures, tailLines);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   if (profile === DEFAULT_PROFILE && selectedLaneNames.length === 0) {
     const cleanupFailure = await runCleanupSmokePhase(baseEnv, logDir, phases);
     if (cleanupFailure) {
       failures.push(cleanupFailure);
+      schedulerFailed ||= !cleanupFailure.cancelled;
     }
   } else {
     console.log("==> Cleanup smoke after parallel lanes: skipped for selected/release lanes");
   }
   await writeTimingStore(timingStore, allResults);
-  if (failures.length > 0) {
-    await writeSummary({
-      chunk: releaseChunk || undefined,
-      failures,
-      image: baseEnv.OPENCLAW_DOCKER_E2E_IMAGE,
-      images: {
-        bare: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
-        functional: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-      },
-      lanes: allResults,
-      omittedUnsupportedLanes,
-      phases,
-      profile,
-      selectedLanes: selectedLaneNames.length > 0 ? selectedLaneNames : undefined,
-      startedAt: runStartedAt,
-      status: "failed",
-    });
+  if (activeChildrenShutdownPromise || failures.length > 0) {
+    await writeLaneSummary("failed");
     await printFailureSummary(failures, tailLines);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
-  await writeSummary({
-    chunk: releaseChunk || undefined,
-    failures,
-    image: baseEnv.OPENCLAW_DOCKER_E2E_IMAGE,
-    images: {
-      bare: baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE,
-      functional: baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-    },
-    lanes: allResults,
-    omittedUnsupportedLanes,
-    phases,
-    profile,
-    selectedLanes: selectedLaneNames.length > 0 ? selectedLaneNames : undefined,
-    startedAt: runStartedAt,
-    status: "passed",
-  });
-  console.log("==> Docker test suite passed");
+  await writeLaneSummary("passed");
+  console.log("==> Docker lane execution passed; finalizing run summary");
 }
 
 if (IS_MAIN) {
-  await main().catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
-  });
+  const failures: unknown[] = [];
+  const reported = new Set<object>();
+  const reportFailure = (error: unknown) => {
+    if (error && typeof error === "object") {
+      if (reported.has(error)) {
+        return;
+      }
+      reported.add(error);
+    }
+    console.error(coerceErrorMessage(error));
+    if (error instanceof AggregateError) {
+      for (const member of error.errors) {
+        reportFailure(member);
+      }
+    }
+    if (error && typeof error === "object") {
+      if ("cause" in error) {
+        reportFailure(error.cause);
+      }
+      if ("error" in error) {
+        reportFailure(error.error);
+      }
+    }
+  };
+  try {
+    await main();
+  } catch (error) {
+    schedulerFailed ||= error !== schedulerShutdownError;
+    if (hasUnjoinedWork(error) && !cleanupFailures.includes(error)) {
+      cleanupFailures.push(error);
+    }
+    if (error !== schedulerShutdownError) {
+      failures.push(error);
+    }
+  } finally {
+    const shutdownExitCode = await activeChildrenShutdownPromise?.catch((error: unknown) => {
+      failures.push(error);
+      return 1;
+    });
+    for (const error of failures) {
+      reportFailure(error);
+    }
+    try {
+      await finalizeRunSummary?.();
+    } catch (error) {
+      schedulerFailed = true;
+      reportFailure(error);
+    }
+    setSchedulerExitCode(shutdownExitCode);
+  }
 }

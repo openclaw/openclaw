@@ -10,17 +10,72 @@ sidebarTitle: "Settings"
 
 Everything under Settings, plus the settings-owned pages the sidebar links to.
 
-Use **Search settings** to find pages and configuration fields. Add `tag:storage`, for example, to filter configuration fields by tag. Tags can appear before, within, or after a text phrase: `Log File tag:storage` and `Log tag:storage File` both find **Log File Path**. Multiple tags require a field to match every tag.
+Open Settings with Shift-Command-Comma (Apple) or Ctrl-Shift-Comma. **Back to app** or Escape returns to your previous page.
 
-Model menus with more than eight choices include search. Filter by model name or provider/model reference, then choose a result to apply it. Typing or dismissing the menu leaves the current selection unchanged. Short menus stay compact, and custom model entry remains available where the setting supports it.
+## Search settings
 
-In **Models**, **Connect** offers the credential-only sign-in methods declared by installed provider plugins. Connecting saves the credential without selecting its starter model. If model restrictions hide the provider, choose **Show all provider models** or **Keep current restrictions**; saving a credential alone does not widen access. **Model setup** opens the separate [setup and activation flow](/start/onboarding). If saving has already started, cancellation keeps the dialog open until the saved result arrives. Leaving the page closes pending sign-in input and lets an active save finish, so a later sign-in can start without losing saved credentials.
+**Search settings** finds pages and fields. For example, search **font** to find the Appearance font controls. Add `tag:<name>`, such as `tag:storage`, to filter by tag. If fields fail to load, choose **Retry**.
 
-Model pickers show the authentication methods available to the selected agent. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs.
+## Saving changes
+
+Form edits save automatically. These need **Save**: **Advanced → Raw**, **Channels**, **Team → Roles**, and **Agent settings → Files**.
+
+| Situation                                    | What to do                                                                                                 |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| **Couldn’t apply settings.**                 | Read the reason, then choose **Retry** or **Discard changes**. Discard removes all unsaved edits.          |
+| Someone else changed the same setting        | Your draft is kept. In Channels, choose **Reload** to take the newer value or **Overwrite** to keep yours. |
+| The connection drops while you edit          | Autosave pauses. After you reconnect, **Save** keeps the edits and **Reload Config** discards them.        |
+| You switch Gateways before a change is saved | The change stays with its original Gateway. Reconnect there to retry, or discard it.                       |
+| You close the tab with unsaved edits         | The browser asks for confirmation.                                                                         |
+
+## Models and accounts
+
+Choosing **Set up a model** from a chat or new session opens **Models** for that agent.
+
+**Add account** saves a provider sign-in or API key for an agent. It does not select a model. If model restrictions hide every model of that provider, saving adds `<provider>/*` so its models appear. **Add account → On this Gateway** finds existing connections or opens [setup](/start/onboarding).
+
+**Accounts** lists saved access. Keys from config or the environment are managed at their source.
+
+| Action                      | Effect                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- |
+| **Sign out**                | Removes the saved sign-in.                                                                                |
+| **Sign out on this device** | Removes the sign-in from this Gateway only; the provider grant and other devices keep working.            |
+| **Disconnect account**      | Asks the provider to revoke the grant, then removes the sign-in. If the provider refuses, it stays saved. |
+| Remove provider             | Removes its saved accounts and may stop active replies. The confirmation lists affected agents.           |
+
+**Disconnect account** and **Remove provider** appear only when the provider plugin supports them.
+
+When a sign-in expires, **Notifications** shows an alert that opens the right page to fix it. Dismissing it hides it in this browser only.
+
+### Model pickers
+
+- Search by model name or `provider/model`. **Custom model…** accepts a reference where supported.
+- Effort and speed choices depend on the model. **Auto** speed is a timed fast-mode preference, not an inherited value. **Off** is an explicit choice.
+- If the model no longer supports your saved choice, pick another value or **Default**.
+
+### Model rows
+
+**Models** sets global defaults for every agent. **Settings → Agents → Overview → Model selection** uses the same **Model**, **Effort**, and **Speed** rows for one agent. **Inherit default** removes the override; picking the shared value pins it.
+
+Expand **More settings** for these rows:
+
+| Row                    | Notes                                                                                                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fallback model         | **Edit fallback chain** opens the ordered list. **No fallback model** turns fallbacks off. An agent with its own primary model and no fallbacks uses none. |
+| Subagent model         | Sets `agents.defaults.subagents.model`. **Not set** keeps the parent session's model. See [sub-agent defaults](/tools/subagents/tool-reference).           |
+| Utility model          | **Auto** uses the recommended small model. Per agent: **Inherit default**, **Disabled for this agent**, or a model.                                        |
+| Utility fallback model | Same as Fallback model, for the utility model.                                                                                                             |
+| Decision model         | Global or per-agent decision model.                                                                                                                        |
+
+### First-run Models
+
+Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. If the Gateway computer has no AI access yet, the page first asks whether you already pay for an AI subscription. You can use your subscription, [start free with OpenRouter](/providers/openrouter#start-free), enter an API key, or run a local model. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
+
+Reloading the browser resumes an unfinished setup. If the Gateway restarted, choose **Check again**.
 
 ## Environment identity
 
-When you run several Gateways, set `gateway.controlUi.environment` to distinguish their browser tabs and windows:
+When you run several Gateways, set `gateway.controlUi.environment` to distinguish their tabs:
 
 ```json5
 {
@@ -32,221 +87,253 @@ When you run several Gateways, set `gateway.controlUi.environment` to distinguis
 }
 ```
 
-The environment adds a 2 px top stripe, an agent-avatar ring, label pills in the sidebar and narrow topbar, a browser-title suffix, and a matching favicon. The label is trimmed and must contain 1–24 characters. Available colors are `teal`, `amber`, `purple`, `coral`, `pink`, `blue`, `green`, `red`, and `gray`. The label and color are intentionally visible before sign-in; leave `environment` unset to keep the standard appearance unchanged.
+| Key     | Type   | Notes                                                                          |
+| ------- | ------ | ------------------------------------------------------------------------------ |
+| `label` | string | Trimmed, 1–24 characters.                                                      |
+| `color` | enum   | `teal`, `amber`, `purple`, `coral`, `pink`, `blue`, `green`, `red`, or `gray`. |
+
+The label and color appear in the page, the browser title, and the favicon. They are visible before sign-in.
+
+## Appearance preferences
+
+| Preference                                | Stored in                 |
+| ----------------------------------------- | ------------------------- |
+| Theme, theme mode, accent, fonts          | Your Gateway profile      |
+| Language, chat display                    | Gateway config            |
+| Text size, Lobster visits, Lobster sounds | This browser              |
+| Browser and GitHub link choices           | This browser, per Gateway |
+
+Without a profile, theme, mode, and accent are saved in Gateway config. A read-only connection changes only its own browser. See [Configuration reference](/gateway/configuration-reference#ui).
+
+For the Lobster toggles and the Lobsterdex, see [The Lobster](/web/lobster).
+
+## Browser tab icon
+
+**Settings → Appearance → Browser tab icon** offers:
+
+- **Default**: theme and environment icon.
+- **Agent avatar**: the selected agent's avatar, with **Favicon shape** set to **Square**, **Rounded square**, or **Circle**.
+- **Lobsterdex**: a lobster already unlocked in this browser.
+
+The choice affects only your tabs. Existing Home Screen shortcuts may keep their old icon until you recreate them. To change an agent's image for everyone, use **Agent settings → Overview → Identity**.
 
 ## Community invitation
 
-The sidebar shows a Discord community invitation by default. Its first appearance waits until sidebar interaction finishes, so it does not move session controls while you use them. Its close button dismisses it for the current browser origin. To hide the invitation for everyone using a Control UI deployment, run this on the Gateway serving that UI:
+The **Community** card at the bottom of the sidebar links to Discord. **Dismiss and don't show again** hides it in that browser.
+
+To hide it for everyone using a Control UI deployment, run on the Gateway serving the UI:
 
 ```bash
 openclaw config set gateway.controlUi.communityInvite false
 ```
 
-After the Gateway applies the change, reload the browser page or reconnect to pick it up. The setting belongs to the Gateway serving the UI, including when that UI connects to a different remote Gateway. Setting it to `false` hides the card even in new browser profiles. Re-enabling it with `true` preserves existing browser-local dismissals.
+Reload or reconnect to apply.
 
 ## Personal identity
 
-Authenticated people have a durable Gateway profile with a display name, avatar, linked emails, and optional verified GitHub identity. Open **Settings → Profile → Identity** to update the editable fields. The profile follows the authenticated person across browsers; clearing browser site data does not delete it.
+Your Gateway profile has a display name, avatar, linked emails, and an optional verified GitHub identity. Edit it in **Settings → Profile → Identity**. It follows you across browsers.
 
-Profile photos load through authenticated Gateway routes in the online roster, person cards, and chat. Paired browsers use their approved read scopes. When the Mac app connects through an SSH tunnel to a trusted-proxy Gateway, image requests can use the connection's saved password if its paired credential is rejected. Credentials stay in request headers; profiles without an available image show initials.
+- **Your access** shows your permissions. Request more through **Admin access**; an admin approves the device.
+- **Personal instructions** stores your preferences in your personal `USER.md`, separate from the shared workspace file.
+- On a single-user Gateway, everyone shares one owner profile. Its name defaults to the host account's full name, or **Owner**. On macOS, its avatar defaults to the host account picture; restart the Gateway to pick up a changed picture.
+- For Discord linking, Profile suggests an account that is already linked or available.
 
-On a single-user Gateway, unidentified operators share one durable owner profile across devices, including device-token reconnects. Its unset display name is seeded from the Gateway host account's full name, never its login name; saved names are never overwritten. Without a full name, the sidebar shows **Owner**. With `gateway.roles` configured, only token/password connections receive this owner profile; other unidentified connections see an explanation in Identity instead of editing controls. The owner profile has no email and grants no additional permissions.
+### Saved accounts
 
-On macOS, the owner's avatar defaults to the Gateway host account's user picture when no OpenClaw avatar is saved. This uses the Mac running the Gateway, including when you connect from another device. A saved avatar always takes priority. OpenClaw reads the picture locally and serves a resized copy through the authenticated avatar route; other people's profiles never inherit it. Restart the Gateway to pick up a changed macOS picture. If the picture cannot be read, initials remain visible.
+**Settings → Profile → Saved accounts** manages your personal model accounts, the same ones as `openclaw models accounts login` (not the machine-local credentials of `models auth`). Sign-in needs a verified Gateway identity and `operator.write`; a shared token or device pairing is not enough. **Use for new sessions** sets your default; **Use shared default** clears it. Existing sessions keep their account. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 
-**Settings → Profile → Connected accounts** shows the selected **Gateway**, saved **Person**, and **Scope: Personal**. Choose **Add account**, then a provider and sign-in method from the Gateway's catalog. Browser/device sign-in, protected credential inputs, progress, and cancellation use one guided flow. These are the same personal accounts managed by `openclaw models accounts login`, not the machine-local system/agent credentials managed by `models auth`. Account controls follow the Gateway-assigned profile, including the shared owner profile on a single-user Gateway. If the connection has no profile, the section explains the missing identity and offers **Connection settings** without showing provider credential inputs. Shared Gateway tokens and device pairing alone do not distinguish people on a multi-user Gateway. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
+### GitHub
 
-GitHub-backed sign-in through Cloudflare Access or Tailscale Serve fills the read-only **GitHub account** row with the verified public avatar and account link without replacing a custom OpenClaw avatar. **Git co-author credit** is a separate toggle, on by default for verified accounts, that controls future commits from shared sessions. See [User model](/concepts/user-model#gateway-profile-and-github-credit) for verification, retry, account-change, noreply privacy, and eligibility rules.
+Sign-in through Cloudflare Access or Tailscale Serve with GitHub fills the read-only **GitHub account** row. **Git co-author credit** is on by default for verified accounts and controls future commits from shared sessions. See [User model](/concepts/user-model#gateway-profile-and-github-credit).
 
-**Settings → Profile → GitHub connections** separately shows **My GitHub** and **System GitHub**. Identified people, including read-scoped operators, can connect and disconnect only their own account; administrators can also change the shared System account. Connecting defaults to **For me** for identified users and never changes their sign-in identity, co-author preference, or shared execution defaults. Personal credentials support explicit Gateway-brokered **Publish PR** actions, not ordinary agent shell commands. See [GitHub connections](/concepts/user-model#github-connections).
+**Settings → Profile → GitHub accounts** shows **My GitHub**, the **Shared agent account**, and each agent's account. You connect only your own account; administrators manage the others. Your personal account is used only when you choose it for **Publish PR** or allow conversational publishing (off by default), never for agent shell commands. See [GitHub connections](/concepts/user-model#github-connections).
 
-Administrators also see the default agent's effective GitHub account and verification status here. **View agent account** opens **Agent settings → Tools → GitHub account**, where any agent's account source, credential type, OAuth expiry, and refresh state are available. Authenticated [GitHub Actions widgets](/tools/show-widget#read-github-actions-runs) use this effective agent account. **Verified** confirms the account with GitHub; repository permissions are checked on each data request.
+### Agent identity and files
 
-Credentials reserved for Control UI link previews are excluded from both agent authentication and its displayed status, including when the preview credential uses a SecretRef.
+Set an agent's name, emoji, and avatar under **Agent settings → Overview → Identity**; all clients share it. Agents without one get a generated face derived from the agent ID.
 
-Set an agent's display name, emoji, and avatar under **Agent settings → Overview → Identity**. The identity is stored with that agent and is shared by Control UI clients. Where the transcript shows avatars, saved and streaming assistant replies use the configured agent image or text avatar. Agents without a configured avatar omit the repeated fallback icon.
+In **Agent settings → Files**, edit the agent's workspace files. **Add file** creates a missing optional file. If the file changed elsewhere, **Reload** takes the workspace file and **Overwrite** saves your draft. Save before you reload the page or change Gateways; drafts are lost.
 
-## Gateway host status
+In **Agent settings → Tools**, expand a group to browse its tools. See [Tool preview](/web/webchat#control-ui-agents-tools-panel).
 
-The connection settings use one **Gateway secret** field for the configured
-token or password. The Gateway accepts either wire field; its auth mode selects
-the configured secret. After a successful token-mode connection, the UI remembers
-the secret in session storage for the current browser tab and Gateway only.
-Passwords stay in memory and are never persisted.
+<a id="gateway-host-status" />
 
-**Settings → Gateway** shows **Connected** without a Connect action when the
-connection is healthy and unchanged. Editing the URL or secret reveals **Apply
-and reconnect** and **Discard changes**. While a connection attempt is running,
-unchanged settings show a disabled **Connecting…** or **Reconnecting…** action.
-Editing the URL or secret enables **Apply and reconnect**, so you can replace a
-connection that is stuck retrying. A disconnected connection offers **Connect**
-or **Retry connection**.
-Open **Connection details** for authentication and heartbeat information, or use
-its **Reconnect** action to troubleshoot the current connection.
+## Gateway connection
 
-The separate **Session** section saves the **Default session** for the current
-Gateway in this browser without reconnecting. Session edits and connection edits
-have independent Save/Apply and Discard actions. Switching Gateways restores
-that Gateway's saved session selection.
+In **Settings → Gateway**, enter the configured token or password in **Gateway secret**. The browser keeps a token for that tab only and never keeps a password after a reload.
 
-Open **Settings → Gateway** to see the **Gateway Host** card with the Gateway machine, LAN address, operating system, runtime, uptime, CPU load, memory, and space for each mounted local disk. The card refreshes every 10 seconds while visible through the `system.info` Gateway RPC, which requires the `operator.read` scope. If mounted-disk discovery is unavailable, the card retains the state-directory disk reading when available. Connections without the required scope omit the card. A loading indicator appears while stats are being fetched; refreshes keep the previous readings visible. Disk paths appear in their labels without duplicate tooltips.
+To change the URL or secret, edit it and choose **Apply and reconnect**. A disconnected Gateway offers **Connect** or **Retry connection**. **Default session** sets the session this browser opens first.
+
+| Card                 | Shows                                                                                | Requires        |
+| -------------------- | ------------------------------------------------------------------------------------ | --------------- |
+| **This computer**    | Gateway machine, LAN address, OS, runtime, uptime, CPU load, memory, and disk space. | `operator.read` |
+| **Connection**       | Average ping and p50/p95/p99 round-trip times to the Gateway.                        | `operator.read` |
+| **Gateway activity** | Process CPU, memory (RSS and heap), and event-loop delay.                            | `operator.read` |
+
+Per-disk details need `operator.admin`. Ping is not model latency.
 
 ## Language support
 
-The Control UI localizes itself on first load based on your browser locale. To override it later, open **Settings → Appearance → Language**.
+The Control UI picks a language from your browser locale. Override it in **Settings → Appearance → Language**.
 
-- Supported locales: `en`, `ar`, `de`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
-- Non-English translations are lazy-loaded in the browser.
-- The selected locale is saved in browser storage and reused on future visits.
-- Missing translation keys fall back to English.
-
-Docs translations are generated for the same non-English locale set, but the docs site's built-in Mintlify language picker only lists locale codes Mintlify accepts. Thai (`th`) and Persian (`fa`) docs are still generated in the publish repo; they may not appear in that picker until Mintlify supports those codes.
+- Supported locales: `en`, `ar`, `ca`, `de`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `sv`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
+- New agents use the selected language for their greeting; existing messages are not translated.
+- Missing translations fall back to English.
 
 ## Appearance themes
 
-The Appearance panel has the built-in Claw, Knot, Dash, Absolutely, Tide, Beacon, Phosphor, CRT, Manuscript, Rosé, and Miami themes (Claw is default), plus one browser-local tweakcn import slot. Each theme ships its own self-hosted typeface, loaded only when selected or previewed: Claw uses Instrument Sans, Knot uses Geist, Dash pairs DM Sans with Fraunces for chat prose, Absolutely pairs Space Grotesk with Lora for chat prose, Tide uses IBM Plex Sans, Rosé uses DM Sans, and Miami uses Space Grotesk. Beacon targets WCAG AAA (7:1) contrast with the Atkinson Hyperlegible Next typeface for low vision, bright sunlight, projectors, and low-quality panels. Phosphor and CRT set the entire surface, chat prose included, in JetBrains Mono — Phosphor as green-on-glass, CRT as a white-on-black console with squared corners. Manuscript is the one light-first theme: parchment and iron-gall ink with a lapis accent, set entirely in the Lora serif, with a candlelit dark mode. To import a theme, open the [tweakcn editor](https://tweakcn.com/editor/theme), choose or create a theme, click **Share**, and paste the copied link into Appearance. The importer also accepts `https://tweakcn.com/r/themes/<id>` registry URLs, editor URLs like `https://tweakcn.com/editor/theme?theme=amethyst-haze`, relative `/themes/<id>` paths, raw theme IDs, and default theme names such as `amethyst-haze`.
+Built-in themes:
 
-Imported themes are stored only in the current browser profile; they are not written to gateway config and do not sync across devices. Replacing the imported theme updates the one local slot; clearing it switches back to Claw if the imported theme was active.
+| Theme      | Character                                                                                 |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| Claw       | Default. Instrument Sans.                                                                 |
+| Knot       | Geist.                                                                                    |
+| Dash       | DM Sans with Fraunces chat prose.                                                         |
+| Absolutely | Space Grotesk with Lora chat prose.                                                       |
+| Tide       | IBM Plex Sans.                                                                            |
+| Beacon     | WCAG AAA (7:1) contrast with Atkinson Hyperlegible Next, for low vision and bright light. |
+| Phosphor   | Green-on-glass, JetBrains Mono throughout.                                                |
+| CRT        | White-on-black console, JetBrains Mono, squared corners.                                  |
+| Manuscript | Light-first parchment and ink with lapis accent, Lora throughout.                         |
+| Rosé       | DM Sans.                                                                                  |
+| Miami      | Space Grotesk.                                                                            |
 
-The mounted UI keeps a live display-preference snapshot for its connected Gateway. Local changes and same-Gateway browser-tab edits update open composers without a reload. Selecting a different Gateway in another tab does not retarget the current tab. Credentials remain owned by the connection, separate from this display snapshot.
+Plugin themes, personal themes, and one browser-local tweakcn import appear alongside them. You can also ask the agent to list, choose, or design a theme with the [`theme` tool](/tools/theme#create-and-apply-a-personal-theme). Personal themes save to your profile; tweakcn imports stay in the browser.
 
-Choose an **Accent color** preset or custom color in Appearance to override the active theme's accent. For an authenticated Gateway profile, the accent precedence is the profile's `ui.accent` preference, the gateway-wide `ui.prefs.accent` setting, the operator-configured `ui.seamColor`, and finally the active theme's default. **Restore default** clears only that profile's preference, leaving the gateway-wide settings unchanged. Connections without an authenticated profile keep the existing gateway-wide preference behavior.
+To import from tweakcn, open the [tweakcn editor](https://tweakcn.com/editor/theme), choose **Share**, and paste the link into Appearance. Theme URLs, raw IDs, and names such as `amethyst-haze` also work.
 
-The **Typography** block lets you choose an **Interface** face and a separate **Chat prose** face. **Theme default** for Interface and **Match interface** for Chat prose restore the theme’s typography; Dash and Absolutely keep their own serif chat defaults. **System** uses the system sans-serif stack without loading a webfont. Code keeps its monospace stack. Opening either picker loads the self-hosted specimens on demand; startup loads only the active faces. Font overrides follow an authenticated Gateway profile, with a browser-local mirror for instant boot. Without a profile, they stay in that browser and are never written to `openclaw.json`.
+Selecting a different theme resets font and accent overrides to that theme's defaults.
 
-Appearance also has a Text size setting. It applies to chat text, composer text, tool cards, and chat sidebars, and keeps text inputs at least 16px so mobile Safari does not auto-zoom on focus.
+Themes can also change the lobster mascot and its visitors. To build a theme, see [plugin themes](/plugins/manifest/surfaces#themes).
 
-Appearance also carries the **Lobster visits** and **Lobster sounds** toggles and the Lobsterdex. Both toggles are browser-local. See [The Lobster](/web/lobster) for what the sidebar visitor does and how to turn it off for good.
+### Background
 
-When your connection is bound to an authenticated Gateway profile, theme, theme mode, and accent color are saved to that profile instead of the gateway config. They follow you across devices without changing anyone else's appearance, override gateway-wide `ui.prefs` values, and update your connected clients live. Connections without an authenticated profile continue syncing these preferences through the gateway config exactly as before. Language and chat display preferences remain gateway-config preferences for every connection. Each browser keeps a local mirror for instant boot, and text size remains browser-local. An explicitly read-only connection applies preference changes only in that browser. Changes made while offline remain queued until a later connection can write their applicable preferences; on a read-only reconnect, they continue to behave as browser-local preferences. See [Configuration reference](/gateway/configuration-reference#ui).
+In **Appearance → Background**, choose **None** (default), **Theme artwork**, or **Custom image**, and toggle **New session page** and **Sessions** independently.
+
+- Custom images: static JPEG, PNG, or WebP up to 8 MiB and 25 megapixels. The Gateway strips metadata and keeps one image. Uploading needs a profile with write access.
+- **Faded** (default) or **Full bleed** set coverage; **Image visibility** sets strength.
+- System contrast and transparency settings can hide the image.
+
+### Accent and typography
+
+**Accent color** overrides the theme accent. For an authenticated profile, precedence is `ui.accent` (profile), `ui.prefs.accent` (Gateway), `ui.seamColor` (operator), then the theme default. Choosing a theme stores `"theme"`, which uses the theme palette. **Restore default** clears only your profile value. Before downgrading to a Gateway whose `ui.prefs.accent` accepts only hex colors, replace a `"theme"` value with `#RRGGBB`.
+
+**Typography** sets an **Interface** face and a **Chat prose** face. **Theme default** restores the theme fonts; **System** uses the system sans-serif stack. Code stays monospace.
+
+### Rail shortcuts
+
+Drag sessions, pages, plugins, or people into the rail. The order is saved to your profile as `ui.railShortcuts`. See [Navigation rail](/web/control-ui/sessions-and-sidebar#navigation-rail).
+
+## Opening links
+
+In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in readers (default off). An explicit [GitHub choice](/plugins/github) takes precedence for supported links.
+
+## Session sources
+
+**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and take effect without a Gateway restart in the default hybrid reload mode.
+
+| Source      | Plugin    | Preference                 | Fresh-install default |
+| ----------- | --------- | -------------------------- | --------------------- |
+| Claude Code | Anthropic | `sessionCatalog.enabled`   | Off                   |
+| Codex       | Codex     | `sessionCatalog.enabled`   | Off                   |
+| OpenCode    | OpenCode  | `sessionCatalog.enabled`   | On                    |
+| Pi          | ACPX      | `piSessionCatalog.enabled` | On                    |
+
+For Claude Code and Codex, a new install saves `enabled: false`. An older config that leaves the setting out keeps discovery on.
+
+Only sources with an installed plugin appear; the plugin must be enabled for discovery to run. **Manage plugins** opens installation controls. **Hide from sidebar** in a catalog menu is a separate browser-only choice.
 
 ## Manage plugins
 
-Open **Plugins** in the sidebar, or use `/settings/plugins` relative to the
-configured Control UI base path, to browse and manage plugins without leaving
-the Control UI. For example, a base path of `/openclaw` uses
-`/openclaw/settings/plugins`. The page is always available, even when every
-optional plugin is disabled.
+| Route                           | Page                                    |
+| ------------------------------- | --------------------------------------- |
+| `/plugins`                      | Catalog hub                             |
+| `/plugins/<catalog-id>`         | Catalog plugin overview                 |
+| `/settings/plugins`             | Installed inventory                     |
+| `/settings/plugins/<plugin-id>` | Installed plugin overview               |
+| `/skills`                       | Per-agent skills (**Skills** tab)       |
+| `/skills/workshop`              | [Skill Workshop](/tools/skill-workshop) |
 
-Plugins is a hub with four tabs: **Installed** and **Discover** manage plugin
-code at `/settings/plugins`, **Skills** hosts the per-agent skill manager at
-`/skills`, and **Workshop** hosts Skill Workshop proposal review at
-`/skills/workshop`. Each tab keeps its own URL, and the sidebar shows the
-single Plugins entry for all of them.
+Routes are relative to the Control UI base path (for example `/openclaw/settings/plugins`).
 
-The **Installed** tab shows the full local inventory grouped by category, with
-overview counts. Each row opens a detail view; its overflow (`…`) menu enables
-or disables the plugin and offers **Remove** for externally installed plugins.
-It also lists configured [MCP servers](/cli/mcp) and supports adding, disabling,
-and removing them inline. The same server controls live on **Settings → MCP**.
-Your selected detail tab stays open as additional plugin information loads.
-The **Discover** tab is the store: featured plugins included with OpenClaw,
-official external plugins, and one-click MCP connectors for popular services.
-Typing in the search box queries
-[ClawHub](https://clawhub.ai/plugins) inline and appends a **From ClawHub**
-section with download counts and source-verification badges. Deep links can
-target the store directly with `/settings/plugins/discover`.
+Open a plugin to see its description, skills, tools, MCP servers, README, and release details.
 
-The **Skills** tab keeps the skill status report, enable/disable toggles, API
-key entry, and inline ClawHub skill search, scoped to the selected agent. The
-**Workshop** tab shows installed skills and pending
-[skill proposals](/tools/skill-workshop). **Learn from past conversations** opens
-a normal session with the selected agent's configured model and permitted tools.
-The agent chooses which history and skills to inspect, following the current
-Workshop mode. Chat shows progress, results, and normal stop and follow-up controls.
+| Plugin state        | Actions                                                    |
+| ------------------- | ---------------------------------------------------------- |
+| Not installed       | **Install**                                                |
+| Installed, disabled | **Enable**, **Ask OpenClaw**, **Uninstall**, **Settings**  |
+| Installed, enabled  | **Ask OpenClaw**, **Disable**, **Uninstall**, **Settings** |
+| Bundled             | **Enable** or **Disable** only                             |
 
-Included plugins are already present on the Gateway and show **Enable** or
-**Disable** instead of **Install**. For example, Workboard is included with
-OpenClaw but disabled by default, so its action is **Enable**. Bundled plugins
-cannot be removed, only disabled.
+- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled and [the default for the tools they serve](/plugins/manage-plugins#install-plugins); missing required configuration keeps them disabled.
+- **Settings** opens plugin configuration and **Permissions**.
+- Search covers [ClawHub](https://clawhub.ai/plugins). **Needs setup** means installed but missing configuration.
+- Install, enable, disable, and remove apply without a Gateway restart. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+- Plugins with OAuth-backed MCP servers show **Sign in** under **Accounts** until an administrator signs in. `openclaw mcp login <name>` covers only servers under `mcp.servers`.
 
-Reading the catalog and searching ClawHub require `operator.read`. Installing,
-enabling, disabling, or removing a plugin and changing MCP servers require
-`operator.admin`; those actions stay disabled for read-only operators.
+Reading the catalog and searching need `operator.read`. Installing, enabling, disabling, removing, and changing MCP servers need `operator.admin`.
 
-ClawHub installs run through the Gateway and keep the same trust, integrity,
-and plugin-install policy checks as other Gateway-mediated installs. Installing
-or removing plugin code requires a Gateway restart. Enabling or disabling an
-installed plugin can apply without a restart when the plugin and current
-Gateway runtime support it; otherwise the UI reports that a restart is
-required. OAuth-backed MCP connectors need a one-time
-`openclaw mcp login <name>` from the CLI after they are added.
+**Skills** shows skill status, toggles, API key entry, and ClawHub skill search for the selected agent. **Skill workshop** lists learned skills with **Undo**; **Learn from past conversations** starts a session that reviews history.
 
-The page intentionally focuses on inventory, discovery, install, enablement,
-and removal. Use [`openclaw plugins`](/cli/plugins) for arbitrary npm, git, or
-local-path sources, updates, and advanced plugin configuration.
+### Plugin credentials
+
+Leave a credential field empty to keep the stored value. Administrators can choose **Show API key** to reveal a stored value, or set a secret reference: source (`env`, `file`, `exec`, or `store`), provider alias, and identifier. References and environment values are never shown. Saving a reference does not test it.
+
+Use [`openclaw plugins`](/cli/plugins) for npm, git, or local-path sources, updates, and advanced configuration.
 
 ## Updates
 
-Open **Settings → Updates** (`/settings/updates`) to check the installed version,
-update policy, and active or most recent update. **Update now** opens a
-confirmation showing the target and restart impact. Choose **Update and restart**
-to start; canceling leaves the Gateway untouched.
+**Settings → Updates** (`/settings/updates`) shows the installed version, update policy, and current or last run. **Update Gateway…** shows the target and restart impact; **Update and restart** starts it. With no known target, it may reinstall the current version.
 
-After confirmation, one update view shows the ordered phases, current or last
-step details, and verification results for the service, version, plugins,
-channels, and inference. The details area follows new lines until you scroll up.
-The dialog stays open with **Gateway restarting…** while the connection is down.
-After reconnecting, it reads the same run from the Gateway; reloading the page
-also restores the active or latest run in Settings.
+- Notices in **Notifications** appear for the `stable` and `beta` channels. The `dev` channel can still update manually.
+- The page shows each step while the update runs and resumes after the Gateway restarts.
+- If an update fails, the report shows where it stopped. Open **Step details** for the output, then use **Check status**, **Retry update**, or Triage.
+- Every run keeps a report in the update history.
 
-Every completed run keeps a report, including success. Failed runs retain
-**Check status**, **Retry update**, and Triage recovery actions. The sidebar update
-card shows the active phase and opens the same view. A completed run can appear
-there for up to 24 hours until you acknowledge it in that browser.
-
-The report is shared with chat and the CLI. See [Updating](/install/updating)
-for installation-specific behavior and [Run history and reports](/cli/update#run-history-and-reports)
-for inspecting a run from the Gateway host. In the signed macOS app, an app-owned
-local Gateway still uses **Update Mac app + Gateway** and the native update flow.
+In the Mac app, **This Mac → Check for Updates…** updates the app; the signed app with a local Gateway uses **Update Mac app + Gateway**. See [Updating](/install/updating) and [Run history and reports](/cli/update#run-history-and-reports).
 
 ## Apps and extensions
 
-Open **Apps** from the sidebar **More** menu, the command palette, or the
-sidebar agent menu (**Get the apps**), or use `/apps` relative to the
-configured Control UI base path. The page collects install links for every
-OpenClaw companion surface: the [iOS](/platforms/ios) and
-[Android](/platforms/android) apps, the Apple Watch and Wear OS companions
-bundled with them, the [macOS](/platforms/macos), [Windows](/platforms/windows),
-and [Linux](/platforms/linux) desktop apps, the
-[Chrome extension](/tools/chrome-extension), the in-app Plugins hub with
-[ClawHub](https://clawhub.ai), and the Discord community and docs.
+**Apps** (`/apps`, also **Get the apps** in the agent menu) links every companion: the [iOS](/platforms/ios) and [Android](/platforms/android) apps with their Apple Watch and Wear OS companions, the [macOS](/platforms/macos), [Windows](/platforms/windows), and [Linux](/platforms/linux) desktop apps, the [Chrome extension](/tools/chrome-extension), the Plugins hub with [ClawHub](https://clawhub.ai), Discord, and docs.
 
 ## Settings
 
-Inside **Settings**, the dedicated sidebar includes **Ask OpenClaw** and starts with a **Search settings** field for quickly finding settings sections.
+In **Ask OpenClaw**, send `explain error:` followed by the error text to get an explanation and one next step without calling a model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
 
-**Native embed mode.** Native hosts can inject `window.__OPENCLAW_NATIVE_EMBED__ = { platform: "ios", formFactor: "phone" }` at document start to show settings without Dashboard navigation chrome. Supported platforms are `ios`, `macos`, and `android`; form factors are `phone`, `pad`, and `desktop`. In this mode, `/settings` lists the same visible groups and destinations as the settings sidebar. Every embedded route outside the settings root provides a Back button and title, including pages reached through links or tabs such as Memory import, Plugins, and Skill Workshop. Back follows app navigation history; direct links fall back to the nearest settings parent (Memory for Memory import) or `/settings`. Layouts respect device safe areas and use touch controls at phone widths. The flag changes presentation only: Gateway scopes and the existing native device-settings capability still determine which settings are available. Ordinary browser loads keep their existing navigation.
+**Settings → Team → Roles** manages [named operator roles](/gateway/operator-scopes#named-operator-roles) for `operator.admin`. Each role shows its people, GitHub mappings, and permissions. Tools beyond the participant defaults are marked **Added**. Edits save only on **Save**. You cannot delete the default role; **Delete** moves people to another role first. People reconnect when their role changes.
 
-Choice fields that accept an explicit `null` value show it as a dropdown option. For optional fields, `null` remains distinct from clearing the setting or selecting its default. Rejected choices, such as a duplicate in a unique-value list, leave the previous selection in place.
+You can change a person's role only here, or with **Make permanent…** in a session's People section. **Make permanent…** moves the tools you allowed for that session into the person's role, or a copy of it.
 
-For an empty integer field without a default, step buttons initialize positive-only or negative-only ranges at the permitted endpoint, matching keyboard arrows. For example, a field with a minimum of 1 starts at 1 on the first increment.
+New approvals add to the **Notifications** badge until you open **Notifications**. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
 
-Incomplete array-row edits stay with their item when you remove earlier rows or edit other settings. Correct the field to save its new value.
+### Native embed mode
 
-On desktop web, the expanded sidebar header places the agent identity beside the sidebar collapse toggle (⌘B), command-palette search button (⌘K), and **New conversation** button. Clicking the identity opens the agent menu; **Home** opens the main session. When something needs action — failed or overdue cron jobs, expiring or expired model auth — compact attention chips appear above the sidebar footer and click through to the owning page. The identity shows the agent's avatar (identity image or emoji), name, optional environment pill, and unread dot; active-run status appears on the owning session row instead of beneath the agent name. Its agent-scoped menu contains the inline agent switcher (multi-agent setups), **New agent**, "What can this agent do?", and **Agent settings**. You can also create an agent from **Settings → Agents**: choose the standalone **New agent** button with zero or one agent, or the item at the bottom of the agent selector with multiple agents. Creation requires administrator access. The agent switcher lists pinned agents first and does not show a filter field; pin or unpin agents from the Agents settings page, with the pinned set stored in the browser profile. Choosing an agent scopes Chat plus Usage, Automations, Tasks, Workboard, and Sessions to that agent. Each scoped page exposes an **Agent** control with **All agents** as an escape; this widens the shared page scope without changing the concrete chat agent, while direct session links still open their target. The Agents settings page keeps its own [URL selection](/web/urls#route-table) and does not follow the shared page scope. The footer is one full-width identity card that remains available offline and shows **Reconnecting…** beneath the last-known account name. It opens the app/account menu, whose profile identity header is followed by **Settings**, **Usage**, mobile pairing, **Get the apps**, **Help** (help, Discord, Docs, and the changelog), an offline retry action when needed, the version/build chip, and the color-mode toggle. The build chip opens the About page. When the gateway runs from a source checkout on a branch other than `main`, the footer also shows that branch name in red so a non-release gateway is obvious at a glance (release installs never show it). Shift-Command-Comma on Apple platforms or Ctrl-Shift-Comma elsewhere opens **Settings** without overriding the browser's plain Command-Comma shortcut. Collapsing the sidebar (⌘B) hides it entirely for a full-width workspace; the top-left content cluster then provides expand, search, and new-session controls — mirroring what the macOS app hosts natively in its titlebar. The sidebar is the only navigation chrome on desktop, with no top bar. Narrow viewports swap the sidebar for a slide-over drawer behind a compact header row holding the drawer toggle, brand, and command-palette search; on phones, Chat absorbs that navigation row into its title bar, with the menu and search controls beside the session title. In the macOS app the separate header row folds the titlebar clearance into a single compact strip beside the window controls, while the sidebar header retains the agent identity and right-aligned **New conversation** button. Navigation uses regular browser history, so the browser's back/forward buttons traverse it; the macOS app adds a native sidebar toggle next to the window controls plus trackpad swipe gestures, with back/forward buttons at the sidebar's right edge while it is expanded and native search (command palette) and **New conversation** buttons while it is collapsed.
+This section is for app developers. Native hosts can inject `window.__OPENCLAW_NATIVE_EMBED__ = { platform: "ios", formFactor: "phone" }` at document start to show Settings without the dashboard around it. Platforms: `ios`, `macos`, `android`. Form factors: `phone`, `pad`, `desktop`.
 
-The bottom-left account footer, including the Settings sidebar, shows **Suspending…** while the Gateway prepares or drains work and **Suspended** once suspension is ready. Restart status takes precedence. During reconnect, fresh suspension reports from the Gateway keep that state visible; unexplained disconnects show **Offline**. The suspension indicator clears when the Gateway accepts work again or its last suspension report expires.
+A native chat window can host one conversation:
 
-Sidebar visibility belongs to the current tab and is not remembered across tabs, windows, or reloads; the sidebar's width is still remembered. A chat session opened in a new browser tab from the sidebar starts with the sidebar collapsed; direct links and bookmarks keep it visible. Press ⌘B to reveal it.
+```js
+window.__OPENCLAW_NATIVE_EMBED__ = {
+  platform: "macos",
+  formFactor: "desktop",
+  surface: "conversation",
+};
+window.__OPENCLAW_NATIVE_CONVERSATION__ = { contract: 1 };
+```
 
-Pending approvals also contribute an attention chip above the sidebar footer;
-select it to open the owning Approvals page.
+| Part         | Contract                                                                                                                                                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host handler | `window.webkit.messageHandlers.openclawConversation.postMessage`, replying `{ ok: true }` or `{ ok: false, error }`.                                                                                                          |
+| Readiness    | The web publishes `__OPENCLAW_NATIVE_CONVERSATION_DOCUMENT__ = { contract: 1, documentId }` before `ready`. Verify the document ID and clear it on navigation, reload, or termination.                                        |
+| Commands     | Window event `openclaw:native-conversation-command` with `detail: { contract: 1, documentId, requestId, type, payload }`. Types: `navigate { agentId, sessionKey }`, `presentation { visible, active }`, `focus-composer {}`. |
+| Results      | One `command-result` per request. Errors: `stale-document`, `unsupported`, `navigate-timeout`, `navigate-rejected`. Navigation settles within 15 seconds.                                                                     |
+| Web → host   | `state` (revision, agent/session, title, run activity, connection), `route-changed`, and `open-dashboard { path, search? }`.                                                                                                  |
 
-When an approval appears inline in a different session, **Approval requested by session**
-uses the requesting session's loaded title, not the open conversation's title. If that
-metadata is unavailable, the normal session-name fallback remains until it loads.
-This label does not change which request the approval buttons resolve.
+`visible` controls presentation; `active` controls composer focus only.
 
 ### Side panel keyboard shortcuts
 
-The side panel **+** menu and the keyboard shortcut overview (⌘/ on Apple
-platforms, Ctrl+/ elsewhere) show the same panel shortcuts. A shortcut opens its
-panel, activates an existing hidden tab, or closes the panel when it is visible.
-Only the active, presented chat pane responds, including while the composer has
-focus. Availability follows the menu: Terminal, Browser, Desktop, and Discussion
-need their corresponding capabilities; Dashboard needs an available session board
-and is omitted in compact panes. Conversation has no shortcut.
+Press ⌘/ or Ctrl+/ to see all shortcuts. Each shortcut opens or closes its panel in the active chat, when that panel is available.
 
 | Panel      | macOS | Windows / Linux  |
 | ---------- | ----- | ---------------- |
@@ -254,247 +341,142 @@ and is omitted in compact panes. Conversation has no shortcut.
 | Browser    | ⌘⌥⇧U  | Ctrl+Alt+Shift+U |
 | Files      | ⌘⇧B   | Ctrl+Shift+B     |
 | Side chat  | ⌘⇧S   | Ctrl+Shift+S     |
-| Tasks      | ⌘⌥⇧K  | Ctrl+Alt+Shift+K |
 | Desktop    | ⌘⌥⇧D  | Ctrl+Alt+Shift+D |
 | Discussion | ⌘⌥⇧J  | Ctrl+Alt+Shift+J |
 | Dashboard  | ⌘⌥⇧G  | Ctrl+Alt+Shift+G |
 | Review     | ⌘⌥⇧E  | Ctrl+Alt+Shift+E |
 
-Command+Option chords accept Option symbols through the physical key; Ctrl+Alt chords require the matching ASCII letter to preserve non-ASCII AltGr text. Dead keys and composition are ignored.
-
-The new panel chords include Option/Alt to avoid browser actions such as developer
-tools, Read Aloud, and find previous, and OpenClaw's existing debug-overlay shortcut.
-The existing Terminal, Files, and Side chat bindings are unchanged.
-
 <a id="this-mac-macos-app" />
 
 ### This device (macOS and iOS apps)
 
-Inside the [macOS app](/platforms/macos), Settings includes a **This Mac** group
-for settings on that Mac. **This Mac** (`/settings/device`) contains app behavior,
-device capabilities, browser login import and cookie sync, and developer tools.
-**Permissions** (`/settings/device/permissions`) shows macOS permission status
-and actions, location preferences, and active computer presence.
+In the [macOS app](/platforms/macos), Settings adds a **This Mac** group:
 
-**Talk** adds a **This Mac** section for Voice Wake, push-to-talk, sounds,
-microphone, and languages. **Updates** adds the app version, automatic update
-preference, and **Check for Updates**. These device settings appear only inside
-the OpenClaw app; ordinary browsers keep the Gateway settings. Talk trigger words
-are Gateway settings and remain available in every browser.
+| Page                                             | Contents                                                                                      |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| **This Mac** (`/settings/device`)                | App behavior, capabilities, browser login import and cookie sync, developer tools.            |
+| **Permissions** (`/settings/device/permissions`) | macOS permission status, location preferences, computer presence.                             |
+| **Talk → This Mac**                              | Voice Wake, push-to-talk, sounds, microphone, languages. Trigger words stay Gateway settings. |
+| **Updates**                                      | App version, automatic updates, **Check for Updates**.                                        |
 
-On iOS, the group is **This iPhone** or **This iPad**. The device page shows
-appearance, notifications, camera, keep awake, and health summaries when
-available, plus actions to open Diagnostics, Licenses, About, and Apple Watch.
-Only settings published by the app appear; iOS does not show Mac browser or
-app-update controls. Permissions include the access published by the device,
-including limited access to contacts or photos. Precise location is read-only
-on iOS; **Open Settings** opens the system setting. Talk shows the device's
-Voice Wake, Talk mode, Talk button, background Talk, and speakerphone controls.
+**Capabilities → Desktop sharing** (on by default) offers this Mac's Screen Sharing in **Systems** after pairing approval. It does not enable macOS Screen Sharing or affect **Computer Control**.
+
+On iOS the group is **This iPhone** or **This iPad**, with app, permission, Apple Watch, and Talk settings.
+
+<a id="feature-and-rpc-reference" />
+
+## Settings pages and RPCs
+
+| Page            | Gateway RPCs                                                         |
+| --------------- | -------------------------------------------------------------------- |
+| Channels        | `channels.status`, `web.login.*`, `config.patch`                     |
+| Devices         | `device.pair.*`, `node.list`, `node.pair.*`, `system-presence`       |
+| Agents          | `agents.update`                                                      |
+| Models          | `models.authStatus`, `models.list`, `usage.status`, `sessions.usage` |
+| Import memory   | `migrations.memory.plan`, `migrations.memory.apply`                  |
+| Plugins, Skills | `plugins.*`, `skills.*`                                              |
+| Secrets         | `secrets.store.*`                                                    |
+| Exec approvals  | `exec.approvals.*`                                                   |
+| Logs            | `logs.tail`                                                          |
+| Updates         | `update.run`, `update.status`                                        |
+| Advanced        | `config.get`, `config.set`, `config.apply`                           |
+
+<a id="templates-labs" />
+
+## Templates
+
+**Customize → Templates** browses official Template packages from ClawHub. Review the files and capabilities, then **Add** creates an ordinary agent from that release and opens its chat. Delete it like any agent; shared plugins and MCP servers stay installed. See [Templates](/cli/templates).
+
+`gateway.controlUi.experimental.templates: false` hides discovery and blocks new adds. Remove it or set `true` to restore.
+
+## Speech bubbles
+
+**Settings → Labs → Speech bubbles** sets `gateway.controlUi.experimental.chatBubbles` (default `false`). When on, Home uses bubbles, and the View menu has a toggle for each conversation.
 
 ## Custom plugin UI
 
-Find **Labs** in the **System** section of the Settings sidebar, after **Infrastructure**.
+Enabled plugins can add native pages, widgets, actions, and view replacements. Native UI is not sandboxed and acts with each viewer's Gateway access, so install only plugins you trust. See [Feature plugins](/plugins/feature-plugins).
 
-**Settings → Labs → Custom plugin UI** enables native pages, widgets, actions,
-and view replacements from user-installed plugins. It defaults to off and
-writes `gateway.controlUi.experimental.customPlugins`. Restart the Gateway and
-reload connected browser tabs after changing it.
+| Key                                            | Default | Effect                                                                                                               |
+| ---------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
+| `gateway.controlUi.experimental.customPlugins` | `true`  | `false` blocks native UI from plugins you installed. Bundled plugins are not affected. Reload open tabs to apply it. |
 
-Only enable it for plugin authors you trust: native UI runs in the Control UI
-origin with the signed-in operator's Gateway authority. Native UI from enabled
-bundled plugins, including Workboard, remains available with the lab off.
-Backend plugin APIs, ordinary plugin loading, sandboxed dashboard widgets, and
-MCP Apps are unaffected. All plugin APIs are experimental; see
-[Feature plugins](/plugins/feature-plugins) for authoring and the trust model.
+Native UI needs HTTPS or a browser-trusted loopback URL.
 
-Authenticated native UI requires HTTPS or a browser-trusted loopback URL.
-On non-local plain HTTP, plugin pages explain how to open a supported URL;
-dashboard pairing and backend plugin operations remain available.
+<a id="import-assistant-memory" />
 
-## Import assistant memory
+## Import agent memory
 
-Open **Settings** → **Import Memory** to bring local Codex, Claude Code, or Hermes memory
-into an OpenClaw agent. The Gateway discovers supported local memory on its own
-host, so a remote Control UI imports from the Gateway computer rather than the
-browser computer.
-
-If the agent list fails to load, the page shows the Gateway error. Select
-**Refresh** to try again; **Settings → Memory** provides **Retry** for the same failure.
+**Settings → Import memory** copies local Codex, Claude Code, or Hermes memory into an agent. The Gateway reads from its own host, not the browser computer.
 
 1. Choose the destination agent.
-2. Review the detected source collections and Markdown filenames. File contents
-   are not sent in the plan response or displayed in the page.
-3. Select the collections to import and confirm. Apply rebuilds the plan before
-   writing so stale selections fail safely.
-4. If files already exist, enable **Replace existing imports**, refresh the
-   preview, and confirm the replacement.
+2. Review the detected collections and filenames.
+3. Select collections and confirm.
+4. If files exist, enable **Replace existing imports**, refresh, and confirm.
 
-Codex imports only its consolidated `MEMORY.md` and `memory_summary.md`. Claude
-Code imports Markdown from project auto-memory directories and a configured
-`autoMemoryDirectory`; it does not import sessions, settings, instructions, or
-credentials through this page. Files are copied below `memory/imports/` in the
-selected workspace, where the active memory plugin can index them. Sources are
-never changed.
+Codex imports `MEMORY.md` and `memory_summary.md`. Claude Code imports project auto-memory Markdown and a configured `autoMemoryDirectory`, not sessions, settings, or credentials. Files land under `memory/imports/` in the workspace; sources are never changed. Importing needs `operator.admin`. It creates a backup and a report. If an error says apply completed but the result was lost, check the report before importing again.
 
-For a narrower conversational path, open **Settings → Ask OpenClaw** and say
-`import memory`. The chat wizard copies only new detected memory into the
-existing default agent workspace; it does not choose another destination agent
-or replace conflicts. It reports each source's confirmed copy count and warns
-when a failure may have happened after a partial copy. Use the dedicated Import
-Memory page when you need destination selection, a file preview, or replacement.
+In **Ask OpenClaw**, `import memory` copies only new memory into the default agent, without previews or replacement.
 
-If an error says that apply completed but its result could not be returned,
-inspect the migration report and destination files before starting another
-import. Retrying the same pending request reuses its recorded outcome while
-the Gateway retains it. A plugin cleanup warning does not undo completed copies.
-
-Planning and applying require `operator.admin`. Every apply creates a verified
-OpenClaw backup when state exists, writes a redacted migration report, and keeps
-item-level backups before replacing existing destination files. See
-[Memory overview](/concepts/memory#import-from-coding-assistants) for paths and
-recall behavior.
+See [Memory overview](/concepts/memory#import-from-coding-assistants).
 
 ## MCP page
 
-The dedicated MCP page is an operator view for OpenClaw-managed MCP servers under `mcp.servers`. It does not start MCP transports by itself; use it to inspect and edit saved config, then use `openclaw mcp doctor --probe` when you need live server proof.
+The **MCP** page edits OpenClaw-managed servers under `mcp.servers`.
 
-Typical workflow:
+1. Add, enable, disable, or remove servers. Choose Streamable HTTP, SSE, or stdio; stdio commands accept quoted arguments.
+2. Edit the `mcp` section for environment, working directory, headers, TLS/mTLS, OAuth, tool filters, and Codex settings.
+3. Edits save automatically. You cannot undo removing a server.
+4. To check servers, use `openclaw mcp status --verbose` or `openclaw mcp doctor --probe`. To reload them, use `openclaw mcp reload`.
 
-1. Open **MCP** from the sidebar.
-2. Check the summary cards for total, enabled, OAuth, and filtered server counts.
-3. Review each server row for transport, enablement, auth, filters, timeouts, and command hints.
-4. Add, enable, disable, or remove servers directly on the MCP page. Choose Streamable HTTP, SSE, or stdio explicitly; stdio command lines accept quoted arguments such as paths with spaces. Use the **Plugins** page for one-click connectors and discovery.
-5. Edit the scoped `mcp` config section for advanced server fields such as environment variables, working directories, headers, TLS/mTLS paths, OAuth metadata, tool filters, and Codex projection metadata.
-6. Use **Save** for a config write, or **Save & Publish** when the running Gateway should apply the changed config.
-7. Run `openclaw mcp status --verbose`, `openclaw mcp doctor --probe`, or `openclaw mcp reload` from a terminal for static diagnostics, live proof, or cached-runtime disposal.
-
-The page redacts credential-bearing URL-like values before rendering and quotes server names in command snippets so copied commands still work with spaces or shell metacharacters. Full CLI and config reference: [MCP](/cli/mcp).
+See [MCP](/cli/mcp).
 
 ## Activity tab
 
-Open **Activity** from the sidebar's page picker, or visit `/activity` under the Control UI's base path. It has two tabs plus a deep-link inspector:
+**Activity** (`/activity`) lists chat sessions, people, and a run inspector.
 
-- **Sessions** shows recent session activity grouped by day, with search, time, and people filters. Active rows offer **Inspect run** when the Gateway has recorded a run reference.
-- Sessions with a GitHub checkout show associated branch PRs and their added/removed line counts. Hover or keyboard-focus a PR to preview its details, or select it to open GitHub. Before an open PR exists, the branch shows its diff against the default branch, including uncommitted work. These are checkout/PR statistics, not cumulative session edit counts; unavailable counts stay hidden, and retained stale data carries a warning.
-- **Live activity** shows running and queued sessions above the ephemeral browser-local tool stream. The session snapshot comes from the Gateway; the tool stream uses the same `session.tool` and tool events that power Chat tool cards.
-- **Run inspector** is deep-link only and reads the Gateway's durable, immutable `audit.run.inspect` safe-only projection. The RPC contains required `decisionDisplays` and never a raw `decisions` field. Use **Inspect run** on an active session or the run ID link in Live activity, or open `/activity?view=run&run=<percent-encoded-run-id>` directly. Reloading or revisiting the link queries the Gateway again; it never reconstructs identity from Live activity.
+- **Sessions**: **Running** (up to 100) and **Recent**, filtered by person and **Last 7 / 15 / 30 / 90 days** (default 7). Newest input first. Automations, subagents, and system sessions are excluded; use **Sessions** for the full list.
+- **People**: presence, local time, **Manage access** for admins, and a **Usage** token curve (default 30 days) for sessions they started.
+- **Recaps**: one to three sentences per session from the agent's [utility model](/gateway/config-agents/models#agents-defaults-model), refreshed after a run ends. Incognito and subagent sessions get none. If the Gateway logs “recap unavailable: no Gateway model credential”, add a credential for the utility model.
+- **Branch PRs**: sessions with a GitHub checkout show PRs and line counts, or the branch diff before a PR exists.
 
-The Sessions view owns its query independently of the sidebar. Its people filter uses the Gateway's full visible-session associations before pagination, not the four-avatar participant preview. `sessions.list` accepts `involvingProfileId` and `includePeople`; the response reports the canonical selected profile ID, bounded people counts, and `peopleIncomplete`. Only Gateway profiles appear as people. Remote, agent, and unresolved identities cannot acquire profile names or links through an equal raw ID. Counts and dates describe associated sessions, not a person's last input; recorded participation, verified creation, and assigned responsibility remain distinct from permission to see a session. Old profile links follow profile merges. A limit notice identifies incomplete participant history or truncated results.
+To stop recaps for an agent, set `utilityModel: ""`. This also turns off its other utility tasks.
 
-The Sessions view batches bursts of session-change events into a refresh. Event-driven refreshes pause while the browser tab is hidden and catch up once when you return. Changing filters or retrying a failed request still loads immediately.
+To find an archived conversation, choose **Last 90 days** and **All sessions**, search its name, open it, and select **Unarchive**.
 
-To find an older archived conversation, choose **Sessions**, **All time**, and **Everyone** in the people filter, then enter its name or label in **Search session titles…**. This metadata search includes archived sessions and applies across the complete caller-visible store before the 100-result window. Narrow the query if results are truncated. Open an archived match to read its retained history, then select **Unarchive** to continue the same conversation.
+### Run inspector
 
-**Active sessions** loads when you open Live activity and refreshes after reconnecting, so sessions already running or queued appear before new tool events arrive. It shows up to 100 sessions you are allowed to see, including work on other agents and agent-owned global sessions. A limit notice appears when more sessions match. Select a linked row to open that session. Reserved `unknown` sessions show status without a conversation link; raw `global` sessions do the same outside global session scope, where the Home URL addresses a different session. Changes update this snapshot while the view is open; disconnected or failed reads show a visible status instead of claiming that sessions are idle. **Clear** only clears the received-event list. It does not clear or stop active sessions.
+Open `/activity?view=run&run=<percent-encoded-run-id>`, or `/activity?view=run&execution=<percent-encoded-execution-id>` for one execution. If a run has several executions, choose one. You need `operator.read`.
 
-Live activity keeps up to 100 sanitized summaries with redacted, truncated output previews. Tool argument values are not stored in Activity state; the UI shows that arguments are hidden and records only the argument field count.
+Collection is off by default: enable `logging.audit.executionIdentity` and record a new run. Records are kept up to 30 days and 100,000 rows.
 
-The current browser tab collects permitted incoming activity across sessions and agents while you visit other Control UI pages, including before you first open Live activity. Navigation and chat selection preserve this bounded list. Use the visible search, tool, and status filters to narrow the displayed entries. Page reload, Gateway or authentication-context change, and **Clear** reset the list. Ordinary reconnects preserve the list and expanded entries. This browser-local feed covers received events; it is not a durable record of work performed while the browser was closed or disconnected.
+| State            | Meaning                                                    |
+| ---------------- | ---------------------------------------------------------- |
+| Absent           | No value was recorded.                                     |
+| Unattributed     | OpenClaw could not tell who started it.                    |
+| Unknown          | Expected evidence is missing or unreadable.                |
+| Unsupported      | This path does not record evidence.                        |
+| Enforced         | A policy check changed the outcome.                        |
+| Attribution only | Recorded for information. It does not prove authorization. |
 
-The Run inspector shows the retained trust domain, ingress, invoker, represented subject, sponsor, agent definition and principal, runtime instance, applicable grants, assurance evidence, lineage, and a bounded decision-receipt list. Every fact has a text evidence state. **Absent** means the owning boundary explicitly recorded no value; **unattributed** means a supported path had no usable invoker; **unknown** means expected evidence is missing or unreadable; and **unsupported** means the path has no Phase 0 evidence contract. Color is supplemental only.
-
-Select a receipt to see the Gateway's bounded safe-display projection: structural action and outcome fields, evidence limits, and verified display provenance. Fixed core summaries and next steps appear only when the Gateway knows the producer contract from the owning call path. Generic or otherwise unverified receipts show a structural `unknown` classification and omit their summary, remediation, and self-asserted owner metadata. Activity consumes the safe result directly: it performs no UI-side inference, post-receive stripping, or raw-receipt fallback. **Enforced** means the recorded owner changed the outcome after validating the exact context, execution, and run tuple. **Attribution only** records what happened without claiming authorization. **Unsupported** means that observation has no Phase 0 enforcement contract. The inspector displays these states as text badges as well as color and never infers a reason from another field.
-
-Receipt requests are limited to 50 records. **Load more receipts** follows the Gateway's opaque cursor and keeps earlier pages visible. A later-page error does not discard receipts already shown. Each receipt link adds `receipt=<opaque-display-selector>` and, for a later page, `decision=<opaque-cursor>` to the selected run or execution URL. The Gateway-owned selector chooses the projected display row without exposing the stored receipt identifier in the URL or as page text. Reloading that link requests the same bounded page and selects the same projected row. An expired or invalid page cursor is an explicit inspection error; choose **Restart inspection** to keep the selected run or execution and restart from the first page.
-
-Approval and message-delivery links use the `approval-decision:` and `message-decision:` selector namespaces. The owner query mints each selector from its row metadata in the same snapshot as the displayed receipt; private receipt, resolution, and event identifiers never become URL parameters.
-
-Run inspection requires `operator.read` and a Gateway that advertises `audit.run.inspect`. Execution identity collection is off by default; enable `logging.audit.executionIdentity`, restart the Gateway, and record a new run when you need this evidence. Retained contexts are limited to 30 days and 100,000 rows. A known run can therefore report unavailable or expired identity evidence, and a run reference can be ambiguous when it correlates more than one execution. The UI does not guess between executions: choose a returned candidate to navigate to `/activity?view=run&execution=<percent-encoded-execution-id>` and query that exact execution.
-
-The audit ledger is best-effort operational evidence, not a lossless compliance archive. A missing or expired record does not prove that a run or action did not occur. The inspector never displays prompt or message text, command bodies, arguments, file paths, credentials, environment values, raw source identifiers, or arbitrary plugin data. See [Audit history](/gateway/audit) for collection, privacy, retention, and CLI inspection details.
+If the view expires, choose **Restart inspection**. The records are best-effort and never include prompts, commands, paths, or credentials. See [Audit history](/gateway/audit).
 
 ## Meetings page
 
-Open the sidebar's pencil menu (**Edit pinned items**) and choose **Meetings**
-to read saved meeting notes at `/meetings`. Choose **Edit pinned items** inside
-that menu to pin Meetings; it is not a default pinned item.
-Meeting transcripts are separate from agent chat-history search in **Sessions**.
+**Pages → Meetings** (`/meetings`) reads saved meeting notes, separate from chat search.
 
-Each page contains up to 50 meetings, grouped by local day with newest first.
-Rows show participant previews, duration, an overview when available, and distinct
-**In progress** and **No speech captured** states. Search by title or session/source ID, then
-select a meeting. Existing `/meetings?selector=...` links open its saved summary. Meeting URLs are
-not searched. Open **Filters** for
-provider, account, agent, and date controls; the disclosure opens automatically
-when those filters are active. Provider, account, and agent IDs match
-exactly. Date filters use UTC session start times, with an inclusive lower bound
-and exclusive upper bound. **Next page** continues the ordered results;
-**First page**, a filter change, or **Refresh** starts a new pagination pass.
-The reader opens **Summary** first. Select **Transcript** for timestamped speaker
-text alongside the list on desktop or in a single column on mobile. Its URL
-preserves the selected meeting and tab.
+- Search by title or ID, or use **Filters** for provider, account, agent, and UTC date range.
+- The reader opens **Summary**; **Transcript** shows timestamped speech with **Search within this transcript**.
+- An active capture updates **Summary so far** about every five minutes. Stopping saves a final summary.
+- **Download Markdown** exports the transcript and summary; **Download JSONL** exports utterances. Browser exports stop at 4 MiB; use the [Transcripts CLI](/cli/transcripts) for larger ones.
+- Access needs `operator.read` and a profile allowed to read the shared archive.
 
-**Search within this transcript** searches the full stored transcript in bounded
-server pages. **Load more** continues through utterances or matches; only the
-latest five loaded pages stay in the browser's reading window. **Read from
-beginning** returns to the first page. **Summary** renders the stored Markdown
-notes, including their speaker-labeled transcript, and labels model-generated or
-heuristic provenance when available. Opening this tab does not run a summary job.
-Missing summaries and empty transcripts have distinct empty states.
-Saved summaries load independently of speech pages. If a transcript page exceeds
-its transfer limit, you can still read the saved notes and download an export
-within the export limit below.
+Set up capture in **Settings → Communications → Meeting capture**. Administrators change `transcripts.enabled` and `transcripts.autoStart` there. Leave the custom session ID empty to generate IDs. See [capture configuration](/cli/transcripts#configuration).
 
-**Download Markdown** downloads the transcript and any stored summary;
-**Download JSONL** downloads the reader's public utterance projection, including
-full text, sequence, utterance and speaker identity, source timestamps, and
-finality when available. Provider-private metadata and local filesystem paths
-are excluded; local CLI exports retain their existing raw format. Browser exports are limited to
-4 MiB and fail visibly rather than downloading a partial file. For larger exports,
-use the [Transcripts CLI](/cli/transcripts). Archive access requires `operator.read`
-or its write/admin implication and a profile allowed to read the shared archive;
-an agent filter does not bypass that restriction.
+Capture is opt-in: joining voice does not record. **Enabled** permits capture; **Armed** means subscribed, not recording. Speech-to-text may incur provider costs. Sources are Discord voice and the Google Meet, Microsoft Teams, and Zoom plugins.
 
-If a library read or download reports denied access, the browser clears its
-cached library and reader pages. **Retry** keeps those notes hidden until a fresh
-authorized response arrives and starts the reader from its first page. Temporary
-network errors alone do not remove already loaded reader pages. Files already
-downloaded remain yours.
+## Related
 
-Configure capture in **Settings → Communications → Meeting capture**, which also
-links back to the library. Administrators can change the existing
-`transcripts.enabled` setting and add, edit, or remove `transcripts.autoStart`
-sources. Edits preserve account and source locators, titles, and custom session
-IDs through the shared config draft. Form changes auto-save through the standard
-Settings coordinator, including validation and conflict handling. If a restart
-interrupts a pending draft, the footer shows **Autosave paused after reconnect**;
-review the retained draft and select **Save** to submit it on the new connection.
-**Messages** remains the default Communications section. The full transcript schema editor
-is available under **Meeting capture → Advanced settings**.
-
-Title-only edits keep the current capture running and apply the new title to
-future captures; current and saved notes are not renamed. Continuous capture
-supports an optional custom session ID. Leave it empty for generated IDs and
-avoid reusing IDs from the same day, which can collide with existing archive
-entries. Occupancy mode chooses session IDs automatically and ignores the custom
-ID field. The editor disables that field in occupancy mode while preserving its
-saved value. Health distinguishes startup retries from capture attempts that
-cannot safely retry. See [capture configuration](/cli/transcripts#configuration).
-
-Enabled plugin manifests with explicit auto-start setup metadata are offered for
-new sources even before runtime loads. An observed runtime `canStart: false`
-prevents new setup. The manifest declares which
-locator fields are supported and required. Existing entries remain editable
-without losing fields when metadata is unavailable. Providers that only attach
-to an already-active meeting bot are not offered as boot auto-start sources.
-
-Capture is opt-in for voice channels: joining voice does not record, and recording
-participants does not grant command or agent permissions. **Enabled** permits
-capture; **Armed** reports a registered subscription, not confirmed recording.
-**Not active** and **Unknown** remain distinct. Configured URL sources remain
-unknown when the retained sanitized URL cannot prove the original invitation
-identity. Saved utterance counts come from
-durable rows. The latest saved transcript is the most recently updated session
-containing utterances, not an exact last-ingestion ordering. Source speech times
-are labeled explicitly; ingestion timestamps are not recorded. Continuous sources may span several room occupations. With occupancy mode
-enabled, capture saves notes when the room empties and may continue a recently
-stopped capture from the same source and agent within ten minutes when its stored
-ID origin is known to be generated. A supplied or unknown origin starts a fresh
-capture, leaving the existing notes unchanged.
-Speech-to-text may use your configured provider and incur provider usage. The UI
-does not play raw audio, generate summaries on demand, or delete transcripts.
-
-Meetings reads the same shared SQLite records as `openclaw transcripts`.
-Discord voice and the Google Meet, Microsoft Teams, and Zoom meeting plugins
-populate this store. See the [Transcripts CLI](/cli/transcripts) for capture setup,
-agent reads, and exports.
+- [Control UI](/web/control-ui)
+- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar)
+- [Configuration reference](/gateway/configuration-reference)

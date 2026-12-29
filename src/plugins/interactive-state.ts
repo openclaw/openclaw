@@ -1,4 +1,3 @@
-// Stores interactive plugin state and dedupe caches.
 import { resolveGlobalDedupeCache, type DedupeCache } from "../infra/dedupe.js";
 
 type InteractiveState = {
@@ -11,13 +10,13 @@ const PLUGIN_INTERACTIVE_CALLBACK_DEDUPE_KEY = Symbol.for(
   "openclaw.pluginInteractiveCallbackDedupe",
 );
 
-function hydrateInteractiveState(value: unknown): InteractiveState {
+function getState(): InteractiveState {
+  const globalStore = globalThis as Record<PropertyKey, unknown>;
+  const value = globalStore[PLUGIN_INTERACTIVE_STATE_KEY];
   const state =
     typeof value === "object" && value !== null ? (value as Partial<InteractiveState>) : undefined;
 
-  // Module copies can leave legacy partial state. Preserve its in-flight Set,
-  // but rebind the callback cache to the current process-global owner.
-  return {
+  const hydrated: InteractiveState = {
     callbackDedupe: resolveGlobalDedupeCache(PLUGIN_INTERACTIVE_CALLBACK_DEDUPE_KEY, {
       ttlMs: 5 * 60_000,
       maxSize: 4096,
@@ -27,16 +26,10 @@ function hydrateInteractiveState(value: unknown): InteractiveState {
         ? state.inflightCallbackDedupe
         : new Set<string>(),
   };
-}
-
-function getState() {
-  const globalStore = globalThis as Record<PropertyKey, unknown>;
-  const hydrated = hydrateInteractiveState(globalStore[PLUGIN_INTERACTIVE_STATE_KEY]);
   globalStore[PLUGIN_INTERACTIVE_STATE_KEY] = hydrated;
   return hydrated;
 }
 
-/** Claims an interactive callback dedupe key while the callback is in flight. */
 export function claimPluginInteractiveCallbackDedupe(
   dedupeKey: string | undefined,
   now = Date.now(),
@@ -52,7 +45,6 @@ export function claimPluginInteractiveCallbackDedupe(
   return true;
 }
 
-/** Commits an interactive callback dedupe key after successful handling. */
 export function commitPluginInteractiveCallbackDedupe(
   dedupeKey: string | undefined,
   now = Date.now(),
@@ -65,7 +57,6 @@ export function commitPluginInteractiveCallbackDedupe(
   state.callbackDedupe.check(dedupeKey, now);
 }
 
-/** Releases an in-flight interactive callback dedupe claim without committing it. */
 export function releasePluginInteractiveCallbackDedupe(dedupeKey: string | undefined): void {
   if (!dedupeKey) {
     return;
@@ -73,7 +64,6 @@ export function releasePluginInteractiveCallbackDedupe(dedupeKey: string | undef
   getState().inflightCallbackDedupe.delete(dedupeKey);
 }
 
-/** Clears plugin interactive handlers and callback dedupe state. */
 export function clearPluginInteractiveHandlersState(): void {
   const state = getState();
   state.callbackDedupe.clear();

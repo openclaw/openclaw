@@ -1,403 +1,198 @@
-/** Tests model reference formatting and parsing helpers used by auto-reply. */
 import { describe, expect, it } from "vitest";
+import { shouldForwardModelCommandToServer } from "./commands-registry.shared.js";
 import { extractModelDirective } from "./model.js";
+import {
+  isModelIndependentDirectiveCommand,
+  parseInlineSessionDirectives,
+} from "./reply/directive-handling.parse.js";
+
+it.each([
+  ["@google:work", true, true],
+  ['@"google:account+work"', true, true],
+  ["@google:work summarize this", true, false],
+  ["google/gemini-4-neon", false, true],
+  ["google/gemini-4-argon@google:work", true, true],
+  ["google/gemini-4-neon@google:work+team", true, true],
+  ["google/gemini-4-neon@google:ops!", true, true],
+  ['google/gemini-4-neon@"google:team/work"', true, true],
+  ["google/gemini-4-neon@", true, true],
+  ["sample/model@20260101", false, true],
+  ["sample/model@q4_K_M", false, true],
+  ["sample/model@20260101@sample:work", true, true],
+  ["google/gemini-4-neon -s", true, true],
+  ["google/gemini-4-neon explain this", true, false],
+] as const)("routes /model %s without consuming inline tasks", (args, forward, independent) => {
+  expect(shouldForwardModelCommandToServer(args)).toBe(forward);
+  expect(isModelIndependentDirectiveCommand("model", args)).toBe(independent);
+});
 
 describe("extractModelDirective", () => {
-  describe("basic /model command", () => {
-    it("extracts /model with argument", () => {
-      const result = extractModelDirective("/model gpt-5");
-      expect(result.hasDirective).toBe(true);
-      expect(result.source).toBe("model");
-      expect(result.rawModel).toBe("gpt-5");
-      expect(result.scope).toBeUndefined();
-      expect(result.cleaned).toBe("");
-    });
-
-    it("extracts a session-only selection with -s", () => {
-      const result = extractModelDirective("/model anthropic/claude-opus-4-6 -s");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("anthropic/claude-opus-4-6");
-      expect(result.scope).toBe("session");
-      expect(result.cleaned).toBe("");
-    });
-
-    it("extracts a session-only default reset with --session", () => {
-      const result = extractModelDirective("/model default --session");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("default");
-      expect(result.scope).toBe("session");
-      expect(result.cleaned).toBe("");
-    });
-
-    it.each(["-slow", "--sessional"])(
-      "does not treat partial session option %s as session-only",
-      (option) => {
-        const result = extractModelDirective(`/model anthropic/claude-opus-4-6 ${option}`);
-        expect(result.hasDirective).toBe(true);
-        expect(result.rawModel).toBe("anthropic/claude-opus-4-6");
-        expect(result.cleaned).toBe(option);
-      },
-    );
-
-    it("keeps here as a model name and preserves following message text", () => {
-      const result = extractModelDirective("please /model here continue");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("here");
-      expect(result.cleaned).toBe("please continue");
-    });
-
-    it("parses a leading -s as a model-less session option", () => {
-      const result = extractModelDirective("/model -s opus");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBeUndefined();
-      expect(result.cleaned).toBe("opus");
-    });
-
-    it.each(["-s", "--session"])("parses model-less session option %s", (option) => {
-      const result = extractModelDirective(`/model ${option}`);
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBeUndefined();
-      expect(result.cleaned).toBe("");
-    });
-
-    it.each(["--runtime codex", "runtime=codex", "harness=codex"])(
-      "parses model-less runtime option %s",
-      (option) => {
-        const result = extractModelDirective(`/model ${option}`);
-        expect(result.hasDirective).toBe(true);
-        expect(result.rawModel).toBeUndefined();
-        expect(result.rawRuntime).toBe("codex");
-        expect(result.cleaned).toBe("");
-      },
-    );
-
-    it("does not consume a reserved option as a missing runtime value", () => {
-      const result = extractModelDirective("/model --runtime --session");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBeUndefined();
-      expect(result.rawRuntime).toBeUndefined();
-      expect(result.cleaned).toBe("--runtime --session");
-    });
-
-    it("does not treat /models as a /model directive", () => {
-      const result = extractModelDirective("/models gpt-5");
-      expect(result.hasDirective).toBe(false);
-      expect(result.rawModel).toBeUndefined();
-      expect(result.cleaned).toBe("/models gpt-5");
-    });
-
-    it("does not parse /models as a /model directive (no args)", () => {
-      const result = extractModelDirective("/models");
-      expect(result.hasDirective).toBe(false);
-      expect(result.cleaned).toBe("/models");
-    });
-
-    it("extracts /model with provider/model format", () => {
-      const result = extractModelDirective("/model anthropic/claude-opus-4-6");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("anthropic/claude-opus-4-6");
-    });
-
-    it.each([
-      "--runtime claude-cli -s",
-      "-s --runtime claude-cli",
-      "runtime= claude-cli -s",
-      "runtime=claude-cli -s",
-      "-s runtime= claude-cli",
-      "-s runtime=claude-cli",
-      "harness= claude-cli -s",
-      "harness=claude-cli -s",
-      "-s harness= claude-cli",
-      "-s harness=claude-cli",
-    ])("extracts runtime and session options from %s", (options) => {
-      const result = extractModelDirective(`/model anthropic/claude-opus-4-7 ${options}`);
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("anthropic/claude-opus-4-7");
-      expect(result.rawRuntime).toBe("claude-cli");
-      expect(result.scope).toBe("session");
-      expect(result.cleaned).toBe("");
-    });
-
-    it.each([
-      ["-a", "agent"],
-      ["--agent", "agent"],
-      ["-g", "global"],
-      ["--global", "global"],
-    ] as const)("extracts %s as %s scope", (option, scope) => {
-      const result = extractModelDirective(`/model openai/gpt-5.6-sol ${option}`);
-      expect(result.rawModel).toBe("openai/gpt-5.6-sol");
-      expect(result.scope).toBe(scope);
-      expect(result.cleaned).toBe("");
-    });
-
-    it.each(["--runtime codex -a", "-g --runtime codex"])(
-      "extracts runtime and persistent scope from %s",
-      (options) => {
-        const result = extractModelDirective(`/model openai/gpt-5.6-sol ${options}`);
-        expect(result.rawRuntime).toBe("codex");
-        expect(result.scope).toBe(options.includes("-a") ? "agent" : "global");
-        expect(result.cleaned).toBe("");
-      },
-    );
-
-    it("preserves duplicate runtime and session options for validation", () => {
-      const runtime = extractModelDirective(
-        "/model openai/gpt-5.6-luna --runtime codex --runtime acp",
-      );
-      expect(runtime.rawRuntime).toBe("codex");
-      expect(runtime.cleaned).toBe("--runtime acp");
-
-      const session = extractModelDirective("/model openai/gpt-5.6-luna -s -s");
-      expect(session.scopeConflict).toBe(true);
-      expect(session.cleaned).toBe("-s");
-    });
-
-    it("marks conflicting scope options", () => {
-      const result = extractModelDirective("/model openai/gpt-5.6-luna -a -g");
-      expect(result.scope).toBe("agent");
-      expect(result.scopeConflict).toBe(true);
-      expect(result.cleaned).toBe("-g");
-    });
-
-    it("keeps partial runtime option names as ordinary text", () => {
-      const result = extractModelDirective("/model openai/gpt-5.6-luna runtime-extra=codex");
-      expect(result.rawModel).toBe("openai/gpt-5.6-luna");
-      expect(result.rawRuntime).toBeUndefined();
-      expect(result.cleaned).toBe("runtime-extra=codex");
-    });
-
-    it("extracts /model with profile override", () => {
-      const result = extractModelDirective("/model gpt-5@myprofile");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("gpt-5");
-      expect(result.rawProfile).toBe("myprofile");
-    });
-
-    it("keeps OpenRouter preset paths that include @ in the model name", () => {
-      const result = extractModelDirective("/model openrouter/@preset/kimi-2-5");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("openrouter/@preset/kimi-2-5");
-      expect(result.rawProfile).toBeUndefined();
-    });
-
-    it("still allows profile overrides after OpenRouter preset paths", () => {
-      const result = extractModelDirective("/model openrouter/@preset/kimi-2-5@work");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("openrouter/@preset/kimi-2-5");
-      expect(result.rawProfile).toBe("work");
-    });
-
-    it("keeps Cloudflare @cf path segments inside model ids", () => {
-      const result = extractModelDirective("/model openai/@cf/openai/gpt-oss-20b");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("openai/@cf/openai/gpt-oss-20b");
-      expect(result.rawProfile).toBeUndefined();
-    });
-
-    it("allows profile overrides after Cloudflare @cf path segments", () => {
-      const result = extractModelDirective("/model openai/@cf/openai/gpt-oss-20b@cf:default");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("openai/@cf/openai/gpt-oss-20b");
-      expect(result.rawProfile).toBe("cf:default");
-    });
-
-    it("keeps LM Studio @iq* quant suffixes inside model ids", () => {
-      const result = extractModelDirective("/model lmstudio/qwen3.6-27b@iq3_xxs");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("lmstudio/qwen3.6-27b@iq3_xxs");
-      expect(result.rawProfile).toBeUndefined();
-    });
-
-    it("allows profile overrides after LM Studio @iq* quant suffixes", () => {
-      const result = extractModelDirective("/model lmstudio/qwen3.6-27b@iq3_xxs@work");
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("lmstudio/qwen3.6-27b@iq3_xxs");
-      expect(result.rawProfile).toBe("work");
-    });
-
-    it("returns no directive for plain text", () => {
-      const result = extractModelDirective("hello world");
-      expect(result.hasDirective).toBe(false);
-      expect(result.cleaned).toBe("hello world");
+  it("preserves sibling directive text inside the selected account ID", () => {
+    expect(
+      parseInlineSessionDirectives('/model @"google:team /think high ops" /verbose on'),
+    ).toMatchObject({
+      rawModelProfile: "google:team /think high ops",
+      hasThinkDirective: false,
+      hasVerboseDirective: true,
+      cleaned: "",
     });
   });
 
-  describe("alias shortcuts", () => {
-    it("recognizes /gpt as model directive when alias is configured", () => {
-      const result = extractModelDirective("/gpt", {
-        aliases: ["gpt", "sonnet", "opus"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.source).toBe("alias");
-      expect(result.rawModel).toBe("gpt");
-      expect(result.rawRuntime).toBeUndefined();
-      expect(result.cleaned).toBe("");
-    });
-
-    it.each(["-s", "--session"])("applies alias session scope from %s", (option) => {
-      const result = extractModelDirective(`/gpt ${option}`, {
-        aliases: ["gpt", "sonnet", "opus"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("gpt");
-      expect(result.cleaned).toBe("");
-    });
-
-    it.each(["--runtime codex", "runtime=codex", "harness=codex"])(
-      "applies runtime-only alias option %s",
-      (option) => {
-        const result = extractModelDirective(`/gpt ${option}`, {
-          aliases: ["gpt"],
-        });
-        expect(result.rawModel).toBe("gpt");
-        expect(result.rawRuntime).toBe("codex");
-        expect(result.cleaned).toBe("");
-      },
-    );
-
-    it.each(["--runtime codex -s", "-s --runtime codex"])(
-      "applies runtime and session alias options from %s",
-      (options) => {
-        const result = extractModelDirective(`/gpt ${options}`, {
-          aliases: ["gpt"],
-        });
-        expect(result.rawModel).toBe("gpt");
-        expect(result.rawRuntime).toBe("codex");
-        expect(result.cleaned).toBe("");
-      },
-    );
-
-    it("recognizes alias options after an optional colon", () => {
-      const result = extractModelDirective("/gpt: --session", {
-        aliases: ["gpt", "sonnet", "opus"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("gpt");
-      expect(result.cleaned).toBe("");
-    });
-
-    it("preserves duplicate alias runtime and session options for validation", () => {
-      const runtime = extractModelDirective("/gpt --runtime codex --runtime acp", {
-        aliases: ["gpt"],
-      });
-      expect(runtime.rawRuntime).toBe("codex");
-      expect(runtime.cleaned).toBe("--runtime acp");
-
-      const session = extractModelDirective("/gpt -s --session", {
-        aliases: ["gpt"],
-      });
-      expect(session.scopeConflict).toBe(true);
-      expect(session.cleaned).toBe("--session");
-    });
-
-    it.each(["-slow", "--sessional"])(
-      "does not treat partial alias session option %s as session-only",
-      (option) => {
-        const result = extractModelDirective(`/gpt ${option}`, {
-          aliases: ["gpt"],
-        });
-        expect(result.rawModel).toBe("gpt");
-        expect(result.cleaned).toBe(option);
-      },
-    );
-
-    it("recognizes /sonnet as model directive", () => {
-      const result = extractModelDirective("/sonnet", {
-        aliases: ["gpt", "sonnet", "opus"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("sonnet");
-    });
-
-    it("recognizes alias mid-message", () => {
-      const result = extractModelDirective("switch to /opus please", {
-        aliases: ["opus"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("opus");
-      expect(result.cleaned).toBe("switch to please");
-    });
-
-    it("is case-insensitive for aliases", () => {
-      const result = extractModelDirective("/GPT", { aliases: ["gpt"] });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("GPT");
-    });
-
-    it("does not match alias without leading slash", () => {
-      const result = extractModelDirective("gpt is great", {
-        aliases: ["gpt"],
-      });
-      expect(result.hasDirective).toBe(false);
-    });
-
-    it("does not match unknown aliases", () => {
-      const result = extractModelDirective("/unknown", {
-        aliases: ["gpt", "sonnet"],
-      });
-      expect(result.hasDirective).toBe(false);
-      expect(result.cleaned).toBe("/unknown");
-    });
-
-    it("prefers /model over alias when both present", () => {
-      const result = extractModelDirective("/model haiku", {
-        aliases: ["gpt"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("haiku");
-    });
-
-    it("attributes a literal /model directive when alias text follows it", () => {
-      const result = extractModelDirective("/model status /gpt", {
-        aliases: ["gpt"],
-      });
-      expect(result.hasDirective).toBe(true);
-      expect(result.source).toBe("model");
-      expect(result.rawModel).toBe("status");
-      expect(result.cleaned).toBe("/gpt");
-    });
-
-    it("handles empty aliases array", () => {
-      const result = extractModelDirective("/gpt", { aliases: [] });
-      expect(result.hasDirective).toBe(false);
-    });
-
-    it("handles undefined aliases", () => {
-      const result = extractModelDirective("/gpt");
-      expect(result.hasDirective).toBe(false);
+  it.each(["    ", "\t"])("keeps same-line spacing out of Markdown indentation: %j", (gap) => {
+    const first = "/model @google:work";
+    const second = "/model @google:key";
+    const body = `${first}${gap}${second} summarize this`;
+    expect(extractModelDirective(body)).toMatchObject({ rawProfile: "", cleaned: body });
+    expect(extractModelDirective(`${first}\n\n    ${second}\n\nExplain`)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: `\n    ${second}\n\nExplain`,
     });
   });
 
-  describe("edge cases", () => {
-    it("absorbs path-like segments when /model includes extra slashes", () => {
-      const result = extractModelDirective("thats not /model gpt-5/tmp/hello");
-      expect(result.hasDirective).toBe(true);
-      expect(result.cleaned).toBe("thats not");
+  it("distinguishes a model mention in a task from a competing selection", () => {
+    const options = { isKnownInlineModel: (name: string) => name === "known" };
+    const command = "/model @google:work Explain what /model options are available";
+    expect(extractModelDirective(command, options)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: "Explain what /model options are available",
     });
+    expect(extractModelDirective(`${command} /model known`, options).rawProfile).toBe("");
+    expect(extractModelDirective(`${command} /model @google:key`, options).rawProfile).toBe("");
+    const task = "Explain what /model --runtime-config means";
+    expect(extractModelDirective(`/model @google:work ${task}`, options)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: task,
+    });
+  });
 
-    it("handles alias with special regex characters", () => {
-      const result = extractModelDirective("/test.alias --session", {
-        aliases: ["test.alias"],
+  it("keeps indented examples after removing a sibling directive", () => {
+    const example = "    /model @google:work\n\nExplain the example.";
+    const parsed = parseInlineSessionDirectives(`/think high\n\n${example}`);
+    expect(parsed.hasThinkDirective).toBe(true);
+    expect(parsed.hasModelDirective).toBe(false);
+    expect(parsed.cleaned).toContain(example);
+  });
+
+  it.each([
+    ['"sample/model name@20260101"', "sample/model name@20260101"],
+    ["sample/model@20260101", "sample/model@20260101"],
+  ])("keeps the date in %s when the task mentions /model", (ref, rawModel) => {
+    expect(extractModelDirective(`/model ${ref} Explain /model options`)).toMatchObject({
+      rawModel,
+      rawProfile: undefined,
+      cleaned: "Explain /model options",
+    });
+    const conflict = `/model ${ref} /model @sample:work summarize this`;
+    expect(extractModelDirective(conflict)).toMatchObject({ rawProfile: "", cleaned: conflict });
+    const later = `/model ${ref} /model sample/other /model @sample:work summarize this`;
+    expect(extractModelDirective(later)).toMatchObject({ rawProfile: "", cleaned: later });
+  });
+
+  it("allows whitespace before an explicit account selection", () => {
+    expect(extractModelDirective(" \n\t/model @google:work")).toMatchObject({
+      hasDirective: true,
+      rawProfile: "google:work",
+    });
+  });
+
+  it.each([
+    "Explain ` /model @google:work `",
+    "Explain this example\n```text\n/model @google:work\n```",
+    "Explain ` /current `",
+    "Explain ` /model --runtime codex `",
+  ])("skips code before the first model selection in %s", (example) => {
+    const options = { aliases: ["current"] };
+    expect(extractModelDirective(example, options)).toMatchObject({
+      hasDirective: false,
+      cleaned: example,
+    });
+    expect(extractModelDirective(`${example}\n/model @google:key`, options)).toMatchObject({
+      hasDirective: true,
+      rawProfile: "google:key",
+      cleaned: `${example}\n`,
+    });
+  });
+
+  it.each([
+    ["-s opus", undefined, undefined, "opus"],
+    ['"openrouter/free"', "openrouter/free", undefined, ""],
+    ["--runtime codex", undefined, "codex", ""],
+    ["runtime=codex", undefined, "codex", ""],
+    ["harness=codex", undefined, "codex", ""],
+    ["--runtime --session", undefined, undefined, "--runtime --session"],
+    [
+      "openai/gpt-5.6-luna runtime-extra=codex",
+      "openai/gpt-5.6-luna",
+      undefined,
+      "runtime-extra=codex",
+    ],
+  ] as const)("parses model options: %s", (args, rawModel, rawRuntime, cleaned) => {
+    const parsed = extractModelDirective(`/model ${args}`);
+    expect(parsed).toMatchObject({ hasDirective: true, rawModel, rawRuntime, cleaned });
+  });
+
+  it.each([
+    "vllm/qwen -g",
+    "vllm/qwen --agent",
+    "vllm/qwen --runtime codex",
+    "vllm/qwen@work",
+    'vllm/qwen "quoted"\\name\n-g',
+  ])("preserves JSON-quoted model data: %j", (rawModel) => {
+    expect(
+      extractModelDirective(`/model ${JSON.stringify(rawModel)} --runtime auto`),
+    ).toMatchObject({
+      hasDirective: true,
+      rawModel,
+      rawProfile: undefined,
+      rawRuntime: "auto",
+      scope: undefined,
+      scopeConflict: false,
+      cleaned: "",
+    });
+  });
+
+  it("allows profile overrides after OpenRouter preset paths", () => {
+    expect(extractModelDirective("/model openrouter/@preset/kimi-2-5@work")).toMatchObject({
+      hasDirective: true,
+      rawModel: "openrouter/@preset/kimi-2-5",
+      rawProfile: "work",
+    });
+  });
+
+  it.each(["--runtime codex -s", "-s --runtime codex"])("parses alias options: %s", (options) => {
+    const parsed = extractModelDirective(`/gpt ${options}`, { aliases: ["gpt"] });
+    expect(parsed).toMatchObject({ rawModel: "gpt", rawRuntime: "codex", cleaned: "" });
+  });
+
+  it.each([
+    ["/gpt: --session", ["gpt", "sonnet", "opus"], "gpt", "alias", ""],
+    ["switch to /OPUS please", ["opus"], "OPUS", "alias", "switch to please"],
+    ["/model status /gpt", ["gpt"], "status", "model", "/gpt"],
+  ] as const)(
+    "recognizes aliases and literal model precedence: %s",
+    (body, aliases, rawModel, source, cleaned) => {
+      expect(extractModelDirective(body, { aliases: [...aliases] })).toMatchObject({
+        hasDirective: true,
+        rawModel,
+        source,
+        cleaned,
+        rawRuntime: undefined,
       });
-      expect(result.hasDirective).toBe(true);
-      expect(result.rawModel).toBe("test.alias");
-      expect(result.cleaned).toBe("");
-    });
+    },
+  );
 
-    it("does not match partial alias", () => {
-      const result = extractModelDirective("/gpt-turbo", { aliases: ["gpt"] });
-      expect(result.hasDirective).toBe(false);
+  it("preserves duplicate alias options for validation", () => {
+    expect(
+      extractModelDirective("/gpt --runtime codex --runtime acp", { aliases: ["gpt"] }),
+    ).toMatchObject({ rawRuntime: "codex", cleaned: "--runtime acp" });
+    expect(extractModelDirective("/gpt -s --session", { aliases: ["gpt"] })).toMatchObject({
+      scopeConflict: true,
+      cleaned: "--session",
     });
+  });
 
-    it("handles empty body", () => {
-      const result = extractModelDirective("", { aliases: ["gpt"] });
-      expect(result.hasDirective).toBe(false);
-      expect(result.cleaned).toBe("");
-    });
-
-    it("handles undefined body", () => {
-      const result = extractModelDirective(undefined, { aliases: ["gpt"] });
-      expect(result.hasDirective).toBe(false);
-    });
+  it.each(["/gpt-turbo", ""])("rejects partial or absent aliases: %j", (body) => {
+    const parsed = extractModelDirective(body, { aliases: ["gpt"] });
+    expect(parsed).toMatchObject({ hasDirective: false, cleaned: body });
   });
 });

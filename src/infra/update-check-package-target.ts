@@ -1,4 +1,7 @@
+import path from "node:path";
+import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
@@ -6,15 +9,40 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
+import { isExecutableFile } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
+import { tryReadJson } from "./json-files.js";
+import { type NodeNpm, resolveNodeNpm } from "./node-npm.js";
+import { resolveNpmCommand } from "./npm-command.js";
+import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
-  target: string;
   version: string | null;
   nodeEngine: string | null;
   schemaVersions?: OpenClawSchemaVersions;
+  unpackedSize?: number;
   error?: string;
+  versionMissing?: boolean;
 };
+
+export async function readInstalledPackageTarget(root: string, options?: { maxBytes: number }) {
+  const manifest = asNullableRecord(
+    await tryReadJson<unknown>(path.join(root, "package.json"), options),
+  );
+  const version = toOptionalTrimmedString(manifest?.version);
+  if (!version) {
+    return undefined;
+  }
+  return {
+    version,
+    nodeEngine: toOptionalTrimmedString(asNullableRecord(manifest?.engines)?.node),
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
+}
+
+function readUnpackedSize(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
 
 export type NpmMetadataCommandRunner = (
   argv: string[],
@@ -23,6 +51,7 @@ export type NpmMetadataCommandRunner = (
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     maxOutputBytes?: number;
+    signal?: AbortSignal;
   },
 ) => Promise<{
   stdout: string;
@@ -30,21 +59,39 @@ export type NpmMetadataCommandRunner = (
   code: number | null;
 }>;
 
+export function createNpmMetadataCommandRunner(
+  selected?: NodeNpm,
+): NpmMetadataCommandRunner | undefined {
+  const npm =
+    selected ?? (process.versions.bun ? undefined : resolveNodeNpm(process.execPath, process.env));
+  if (!selected && npm && !isExecutableFile(npm.command)) {
+    return undefined;
+  }
+  const baseEnv = withNodeRuntimePath(process.env, npm?.node ?? process.execPath);
+  return async (argv, options) => {
+    const command = [...(npm ? [npm.command] : resolveNpmCommand([])), ...argv.slice(1)];
+    const result = await runCommandWithTimeout(command, {
+      ...options,
+      env: { ...options.env, npm_config_update_notifier: "false" },
+      baseEnv,
+    });
+    if (result.termination === "timeout") {
+      throw new DOMException("request timed out", "TimeoutError");
+    }
+    return result;
+  };
+}
+
 function parseNpmPackageTargetMetadata(
   raw: string,
   packageName: string,
-): {
-  version: string | null;
-  nodeEngine: string | null;
-  schemaVersions?: OpenClawSchemaVersions;
-} {
+): Omit<NpmPackageTargetStatus, "error"> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw.trim()) as unknown;
   } catch (err) {
     throw new Error(`npm view returned invalid JSON: ${String(err)}`, { cause: err });
   }
-  // npm 12 wraps `npm view --json` results in a singleton array.
   const entry = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
     return { version: null, nodeEngine: null };
@@ -61,88 +108,92 @@ function parseNpmPackageTargetMetadata(
       ? { schemaVersions: rec["openclaw.schemaVersions"] }
       : rec.openclaw,
   });
+  const unpackedSize = readUnpackedSize(
+    rec["dist.unpackedSize"] ?? (isRecord(rec.dist) ? rec.dist.unpackedSize : undefined),
+  );
   return {
     version: toOptionalTrimmedString(rec.version),
     nodeEngine,
     ...(schemaVersions ? { schemaVersions } : {}),
+    ...(unpackedSize ? { unpackedSize } : {}),
   };
-}
-
-function formatNpmViewError(res: { stdout: string; stderr: string }): string {
-  const raw = (res.stderr.trim() || res.stdout.trim()).split("\n").slice(-3).join("\n");
-  return raw ? `npm view failed: ${raw}` : "npm view failed";
-}
-
-function packageTargetSpec(params: { target: string; spec?: string }): string {
-  const spec = params.spec?.trim();
-  return spec || `openclaw@${params.target.trim() || "latest"}`;
 }
 
 const PUBLIC_NPM_REGISTRY_URL = "https://registry.npmjs.org/";
 const PUBLIC_NPM_PACKAGE_NAME = "openclaw";
 
-function npmRegistryTargetUrl(params: {
-  registryUrl: string;
-  packageName: string;
-  target: string;
-}): string {
-  const baseUrl = params.registryUrl.endsWith("/") ? params.registryUrl : `${params.registryUrl}/`;
-  return new URL(
-    `${encodeURIComponent(params.packageName)}/${encodeURIComponent(params.target)}`,
-    baseUrl,
-  ).toString();
-}
+class NpmRegistryHttpError extends Error {}
 
-async function fetchNpmPackageTargetStatusFromRegistry(params: {
+export async function fetchRegistryPackageDocument<T = unknown>(params: {
   target: string;
-  timeoutMs: number;
   registryUrl?: string;
   packageName?: string;
-}): Promise<NpmPackageTargetStatus> {
-  const url = npmRegistryTargetUrl({
-    registryUrl: params.registryUrl ?? PUBLIC_NPM_REGISTRY_URL,
-    packageName: params.packageName ?? PUBLIC_NPM_PACKAGE_NAME,
-    target: params.target,
-  });
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  label?: string;
+  operation?: string;
+  bodyTimeoutMs?: number;
+}): Promise<T> {
+  const registry = params.registryUrl ?? PUBLIC_NPM_REGISTRY_URL;
+  const packageName = params.packageName ?? PUBLIC_NPM_PACKAGE_NAME;
+  const url = new URL(
+    `${encodeURIComponent(packageName)}/${encodeURIComponent(params.target)}`,
+    registry.endsWith("/") ? registry : `${registry}/`,
+  ).toString();
   const { signal, cleanup } = buildTimeoutAbortSignal({
-    timeoutMs: Math.max(250, params.timeoutMs),
-    operation: "npm-registry-update-check",
+    timeoutMs: Math.max(1, params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS),
+    signal: params.signal,
+    operation: params.operation ?? "npm-registry-update-check",
     url,
+    logTimeout: false,
   });
   let res: Response | undefined;
   try {
     res = await fetch(url, { signal });
     if (!res.ok) {
-      return {
-        target: params.target,
-        version: null,
-        nodeEngine: null,
-        error: `HTTP ${res.status}`,
-      };
+      throw new NpmRegistryHttpError(`HTTP ${res.status}`);
     }
-    // Keep the deadline active through body consumption. Fetch resolves at
-    // headers, so clearing it earlier would leave a stalled registry body unbounded.
-    const json = await readProviderJsonResponse<{
-      version?: unknown;
-      engines?: { node?: unknown };
-      openclaw?: { schemaVersions?: unknown };
-    }>(res, "npm package target status");
-    const schemaVersions = parsePackageOpenClawSchemaVersions({
-      ...json,
-      name: params.packageName ?? PUBLIC_NPM_PACKAGE_NAME,
-    });
-    return {
-      target: params.target,
-      version: toOptionalTrimmedString(json.version),
-      nodeEngine: toOptionalTrimmedString(json.engines?.node),
-      ...(schemaVersions ? { schemaVersions } : {}),
-    };
-  } catch (err) {
-    return { target: params.target, version: null, nodeEngine: null, error: String(err) };
+    return await readProviderJsonResponse<T>(
+      res,
+      params.label ?? "npm package target status",
+      params.bodyTimeoutMs === undefined
+        ? undefined
+        : { signal, chunkTimeoutMs: params.bodyTimeoutMs },
+    );
   } finally {
     await cancelUnreadResponseBody(res);
     cleanup();
   }
+}
+
+const UNPUBLISHED_NPM_VERSION =
+  /^(?:npm (?:ERR!|error) (?:404|notarget) )?No (?:match found for version|matching version found for) /u;
+
+function parseNpmViewFailure(
+  stdout: string,
+  stderr: string,
+): Pick<NpmPackageTargetStatus, "error" | "versionMissing"> {
+  let json: unknown;
+  try {
+    json = JSON.parse(stdout);
+  } catch {}
+  const jsonError = isRecord(json) && isRecord(json.error) ? json.error : undefined;
+  const summary = toOptionalTrimmedString(jsonError?.summary);
+  const lines = (stderr.trim() || stdout.trim())
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const reason = summary ?? lines.find((line) => UNPUBLISHED_NPM_VERSION.test(line));
+  const code = summary
+    ? toOptionalTrimmedString(jsonError?.code)
+    : lines.find((line) => /^npm (?:ERR!|error) code E(?:404|TARGET)\b/u.test(line));
+  const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3))
+    .join("\n")
+    .replace(/(:\/\/)[^/@\s]+@/gu, "$1");
+  return {
+    error: raw ? `npm view failed: ${raw}` : "npm view failed",
+    ...(reason && UNPUBLISHED_NPM_VERSION.test(reason) ? { versionMissing: true } : {}),
+  };
 }
 
 export async function fetchNpmPackageTargetStatus(params: {
@@ -155,20 +206,31 @@ export async function fetchNpmPackageTargetStatus(params: {
   runCommand?: NpmMetadataCommandRunner;
   registryUrl?: string;
   packageName?: string;
+  signal?: AbortSignal;
 }): Promise<NpmPackageTargetStatus> {
-  const timeoutMs = params.timeoutMs ?? 3500;
-  const target = params.target;
-  if (!params.command && !params.runCommand) {
-    return await fetchNpmPackageTargetStatusFromRegistry({
-      target,
-      timeoutMs,
-      registryUrl: params.registryUrl,
-      packageName: params.packageName,
-    });
-  }
-  const runCommand = params.runCommand ?? runCommandWithTimeout;
-  const spec = packageTargetSpec(params);
+  const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
   try {
+    if (!params.command && !params.runCommand) {
+      const json = await fetchRegistryPackageDocument<{
+        version?: unknown;
+        engines?: { node?: unknown };
+        openclaw?: { schemaVersions?: unknown };
+        dist?: { unpackedSize?: unknown };
+      }>(params);
+      const schemaVersions = parsePackageOpenClawSchemaVersions({
+        ...json,
+        name: params.packageName ?? PUBLIC_NPM_PACKAGE_NAME,
+      });
+      const unpackedSize = readUnpackedSize(json.dist?.unpackedSize);
+      return {
+        version: toOptionalTrimmedString(json.version),
+        nodeEngine: toOptionalTrimmedString(json.engines?.node),
+        ...(schemaVersions ? { schemaVersions } : {}),
+        ...(unpackedSize ? { unpackedSize } : {}),
+      };
+    }
+    const runCommand = params.runCommand ?? runCommandWithTimeout;
+    const spec = params.spec?.trim() || `openclaw@${params.target.trim() || "latest"}`;
     const res = await runCommand(
       [
         params.command ?? "npm",
@@ -177,30 +239,34 @@ export async function fetchNpmPackageTargetStatus(params: {
         "version",
         "engines.node",
         "openclaw.schemaVersions",
+        "dist.unpackedSize",
         "--json",
         "--global",
       ],
       {
-        timeoutMs: Math.max(250, timeoutMs),
+        timeoutMs: Math.max(1, timeoutMs),
         cwd: params.cwd,
         env: params.env,
         maxOutputBytes: 1024 * 1024,
+        signal: params.signal,
       },
     );
     if (res.code !== 0) {
       return {
-        target,
         version: null,
         nodeEngine: null,
-        error: formatNpmViewError(res),
+        ...parseNpmViewFailure(res.stdout, res.stderr),
       };
     }
-    const { version, nodeEngine, schemaVersions } = parseNpmPackageTargetMetadata(
+    return parseNpmPackageTargetMetadata(
       res.stdout,
       spec === "openclaw" || /^openclaw@[^:/]+$/.test(spec) ? "openclaw" : "",
     );
-    return { target, version, nodeEngine, ...(schemaVersions ? { schemaVersions } : {}) };
   } catch (err) {
-    return { target, version: null, nodeEngine: null, error: String(err) };
+    return {
+      version: null,
+      nodeEngine: null,
+      error: err instanceof NpmRegistryHttpError ? err.message : String(err),
+    };
   }
 }

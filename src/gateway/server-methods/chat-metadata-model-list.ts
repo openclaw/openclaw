@@ -1,0 +1,259 @@
+import { isDeepStrictEqual } from "node:util";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
+import type { AuthProfileStore } from "../../agents/auth-profiles.js";
+import { resolveAdditionalConfiguredModelRefs } from "../../agents/model-visibility-policy.js";
+import { getPreparedModelRuntimeAuthMaterializations } from "../../agents/prepared-model-runtime-auth.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
+import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { readUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
+import type { PreparedGenerationFacts } from "./chat-metadata-facts.js";
+import {
+  preparedRecordingCatalog,
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
+} from "./models-list-context.js";
+import type { prepareModelsListResult } from "./models-list-result.js";
+
+type SharedModelsListRequest = Omit<
+  PreparedModelsListRequest,
+  "requesterProfileId" | "readScope" | "bindAccountLinks"
+> & {
+  readScope?: Pick<
+    NonNullable<PreparedModelsListRequest["readScope"]>,
+    "agentId" | "sessionKey" | "sessionEntry" | "turnModel"
+  >;
+};
+type PreparedModels = Awaited<ReturnType<typeof prepareModelsListResult>>;
+
+type ProviderIdentitySource = {
+  config: OpenClawConfig;
+  agentId: string;
+  authStore: AuthProfileStore;
+  providerPlugins: ReadonlyMap<string, readonly string[]>;
+};
+
+function providerIdentity(source: ProviderIdentitySource, provider: string): unknown {
+  const { config, authStore } = source;
+  const pluginIds = source.providerPlugins.get(provider) ?? [];
+  const forProvider = <T>(entries: Record<string, T> | undefined) =>
+    Object.entries(entries ?? {}).filter(([id]) => normalizeProviderId(id) === provider);
+  const namesProvider = (ref: string) =>
+    !ref.includes("/") || normalizeProviderId(ref.slice(0, ref.indexOf("/"))) === provider;
+  const modelSettings = (models: Record<string, unknown> | undefined) =>
+    Object.entries(models ?? {}).filter(([ref]) => namesProvider(ref));
+  const { providers: _providers, ...models } = config.models ?? {};
+  return {
+    models,
+    env: config.env,
+    provider: forProvider(config.models?.providers),
+    authProfiles: Object.entries(config.auth?.profiles ?? {}).filter(
+      ([, profile]) => normalizeProviderId(profile.provider) === provider,
+    ),
+    authOrder: forProvider(config.auth?.order),
+    credentials: Object.entries(authStore.profiles).filter(
+      ([, profile]) => normalizeProviderId(profile.provider) === provider,
+    ),
+    credentialOrder: forProvider(authStore.order),
+    configuredRefs: resolveAdditionalConfiguredModelRefs({
+      cfg: config,
+      agentId: source.agentId,
+    }).filter(namesProvider),
+    modelSettings: [
+      modelSettings(config.agents?.defaults?.models),
+      modelSettings(config.agents?.entries?.[source.agentId]?.models),
+    ],
+    modelPolicy: [
+      config.agents?.defaults?.modelPolicy,
+      config.agents?.entries?.[source.agentId]?.modelPolicy,
+    ],
+    plugins: {
+      enabled: config.plugins?.enabled,
+      allow: config.plugins?.allow?.length
+        ? config.plugins.allow.filter((id) => pluginIds.includes(id))
+        : undefined,
+      deny: config.plugins?.deny?.filter((id) => pluginIds.includes(id)),
+      entries: pluginIds.map((id) => config.plugins?.entries?.[id]),
+    },
+  };
+}
+
+export function retainPublishedModelsList(
+  published: ModelsListResult,
+  previous: ProviderIdentitySource,
+  current: Omit<ProviderIdentitySource, "providerPlugins">,
+): ModelsListResult {
+  const kept = new Map<string, boolean>();
+  const keep = (provider: string) => {
+    const id = normalizeProviderId(provider);
+    let result = kept.get(id);
+    if (result === undefined) {
+      result = isDeepStrictEqual(
+        providerIdentity(previous, id),
+        providerIdentity({ ...current, providerPlugins: previous.providerPlugins }, id),
+      );
+      kept.set(id, result);
+    }
+    return result;
+  };
+  const { models, decisionModels, providerOutcomes, pendingProviders, ...rest } = published;
+  const retained = models.filter((model) => keep(model.provider));
+  const recording = preparedRecordingCatalog.get(models);
+  if (recording && retained.length) {
+    preparedRecordingCatalog.set(retained, recording);
+  }
+  const fallback = rest.modelSelectionPolicy?.defaultModel;
+  const selection = ({ config, agentId }: Pick<ProviderIdentitySource, "config" | "agentId">) => [
+    config.agents?.defaults?.model,
+    config.agents?.entries?.[agentId]?.model,
+    config.agents?.defaults?.modelPolicy,
+    config.agents?.entries?.[agentId]?.modelPolicy,
+  ];
+  if (
+    !isDeepStrictEqual(selection(previous), selection(current)) ||
+    (fallback &&
+      !retained.some(({ provider, id }) => buildModelCatalogRef(provider, id) === fallback))
+  ) {
+    rest.modelSelectionPolicy = { restricted: true, defaultModel: null };
+  }
+  return {
+    ...rest,
+    models: retained,
+    ...(decisionModels && {
+      decisionModels: decisionModels.filter((model) => keep(model.provider)),
+    }),
+    ...(providerOutcomes && {
+      providerOutcomes: providerOutcomes.filter((outcome) => keep(outcome.provider)),
+    }),
+    ...(pendingProviders && { pendingProviders: pendingProviders.filter(keep) }),
+  };
+}
+
+export function createChatMetadataModelList(params: {
+  facts: PreparedGenerationFacts;
+  context: GatewayModelCatalogContext;
+  maxEntries: number;
+}) {
+  const agents = new Map(params.facts.agents.map((agent) => [agent.agentId, agent]));
+  const projections = new Map<string, Promise<PreparedModels>>();
+  const prepare = async (
+    request: SharedModelsListRequest,
+    authority?: CurrentReadAuthority,
+  ): Promise<PreparedModels> => {
+    const key = JSON.stringify([
+      request.agentId,
+      { ...request.params, sessionKey: Boolean(request.params.sessionKey) },
+      request.includeManualSelection,
+      request.readScope?.sessionEntry,
+      request.readScope?.turnModel,
+    ]);
+    const existing = projections.get(key);
+    if (existing) {
+      const projection = await existing;
+      if (projection.isCurrent()) {
+        return projection;
+      }
+      projections.delete(key);
+    }
+    const facts = agents.get(request.agentId);
+    if (!facts?.owner.catalogOwner || !facts.owner.isCurrent()) {
+      throw new PreparedModelRuntimePublicationSupersededError(
+        "Model catalog changed while preparing this result. Retry the request.",
+      );
+    }
+    const { owner, modelCatalog, authStore, authModes } = facts;
+    const catalogOwner = facts.owner.catalogOwner;
+    const pending = import("./models-list-result.js").then(({ prepareModelsListResult }) =>
+      prepareModelsListResult({
+        ...request,
+        preparationAuthority: authority,
+        source: {
+          kind: "published",
+          owner: {
+            ...owner,
+            catalogOwner,
+            agentId: request.agentId,
+            workspaceDir: catalogOwner.workspaceDir,
+            modelCatalog,
+            authStore,
+            authModes,
+            authMaterializations: getPreparedModelRuntimeAuthMaterializations(owner),
+          },
+        },
+        preloadedOnly: true,
+      }),
+    );
+    projections.set(key, pending);
+    pruneMapToMaxSize(projections, params.maxEntries);
+    void pending.catch(() => {
+      projections.delete(key);
+    });
+    return pending;
+  };
+  return {
+    async read(request: PreparedModelsListRequest): Promise<PreparedModels | undefined> {
+      const { requesterProfileId, readScope, bindAccountLinks, ...shared } = request;
+      if (readScope) {
+        const entry = readScope.sessionEntry;
+        if (
+          !readScope.sessionKey ||
+          isUserModelAuthProfileId(entry?.authProfileOverride?.trim() ?? "")
+        ) {
+          return undefined;
+        }
+        return prepare(
+          {
+            ...shared,
+            readScope: {
+              agentId: request.agentId,
+              sessionKey: readScope.sessionKey,
+              turnModel: readScope.turnModel,
+              sessionEntry: entry && {
+                modelOverride: entry.modelOverride,
+                modelOverrideSource: entry.modelOverrideSource,
+                providerOverride: entry.providerOverride,
+                modelOverrideRouteResolution: entry.modelOverrideRouteResolution,
+                modelOverrideFallbackOriginProvider: entry.modelOverrideFallbackOriginProvider,
+                modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
+                agentHarnessId: entry.agentHarnessId,
+                modelSelectionLocked: entry.modelSelectionLocked,
+                pluginOwnerId: entry.pluginOwnerId,
+                agentRuntimeOverride: entry.agentRuntimeOverride,
+                authProfileOverride: entry.authProfileOverride,
+                authProfileOverrideSource: entry.authProfileOverrideSource,
+                authProfileOverrideCompactionCount: entry.authProfileOverrideCompactionCount,
+              },
+            },
+          },
+          readScope,
+        );
+      }
+      if (requesterProfileId && usesRequesterModelDefaults(request)) {
+        const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
+        if (!isCurrent()) {
+          return { isCurrent: () => false, read: () => ({ models: [] }) };
+        }
+        if (links.length > 0) {
+          return undefined;
+        }
+        const projection = await prepare(shared);
+        return {
+          isCurrent: () => isCurrent() && projection.isCurrent(),
+          read: (): ModelsListResult => {
+            bindAccountLinks?.(isCurrent);
+            return {
+              ...projection.read(),
+              accountSelection: { kind: "automatic", label: "Automatic account selection" },
+            };
+          },
+        };
+      }
+      return prepare(shared);
+    },
+  };
+}

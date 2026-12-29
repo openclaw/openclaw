@@ -1,5 +1,9 @@
 import {
-  BROWSER_RELAY_AUTH_VERSION,
+  isRelayListenerAudience,
+  type RelayListenerAudience,
+} from "../../../chrome-extension/modules/relay-auth-v2-crypto.js";
+import { hasExactKeys } from "../../../chrome-extension/modules/strict-json.js";
+import {
   createRelayProof,
   isBase64UrlText,
   isCanonicalBase64UrlBytes,
@@ -13,13 +17,9 @@ import {
 } from "./auth-v2-crypto.js";
 
 export const BROWSER_RELAY_EXTENSION_SUBPROTOCOL = "openclaw-extension-relay.v2";
-export const BROWSER_RELAY_AUTH_CHALLENGE_PATH = "/_openclaw/relay/auth/v2/challenge";
-export const BROWSER_RELAY_AUTH_COMPLETE_PATH = "/_openclaw/relay/auth/v2/complete";
 export const BROWSER_RELAY_CHALLENGE_TTL_MS = 10_000;
 
 const MAX_PENDING_AUTH_CONNECTIONS = 128;
-// Match Gateway pre-auth admission: reconnect bursts fit while one source
-// cannot consume the shared Browser relay proof budget.
 const MAX_PENDING_AUTH_CONNECTIONS_PER_SOURCE = 32;
 const MAX_AUTHENTICATED_CONNECTIONS = 128;
 const MAX_REPLAY_ENTRIES = 1_024;
@@ -28,8 +28,6 @@ const LOOPBACK_AUTH_SOURCE = "loopback";
 
 function normalizeAuthSource(source: string): string {
   const normalized = source.trim().toLowerCase();
-  // A local process can choose any 127/8 alias. Treat mapped and native
-  // loopback addresses as one principal or the per-source bound is bypassable.
   if (
     normalized === "::1" ||
     /^127(?:\.\d{1,3}){3}$/.test(normalized) ||
@@ -42,22 +40,23 @@ function normalizeAuthSource(source: string): string {
 
 type BrowserRelayAuthHello = {
   type: "auth.hello";
-  v: 2;
+  v: 2 | 3;
   keyId: string;
   clientNonce: string;
 };
 
 type BrowserRelayAuthResponse = {
   type: "auth.response";
-  v: 2;
+  v: 2 | 3;
   sessionId: string;
   clientProof: string;
 };
 
 type BrowserRelayHttpChallengeRequest = {
-  v: 2;
+  v: 2 | 3;
   keyId: string;
   clientNonce: string;
+  audience?: RelayListenerAudience;
   role: "cdp";
   transport: "connection";
   method: "SEQUENCE" | "GET";
@@ -65,127 +64,113 @@ type BrowserRelayHttpChallengeRequest = {
   flow: "cdp" | "json-list";
 };
 
-type BrowserRelayHttpCompleteRequest = {
-  v: 2;
-  sessionId: string;
-  clientProof: string;
-};
+type BrowserRelayHttpCompleteRequest = Omit<BrowserRelayAuthResponse, "type">;
 
 type BrowserRelayBinding = Pick<
   BrowserRelayProofFields,
   "role" | "transport" | "method" | "resource" | "flow"
->;
+> & { audience: RelayListenerAudience };
 
 type ChallengeState = {
   binding: object;
+  version: 2 | 3;
   fields: BrowserRelayProofFields;
 };
 
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value).toSorted();
-  const expected = [...keys].toSorted();
-  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+function isRelayKeyId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 22 && isBase64UrlText(value);
 }
 
-export function parseRelayAuthHello(value: unknown): BrowserRelayAuthHello | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
+export function parseRelayAuthHello(
+  record: unknown,
+  version: 2 | 3 = 2,
+): BrowserRelayAuthHello | null {
   if (
     !hasExactKeys(record, ["type", "v", "keyId", "clientNonce"]) ||
     record.type !== "auth.hello" ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
-    typeof record.keyId !== "string" ||
-    record.keyId.length !== 22 ||
-    !isBase64UrlText(record.keyId) ||
+    record.v !== version ||
+    !isRelayKeyId(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32)
   ) {
     return null;
   }
-  return record as BrowserRelayAuthHello;
+  return {
+    type: "auth.hello",
+    v: version,
+    keyId: record.keyId,
+    clientNonce: record.clientNonce,
+  };
 }
 
-export function parseRelayAuthResponse(value: unknown): BrowserRelayAuthResponse | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
+export function parseRelayAuthResponse(
+  record: unknown,
+  version: 2 | 3 = 2,
+): BrowserRelayAuthResponse | null {
   if (
     !hasExactKeys(record, ["type", "v", "sessionId", "clientProof"]) ||
     record.type !== "auth.response" ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
+    record.v !== version ||
     !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
     !isCanonicalBase64UrlBytes(record.clientProof, 32)
   ) {
     return null;
   }
-  return record as BrowserRelayAuthResponse;
+  return {
+    type: "auth.response",
+    v: version,
+    sessionId: record.sessionId,
+    clientProof: record.clientProof,
+  };
 }
 
-export function parseRelayHttpChallengeRequest(
-  value: unknown,
-): BrowserRelayHttpChallengeRequest | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
+export function isRelayHttpChallengeRequest(
+  record: unknown,
+  version: 2 | 3,
+): record is BrowserRelayHttpChallengeRequest {
   if (
     !hasExactKeys(record, [
       "v",
       "keyId",
       "clientNonce",
+      ...(version === 3 ? ["audience"] : []),
       "role",
       "transport",
       "method",
       "resource",
       "flow",
     ]) ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
-    typeof record.keyId !== "string" ||
-    record.keyId.length !== 22 ||
-    !isBase64UrlText(record.keyId) ||
+    record.v !== version ||
+    !isRelayKeyId(record.keyId) ||
     !isCanonicalBase64UrlBytes(record.clientNonce, 32) ||
+    (version === 3 && !isRelayListenerAudience(record.audience, "relay")) ||
     record.role !== "cdp" ||
-    record.transport !== "connection" ||
-    !(
-      (record.flow === "cdp" &&
-        record.method === "SEQUENCE" &&
-        record.resource === "/json/version -> /cdp") ||
-      (record.flow === "json-list" && record.method === "GET" && record.resource === "/json/list")
-    )
+    record.transport !== "connection"
   ) {
-    return null;
+    return false;
   }
-  return record as BrowserRelayHttpChallengeRequest;
+  return (
+    (record.flow === "cdp" &&
+      record.method === "SEQUENCE" &&
+      record.resource === "/json/version -> /cdp") ||
+    (record.flow === "json-list" && record.method === "GET" && record.resource === "/json/list")
+  );
 }
 
-export function parseRelayHttpCompleteRequest(
-  value: unknown,
-): BrowserRelayHttpCompleteRequest | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (
-    !hasExactKeys(record, ["v", "sessionId", "clientProof"]) ||
-    record.v !== BROWSER_RELAY_AUTH_VERSION ||
-    !isCanonicalBase64UrlBytes(record.sessionId, 16) ||
-    !isCanonicalBase64UrlBytes(record.clientProof, 32)
-  ) {
-    return null;
-  }
-  return record as BrowserRelayHttpCompleteRequest;
+export function isRelayHttpCompleteRequest(
+  record: unknown,
+  version: 2 | 3,
+): record is BrowserRelayHttpCompleteRequest {
+  return (
+    hasExactKeys(record, ["v", "sessionId", "clientProof"]) &&
+    record.v === version &&
+    isCanonicalBase64UrlBytes(record.sessionId, 16) &&
+    isCanonicalBase64UrlBytes(record.clientProof, 32)
+  );
 }
 
 export function parseExtensionRelayResource(rawUrl: string, expectedPath: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(rawUrl, "http://127.0.0.1");
-  } catch {
-    return null;
-  }
-  if (url.pathname !== expectedPath || url.hash) {
+  const url = URL.parse(rawUrl, "http://127.0.0.1");
+  if (!url || url.pathname !== expectedPath || url.hash) {
     return null;
   }
   const entries = [...url.searchParams.entries()];
@@ -199,114 +184,7 @@ export function parseExtensionRelayResource(rawUrl: string, expectedPath: string
   return profile === null ? expectedPath : `${expectedPath}?profile=${encodeURIComponent(profile)}`;
 }
 
-/** Reject duplicate object keys before JSON.parse can silently keep the last value. */
-function hasDuplicateJsonObjectKeys(text: string): boolean {
-  const stack: Array<Set<string> | null> = [];
-  let expectingKey = false;
-  let index = 0;
-  const skipWhitespace = () => {
-    while (/\s/u.test(text[index] ?? "")) {
-      index += 1;
-    }
-  };
-  while (index < text.length) {
-    const char = text[index];
-    if (char === '"') {
-      const start = index;
-      index += 1;
-      let escaped = false;
-      while (index < text.length) {
-        const next = text[index++];
-        if (escaped) {
-          escaped = false;
-        } else if (next === "\\") {
-          escaped = true;
-        } else if (next === '"') {
-          break;
-        }
-      }
-      if (expectingKey && stack.at(-1)) {
-        let key: unknown;
-        try {
-          key = JSON.parse(text.slice(start, index));
-        } catch {
-          return false;
-        }
-        skipWhitespace();
-        if (text[index] === ":" && typeof key === "string") {
-          const keys = stack.at(-1) as Set<string>;
-          if (keys.has(key)) {
-            return true;
-          }
-          keys.add(key);
-          expectingKey = false;
-        }
-      }
-      continue;
-    }
-    if (char === "{") {
-      stack.push(new Set());
-      expectingKey = true;
-    } else if (char === "[") {
-      stack.push(null);
-      expectingKey = false;
-    } else if (char === "}") {
-      stack.pop();
-      expectingKey = false;
-    } else if (char === "]") {
-      stack.pop();
-      expectingKey = false;
-    } else if (char === ",") {
-      expectingKey = stack.at(-1) instanceof Set;
-    }
-    index += 1;
-  }
-  return false;
-}
-
-export function parseStrictJsonObject(text: string): Record<string, unknown> | null {
-  if (hasDuplicateJsonObjectKeys(text)) {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-class BoundedReplayCache {
-  private readonly entries = new Map<string, { expiresAtMs: number; source: string }>();
-
-  reserve(key: string, expiresAtMs: number, nowMs: number, source: string): boolean {
-    let entriesForSource = 0;
-    for (const [candidate, entry] of this.entries) {
-      if (entry.expiresAtMs < nowMs) {
-        this.entries.delete(candidate);
-      } else {
-        entriesForSource += entry.source === source ? 1 : 0;
-      }
-    }
-    if (
-      this.entries.has(key) ||
-      entriesForSource >= MAX_REPLAY_ENTRIES_PER_SOURCE ||
-      this.entries.size >= MAX_REPLAY_ENTRIES
-    ) {
-      return false;
-    }
-    this.entries.set(key, { expiresAtMs, source });
-    return true;
-  }
-
-  clear(): void {
-    this.entries.clear();
-  }
-}
-
-export class BrowserRelayAuthV2Authority {
+export class BrowserRelayAuthAuthority {
   readonly keyId: string;
   readonly instanceId = randomRelayId();
   private readonly challenges = new Map<string, ChallengeState>();
@@ -315,7 +193,7 @@ export class BrowserRelayAuthV2Authority {
     { onInvalidate: () => void; source: string }
   >();
   private readonly authenticatedConnections = new Map<object, () => void>();
-  private readonly replay = new BoundedReplayCache();
+  private readonly replay = new Map<string, { expiresAtMs: number; source: string }>();
   private disposed = false;
 
   constructor(private readonly keyHex: string) {
@@ -367,7 +245,7 @@ export class BrowserRelayAuthV2Authority {
   issueChallenge(
     binding: object,
     hello: BrowserRelayAuthHello,
-    expected: BrowserRelayBinding,
+    { audience, ...expected }: BrowserRelayBinding,
     nowMs = Date.now(),
   ): BrowserRelayAuthChallenge | null {
     const pending = this.pendingConnections.get(binding);
@@ -380,11 +258,23 @@ export class BrowserRelayAuthV2Authority {
       return null;
     }
     const expiresAtMs = nowMs + BROWSER_RELAY_CHALLENGE_TTL_MS;
+    let entriesForSource = 0;
+    for (const [candidate, entry] of this.replay) {
+      if (entry.expiresAtMs < nowMs) {
+        this.replay.delete(candidate);
+      } else {
+        entriesForSource += entry.source === pending.source ? 1 : 0;
+      }
+    }
+    const replayKey = `${this.keyId}:${hello.clientNonce}`;
     if (
-      !this.replay.reserve(`${this.keyId}:${hello.clientNonce}`, expiresAtMs, nowMs, pending.source)
+      this.replay.has(replayKey) ||
+      entriesForSource >= MAX_REPLAY_ENTRIES_PER_SOURCE ||
+      this.replay.size >= MAX_REPLAY_ENTRIES
     ) {
       return null;
     }
+    this.replay.set(replayKey, { expiresAtMs, source: pending.source });
     const fields: BrowserRelayProofFields = {
       keyId: this.keyId,
       instanceId: this.instanceId,
@@ -394,11 +284,12 @@ export class BrowserRelayAuthV2Authority {
       issuedAtMs: nowMs,
       expiresAtMs,
       ...expected,
+      ...(hello.v === 3 && { audience }),
     };
-    this.challenges.set(fields.sessionId, { binding, fields });
+    this.challenges.set(fields.sessionId, { binding, fields, version: hello.v });
     return {
       type: "auth.challenge",
-      v: BROWSER_RELAY_AUTH_VERSION,
+      v: hello.v,
       ...fields,
       serverProof: createRelayProof(this.keyHex, "server", fields),
     };
@@ -410,11 +301,14 @@ export class BrowserRelayAuthV2Authority {
     nowMs = Date.now(),
   ): { ok: BrowserRelayAuthOk; fields: BrowserRelayProofFields } | null {
     const challenge = this.challenges.get(response.sessionId);
-    if (!challenge || challenge.binding !== binding || this.disposed) {
+    if (
+      !challenge ||
+      challenge.binding !== binding ||
+      challenge.version !== response.v ||
+      this.disposed
+    ) {
       return null;
     }
-    // The exact socket owns one attempt. Consume before proof verification so
-    // duplicate completion cannot race a successful verification.
     this.challenges.delete(response.sessionId);
     if (
       nowMs > challenge.fields.expiresAtMs ||
@@ -426,15 +320,13 @@ export class BrowserRelayAuthV2Authority {
     if (!pending || this.authenticatedConnections.size >= MAX_AUTHENTICATED_CONNECTIONS) {
       return null;
     }
-    // Promotion is synchronous and moves the exact binding between disjoint
-    // registries, so pending admission can never consume active capacity.
     this.pendingConnections.delete(binding);
     this.authenticatedConnections.set(binding, pending.onInvalidate);
     return {
       fields: challenge.fields,
       ok: {
         type: "auth.ok",
-        v: BROWSER_RELAY_AUTH_VERSION,
+        v: challenge.version,
         sessionId: challenge.fields.sessionId,
         acceptProof: createRelayProof(
           this.keyHex,
@@ -465,20 +357,19 @@ export class BrowserRelayAuthV2Authority {
   }
 }
 
-let activeAuthority: { keyHex: string; authority: BrowserRelayAuthV2Authority } | null = null;
+let activeAuthority: { keyHex: string; authority: BrowserRelayAuthAuthority } | null = null;
 
-/** One process-wide replay/session authority for the current host key. */
-export function getBrowserRelayAuthV2Authority(keyHex: string): BrowserRelayAuthV2Authority {
+export function getBrowserRelayAuthAuthority(keyHex: string): BrowserRelayAuthAuthority {
   if (activeAuthority?.keyHex === keyHex) {
     return activeAuthority.authority;
   }
   activeAuthority?.authority.dispose();
-  const authority = new BrowserRelayAuthV2Authority(keyHex);
+  const authority = new BrowserRelayAuthAuthority(keyHex);
   activeAuthority = { keyHex, authority };
   return authority;
 }
 
-export function invalidateBrowserRelayAuthV2Authority(): void {
+export function invalidateBrowserRelayAuthAuthority(): void {
   activeAuthority?.authority.dispose();
   activeAuthority = null;
 }

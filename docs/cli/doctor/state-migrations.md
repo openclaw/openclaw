@@ -1,66 +1,214 @@
 ---
-summary: "How `doctor --fix` migrates legacy file-backed state into SQLite"
+summary: "What `doctor --fix` migrates from older OpenClaw files, and how to unblock a migration"
 title: "Legacy state migration"
 read_when:
   - Doctor reports a blocked or interrupted legacy state migration
   - You need to reconcile a migration conflict before rerunning `doctor --fix`
 ---
 
-`openclaw doctor --fix` owns the persistent file-to-SQLite migrations. This page
-describes each migration source and what to do when one stays blocked.
+`openclaw doctor --fix` moves state from older OpenClaw files into SQLite. This
+page lists what it migrates and what to do when a migration stays blocked.
+
+- Existing SQLite values win over values from old files.
+- Doctor keeps the originals as `.migrated` archives or at a path it reports. Do
+  not delete them to silence a warning.
+- Doctor backs up the database before it rewrites stored data, and prints the
+  backup path.
+- Files that are not valid UTF-8 are skipped with a warning. Recover the text from
+  a verified backup before retrying.
+- If Doctor is interrupted, stop other OpenClaw processes and run
+  `openclaw doctor --fix` again. It continues where it stopped and does not
+  duplicate imported events. Do the same for
+  `source changed before migration transaction`.
+
+## Sources by area
+
+| Source                                                                                                                                                 | What Doctor does                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Channel allowlist `credentials/<channel>-<account>-allowFrom.json` for an account that no longer exists                                                | Archives it and warns with both paths. A malformed allowlist for a configured account blocks the migration.                                                                                                                             |
+| Pre-June iMessage caches, Active Memory session toggles, Nostr bus/profile state, Microsoft Teams conversations, polls, SSO tokens, feedback learnings | Not imported. [Upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions) and run its Doctor first.                                                                                                                     |
+| Pre-July Telegram bot-info, sticker, thread-binding, update-offset, message, sent-message and topic-name JSON files                                    | Not imported. To keep them, restore a pre-update backup and run `openclaw doctor --fix` on `2026.9.5` first. Queued Telegram updates are still imported.                                                                                |
+| Pre-July Voice Wake settings, conversation bindings, plugin-binding approvals                                                                          | Imported.                                                                                                                                                                                                                               |
+| OAuth credential files and `credentials/oauth.json`                                                                                                    | Imported. If decryption fails, run `openclaw models auth login --provider openai`.                                                                                                                                                      |
+| Microsoft Teams `msteams-delegated.json`                                                                                                               | Imported, unless SQLite already has a different token.                                                                                                                                                                                  |
+| Old delivery queues, ACP replay ledgers, restart notifications, JSON plugin index, sandbox registries                                                  | Archived with recovery instructions. Queued deliveries are never resent; resend only what was not delivered. Reinstall missing plugins from the package spec in the archive. Recreate sandboxes with `openclaw sandbox recreate --all`. |
+| Cron jobs and `cron/runs/*.jsonl`                                                                                                                      | Jobs are imported and run logs archived. Run `openclaw doctor --fix` before updating; updates are refused until the import succeeds.                                                                                                    |
+| `subagents/runs.json`                                                                                                                                  | Ignored.                                                                                                                                                                                                                                |
+| Session records that still use `room` instead of `groupChannel`                                                                                        | Refused. Install `2026.9.5`, run `openclaw doctor --fix`, then upgrade again.                                                                                                                                                           |
+| Older session fields, including records from `v2026.7.2-beta.5` and `v2026.8.1`                                                                        | Converted, with a backup.                                                                                                                                                                                                               |
+| Workspace setup files                                                                                                                                  | Imported. See [Workspace setup state](#workspace-setup-state).                                                                                                                                                                          |
+| Skill Workshop proposals                                                                                                                               | Exported as drafts. See [Skill Workshop proposals](#skill-workshop-proposals).                                                                                                                                                          |
+| Device Pair JSON                                                                                                                                       | Imported if there is capacity. Otherwise free capacity and rerun.                                                                                                                                                                       |
+| `<state-dir>/mcp-oauth/*.json`                                                                                                                         | Imported, unless SQLite already has a session. Stop the Gateway first. If Doctor reports a stale `.lock` file, confirm that no older OpenClaw process runs, remove the file, and rerun.                                                 |
+| Leftover memory index files `<database>.tmp-<uuid>`                                                                                                    | Removed when they are at least 24 hours old and the index they belonged to is already migrated.                                                                                                                                         |
+| QMD memory backend                                                                                                                                     | See [Migrating from QMD](/concepts/memory-builtin#migrating-from-qmd).                                                                                                                                                                  |
 
 ## Legacy state migration
 
-`openclaw doctor --fix` is the only owner for persistent file-to-SQLite migrations. It validates and claims each recognized source, writes and verifies canonical rows, records a migration receipt, then removes the retired source. Runtime code does not perform lazy imports or fallback reads.
+If only `~/.clawdbot` exists, Doctor stops the managed Gateway, renames the
+directory to `~/.openclaw`, and renames `clawdbot.json` to `openclaw.json`. Other
+files, including `.env`, stay in the directory.
 
-Doctor imports recognized legacy workspace setup files during preflight, before
-Workshop migration accesses workspace state. An existing canonical SQLite setup record wins,
-including milestones that are absent in SQLite. Doctor does not replay stale
-milestones over it. Before removing a validated setup file or interrupted claim,
-Doctor preserves its exact bytes beside the original as
-`<source>.migrated.<sha256>.<unique-id>`. The SQLite migration receipt records that archive
-path and one line per differing milestone (`legacy=... canonical=...`), which
-Doctor also prints. With no canonical setup record, Doctor imports the legacy
-milestones normally. A successful repair removes the runtime blocker; the next
-run has no workspace setup migration to repeat. Invalid files and workspace
-identity/version conflicts remain blocked for inspection.
+If both directories exist, Doctor names them and changes nothing. Merge them
+yourself. Paths set with `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, or
+`OPENCLAW_CONFIG_PATH` are left alone.
 
-Update rehearsals write only inside their copied state directory. Workspace
-files are not copied by the rehearsal, so absolute paths retained in proposal,
-rollback, and backup records remain read-only inventory. Doctor reports how many
-legacy workspace files it left untouched; it does not retire their files or
-proposal history. After the candidate is installed, the real Doctor runs the
-normal import, archival, and relocation against the operator's state.
+After this rename, a failed update from `2026.9.7` may refuse to roll back
+automatically. Follow the recovery guidance it prints before you restart or
+downgrade.
 
-Doctor reports interrupted auth-profile archive recovery even when no new migration remains or you decline another migration. If recovery cannot finish, its warning includes the failure cause and leaves the pending source for recovery; do not delete it to silence the warning.
+Gateway startup, including the container image, migrates supported state before it
+becomes ready. If it cannot, it exits with code 78 and prints the reason. Node
+hosts and local CLI commands leave repairs to Doctor.
 
-`doctor --fix` also repairs an inconsistent completed auth migration only when its old receipt has no credential fingerprints, none of the migrated credentials remain in the current canonical store, and the preserved archive still matches the recorded source hash. Doctor reimports through the normal verified migration flow. Completed receipts with fingerprints, surviving migrated credentials, or no archive remain untouched, so removing credentials after a verified migration does not restore them from backup.
+If Doctor is stopped with Ctrl+C or SIGTERM, it tries to restart the Gateway it
+stopped and reports any failure.
 
-Doctor also retires policy-free `exec-approvals.json` stubs with empty `defaults` and `agents`, including stubs without a version and those containing only socket metadata. It archives the exact bytes as `exec-approvals.json.migrated.<sha256>.<unique-id>`, records retirement, and leaves existing SQLite policy unchanged. When SQLite has no approvals row, Doctor imports any nonblank socket path or token so a running exec host keeps its credentials. Interrupted `.doctor-importing` stubs use the same repair path. Unknown fields, unsupported versions, and nonempty or malformed policy are not treated as empty stubs.
+### Refusal receipts
 
-For malformed legacy `exec-approvals.json`, Doctor preserves the original bytes and reports the first validation problem, for example `agents entry #2.allowlist[1].lastUsedAt: expected a finite number`. Agent entries are numbered from 1 in JavaScript `Object.keys` order; allowlist indices start at 0. This can differ from JSON text order, especially for numeric keys. To locate entry #2 locally, use `Object.keys(JSON.parse(raw).agents)[1]`, where `raw` is the file contents. Diagnostics omit agent keys and policy values, and migration receipts contain no diagnostic detail. JSON syntax and invalid UTF-8 receive separate reasons.
+One blocked step can block the steps after it. Doctor lists the original failures
+first; fix those.
 
-Repair the preserved file locally, then rerun `openclaw doctor --fix` with the same `OPENCLAW_STATE_DIR` setting (leave it unset if it was unset before). Exec approvals remain blocked until migration succeeds. Explicit repair exits nonzero while the legacy file or an interrupted `.doctor-importing` claim remains, before restarting any Gateway stopped for that repair. Do not delete the file or broaden its policy to bypass validation.
+In JSON output, `stepReceipts` marks a dependent step with
+`refusal.code: "blocked-by-prior-refusal"`. Its `originatingRefusal` gives the
+`stepId`, `code`, and `message` of the first failure.
 
-Agent database schema upgrades are reported with the database path and the observed before and after versions, independently of media rewrites. The media persistence message appears only when transcript sessions or trajectory rows were rewritten and includes both counts. A run that does both reports both; an unchanged rerun reports neither.
+### Workspace setup state
 
-Device Pair and Active Memory legacy JSON imports check namespace capacity before writing. If the missing entries do not fit, doctor warns and leaves the source unchanged. These imports also verify that source keys and pre-existing destination keys remain in SQLite before reporting completion and archiving the source. A retention warning keeps the source available for inspection and retry; do not delete it to silence the warning, because it may contain state that SQLite did not retain. Resolve the capacity problem before rerunning `openclaw doctor --fix`.
+Doctor imports `<workspace>/openclaw-workspace-state.json` from every agent
+workspace, active sandbox workspace, and `agents.defaults.workspace`. It does not
+move persona or memory files. If SQLite already has different values, those win and
+Doctor prints both (`legacy=... canonical=...`).
 
-Microsoft Teams conversation, poll, and SSO token imports also verify that selected legacy keys and pre-existing destination keys remain in SQLite before archiving. Poll imports check both metadata and vote buckets; existing conversation and poll retention rules still select which legacy rows to import. If any required keys are missing, doctor warns and leaves the legacy file in place without reporting completion. Existing SQLite conversations, poll metadata, voter selections, and SSO tokens still take precedence over matching legacy values. These checks do not roll back rows already evicted during import.
+The Gateway refuses to start, or rejects a config reload, while a configured
+workspace still has this file. A sandbox workspace with the file refuses its own
+turns. To fix it, stop OpenClaw, keep the files, and run `openclaw doctor --fix`.
+If a config change was rejected, save the workspace path you wanted first.
 
-Doctor also reports when shared auth still uses the legacy `agents/main/agent/openclaw-agent.sqlite` owner. `openclaw doctor --fix` copies its auth profile and runtime-state rows into `state/openclaw.sqlite`, verifies the exact payloads, removes the source rows, and records the new ownership only after the transaction succeeds. Auth resolution has no dual-read fallback: before migration the legacy database is complete; after migration the shared state database is complete. Once relocated, deleting `main` no longer risks fleet credentials.
+The older `<workspace>/.openclaw/workspace-state.json` is not imported. Upgrade
+through `2026.9.7` and run `openclaw doctor --fix` there first. See the
+[migration retention policy](/gateway/doctor/config-migrations#retention-policy).
 
-If the shared target already contains every legacy profile with identical credential content, Doctor preserves the richer target and completes cleanup, including an empty legacy profile set or older row timestamps. Credential comparison ignores JSON object-key order but preserves every field; it does not select credentials by timestamp. Different credentials, source-only profiles, malformed subset payloads, or differing runtime-state rows remain conflicts. Doctor names conflicting profile IDs and whether their credentials differ, are malformed, or are missing from the target. Store metadata and runtime-state conflicts are reported separately; credential values and arbitrary metadata are never printed.
+### Skill Workshop proposals
 
-Stop OpenClaw processes and back up both databases named in the warning before reconciling them locally. For each differing profile, choose the credential to retain and make its complete entry agree in both stores; copy source-only profiles into the target without replacing unrelated profiles. Resolve malformed payloads or differing store metadata and runtime state in the named records, then rerun `openclaw doctor --fix`. Do not delete either database or the migration receipts to silence a conflict. Pending relocation receipts retain the original source digest through interrupted cleanup. After relocation completes, main-agent rows without a pending relocation receipt remain ordinary per-agent overrides.
+Doctor exports pending and quarantined proposals to the Workshop
+[drafts](/tools/skill-workshop#drafts) directory
+`<state-dir>/agents/<agentId>/agent/workshop-skills/.drafts/<proposal-id>/`.
+Review them with `/learn drafts`. An existing draft with the same id is never
+overwritten; compare the two and delete one.
 
-For the retired QMD memory backend, including config rewrites and derived
-workspace cleanup, see [Migrating from QMD](/concepts/memory-builtin#migrating-from-qmd).
+If Doctor warns that no configured agent owns a proposal, add the agent back to
+the config, or save the proposal with `/learn` and delete it. Then rerun
+`openclaw doctor --fix`.
 
-This includes retired MCP OAuth files under `<state-dir>/mcp-oauth/*.json`. Stop the Gateway before repair. Doctor imports valid credentials into `<state-dir>/state/openclaw.sqlite`, preserves an existing canonical SQLite session when both stores exist, drops the obsolete persisted OAuth `state` value, and uses its receipt to prevent a recreated stale file from resurrecting logged-out credentials. Retired `.lock` sidecars fail closed: if Doctor reports a stale owner, verify that no older OpenClaw process is running, remove that sidecar, and rerun Doctor.
+### Deleted and held agent stores
 
-After explicit repair (`--fix`, `--repair`, or `--yes`), Doctor verifies runtime schema readiness for existing configured, default-layout, and registered databases before reporting completion, including stores whose migration failed before registration. A blocked required migration exits nonzero; stop the Gateway and other OpenClaw processes, then rerun repair. Unrelated advisory warnings, including archived transcript repair failures, do not make a ready database fail this check. Missing databases are not created by the readiness check.
+When you delete an agent but keep its files, Doctor does not migrate its database.
+It warns with the agent, the path, and the command to run. Other agents and
+updates are not affected.
 
-Doctor also discovers retired setup state and interrupted migration claims in every resolved agent workspace, active sandbox workspace, and explicitly configured `agents.defaults.workspace` root. That shared root is included even when an explicit multi-agent roster uses only its subdirectories. Doctor imports both `<workspace>/openclaw-workspace-state.json` and `<workspace>/.openclaw/workspace-state.json` through the existing migration; it does not assign the root to an agent or move persona and memory files.
+When Doctor cannot tell whether a database belongs to a deleted agent, it holds it
+back too. `openclaw doctor --fix` restores a configured agent's database when it
+can verify the owner. For the rest:
 
-Repair exits nonzero while retained legacy state still blocks agent turns, even if its data already reached SQLite. Gateway startup and live config candidates check readiness only for the workspaces they would use, not an unused default root. An unready live candidate is rejected and the last-good runtime stays active. Stop OpenClaw processes, save the intended workspace path if the live write was rejected before persistence, and keep the retained files in place. Run `openclaw doctor --fix` before restarting. Readiness checks never import or delete legacy state.
+- To restore the agent, run the `openclaw agents add` command that Doctor prints.
+- To confirm the deletion, run `openclaw agents delete`. Restore an unconfigured
+  agent first.
+- For a custom database filename, restore the original `session.store` setting
+  first.
+
+Doctor saves the original records to
+`<state-dir>/agents/<id>/recovery/deletion-journal-<unique-id>.json`.
+
+The system agents `openclaw` and `crestodian` cannot be added or deleted. Do not
+assign one of their databases to another agent.
+
+If the config is invalid, fix it and rerun `openclaw doctor --fix`. Configs that
+use `$include` can need a second run.
+
+### Auth profiles
+
+`openclaw doctor --fix` moves shared credentials from
+`agents/main/agent/openclaw-agent.sqlite` to `state/openclaw.sqlite`. After that
+you can delete `main` without losing them. Credentials you removed after the move
+are not restored.
+
+If the two databases disagree, Doctor names the profile IDs and whether their
+credentials differ, are malformed, or are missing. To reconcile them:
+
+1. Stop OpenClaw and back up both databases.
+2. For each named profile, choose the credential to keep and make both entries
+   match. Copy profiles that exist only in the old database to the new one.
+3. Fix malformed entries, then rerun `openclaw doctor --fix`.
+
+Do not delete either database.
+
+### Exec approvals
+
+Doctor imports `exec-approvals.json` and archives it. Existing SQLite policy wins.
+
+If the file is malformed, Doctor reports the first problem, for example
+`agents entry #2.allowlist[1].lastUsedAt: expected a finite number`. Agent entries
+are numbered from 1 and allowlist entries from 0. To find the agent, use
+`Object.keys(JSON.parse(raw).agents)[1]` for entry #2.
+
+Repair the file and rerun `openclaw doctor --fix` with the same
+`OPENCLAW_STATE_DIR`. Exec approvals stay blocked until it succeeds. Do not delete
+the file or broaden its policy to get past the check.
+
+### Repair readiness
+
+After `--fix`, `--repair`, or `--yes`, Doctor checks that the databases are ready
+to use. If a required migration is still blocked, it exits nonzero. Stop the
+Gateway and other OpenClaw processes, then rerun. Warnings alone do not fail the
+command.
+
+## Pending plugin migrations
+
+If the warning appears during an update or repair, let that command finish first.
+It may run Doctor again.
+
+If a plugin still has not finished its migration, run `openclaw doctor --fix`. If
+that does not help, report the warning to the plugin maintainer. Keep the old
+files and settings until the plugin finishes. Updating the package alone does not
+migrate the data.
+
+## Plugin migration recovery coverage
+
+A message that pre-repair state was kept at a `manifest.json` path is
+informational. Doctor saved a recovery copy; keep it.
+
+A warning that a plugin's migration recovery coverage is unknown means the
+recovery copy may not include that plugin's own files. No data was lost. Update
+the plugin to a version with migration backup support. Until then, keep a separate
+backup of its data. Deleting old recovery copies does not remove the warning.
+
+Plugin authors declare those files with `collectBackupResources`. See the
+[plugin migration contract](/plugins/sdk-migration/compatibility-policy).
+
+### Older updater recovery copies
+
+If Doctor cannot verify the recovery copy made by the updater, it refuses to
+repair. Inspect the copy with `openclaw update status --json` before retrying.
+
+Automatic rollback does not restore plugin data missing from that copy. For manual
+recovery, check the manifest and the plugin's migration docs.
+
+Outside an update, Doctor makes its own copy before repairs and reuses the newest
+one when nothing changed. `--full-integrity-check` always makes a new one.
+
+## Retired Dreaming data
+
+Builds that include the Dreaming retirement change remove its generated files
+under `memory/.dreams/` and its SQLite records at startup. Builds without that
+change still support Dreaming. Diaries and reports you can edit are kept.
+
+If the cleanup stops, restart OpenClaw or run `openclaw doctor --fix`. Do not
+delete the shared database or workspace. See
+[Existing Dreaming data](/concepts/memory#existing-dreaming-data).
+
+## Related
+
+- [`openclaw doctor`](/cli/doctor)
+- [SQLite maintenance and session migration](/cli/doctor/sqlite-maintenance)
+- [Updating](/install/updating)

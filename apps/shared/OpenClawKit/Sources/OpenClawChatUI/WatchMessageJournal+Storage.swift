@@ -9,11 +9,7 @@ extension OpenClawWatchMessageJournal {
     }
 
     static func encode(_ value: some Encodable) throws -> String {
-        let data = try OpenClawWatchChatDeliveryCodec.canonicalData(value)
-        guard let result = String(bytes: data, encoding: .utf8) else {
-            throw CocoaError(.fileWriteInapplicableStringEncoding)
-        }
-        return result
+        try String(bytes: OpenClawWatchChatDeliveryCodec.canonicalData(value), encoding: .utf8)!
     }
 
     static func fingerprint(_ command: OpenClawWatchChatDeliveryCommand) throws -> Data {
@@ -32,27 +28,22 @@ extension OpenClawWatchMessageJournal {
             arguments: [runID, entry.commandId])
     }
 
-    static func terminalReceipt(
-        _ command: OpenClawWatchChatDeliveryCommand,
-        outcome: OpenClawWatchChatDeliveryOutcome,
-        runID: String?,
-        nowMs: Int64) -> OpenClawWatchChatDeliveryReceipt
-    {
-        OpenClawWatchChatDeliveryReceipt(
-            context: command.context,
-            commandId: command.commandId,
-            state: .terminal(OpenClawWatchChatDeliveryTerminal(
-                receiptId: UUID().uuidString, outcome: outcome, runId: runID, completedAtMs: nowMs)))
-    }
-
     static func storeTerminal(
         _ db: Database,
         entry: OpenClawWatchMessageEntry,
         outcome: OpenClawWatchChatDeliveryOutcome,
+        isSideAnswer: Bool = false,
         nowMs: Int64) throws
     {
         guard let command = entry.command else { throw DatabaseError(message: "The Watch command is missing.") }
-        let receipt = self.terminalReceipt(command, outcome: outcome, runID: entry.acceptedRunID, nowMs: nowMs)
+        let receipt = OpenClawWatchChatDeliveryReceipt(
+            context: command.context,
+            commandId: command.commandId,
+            state: .terminal(OpenClawWatchChatDeliveryTerminal(
+                receiptId: OpenClawWatchChatDeliveryTerminal.makeReceiptID(isSideAnswer: isSideAnswer),
+                outcome: outcome,
+                runId: entry.acceptedRunID,
+                completedAtMs: nowMs)))
         try OpenClawWatchChatDeliveryCodec.validateReceipt(receipt)
         try db.execute(
             sql: """
@@ -72,6 +63,9 @@ extension OpenClawWatchMessageJournal {
         }
     }
 
+    static let gatewayRemovalPending = OpenClawWatchChatDeliveryError(
+        code: "gateway_removal_pending", message: "Finish removing or restoring this Gateway on iPhone.")
+
     static func requireGatewayAvailable(_ db: Database, gatewayID: String) throws {
         let pending = try Bool.fetchOne(
             db,
@@ -80,10 +74,7 @@ extension OpenClawWatchMessageJournal {
                 WHERE gateway_hash = ? AND cleanup_phase IN (1, 2, 3))
             """,
             arguments: [OpenClawClientDatabases.gatewayIdentityHash(gatewayID)]) == true
-        guard !pending else {
-            throw OpenClawWatchChatDeliveryError(
-                code: "gateway_removal_pending", message: "Finish removing or restoring this Gateway on iPhone.")
-        }
+        guard !pending else { throw self.gatewayRemovalPending }
     }
 
     static func requireContext(
@@ -117,16 +108,14 @@ extension OpenClawWatchMessageJournal {
             arguments: [context.gatewayStableID]),
             let generation: String = row["watch_route_generation"],
             generation.utf8.elementsEqual(context.routeGeneration.utf8)
-        else { throw self.staleRoute() }
+        else {
+            throw OpenClawWatchChatDeliveryError(
+                code: OpenClawWatchChatDeliveryCodec.staleRouteCode,
+                message: String(localized: """
+                This Watch message belongs to a retired Gateway route. Open OpenClaw on iPhone.
+                """))
+        }
         return row
-    }
-
-    static func staleRoute() -> OpenClawWatchChatDeliveryError {
-        OpenClawWatchChatDeliveryError(
-            code: OpenClawWatchChatDeliveryCodec.staleRouteCode,
-            message: String(localized: """
-            This Watch message belongs to a retired Gateway route. Open OpenClaw on iPhone.
-            """))
     }
 
     static func deleteExpired(_ db: Database, nowMs: Int64) throws -> Int {
@@ -217,6 +206,7 @@ extension OpenClawWatchMessageJournal {
             gatewayStableID: $0,
             routeGeneration: row["route_generation"]) }
         return OpenClawWatchMessageEntry(
+            kind: row["kind"],
             commandId: row["command_id"],
             owner: owner,
             command: command,

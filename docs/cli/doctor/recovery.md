@@ -6,92 +6,89 @@ read_when:
   - You hit persistent unauthorized errors or missing Control UI assets
 ---
 
-These sections cover repairing the Gateway service, its remote and Control UI
-prerequisites, and the credentials it starts with.
+Fix problems with the Gateway service, its connection, the Control UI, and the Gateway token.
 
 ## Gateway service recovery
 
-Run `openclaw gateway status --deep` to inspect the installed service and its
-runtime before choosing a recovery action. Use `openclaw gateway install` for a
-missing service, `openclaw gateway start` for an installed service that is not
-loaded, or `openclaw gateway install --force` from the intended installation to
-replace its service definition. Externally managed services still belong to
-their supervisor.
+Check the service first:
 
-For legacy services or conflicting systemd scopes, run `openclaw doctor`
-interactively to review the findings and confirm supported cleanup. Cleanup
-reports what it removed or skipped; it does not guarantee a replacement service
-will be installed. Explicit repair maintenance skips this separate cleanup flow.
+```bash
+openclaw gateway status --deep
+```
 
-When service inspection blocks repair, Doctor and `gateway status --deep` name
-the failed native probe:
+| Problem                                        | Command                                                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| The service is missing                         | `openclaw gateway install`                                                                 |
+| The service is installed but not running       | `openclaw gateway start`                                                                   |
+| The service uses another OpenClaw installation | `openclaw gateway install --force`, run from the installation you want. This can start it. |
+| The service is outdated                        | `openclaw doctor --fix`                                                                    |
+| There are old or duplicate services            | `openclaw doctor`, in a terminal, to review and confirm the cleanup                        |
 
-- **Linux user session bus unavailable:** check `XDG_RUNTIME_DIR` and
-  `DBUS_SESSION_BUS_ADDRESS` for the service account. A working `systemctl --user`
-  command alone is insufficient: effective service inspection also uses
-  `busctl --user`. On Debian/Ubuntu, install `dbus-user-session`, then run
-  `systemctl --user start dbus.socket` from that account's user session.
-- **Probe cannot start (`EACCES`/`EPERM`):** check executable permissions and
-  directory access as the service account. Native probes run from the filesystem
-  root so an inaccessible operator directory inherited through `sudo -u` does
-  not prevent inspection.
-- **macOS GUI domain unavailable:** sign in to the desktop as the target user
-  before managing its LaunchAgent. Error 125 for `gui/<uid>` does not establish
-  that a system LaunchDaemon exists.
-- **macOS system domain unavailable or system LaunchDaemon detected:** have root
-  inspect `sudo launchctl print system/<label>` and stop the custom daemon through
-  its deployment owner. To retain that supervisor, run Doctor as the state-owning
-  account with the existing `OPENCLAW_SERVICE_REPAIR_POLICY=external` policy.
-  Keep the same `HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` selectors
-  used by the service. See [Existing system LaunchDaemons](/gateway#existing-system-launchdaemons).
+`openclaw doctor --fix` stops the Gateway, repairs it, and starts it again. It keeps your supported service settings and saves a backup. It does not start a service that belongs to another installation, or a local Gateway when you use a remote one.
 
-OpenClaw does not manage custom system LaunchDaemons. Running Doctor as root
-with another account's `HOME` does not add that capability and can create
-root-owned state files.
+### If the repair stops
 
-For either platform, when an external supervisor owns the Gateway, have that
-owner stop it and run Doctor as the state-owning account with
-`OPENCLAW_SERVICE_REPAIR_POLICY=external`. This existing policy skips native
-maintenance inspection and service mutations; it retains Gateway/state
-coordinators and agent-database lease checks. Shutdown and restart remain with
-the deployment owner. A failed native probe is never treated as proof that the
-Gateway is stopped.
+- **Another process uses the state:** Doctor names the process. Stop it normally and run Doctor again. Do not delete a lock file that a running Gateway can still use.
+- **A stopped container left a lock:** Doctor waits up to 95 seconds and then removes it. If it does not, run Doctor again after the time it names.
+- **The database is from a newer version:** use an OpenClaw version that supports it. The database is not changed.
+- **The Gateway is still starting:** wait. A cold start on a slow machine can take more than ten seconds.
+- **The Gateway is not healthy after the repair:** run `openclaw gateway status --deep`, or collect data with `openclaw gateway diagnostics export`.
+- **Doctor was killed on Windows:** the scheduled task can stay disabled. Run `openclaw doctor --fix` again with the same profile, then `openclaw gateway start`.
+- **An old lock blocks Windows:** stop all OpenClaw processes or restart Windows, then run `openclaw doctor --fix` again.
+
+### If the service cannot be inspected
+
+| Message                                      | Fix                                                                                                                                                                                                         |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux inspection deadline expired            | The check took too long. Run `openclaw gateway status --deep` again later.                                                                                                                                  |
+| Linux user session bus unavailable           | Check `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` for the service account. On Debian and Ubuntu, install `dbus-user-session`, then run `systemctl --user start dbus.socket` in that account's session. |
+| `EACCES` or `EPERM`                          | Check file and folder permissions as the service account.                                                                                                                                                   |
+| macOS GUI domain unavailable                 | Sign in to the desktop as the user who owns the service.                                                                                                                                                    |
+| macOS system domain or LaunchDaemon detected | OpenClaw does not manage system LaunchDaemons. Inspect it with `sudo launchctl print system/<label>` and stop it with the tool that installed it, or keep it as described below.                            |
+
+On Linux, run Doctor with the same `XDG_CONFIG_HOME` as your systemd user services.
+
+### Externally supervised Gateways
+
+If your own supervisor, such as a system service or LaunchDaemon, runs the Gateway:
+
+1. Stop the Gateway with that supervisor.
+2. Run Doctor as the account that owns the state, not as root. Use the same `HOME`, `OPENCLAW_STATE_DIR`, and `OPENCLAW_CONFIG_PATH` as the service:
+
+   ```bash
+   OPENCLAW_SERVICE_REPAIR_POLICY=external openclaw doctor --fix
+   ```
+
+3. Start the Gateway with the supervisor.
+
+Doctor run as root can create files that the Gateway cannot read. See [Existing system LaunchDaemons](/gateway#existing-system-launchdaemons).
 
 ## Remote Gateway recovery
 
-With `gateway.mode: "remote"`, a failed Gateway health check does not trigger
-local service install, start, restart, or bootstrap prompts. Check the remote
-URL, credentials, and SSH tunnel or network connection. If the Gateway itself
-needs recovery, run service commands on the host that runs it. A loopback remote
-URL can be an SSH tunnel; it does not make the Gateway a local service.
-
-See [Remote access](/gateway/remote) for connection checks. Other Doctor config
-and state checks still follow the selected [posture](/cli/doctor/running#postures).
+With `gateway.mode: "remote"`, Doctor does not repair a service on this machine. Check the remote URL, the credentials, and the SSH tunnel or network. To repair the Gateway itself, run the service commands on its host. See [Remote access](/gateway/remote).
 
 ## Control UI assets
 
-For source installs, Doctor can build missing Control UI assets or rebuild stale
-assets after protocol changes. Its manual build command includes the detected
-checkout path (`pnpm --dir <checkout> ui:build`), so you can run the displayed
-command from another directory. Use the complete command, including its quoted
-path, rather than running `pnpm ui:build` in an unrelated project.
-
-Packaged installs without UI sources receive reinstall guidance instead of a
-source-build command. Doctor does not download a source checkout to repair a
-packaged installation.
+- **Source checkout:** Doctor can build missing or old Control UI files. If you do it yourself, run the complete `pnpm --dir <checkout> ui:build` command that it prints.
+- **Packaged installation:** reinstall OpenClaw.
 
 ## Invalid Gateway tokens
 
-Doctor flags active Gateway tokens that are blank or contain the literal string
-`undefined` or `null`. The Gateway rejects these values at startup. To replace an
-inline token, run `openclaw doctor --fix --generate-gateway-token`, then restart
-the Gateway. For a SecretRef, rotate the external secret source instead; doctor
-preserves its reference and leaves password, `none`, and trusted-proxy auth modes
-unchanged. An absent token still uses the normal startup token generation flow.
+The Gateway does not start with a token that is blank, `undefined`, `null`, or a placeholder such as `__OPENCLAW_REDACTED__`.
+
+- **Token in the config or secret store:** run this, restart the Gateway, and reconnect your devices with the new token:
+
+  ```bash
+  openclaw doctor --fix --generate-gateway-token
+  ```
+
+- **Token from another secret source:** change it there. Doctor keeps the reference.
+- **Other secrets with a placeholder:** get a new value from the provider.
+- **Trusted-proxy mode:** a placeholder password does not block the proxy sign-in, but local password sign-in does not work. Replace or remove the password and restart.
 
 ## macOS: `launchctl` env overrides
 
-If you previously ran `launchctl setenv OPENCLAW_GATEWAY_TOKEN ...` (or `...PASSWORD`), that value supplies fallback credentials when local configuration does not supply one. A configured inline credential or active SecretRef takes precedence over its matching environment fallback. A stale fallback can cause persistent "unauthorized" errors when it is selected.
+A token or password that you once set with `launchctl setenv` is used when your config has none. An old value causes repeated "unauthorized" errors. Check for one and remove it:
 
 ```bash
 launchctl getenv OPENCLAW_GATEWAY_TOKEN
@@ -100,3 +97,9 @@ launchctl getenv OPENCLAW_GATEWAY_PASSWORD
 launchctl unsetenv OPENCLAW_GATEWAY_TOKEN
 launchctl unsetenv OPENCLAW_GATEWAY_PASSWORD
 ```
+
+## Related
+
+- [Run doctor](/cli/doctor/running)
+- [Gateway CLI](/cli/gateway)
+- [Doctor CLI](/cli/doctor)

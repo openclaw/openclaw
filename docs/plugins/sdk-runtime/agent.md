@@ -13,10 +13,14 @@ The agent, session, transcript, and sandbox surfaces of `api.runtime`, plus the 
 ## Plugin command runtime helpers
 
 Plugin command handlers receive request-bound capabilities through
-`ctx.runtimeContext`. When the command is bound to a current session,
-`ctx.runtimeContext.compactCurrent()` runs the same manual compaction
-pipeline as `/compact`, including native agent-harness completion and session
-token accounting:
+`ctx.runtimeContext`. Each expires when the invocation finishes.
+
+| Capability                                | Available when                                          | Use                                                                                                                                                               |
+| ----------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setPermissionModeV1({ permissionMode })` | Authenticated command bound to a conversation           | Same checks as Gateway `sessions.patch`, including administrator requirements for Full access.                                                                    |
+| `compactCurrent()`                        | A session is bound                                      | Same manual compaction as `/compact`. Returns `compacted` and optional `reason`, `tokensBefore`, and `tokensAfter`. Do not rebuild it with session-store patches. |
+| `subagents`                               | Opted-in authorized commands                            | [Command-scoped native children](/plugins/sdk-runtime/background-work#command-scoped-native-children).                                                            |
+| `devicePairingV1`                         | Command declares `requiredScopes: ["operator.pairing"]` | `list()`, `approve(requestId)`, and `reject(requestId)` with the caller's scopes and device identity.                                                             |
 
 ```typescript
 const compactCurrent = ctx.runtimeContext?.compactCurrent;
@@ -32,31 +36,264 @@ return {
 };
 ```
 
-This general capability is available to every plugin command, not only Codex.
-The host gates it to the current invocation and exact bound session generation.
-The capability is absent when no current session is bound; a retained callback
-fails closed after the handler settles. Do not retain it or reconstruct
-compaction with session-store patches and harness calls. The result contains
-`compacted`, optional `reason`, and optional `tokensBefore` and `tokensAfter`
-snapshots; OpenClaw owns all persistence and lifecycle coordination.
+Declare `activeRunSafe: true` on a command whose handler can run beside an
+active session turn, or use an argument predicate to select only its safe
+subcommands. A result that continues agent work still starts an ordinary turn.
+
+For device pairing, a non-admin device-token caller sees a filtered list and
+cannot grant operator scopes above its own. If the capability is absent, report
+manual pairing as unavailable; do not fall back to raw pairing storage.
 
 ## Auth-profile resolution
 
 The experimental `openclaw/plugin-sdk/agent-runtime` entrypoint exports
 `resolveApiKeyForProfile(...)`. Its optional synchronous
-`validateOAuthCredential` callback runs for every OAuth candidate before the
-credential is used, adopted, persisted, or returned, including a legacy
-`provider:default` fallback. Return normally to accept the credential; throw to
-reject it.
+`validateOAuthCredential` callback runs for every OAuth candidate before use,
+including a legacy `provider:default` fallback. Return to accept; throw to
+reject.
 
-Stored credentials are validated before refresh, and refreshed credentials are
-validated before persistence. If fallback is allowed and every permitted
-candidate is rejected, resolution preserves the original selected-profile
-refresh failure. Rejection during active refresh settlement can terminally
-fence that credential generation and require reauthentication. Omitting the
-callback preserves existing behavior. Set `allowProfileFallback: false` when
-the selected profile represents an account boundary that must not rotate to a
-different configured profile.
+Rejecting a credential during refresh can require reauthentication. Set
+`allowProfileFallback: false` when the selected profile must not rotate to
+another configured profile.
+
+## Session visibility
+
+`openclaw/plugin-sdk/session-visibility` is a private subpath for official
+plugins. Third-party plugins should use public entrypoints.
+
+Before showing session previews to an agent, create a
+`createSessionHistoryVisibilityGuard` with the runtime config, requester agent
+and session, and sandbox state. Await `guard.checkRow(row)` for each row and
+inspect `allowed`. Include the row's `agentId`, transcript `sessionId`, and
+`archived` boolean; a scoped share requires `archived: false`. Filter denied rows
+before creating previews or shared caches.
+
+`createSessionVisibilityGuard(...).check(sessionKey)` and
+`createSessionVisibilityRowChecker(...).check(row)` are also available.
+
+## Session transcript hydration
+
+Import `SessionManager` from `openclaw/plugin-sdk/agent-sessions`:
+
+| Method                                                                           | Use                                                                                  |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `openAsync(target, cwd?, contextLimits?, signal?)`                               | Load an existing SQLite transcript in full. Holds it all in memory.                  |
+| `openBoundedAsync(target, { maxBytes, maxEvents, cwd?, onTruncated?, signal? })` | Load the selected active branch within limits.                                       |
+| `openDetachedBoundedAsync`                                                       | Same selection without persistence.                                                  |
+| `setSessionTargetAsync(target, signal?)`                                         | Replace a prepared view.                                                             |
+| `reloadPersistedTranscriptAsync(signal?)`                                        | Reload and keep the manager's working directory.                                     |
+| `getSessionTarget()`                                                             | Copy of the binding. Target, store path, and state directory are fixed at bind time. |
+| `inMemory()`                                                                     | Synchronous; does not access SQLite.                                                 |
+
+Synchronous getters return detached copies, so edits do not change stored
+history. A cancelled or failed read leaves the current view intact. These readers
+do not create a missing database; create the session first.
+
+The synchronous `open`, `openBounded`, `openDetachedBounded`, `openModelContext`,
+`setSessionTarget`, and `reloadPersistedTranscript` methods are deprecated and
+will be removed in a later stable release. Await the asynchronous counterparts.
+
+## Awaited transcript mutations
+
+Await `appendMessageAsync`, `appendCustomEntryAsync`, `appendSessionInfoAsync`,
+and the other `Async` persistence methods before using the resulting view. The
+promise resolves after the write commits.
+
+`persistAsync` writes an entry without adding it to the loaded tree; use an
+append method or await `reloadPersistedTranscriptAsync()` afterward.
+`branchAsync` and `resetLeafAsync` move the position without writing a leaf
+record.
+
+Synchronous persistence methods are deprecated, warn once per method per
+process, and will be removed in a later stable release. See the
+[migration table](/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence).
+
+## Native assistant persistence
+
+Use the committed row's `idempotencyKey` as the live `assistant` event's
+`itemId`. The Gateway then hides the live item when the committed row is
+published, so the reply does not appear twice. It does not match by text. Give
+separate messages separate IDs even when their text is identical.
+
+Bundled native harnesses publish with
+`publishSessionTranscriptUpdateByIdentity` from the private
+`openclaw/plugin-sdk/session-transcript-runtime` subpath:
+
+- `update.assistantItemIds` lists the `assistant` stream item IDs that the row
+  replaces on screen. Capture the IDs before awaiting persistence, and publish
+  only after the row commits. An empty array means nothing was streamed first.
+  Never store it in the message or in public Gateway events.
+- `update.anchor` is the `anchor` from the append result for that `messageId`. Pass
+  it when you publish a row you just appended, so the Gateway can place the row
+  without reading it back.
+
+### Channel delivery mirrors
+
+For a settled `channel-final` delivery, the private
+`appendAssistantMirrorMessageByIdentity` accepts an optional `sourceRunId` from
+the producing run. Pass it when a queued answer can settle after another
+assistant message, so repeated answers stay separate. Without it, the helper
+matches the latest message.
+
+For text-only replies, `chat.history` shows the matched answer once; rows with
+media stay visible.
+
+## Bounded model context
+
+Use `await SessionManager.openModelContextAsync(...)` with optional
+`limits: { maxBytes, maxEvents }`. The reader starts at the latest compaction or
+reset and keeps tool calls with their results. It rejects a limit that cannot
+hold the newest complete exchange. Without `limits` it reads the full selected
+context, which can fail on a very large session, so pass limits for
+background views.
+
+For a temporary, lossy view, add `toolResultOverflow: "omit"` to `limits`. The
+reader replaces tool-result bodies as needed with notices that name the tool,
+call, and original size. Stored transcripts do not change, but reusable prompt
+prefixes can. Reads still fail if required messages or arguments cannot fit.
+
+## Scoped session visibility
+
+`createSessionVisibilityChecker` from `openclaw/plugin-sdk/session-visibility`
+supports narrow host-owned session grants through
+`registerScopedAccessProvider(syncProvider, { resolveAsync })`. Both callbacks
+receive `{ action, requesterSessionKey, targetSessionKey }` and return
+`{ expectedSessionId }` only for an authorized, exact session incarnation, or
+`undefined` when no grant applies. Match all three inputs against current state.
+
+Session tools await `createSessionVisibilityChecker.resolveScopedAccessAsync(...)`.
+Providers run in registration order, using `resolveAsync` when supplied. An
+empty or rejected async result does not fall back to that provider's synchronous
+callback; other providers and ordinary visibility policy still apply. Incognito
+targets cannot receive scoped grants.
+
+The checker's and guard's `check(...)` and `resolveScopedAccess(...)` call the
+synchronous provider. Older hosts ignore the registration options, so supply a
+working synchronous callback if you support them.
+
+Call the returned cleanup function from the plugin's runtime lifecycle; it
+unregisters both callbacks. Recheck your own permission after awaited work.
+
+## Context engine transcript cursor
+
+Context engines keep their own store in step with the host transcript through
+the typed `openclaw/plugin-sdk/context-engine-transcript-runtime` subpath:
+
+```ts
+import {
+  readSessionTranscriptVisibleMessageDelta,
+  SessionTranscriptReadFenceError,
+  type SessionTranscriptMessageEntry,
+  type SessionTranscriptVisibleMessageDeltaParams,
+  type SessionTranscriptVisibleMessageDeltaResult,
+} from "openclaw/plugin-sdk/context-engine-transcript-runtime";
+
+const result = await readSessionTranscriptVisibleMessageDelta({
+  agentId,
+  sessionKey,
+  sessionId,
+  cursor: storedCursor, // omit for the first read
+  maxMessages: 1_000,
+  maxBytes: 1_000_000,
+  start: "reset-window",
+});
+```
+
+`storePath` is optional and follows the [store-selection rules](#agent-and-session-namespaces).
+Defaults are 1,000 messages and 1,000,000 bytes; caps are 10,000 messages and
+64 MiB.
+
+| Result                                            | Meaning                                                                                                                                                                                          | Engine response                                                                                                                                                                               |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `page`                                            | Up to `maxMessages` active-path messages after the cursor, oldest first, at most `maxBytes` of stored JSONL. An empty page with `requiredBytes` means the next message alone exceeds `maxBytes`. | Ingest `entries` keyed by `entryId` and persist `cursor` in the same commit. Read again while `hasMore` is true. Retry an empty page with `maxBytes` at least `requiredBytes` (up to 64 MiB). |
+| `reset`                                           | The cursor no longer describes the transcript. `cursor` is fresh and `reason` names the discontinuity.                                                                                           | Drain again from the fresh cursor; see [Reset reasons](#reset-reasons).                                                                                                                       |
+| `unavailable` with reason `projection_rebuilding` | The host is rebuilding its active-message projection after a branch change.                                                                                                                      | Keep the stored cursor and retry later. Do not read transcript files instead.                                                                                                                 |
+| `missing`                                         | No transcript exists for this session identity.                                                                                                                                                  | Treat the session as empty and keep no cursor.                                                                                                                                                |
+
+The cursor is opaque, never grants access, and is bound to one agent, session ID,
+and transcript generation. Appends, including compaction rows, keep it valid.
+
+### Canonical replay groups
+
+Context engines that keep raw messages longer than the host's bounded hydration
+window can recover canonical user metadata and runtime context for retained
+entry IDs with `readSessionTranscriptReplayGroups(...)` from the same subpath:
+
+```ts
+const groups = await readSessionTranscriptReplayGroups({
+  agentId,
+  sessionKey,
+  sessionId,
+  entryIds: retainedUserEntryIds,
+  maxBytes: 8 * 1024 * 1024,
+});
+```
+
+Each group contains `entryId`, the canonical `message`, and its adjacent
+runtime-context and system-update `carriers`. Results follow requested ID order,
+with duplicates returned once. Missing, inactive-branch, non-user, and fenced IDs
+are omitted.
+
+`maxBytes` covers users and carriers (default 8 MiB, cap 64 MiB), with at most
+10,000 requested IDs. Overflow rejects the whole read. Unavailable storage throws.
+
+### Reset reasons
+
+| Reason                | Cause                                                                                       | Engine response                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `anchor_missing`      | The cursor's last entry left the active path, for example after a branch change or rewrite. | Drain from the fresh cursor and reconcile by `entryId`. Map rewritten copies to originals through `supersedesEntryId`; entries absent from the new drain left the active path. |
+| `anchor_moved`        | That entry is still on the active path at a different position.                             | Same as `anchor_missing`.                                                                                                                                                      |
+| `generation_mismatch` | The transcript was replaced, for example by an in-place rewrite.                            | Same as `anchor_missing`.                                                                                                                                                      |
+| `invalid_cursor`      | The stored cursor is malformed or was altered.                                              | Same as `anchor_missing`.                                                                                                                                                      |
+| `scope_mismatch`      | The cursor belongs to another agent or session ID.                                          | Do not reuse state from the other session; start this session from the fresh cursor.                                                                                           |
+| `session_reset`       | Reset-window cursors only. A later same-session reset closed the window being drained.      | Retire the state built from the old window and drain the new one from the fresh cursor.                                                                                        |
+
+When several apply, a read reports the first in this order: `invalid_cursor`,
+`scope_mismatch`, `session_reset`, `generation_mismatch`, then `anchor_missing`
+or `anchor_moved`.
+
+### Reset-window start
+
+`start` selects where fresh cursors begin. Pass the same value on every read.
+
+- `"transcript"` (default) starts at the first active-path message, including
+  history before a same-session reset. Its cursors continue through later resets.
+- `"reset-window"` starts at the latest same-session reset. A `preserve-tail`
+  reset first returns the retained tail (the user and assistant messages the host
+  replays, plus paired tool results) with their original `seq`, then every message
+  after the reset row. A `clear` reset returns only messages after the reset row.
+  Without a reset, it matches `"transcript"`.
+
+When a newer reset appears, a reset-window cursor returns `reset` with reason
+`session_reset`, even before the engine's reset lifecycle hook runs.
+
+### Current-turn fence
+
+When an engine declares `currentTurnFence: "before-current-turn-entry-v1"`, the
+host runs `bootstrap`, maintenance, and `assemble` under a read fence. Reads
+return only messages before the admitted user entry, and the cursor stays before
+it. The host supplies the turn later through `commitTurn`, and the next read
+resumes from the fenced cursor.
+
+If the stored cursor is already at or past the admitted entry, or saw a reset
+after it, the read throws `SessionTranscriptReadFenceError`. Keep the stored
+cursor and let the error propagate: the host uses its default context path for
+that turn and tries the engine again on the next one.
+
+### Entries
+
+Each `SessionTranscriptMessageEntry` contains:
+
+- `entryId`: the stable transcript entry ID.
+- `parentId`: the preceding active-path entry ID, or `null` for the first. It can
+  name an entry the drain does not return, such as a reset or compaction row.
+- `seq`: the one-based active-path message ordinal. Not a cursor.
+- `role` and `message`: the redacted persisted message.
+- `createdAt` and `idempotencyKey`, when the persisted entry has them.
+- `supersedesEntryId`, only when a transcript rewrite (tool-result truncation,
+  chat edits, or `rewriteTranscriptEntries()`) re-appended this message under a new
+  ID. Use it, not content matching, to map a copy to the entry it replaced.
+  Repeated rewrites form a chain.
 
 ## Agent and session namespaces
 
@@ -72,7 +309,7 @@ different configured profile.
     const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId);
 
     // Get agent identity
-    const identity = api.runtime.agent.resolveAgentIdentity(cfg);
+    const identity = api.runtime.agent.resolveAgentIdentity(cfg, agentId);
 
     // Get default thinking level
     const thinking = api.runtime.agent.resolveThinkingDefault({
@@ -90,7 +327,7 @@ different configured profile.
 
     // Resolve a synchronous create target for a session catalog
     const target = api.runtime.agent.resolveSessionCatalogCreateTarget({
-      config: api.runtime.config.current(),
+      config: cfg,
       requestedAgentId: agentId,
       provider: "example",
       modelIds: ["example-model"],
@@ -98,42 +335,93 @@ different configured profile.
     });
 
     // Get agent timeout
-    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs(cfg);
+    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs({ cfg });
 
-    // Ensure workspace exists
-    await api.runtime.agent.ensureAgentWorkspace(cfg);
+    // Create the workspace if needed
+    await api.runtime.agent.ensureAgentWorkspace({ dir: workspaceDir });
 
     // Run an embedded agent turn
     const result = await api.runtime.agent.runEmbeddedAgent({
+      agentId,
+      config: cfg,
       sessionId: "my-plugin:task-1",
       runId: crypto.randomUUID(),
-      workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId),
+      workspaceDir,
       prompt: "Summarize the latest changes",
-      timeoutMs: api.runtime.agent.resolveAgentTimeoutMs(cfg),
+      timeoutMs,
     });
     ```
 
-    `runEmbeddedAgent(...)` is the neutral helper for starting a normal OpenClaw agent turn from plugin code. It uses the same provider/model resolution and agent-harness selection as channel-triggered replies.
+    - `resolveThinkingPolicy(...)` returns the model's supported thinking levels and optional default. Call it instead of copying provider lists.
+    - `normalizeThinkingLevel(...)` converts user text such as `on`, `x-high`, or `extra high` to the stored level.
+    - `resolveSessionCatalogCreateTarget(...)` is for trusted native plugins that implement `SessionCatalogProvider.resolveCreateSession`. It returns the first candidate model routed to the requested runtime and allowed for the agent, or `undefined`.
 
-    `resolveCliBackendDispatchEligibility({ provider, model, agentId, authProfileId, config, agentDir, workspaceDir })` shares the embedded runner's CLI-backend dispatch decision (route, the backend's declared `subscriptionAuthDispatch` capability, stored credential mode — honoring an explicitly pinned `authProfileId`) with callers that opt embedded runs into `cliBackendDispatch: "subscription-auth"`. It returns `{ provider }` when the run would execute through the CLI backend and `undefined` when it stays on the direct passthrough, so callers can budget timeouts for the run that will actually execute.
+    **Embedded turns.** `runEmbeddedAgent(...)` starts a normal agent turn with the same provider, model, and harness selection as channel-triggered replies. Turns can continue after the triggering request completes. Calls can wait while the Gateway is suspended. Pass `abortSignal` to cancel the wait or the turn.
 
-    `resolveThinkingPolicy(...)` returns the provider/model's supported thinking levels and optional default. Provider plugins own the model-specific profile through their thinking hooks, so tool plugins should call this runtime helper instead of importing or duplicating provider lists.
+    `terminalReplyExpectation` accepts:
 
-    `normalizeThinkingLevel(...)` converts user text such as `on`, `x-high`, or `extra high` to the canonical stored level before checking it against the resolved policy.
+    | Value               | Use                                                                                                  |
+    | ------------------- | ---------------------------------------------------------------------------------------------------- |
+    | `"required"`        | A normally requested response.                                                                       |
+    | `"optional"`        | Optional work.                                                                                       |
+    | `"result-required"` | Internal work that must return a completed final result, not a silent payload or progress update. |
 
-    `resolveSessionCatalogCreateTarget(...)` is the supported synchronous policy seam for trusted native plugins that implement `SessionCatalogProvider.resolveCreateSession`. It selects the first candidate model routed to the requested runtime and allowed for the requested or default agent. It returns `undefined` when no candidate satisfies both policies. Use this helper instead of importing or duplicating core model-selection policy in a plugin.
+    Under `"required"` or `"optional"`, trimmed uppercase `NO_REPLY` silently discards unsent turn output. Send confirmations first. OpenClaw strips one leading `NO_REPLY\n` or standalone `NO_REPLY` on the last nonempty line and delivers the rest. Other forms remain literal. Empty output triggers tool-free finalization.
+
+    For stored assistant text, `openclaw/plugin-sdk/reply-runtime` exports `isSilentReplyText(text?: string)`, which checks only `text?.trim() === "NO_REPLY"`. Live delivery uses `meta.terminalReply` instead.
+
+    If your adapter delivers a final reply before the run returns, provide `resolveReplyDelivery(minimumAssistantMessageIndex?)`. Ignore receipts for inputs earlier than the supplied index, and return:
+
+    - `"delivered"` for a confirmed final to the current source.
+    - `"pending"` while the transport is sending or the outcome is uncertain. The runtime does not send another reply.
+    - `"missing"` when no final was delivered, so the runtime can recover the reply.
+
+    Without it, a nonempty answer block handed to `onBlockReply` counts as `"pending"`, even if the callback throws. Reasoning, commentary, status notices, empty blocks, and `onPartialReply` previews do not count.
+
+    Other `runEmbeddedAgent` inputs and related helpers:
+
+    - `toolPolicyCeilingSessionKey` (also on `runCommandFromIngress`) applies that group session's tool policy as an extra limit. It only removes tools; direct-message sessions add none.
+    - `githubPublicationAvailable` is deprecated and ignored; remove it.
+    - Use `resolveCliBackendDispatchEligibility({ provider, model, agentId, authProfileId, config, agentDir, workspaceDir })` to budget timeouts. With `cliBackendDispatch: "subscription-auth"`, the helper returns `{ provider }` for CLI execution or `undefined` for direct passthrough. Same-agent children use the saved session model unless explicitly selected or configured.
+
+    **Tool availability.** `explainToolAvailability({ agentId?, sessionKey?, toolNames, pluginId? })` explains whether named tools reach an agent or one session. Pass `pluginId` for tools your plugin owns, so plugin-ID and `group:plugins` policy entries match; omit it for core tools. The call is read-only.
+
+    ```typescript
+    const report = await api.runtime.agent.explainToolAvailability({
+      sessionKey,
+      toolNames: ["memory_save"],
+      pluginId: "my-memory",
+    });
+    for (const tool of report.tools) {
+      if (!tool.available) {
+        // tool.block: { stage, source?, detail, fix }
+        console.warn(`${tool.name} hidden at ${tool.block.stage}: ${tool.block.detail} ${tool.block.fix}`);
+      }
+    }
+    ```
+
+    The result is `{ agentId, sandbox: { mode, source, sandboxed? }, tools }`. `source` names the config path that removed the tool. An agent query (no `sessionKey`) covers configured policy only. Stages:
+
+    | Stage             | Blocked by                                                    |
+    | ----------------- | ------------------------------------------------------------- |
+    | `deny`            | An explicit deny entry; wins over earlier exclusions          |
+    | `harness`         | The harness or CLI backend does not expose OpenClaw tools     |
+    | `model`           | The model has no tool support                                 |
+    | `sandbox`         | Sandbox tool policy                                           |
+    | `profile`         | The tool profile                                              |
+    | `provider-policy` | `tools.byProvider`                                            |
+    | `allowlist`       | An allowlist                                                  |
+    | `session`         | Group, sender, subagent, or inherited policy                  |
 
     **Session store helpers** are under `api.runtime.agent.session`:
 
     ```typescript
-    const entry = api.runtime.agent.session.getSessionEntry({ agentId, sessionKey });
-    for (const { sessionKey, entry } of api.runtime.agent.session.listSessionEntries({ agentId })) {
-      // Iterate session rows without depending on the legacy sessions.json shape.
-    }
-    await api.runtime.agent.session.patchSessionEntry({
+    const entry = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey });
+    const match = await api.runtime.agent.session.getSessionEntryByIdAsync({ agentId, sessionId });
+    await api.runtime.agent.session.prepareSessionEntryPatch({
       agentId,
       sessionKey,
-      update: (entry) => ({ thinkingLevel: "high" }),
+      prepare: () => ({ thinkingLevel: "high" }),
     });
 
     const created = await api.runtime.agent.session.createSessionEntry({
@@ -158,70 +446,126 @@ different configured profile.
     );
     ```
 
-    Prefer `getSessionEntry(...)`, `listSessionEntries(...)`, `patchSessionEntry(...)`, or `upsertSessionEntry(...)` for session workflows. These helpers address sessions by agent/session identity so plugins do not depend on the legacy `sessions.json` storage shape. Use `preserveActivity: true` for metadata-only patches that should not refresh session activity, and `replaceEntry: true` only when the callback returns a complete entry and deleted fields must stay deleted. Doctor and migration paths can combine `fallbackEntry`, `skipMaintenance`, and `requireWriteSuccess` for one atomic canonical-store repair.
+    **Reading entries.**
 
-    When patch authority can change while `update` awaits, pass `assertCommitAllowed: () => void`. The storage owner calls this synchronous guard inside the commit transaction; throw to reject the entire patch. Keep network requests and other asynchronous work in `update`.
+    - `getSessionEntryAsync(...)` and `getSessionEntryByIdAsync(...)` are also exported from `openclaw/plugin-sdk/session-store-runtime`. They return `undefined` for a missing entry; the by-ID result is `{ sessionKey, entry }`. An explicit `storePath` selects that store. Metadata does not authorize a later effect.
+    - By-ID lookup returns the first exact match in session-key order, then trimmed IDs. Pass `orderBy: "updatedAt"` for the most recently updated match across both.
+    - For metadata scans, use `listSessionEntriesAsync(...)`, or `listSessionCatalogEntries(...)` from `openclaw/plugin-sdk/session-catalog`. Both omit `skillsSnapshot`, `systemPromptReport`, and `sessionDiffBaseline`. The deprecated synchronous `listSessionEntries(...)` accepts `projection: "list"` (default `"full"`). Never write a projected entry back as a complete replacement.
+    - `getSessionEntry(...)` and `readSessionUpdatedAt(...)` are deprecated, supported through 2026-12-31, and removed in the first January 2027 stable release. Use `getSessionEntryAsync(...)` and `readSessionUpdatedAtAsync(...)`.
+    - In optional-read error handlers, call `rethrowIncognitoSessionError(error)` so incognito-session refusals are not swallowed.
+    - `await getConversationSessionAsync(...)` from `openclaw/plugin-sdk/session-store-runtime` reads a binding without creating sessions. Pass `agentId`, `channel`, `accountId`, `kind` (`direct`, `group` or `channel`), ingress `peerId` and optional `threadId`, `storePath`, `env`. Expect `{ sessionKey, sessionId }` or `undefined`. Synchronous `getConversationSession(...)` is deprecated. Targeted Stop rejects stale targets when the supplied `replyOptions.isCommandTargetCurrent` returns false.
 
-    For native conversation controls, `getConversationSession(...)` from `openclaw/plugin-sdk/session-store-runtime` reads the current recorded binding for one transport address. Supply `agentId`, `channel`, `accountId`, `kind` (`direct`, `group`, or `channel`), and the ingress `peerId`; optional `threadId` selects an exact thread. Optional `storePath` and `env` select the same agent store as other session helpers. It returns `{ sessionKey, sessionId }`, or `undefined` when no current binding exists, and follows session resets without creating a session. It does not list active runs or infer a parent address. Targeted Stop dispatch can provide `replyOptions.isCommandTargetCurrent`, a synchronous in-process owner check carried to the cancellation boundary. A false result rejects a stale target; cancelled owners cannot mark a replacement session aborted.
+    **Patching entries.** Both helpers commit, so call only one per update and await it before reading back. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
 
-    `createSessionEntry(...)` creates a new canonical session row and transcript. Its trusted `initialEntry` surface is deliberately narrow. A plugin may select an owned `agentHarnessId`; seed an owned CLI backend with `cliBackendId`, `model`, and `cliSessionBinding`; or seed a persistent ACP session with `acpBackendId` and `acpSessionBinding: { acpAgentId, agentSessionId }`. The ACP variant persists the supplied native agent session id through the canonical SQLite ACP metadata owner so the first turn resumes that external session. The injected runtime restricts plugin-owned CLI and ACP sessions to the calling plugin's `plugin:<id>:` namespace; harness ids must be owned through `registerAgentHarness(...)`. These are ownership invariants, not a sandbox between in-process plugins. Creation rejects an existing row; `label`, `displayName`, and `spawnedCwd` are separate creation fields rather than trusted-entry patches.
+    | Helper                                                                     | Use when                                                                                                               |
+    | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+    | `prepareSessionEntryPatch({ storePath, sessionKey, prepare })`             | The change depends on the current entry. Runs once and commits if the entry is unchanged. Returning `null` skips the write. |
+    | `applySessionEntryPatch({ storePath, sessionKey, patch, expected })`       | You already have the patch. Pass the expected session ID and lifecycle revision to guard against replacement.          |
 
-    Optional `displayName` seeds the existing presentation field atomically with the new row. The host trims it and truncates it to at most 500 UTF-16 code units without splitting a surrogate pair; empty or whitespace-only input leaves it unset. Duplicate display titles are allowed and do not claim an addressable label. Explicit `label` values retain normal uniqueness validation and display priority. Reuse and interrupted-initializer recovery preserve all stored labels and title snapshots, including absent titles and older automatically assigned labels. This create-only input does not permit title changes through `initialEntry` or the `afterCreate` final patch, and is not a public `sessions.create` Gateway parameter.
+    - `preserveActivity: true` keeps metadata-only patches from refreshing session activity.
+    - `replaceEntry: true` is only for a callback that returns a complete entry where deleted fields must stay deleted.
+    - Doctor and migration paths can combine `fallbackEntry`, `skipMaintenance`, and `requireWriteSuccess` for one atomic repair.
+    - When permission can change while preparation awaits, pass `authority: { kind: "host", assertCurrent }`, or the host-provided source as `authority: { kind: "source", source }`. Conflicts reject without rerunning preparation.
+    - `upsertSessionEntry(...)` also addresses sessions by identity. `patchSessionEntry` and the transaction-local callback guard are deprecated.
 
-    Before advertising an ACP-backed action, use `resolveAcpSessionAvailability(...)` from `openclaw/plugin-sdk/acp-runtime`. It applies the canonical enablement, dispatch, allowed-agent, registered-backend, and backend-health checks; recheck it immediately before creating the session.
+    `captureSessionEntryCurrentCheckAsync(...)` from `openclaw/plugin-sdk/session-binding-runtime` checks that a session entry did not change while you worked. Supply `fields` for the values you depend on, await `assertCurrent()` or `isCurrent()` right before the effect, and call `release()` in `finally`. Session identity and lifecycle are checked unless you pass `matchGeneration: false`. An optional `expected` entry rejects a changed selection. Pass `source` to a mutation's `authority`, or `entryCurrent` to an API that accepts a `SessionEntryCurrentCheck`.
 
-    ACP manager inputs accept an optional `agentId` identifying the OpenClaw session owner; `agent` selects the external harness. Carry the resolved owner from `resolveSession(...)` through subsequent calls, including controls and cleanup. `expectedOwnerKey` retains its parent-session meaning.
+    **Creating sessions.** `createSessionEntry(...)` creates a new row and transcript and rejects an existing row. In `initialEntry`, a plugin may:
 
-    Backends can advertise `ownerAwareSessions: 1` on `AcpRuntime`, including their lazy facade. This promises owner isolation for both `ensureSession(...)` and `prepareFreshSession(...)`. Their optional `agentId` and the handle's optional `agentId` preserve existing backend source compatibility. Qualified keys continue to work with older backends; bare sessions requiring isolation reject backends without the capability before effects. The logical `sessionKey` remains the SDK/tool identity. An optional `persistedHandle` is a projection for detecting old backend locators, not execution authority. Migration-required errors must propagate through reset and recovery without clearing metadata.
+    - select an owned `agentHarnessId` registered with `registerAgentHarness(...)`;
+    - seed an owned CLI backend with `cliBackendId`, `model`, and `cliSessionBinding`;
+    - seed a persistent ACP session with `acpBackendId` and `acpSessionBinding: { acpAgentId, agentSessionId }`, so the first turn resumes it.
 
-    ACP backends can return `AcpRuntimeConfigOptionResult` from `setConfigOption(...)`: a complete `configOptions` array of `{ id, category?, currentValue, options? }`, where `currentValue` is a string or boolean. Select `options` contain `{ value }` entries or groups of `{ options: [{ value }] }`. OpenClaw reconciles an already-selected thinking override from the accepted `thought_level` category or a recognized thinking key. Automatic model replay preserves a pending thinking value only when it is still current or selectable; explicit controls always use the accepted value. An empty array removes that override; omitted or null `category` is allowed, and backend defaults are not pinned. Existing third-party backends returning `void` retain requested-value persistence. Return the snapshot after backend persistence succeeds; reject failed writes.
+    Plugin-owned CLI and ACP sessions must use the plugin's `plugin:<id>:` namespace. `label`, `displayName`, and `spawnedCwd` are separate creation fields. `label` must be unique and takes display priority. `displayName` is trimmed, truncated to 500 UTF-16 code units, may repeat, and is create-only.
 
-    Creation holds the session lifecycle mutation fence through `afterCreate`, so new work waits for plugin-owned initialization to finish and pre-existing admitted work makes creation fail. The callback receives a clone of the created state. If it returns a patch, that patch may contain only `pluginExtensions`, and its value is the complete final `pluginExtensions` field. A callback or final-persistence failure rolls back the unchanged new row and transcript; guarded rollback preserves a row changed or claimed concurrently. `recoverMatchingInitialEntry: true` is only for retrying interrupted initialization when the persisted trusted fields match exactly, and recovery requires `afterCreate` to return a final patch.
+    New work on the session waits until `afterCreate` finishes. Its returned patch may contain only `pluginExtensions`, as the complete final value. If the callback or final write fails, the new row and transcript are rolled back. `recoverMatchingInitialEntry: true` retries interrupted initialization when the stored trusted fields match exactly, and requires `afterCreate` to return a final patch.
 
-    The callback's optional `initialization` handle belongs to this exact pending child, source incarnation, registry and creation lifetime. Use `assertCurrent()` across awaited preparation and writes; retained handles reject after readiness or closure. Only the host's registered rollback path can use `assertRollbackCurrent()`. Older hosts may omit the handle, so features requiring creation authority must refuse that path rather than fabricate a run.
+    The callback's optional `initialization` handle is valid only during creation. Call `assertCurrent()` across awaited work. `initialization.prepareNativeToolPolicy(model)` checks the child's native execution environment and harness policy and returns its persistent web-search policy. Older hosts may omit the handle; features that need it must refuse.
 
-    `initialization.prepareNativeToolPolicy(model)` checks the host-fixed child's native execution environment and harness policy, then returns its persistent web-search policy. The bounded native model selection is data, not authority to change the child or registry. This handle does not construct tools, invoke prompt hooks, provision requester resources or expose executors, approvals or credentials. Actual admitted runs own their available tools and live hooks; inherited native declarations remain metadata.
+    **ACP sessions.**
 
-    Use `runWithWorkAdmission(...)` when a plugin starts work on a persisted session. The callback rejects archived or concurrently replaced sessions, keeps archive/reset/delete mutations coordinated through completion, and receives an `AbortSignal` that must be forwarded to the agent run. A harness may explicitly name trusted execution delegates through its experimental `delegatedExecutionPluginIds` registration field. Delegates can admit and run only an exact existing model-locked session; all session mutations remain restricted to the harness owner. See [Agent harness plugins](/plugins/sdk-agent-harness#delegated-execution).
+    - Call `resolveAcpSessionAvailability(...)` from `openclaw/plugin-sdk/acp-runtime` before advertising an ACP-backed action, and again right before creating the session.
+    - ACP manager inputs accept an optional `agentId` for the OpenClaw session owner; `agent` selects the external harness. Pass the owner from `resolveSession(...)` to later calls. `expectedOwnerKey` names the parent session.
+    - Backends set `ownerAwareSessions: 1` on `AcpRuntime` to promise owner isolation for `ensureSession(...)` and `prepareFreshSession(...)`. Sessions that require isolation reject backends without it. `persistedHandle` is only for detecting old backend locators. Let migration-required errors propagate.
+    - `setConfigOption(...)` can return `AcpRuntimeConfigOptionResult` with the full `configOptions` array of `{ id, category?, currentValue, options? }`. Use string or boolean `currentValue` and select `options` entries `{ value }` or groups `{ options: [{ value }] }`. OpenClaw reads accepted thinking from `thought_level` or recognized thinking keys. An empty array clears the override; returning `void` keeps the request. Reject failed writes.
 
-    Maintenance and repair plugins may use `deleteSessionEntry(...)` for one scoped session entry, `cleanupSessionLifecycleArtifacts(...)` for lifecycle-owned scratch sessions, and `resolveSessionStoreBackupPaths(...)` before mutating a store. Pass `expectedSessionId` and `expectedUpdatedAt` when deletion must not race a concurrent session update; use `expectedSessionId: null` when the earlier snapshot had no session id. These helpers are narrow repair/lifecycle surfaces, not a general store deletion API.
+    **Running work.** Use `runWithWorkAdmission(...)` when a plugin starts work on a persisted session. It rejects archived or replaced sessions, holds archive, reset, and delete until the callback completes, and passes an `AbortSignal` that you must forward to the agent run. A harness can name trusted execution delegates with the experimental `delegatedExecutionPluginIds` registration field. See [Agent harness plugins](/plugins/sdk-agent-harness#delegated-execution).
 
-    `resolveStorePath(...)` and `updateSessionStoreEntry(...)` round out the session helpers: `resolveStorePath` resolves the session store path for a given scope, and `updateSessionStoreEntry({ storePath, sessionKey, update })` patches one entry directly by store path when the caller already knows it.
+    **Deleting entries.** Maintenance and repair plugins can use `deleteSessionEntry(...)` for one entry. For temporary sessions, `cleanupSessionLifecycleArtifacts({ agentId, sessionKey, storePath })` removes that key and its unreferenced history without archiving it.
 
-    `loadTranscriptEventsSync(...)` is available for synchronous doctor and repair paths that cannot use the async transcript runtime. It returns raw `SessionStoreTranscriptEvent` records and does not consult runtime `session.store`; pass `storePath` for a non-default store. Normal plugin runtime code should prefer `openclaw/plugin-sdk/session-transcript-runtime`.
+    - For `deleteSessionEntry`, pass a fresh `backupDir` on the first deletion per store for a standalone SQLite backup including cold transcripts. Existing files are never overwritten. `resolveSessionStoreBackupPaths(...)` only lists artifacts.
+    - Pass `expectedSessionId` and `expectedUpdatedAt` to avoid racing a concurrent update. Use `expectedSessionId: null` when the earlier snapshot had no session ID.
 
-    `formatSqliteSessionFileMarker(...)`, `parseSqliteSessionFileMarker(...)`, and `sqliteSessionFileMarkerMatchesSession(...)` are transitional helpers for code that still receives a legacy field named `sessionFile`. A parsed SQLite marker identifies a live SQLite transcript target; it is not a filesystem path. New APIs should carry typed session identity instead of marker strings.
+    **Person-filtered disclosure.** Use `api.runtime.agent.session.withSessionEntriesAsync({ stores: [{ agentId, storePath, sessionKeys }], involvingProfileId, profileRelation, env }, consume)`.
 
-    For transcript reads and writes, import `openclaw/plugin-sdk/session-transcript-runtime` and use `resolveSessionTranscriptIdentity(...)`, `resolveSessionTranscriptTarget(...)`, `readSessionTranscriptEvents(...)`, `readSessionTranscriptRawDelta(...)`, `readSessionTranscriptVisibleMessageDelta(...)`, `readVisibleSessionTranscriptMessageEntries(...)`, `appendSessionTranscriptMessageByIdentity(...)`, `publishSessionTranscriptUpdateByIdentity(...)`, or `withSessionTranscriptWriteLock(...)` with `{ agentId, sessionKey, sessionId }`. These APIs let plugins identify a transcript, read raw events or visible branch-safe message entries, append messages, publish updates, and run related operations under the same transcript write lock without depending on active transcript file paths. `readVisibleSessionTranscriptMessageEntries(...)` returns ordered read metadata; its `seq` field is not a resumable cursor.
+    | Option               | Matches                                                                                                                                               |
+    | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `involvingProfileId` | A profile ID or merge alias that is the session's human owner (or trusted creator when no owner is set) or a direct participant. Not mentions.        |
+    | `profileRelation`    | A numeric GitHub account target with relationship `owned` or `involving`; `involving` also matches mentions.                                          |
 
-    For the identity-based operations listed above, an omitted `storePath` selects `session.store` from the supplied `config` when the operation accepts one, otherwise from the current runtime config snapshot. An explicit concrete `storePath` takes precedence; incognito session keys always select isolated in-memory storage. The write lock pins its selected store for callback reads, appends, and queued publication, even if runtime config changes while the callback awaits. Public identities and targets remain pathless. `readLatestAssistantTextByIdentity(...)` and `appendAssistantMirrorMessageByIdentity(...)` use the same store-selection rules.
+    Both options intersect. Missing profiles, names, logins, shortened references, and an empty `involvingProfileId` match nothing; omitting it selects all. In the synchronous `consume(entries)` callback, recheck config, groups, session IDs, and your own policy, then serialize without awaiting. Returning a Promise is rejected. Person selection grants no viewer access. See [session store entrypoints](/plugins/sdk-entrypoints#session-persistence).
 
-    `appendSessionTranscriptMessageByIdentity(...)` is a low-level append of an already canonical message. Plugins must not synthesize media-bearing user rows with top-level `MediaPath`, `MediaPaths`, `MediaUrl`, `MediaUrls`, `MediaType`, or `MediaTypes`. Channel ingress should pass ordered facts through `MsgContext.media` and let the host own user-turn persistence. A host-prepared persisted user message carries canonical ordered facts under `message.__openclaw.media`; the generic append API does not infer or repair legacy parallel arrays.
+    **Raw transcript events.** Import `loadTranscriptEvents` from
+    `openclaw/plugin-sdk/session-store-runtime` and call
+    `await loadTranscriptEvents({ agentId, sessionKey, sessionId, storePath })`.
+    Use Gateway history for the conversation a user can see.
+    `loadTranscriptEventsSync` is deprecated.
 
-    A harness that supports `sessions_yield` uses `appendSessionYieldContext(...)` after successful yield settlement to retain private resume context in the canonical session transcript. Pass the session target, `message`, and an `assertCurrent` callback that checks the current run and settlement authority. The writer checks that callback again before appending the hidden context entry. Failed or revoked settlement must not append context; public tool results and display projections must omit the private message.
+    `formatSqliteSessionFileMarker(...)`, `parseSqliteSessionFileMarker(...)`, and `sqliteSessionFileMarkerMatchesSession(...)` support code that still receives a `sessionFile` field. A parsed marker identifies a SQLite transcript, not a filesystem path.
 
-    A harness host may provide `hostCapabilities.prepareContextMedia({ message, maxChars })` to reconstruct retained document text and images from canonical user media. The host captures the current run's config, workspace, channel, account, and authority; preparation rechecks that authority across asynchronous work. `maxChars` must be finite and limits extraction for each file. Fit all returned text, attachment notes, and images into the native context budget, and deliver image bytes through the native input path. Preparation reuses ordinary local-root, URL, MIME, byte, page, and image limits without rewriting transcript rows or echoing channel media. An older host without this optional capability may still project ordinary text history, but attachment restoration must fail explicitly rather than silently omit the saved input.
+    The whole-store bridge, including `loadSessionStore` and `saveSessionStore`, was removed; see the [supported-plugin cutoff](/plugins/compatibility#session-store-bridge-retirement).
 
-    For an exact existing session, use `appendSessionTranscriptMessageByIdentityStrict(...)` for one message or `appendSessionTranscriptMessagesByIdentity(...)` for an atomic ordered batch. Both accept optional `storePath`: when omitted, the shared turn owner resolves it from the supplied `config` (or current runtime snapshot), session agent, and `env`; an explicit concrete path overrides `session.store`, while incognito keys retain their in-memory routing. Strict single append returns `kind: "result"`, `kind: "suppressed"` when message preparation declines the append, or `{ kind: "rejected", reason: "session-rebound" }` when the expected session no longer matches. A batch rejects if its session changed and inserts or idempotently replays the whole group, never a partial group.
+    **Bundled integrations only.** The transcript helpers below belong to the
+    private `openclaw/plugin-sdk/session-transcript-runtime` subpath. External
+    plugins can read events as above or
+    [post a session notice](/plugins/sdk-runtime#background-session-notices).
 
-    A harness host may provide `hostCapabilities.annotateCurrentUserTurn(...)` for its already-admitted current prompt. The operation accepts only `mirrorIdentity`, `upstreamUserText`, `mirrorOrigin`, and `mirrorSourceFingerprint`; the host fixes diagnostic run correlation. Call it only after native prompt acceptance and outside transcript write locks. It cannot select an anchor, replace content, or annotate history. It revalidates the live host, exact recorder, active admission, session/writer ownership, unchanged message and source fingerprint at commit, then refreshes the recorder's generation and publishes the same event ID. Identical provenance does not rewrite or publish again. Missing capability, conflicts and stale owners must remain refusals; do not substitute a generic append or infer provenance. This optional capability adds no required host-version field and does not change transcript cursor invalidation.
+    Identify a transcript with `{ agentId, sessionKey, sessionId }`. An omitted `storePath` selects `session.store` from the supplied `config`, or from the current runtime config; an explicit one takes precedence. Incognito session keys always use isolated in-memory storage.
 
-    `readSessionTranscriptRawDelta(...)` returns a bounded `page`, `reset`, or `missing` result. Pass the opaque `page.cursor` into the next call. Pure appends preserve the cursor, while transcript replacement returns `reset` with a new bootstrap cursor. Pages default to 1,000 events and 1,000,000 serialized bytes; callers may request up to 10,000 events and 64 MiB. When the next event alone exceeds `maxBytes`, the page is empty and reports `requiredBytes`; retry with at least that byte limit when it is no greater than 64 MiB. Larger individual events require the complete-read API. A cursor identifies position only and never grants access to another session.
+    | Helper                                                                                         | Use                                                                                                                                                                                                                                                            |
+    | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `resolveSessionTranscriptIdentity(...)`, `resolveSessionTranscriptTarget(...)`                 | Resolve the transcript.                                                                                                                                                                                                                                        |
+    | `readSessionTranscriptEvents(...)`                                                             | Complete read.                                                                                                                                                                                                                                                 |
+    | `readSessionTranscriptRawDelta(...)`                                                           | Bounded `page`, `reset`, or `missing` result over raw events. Same cursor, `requiredBytes`, and limit rules as the [context engine cursor](#context-engine-transcript-cursor), with 1,000 events by default and a 10,000-event cap.                             |
+    | `readSessionTranscriptVisibleMessageDelta(...)`                                                | Same shape over the active message branch.                                                                                                                                                                                                                     |
+    | `readVisibleSessionTranscriptMessageEntries(...)`                                              | [Entries](#entries) whose `seq` orders results and cannot resume a read.                                                                                                                                                                                       |
+    | `readLatestAssistantTextByIdentity(...)`                                                       | Latest assistant text with whitespace kept, plus optional `openclawDelivery` facts (reply, voice, media, and TTS intent). Facts grant no delivery authority.                                                                                                   |
+    | `withSessionTranscriptWrite(...)`                                                              | Related writes; [await it](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation). `readMessageFacts({ idempotencyKeys })` looks up exact keys; `activeBranchOnly: true` excludes abandoned branches. `withSessionTranscriptWriteLock(...)` is deprecated. |
+    | `appendSessionTranscriptMessageByIdentity(...)`                                                | Append a message already in the supported format.                                                                                                                                                                                                              |
+    | `appendSessionTranscriptMessageByIdentityStrict(...)`                                          | One message for an existing session. Returns `kind: "result"`, `kind: "suppressed"`, or `{ kind: "rejected", reason: "session-rebound" }`.                                                                                                                  |
+    | `appendSessionTranscriptMessagesByIdentity(...)`                                               | Atomic ordered batch; rejects if the session changed.                                                                                                                                                                                                          |
+    | `appendSessionYieldContext(...)`                                                               | Store private resume context after a successful `sessions_yield`. Pass the session target, `message`, and an `assertCurrent` callback. Never call it for failed or revoked yields, and keep the message out of tool results and display.                         |
 
-    `readSessionTranscriptVisibleMessageDelta(...)` provides the same bounded bootstrap-and-resume shape over the host-owned active message projection. It returns messages from oldest to newest, so context engines can drain initial history and persist the opaque cursor as their watermark. Store and return the cursor unchanged; it is a continuation hint, not an authorization credential. Linear appends resume after the last returned message. Transcript replacement, a cursor whose anchor left or moved within the active branch, malformed cursors, and cross-session cursors return `reset` with a fresh bootstrap cursor. The count and byte defaults and caps match the raw delta API. While the active projection is rebuilding after a branch change, the result is `unavailable` with reason `projection_rebuilding`; retry later rather than falling back to an active transcript file.
+    Do not create media-bearing user rows with top-level `MediaPath`, `MediaPaths`, `MediaUrl`, `MediaUrls`, `MediaType`, or `MediaTypes`. Channel ingress passes ordered facts through `MsgContext.media`, and the host stores them under `message.__openclaw.media`.
 
-    `openclaw/plugin-sdk/session-store-runtime` still exports deprecated `loadSessionStore(...)`, `updateSessionStore(...)`, `resolveSessionFilePath(...)`, and `resolveSessionStoreEntry(...)` for official plugins released with v2026.7.1-beta.5. These compatibility exports are separate from `api.runtime.agent.session`. The existing [beta.5 compatibility window](/plugins/compatibility#current-compatibility-areas) runs through 2026-10-12; removal also requires the minimum supported plugin version to exclude that release. The whole-store helpers use SQLite-backed projections, and the legacy transcript-path bridge supports older file-based doctor inspection; SQLite remains canonical.
+    Native command adapters that deliver outside the reply dispatcher call `recordDeliveredCommandExchange(...)` **after confirmed delivery**, never for previews, failed sends, or ordinary model replies. Pass `sessionKey`, optional `agentId`, `config` or `storePath`, the literal `commandText`, the visible `replyText`, a stable `commandId`, and a stable per-reply `replyId`. Capture `expectedSessionId` before sending. It stores the command once across replies, redacts login URLs and credential codes, keeps `/btw` and `/side` ephemeral, and returns `ok: true` with the target and message ID or `ok: false` with a reason. When a native interaction also dispatches a command, use `scopeCommandTranscriptId(messageId, { channelId, accountId, conversationId })` for both replies and distinguish them with `replyId`.
 
-    For new plugin code, use the scoped entry helpers for session metadata and the transcript identity helpers for active transcript operations. Archive/support workflows that need file artifacts should use their dedicated archive surfaces instead of active session runtime APIs.
+    **Session catalogs.** `readSessionTranscriptCatalogPage({ agentId, sessionKey, storePath?, limit, cursor, sourceDomain, pluginId })` returns `{ items, nextCursor? }`, newest first. Items contain only nonempty user and assistant text; long items set `truncated`. Text is not redacted, so review it before sharing. Each page scans at most 1,000 source messages and reads at most 8 MiB, so a page can be empty and still return a cursor. Cold history must be restored by the source Gateway first. Authorize each session read; a cursor never grants access.
+
+    To add source actors to a catalog page, await `prepareSessionCatalogSourceActorProjector({ pluginId, sourceDomain, actors })`, then call the returned function for each actor in order. Prepare a new projector for each page. The synchronous `createSessionCatalogSourceActorProjector` is deprecated. See [catalog identity preparation](/plugins/sdk-migration/how-to-migrate#prepare-session-catalog-identities).
+
+    **Harness host capabilities.**
+
+    - `hostCapabilities.prepareContextMedia({ message, maxChars })` rebuilds document text and images from stored user media. `maxChars` must be finite and limits extraction per file. Fit the result into the native context budget and send image bytes through the native input path. If the capability is missing, fail attachment restoration explicitly.
+    - `hostCapabilities.annotateCurrentUserTurn(...)` accepts only `mirrorIdentity`, `upstreamUserText`, `mirrorOrigin`, and `mirrorSourceFingerprint`. Call it after the native prompt is accepted. It cannot change content or annotate history. Treat a missing capability or a conflict as a refusal, and do not append your own copy of the prompt.
 
   </Accordion>
   <Accordion title="api.runtime.agent.defaults">
     Default model and provider constants:
 
     ```typescript
-    const model = api.runtime.agent.defaults.model; // e.g. "gpt-6-astra"
+    const model = api.runtime.agent.defaults.model; // e.g. "gpt-5.6-sol"
     const provider = api.runtime.agent.defaults.provider; // e.g. "openai"
     ```
+
+  </Accordion>
+  <Accordion title="api.runtime.worktrees">
+    Create, release, and remove managed worktrees.
+
+    If another live Gateway or embedded run owns the state directory, these calls
+    reject with `code: "OWNER_UNAVAILABLE"` before changing anything. Run the
+    operation inside that Gateway, or stop the Gateway and wait for embedded runs
+    to finish.
 
   </Accordion>
   <Accordion title="api.runtime.sandbox">
@@ -243,18 +587,26 @@ different configured profile.
     });
     ```
 
-    The result reports whether this session is sandboxed, whether its workspace
-    is unavailable, read-only, or writable, and an optional `confinementError`
-    when the effective Docker, tool, session, browser, or elevated policy can
-    escape that workspace. Use this for host-owned delegation decisions that
-    must not grant a worker more authority than its caller. It is an attestation
-    helper, not a replacement for checking the caller's own authorization.
+    The result reports whether the session is sandboxed and whether its workspace
+    is unavailable, read-only, or writable. `confinementError` is set when the
+    effective Docker, tool, session, browser, or elevated policy can escape that
+    workspace. Use it so delegation does not grant a worker more access than its
+    caller. It does not replace checking the caller's own authorization.
 
-    `prepareWorkspaceAuthority(...)` performs the same policy check and also
-    prepares the Docker sandbox for `workspaceDir`. It rejects a hot container
-    whose live config hash does not match the requested mounts or policy. Pass
-    only exact tool names whose registered implementations the calling plugin
-    confines; wildcard prefixes do not prove tool ownership.
+    `prepareWorkspaceAuthority(...)` also prepares the Docker sandbox for
+    `workspaceDir`, and rejects a running container whose config does not match the
+    requested mounts or policy. Pass only exact tool names that your plugin
+    confines.
+
+    With sandboxing enabled, `prepareWorkspaceAuthority(...)` and
+    `resolveSandboxContext(...)` from `openclaw/plugin-sdk/agent-harness-runtime`
+    must run in the process that owns the state directory. Otherwise they fail with
+    `code: "GATEWAY_STATE_OWNER_REQUIRED"`. Run the call inside that Gateway's
+    plugin runtime, or stop the Gateway, wait for embedded runs to finish, and
+    retry.
 
   </Accordion>
 </AccordionGroup>
+
+For the session catalog commands that nodes and Gateways expose, see
+[Session Share](/plugins/session-share#relationship-filtering).

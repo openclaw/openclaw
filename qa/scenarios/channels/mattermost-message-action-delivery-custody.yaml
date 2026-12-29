@@ -1,0 +1,28 @@
+title: Mattermost message-action delivery custody
+
+scenario:
+  id: mattermost-message-action-delivery-custody
+  surface: channels
+  category: channels.channel-actions-commands-and-approvals
+  coverage:
+    primary:
+      - community-channels.mattermost-delivery-custody
+      - channels.message-actions
+  objective: Verify that retiring a Mattermost sender during a POST redirect preserves ambiguous delivery instead of replaying the send.
+  successCriteria:
+    - The action reports sender retirement after the original POST without following the redirect.
+    - The queue retains the unknown-after-send entry across a SQLite reopen.
+    - Recovery refuses blind replay and the server receives exactly one POST.
+  docsRefs:
+    - docs/concepts/qa-e2e-automation.md
+    - docs/channels/mattermost.md
+  codeRefs:
+    - src/infra/outbound/message-action-runner.ts
+    - src/infra/outbound/delivery-queue-recovery.ts
+    - src/infra/delivery-queue-sqlite.ts
+    - extensions/mattermost/channel-plugin-api.ts
+    - test/e2e/mattermost-send-owner.e2e.test.ts
+  execution:
+    kind: vitest
+    path: test/e2e/mattermost-send-owner.e2e.test.ts
+    summary: Exercise the canonical message-action runner, durable SQLite queue recovery, public Mattermost plugin artifact, and a real loopback Mattermost HTTP boundary.

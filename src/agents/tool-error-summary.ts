@@ -1,9 +1,9 @@
-/**
- * Compact tool error summary types.
- *
- * Stores failure metadata used by transcripts, retry behavior, and mutation recovery logic.
- */
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import type { EmbeddedRunFailureSignal } from "./embedded-agent-runner/result.types.js";
+import type { RunModelWorkState } from "./embedded-agent-runner/run/retry-budget.js";
 
 export type ProcessTerminalDiagnostic = {
   kind: "process";
@@ -19,7 +19,9 @@ export type ProcessTerminalDiagnostic = {
 
 export type ToolErrorSummary = {
   toolName: string;
+  dispatchedToolName?: string;
   executionStarted?: boolean;
+  unknownTool?: true;
   meta?: string;
   errorCode?: string;
   error?: string;
@@ -27,29 +29,87 @@ export type ToolErrorSummary = {
   timedOut?: boolean;
   middlewareError?: boolean;
   mutatingAction?: boolean;
-  terminalDiagnostic?: ProcessTerminalDiagnostic;
+  terminalDiagnostic?:
+    | ProcessTerminalDiagnostic
+    | { kind: "timeout"; timeoutMs: number; partialResults?: number };
 };
 
-const EXEC_LIKE_TOOL_NAMES = new Set(["exec", "bash"]);
+const EXEC_LIKE_TOOL_NAMES = new Set(["exec", "bash", "node_exec", "gateway_exec", "sandbox_exec"]);
 
-/** Detects shell-execution tools that share retry and mutation semantics. */
 export function isExecLikeToolName(toolName: string): boolean {
   return EXEC_LIKE_TOOL_NAMES.has(normalizeOptionalLowercaseString(toolName) ?? "");
+}
+
+export function isSuccessfulExecExit(
+  status: unknown,
+  result: {
+    exitCode?: unknown;
+    exitSignal?: unknown;
+    exitReason?: unknown;
+    finalizationFailed?: unknown;
+    timedOut?: unknown;
+  },
+): boolean {
+  return (
+    status === "completed" &&
+    result.exitCode === 0 &&
+    result.exitSignal == null &&
+    (result.exitReason === undefined || result.exitReason === "exit") &&
+    result.timedOut !== true &&
+    result.finalizationFailed !== true
+  );
+}
+
+export function observeCronExecRecovery(
+  work: RunModelWorkState,
+  toolName: string,
+  details: Record<string, unknown> | undefined,
+): void {
+  if (
+    !details ||
+    !work.pendingCronExecDenial ||
+    normalizeOptionalLowercaseString(toolName) !==
+      normalizeOptionalLowercaseString(work.pendingCronExecDenial.toolName)
+  ) {
+    return;
+  }
+  if (details.status === "running" && typeof details.sessionId === "string" && details.sessionId) {
+    const receipt = work.trackCronExecExit?.(details.sessionId);
+    if (receipt) {
+      (work.cronExecRecoveryReceipts ??= new Set()).add(receipt);
+    }
+  } else if (isSuccessfulExecExit(details.status, details)) {
+    work.pendingCronExecDenial = undefined;
+    work.cronExecRecoveryReceipts = undefined;
+  }
+}
+
+export function resolveCronExecDenial(
+  failure?: ToolErrorSummary,
+): EmbeddedRunFailureSignal | undefined {
+  if (!failure || !isExecLikeToolName(failure.toolName)) {
+    return undefined;
+  }
+  const code = normalizeOptionalString(failure.errorCode);
+  if (code !== "SYSTEM_RUN_DENIED" && code !== "INVALID_REQUEST") {
+    return undefined;
+  }
+  return {
+    kind: "execution_denied",
+    source: "tool",
+    toolName: failure.toolName,
+    code,
+    message: normalizeOptionalString(failure.error) ?? code,
+    fatalForCron: true,
+  };
 }
 
 const MAX_ABORT_SUMMARY_LENGTH = 160;
 
 export function hasTerminalControlCharacter(value: string): boolean {
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      return true;
-    }
-  }
-  return false;
+  return /\p{Cc}/u.test(value);
 }
 
-/** Accepts only the compact single-line diagnostic produced below. */
 export function readToolValidationErrorSummary(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -65,7 +125,6 @@ export function readToolValidationErrorSummary(value: unknown): string | undefin
   return summary;
 }
 
-/** Builds a static diagnostic from typed pre-execution validation provenance. */
 export function createToolValidationErrorSummary(toolName: string): string | undefined {
   if (hasTerminalControlCharacter(toolName)) {
     return undefined;
@@ -79,10 +138,6 @@ export function createToolValidationErrorSummary(toolName: string): string | und
   );
 }
 
-/**
- * Returns only a boundary-prepared validation summary. Raw validator messages
- * stay private because paths and custom messages can contain model input.
- */
 export function summarizeToolValidationError(summary: ToolErrorSummary): string | undefined {
   return readToolValidationErrorSummary(summary.validationErrorSummary);
 }

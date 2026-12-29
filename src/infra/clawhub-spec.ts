@@ -1,14 +1,10 @@
-// Parses explicit ClawHub package install specs.
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-
-/** Parses explicit `clawhub:<name>[@version]` package specs for ClawHub installs. */
 export function parseClawHubPluginSpec(raw: string): {
   name: string;
   version?: string;
   baseUrl?: string;
 } | null {
   const trimmed = raw.trim();
-  if (!normalizeLowercaseStringOrEmpty(trimmed).startsWith("clawhub:")) {
+  if (!trimmed.toLowerCase().startsWith("clawhub:")) {
     return null;
   }
   const spec = trimmed.slice("clawhub:".length).trim();
@@ -24,9 +20,6 @@ export function parseClawHubPluginSpec(raw: string): {
   }
   const name = spec.slice(0, atIndex).trim();
   const version = spec.slice(atIndex + 1).trim();
-  if (!name || !version) {
-    return null;
-  }
   return {
     name,
     version,

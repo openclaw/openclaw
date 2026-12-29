@@ -1,31 +1,13 @@
-// Filters host environment variables before passing them to runtimes.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveNodeServiceIdentityEnvironment } from "../daemon/constants.js";
 import { HOST_ENV_SECURITY_POLICY } from "./host-env-security-policy.js";
-import { markOpenClawExecEnv } from "./openclaw-exec-env.js";
+import { markOpenClawExecEnv, SUBAGENT_EXEC_ENV_VAR } from "./openclaw-exec-env.js";
 
 const PORTABLE_ENV_VAR_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WINDOWS_COMPAT_OVERRIDE_ENV_VAR_KEY = /^[A-Za-z_][A-Za-z0-9_()]*$/;
 
-const HOST_DANGEROUS_ENV_KEY_VALUES: readonly string[] = Object.freeze([
-  ...HOST_ENV_SECURITY_POLICY.blockedKeys,
-]);
-const HOST_DANGEROUS_ENV_PREFIXES: readonly string[] = Object.freeze([
-  ...HOST_ENV_SECURITY_POLICY.blockedPrefixes,
-]);
-const HOST_DANGEROUS_INHERITED_ENV_KEY_VALUES: readonly string[] = Object.freeze([
-  ...HOST_ENV_SECURITY_POLICY.blockedInheritedKeys,
-]);
-const HOST_DANGEROUS_INHERITED_ENV_PREFIXES: readonly string[] = Object.freeze([
-  ...HOST_ENV_SECURITY_POLICY.blockedInheritedPrefixes,
-]);
-const HOST_DANGEROUS_OVERRIDE_ENV_KEY_VALUES: readonly string[] = Object.freeze([
-  ...HOST_ENV_SECURITY_POLICY.blockedOverrideKeys,
-]);
-const HOST_DANGEROUS_OVERRIDE_ENV_PREFIXES: readonly string[] = Object.freeze([
-  ...HOST_ENV_SECURITY_POLICY.blockedOverridePrefixes,
-]);
-const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEY_VALUES: readonly string[] = Object.freeze([
+const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEYS = new Set([
   "TERM",
   "LANG",
   "LC_ALL",
@@ -34,24 +16,67 @@ const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEY_VALUES: readonly string[] = Ob
   "COLORTERM",
   "NO_COLOR",
   "FORCE_COLOR",
+  SUBAGENT_EXEC_ENV_VAR,
 ]);
-const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_PREFIX_VALUES: readonly string[] = Object.freeze([
-  "LC_",
-]);
-const HOST_DANGEROUS_ENV_KEYS = new Set<string>(HOST_DANGEROUS_ENV_KEY_VALUES);
-const HOST_DANGEROUS_INHERITED_ENV_KEYS = new Set<string>(HOST_DANGEROUS_INHERITED_ENV_KEY_VALUES);
-const HOST_DANGEROUS_OVERRIDE_ENV_KEYS = new Set<string>(HOST_DANGEROUS_OVERRIDE_ENV_KEY_VALUES);
-const HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEYS = new Set<string>(
-  HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEY_VALUES,
+const HOST_DANGEROUS_ENV_KEYS = new Set(HOST_ENV_SECURITY_POLICY.blockedKeys);
+const HOST_DANGEROUS_INHERITED_ENV_KEYS = new Set(HOST_ENV_SECURITY_POLICY.blockedInheritedKeys);
+const HOST_DANGEROUS_OVERRIDE_ENV_KEYS = new Set(
+  HOST_ENV_SECURITY_POLICY.blockedOverrideOnlyKeys.map((key) => key.toUpperCase()),
 );
+const NODE_SERVICE_ENV_KEYS = new Set([
+  ...Object.keys(resolveNodeServiceIdentityEnvironment()),
+  "OPENCLAW_GATEWAY_SERVICE_PID",
+]);
+NODE_SERVICE_ENV_KEYS.delete("OPENCLAW_PROFILE");
 const CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY = /^CARGO_TARGET_[A-Z0-9_]+_(?:LINKER|RUNNER)$/;
 const GIT_ALLOW_PROTOCOL_ENV_KEY = "GIT_ALLOW_PROTOCOL";
 const GIT_PROTOCOL_FROM_USER_ENV_KEY = "GIT_PROTOCOL_FROM_USER";
 const GIT_PROTOCOL_FROM_USER_DISABLED_VALUE = "0";
 const GIT_DEFAULT_ALWAYS_ALLOWED_PROTOCOLS = new Set(["git", "http", "https", "ssh"]);
 const scopedBlockedInheritedEnvKeys = new AsyncLocalStorage<ReadonlySet<string>>();
+const gatewayCredentialEnvKeysByOwner = new Map<string, ReadonlySet<string>>();
 
-/** Run a bounded operation without forwarding selected inherited env vars to host exec. */
+export function setGatewayCredentialEnvKeys(owner: string, keys: Iterable<string>): void {
+  const normalized = new Set<string>();
+  for (const key of keys) {
+    const trimmed = key.trim();
+    if (trimmed) {
+      normalized.add(trimmed.toUpperCase());
+    }
+  }
+  if (normalized.size > 0) {
+    gatewayCredentialEnvKeysByOwner.set(owner, normalized);
+  } else {
+    gatewayCredentialEnvKeysByOwner.delete(owner);
+  }
+}
+
+export function isGatewayCredentialEnvVarName(key: string): boolean {
+  const upper = key.toUpperCase();
+  for (const keys of gatewayCredentialEnvKeysByOwner.values()) {
+    if (keys.has(upper)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function omitGatewayCredentialEnv<T extends Record<string, string | undefined>>(env: T): T {
+  if (gatewayCredentialEnvKeysByOwner.size === 0) {
+    return env;
+  }
+  let result = env;
+  for (const [key, value] of Object.entries(env)) {
+    if (isGatewayCredentialEnvVarName(key) && value !== undefined && value === process.env[key]) {
+      if (result === env) {
+        result = { ...env };
+      }
+      delete result[key];
+    }
+  }
+  return result;
+}
+
 export function withHostExecInheritedEnvOmitted<T>(keys: Iterable<string>, run: () => T): T {
   const normalized = new Set(scopedBlockedInheritedEnvKeys.getStore() ?? []);
   for (const key of keys) {
@@ -63,36 +88,24 @@ export function withHostExecInheritedEnvOmitted<T>(keys: Iterable<string>, run: 
   return scopedBlockedInheritedEnvKeys.run(normalized, run);
 }
 
-function isScopedBlockedHostExecEnvVarName(rawKey: string): boolean {
-  const key = normalizeEnvVarKey(rawKey);
-  return key ? (scopedBlockedInheritedEnvKeys.getStore()?.has(key.toUpperCase()) ?? false) : false;
+function isScopedBlockedHostExecEnvVarName(key: string): boolean {
+  return scopedBlockedInheritedEnvKeys.getStore()?.has(key.toUpperCase()) ?? false;
 }
 
-function isNoPagerOverride(key: string, value: string): boolean {
+export function isNoPagerOverride(key: string, value: string): boolean {
   return (
     (key.toUpperCase() === "GIT_PAGER" || key.toUpperCase() === "PAGER") &&
     (value === "" || value === "cat")
   );
 }
 
-function isShellWrapperAllowedOverrideEnvVarName(rawKey: string): boolean {
-  const key = normalizeEnvVarKey(rawKey, { portable: true });
-  if (!key) {
-    return false;
-  }
+function isShellWrapperAllowedOverrideEnvVarName(key: string): boolean {
   const upper = key.toUpperCase();
-  if (HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEYS.has(upper)) {
-    return true;
-  }
-  return HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_PREFIX_VALUES.some((prefix) =>
-    upper.startsWith(prefix),
-  );
+  return HOST_SHELL_WRAPPER_ALLOWED_OVERRIDE_ENV_KEYS.has(upper) || upper.startsWith("LC_");
 }
 
-type HostExecEnvSanitizationResult = {
+type HostExecEnvSanitizationResult = HostExecEnvOverrideDiagnostics & {
   env: Record<string, string>;
-  rejectedOverrideBlockedKeys: string[];
-  rejectedOverrideInvalidKeys: string[];
 };
 
 type HostExecEnvOverrideDiagnostics = {
@@ -116,52 +129,80 @@ export function normalizeEnvVarKey(
 
 export function normalizeHostOverrideEnvVarKey(rawKey: string): string | null {
   const key = normalizeEnvVarKey(rawKey);
-  if (!key) {
-    return null;
-  }
-  if (PORTABLE_ENV_VAR_KEY.test(key) || WINDOWS_COMPAT_OVERRIDE_ENV_VAR_KEY.test(key)) {
-    return key;
-  }
-  return null;
+  return key && WINDOWS_COMPAT_OVERRIDE_ENV_VAR_KEY.test(key) ? key : null;
 }
 
 export function isDangerousHostEnvVarName(rawKey: string): boolean {
-  const key = normalizeEnvVarKey(rawKey);
-  if (!key) {
-    return false;
-  }
-  const upper = key.toUpperCase();
-  if (HOST_DANGEROUS_ENV_KEYS.has(upper)) {
-    return true;
-  }
-  return HOST_DANGEROUS_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+  const upper = normalizeEnvVarKey(rawKey)?.toUpperCase();
+  return (
+    upper !== undefined &&
+    (HOST_DANGEROUS_ENV_KEYS.has(upper) ||
+      HOST_ENV_SECURITY_POLICY.blockedPrefixes.some((prefix) => upper.startsWith(prefix)))
+  );
 }
 
 export function isDangerousHostInheritedEnvVarName(rawKey: string): boolean {
-  const key = normalizeEnvVarKey(rawKey);
-  if (!key) {
-    return false;
-  }
-  const upper = key.toUpperCase();
-  if (HOST_DANGEROUS_INHERITED_ENV_KEYS.has(upper)) {
-    return true;
-  }
-  return HOST_DANGEROUS_INHERITED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+  const upper = normalizeEnvVarKey(rawKey)?.toUpperCase();
+  return (
+    upper !== undefined &&
+    (HOST_DANGEROUS_INHERITED_ENV_KEYS.has(upper) ||
+      HOST_ENV_SECURITY_POLICY.blockedInheritedPrefixes.some((prefix) => upper.startsWith(prefix)))
+  );
+}
+
+/** Workspace dotenv and host requests cannot choose operator-owned settings. */
+export function isBlockedHostRequestOverride(rawKey: string): boolean {
+  return (
+    HOST_ENV_SECURITY_POLICY.blockedRequestOnlyKeys.includes(rawKey.toUpperCase()) ||
+    isDangerousHostEnvOverrideVarName(rawKey)
+  );
 }
 
 export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
-  const key = normalizeEnvVarKey(rawKey);
-  if (!key) {
-    return false;
-  }
-  const upper = key.toUpperCase();
-  if (HOST_DANGEROUS_OVERRIDE_ENV_KEYS.has(upper)) {
-    return true;
-  }
-  if (CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY.test(upper)) {
-    return true;
-  }
-  return HOST_DANGEROUS_OVERRIDE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+  const upper = normalizeEnvVarKey(rawKey)?.toUpperCase();
+  return (
+    upper !== undefined &&
+    (HOST_DANGEROUS_OVERRIDE_ENV_KEYS.has(upper) ||
+      CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY.test(upper) ||
+      HOST_ENV_SECURITY_POLICY.blockedOverridePrefixes.some((prefix) => upper.startsWith(prefix)))
+  );
+}
+
+const EXECUTION_OVERRIDES = new Set([
+  "AWS_CONFIG_FILE",
+  "KUBECONFIG",
+  "CLASSPATH",
+  "EDITOR",
+  "VISUAL",
+  "GOFLAGS",
+  "GOENV",
+  "CARGO_HOME",
+  "GRADLE_USER_HOME",
+  "RUSTUP_HOME",
+  "RUSTUP_TOOLCHAIN",
+  "GIT_PAGER",
+  "MANPAGER",
+  "PAGER",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_PROXY_COMMAND",
+  "GIT_ASKPASS",
+  "SSH_ASKPASS",
+  "PHPRC",
+  "PHP_INI_SCAN_DIR",
+  "PYTHONSTARTUP",
+  "PYTHONUSERBASE",
+  "XDG_CONFIG_HOME",
+  "ZDOTDIR",
+]);
+
+export function isHostExecutionEnvVarName(name: string): boolean {
+  return (
+    isDangerousHostEnvVarName(name) ||
+    CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY.test(name) ||
+    ((EXECUTION_OVERRIDES.has(name) || name.startsWith("GIT_CONFIG_")) &&
+      isDangerousHostEnvOverrideVarName(name))
+  );
 }
 
 function listNormalizedEnvEntries(
@@ -184,73 +225,54 @@ function listNormalizedEnvEntries(
 
 function isPermissiveGitProtocolFromUserValue(value: string): boolean {
   const normalized = value.trim().toLowerCase();
-  if (normalized === "true" || normalized === "yes" || normalized === "on") {
-    return true;
-  }
-  if (/^[+-]?\d+$/.test(normalized) && !/^[+-]?0+$/.test(normalized)) {
-    return true;
-  }
-  return false;
+  return (
+    normalized === "true" ||
+    normalized === "yes" ||
+    normalized === "on" ||
+    (/^[+-]?\d+$/.test(normalized) && !/^[+-]?0+$/.test(normalized))
+  );
 }
 
 function sanitizeInheritedGitAllowProtocolValue(value: string): string {
-  const normalized = value.trim();
-  if (!normalized) {
-    return "";
-  }
-  const safeProtocols = normalized
+  return value
+    .trim()
     .split(":")
-    .filter((protocol) => GIT_DEFAULT_ALWAYS_ALLOWED_PROTOCOLS.has(protocol));
-  return safeProtocols.join(":");
+    .filter((protocol) => GIT_DEFAULT_ALWAYS_ALLOWED_PROTOCOLS.has(protocol))
+    .join(":");
 }
 
-function sanitizeHostInheritedEnvEntry(rawKey: string, value: string): [string, string] | null {
-  const key = normalizeEnvVarKey(rawKey);
-  if (!key) {
-    return null;
-  }
-  // Preserve inherited Git allowlists without widening malformed or unsafe entries by deletion.
-  // Protocols outside Git's safe default set are removed instead of being passed through.
+function sanitizeHostInheritedEnvValue(key: string, value: string): string | undefined {
   if (key.toUpperCase() === GIT_ALLOW_PROTOCOL_ENV_KEY) {
-    return [key, sanitizeInheritedGitAllowProtocolValue(value)];
+    return sanitizeInheritedGitAllowProtocolValue(value);
   }
-  // Preserve non-permissive Git boolean values. Permissive values must become explicit `0`
-  // because Git's unset default still permits protocols with policy `user`.
   if (key.toUpperCase() === GIT_PROTOCOL_FROM_USER_ENV_KEY) {
-    return [
-      key,
-      isPermissiveGitProtocolFromUserValue(value) ? GIT_PROTOCOL_FROM_USER_DISABLED_VALUE : value,
-    ];
+    return isPermissiveGitProtocolFromUserValue(value)
+      ? GIT_PROTOCOL_FROM_USER_DISABLED_VALUE
+      : value;
   }
   if (isDangerousHostInheritedEnvVarName(key)) {
-    return null;
+    return undefined;
   }
-  return [key, value];
+  return value;
 }
 
-function sanitizeHostEnvOverridesWithDiagnostics(params?: {
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): {
-  acceptedOverrides?: Record<string, string>;
+function sanitizeHostEnvOverridesWithDiagnostics(
+  params?: {
+    overrides?: Record<string, string> | null;
+    blockPathOverrides?: boolean;
+  },
+  source: "request" | "configured" = "request",
+): {
+  acceptedOverrides: Record<string, string>;
   rejectedOverrideBlockedKeys: string[];
   rejectedOverrideInvalidKeys: string[];
 } {
-  const overrides = params?.overrides ?? undefined;
-  if (!overrides) {
-    return {
-      acceptedOverrides: undefined,
-      rejectedOverrideBlockedKeys: [],
-      rejectedOverrideInvalidKeys: [],
-    };
-  }
-
   const blockPathOverrides = params?.blockPathOverrides ?? true;
   const acceptedOverrides: Record<string, string> = {};
   const rejectedBlocked: string[] = [];
   const rejectedInvalid: string[] = [];
 
-  for (const [rawKey, value] of Object.entries(overrides)) {
+  for (const [rawKey, value] of Object.entries(params?.overrides ?? {})) {
     if (typeof value !== "string") {
       continue;
     }
@@ -261,23 +283,19 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
       continue;
     }
     const upper = normalized.toUpperCase();
-    if (isScopedBlockedHostExecEnvVarName(upper)) {
+    if (isScopedBlockedHostExecEnvVarName(upper) || (blockPathOverrides && upper === "PATH")) {
       rejectedBlocked.push(upper);
       continue;
     }
-    // PATH is part of the security boundary (command resolution + safe-bin checks). Never allow
-    // request-scoped PATH overrides from agents/gateways.
-    if (blockPathOverrides && upper === "PATH") {
-      rejectedBlocked.push(upper);
-      continue;
-    }
-    // Git treats exact cat/empty as no pager. Never forward cat: generic PAGER consumers
-    // can resolve it through PATH/cwd. Empty carries no executable override. Do not trim values.
     if (isNoPagerOverride(upper, value)) {
       acceptedOverrides[normalized] = "";
       continue;
     }
-    if (isDangerousHostEnvVarName(upper) || isDangerousHostEnvOverrideVarName(upper)) {
+    const blockedOverride =
+      source === "configured"
+        ? isDangerousHostEnvOverrideVarName(upper)
+        : isBlockedHostRequestOverride(upper);
+    if (isDangerousHostEnvVarName(upper) || blockedOverride) {
       rejectedBlocked.push(upper);
       continue;
     }
@@ -291,40 +309,61 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
   };
 }
 
-export function sanitizeHostExecEnvWithDiagnostics(params?: {
+type HostExecEnvInput = {
   baseEnv?: Record<string, string | undefined>;
+  /** Operator-configured child settings, never workspace or command input. */
+  configuredOverrides?: Record<string, string>;
   overrides?: Record<string, string> | null;
   blockPathOverrides?: boolean;
-}): HostExecEnvSanitizationResult {
+};
+
+export function sanitizeHostExecEnvWithDiagnostics(
+  params?: HostExecEnvInput,
+): HostExecEnvSanitizationResult {
   const baseEnv = params?.baseEnv ?? process.env;
 
   const merged: Record<string, string> = {};
   for (const [key, value] of listNormalizedEnvEntries(baseEnv)) {
-    if (isScopedBlockedHostExecEnvVarName(key)) {
+    if (baseEnv.OPENCLAW_SERVICE_KIND === "node" && NODE_SERVICE_ENV_KEYS.has(key.toUpperCase())) {
       continue;
     }
-    const sanitizedEntry = sanitizeHostInheritedEnvEntry(key, value);
-    if (!sanitizedEntry) {
+    if (isScopedBlockedHostExecEnvVarName(key) || isGatewayCredentialEnvVarName(key)) {
       continue;
     }
-    const [sanitizedKey, sanitizedValue] = sanitizedEntry;
-    merged[sanitizedKey] = sanitizedValue;
+    const sanitized = sanitizeHostInheritedEnvValue(key, value);
+    if (sanitized !== undefined) {
+      merged[key] = sanitized;
+    }
   }
 
-  const overrideResult = sanitizeHostEnvOverridesWithDiagnostics({
-    overrides: params?.overrides ?? undefined,
-    blockPathOverrides: params?.blockPathOverrides ?? true,
-  });
-  if (overrideResult.acceptedOverrides) {
-    for (const [key, value] of Object.entries(overrideResult.acceptedOverrides)) {
-      merged[key] = value;
-    }
+  const configured = params?.configuredOverrides
+    ? sanitizeHostEnvOverridesWithDiagnostics(
+        { overrides: params.configuredOverrides, blockPathOverrides: true },
+        "configured",
+      )
+    : undefined;
+  if (configured) {
+    Object.assign(merged, configured.acceptedOverrides);
+  }
+  const overrideResult = sanitizeHostEnvOverridesWithDiagnostics(params);
+  for (const [key, value] of Object.entries(overrideResult.acceptedOverrides)) {
+    merged[key] = value;
   }
 
   return {
     env: markOpenClawExecEnv(merged),
-    rejectedOverrideBlockedKeys: overrideResult.rejectedOverrideBlockedKeys,
-    rejectedOverrideInvalidKeys: overrideResult.rejectedOverrideInvalidKeys,
+    rejectedOverrideBlockedKeys: configured
+      ? sortUniqueStrings([
+          ...configured.rejectedOverrideBlockedKeys,
+          ...overrideResult.rejectedOverrideBlockedKeys,
+        ])
+      : overrideResult.rejectedOverrideBlockedKeys,
+    rejectedOverrideInvalidKeys: configured
+      ? sortUniqueStrings([
+          ...configured.rejectedOverrideInvalidKeys,
+          ...overrideResult.rejectedOverrideInvalidKeys,
+        ])
+      : overrideResult.rejectedOverrideInvalidKeys,
   };
 }
 
@@ -339,11 +378,7 @@ export function inspectHostExecEnvOverrides(params?: {
   };
 }
 
-export function sanitizeHostExecEnv(params?: {
-  baseEnv?: Record<string, string | undefined>;
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): Record<string, string> {
+export function sanitizeHostExecEnv(params?: HostExecEnvInput): Record<string, string> {
   return sanitizeHostExecEnvWithDiagnostics(params).env;
 }
 

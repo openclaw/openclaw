@@ -1,10 +1,8 @@
-// Zalouser plugin module implements security audit behavior.
 import { buildMutableAllowEntryDetector } from "openclaw/plugin-sdk/channel-policy";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
 import type { ResolvedZalouserAccount } from "./accounts.js";
 
 export const isZalouserMutableGroupEntry = buildMutableAllowEntryDetector({
-  // Encode the existing ordered prefix grammar; repeated/out-of-order prefixes stay mutable.
   stableIdPattern:
     /^(?:(?:(?:zalouser|zlu):)?(?:group:)?(?:\d+|g-\S+)|(?:zalouser|zlu):(?:group:)?|group:)$/i,
 });

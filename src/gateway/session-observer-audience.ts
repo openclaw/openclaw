@@ -54,6 +54,20 @@ export function createSessionObserverAudience(params: {
     return "none";
   };
 
+  const recipients = (
+    sessionKey: string,
+    agentId: string,
+    critical = false,
+  ): ReadonlySet<string> => {
+    const result = messageRecipients(sessionKey, agentId);
+    for (const connId of params.sessionEventSubscribers?.getAll() ?? []) {
+      if (critical || params.isVisible(connId)) {
+        result.add(connId);
+      }
+    }
+    return result;
+  };
+
   return {
     classify,
 
@@ -66,25 +80,9 @@ export function createSessionObserverAudience(params: {
       };
     },
 
-    recipients(sessionKey: string, agentId: string): ReadonlySet<string> {
-      const recipients = messageRecipients(sessionKey, agentId);
-      for (const connId of params.sessionEventSubscribers?.getAll() ?? []) {
-        if (params.isVisible(connId)) {
-          recipients.add(connId);
-        }
-      }
-      return recipients;
-    },
-
-    criticalRecipients(sessionKey: string, agentId: string): ReadonlySet<string> {
-      const recipients = messageRecipients(sessionKey, agentId);
-      // sessions.subscribe is operator.read-gated. Critical fanout drops only
-      // Control UI visibility, preserving the existing subscription boundary.
-      for (const connId of params.sessionEventSubscribers?.getAll() ?? []) {
-        recipients.add(connId);
-      }
-      return recipients;
-    },
+    recipients,
+    criticalRecipients: (sessionKey: string, agentId: string) =>
+      recipients(sessionKey, agentId, true),
   };
 }
 
@@ -93,7 +91,7 @@ export function createSessionObserverAudienceLifecycle(params: {
   states: Map<string, SessionObserverState>;
   subscribers: SessionMessageSubscriberRegistry;
   isCurrent: (state: SessionObserverState) => boolean;
-  resolveUtilityModelRef: (agentId: string) => string | undefined;
+  resolveUtilityModelRef: (state: SessionObserverState) => string | undefined;
   suspend: (state: SessionObserverState) => void;
   demote: (state: SessionObserverState) => void;
 }) {
@@ -109,7 +107,6 @@ export function createSessionObserverAudienceLifecycle(params: {
   };
 
   const reconcileAll = (): void => {
-    // Suspension deletes the current entry; Map iteration keeps later states reachable.
     for (const state of params.states.values()) {
       reconcileState(state);
     }
@@ -120,7 +117,6 @@ export function createSessionObserverAudienceLifecycle(params: {
     if (state) {
       reconcileState(state);
     } else if (sessionKey.toLowerCase() === "global") {
-      // Only the legacy bare alias can affect an agent-qualified state indirectly.
       reconcileAll();
     }
   });
@@ -139,7 +135,7 @@ export function createSessionObserverAudienceLifecycle(params: {
     Boolean(state.utilityModelRef) &&
     (observedAudience ?? params.audience.classify(state.sessionKey, state.agentId)) === "direct" &&
     params.isCurrent(state) &&
-    params.resolveUtilityModelRef(state.agentId) === state.utilityModelRef;
+    params.resolveUtilityModelRef(state) === state.utilityModelRef;
 
   return { stateIsCurrent, modelStateIsCurrent, reconcileAll, unsubscribe };
 }

@@ -1,6 +1,4 @@
-// Discord plugin module implements message handler.context behavior.
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   formatInboundMediaUnavailableText,
@@ -12,35 +10,43 @@ import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/conversation-runtime";
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
+import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildHistoryContextFromEntries,
   buildInboundHistoryFromEntries,
   createChannelHistoryWindow,
+  normalizeHistoryMediaEntries,
 } from "openclaw/plugin-sdk/reply-history";
+import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { buildAgentSessionKey, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
-import { danger, logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
-import { readSessionUpdatedAt, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  getSessionEntryAsync,
+  readSessionUpdatedAtAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
 import { ChannelType } from "../internal/discord.js";
 import { normalizeDiscordAllowList, normalizeDiscordSlug } from "./allow-list.js";
-import { resolveTimestampMs } from "./format.js";
+import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   buildDiscordInboundAccessContext,
   createDiscordSupplementalContextAccessChecker,
 } from "./inbound-context.js";
-import { resolveDiscordMessageStickers } from "./message-forwarded.js";
+import { resolveDiscordReferencedReplyMessageId } from "./message-forwarded.js";
 import {
   createDiscordHistorySenderProvenance,
   filterDiscordHistoryEntriesForContext,
+  resolveDiscordHistoryMediaIds,
   type DiscordHistoryEntry,
 } from "./message-handler.history.js";
-import type { DiscordMessagePreflightContext } from "./message-handler.preflight.js";
+import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
+import { recoverDiscordChannelHistory } from "./message-handler.recent-history.js";
 import { removeDiscordReplayHistoryEntry } from "./message-handler.retry.js";
-import { formatDiscordMediaText, resolveReferencedReplyMediaList } from "./message-media.js";
+import { resolveReferencedReplyMediaList } from "./message-media.js";
 import type { DiscordMediaInfo } from "./message-media.js";
-import { resolveDiscordMessageText } from "./message-text.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { buildDirectLabel, buildGuildLabel, resolveReplyContext } from "./reply-context.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
 import { resolveDiscordAutoThreadReplyPlan, resolveDiscordThreadStarter } from "./threading.js";
@@ -59,6 +65,7 @@ export async function buildDiscordMessageProcessContext(params: {
   ctx: DiscordMessagePreflightContext;
   text: string;
   mediaList: DiscordMediaInfo[];
+  historyEdits?: DiscordHistoryEditWindow;
 }) {
   const { ctx, text, mediaList } = params;
   const {
@@ -86,6 +93,8 @@ export async function buildDiscordMessageProcessContext(params: {
     isDirectMessage,
     isGroupDm,
     baseText,
+    commandSource,
+    commandBody,
     preflightAudioTranscript,
     threadChannel,
     threadParentId,
@@ -104,6 +113,9 @@ export async function buildDiscordMessageProcessContext(params: {
     hasControlCommand,
     resolveChannelIngress,
   } = ctx;
+  if (abortSignal?.aborted || ctx.isPolicyCurrent?.() === false) {
+    return null;
+  }
 
   const fromLabel = isDirectMessage
     ? buildDirectLabel(author)
@@ -129,11 +141,16 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderUsername = sender.isPluralKit
     ? (sender.tag ?? sender.name ?? author.username)
     : author.username;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
+  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext, toolPolicy } =
     buildDiscordInboundAccessContext({
+      cfg,
+      accountId,
+      parentId: threadParentId,
       channelConfig,
       guildInfo,
       sender: { id: sender.id, name: sender.name, tag: sender.tag },
+      senderName,
+      senderUsername,
       allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
       isGuild: isGuildMessage,
       channelTopic: channelInfo?.topic,
@@ -161,16 +178,33 @@ export async function buildDiscordMessageProcessContext(params: {
     agentId: route.agentId,
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
-  const previousTimestamp = readSessionUpdatedAt({
+  const routeSession = await getSessionEntryAsync({
+    agentId: route.agentId,
     storePath,
     sessionKey: route.sessionKey,
+    readConsistency: "latest",
   });
+  const previousTimestamp = routeSession?.updatedAt;
+  const shouldIncludeChannelHistory =
+    !isDirectMessage &&
+    (ctx.inboundEventKind === "room_event" ||
+      !(isGuildMessage && channelConfig?.autoThread && !threadChannel));
+  const recoversHistory = shouldIncludeChannelHistory && isGuildMessage && historyLimit > 0;
+  const historySessionScope = {
+    agentId: route.agentId,
+    storePath,
+    sessionKey: boundSessionKey ?? route.sessionKey,
+    readConsistency: "latest" as const,
+  };
+  const historySession = recoversHistory
+    ? historySessionScope.sessionKey === route.sessionKey
+      ? routeSession
+      : await getSessionEntryAsync(historySessionScope)
+    : undefined;
+  const isHistoryCurrent = () => !abortSignal?.aborted && ctx.isPolicyCurrent?.() !== false;
   const channelHistory = createChannelHistoryWindow({ historyMap: guildHistories });
   let visibleChannelHistory: DiscordHistoryEntry[] | undefined;
-  // Failed downloads (CDN error, SSRF block, size cap, timeout) produce
-  // path-less facts that core drops from the media projection. Record the
-  // outcome in the body like sibling channels so the turn never silently
-  // ignores an attachment the user sent.
+  let capturedHistory: ReturnType<typeof channelHistory.capture> = [];
   const unavailableMediaCount = mediaList.filter((media) => !media.path).length;
   const appendMediaUnavailableNotice = (body: string | undefined) =>
     unavailableMediaCount > 0
@@ -180,8 +214,6 @@ export async function buildDiscordMessageProcessContext(params: {
         })
       : body;
   const bodyWithMediaNotice = appendMediaUnavailableNotice(text) ?? text;
-  // Keep prepared message content separate from command provenance; machine
-  // transcriptions are always labeled untrusted for the model.
   const agentFacingBody =
     preflightAudioTranscript !== undefined
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
@@ -189,34 +221,48 @@ export async function buildDiscordMessageProcessContext(params: {
   let combinedBody = formatInboundEnvelope({
     channel: "Discord",
     from: fromLabel,
-    timestamp: resolveTimestampMs(message.timestamp),
+    timestamp: parseDateStringTimestampMs(message.timestamp),
     body: bodyWithMediaNotice,
     chatType: isDirectMessage ? "direct" : "channel",
     senderLabel,
     previousTimestamp,
     envelope: envelopeOptions,
   });
-  const shouldIncludeChannelHistory =
-    !isDirectMessage &&
-    (ctx.inboundEventKind === "room_event" ||
-      !(isGuildMessage && channelConfig?.autoThread && !threadChannel));
   if (shouldIncludeChannelHistory) {
     removeDiscordReplayHistoryEntry(guildHistories, messageChannelId, message.id);
     if (historyLimit > 0) {
-      const filteredHistory = filterDiscordHistoryEntriesForContext({
-        entries: guildHistories.get(messageChannelId) ?? [],
-        mode: contextVisibilityMode,
-        isSenderAllowed: isSupplementalContextSenderAllowed,
-      });
-      visibleChannelHistory = filteredHistory.entries;
-      if (filteredHistory.omitted > 0) {
-        logVerbose(
-          `discord: omit ${filteredHistory.omitted} pending history entries (mode=${contextVisibilityMode})`,
-        );
+      if (isGuildMessage) {
+        const recoveredHistory =
+          historySession?.updatedAt === 0
+            ? { entries: [], capturedEntries: [] }
+            : await recoverDiscordChannelHistory({
+                ctx,
+                sessionStartedAt: historySession?.sessionStartedAt,
+                isCurrent: isHistoryCurrent,
+                mode: contextVisibilityMode,
+                isSenderAllowed: isSupplementalContextSenderAllowed,
+                historyEdits: params.historyEdits,
+              });
+        visibleChannelHistory = recoveredHistory.entries;
+        capturedHistory = recoveredHistory.capturedEntries;
+      } else {
+        visibleChannelHistory = filterDiscordHistoryEntriesForContext({
+          entries: guildHistories.get(messageChannelId) ?? [],
+          mode: contextVisibilityMode,
+          isSenderAllowed: isSupplementalContextSenderAllowed,
+        }).slice(-historyLimit);
+        const selectedHistory = new Set(visibleChannelHistory);
+        capturedHistory = channelHistory
+          .capture({ historyKey: messageChannelId, limit: historyLimit })
+          .filter((recording) => selectedHistory.has(recording.entry));
+      }
+      if (!isHistoryCurrent()) {
+        return null;
       }
       combinedBody = buildHistoryContextFromEntries({
         entries: visibleChannelHistory,
         currentMessage: combinedBody,
+        historyKind: isGuildMessage ? "recent" : "pending",
         formatEntry: (entry) =>
           formatInboundEnvelope({
             channel: "Discord",
@@ -240,14 +286,6 @@ export async function buildDiscordMessageProcessContext(params: {
         memberRoleIds: replyContext.memberRoleIds,
       })
     : true;
-  const replyVisible = evaluateSupplementalContextVisibility({
-    mode: contextVisibilityMode,
-    kind: "quote",
-    senderAllowed: replySenderAllowed,
-  }).include;
-  if (replyContext && !replyVisible && isGuildMessage) {
-    logVerbose(`discord: drop reply context (mode=${contextVisibilityMode})`);
-  }
   if (forumContextLine) {
     combinedBody = `${combinedBody}\n${forumContextLine}`;
   }
@@ -265,8 +303,11 @@ export async function buildDiscordMessageProcessContext(params: {
         accountId,
         parentId: threadParentId,
         parentType: threadParentType,
-        resolveTimestampMs,
+        resolveTimestampMs: parseDateStringTimestampMs,
       });
+      if (!isHistoryCurrent()) {
+        return null;
+      }
       if (starter?.text) {
         const starterVisibility = evaluateSupplementalContextVisibility({
           mode: contextVisibilityMode,
@@ -304,13 +345,24 @@ export async function buildDiscordMessageProcessContext(params: {
   const preflightAudioIndex =
     preflightAudioTranscript === undefined
       ? -1
-      : mediaList.findIndex((media) => media.contentType?.startsWith("audio/"));
+      : mediaList.findIndex(
+          (media) => media.kind === "audio" || media.contentType?.startsWith("audio/"),
+        );
   const threadKeys = resolveThreadSessionKeys({
     baseSessionKey,
     threadId: threadChannel ? messageChannelId : undefined,
     parentSessionKey,
     useSuffix: false,
   });
+  if (!isHistoryCurrent()) {
+    return null;
+  }
+  const batchMessageIds =
+    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
+  const replyThreading = resolveBatchedReplyThreadingPolicy(
+    replyToMode,
+    batchMessageIds !== undefined,
+  );
   const replyPlan = await resolveDiscordAutoThreadReplyPlan({
     client,
     message,
@@ -323,7 +375,7 @@ export async function buildDiscordMessageProcessContext(params: {
     channelDescription: channelInfo?.topic,
     baseText: baseText ?? "",
     combinedBody,
-    replyToMode,
+    replyToMode: replyThreading?.implicitCurrentMessage === "deny" ? "off" : replyToMode,
     agentId: route.agentId,
     channel: route.channel,
     cfg,
@@ -331,10 +383,10 @@ export async function buildDiscordMessageProcessContext(params: {
     groupScope: route.groupScope,
     threadParentInheritanceEnabled,
   });
-  const deliverTarget = replyPlan.deliverTarget;
-  const replyTarget = replyPlan.replyTarget;
-  const replyReference = replyPlan.replyReference;
-  const autoThreadContext = replyPlan.autoThreadContext;
+  if (!isHistoryCurrent()) {
+    return null;
+  }
+  const { replyTarget, autoThreadContext } = replyPlan;
   const conversationParentId = threadChannel
     ? threadParentId
     : autoThreadContext
@@ -368,16 +420,16 @@ export async function buildDiscordMessageProcessContext(params: {
   const effectivePreviousTimestamp =
     effectiveSessionKey === route.sessionKey
       ? previousTimestamp
-      : readSessionUpdatedAt({
+      : await readSessionUpdatedAtAsync({
           storePath,
           sessionKey: effectiveSessionKey,
         });
 
-  // Auto-threading owns the dispatch session, so bind admission only after that session is final.
   const channelIngress = await resolveChannelIngress(
     {
       agentId: route.agentId,
       sessionKey: effectiveSessionKey,
+      nativeChannelId: messageChannelId,
       messageId: canonicalMessageId ?? message.id,
       inboundEventKind: ctx.inboundEventKind,
     },
@@ -386,8 +438,11 @@ export async function buildDiscordMessageProcessContext(params: {
       threadId: threadChannel?.id ?? autoThreadContext?.createdThreadId ?? undefined,
     },
   );
+  if (!isHistoryCurrent()) {
+    return null;
+  }
 
-  const ctxPayload = await (ctx.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await ctx.buildContext({
     channelIngress,
     channel: "discord",
     resolveSupplementalMedia: true,
@@ -395,7 +450,7 @@ export async function buildDiscordMessageProcessContext(params: {
     accountId: route.accountId,
     messageId: canonicalMessageId ?? message.id,
     messageIdFull: canonicalMessageId && canonicalMessageId !== message.id ? message.id : undefined,
-    timestamp: resolveTimestampMs(message.timestamp),
+    timestamp: parseDateStringTimestampMs(message.timestamp),
     from: effectiveFrom,
     sender: {
       id: sender.id,
@@ -404,7 +459,6 @@ export async function buildDiscordMessageProcessContext(params: {
       tag: sender.tag,
       roles: memberRoleIds,
       displayLabel: senderLabel,
-      // PluralKit replaces bot authors with human identity; mark only genuine non-PluralKit bots.
       isBot: author.bot && !sender.isPluralKit ? true : undefined,
     },
     conversation: {
@@ -426,9 +480,7 @@ export async function buildDiscordMessageProcessContext(params: {
       threadId: threadChannel?.id ?? autoThreadContext?.createdThreadId ?? undefined,
     },
     route: {
-      agentId: route.agentId,
-      dmScope: route.dmScope,
-      accountId: route.accountId,
+      ...route,
       routeSessionKey: route.sessionKey,
       dispatchSessionKey: effectiveSessionKey,
       parentSessionKey: autoThreadContext?.ParentSessionKey ?? threadKeys.parentSessionKey,
@@ -437,24 +489,24 @@ export async function buildDiscordMessageProcessContext(params: {
     },
     reply: {
       to: effectiveTo,
+      replyToId: resolveDiscordReferencedReplyMessageId(message) ?? undefined,
       ...(originatingTo !== effectiveTo ? { originatingTo } : {}),
     },
     message: {
       inboundEventKind: ctx.inboundEventKind,
       body: combinedBody,
-      // RawBody/CommandBody keep only the typed text so machine-generated
-      // transcripts never enter command classification (telegram/whatsapp parity).
       rawBody: baseText,
-      // BodyForAgent wins over Body for the model's text, so the notice has to
-      // ride the agent-facing source too.
       bodyForAgent: appendMediaUnavailableNotice(agentFacingBody),
-      commandBody: baseText,
+      commandBody,
       inboundHistory,
     },
+    channelContext: { chat: { commandSource, commandInvocationText: baseText } },
     sessionTranscript: {
       historyLimit: shouldIncludeChannelHistory ? historyLimit : 0,
+      historyKind: isGuildMessage ? "recent" : "pending",
     },
     access: {
+      toolPolicy,
       mentions: {
         canDetectMention: ctx.canDetectMention,
         wasMentioned: ctx.effectiveWasMentioned,
@@ -468,40 +520,39 @@ export async function buildDiscordMessageProcessContext(params: {
     },
     commandTurn: createCommandTurnContext(hasControlCommand ? "text" : "message", {
       authorized: commandAuthorized,
-      body: baseText,
+      body: commandBody,
     }),
     media: await toInboundMediaFactsWithMetadata(mediaList, {
       transcribed: (_media, index) => index === preflightAudioIndex,
     }),
     supplemental: {
-      quote:
-        replyContext && replyVisible
-          ? {
-              id: replyContext.id,
-              body: replyContext.body,
-              sender: replyContext.sender,
-              senderAllowed: replySenderAllowed,
-              isSelf: Boolean(botUserId && replyContext.senderId === botUserId),
-              media: async () => {
-                const referencedReplyMediaList = await resolveReferencedReplyMediaList(
-                  message,
-                  mediaMaxBytes,
-                  {
-                    fetchImpl: discordRestFetch,
-                    ssrfPolicy: cfg.browser?.ssrfPolicy,
-                    readIdleTimeoutMs: DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
-                    totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
-                    abortSignal,
-                  },
-                );
-                return abortSignal?.aborted
-                  ? []
-                  : await toInboundMediaFactsWithMetadata(referencedReplyMediaList, {
-                      messageId: replyContext.id,
-                    });
-              },
-            }
-          : undefined,
+      quote: replyContext
+        ? {
+            id: replyContext.id,
+            body: replyContext.body,
+            sender: replyContext.sender,
+            senderAllowed: replySenderAllowed,
+            isSelf: Boolean(botUserId && replyContext.senderId === botUserId),
+            media: async () => {
+              const referencedReplyMediaList = await resolveReferencedReplyMediaList(
+                message,
+                mediaMaxBytes,
+                {
+                  fetchImpl: discordRestFetch,
+                  ssrfPolicy: cfg.browser?.ssrfPolicy,
+                  readIdleTimeoutMs: DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
+                  totalTimeoutMs: DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
+                  abortSignal,
+                },
+              );
+              return abortSignal?.aborted
+                ? []
+                : await toInboundMediaFactsWithMetadata(referencedReplyMediaList, {
+                    messageId: replyContext.id,
+                  });
+            },
+          }
+        : undefined,
       thread: {
         starterBody: !effectivePreviousTimestamp ? threadStarterBody : undefined,
         label: threadLabel,
@@ -510,6 +561,10 @@ export async function buildDiscordMessageProcessContext(params: {
       groupSystemPrompt: isGuildMessage ? groupSystemPrompt : undefined,
     },
     extra: {
+      MessageSids: batchMessageIds,
+      MessageSidFirst: batchMessageIds?.[0],
+      MessageSidLast: batchMessageIds?.at(-1),
+      ReplyThreading: autoThreadContext ? { implicitCurrentMessage: "deny" } : replyThreading,
       GroupThread: ctx.groupThread,
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
@@ -519,76 +574,70 @@ export async function buildDiscordMessageProcessContext(params: {
       OwnerAllowFrom: ownerAllowFrom,
     },
   });
+  if (!isHistoryCurrent()) {
+    return null;
+  }
   const persistedSessionKey = ctxPayload.SessionKey ?? route.sessionKey;
   if (ctx.inboundEventKind === "room_event" && shouldIncludeChannelHistory) {
-    const nativeMediaText = formatDiscordMediaText({
-      attachments: message.attachments ?? undefined,
-      stickers: resolveDiscordMessageStickers(message),
-    });
-    const historyText = [text, nativeMediaText].filter(Boolean).join("\n");
-    await channelHistory.recordWithMedia({
+    const historyText = formatDiscordMessageHistoryText(message, text);
+    const roomEventEntry: DiscordHistoryEntry = {
+      sender: senderName,
+      body: historyText,
+      timestamp: parseDateStringTimestampMs(message.timestamp),
+      messageId: message.id,
+      mediaIds: resolveDiscordHistoryMediaIds(message),
+      senderProvenance: createDiscordHistorySenderProvenance({ sender, memberRoleIds }),
+      media: normalizeHistoryMediaEntries({
+        media: toHistoryMediaEntries(
+          mediaList.filter((media) => media.messageId == null || media.messageId === message.id),
+          { messageId: message.id },
+        ),
+        messageId: message.id,
+      }),
+    };
+    channelHistory.record({
       historyKey: messageChannelId,
       limit: historyLimit,
-      entry: {
-        sender: senderName,
-        body: historyText,
-        timestamp: resolveTimestampMs(message.timestamp),
-        messageId: message.id,
-        senderProvenance: createDiscordHistorySenderProvenance({
-          sender,
-          memberRoleIds,
-        }),
-      },
-      media: toHistoryMediaEntries(mediaList, { messageId: message.id }),
-      messageId: message.id,
+      entry: roomEventEntry,
     });
-  }
-
-  if (shouldLogVerbose()) {
-    const preview = truncateUtf16Safe(combinedBody, 200).replace(/\n/g, "\\n");
-    logVerbose(
-      `discord inbound: channel=${messageChannelId} deliver=${deliverTarget} from=${ctxPayload.From} preview="${preview}"`,
+    capturedHistory.push(
+      ...channelHistory.capture({ historyKey: messageChannelId, limit: historyLimit }).slice(-1),
     );
   }
 
   return {
     ctxPayload,
     persistedSessionKey,
-    turn: {
-      storePath,
-      record: {
-        updateLastRoute: {
-          sessionKey: persistedSessionKey,
-          channel: "discord",
-          to: lastRouteTo,
-          accountId: route.accountId,
-          mainDmOwnerPin:
-            isDirectMessage && persistedSessionKey === route.mainSessionKey && pinnedMainDmOwner
-              ? {
-                  ownerRecipient: pinnedMainDmOwner,
-                  senderRecipient: author.id,
-                  onSkip: ({
-                    ownerRecipient,
-                    senderRecipient,
-                  }: {
-                    ownerRecipient: string;
-                    senderRecipient: string;
-                  }) => {
-                    logVerbose(
-                      `discord: skip main-session last route for ${senderRecipient} (pinned owner ${ownerRecipient})`,
-                    );
-                  },
-                }
-              : undefined,
-        },
-        onRecordError: (err: unknown) => {
-          logVerbose(`discord: failed updating session meta: ${String(err)}`);
-        },
+    capturedHistory,
+    record: {
+      updateLastRoute: {
+        sessionKey: persistedSessionKey,
+        channel: "discord",
+        to: lastRouteTo,
+        accountId: route.accountId,
+        mainDmOwnerPin:
+          isDirectMessage && persistedSessionKey === route.mainSessionKey && pinnedMainDmOwner
+            ? {
+                ownerRecipient: pinnedMainDmOwner,
+                senderRecipient: author.id,
+                onSkip: ({
+                  ownerRecipient,
+                  senderRecipient,
+                }: {
+                  ownerRecipient: string;
+                  senderRecipient: string;
+                }) => {
+                  logVerbose(
+                    `discord: skip main-session last route for ${senderRecipient} (pinned owner ${ownerRecipient})`,
+                  );
+                },
+              }
+            : undefined,
+      },
+      onRecordError: (err: unknown) => {
+        logVerbose(`discord: failed updating session meta: ${String(err)}`);
       },
     },
     replyPlan,
-    deliverTarget,
-    replyTarget,
-    replyReference,
   };
 }

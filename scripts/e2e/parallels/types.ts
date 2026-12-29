@@ -1,4 +1,3 @@
-// Types script supports OpenClaw repository automation.
 export type Provider = "openai" | "anthropic" | "minimax";
 export type Mode = "fresh" | "upgrade" | "both";
 export type Platform = "macos" | "windows" | "linux";
@@ -15,7 +14,6 @@ export interface RunOptions {
   input?: string;
   timeoutMs?: number;
   check?: boolean;
-  quiet?: boolean;
 }
 
 export interface ProviderAuth {

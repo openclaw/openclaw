@@ -9,7 +9,6 @@ import { readRegularFile } from "./fs-safe.js";
 const MAX_ACCOUNT_PHOTO_BYTES = 1024 * 1024;
 type HostAccountAvatar = { bytes: Buffer; mime: "image/jpeg"; sha256: string };
 
-// Match host-account-name: one snapshot per Gateway process, including misses.
 let cachedAvatar: Promise<HostAccountAvatar | null> | undefined;
 
 async function readAccountAttribute(username: string, attribute: string): Promise<string | null> {
@@ -43,7 +42,6 @@ async function readHostAccountAvatar(): Promise<HostAccountAvatar | null> {
     }
     buffer = Buffer.from(photo, "hex");
   } else {
-    // Stock Picture paths can be symlinks to HEIC files in macOS's asset library.
     const picture = await readAccountAttribute(username, "Picture");
     if (!picture || !path.isAbsolute(picture)) {
       return null;
@@ -64,8 +62,6 @@ async function readHostAccountAvatar(): Promise<HostAccountAvatar | null> {
   };
 }
 
-/** Best-effort macOS host photo; callers bind it only to the Gateway owner. */
 export function resolveHostAccountAvatar(): Promise<HostAccountAvatar | null> {
-  cachedAvatar ??= readHostAccountAvatar().catch(() => null);
-  return cachedAvatar;
+  return (cachedAvatar ??= readHostAccountAvatar().catch(() => null));
 }

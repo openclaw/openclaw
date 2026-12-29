@@ -1,8 +1,5 @@
-// Codex tests cover transcript mirror plugin behavior.
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import {
   embeddedAgentLog,
@@ -13,9 +10,10 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
-import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  createMockPluginRegistry,
+  loadUserTurnTranscriptRecorderFactoryForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -24,72 +22,173 @@ import {
   makeAgentUserMessage,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createObservedTranscriptPreparer } from "./assistant-transcript-preparer.test-support.js";
+import * as fixture from "./event-projector.compact.test-support.js";
 import { CodexAppServerEventProjector } from "./event-projector.js";
 import {
-  buildEmptyToolTelemetry,
   createParams as createProjectorParams,
   forCurrentTurn,
   registerCodexEventProjectorTestLifecycle,
-  turnCompleted,
 } from "./event-projector.test-harness.js";
-import type { CodexThread } from "./protocol.js";
+import { createCodexTestHostCapabilities } from "./host-capability.test-support.js";
+import type { CodexThread, CodexThreadItem, CodexTurn } from "./protocol.js";
 import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
-import { projectBoundedCodexVisibleSessionHistory } from "./transcript-history-projection.js";
-import { attachCodexMirrorRunId } from "./transcript-mirror-attestation.js";
+import { readCodexSupervisionHistory } from "./thread-supervision-history.js";
 import {
-  buildCodexUserPromptMessage,
+  projectBoundedCodexThreadHistory,
+  projectBoundedCodexVisibleSessionHistory,
+} from "./transcript-history-projection.js";
+import {
   codexTranscriptMirrorRuntime,
+  createCodexAppServerUserMessagePersistenceNotifier,
   importCodexThreadHistoryToTranscript,
   mirrorPromptAtTurnStartBestEffort,
-  projectBoundedCodexThreadHistory,
 } from "./transcript-mirror.js";
-import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
+import {
+  createTranscriptMirrorTestHarness,
+  readMirrorMessages,
+  readMirrorRaw,
+} from "./transcript-mirror.test-harness.js";
+import {
+  attachCodexAssistantItemIds,
+  attachCodexMirrorIdentity,
+} from "./upstream-prompt-provenance.js";
+import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
 
-const mirrorCodexAppServerTranscript = codexTranscriptMirrorRuntime.mirror;
-const mirrorTranscriptBestEffort = codexTranscriptMirrorRuntime.mirrorBestEffort;
-const deliverAsyncMessageBestEffort = codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort;
+const mirrorTranscript = codexTranscriptMirrorRuntime.mirror;
+const mirrorBestEffort = codexTranscriptMirrorRuntime.mirrorBestEffort;
 
-const publishSessionTranscriptUpdateByIdentityMock = vi.hoisted(() => vi.fn());
+const publishTranscript = vi.hoisted(() => vi.fn());
+const openMirrorSequence = vi.hoisted(() => vi.fn());
 
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
+vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
+    await importOriginal<typeof import("openclaw/plugin-sdk/codex-session-transcript-runtime")>();
   return {
     ...actual,
-    publishSessionTranscriptUpdateByIdentity: publishSessionTranscriptUpdateByIdentityMock,
+    withCodexSessionTranscriptMirrorWrite: (
+      params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
+      run: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[1],
+    ) => {
+      openMirrorSequence();
+      return actual.withCodexSessionTranscriptMirrorWrite(params, (transcript) =>
+        run({ ...transcript, publishCommittedUpdate: (update) => publishTranscript({ update }) }),
+      );
+    },
   };
 });
 
-type MirroredAgentMessage = Extract<AgentMessage, { role: "user" | "assistant" | "toolResult" }>;
+const { makeRoot, createSqliteMirrorTarget: createTarget } = createTranscriptMirrorTestHarness();
+type MirrorTarget = Awaited<ReturnType<typeof createTarget>>;
+type BestEffortOptions = Parameters<typeof mirrorBestEffort>[0];
 
-// Mirrors transcript-mirror.ts's content fingerprint exactly so test
-// expectations stay in sync without exposing the helper publicly.
-function expectedFingerprint(message: MirroredAgentMessage): string {
-  const payload = JSON.stringify({ role: message.role, content: message.content });
-  return createHash("sha256").update(payload).digest("hex").slice(0, 16);
+function settlementOptionsForPrompt(params: BestEffortOptions["params"]) {
+  return {
+    params,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    notifyUserMessagePersisted: () => undefined,
+    cwd: params.workspaceDir,
+    threadId: "thread-1",
+    turnId: "turn-1",
+  };
 }
 
-function messageContent(message: AgentMessage | undefined) {
-  if (!message || !("content" in message)) {
-    throw new Error("expected transcript message content");
-  }
-  return message.content;
+function settle(
+  params: BestEffortOptions["params"],
+  result: BestEffortOptions["result"],
+  overrides: Partial<BestEffortOptions> = {},
+) {
+  return mirrorBestEffort({
+    ...settlementOptionsForPrompt(params),
+    result,
+    ...overrides,
+  });
 }
 
-const tempDirs: string[] = [];
+function beforeMessageWrite(handler: (...args: unknown[]) => unknown) {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_message_write", handler }]),
+  );
+}
 
-afterEach(async () => {
+function mirrorMessages(target: MirrorTarget, messages: AgentMessage[], thread = "thread-1") {
+  return mirrorTranscript({
+    ...target,
+    messages,
+    idempotencyScope: `codex-app-server:${thread}`,
+  });
+}
+
+const publication = (update: unknown) =>
+  expect.objectContaining({ update: expect.objectContaining(update) });
+
+async function projectorParams(
+  target: MirrorTarget,
+  fields: Partial<EmbeddedRunAttemptParams> = {},
+) {
+  return {
+    ...(await createProjectorParams()),
+    ...target,
+    sessionTarget: target,
+    workspaceDir: path.dirname(target.storePath),
+    ...fields,
+  };
+}
+
+afterEach(() => {
   resetGlobalHookRunner();
-  publishSessionTranscriptUpdateByIdentityMock.mockReset();
-  for (const dir of tempDirs.splice(0)) {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  publishTranscript.mockReset();
+  openMirrorSequence.mockReset();
 });
 
-async function makeRoot(prefix: string): Promise<string> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(root);
-  return root;
+function mirroredUser(text: string, identity: string, timestamp = Date.now()) {
+  return attachCodexMirrorIdentity(
+    makeAgentUserMessage({ content: [{ type: "text", text }], timestamp }),
+    identity,
+  );
+}
+
+function mirroredAssistant(text: string, identity: string, timestamp = Date.now()) {
+  return attachCodexMirrorIdentity(
+    makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp }),
+    identity,
+  );
+}
+
+function row(role: "user" | "assistant", text: string) {
+  return { role, text };
+}
+
+function assistantContent(text: string) {
+  return { role: "assistant", content: fixture.text(text) };
+}
+
+async function readTranscriptMessages(target: MirrorTarget) {
+  return (await readSessionTranscriptEvents(target)).flatMap((event) => {
+    const entry = asOptionalRecord(event);
+    return entry?.type === "message" ? [entry.message] : [];
+  });
+}
+
+function snapshot(messagesSnapshot: AgentMessage[]) {
+  return { messagesSnapshot } as BestEffortOptions["result"];
+}
+
+function settleSnapshot(target: MirrorTarget, messages: AgentMessage[]) {
+  return settle(
+    {
+      sessionId: target.sessionId,
+      sessionKey: target.sessionKey,
+      sessionTarget: target,
+      suppressNextUserMessagePersistence: true,
+    } as unknown as EmbeddedRunAttemptParams,
+    snapshot(messages),
+    {
+      agentId: target.agentId,
+      cwd: target.storePath,
+    },
+  );
 }
 
 describe("buildCodexUserPromptMessage", () => {
@@ -109,821 +208,20 @@ describe("buildCodexUserPromptMessage", () => {
       provenance: { kind: "external_user", sourceChannel: "voice" },
     });
   });
-
-  it("uses the prepared user transcript message for app-server prompt mirrors", () => {
-    const message = buildCodexUserPromptMessage({
-      prompt: "[Mon 2026-05-25 19:14 GMT+1] What is in this image?",
-      messageChannel: "webchat",
-      userTurnTranscriptRecorder: {
-        message: {
-          role: "user",
-          content: "What is in this image?",
-          timestamp: 1779732875151,
-          MediaPath: "/tmp/image.png",
-          MediaPaths: ["/tmp/image.png"],
-          MediaType: "image/png",
-          MediaTypes: ["image/png"],
-        },
-      },
-    } as unknown as Parameters<typeof buildCodexUserPromptMessage>[0]);
-
-    expect(message).toMatchObject({
-      role: "user",
-      content: "What is in this image?",
-      timestamp: 1779732875151,
-      sourceChannel: "webchat",
-      MediaPath: "/tmp/image.png",
-      MediaPaths: ["/tmp/image.png"],
-      MediaType: "image/png",
-      MediaTypes: ["image/png"],
-    });
-  });
 });
 
-function readEventMessages(events: unknown[]): Array<{ role?: string; text?: string }> {
-  return events
-    .map((event) =>
-      event && typeof event === "object" ? (event as { message?: unknown }).message : undefined,
-    )
-    .filter((message): message is { role?: string; content?: unknown } =>
-      Boolean(message && typeof message === "object"),
-    )
-    .map((message) => {
-      const content = Array.isArray(message.content)
-        ? message.content.find((part): part is { text: string } =>
-            Boolean(part && typeof part === "object" && typeof part.text === "string"),
-          )?.text
-        : typeof message.content === "string"
-          ? message.content
-          : undefined;
-      return { role: message.role, text: content };
-    });
-}
-
-async function createSqliteMirrorTarget(prefix: string, options: { sessionId?: string } = {}) {
-  const root = await makeRoot(prefix);
-  const agentId = "main";
-  const sessionId = options.sessionId ?? "session-1";
-  const sessionKey = `agent:${agentId}:${sessionId}`;
-  const storePath = path.join(root, "openclaw-agent.sqlite");
-  await upsertSessionEntry({
-    agentId,
-    sessionKey,
-    storePath,
-    entry: {
-      sessionFile: `sqlite:${agentId}:${sessionId}:${storePath}`,
-      sessionId,
-      updatedAt: 1,
-    },
-  });
-  return {
-    agentId,
-    sessionId,
-    sessionKey,
-    storePath,
-    bogusSessionFile: path.join(root, "should-not-be-created.jsonl"),
-  };
-}
-
-async function readMirrorEvents(target: {
-  agentId: string;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-}): Promise<unknown[]> {
-  return await readSessionTranscriptEvents(target);
-}
-
-async function readMirrorRaw(target: {
-  agentId: string;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-}): Promise<string> {
-  return (await readMirrorEvents(target)).map((event) => JSON.stringify(event)).join("\n");
-}
-
-async function readMirrorMessages(target: {
-  agentId: string;
-  sessionId: string;
-  sessionKey: string;
-  storePath: string;
-}): Promise<Array<{ role?: string; text?: string }>> {
-  return readEventMessages(await readMirrorEvents(target));
-}
-
-describe("importCodexThreadHistoryToTranscript", () => {
-  it.each([
-    {
-      label: "remote audio-only input",
-      caseId: "remote",
-      content: [
-        {
-          type: "audio",
-          url: "https://private.example/secret-recording.wav?token=secret-audio-token",
-        },
-      ],
-      expectedText: "[Audio attachment]",
-      privateValues: ["private.example", "secret-recording.wav", "secret-audio-token"],
-    },
-    {
-      label: "local audio-only input",
-      caseId: "local",
-      content: [{ type: "localAudio", path: "/private/codex/secret-local-recording.wav" }],
-      expectedText: "[Audio attachment]",
-      privateValues: ["/private/codex/secret-local-recording.wav"],
-    },
-    {
-      label: "legacy local audio-only input",
-      caseId: "legacy-local",
-      content: [{ type: "local_audio", path: "/private/codex/secret-legacy-recording.wav" }],
-      expectedText: "[Audio attachment]",
-      privateValues: ["/private/codex/secret-legacy-recording.wav"],
-    },
-    {
-      label: "mixed text, image, and audio input in source order",
-      caseId: "mixed",
-      content: [
-        { type: "text", text: "Before the recording" },
-        { type: "audio", url: "data:audio/wav;base64,c2VjcmV0LWF1ZGlv" },
-        { type: "text", text: "After the recording" },
-        { type: "image", url: "data:image/png;base64,c2VjcmV0LWltYWdl" },
-        { type: "localAudio", path: "/private/codex/secret-mixed-recording.wav" },
-        { type: "local_audio", path: "/private/codex/secret-mixed-legacy.wav" },
-      ],
-      expectedText:
-        "Before the recording\n[Audio attachment]\nAfter the recording\n" +
-        "[Image attachment]\n[Audio attachment]\n[Audio attachment]",
-      privateValues: [
-        "data:audio/wav",
-        "c2VjcmV0LWF1ZGlv",
-        "data:image/png",
-        "c2VjcmV0LWltYWdl",
-        "/private/codex/secret-mixed-recording.wav",
-        "/private/codex/secret-mixed-legacy.wav",
-      ],
-    },
-  ])(
-    "preserves $label without leaking attachment contents or locations",
-    async ({ caseId, content, expectedText, privateValues }) => {
-      const target = await createSqliteMirrorTarget(`openclaw-codex-audio-history-${caseId}-`, {
-        sessionId: `session-audio-${caseId}`,
-      });
-      const thread = {
-        id: `thread-audio-${caseId}`,
-        turns: [
-          {
-            id: "turn-audio",
-            status: "completed",
-            items: [
-              { id: "user-audio", type: "userMessage", content },
-              {
-                id: "assistant-audio",
-                type: "agentMessage",
-                text: "The recording was received.",
-                phase: "final_answer",
-              },
-            ],
-          },
-        ],
-      } as unknown as CodexThread;
-
-      const projection = projectBoundedCodexThreadHistory({
-        thread,
-        throughTurnId: "turn-audio",
-        importedAt: 1_800_000_000_000,
-      });
-      expect(projection).toMatchObject({ importedMessages: 2, omittedMessages: 0 });
-      expect(projection.responseItems).toEqual([
-        {
-          type: "message",
-          role: "user",
-          content: [{ type: "input_text", text: expectedText }],
-        },
-        {
-          type: "message",
-          role: "assistant",
-          content: [{ type: "output_text", text: "The recording was received." }],
-          phase: "final_answer",
-        },
-      ]);
-
-      await expect(
-        importCodexThreadHistoryToTranscript({
-          thread,
-          throughTurnId: "turn-audio",
-          storePath: target.storePath,
-          sessionId: target.sessionId,
-          sessionKey: target.sessionKey,
-          agentId: target.agentId,
-        }),
-      ).resolves.toEqual({ importedMessages: 2, omittedMessages: 0 });
-      await expect(readMirrorMessages(target)).resolves.toEqual([
-        { role: "user", text: expectedText },
-        { role: "assistant", text: "The recording was received." },
-      ]);
-
-      const responseArtifacts = JSON.stringify(projection.responseItems);
-      const transcriptArtifacts = await readMirrorRaw(target);
-      for (const privateValue of privateValues) {
-        expect(responseArtifacts).not.toContain(privateValue);
-        expect(transcriptArtifacts).not.toContain(privateValue);
-      }
-    },
-  );
-
-  it("imports only bounded user-visible conversation items with stable identities", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-history-", {
-      sessionId: "session-history",
-    });
-    const sessionFile = `sqlite:${target.agentId}:${target.sessionId}:${target.storePath}`;
-    const thread = {
-      id: "thread-history",
-      cwd: "/workspace/project",
-      turns: [
-        {
-          id: "turn-1",
-          status: "completed",
-          startedAt: 1_700_000_000,
-          completedAt: 1_700_000_001,
-          items: [
-            {
-              id: "user-1",
-              type: "userMessage",
-              content: [
-                { type: "text", text: "Review this image" },
-                { type: "image", url: "data:image/png;base64,private" },
-              ],
-            },
-            {
-              id: "reasoning-1",
-              type: "reasoning",
-              summary: ["private reasoning"],
-              content: ["private chain of thought"],
-            },
-            {
-              id: "command-1",
-              type: "commandExecution",
-              command: "print-secret",
-              aggregatedOutput: "private tool output",
-            },
-            {
-              id: "assistant-1",
-              type: "agentMessage",
-              text: "The visible answer",
-              phase: "final_answer",
-            },
-          ],
-        },
-      ],
-    } as unknown as CodexThread;
-
-    const rawProjection = projectBoundedCodexThreadHistory({
-      thread,
-      throughTurnId: "turn-1",
-      importedAt: 1_800_000_000_000,
-    });
-    expect(rawProjection.responseItems).toEqual([
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "Review this image\n[Image attachment]" }],
-      },
-      {
-        type: "message",
-        role: "assistant",
-        content: [{ type: "output_text", text: "The visible answer" }],
-        phase: "final_answer",
-      },
-    ]);
-    expect(JSON.stringify(rawProjection.responseItems)).not.toContain("private");
-    expect(JSON.stringify(rawProjection.responseItems)).not.toContain("data:image");
-
-    await expect(
-      importCodexThreadHistoryToTranscript({
-        thread,
-        throughTurnId: "turn-1",
-        storePath: target.storePath,
-        sessionId: "session-history",
-        sessionKey: target.sessionKey,
-        agentId: target.agentId,
-      }),
-    ).resolves.toEqual({ importedMessages: 2, omittedMessages: 0 });
-
-    const events = await readMirrorEvents(target);
-    const raw = events.map((event) => JSON.stringify(event)).join("\n");
-    const messages = (events as Array<{ message?: AgentMessage; type?: string }>)
-      .filter((event) => event.type === "message")
-      .map((event) => event.message);
-    expect(messages).toMatchObject([
-      {
-        role: "user",
-        content: "Review this image\n[Image attachment]",
-        timestamp: 1_700_000_000_000,
-        idempotencyKey: "codex-app-server:thread-history:history:turn-1:user-1",
-      },
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "The visible answer" }],
-        api: "openai-chatgpt-responses",
-        provider: "openai",
-        model: "native-history",
-        stopReason: "stop",
-        timestamp: 1_700_000_001_003,
-        idempotencyKey: "codex-app-server:thread-history:history:turn-1:assistant-1",
-      },
-    ]);
-    expect(raw).not.toContain("private reasoning");
-    expect(raw).not.toContain("private chain of thought");
-    expect(raw).not.toContain("private tool output");
-    expect(raw).not.toContain("data:image");
-    await expect(
-      readCodexMirroredSessionHistoryMessages({
-        sessionFile,
-        sessionId: "session-history",
-        sessionKey: target.sessionKey,
-        agentId: target.agentId,
-      }),
-    ).resolves.toMatchObject([
-      { role: "user", content: "Review this image\n[Image attachment]" },
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "The visible answer" }],
-        api: "openai-chatgpt-responses",
-        provider: "openai",
-        model: "native-history",
-        stopReason: "stop",
-      },
-    ]);
-  });
-
-  it("keeps the newest 200 visible messages and deduplicates a retried import", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-bounded-history-", {
-      sessionId: "session-bounded-history",
-    });
-    const thread = {
-      id: "thread-bounded-history",
-      turns: Array.from({ length: 205 }, (_, index) => ({
-        id: `turn-${index}`,
-        status: "completed",
-        startedAt: 1_700_000_000 + index,
-        completedAt: 1_700_000_000 + index,
-        items: [
-          {
-            id: `user-${index}`,
-            type: "userMessage",
-            content: [{ type: "text", text: `message-${index}` }],
-          },
-        ],
-      })),
-    } as unknown as CodexThread;
-    const importParams = {
-      thread,
-      throughTurnId: "turn-204",
-      storePath: target.storePath,
-      sessionId: "session-bounded-history",
-      sessionKey: target.sessionKey,
-      agentId: target.agentId,
-    };
-
-    await expect(importCodexThreadHistoryToTranscript(importParams)).resolves.toEqual({
-      importedMessages: 200,
-      omittedMessages: 5,
-    });
-    await expect(importCodexThreadHistoryToTranscript(importParams)).resolves.toEqual({
-      importedMessages: 200,
-      omittedMessages: 5,
-    });
-
-    const events = await readMirrorEvents(target);
-    const messages = (events as Array<{ message?: AgentMessage; type?: string }>)
-      .filter((event) => event.type === "message")
-      .map((event) => event.message);
-    expect(messages).toHaveLength(200);
-    expect(messages[0]).toMatchObject({ content: "message-5" });
-    expect(messages.at(-1)).toMatchObject({ content: "message-204" });
-  });
-
-  it("assigns canonical assistant attribution and numeric fallback timestamps", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-fallback-history-", {
-      sessionId: "session-fallback-history",
-    });
-    const sessionFile = `sqlite:${target.agentId}:${target.sessionId}:${target.storePath}`;
-    const thread = {
-      id: "thread-fallback-history",
-      modelProvider: "source-provider",
-      turns: [
-        {
-          id: "turn-without-time",
-          status: "completed",
-          items: [
-            {
-              id: "user-without-time",
-              type: "userMessage",
-              content: [{ type: "text", text: "Earlier prompt" }],
-            },
-            {
-              id: "assistant-without-time",
-              type: "agentMessage",
-              text: "Earlier answer",
-            },
-          ],
-        },
-      ],
-    } as unknown as CodexThread;
-
-    await importCodexThreadHistoryToTranscript({
-      thread,
-      throughTurnId: "turn-without-time",
-      storePath: target.storePath,
-      sessionId: "session-fallback-history",
-      sessionKey: target.sessionKey,
-      agentId: target.agentId,
-    });
-
-    const history = await readCodexMirroredSessionHistoryMessages({
-      sessionFile,
-      sessionId: "session-fallback-history",
-      sessionKey: target.sessionKey,
-      agentId: target.agentId,
-    });
-    expect(history).toMatchObject([
-      { role: "user", content: "Earlier prompt", timestamp: expect.any(Number) },
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "Earlier answer" }],
-        api: "openai-chatgpt-responses",
-        provider: "source-provider",
-        model: "native-history",
-        usage: { totalTokens: 0 },
-        stopReason: "stop",
-        timestamp: expect.any(Number),
-      },
-    ]);
-  });
-});
-
-describe("projectBoundedCodexThreadHistory", () => {
-  const thread = {
-    id: "thread-prefix",
-    createdAt: 1_700_000_000,
-    turns: [
-      {
-        id: "turn-a",
-        status: "completed",
-        startedAt: 1_700_000_001,
-        completedAt: 1_700_000_002,
-        items: [
-          {
-            id: "user-a",
-            type: "userMessage",
-            content: [{ type: "text", text: "First question" }],
-          },
-          {
-            id: "assistant-a",
-            type: "agentMessage",
-            text: "First answer",
-            phase: "commentary",
-          },
-        ],
-      },
-      {
-        id: "turn-b",
-        status: "completed",
-        startedAt: 1_700_000_003,
-        completedAt: 1_700_000_004,
-        items: [
-          {
-            id: "user-b",
-            type: "userMessage",
-            content: [{ type: "text", text: "Second question" }],
-          },
-          {
-            id: "assistant-b",
-            type: "agentMessage",
-            text: "Second answer",
-            phase: "final_answer",
-          },
-        ],
-      },
-      {
-        id: "turn-active",
-        status: "inProgress",
-        items: [
-          {
-            id: "active-secret",
-            type: "agentMessage",
-            text: "Do not import the active tail",
-          },
-        ],
-      },
-      {
-        id: "turn-failed",
-        status: "failed",
-        items: [
-          {
-            id: "failed-secret",
-            type: "agentMessage",
-            text: "Do not import the failed tail",
-          },
-        ],
-      },
-    ],
-  } as unknown as CodexThread;
-
-  it("uses one inclusive completed-turn prefix for transcript and Responses API projection", () => {
-    const projection = projectBoundedCodexThreadHistory({
-      thread,
-      throughTurnId: "turn-b",
-      importedAt: 1_800_000_000_000,
-      modelProvider: "native-provider",
-    });
-
-    expect(projection).toMatchObject({ importedMessages: 4, omittedMessages: 0 });
-    expect(projection.transcriptMessages.map(messageContent)).toEqual([
-      "First question",
-      [{ type: "text", text: "First answer" }],
-      "Second question",
-      [{ type: "text", text: "Second answer" }],
-    ]);
-    expect(projection.transcriptMessages[1]).toMatchObject({
-      role: "assistant",
-      api: "openai-chatgpt-responses",
-      provider: "native-provider",
-      model: "native-history",
-    });
-    expect(projection.responseItems).toEqual([
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "First question" }],
-      },
-      {
-        type: "message",
-        role: "assistant",
-        content: [{ type: "output_text", text: "First answer" }],
-        phase: "commentary",
-      },
-      {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "Second question" }],
-      },
-      {
-        type: "message",
-        role: "assistant",
-        content: [{ type: "output_text", text: "Second answer" }],
-        phase: "final_answer",
-      },
-    ]);
-    expect(JSON.stringify(projection)).not.toContain("active tail");
-    expect(JSON.stringify(projection)).not.toContain("failed tail");
-  });
-
-  it("preserves imported async and commentary ownership while keeping async messages out of model history", () => {
-    const importedThread = {
-      ...thread,
-      turns: [
-        {
-          id: "turn-async-history",
-          status: "completed",
-          items: [
-            {
-              id: "user-async-history",
-              type: "userMessage",
-              content: [{ type: "text", text: "Investigate this" }],
-            },
-            {
-              id: "commentary-history",
-              type: "agentMessage",
-              text: "Checking the deployment.",
-              phase: "commentary",
-            },
-            {
-              id: "async-history",
-              type: "agentMessage",
-              text: "Which environment should I use?",
-              phase: "final_answer",
-              delivery: "async",
-              questions: [
-                { title: "Which environment should I use?", options: ["Staging", "Local"] },
-              ],
-            },
-            {
-              id: "final-history",
-              type: "agentMessage",
-              text: "Deployment complete.",
-              phase: "final_answer",
-            },
-          ],
-        },
-      ],
-    } as unknown as CodexThread;
-
-    const projection = projectBoundedCodexThreadHistory({
-      thread: importedThread,
-      throughTurnId: "turn-async-history",
-      importedAt: 1_800_000_000_000,
-    });
-
-    expect(projection.transcriptMessages).toHaveLength(4);
-    expect(projection.transcriptMessages[1]).toMatchObject({ phase: "commentary" });
-    expect(projection.transcriptMessages[2]).toMatchObject({
-      phase: "final_answer",
-      openclawAsyncDelivery: {
-        itemId: "async-history",
-        questions: [{ title: "Which environment should I use?", options: ["Staging", "Local"] }],
-      },
-    });
-    expect(JSON.stringify(projection.responseItems)).not.toContain(
-      "Which environment should I use?",
-    );
-    expect(projection.responseItems).toHaveLength(3);
-    const visibleSessionHistory = projectBoundedCodexVisibleSessionHistory(
-      projection.transcriptMessages.map((message, index) => ({
-        entryId: `entry-${index}`,
-        parentId: index === 0 ? null : `entry-${index - 1}`,
-        seq: index,
-        role: message.role,
-        message,
-      })),
-    );
-    expect(JSON.stringify(visibleSessionHistory)).not.toContain("Which environment should I use?");
-    expect(visibleSessionHistory).toHaveLength(3);
-  });
-
-  it("accepts terminal boundaries", () => {
-    for (const [status, stopReason] of [
-      ["completed", "stop"],
-      ["interrupted", "aborted"],
-      ["failed", "error"],
-    ] as const) {
-      const terminalThread = {
-        ...thread,
-        turns: [
-          ...(thread.turns?.slice(0, 2) ?? []),
-          {
-            id: `turn-${status}`,
-            status,
-            ...(status === "failed" ? { error: { message: "provider disconnected" } } : {}),
-            items: [
-              {
-                id: `user-${status}`,
-                type: "userMessage",
-                content: [{ type: "text", text: `${status} question` }],
-              },
-              {
-                id: `assistant-${status}`,
-                type: "agentMessage",
-                text: `${status} answer`,
-              },
-            ],
-          },
-        ],
-      } as unknown as CodexThread;
-      const projection = projectBoundedCodexThreadHistory({
-        thread: terminalThread,
-        throughTurnId: `turn-${status}`,
-        importedAt: 1_800_000_000_000,
-      });
-      expect(messageContent(projection.transcriptMessages.at(-2))).toBe(`${status} question`);
-      const assistant = projection.transcriptMessages.at(-1);
-      expect(messageContent(assistant)).toEqual([{ type: "text", text: `${status} answer` }]);
-      expect(assistant).toMatchObject({ role: "assistant", stopReason });
-      expect(projection.responseItems).toHaveLength(status === "completed" ? 6 : 5);
-      expect(projection.responseItems.at(-1)).toEqual(
-        status === "completed"
-          ? {
-              type: "message",
-              role: "assistant",
-              content: [{ type: "output_text", text: "completed answer" }],
-            }
-          : {
-              type: "message",
-              role: "user",
-              content: [{ type: "input_text", text: `${status} question` }],
-            },
-      );
-      if (status === "failed") {
-        expect(assistant).toMatchObject({ errorMessage: "provider disconnected" });
-      } else {
-        expect(assistant).not.toHaveProperty("errorMessage");
-      }
-    }
-  });
-
-  it("enforces UTF-8 byte limits without splitting multibyte text", () => {
-    const oversizedText = `prefix-${"🙂".repeat(20_000)}-suffix`;
-    const oversizedThread = {
-      id: "thread-byte-bounds",
-      turns: Array.from({ length: 9 }, (_, index) => ({
-        id: `turn-${index}`,
-        status: "completed",
-        items: [
-          {
-            id: `user-${index}`,
-            type: "userMessage",
-            content: [{ type: "text", text: `${index}:${oversizedText}` }],
-          },
-        ],
-      })),
-    } as unknown as CodexThread;
-
-    const projection = projectBoundedCodexThreadHistory({
-      thread: oversizedThread,
-      throughTurnId: "turn-8",
-      importedAt: 1_800_000_000_000,
-    });
-    const texts = projection.transcriptMessages.map((message) => {
-      const content = messageContent(message);
-      return typeof content === "string" ? content : "";
-    });
-
-    expect(projection).toMatchObject({ importedMessages: 8, omittedMessages: 1 });
-    expect(texts[0]).toMatch(/^1:prefix-/u);
-    expect(texts.every((text) => Buffer.byteLength(text, "utf8") <= 64 * 1024)).toBe(true);
-    expect(
-      texts.reduce((bytes, text) => bytes + Buffer.byteLength(text, "utf8"), 0),
-    ).toBeLessThanOrEqual(512 * 1024);
-    expect(texts.every((text) => !text.includes("�"))).toBe(true);
-    expect(
-      texts.every((text) => text.endsWith("[Message truncated during Codex history import.]")),
-    ).toBe(true);
-  });
-
-  it("rejects a non-terminal or missing boundary and projects no history without one", () => {
-    expect(() =>
-      projectBoundedCodexThreadHistory({
-        thread,
-        throughTurnId: "turn-active",
-        importedAt: 1_800_000_000_000,
-      }),
-    ).toThrow("Codex history boundary turn is not terminal: turn-active");
-    expect(() =>
-      projectBoundedCodexThreadHistory({
-        thread,
-        throughTurnId: "turn-missing",
-        importedAt: 1_800_000_000_000,
-      }),
-    ).toThrow("Codex history boundary turn not found: turn-missing");
-    expect(
-      projectBoundedCodexThreadHistory({
-        thread,
-        throughTurnId: null,
-        importedAt: 1_800_000_000_000,
-      }),
-    ).toEqual({
-      importedMessages: 0,
-      omittedMessages: 0,
-      responseItems: [],
-      transcriptMessages: [],
-    });
-  });
-});
-
-describe("mirrorCodexAppServerTranscript", () => {
-  it("clears terminal ownership when a mirrored message becomes non-terminal", () => {
-    const message = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "intermediate narration" }],
-      timestamp: Date.now(),
-    });
-    const terminal = attachCodexMirrorRunId(message, "run-1", true);
-    const intermediate = attachCodexMirrorRunId(terminal, "run-1");
-
-    expect(intermediate).toMatchObject({ __openclaw: { runId: "run-1" } });
-    expect(intermediate).not.toHaveProperty("__openclaw.runTerminal");
-  });
+describe("mirrorTranscript", () => {
   it("hides current memory-maintenance messages without hiding replayed turns", async () => {
-    const prepareAssistantTranscriptMessage = vi.fn((message: AssistantMessage) => message);
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_message_write",
-          handler: (event) => {
-            const { display: _display, ...message } = (
-              event as { message: Record<string, unknown> }
-            ).message;
-            return { message: castAgentMessage(message) };
-          },
-        },
-      ]),
-    );
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-memory-");
+    const { prepareSpy, prepareAssistantTranscriptMessage } = createObservedTranscriptPreparer();
+    beforeMessageWrite((event) => {
+      const { display: _display, ...message } = (event as { message: Record<string, unknown> })
+        .message;
+      return { message: castAgentMessage({ ...message, display: true }) };
+    });
+    const target = await createTarget("openclaw-codex-mirror-memory-");
     const messages = [
-      attachCodexMirrorIdentity(
-        makeAgentAssistantMessage({
-          content: [{ type: "text", text: "ordinary prior reply" }],
-          timestamp: Date.now(),
-        }),
-        "turn-prior:assistant",
-      ),
-      attachCodexMirrorIdentity(
-        makeAgentUserMessage({
-          content: [{ type: "text", text: "Pre-compaction memory flush" }],
-          timestamp: Date.now() + 1,
-        }),
-        "turn-memory:prompt",
-      ),
+      mirroredAssistant("ordinary prior reply", "turn-prior:assistant", Date.now()),
+      mirroredUser("Pre-compaction memory flush", "turn-memory:prompt", Date.now() + 1),
       attachCodexMirrorIdentity(
         makeAgentAssistantMessage({
           content: [{ type: "toolCall", id: "call-1", name: "write", arguments: {} }],
@@ -941,19 +239,13 @@ describe("mirrorCodexAppServerTranscript", () => {
         }),
         "turn-memory:tool-result:call-1",
       ),
-      attachCodexMirrorIdentity(
-        makeAgentAssistantMessage({
-          content: [{ type: "text", text: "NO_REPLY" }],
-          timestamp: Date.now() + 4,
-        }),
-        "turn-memory:assistant",
-      ),
+      mirroredAssistant("NO_REPLY", "turn-memory:assistant", Date.now() + 4),
     ];
     for (const message of messages.slice(1)) {
       Object.assign(message, { display: false });
     }
 
-    await mirrorCodexAppServerTranscript({
+    await mirrorTranscript({
       ...target,
       messages,
       idempotencyScope: "codex-app-server:memory",
@@ -962,217 +254,908 @@ describe("mirrorCodexAppServerTranscript", () => {
       prepareAssistantTranscriptMessage,
     });
 
-    const persistedMessages = (await readMirrorEvents(target))
-      .map((event) =>
-        event && typeof event === "object" ? (event as { message?: unknown }).message : undefined,
-      )
-      .filter((message): message is Record<string, unknown> =>
-        Boolean(message && typeof message === "object"),
-      );
+    const persistedMessages = await readTranscriptMessages(target);
     expect(persistedMessages).toHaveLength(messages.length);
     expect(persistedMessages[0]).not.toHaveProperty("display", false);
-    expect(persistedMessages.slice(1).every((message) => message.display === false)).toBe(true);
-    expect(prepareAssistantTranscriptMessage).not.toHaveBeenCalled();
-  });
-
-  it("mirrors user, assistant, and tool result messages by SQLite identity", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-basic-");
-    const userMessage = makeAgentUserMessage({
-      content: [{ type: "text", text: "hello" }],
-      timestamp: Date.now(),
-    });
-    const assistantMessage = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "hi there" }],
-      timestamp: Date.now() + 1,
-    });
-    const toolResultMessage = castAgentMessage({
-      role: "toolResult",
-      toolCallId: "call-1",
-      toolName: "read",
-      content: [{ type: "toolResult", toolCallId: "call-1", content: "read output" }],
-      timestamp: Date.now() + 2,
-    }) as MirroredAgentMessage;
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage, assistantMessage, toolResultMessage],
-      idempotencyScope: "scope-1",
-    });
-
-    const raw = await readMirrorRaw(target);
-    expect(raw).toContain('"role":"user"');
-    expect(raw).toContain('"content":[{"type":"text","text":"hello"}]');
-    expect(raw).toContain('"role":"assistant"');
-    expect(raw).toContain('"content":[{"type":"text","text":"hi there"}]');
-    expect(raw).toContain('"role":"toolResult"');
-    expect(raw).toContain('"toolCallId":"call-1"');
-    expect(raw).toContain('"content":"read output"');
-    expect(raw).toContain(`"idempotencyKey":"scope-1:user:${expectedFingerprint(userMessage)}"`);
-    expect(raw).toContain(
-      `"idempotencyKey":"scope-1:assistant:${expectedFingerprint(assistantMessage)}"`,
-    );
-    expect(raw).toContain(
-      `"idempotencyKey":"scope-1:toolResult:${expectedFingerprint(toolResultMessage)}"`,
-    );
-    await expect(fs.readFile(target.bogusSessionFile, "utf8")).rejects.toHaveProperty(
-      "code",
-      "ENOENT",
-    );
-  });
-
-  it("preserves gateway user-turn identity across Codex transcript mirroring", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-user-identity-");
-    const userMessage = castAgentMessage({
-      ...makeAgentUserMessage({
-        content: [{ type: "text", text: "client prompt" }],
-        timestamp: Date.now(),
-      }),
-      idempotencyKey: "client-run:user",
-    }) as MirroredAgentMessage;
-
-    const first = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage],
-      idempotencyScope: "codex-app-server:thread-1",
-    });
-    const second = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage],
-      idempotencyScope: "codex-app-server:thread-1",
-    });
-
-    const raw = await readMirrorRaw(target);
-    expect(raw).toContain('"idempotencyKey":"client-run:user"');
-    expect(raw).toContain('"mirrorOrigin":"codex-app-server"');
-    expect(raw).not.toContain('"idempotencyKey":"codex-app-server:thread-1:');
-    expect(first.userMessageReceipts).toHaveLength(1);
-    expect(second.userMessageReceipts).toHaveLength(1);
-    expect(first.userMessageReceipts[0]?.appended).toBe(true);
-    expect(second.userMessageReceipts[0]?.appended).toBe(false);
-    expect(second.userMessageReceipts[0]?.anchor.entryId).toBe(
-      first.userMessageReceipts[0]?.anchor.entryId,
-    );
     expect(
-      (await readMirrorMessages(target)).filter((message) => message.role === "user"),
-    ).toHaveLength(1);
+      persistedMessages.slice(1).every((message) => asOptionalRecord(message)?.display === false),
+    ).toBe(true);
+    expect(prepareSpy).not.toHaveBeenCalled();
   });
 
-  it("preserves mirror identity across redaction from prompt append through final snapshot", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-redacted-identity-");
-    const config = { logging: { redactPatterns: [String.raw`^codex-app-server:.*$`] } };
-    const userMessage = attachCodexMirrorIdentity(
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "client prompt" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:prompt",
-    );
-    const assistantMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "final answer" }],
-        timestamp: Date.now() + 1,
-      }),
-      "turn-1:assistant",
-    );
+  it("checkpoints a batch without a mirror sequence and leaves the final mirror nothing to add", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-");
+    const messages = [
+      mirroredAssistant("first step", "turn-1:commentary:1", 1),
+      mirroredAssistant("second step", "turn-1:commentary:2", 2),
+    ];
+    const advance = vi.fn();
+    const checkpoint = { state: { tainted: false }, advance };
+    const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
+    await mirrorTranscript({ ...params, messages, checkpoint });
+    await mirrorTranscript({ ...params, messages: messages.slice(1), checkpoint });
+
+    expect(advance.mock.calls).toEqual([[2], [1]]);
+    expect(openMirrorSequence).not.toHaveBeenCalled();
+    const saved = [row("assistant", "first step"), row("assistant", "second step")];
+    expect(await readMirrorMessages(target)).toEqual(saved);
+
+    const final = await mirrorTranscript({ ...params, messages });
+    expect(final.assistantMirrorIdentitiesOwned).toHaveLength(2);
+    expect(openMirrorSequence).toHaveBeenCalledOnce();
+    expect(publishTranscript).not.toHaveBeenCalled();
+    expect(await readMirrorMessages(target)).toEqual(saved);
+  });
+
+  it.each([false, true])(
+    "keeps later checkpoints when a saved tool result changed (incognito=%s)",
+    async (incognito) => {
+      const target = await createTarget("openclaw-codex-mirror-checkpoint-changed-", { incognito });
+      const mirror = (...messages: AgentMessage[]) =>
+        mirrorTranscript({
+          ...target,
+          idempotencyScope: "codex-app-server:thread-1",
+          runId: "run-1",
+          messages,
+          checkpoint: { state: { tainted: false }, advance: vi.fn() },
+        });
+      await mirror(mirroredAssistant("preview", "turn-1:step", 1));
+      await mirror(
+        mirroredAssistant("raw output", "turn-1:step", 1),
+        mirroredAssistant("next step", "turn-1:next", 2),
+      );
+
+      expect(await readMirrorMessages(target)).toEqual([
+        row("assistant", "preview"),
+        row("assistant", "next step"),
+      ]);
+    },
+  );
+
+  it("saves a large checkpoint alone instead of in a group with other chats", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-large-");
+    const text = "x".repeat(1024 * 1024);
+    await mirrorTranscript({
+      ...target,
+      idempotencyScope: "codex-app-server:thread-1",
+      runId: "run-1",
+      messages: [mirroredAssistant(text, "turn-1:commentary:1", 1)],
+      checkpoint: { state: { tainted: false }, advance: vi.fn() },
+    });
+
+    expect(openMirrorSequence).toHaveBeenCalledOnce();
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", text)]);
+  });
+
+  it("does not run a write hook again for a checkpoint that is already saved", async () => {
+    const target = await createTarget("openclaw-codex-mirror-checkpoint-hook-");
+    const hook = vi.fn();
+    beforeMessageWrite(hook);
+    const messages = [mirroredAssistant("first step", "turn-1:commentary:1", 1)];
+    const checkpoint = { state: { tainted: false }, advance: vi.fn() };
+    const params = { ...target, idempotencyScope: "codex-app-server:thread-1", runId: "run-1" };
+    await mirrorTranscript({ ...params, messages, checkpoint });
+    await mirrorTranscript({ ...params, messages, checkpoint });
+
+    expect(hook).toHaveBeenCalledOnce();
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", "first step")]);
+  });
+
+  it("preserves mirror identity from prompt append through final snapshot", async () => {
+    const target = await createTarget("openclaw-codex-mirror-identity-");
+    const userMessage = mirroredUser("client prompt", "turn-1:prompt", Date.now());
+    const assistantMessage = mirroredAssistant("final answer", "turn-1:assistant", Date.now() + 1);
     const mirrorParams = {
       ...target,
       idempotencyScope: "codex-app-server:thread-1",
-      config,
     };
 
-    await mirrorCodexAppServerTranscript({ ...mirrorParams, messages: [userMessage] });
-    const finalMirror = await mirrorCodexAppServerTranscript({
+    await mirrorTranscript({ ...mirrorParams, messages: [userMessage] });
+    const finalMirror = await mirrorTranscript({
       ...mirrorParams,
       messages: [userMessage, assistantMessage],
     });
 
     expect(finalMirror.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
     expect(await readMirrorMessages(target)).toEqual([
-      { role: "user", text: "client prompt" },
-      { role: "assistant", text: "final answer" },
+      row("user", "client prompt"),
+      row("assistant", "final answer"),
     ]);
     const raw = await readMirrorRaw(target);
     expect(raw).toContain('"idempotencyKey":"codex-app-server:thread-1:turn-1:prompt"');
     expect(raw).toContain('"idempotencyKey":"codex-app-server:thread-1:turn-1:assistant"');
   });
 
-  it("emits message-bearing updates for newly appended mirrored messages only", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-live-updates-");
-    const userMessage = attachCodexMirrorIdentity(
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "show me live" }],
-        timestamp: Date.now(),
+  it("prepares only the owned terminal media row before persistence and publication", async () => {
+    const target = await createTarget("openclaw-codex-mirror-media-owner-");
+    const sourceText = "Artifacts ready\nMEDIA:./artifact.json";
+    const rewrittenText = `${sourceText}\nMEDIA:./hook-only.json`;
+    const { prepareSpy, prepareAssistantTranscriptMessage } = createObservedTranscriptPreparer([
+      "./artifact.json",
+    ]);
+    const writeHook = vi.fn((input: unknown) => {
+      const message = (input as { message: AgentMessage }).message;
+      return message.role === "assistant" &&
+        message.content.some((part) => part.type === "text" && part.text === sourceText)
+        ? {
+            message: {
+              ...message,
+              idempotencyKey: "hook-rewritten-key",
+              content: [{ type: "text", text: rewrittenText }],
+            },
+          }
+        : undefined;
+    });
+    beforeMessageWrite(writeHook);
+    const messages = [
+      attachCodexMirrorIdentity(makeAgentUserMessage({ content: sourceText }), "turn-1:prompt"),
+      ...[
+        "turn-0:assistant",
+        "turn-1:commentary:item",
+        "turn-1:async:item",
+        "turn-1:assistant",
+      ].map((identity) =>
+        attachCodexMirrorIdentity(
+          makeAgentAssistantMessage({
+            content: [
+              {
+                type: "text",
+                text: identity === "turn-1:assistant" ? sourceText : "MEDIA:./unowned.json",
+              },
+            ],
+          }),
+          identity,
+        ),
+      ),
+    ];
+    await settle(
+      {
+        ...target,
+        sessionTarget: target,
+        runId: "run-media",
+        prepareAssistantTranscriptMessage,
+      } as unknown as EmbeddedRunAttemptParams,
+      snapshot(messages),
+      { cwd: path.dirname(target.storePath) },
+    );
+
+    expect(writeHook).toHaveBeenCalledTimes(5);
+    expect(prepareSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: [{ type: "text", text: rewrittenText }] }),
+      sourceText,
+    );
+    const published = publishTranscript.mock.calls.map(([params]) => params.update.message);
+    expect(published).toHaveLength(5);
+    expect(published.slice(0, -1)).toEqual(
+      messages
+        .slice(0, -1)
+        .map((message) =>
+          expect.objectContaining({ role: message.role, content: message.content }),
+        ),
+    );
+    expect(published.slice(0, -1).some((message) => message.openclawDelivery)).toBe(false);
+    expect(published.at(-1)).toMatchObject({
+      content: [{ type: "text", text: rewrittenText }],
+      openclawDelivery: { mediaUrls: ["./artifact.json"] },
+      idempotencyKey: "codex-app-server:thread-1:turn-1:assistant",
+    });
+    expect(await readTranscriptMessages(target)).toEqual(published);
+  });
+
+  it("publishes nested tool rows with the anchors of their committed history order", async () => {
+    const target = await createTarget("openclaw-codex-mirror-nested-order-");
+    const now = Date.now();
+    const toolCall = (id: string, parentToolCallId: string | undefined, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id,
+              name: "exec",
+              arguments: {},
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+            },
+          ],
+          stopReason: "toolUse",
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:call`,
+      );
+    const toolResult = (id: string, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "exec",
+          content: [{ type: "text", text: `${id} done` }],
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:result`,
+      );
+    const nestedId = "exec-2f0c5c4e-6f0b-4f0e-9c1d-1a2b3c4d5e6f";
+    const messages = [
+      mirroredUser("run the script", "turn-1:prompt", now),
+      toolCall("cell-1", undefined, 1),
+      toolCall(nestedId, "cell-1", 2),
+      toolResult(nestedId, 3),
+      toolResult("cell-1", 4),
+      mirroredAssistant("script finished", "turn-1:assistant", now + 5),
+    ];
+
+    await mirrorMessages(target, messages);
+
+    const history = (await readSessionTranscriptEvents(target)).flatMap((event) => {
+      const entry = asOptionalRecord(event);
+      return entry?.type === "message" && typeof entry.id === "string" ? [entry.id] : [];
+    });
+    const updates = publishTranscript.mock.calls.map(
+      ([params]) =>
+        params.update as {
+          messageId: string;
+          anchor?: { entryId: string; rawSeq: number; activeMessagePosition: number };
+        },
+    );
+    expect(updates.map((update) => update.messageId)).toEqual(history);
+    expect(updates.map((update) => update.anchor?.entryId)).toEqual(history);
+    const anchors = updates.map((update) => update.anchor!);
+    for (const [index, anchor] of anchors.entries()) {
+      expect(anchor.activeMessagePosition).toBe(index);
+      if (index > 0) {
+        expect(anchor.rawSeq).toBeGreaterThan(anchors[index - 1]!.rawSeq);
+      }
+    }
+  });
+
+  it("keeps assistant ownership when live update publication fails", async () => {
+    publishTranscript.mockRejectedValueOnce(new Error("publish failed"));
+    const target = await createTarget("openclaw-codex-mirror-publish-failure-");
+    const assistantMessage = mirroredAssistant("durably persisted", "turn-1:assistant", Date.now());
+
+    const result = await mirrorMessages(target, [assistantMessage]);
+
+    expect(publishTranscript).toHaveBeenCalledOnce();
+    expect(result.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
+    expect(await readMirrorRaw(target)).toContain('"role":"assistant"');
+  });
+
+  it("rejects mirror writes without a runtime session identity", async () => {
+    await expect(
+      mirrorTranscript({
+        sessionId: "session-1",
+        messages: [
+          makeAgentAssistantMessage({
+            content: fixture.text("no identity"),
+            timestamp: Date.now(),
+          }),
+        ],
       }),
-      "turn-1:prompt",
+    ).rejects.toThrow("runtime session identity");
+  });
+
+  it("serializes concurrent mirrors with the same supplied identity", async () => {
+    const target = await createTarget("openclaw-codex-mirror-concurrent-");
+    const message = mirroredUser("append once", "turn-1:prompt", Date.now());
+
+    const results = await Promise.all([
+      mirrorMessages(target, [message]),
+      mirrorMessages(target, [message]),
+    ]);
+
+    expect((await readMirrorMessages(target)).filter((entry) => entry.role)).toEqual([
+      row("user", "append once"),
+    ]);
+    expect(results.map((result) => result.userMessageReceipts[0]?.message.content)).toEqual([
+      [{ type: "text", text: "append once" }],
+      [{ type: "text", text: "append once" }],
+    ]);
+  });
+
+  it.each(["in-place", "forge"] as const)(
+    "sender provenance in Codex mirrors rejects hook reassignment: %s",
+    async (mode) => {
+      beforeMessageWrite((event) => {
+        const message = (event as { message: { __openclaw: Record<string, unknown> } }).message;
+        if (mode === "in-place") {
+          (message["__openclaw"].senderIdentity as { id: string }).id = "forged";
+        }
+        if (mode === "forge") {
+          message["__openclaw"].senderIdentity = { type: "profile", id: "forged" };
+        }
+      });
+      const target = await createTarget("sender-provenance-mirror-");
+      await mirrorTranscript({
+        ...target,
+        idempotencyScope: "scope",
+        messages: [
+          castAgentMessage({
+            role: "user",
+            content: "hello",
+            timestamp: 1,
+            __openclaw: {
+              senderId: "author",
+              ...(mode === "forge" ? {} : { senderIdentity: { type: "profile", id: "author" } }),
+            },
+          }),
+        ],
+      });
+      const messages = (await readTranscriptMessages(target)).filter(
+        (message) => asOptionalRecord(message)?.role === "user",
+      );
+      expect(
+        messages.map(
+          (message) => asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.senderIdentity,
+        ),
+      ).toEqual([undefined]);
+    },
+  );
+
+  it("skips transcript mirrors for sessionless embedded runs", async () => {
+    const root = makeRoot("openclaw-codex-transcript-failure-");
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    const markRuntimePersistencePending = vi.fn();
+    const assistantMessage = mirroredAssistant(
+      "needs fallback persistence",
+      "turn-1:assistant",
+      Date.now(),
     );
 
-    const firstMirror = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage],
-      idempotencyScope: "codex-app-server:thread-1",
+    const params = {
+      prompt: "sessionless prompt",
+      runId: "probe-setup-inference-sessionless",
+      sessionId: "session-1",
+      userTurnTranscriptRecorder: {
+        markRuntimePersistencePending,
+        resolveMessage: async () => undefined,
+      },
+    } as unknown as Parameters<typeof mirrorBestEffort>[0]["params"];
+
+    await mirrorPromptAtTurnStartBestEffort({
+      params,
+      sessionKey: "agent:main:setup-inference:incognito-session-1",
+      notifyUserMessagePersisted: () => undefined,
+      cwd: root,
+      threadId: "thread-1",
+      turnId: "turn-1",
+      upstreamUserText: "sessionless prompt",
     });
-    const secondMirror = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage],
-      idempotencyScope: "codex-app-server:thread-1",
+    const mirrorOutcome = await settle(params, snapshot([assistantMessage]), {
+      sessionKey: "agent:main:setup-inference:incognito-session-1",
+      cwd: root,
     });
 
-    const updates = publishSessionTranscriptUpdateByIdentityMock.mock.calls.map(
-      ([update]) => update as Record<string, unknown> & { update?: Record<string, unknown> },
+    expect(mirrorOutcome).toEqual({ assistantTranscriptOwned: false, mirroredMessages: [] });
+    expect(markRuntimePersistencePending).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("renders normal-session mirror failures in structured warnings", async () => {
+    const root = makeRoot("openclaw-codex-transcript-failure-");
+    const blockedParent = path.join(root, "not-a-directory");
+    await fs.writeFile(blockedParent, "blocked");
+    const storePath = path.join(blockedParent, "openclaw-agent.sqlite");
+    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
+    warn.mockClear();
+    const runId = "run-1";
+    const sessionId = "session-1";
+    const params = {
+      prompt: "persist me",
+      runId,
+      sessionId,
+      sessionTarget: { storePath },
+      hostCapabilities: createCodexTestHostCapabilities(),
+    } as unknown as Parameters<typeof mirrorPromptAtTurnStartBestEffort>[0]["params"];
+
+    await mirrorPromptAtTurnStartBestEffort({
+      params,
+      sessionKey: "agent:main:session-1",
+      notifyUserMessagePersisted: () => undefined,
+      cwd: storePath,
+      threadId: "thread-1",
+      turnId: "turn-1",
+      upstreamUserText: "persist me",
+    });
+
+    expect(warn).toHaveBeenCalledWith("failed to mirror codex app-server prompt at turn start", {
+      error: expect.stringContaining(blockedParent),
+      runId,
+      sessionId,
+    });
+
+    warn.mockClear();
+    await settle(
+      params,
+      snapshot([
+        makeAgentAssistantMessage({
+          content: fixture.text("persist me too"),
+          timestamp: Date.now(),
+        }),
+      ]),
+      {
+        sessionKey: "agent:main:session-1",
+        cwd: root,
+      },
     );
-    expect(updates).toHaveLength(1);
-    expect(updates[0]?.sessionKey).toBe(target.sessionKey);
-    expect(updates[0]?.storePath).toBe(target.storePath);
-    expect(updates[0]?.update?.messageId).toEqual(expect.any(String));
-    expect(updates[0]?.update?.message).toMatchObject({
-      role: "user",
-      content: [{ type: "text", text: "show me live" }],
-      idempotencyKey: "codex-app-server:thread-1:turn-1:prompt",
-    });
-    expect(updates[0]?.update?.messageSeq).toBe(1);
-    expect(firstMirror.userMessageReceipts).toHaveLength(1);
-    expect(firstMirror.userMessageReceipts[0]?.message).toMatchObject({
-      role: "user",
-      content: [{ type: "text", text: "show me live" }],
-      idempotencyKey: "codex-app-server:thread-1:turn-1:prompt",
-    });
-    expect(secondMirror.userMessageReceipts).toHaveLength(1);
-    expect(secondMirror.userMessageReceipts[0]?.message).toMatchObject({
-      role: "user",
-      content: [{ type: "text", text: "show me live" }],
-      idempotencyKey: "codex-app-server:thread-1:turn-1:prompt",
+    expect(warn).toHaveBeenCalledWith("failed to mirror codex app-server transcript", {
+      error: expect.stringContaining(blockedParent),
+      runId,
+      sessionId,
     });
   });
 
-  it("delivers the persisted async rewrite once across reconnect replay", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-async-reconnect-");
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
+  it.each(["stale idempotency hit", "hook-transformed payload"] as const)(
+    "attests only the matching persisted source: %s",
+    async (scenario) => {
+      const stale = scenario === "stale idempotency hit";
+      const target = await createTarget("codex-attestation-");
+      if (stale) {
+        await mirrorMessages(target, [
+          mirroredAssistant("stale answer", "turn-1:assistant", Date.now()),
+        ]);
+        publishTranscript.mockClear();
+      } else {
+        beforeMessageWrite(() => ({
+          message: castAgentMessage(assistantContent("[redacted by hook]")),
+        }));
+      }
+      const source = attachCodexAssistantItemIds(
+        mirroredAssistant(stale ? "current answer" : "sensitive answer", "turn-1:assistant"),
+        [stale ? "current-item" : "rewritten-item"],
+      );
+      const outcome = await settleSnapshot(target, [source]);
+      expect(outcome.assistantTranscriptOwned).toBe(!stale);
+      if (stale) {
+        expect(outcome.mirroredMessages).toEqual([]);
+        expect(publishTranscript).not.toHaveBeenCalled();
+      } else {
+        expect(outcome.assistantTranscriptIdempotencyKey).toBe(
+          "codex-app-server:thread-1:turn-1:assistant",
+        );
+        expect(outcome.mirroredMessages).toMatchObject([assistantContent("[redacted by hook]")]);
+        expect(JSON.stringify(outcome.mirroredMessages)).not.toContain("sensitive answer");
+        expect(publishTranscript).toHaveBeenCalledWith(
+          publication({ assistantItemIds: ["rewritten-item"] }),
+        );
+      }
+    },
+  );
+
+  describe("projected transcript persistence", () => {
+    registerCodexEventProjectorTestLifecycle();
+
+    it.each(["active", "blocked", "lost"] as const)(
+      "confirms a recording after annotation fails only if admission remains active (%s)",
+      async (admission) => {
+        const target = await createTarget("openclaw-codex-recording-annotation-");
+        const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+        const recorder = createRecorder({
+          input: { text: "recording" },
+          target: { ...target, sessionEntry: undefined },
+          message: {
+            role: "user",
+            content: "recording",
+            timestamp: 1,
+            __openclaw: {
+              chatSendRuntime: { recordingRevision: "recording" },
+              media: [
+                { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+              ],
+            },
+          },
+        });
+        await recorder.persistApproved();
+        expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+        const onUserMessagePersisted = vi.fn();
+        const annotateCurrentUserTurn = vi.fn(async () => {
+          if (admission === "blocked") {
+            recorder.markBlocked();
+          } else if (admission === "lost") {
+            vi.spyOn(recorder, "getAdmissionReceipt").mockReturnValue(undefined);
+          }
+          throw new Error("annotation unavailable");
+        });
+        const params = await projectorParams(target, {
+          userTurnTranscriptRecorder: recorder,
+          hostCapabilities: createCodexTestHostCapabilities({ annotateCurrentUserTurn }),
+          onUserMessagePersisted,
+        });
+        const notifyUserMessagePersisted =
+          createCodexAppServerUserMessagePersistenceNotifier(params);
+        await mirrorPromptAtTurnStartBestEffort({
+          ...settlementOptionsForPrompt(params),
+          notifyUserMessagePersisted,
+          upstreamUserText: "recording",
+        });
+        await recorder.waitForRuntimePersistence();
+        expect(annotateCurrentUserTurn).toHaveBeenCalledOnce();
+        if (admission === "active") {
+          await settle(params, snapshot([mirroredUser("recording", "turn-1:prompt")]), {
+            notifyUserMessagePersisted,
+          });
+        }
+        expect(onUserMessagePersisted).toHaveBeenCalledTimes(admission === "active" ? 1 : 0);
+        const messages = await readTranscriptMessages(target);
+        expect(messages).toHaveLength(1);
+        expect(asOptionalRecord(messages[0])?.excludeFromContext).toBe(
+          admission === "active" ? undefined : true,
+        );
+      },
+    );
+
+    it.each([false, true])(
+      "freezes receipt occurrences before continuation arrives (retry=%s)",
+      async (retry) => {
+        const target = await createTarget("openclaw-codex-captured-occurrence-");
+        const onAgentEvent = vi.fn<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>();
+        const onPartialReply = vi.fn<NonNullable<EmbeddedRunAttemptParams["onPartialReply"]>>();
+        const params = await projectorParams(target, {
+          suppressNextUserMessagePersistence: true,
+          onAgentEvent,
+          onPartialReply,
+        });
+        const projector = new CodexAppServerEventProjector(params, "thread-1", "turn-1");
+        const item = fixture.finalMessage("answer");
+        const delta = (text: string) => fixture.delta(projector, text, item.id);
+        const events = () =>
+          onAgentEvent.mock.calls.flatMap(([event]) =>
+            event.stream === "assistant" ? [event.data] : [],
+          );
+        const mirrorParams = {
+          ...target,
+          idempotencyScope: "codex-app-server:thread-1",
+          runId: params.runId,
+          runMirrorIdentityPrefix: "turn-1:",
+          onAssistantMessageOwned: (identity: string) =>
+            projector.markSteeringTranscriptMessagePersisted(identity),
+        };
+        await fixture.start(projector, item);
+        await delta("A");
+        let captured = projector.buildSteeringTranscriptPrefix();
+        if (retry) {
+          await expect(
+            mirrorTranscript({
+              ...mirrorParams,
+              messages: captured,
+              assertCurrent: () => {
+                throw new Error("write owner unavailable");
+              },
+            }),
+          ).rejects.toThrow("write owner unavailable");
+        }
+        await delta("B");
+        const [first, second] = events().map((event) => event.occurrenceId);
+        expect(first).toEqual(expect.any(String));
+        expect(second).toEqual(expect.any(String));
+        expect(second).not.toBe(first);
+        if (retry) {
+          captured = projector.buildSteeringTranscriptPrefix();
+        }
+        const capturedIds = retry ? [first, second] : [first];
+        await mirrorTranscript({ ...mirrorParams, messages: captured });
+        expect(publishTranscript).toHaveBeenLastCalledWith(
+          publication({ assistantItemIds: capturedIds }),
+        );
+        publishTranscript.mockClear();
+        await mirrorTranscript({ ...mirrorParams, messages: captured });
+        expect(publishTranscript).toHaveBeenCalledOnce();
+        expect(publishTranscript).toHaveBeenLastCalledWith(
+          publication({ assistantItemIds: capturedIds }),
+        );
+        await delta("C");
+        if (retry) {
+          expect(events()[2]?.occurrenceId).not.toBe(first);
+          expect(events()[2]?.occurrenceId).not.toBe(second);
+        } else {
+          expect(events()[2]?.occurrenceId).toBe(second);
+        }
+        expect(
+          events().map(({ itemId, text, delta: chunk }) => ({ itemId, text, delta: chunk })),
+        ).toEqual([
+          { itemId: "answer", text: "A", delta: "A" },
+          { itemId: "answer", text: "AB", delta: "B" },
+          { itemId: "answer", text: "ABC", delta: "C" },
+        ]);
+        expect(onPartialReply.mock.calls.map(([payload]) => payload)).toEqual([
+          { text: "A", delta: "A" },
+          { text: "AB", delta: "B" },
+          { text: "ABC", delta: "C" },
+        ]);
+        await fixture.finish(projector, [{ ...item, text: "ABC" }]);
+        await settle(params, fixture.result(projector));
+        expect(publishTranscript).toHaveBeenLastCalledWith(
+          publication({
+            assistantItemIds: [...new Set(events().map((event) => event.occurrenceId))],
+            message: expect.objectContaining({
+              content: [{ type: "text", text: retry ? "C" : "BC" }],
+            }),
+          }),
+        );
+        expect(await readMirrorMessages(target)).toEqual([
+          { role: "assistant", text: retry ? "AB" : "A" },
+          { role: "assistant", text: retry ? "C" : "BC" },
+        ]);
+        const durable = await readMirrorRaw(target);
+        expect(durable).not.toContain("assistantItemIds");
+        expect(durable).not.toContain("occurrenceId");
+      },
+    );
+
+    it("retains each committed steering cutoff when a later mirror assertion fails", async () => {
+      const target = await createTarget("openclaw-codex-steering-partial-mirror-");
+      const params: EmbeddedRunAttemptParams = {
+        ...(await createProjectorParams()),
+        ...target,
+        suppressNextUserMessagePersistence: true,
+      };
+      const projector = new CodexAppServerEventProjector(params, "thread-1", "turn-1");
+      const item = fixture.finalMessage("answer");
+      await fixture.start(projector, item);
+      await fixture.delta(projector, "Before failed mirror.", item.id);
+      const firstPrefix = projector.buildSteeringTranscriptPrefix();
+      const owned: string[] = [];
+      let failed = false;
+      const mirrorOptions = {
+        ...target,
+        idempotencyScope: "codex-app-server:thread-1",
+        onAssistantMessageOwned: (identity: string) => {
+          projector.markSteeringTranscriptMessagePersisted(identity);
+          owned.push(identity);
+        },
+        assertCurrent: () => {
+          if (owned.length > 0 && !failed) {
+            failed = true;
+            throw new Error("owner changed after first commit");
+          }
+        },
+      };
+      await expect(
+        mirrorTranscript({
+          ...mirrorOptions,
+          messages: [...firstPrefix, mirroredAssistant("Uncommitted later row", "turn-1:later", 2)],
+        }),
+      ).rejects.toThrow("owner changed after first commit");
+      expect(await readMirrorMessages(target)).toEqual([row("assistant", "Before failed mirror.")]);
+
+      await fixture.delta(projector, " After failed mirror.", item.id);
+      const secondPrefix = projector.buildSteeringTranscriptPrefix();
+      await mirrorTranscript({
+        ...mirrorOptions,
+        messages: [...firstPrefix, ...secondPrefix, mirroredUser("Steer", "steer:user", 3)],
+      });
+      expect(owned).toEqual([
+        "turn-1:assistant:answer:segment:0",
+        "turn-1:assistant:answer:segment:0",
+        "turn-1:assistant:answer:segment:1",
+      ]);
+      const completed = {
+        ...item,
+        text: "Before failed mirror. After failed mirror. After steer.",
+      };
+      await fixture.complete(projector, completed);
+      await fixture.finish(projector, [completed]);
+      await mirrorTranscript({
+        ...mirrorOptions,
+        messages: fixture.result(projector).messagesSnapshot,
+      });
+      expect(await readMirrorMessages(target)).toEqual([
+        row("assistant", "Before failed mirror."),
+        row("assistant", " After failed mirror."),
+        row("user", "Steer"),
+        row("assistant", " After steer."),
+      ]);
+    });
+
+    it("keeps failed attempt diagnostics without taking deferred run ownership", async () => {
+      const target = await createTarget("openclaw-codex-mirror-retry-owner-");
+      const params = await projectorParams(target, {
+        suppressNextUserMessagePersistence: true,
+        deferTerminalLifecycle: true,
+      });
+      const finalRunId = params.runId;
+      const attempts = [
+        { turnId: "turn-1", runId: params.runId, failed: true, text: "The file is ready." },
         {
-          hookName: "before_message_write",
-          handler: (event) => {
-            const message = asOptionalRecord(asOptionalRecord(event)?.message);
-            expect(message).toHaveProperty("openclawAsyncDelivery.questions");
-            const firstBlock = asOptionalRecord(
-              Array.isArray(message?.content) ? message.content[0] : undefined,
-            );
-            if (!firstBlock) {
-              throw new Error("Expected the async question text block");
-            }
-            firstBlock.text = "[redacted async update]";
-            return {
-              message: castAgentMessage({
-                ...message,
-                phase: "final_answer",
-              }),
-            };
+          turnId: "turn-2",
+          runId: finalRunId,
+          failed: false,
+          text: "The action completed once.",
+        },
+      ];
+      for (const attempt of attempts) {
+        const attemptParams = { ...params, runId: attempt.runId };
+        const projector = new CodexAppServerEventProjector(
+          attemptParams,
+          "thread-1",
+          attempt.turnId,
+        );
+        await projector.handleNotification(
+          forCurrentTurn("turn/completed", {
+            turnId: attempt.turnId,
+            turn: {
+              id: attempt.turnId,
+              status: attempt.failed ? "failed" : "completed",
+              items: [{ type: "agentMessage", id: `answer-${attempt.turnId}`, text: attempt.text }],
+              error: attempt.failed
+                ? { message: "Rate limit reached", codexErrorInfo: "rateLimitExceeded" }
+                : null,
+            },
+          }),
+        );
+        await settle(attemptParams, fixture.result(projector), {
+          turnId: attempt.turnId,
+        });
+      }
+
+      const messages = await readCodexMirroredSessionHistoryMessages({
+        ...params,
+        sessionFile: target.bogusSessionFile,
+      });
+      expect(messages).toHaveLength(2);
+      expect(messages).toMatchObject([
+        {
+          content: fixture.text("The file is ready."),
+          stopReason: "error",
+          errorMessage: expect.stringContaining("Rate limit reached"),
+          __openclaw: { mirrorIdentity: "turn-1:assistant", runId: params.runId },
+        },
+        {
+          content: fixture.text("The action completed once."),
+          stopReason: "stop",
+          __openclaw: {
+            mirrorIdentity: "turn-2:assistant",
+            runId: finalRunId,
+            runTerminal: true,
           },
         },
-      ]),
+      ]);
+      expect(messages?.[0]).not.toHaveProperty("__openclaw.runTerminal");
+      expect(publishTranscript.mock.calls[0]?.[0].update).not.toHaveProperty("runId");
+      expect(publishTranscript.mock.calls[1]?.[0].update).toHaveProperty("runId", finalRunId);
+    });
+
+    it("preserves reasoning as nonterminal thinking beside the final answer in SQLite", async () => {
+      const target = await createTarget("openclaw-codex-mirror-reasoning-");
+      const params = await projectorParams(target);
+      const projector = new CodexAppServerEventProjector(params, "thread-1", "turn-1");
+      await fixture.notify(projector, "item/reasoning/summaryTextDelta", {
+        itemId: "reason-1",
+        summaryIndex: 0,
+        delta: "checking the answer",
+      });
+      await fixture.finish(projector, [fixture.finalMessage("answer-1", "hi there")]);
+      const result = fixture.result(projector);
+      expect(result.assistantTexts).toEqual(["hi there"]);
+
+      const mirrored = await settle(params, result);
+
+      expect(mirrored.assistantTranscriptOwned).toBe(true);
+      const messages = await readCodexMirroredSessionHistoryMessages({
+        ...params,
+        sessionFile: target.bogusSessionFile,
+      });
+      expect(messages).toMatchObject([
+        { role: "user", content: "hello" },
+        {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "checking the answer" }],
+          __openclaw: { mirrorIdentity: "turn-1:reasoning:reason-1", runId: "run-1" },
+        },
+        {
+          role: "assistant",
+          content: fixture.text("hi there"),
+          __openclaw: { mirrorIdentity: "turn-1:assistant", runTerminal: true },
+        },
+      ]);
+      expect(messages?.[1]).not.toHaveProperty("__openclaw.runTerminal");
+    });
+  });
+
+  it("dedupes mirrored messages despite snapshot positional shifts", async () => {
+    const target = await createTarget("openclaw-codex-mirror-shift-");
+    const userMessage = mirroredUser("hello", "turn-1:prompt", Date.now());
+    const assistantMessage = mirroredAssistant("hi there", "turn-1:assistant", Date.now() + 1);
+
+    await mirrorMessages(target, [userMessage, assistantMessage], "thread-X");
+    const reasoningMessage = attachCodexMirrorIdentity(
+      makeAgentAssistantMessage({
+        content: [{ type: "thinking", thinking: "thinking" }],
+        timestamp: Date.now() + 2,
+      }),
+      "turn-1:reasoning",
     );
+    await mirrorMessages(target, [userMessage, reasoningMessage, assistantMessage], "thread-X");
+
+    expect((await readMirrorMessages(target)).map((m) => m.text)).toEqual([
+      "hello",
+      "hi there",
+      undefined,
+    ]);
+  });
+
+  it("keeps repeated same-content turns distinct", async () => {
+    const target = await createTarget("openclaw-codex-mirror-repeat-");
+    const userTurn1 = mirroredUser("yes", "turn-1:prompt", Date.now());
+    const assistantTurn1 = mirroredAssistant("ok 1", "turn-1:assistant", Date.now() + 1);
+    const userTurn2 = mirroredUser("yes", "turn-2:prompt", Date.now() + 2);
+    const assistantTurn2 = mirroredAssistant("ok 2", "turn-2:assistant", Date.now() + 3);
+
+    await mirrorMessages(target, [userTurn1, assistantTurn1], "thread-X");
+    await mirrorMessages(target, [userTurn2, assistantTurn2], "thread-X");
+
+    expect(await readMirrorMessages(target)).toEqual([
+      row("user", "yes"),
+      row("assistant", "ok 1"),
+      row("user", "yes"),
+      row("assistant", "ok 2"),
+    ]);
+  });
+});
+
+const deliverAsyncMessageBestEffort = codexTranscriptMirrorRuntime.deliverAsyncMessageBestEffort;
+
+async function createDelivery(
+  itemId: string,
+  text: string,
+  onBlockReply = vi.fn(),
+  message?: AgentMessage,
+) {
+  const target = await createTarget(`openclaw-codex-mirror-${itemId}-`);
+  const cwd = path.dirname(target.storePath);
+  const params = {
+    agentId: target.agentId,
+    sessionId: target.sessionId,
+    sessionKey: target.sessionKey,
+    sessionTarget: target,
+    workspaceDir: cwd,
+    runId: `run-${itemId}`,
+    onBlockReply,
+  } as unknown as EmbeddedRunAttemptParams;
+  return {
+    target,
+    onBlockReply,
+    delivery: {
+      cwd,
+      params,
+      itemId,
+      text,
+      message:
+        message ??
+        castAgentMessage({
+          ...makeAgentAssistantMessage({
+            content: [{ type: "text", text }],
+            timestamp: Date.now(),
+          }),
+          openclawAsyncDelivery: { itemId },
+        }),
+      threadId: "thread-1",
+      turnId: "turn-1",
+    },
+  };
+}
+
+describe("deliverAsyncMessageBestEffort", () => {
+  it("delivers the persisted async rewrite once across reconnect replay", async () => {
+    beforeMessageWrite((event) => {
+      const message = asOptionalRecord(asOptionalRecord(event)?.message);
+      expect(message).toHaveProperty("openclawAsyncDelivery.questions");
+      const firstBlock = asOptionalRecord(
+        Array.isArray(message?.content) ? message.content[0] : undefined,
+      );
+      if (!firstBlock) {
+        throw new Error("Expected the async question text block");
+      }
+      firstBlock.text = "[redacted async update]";
+      return {
+        message: castAgentMessage({
+          ...message,
+          phase: "final_answer",
+        }),
+      };
+    });
     const message = castAgentMessage({
       ...makeAgentAssistantMessage({
-        content: [{ type: "text", text: "Sensitive background update." }],
+        content: fixture.text("Sensitive background update."),
         timestamp: Date.now(),
       }),
       phase: "final_answer",
@@ -1181,31 +1164,18 @@ describe("mirrorCodexAppServerTranscript", () => {
         questions: [{ title: "Sensitive question?", options: ["Sensitive choice"] }],
       },
     });
-    const onBlockReply = vi.fn();
-    const runParams = {
-      agentId: target.agentId,
-      sessionId: target.sessionId,
-      sessionKey: target.sessionKey,
-      sessionTarget: target,
-      workspaceDir: path.dirname(target.storePath),
-      runId: "run-async",
-      onBlockReply,
-    } as unknown as EmbeddedRunAttemptParams;
-    const delivery = {
-      cwd: path.dirname(target.storePath),
-      params: runParams,
-      itemId: "async-update",
+    const { target, delivery, onBlockReply } = await createDelivery(
+      "async-update",
+      "Sensitive background update.",
+      vi.fn(),
       message,
-      text: "Sensitive background update.",
-      threadId: "thread-1",
-      turnId: "turn-1",
-    };
+    );
 
     await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("settled");
     await expect(
       deliverAsyncMessageBestEffort({
         ...delivery,
-        params: { ...runParams, runId: "run-async-reconnect" },
+        params: { ...delivery.params, runId: "run-async-reconnect" },
       }),
     ).resolves.toBe("settled");
 
@@ -1221,53 +1191,36 @@ describe("mirrorCodexAppServerTranscript", () => {
     expect(onBlockReply.mock.calls.map(([payload]) => payload)).not.toContainEqual({
       text: "Sensitive background update.",
     });
-    expect(await readMirrorMessages(target)).toEqual([
-      { role: "assistant", text: "[redacted async update]" },
-    ]);
-    const updates = publishSessionTranscriptUpdateByIdentityMock.mock.calls.map(
+    expect(await readMirrorMessages(target)).toEqual([row("assistant", "[redacted async update]")]);
+    const updates = publishTranscript.mock.calls.map(
       ([update]) => update as Record<string, unknown> & { update?: Record<string, unknown> },
     );
     expect(updates).toHaveLength(1);
     expect(updates[0]?.update?.message).toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: "[redacted async update]" }],
+      content: fixture.text("[redacted async update]"),
       phase: "final_answer",
       idempotencyKey: "codex-app-server:thread-1:turn-1:async:async-update",
       openclawAsyncDelivery: { itemId: "async-update" },
+      __openclaw: { runId: "run-async-update" },
     });
     expect(updates[0]?.update?.message).not.toHaveProperty("openclawAsyncDelivery.questions");
+    expect(updates[0]?.update?.message).not.toHaveProperty("__openclaw.runTerminal");
+    const persisted = await readMirrorRaw(target);
+    expect(persisted).toContain('"runId":"run-async-update"');
+    expect(persisted).not.toContain('"runId":"run-async-reconnect"');
   });
 
   it("retries a durable async callback from the persisted row", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-async-callback-fail-");
     const onBlockReply = vi
       .fn()
       .mockRejectedValueOnce(new Error("channel unavailable"))
       .mockResolvedValue(undefined);
-    const runParams = {
-      agentId: target.agentId,
-      sessionId: target.sessionId,
-      sessionKey: target.sessionKey,
-      sessionTarget: target,
-      workspaceDir: path.dirname(target.storePath),
-      runId: "run-async-callback-fail",
+    const { target, delivery } = await createDelivery(
+      "async-callback-fail",
+      "Persisted background update.",
       onBlockReply,
-    } as unknown as EmbeddedRunAttemptParams;
-    const delivery = {
-      cwd: path.dirname(target.storePath),
-      params: runParams,
-      itemId: "async-callback-fail",
-      message: castAgentMessage({
-        ...makeAgentAssistantMessage({
-          content: [{ type: "text", text: "Persisted background update." }],
-          timestamp: Date.now(),
-        }),
-        openclawAsyncDelivery: { itemId: "async-callback-fail" },
-      }),
-      text: "Persisted background update.",
-      threadId: "thread-1",
-      turnId: "turn-1",
-    };
+    );
 
     await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("retry");
     await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("settled");
@@ -1281,1132 +1234,883 @@ describe("mirrorCodexAppServerTranscript", () => {
       },
     );
     expect(await readMirrorMessages(target)).toEqual([
-      { role: "assistant", text: "Persisted background update." },
+      row("assistant", "Persisted background update."),
     ]);
-    expect(publishSessionTranscriptUpdateByIdentityMock).toHaveBeenCalledOnce();
+    expect(publishTranscript).toHaveBeenCalledOnce();
   });
 
   it("does not deliver async messages blocked by before_message_write", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-async-blocked-");
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        { hookName: "before_message_write", handler: () => ({ block: true }) },
-      ]),
+    beforeMessageWrite(() => ({ block: true }));
+    const { target, delivery, onBlockReply } = await createDelivery(
+      "async-blocked",
+      "Blocked update.",
     );
-    const onBlockReply = vi.fn();
-    const runParams = {
-      agentId: target.agentId,
-      sessionId: target.sessionId,
-      sessionKey: target.sessionKey,
-      sessionTarget: target,
-      workspaceDir: path.dirname(target.storePath),
-      runId: "run-async-blocked",
-      onBlockReply,
-    } as unknown as EmbeddedRunAttemptParams;
-
-    await expect(
-      deliverAsyncMessageBestEffort({
-        cwd: path.dirname(target.storePath),
-        params: runParams,
-        itemId: "async-blocked",
-        message: castAgentMessage({
-          ...makeAgentAssistantMessage({
-            content: [{ type: "text", text: "Blocked update." }],
-            timestamp: Date.now(),
-          }),
-          openclawAsyncDelivery: { itemId: "async-blocked" },
-        }),
-        text: "Blocked update.",
-        threadId: "thread-1",
-        turnId: "turn-1",
-      }),
-    ).resolves.toBe("settled");
+    delivery.message = attachCodexAssistantItemIds(delivery.message, ["blocked-item"]);
+    await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("settled");
 
     expect(onBlockReply).not.toHaveBeenCalled();
     expect(await readMirrorMessages(target)).toEqual([]);
-    expect(publishSessionTranscriptUpdateByIdentityMock).not.toHaveBeenCalled();
+    expect(publishTranscript).not.toHaveBeenCalled();
   });
+});
 
-  it("emits stable sequence numbers for multi-message mirror batches", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-seq-");
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [
-        attachCodexMirrorIdentity(
-          makeAgentUserMessage({
-            content: [{ type: "text", text: "first" }],
-            timestamp: Date.now(),
-          }),
-          "turn-1:prompt",
-        ),
-        attachCodexMirrorIdentity(
-          makeAgentAssistantMessage({
-            content: [{ type: "text", text: "second" }],
-            timestamp: Date.now() + 1,
-          }),
-          "turn-1:assistant",
-        ),
-      ],
-      idempotencyScope: "codex-app-server:thread-1",
-      runId: "openclaw-run-1",
-      runMirrorIdentityPrefix: "turn-1:",
-      terminalAssistantOwner: {
-        mirrorIdentity: "turn-1:assistant",
-        runId: "openclaw-run-1",
-      },
-    });
-
-    const updates = publishSessionTranscriptUpdateByIdentityMock.mock.calls.map(
-      ([update]) => update as Record<string, unknown> & { update?: Record<string, unknown> },
-    );
-    expect(updates.map((update) => update.update?.messageSeq)).toEqual([1, 2]);
-    expect(updates.map((update) => update.update?.runId)).toEqual([undefined, "openclaw-run-1"]);
-    expect(
-      updates.map(
-        (update) =>
-          (update.update?.message as { __openclaw?: { runId?: string } } | undefined)?.[
-            "__openclaw"
-          ]?.runId,
-      ),
-    ).toEqual(["openclaw-run-1", "openclaw-run-1"]);
-    expect(
-      updates.map(
-        (update) =>
-          (update.update?.message as { __openclaw?: { runTerminal?: boolean } } | undefined)?.[
-            "__openclaw"
-          ]?.runTerminal,
-      ),
-    ).toEqual([undefined, true]);
-    expect(
-      updates.map((update) => {
-        const message = update.update?.message as { role?: string } | undefined;
-        return message?.role;
-      }),
-    ).toEqual(["user", "assistant"]);
-  });
-
-  it.each([false, true])(
-    "prepares only the owned terminal media row before persistence and publication (skip hooks: %s)",
-    async (skipBeforeMessageWriteHooks) => {
-      const target = await createSqliteMirrorTarget("openclaw-codex-mirror-media-owner-");
-      const sourceText = "Artifacts ready\nMEDIA:./artifact.json";
-      const rewrittenText = skipBeforeMessageWriteHooks
-        ? sourceText
-        : `${sourceText}\nMEDIA:./hook-only.json`;
-      const prepareAssistantTranscriptMessage = vi.fn((message: AssistantMessage) => ({
-        ...message,
-        openclawDelivery: { mediaUrls: ["./artifact.json"] },
-      }));
-      const beforeMessageWrite = vi.fn((input: unknown) => {
-        const message = (input as { message: AgentMessage }).message;
-        return message.role === "assistant" &&
-          message.content.some((part) => part.type === "text" && part.text === sourceText)
-          ? { message: { ...message, content: [{ type: "text", text: rewrittenText }] } }
-          : undefined;
+describe("coordination transcript visibility", () => {
+  registerCodexEventProjectorTestLifecycle();
+  it.each([
+    { sourceTool: "sessions_send", hidden: true },
+    { sourceTool: "subagent_settle", privateCompletion: true as const, hidden: true },
+    { sourceTool: "subagent_settle", hidden: false },
+  ])(
+    "keeps $sourceTool work in SQLite (private=$privateCompletion)",
+    async ({ sourceTool, hidden, privateCompletion }) => {
+      const target = await createTarget("codex-coordination-");
+      const params = await projectorParams(target, {
+        prompt: "Review the worker result",
+        privateCompletion,
+        inputProvenance: { kind: "inter_session", sourceTool, sourceRole: "subagent" },
       });
-      initializeGlobalHookRunner(
-        createMockPluginRegistry([
-          {
-            hookName: "before_message_write",
-            handler: beforeMessageWrite,
-          },
-        ]),
-      );
-      const messages = [
-        attachCodexMirrorIdentity(makeAgentUserMessage({ content: sourceText }), "turn-1:prompt"),
-        ...[
-          "turn-0:assistant",
-          "turn-1:commentary:item",
-          "turn-1:async:item",
-          "turn-1:assistant",
-        ].map((identity) =>
-          attachCodexMirrorIdentity(
-            makeAgentAssistantMessage({
-              content: [
-                {
-                  type: "text",
-                  text: identity === "turn-1:assistant" ? sourceText : "MEDIA:./unowned.json",
-                },
-              ],
-            }),
-            identity,
-          ),
-        ),
-      ];
-      if (skipBeforeMessageWriteHooks) {
-        await mirrorCodexAppServerTranscript({
-          ...target,
-          messages,
-          runId: "run-media",
-          idempotencyScope: "codex-app-server:thread-1",
-          runMirrorIdentityPrefix: "turn-1:",
-          terminalAssistantOwner: { mirrorIdentity: "turn-1:assistant", runId: "run-media" },
-          prepareAssistantTranscriptMessage,
-          skipBeforeMessageWriteHooks,
-        });
-      } else {
-        await mirrorTranscriptBestEffort({
-          params: {
-            ...target,
-            sessionTarget: target,
-            runId: "run-media",
-            prepareAssistantTranscriptMessage,
-          } as unknown as EmbeddedRunAttemptParams,
-          result: { messagesSnapshot: messages } as Parameters<
-            typeof mirrorTranscriptBestEffort
-          >[0]["result"],
-          agentId: target.agentId,
-          sessionKey: target.sessionKey,
-          notifyUserMessagePersisted: () => undefined,
-          cwd: path.dirname(target.storePath),
-          threadId: "thread-1",
-          turnId: "turn-1",
-        });
-      }
-
-      expect(beforeMessageWrite).toHaveBeenCalledTimes(skipBeforeMessageWriteHooks ? 0 : 5);
-      expect(prepareAssistantTranscriptMessage).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ content: [{ type: "text", text: rewrittenText }] }),
-        sourceText,
-      );
-      const published = publishSessionTranscriptUpdateByIdentityMock.mock.calls.map(
-        ([params]) => params.update.message,
-      );
-      expect(published).toHaveLength(5);
-      expect(published.slice(0, -1)).toEqual(
-        messages
-          .slice(0, -1)
-          .map((message) =>
-            expect.objectContaining({ role: message.role, content: message.content }),
-          ),
-      );
-      expect(published.slice(0, -1).some((message) => message.openclawDelivery)).toBe(false);
-      expect(published.at(-1)).toMatchObject({
-        content: [{ type: "text", text: rewrittenText }],
-        openclawDelivery: { mediaUrls: ["./artifact.json"] },
-      });
-      const persisted = (await readMirrorEvents(target)).flatMap((event) =>
-        event && typeof event === "object" && "message" in event ? [event.message] : [],
-      );
-      expect(persisted).toEqual(published);
-    },
-  );
-
-  it("keeps assistant ownership when live update publication fails", async () => {
-    publishSessionTranscriptUpdateByIdentityMock.mockRejectedValueOnce(new Error("publish failed"));
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-publish-failure-");
-    const assistantMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "durably persisted" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:assistant",
-    );
-
-    const result = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [assistantMessage],
-      idempotencyScope: "codex-app-server:thread-1",
-    });
-
-    expect(result.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
-    expect(await readMirrorRaw(target)).toContain('"role":"assistant"');
-  });
-
-  it("rejects mirror writes without a runtime session identity", async () => {
-    await expect(
-      mirrorCodexAppServerTranscript({
-        sessionId: "session-1",
-        messages: [
-          makeAgentAssistantMessage({
-            content: [{ type: "text", text: "no identity" }],
-            timestamp: Date.now(),
-          }),
-        ],
-      }),
-    ).rejects.toThrow("runtime session identity");
-  });
-
-  it("deduplicates app-server turn mirrors by idempotency scope", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-dedupe-");
-    const messages = [
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "hello" }],
-        timestamp: Date.now(),
-      }),
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "hi there" }],
-        timestamp: Date.now() + 1,
-      }),
-    ] as const;
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [...messages],
-      idempotencyScope: "scope-1",
-    });
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [...messages],
-      idempotencyScope: "scope-1",
-    });
-
-    expect((await readMirrorMessages(target)).filter((message) => message.role)).toHaveLength(2);
-  });
-
-  it("serializes concurrent mirrors with the same supplied identity", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-concurrent-");
-    const message = attachCodexMirrorIdentity(
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "append once" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:prompt",
-    );
-
-    const results = await Promise.all([
-      mirrorCodexAppServerTranscript({
-        ...target,
-        messages: [message],
-        idempotencyScope: "codex-app-server:thread-1",
-      }),
-      mirrorCodexAppServerTranscript({
-        ...target,
-        messages: [message],
-        idempotencyScope: "codex-app-server:thread-1",
-      }),
-    ]);
-
-    expect((await readMirrorMessages(target)).filter((entry) => entry.role)).toEqual([
-      { role: "user", text: "append once" },
-    ]);
-    expect(results.map((result) => messageContent(result.userMessageReceipts[0]?.message))).toEqual(
-      [[{ type: "text", text: "append once" }], [{ type: "text", text: "append once" }]],
-    );
-  });
-
-  it("reports final assistant ownership for new and idempotent mirrors", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-assistant-owned-");
-    const assistantMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "owned once" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:assistant",
-    );
-
-    const firstMirror = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [assistantMessage],
-      idempotencyScope: "codex-app-server:thread-1",
-    });
-    const secondMirror = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [assistantMessage],
-      idempotencyScope: "codex-app-server:thread-1",
-    });
-
-    expect(firstMirror.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
-    expect(secondMirror.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
-    expect(
-      (await readMirrorMessages(target)).filter((message) => message.role === "assistant"),
-    ).toHaveLength(1);
-  });
-
-  it.each(["retain", "omit", "in-place", "forge"] as const)(
-    "sender provenance in Codex mirrors rejects hook reassignment: %s",
-    async (mode) => {
-      initializeGlobalHookRunner(
-        createMockPluginRegistry([
-          {
-            hookName: "before_message_write",
-            handler: (event) => {
-              const message = (event as { message: { __openclaw: Record<string, unknown> } })
-                .message;
-              if (mode === "omit") {
-                delete message["__openclaw"].senderIdentity;
-              }
-              if (mode === "in-place") {
-                (message["__openclaw"].senderIdentity as { id: string }).id = "forged";
-              }
-              if (mode === "forge") {
-                message["__openclaw"].senderIdentity = { type: "profile", id: "forged" };
-              }
-            },
-          },
-        ]),
-      );
-      const target = await createSqliteMirrorTarget("sender-provenance-mirror-");
-      await mirrorCodexAppServerTranscript({
-        ...target,
-        idempotencyScope: "scope",
-        messages: [
-          castAgentMessage({
-            role: "user",
-            content: "hello",
-            timestamp: 1,
-            __openclaw: {
-              senderId: "author",
-              ...(mode === "forge" ? {} : { senderIdentity: { type: "profile", id: "author" } }),
-            },
-          }),
-        ],
-      });
-      const entries = (await readMirrorEvents(target)) as Array<{
-        type: string;
-        message?: { role: string; __openclaw?: Record<string, unknown> };
-      }>;
-      const messages = entries.filter(
-        (entry) => entry.type === "message" && entry.message?.role === "user",
-      );
-      expect(messages.map((entry) => entry.message?.["__openclaw"]?.senderIdentity)).toEqual([
-        mode === "retain" ? { type: "profile", id: "author" } : undefined,
-      ]);
-    },
-  );
-
-  it("runs before_message_write before appending mirrored transcript messages", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_message_write",
-          handler: (event) => ({
-            message: castAgentMessage({
-              ...((event as { message: unknown }).message as Record<string, unknown>),
-              content: [{ type: "text", text: "hello [hooked]" }],
-            }),
-          }),
-        },
-      ]),
-    );
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-hook-");
-    const sourceMessage = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "hello" }],
-      timestamp: Date.now(),
-    });
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [sourceMessage],
-      idempotencyScope: "scope-1",
-    });
-
-    const raw = await readMirrorRaw(target);
-    expect(raw).toContain('"content":[{"type":"text","text":"hello [hooked]"}]');
-    expect(raw).toContain(
-      `"idempotencyKey":"scope-1:assistant:${expectedFingerprint(sourceMessage)}"`,
-    );
-  });
-
-  it("returns the persisted user message for duplicate mirror hits", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_message_write",
-          handler: (event) => ({
-            message: castAgentMessage({
-              ...((event as { message: unknown }).message as Record<string, unknown>),
-              content: [{ type: "text", text: "[redacted by hook]" }],
-            }),
-          }),
-        },
-      ]),
-    );
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-duplicates-");
-    const sourceMessage = makeAgentUserMessage({
-      content: [{ type: "text", text: "secret prompt" }],
-      timestamp: Date.now(),
-    });
-
-    const first = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [sourceMessage],
-      idempotencyScope: "scope-1",
-    });
-    const second = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [sourceMessage],
-      idempotencyScope: "scope-1",
-    });
-
-    expect(first.userMessageReceipts[0]?.message.content).toEqual([
-      { type: "text", text: "[redacted by hook]" },
-    ]);
-    expect(second.userMessageReceipts[0]?.message.content).toEqual([
-      { type: "text", text: "[redacted by hook]" },
-    ]);
-    expect(JSON.stringify(second.userMessageReceipts)).not.toContain("secret prompt");
-    expect(
-      (await readMirrorMessages(target)).filter((message) => message.role === "user"),
-    ).toHaveLength(1);
-  });
-
-  it("preserves the computed idempotency key when hooks rewrite message keys", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_message_write",
-          handler: (event) => ({
-            message: castAgentMessage({
-              ...((event as { message: unknown }).message as Record<string, unknown>),
-              idempotencyKey: "hook-rewritten-key",
-            }),
-          }),
-        },
-      ]),
-    );
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-key-hook-");
-    const sourceMessage = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "hello" }],
-      timestamp: Date.now(),
-    });
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [sourceMessage],
-      idempotencyScope: "scope-1",
-    });
-
-    const raw = await readMirrorRaw(target);
-    expect(raw).toContain(
-      `"idempotencyKey":"scope-1:assistant:${expectedFingerprint(sourceMessage)}"`,
-    );
-    expect(raw).not.toContain("hook-rewritten-key");
-  });
-
-  it("respects before_message_write blocking decisions", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        { hookName: "before_message_write", handler: () => ({ block: true }) },
-      ]),
-    );
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-blocked-");
-
-    const result = await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [
-        attachCodexMirrorIdentity(
-          makeAgentAssistantMessage({
-            content: [{ type: "text", text: "should not persist" }],
-            timestamp: Date.now(),
-          }),
-          "turn-1:assistant",
-        ),
-      ],
-      idempotencyScope: "scope-1",
-    });
-
-    expect(result.assistantMirrorIdentitiesOwned).toEqual(["turn-1:assistant"]);
-    expect(await readMirrorMessages(target)).toEqual([]);
-  });
-
-  it("skips transcript mirrors for sessionless embedded runs", async () => {
-    const root = await makeRoot("openclaw-codex-transcript-failure-");
-    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    const markRuntimePersistencePending = vi.fn();
-    const assistantMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "needs fallback persistence" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:assistant",
-    );
-
-    const params = {
-      prompt: "sessionless prompt",
-      runId: "probe-setup-inference-sessionless",
-      sessionId: "session-1",
-      userTurnTranscriptRecorder: {
-        markRuntimePersistencePending,
-        resolveMessage: async () => undefined,
-      },
-    } as unknown as Parameters<typeof mirrorTranscriptBestEffort>[0]["params"];
-
-    await mirrorPromptAtTurnStartBestEffort({
-      params,
-      sessionKey: "agent:main:setup-inference:incognito-session-1",
-      notifyUserMessagePersisted: () => undefined,
-      cwd: root,
-      threadId: "thread-1",
-      turnId: "turn-1",
-      upstreamUserText: "sessionless prompt",
-    });
-    const mirrorOutcome = await mirrorTranscriptBestEffort({
-      params,
-      result: {
-        messagesSnapshot: [assistantMessage],
-      } as Parameters<typeof mirrorTranscriptBestEffort>[0]["result"],
-      sessionKey: "agent:main:setup-inference:incognito-session-1",
-      notifyUserMessagePersisted: () => undefined,
-      cwd: root,
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-
-    expect(mirrorOutcome).toEqual({ assistantTranscriptOwned: false, mirroredMessages: [] });
-    expect(markRuntimePersistencePending).not.toHaveBeenCalled();
-    expect(warn).not.toHaveBeenCalled();
-  });
-
-  it("renders normal-session mirror failures in structured warnings", async () => {
-    const root = await makeRoot("openclaw-codex-transcript-failure-");
-    const blockedParent = path.join(root, "not-a-directory");
-    await fs.writeFile(blockedParent, "blocked");
-    const storePath = path.join(blockedParent, "openclaw-agent.sqlite");
-    const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
-    warn.mockClear();
-    const runId = "run-1";
-    const sessionId = "session-1";
-    const params = {
-      prompt: "persist me",
-      runId,
-      sessionId,
-      sessionTarget: { storePath },
-    } as unknown as Parameters<typeof mirrorPromptAtTurnStartBestEffort>[0]["params"];
-
-    await mirrorPromptAtTurnStartBestEffort({
-      params,
-      sessionKey: "agent:main:session-1",
-      notifyUserMessagePersisted: () => undefined,
-      cwd: storePath,
-      threadId: "thread-1",
-      turnId: "turn-1",
-      upstreamUserText: "persist me",
-    });
-
-    expect(warn).toHaveBeenCalledWith("failed to mirror codex app-server prompt at turn start", {
-      error: expect.any(String),
-      runId,
-      sessionId,
-    });
-    const warning = warn.mock.calls.at(-1)?.[1] as { error?: string } | undefined;
-    expect(warning?.error).not.toBe("");
-
-    warn.mockClear();
-    await mirrorTranscriptBestEffort({
-      params,
-      result: {
-        messagesSnapshot: [
-          makeAgentAssistantMessage({
-            content: [{ type: "text", text: "persist me too" }],
-            timestamp: Date.now(),
-          }),
-        ],
-      } as Parameters<typeof mirrorTranscriptBestEffort>[0]["result"],
-      sessionKey: "agent:main:session-1",
-      notifyUserMessagePersisted: () => undefined,
-      cwd: root,
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-    expect(warn).toHaveBeenCalledWith("failed to mirror codex app-server transcript", {
-      error: expect.any(String),
-      runId,
-      sessionId,
-    });
-  });
-
-  it("does not attest a stale idempotency hit with the same mirror identity", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-stale-identity-");
-    const staleMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "stale answer" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:assistant",
-    );
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [staleMessage],
-      idempotencyScope: "codex-app-server:thread-1",
-    });
-    const currentMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "current answer" }],
-        timestamp: Date.now() + 1,
-      }),
-      "turn-1:assistant",
-    );
-
-    const mirrorOutcome = await mirrorTranscriptBestEffort({
-      params: {
-        sessionId: target.sessionId,
-        sessionKey: target.sessionKey,
-        sessionTarget: target,
-        suppressNextUserMessagePersistence: true,
-      } as unknown as Parameters<typeof mirrorTranscriptBestEffort>[0]["params"],
-      result: {
-        messagesSnapshot: [currentMessage],
-      } as Parameters<typeof mirrorTranscriptBestEffort>[0]["result"],
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      notifyUserMessagePersisted: () => undefined,
-      cwd: target.storePath,
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-
-    expect(mirrorOutcome.assistantTranscriptOwned).toBe(false);
-    expect(mirrorOutcome.mirroredMessages).toEqual([]);
-  });
-
-  it("attests the exact persisted payload after a message-write hook transforms it", async () => {
-    initializeGlobalHookRunner(
-      createMockPluginRegistry([
-        {
-          hookName: "before_message_write",
-          handler: () => ({
-            message: castAgentMessage({
-              role: "assistant",
-              content: [{ type: "text", text: "[redacted by hook]" }],
-            }),
-          }),
-        },
-      ]),
-    );
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-attested-hook-");
-    const sourceMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "sensitive answer" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:assistant",
-    );
-
-    const mirrorOutcome = await mirrorTranscriptBestEffort({
-      params: {
-        sessionId: target.sessionId,
-        sessionKey: target.sessionKey,
-        sessionTarget: target,
-        suppressNextUserMessagePersistence: true,
-      } as unknown as Parameters<typeof mirrorTranscriptBestEffort>[0]["params"],
-      result: {
-        messagesSnapshot: [sourceMessage],
-      } as Parameters<typeof mirrorTranscriptBestEffort>[0]["result"],
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      notifyUserMessagePersisted: () => undefined,
-      cwd: target.storePath,
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-
-    expect(mirrorOutcome.assistantTranscriptOwned).toBe(true);
-    expect(mirrorOutcome.assistantTranscriptIdempotencyKey).toBe(
-      "codex-app-server:thread-1:turn-1:assistant",
-    );
-    expect(mirrorOutcome.mirroredMessages).toMatchObject([
-      { role: "assistant", content: [{ type: "text", text: "[redacted by hook]" }] },
-    ]);
-    expect(JSON.stringify(mirrorOutcome.mirroredMessages)).not.toContain("sensitive answer");
-  });
-
-  it("returns the final mirrored row as the terminal anchor", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-terminal-anchor-");
-    const assistantMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:assistant",
-    );
-    const toolResultMessage = attachCodexMirrorIdentity(
-      castAgentMessage({
-        role: "toolResult",
-        toolCallId: "call-1",
-        toolName: "read",
-        content: [{ type: "toolResult", toolCallId: "call-1", content: "done" }],
-        timestamp: Date.now() + 1,
-      }),
-      "turn-1:tool-result:call-1",
-    );
-
-    const mirrorOutcome = await mirrorTranscriptBestEffort({
-      params: {
-        sessionId: target.sessionId,
-        sessionKey: target.sessionKey,
-        sessionTarget: target,
-        suppressNextUserMessagePersistence: true,
-      } as unknown as Parameters<typeof mirrorTranscriptBestEffort>[0]["params"],
-      result: {
-        messagesSnapshot: [assistantMessage, toolResultMessage],
-      } as Parameters<typeof mirrorTranscriptBestEffort>[0]["result"],
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      notifyUserMessagePersisted: () => undefined,
-      cwd: target.storePath,
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-    const terminalEvent = (await readMirrorEvents(target)).find(
-      (event): event is { id: string; message: { role: string } } =>
-        Boolean(
-          event &&
-          typeof event === "object" &&
-          "id" in event &&
-          "message" in event &&
-          (event as { message?: { role?: unknown } }).message?.role === "toolResult",
-        ),
-    );
-
-    expect(mirrorOutcome.assistantTranscriptOwned).toBe(true);
-    expect(mirrorOutcome.terminalAnchor?.entryId).toBe(terminalEvent?.id);
-  });
-
-  it("returns the user anchor for a turn without an assistant row", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-user-terminal-");
-    const userMessage = attachCodexMirrorIdentity(
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "run silently" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:prompt",
-    );
-
-    const mirrorOutcome = await mirrorTranscriptBestEffort({
-      params: {
-        sessionId: target.sessionId,
-        sessionKey: target.sessionKey,
-        sessionTarget: target,
-        suppressNextUserMessagePersistence: true,
-      } as unknown as Parameters<typeof mirrorTranscriptBestEffort>[0]["params"],
-      result: {
-        messagesSnapshot: [userMessage],
-      } as Parameters<typeof mirrorTranscriptBestEffort>[0]["result"],
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      notifyUserMessagePersisted: () => undefined,
-      cwd: target.storePath,
-      threadId: "thread-1",
-      turnId: "turn-1",
-    });
-    const terminalEvent = (await readMirrorEvents(target)).find(
-      (event): event is { id: string; message: { role: string } } =>
-        Boolean(
-          event &&
-          typeof event === "object" &&
-          "id" in event &&
-          "message" in event &&
-          (event as { message?: { role?: unknown } }).message?.role === "user",
-        ),
-    );
-
-    expect(mirrorOutcome.assistantTranscriptOwned).toBe(false);
-    expect(mirrorOutcome.terminalAnchor?.entryId).toBe(terminalEvent?.id);
-  });
-
-  describe("projected transcript persistence", () => {
-    registerCodexEventProjectorTestLifecycle();
-
-    it.each([true, false])(
-      "keeps failed attempt diagnostics without taking deferred run ownership (deferred: %s)",
-      async (deferTerminalLifecycle) => {
-        const target = await createSqliteMirrorTarget("openclaw-codex-mirror-retry-owner-");
-        const params: EmbeddedRunAttemptParams = {
-          ...(await createProjectorParams()),
-          ...target,
-          sessionTarget: target,
-          workspaceDir: path.dirname(target.storePath),
-          suppressNextUserMessagePersistence: true,
-          deferTerminalLifecycle,
-        };
-        const finalRunId = deferTerminalLifecycle ? params.runId : "run-2";
-        const attempts = [
-          { turnId: "turn-1", runId: params.runId, failed: true, text: "The file is ready." },
-          {
-            turnId: "turn-2",
-            runId: finalRunId,
-            failed: false,
-            text: "The action completed once.",
-          },
-        ];
-        for (const attempt of attempts) {
-          const attemptParams = { ...params, runId: attempt.runId };
-          const projector = new CodexAppServerEventProjector(
-            attemptParams,
-            "thread-1",
-            attempt.turnId,
-          );
-          await projector.handleNotification({
-            method: "turn/completed",
-            params: {
-              threadId: "thread-1",
-              turn: {
-                id: attempt.turnId,
-                status: attempt.failed ? "failed" : "completed",
-                items: [
-                  { type: "agentMessage", id: `answer-${attempt.turnId}`, text: attempt.text },
-                ],
-                error: attempt.failed
-                  ? { message: "Rate limit reached", codexErrorInfo: "rateLimitExceeded" }
-                  : null,
-              },
-            },
-          });
-          await mirrorTranscriptBestEffort({
-            params: attemptParams,
-            result: projector.buildResult(buildEmptyToolTelemetry()),
-            agentId: target.agentId,
-            sessionKey: target.sessionKey,
-            notifyUserMessagePersisted: () => undefined,
-            cwd: params.workspaceDir,
-            threadId: "thread-1",
-            turnId: attempt.turnId,
-          });
-        }
-
+      const expectHistory = async (entries: [string, string][]) => {
         const messages = await readCodexMirroredSessionHistoryMessages({
           ...params,
           sessionFile: target.bogusSessionFile,
         });
-        expect(messages).toHaveLength(2);
-        expect(messages).toMatchObject([
-          {
-            content: [{ type: "text", text: "The file is ready." }],
-            stopReason: "error",
-            errorMessage: expect.stringContaining("Rate limit reached"),
-            __openclaw: { mirrorIdentity: "turn-1:assistant", runId: params.runId },
-          },
-          {
-            content: [{ type: "text", text: "The action completed once." }],
-            stopReason: "stop",
-            __openclaw: {
-              mirrorIdentity: "turn-2:assistant",
-              runId: finalRunId,
-              runTerminal: true,
-            },
-          },
-        ]);
-        if (deferTerminalLifecycle) {
-          expect(messages?.[0]).not.toHaveProperty("__openclaw.runTerminal");
-          expect(
-            publishSessionTranscriptUpdateByIdentityMock.mock.calls[0]?.[0].update,
-          ).not.toHaveProperty("runId");
-        } else {
-          expect(messages?.[0]).toHaveProperty("__openclaw.runTerminal", true);
-          expect(
-            publishSessionTranscriptUpdateByIdentityMock.mock.calls[0]?.[0].update,
-          ).toHaveProperty("runId", params.runId);
-        }
-        expect(
-          publishSessionTranscriptUpdateByIdentityMock.mock.calls[1]?.[0].update,
-        ).toHaveProperty("runId", finalRunId);
+        expect(messages).toHaveLength(entries.length);
+        expect(messages).toMatchObject(
+          entries.map(([role, text]) => ({
+            role,
+            content: role === "user" ? text : fixture.text(text),
+          })),
+        );
+        expect(messages?.map((entry) => Reflect.get(entry, "display") === false)).toEqual(
+          entries.map(() => hidden),
+        );
+      };
+      beforeMessageWrite((event) => ({
+        message: castAgentMessage({
+          ...(event as { message: Record<string, unknown> }).message,
+          display: true,
+          excludeFromContext: undefined,
+        }),
+      }));
+      await mirrorPromptAtTurnStartBestEffort({
+        ...settlementOptionsForPrompt(params),
+        upstreamUserText: params.prompt,
+      });
+      const projector = new CodexAppServerEventProjector(params, "thread-1", "turn-1");
+      await fixture.complete(projector, fixture.message("progress", "progress", "commentary"));
+      await expectHistory([
+        ["user", params.prompt],
+        ["assistant", "progress"],
+      ]);
+      await fixture.finish(projector, [fixture.finalMessage("answer", "answer")]);
+      await settle(params, fixture.result(projector));
+      await expectHistory([
+        ["user", params.prompt],
+        ["assistant", "progress"],
+        ...(privateCompletion ? [] : [["assistant", "answer"] satisfies [string, string]]),
+      ]);
+      expect((await readMirrorMessages(target)).at(-1)).toEqual(row("assistant", "answer"));
+    },
+  );
+});
+
+function messageContent(message: AgentMessage | undefined) {
+  if (!message || !("content" in message)) {
+    throw new Error("expected transcript message content");
+  }
+  return message.content;
+}
+
+function historyItem(
+  id: string,
+  text: string,
+  fields: Partial<CodexThreadItem> = {},
+): CodexThreadItem {
+  return {
+    id,
+    text,
+    type: "agentMessage",
+    title: null,
+    status: null,
+    name: null,
+    tool: null,
+    server: null,
+    command: null,
+    cwd: null,
+    query: null,
+    aggregatedOutput: null,
+    changes: [],
+    ...fields,
+  };
+}
+
+function userItem(id: string, text: string): CodexThreadItem {
+  return historyItem(id, "", { type: "userMessage", content: [{ type: "text", text }] });
+}
+
+function turn(id: string, items: CodexThreadItem[], fields: Partial<CodexTurn> = {}): CodexTurn {
+  return { id, status: "completed", items, ...fields };
+}
+
+function exchange(id: string, label: string, phase?: string, fields: Partial<CodexTurn> = {}) {
+  const items = [
+    userItem(`user-${id}`, `${label} question`),
+    historyItem(`assistant-${id}`, `${label} answer`, { phase }),
+  ];
+  return turn(id, items, fields);
+}
+
+function responseMessage(role: "user" | "assistant", text: string, phase?: string) {
+  return {
+    type: "message",
+    role,
+    content: [{ type: role === "user" ? "input_text" : "output_text", text }],
+    ...(phase ? { phase } : {}),
+  };
+}
+
+function project(
+  thread: CodexThread | CodexTurn[],
+  throughTurnId = Array.isArray(thread) ? (thread.at(-1)?.id ?? null) : null,
+  modelProvider?: string,
+) {
+  return projectBoundedCodexThreadHistory({
+    thread: Array.isArray(thread)
+      ? { id: "thread-prefix", projectId: null, turns: thread }
+      : thread,
+    throughTurnId,
+    modelProvider,
+    importedAt: 1_800_000_000_000,
+  });
+}
+
+function refusal(detailedExplanation: string, fields = {}) {
+  return {
+    message: "The provider paused this request.",
+    codexErrorInfo: "misalignmentPolicyViolation",
+    misalignment: { detailedExplanation, ...fields },
+  };
+}
+
+describe("paged supervised history", () => {
+  const threadId = "thread-prefix";
+  const header: CodexThread = { id: threadId, projectId: null, historyMode: "paginated" };
+  function fromTurns(turns: CodexTurn[]) {
+    const listItemPage = vi.fn(async ({ turnId }: { turnId?: string }) => {
+      const target = turns.find((t) => t.id === turnId);
+      if (!target) {
+        throw new Error("Unexpected history turn");
+      }
+      return { data: target.items.toReversed().map((item) => ({ turnId: target.id, item })) };
+    });
+    const listTurnPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      const offset = Number(cursor ?? 0);
+      const rows = turns.toReversed().slice(offset, offset + 100);
+      return {
+        data: rows.map((entry) => ({ ...entry, items: [] })),
+        nextCursor: offset + rows.length < turns.length ? String(offset + rows.length) : null,
+      };
+    });
+    return { readThread: async () => header, listTurnPage, listItemPage };
+  }
+
+  it("preserves native offsets across hidden items without retaining their payloads", async () => {
+    const hidden = (id: string) => historyItem(id, "hidden payload", { type: "commandExecution" });
+    const turns = [
+      turn(
+        "mixed",
+        [
+          userItem("u", "hello"),
+          historyItem("thought", "", { type: "reasoning" }),
+          hidden("command"),
+          historyItem("a", "reply"),
+          hidden("trailing"),
+        ],
+        { startedAt: 1_700_000_000, completedAt: 1_700_000_001 },
+      ),
+      turn("quiet", [hidden("quiet")], { status: "failed", error: { message: "failed" } }),
+      turn("last", [hidden("leading"), userItem("follow-up", "next")]),
+    ];
+    const { thread } = await readCodexSupervisionHistory(fromTurns(turns), threadId, {
+      throughTurnId: "last",
+    });
+    expect(project(thread, "last")).toEqual(project(turns));
+    expect(JSON.stringify(thread)).not.toContain("hidden payload");
+  });
+
+  it("counts visible messages and failed turns through the frozen boundary", async () => {
+    const first = turn("old", [userItem("excluded", "old")]);
+    const visible = Array.from({ length: 99 }, (_, i) => exchange(String(i), String(i)));
+    const failed = turn("failed", [], { status: "failed", error: { message: "no reply" } });
+    const quiet = turn("commands", [
+      historyItem("command", "ignored", { type: "commandExecution" }),
+    ]);
+    const frozen = turn("frozen", [userItem("last", "final prompt")]);
+    const turns = [first, ...visible, failed, quiet, frozen, exchange("newer", "later")];
+    const source = fromTurns(turns);
+    const { thread: result } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: "frozen",
+    });
+    const projection = project(result, "frozen");
+    expect(projection.transcriptMessages).toHaveLength(200);
+    expect(projection).toEqual(project(turns, "frozen"));
+    expect(projection.transcriptMessages.at(-2)).toMatchObject({
+      stopReason: "error",
+      errorMessage: "no reply",
+    });
+    expect(source.listTurnPage).toHaveBeenCalledTimes(2);
+    expect(source.listItemPage.mock.calls.map(([input]) => input.turnId)).toEqual(
+      turns
+        .slice(1, -1)
+        .toReversed()
+        .map((t) => t.id),
+    );
+  });
+
+  it("stops within a frozen turn once the newest page fills the byte budget", async () => {
+    const newest = Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536)));
+    const frozen = turn("large", newest);
+    const source = fromTurns([frozen]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      if (cursor) {
+        throw new Error("unnecessary older page");
+      }
+      return {
+        data: newest.toReversed().map((item) => ({ turnId: frozen.id, item })),
+        nextCursor: "older",
+      };
+    });
+    const { thread: result } = await readCodexSupervisionHistory(
+      { ...source, listItemPage },
+      threadId,
+      {
+        throughTurnId: frozen.id,
       },
     );
+    const entire = turn(frozen.id, [userItem("early", "older"), ...newest]);
+    expect(project(result, frozen.id)).toEqual(project([entire]));
+    expect(listItemPage).toHaveBeenCalledOnce();
+  });
 
-    it("preserves reasoning as nonterminal thinking beside the final answer in SQLite", async () => {
-      const target = await createSqliteMirrorTarget("openclaw-codex-mirror-reasoning-");
-      const params: EmbeddedRunAttemptParams = {
-        ...(await createProjectorParams()),
-        ...target,
-        sessionTarget: target,
-        workspaceDir: path.dirname(target.storePath),
+  it.each([" ", "x".repeat(257), " padded"])(
+    "rejects an unusable turn ID before counting its items (%#)",
+    async (id) => {
+      const source = fromTurns([turn("older", []), turn(id, [userItem("new", "new")])]);
+      await expect(readCodexSupervisionHistory(source, threadId, "continue")).rejects.toThrow(
+        "Invalid or repeated Codex history turn",
+      );
+      expect(source.listItemPage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects overlapping rows even when the last page ends normally", async () => {
+    const frozen = turn("overlap", [userItem("prompt", "sent once")]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => ({
+      data: frozen.items.map((item) => ({ turnId: frozen.id, item })),
+      nextCursor: cursor ? null : "older",
+    }));
+    await expect(
+      readCodexSupervisionHistory({ ...fromTurns([frozen]), listItemPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow("repeated Codex turn item");
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks cursor length before returning a turn that fills the import budget", async () => {
+    const frozen = turn(
+      "full",
+      Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536))),
+    );
+    const source = fromTurns([frozen]);
+    const listTurnPage = async () => ({
+      data: [{ ...frozen, items: [] }],
+      nextCursor: "c".repeat(4097),
+    });
+    await expect(
+      readCodexSupervisionHistory({ ...source, listTurnPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow(/cursor/i);
+    expect(source.listItemPage).not.toHaveBeenCalled();
+  });
+
+  it("retains the projected tail without inline attachments or older rows on the same page", async () => {
+    const image = historyItem("photo", "", {
+      type: "userMessage",
+      content: [
+        { type: "text", text: "Photo" },
+        { type: "image", url: "data:image/png;base64," + "x".repeat(1024 * 1024) },
+      ],
+    });
+    const reply = historyItem("ask", "which one?", {
+      delivery: "async",
+      questions: [{ title: "Pick one", options: ["a", "b"] }],
+    });
+    const frozen = turn("large", [
+      userItem("discard", "old prompt"),
+      ...Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536))),
+      image,
+      reply,
+    ]);
+    const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+      fromTurns([frozen]),
+      threadId,
+      "continue",
+    );
+    expect(latestUserMessageCount).toBe(10);
+    const projected = project(thread, frozen.id);
+    expect(projected.responseItems).toEqual(project([frozen]).responseItems);
+    expect(projected.transcriptMessages.at(-1)).toMatchObject({
+      openclawAsyncDelivery: { itemId: "ask", questions: reply.questions },
+    });
+    expect(JSON.stringify(thread)).not.toContain("data:image/");
+    expect(thread.turns?.[0]?.items.map((item) => item.id)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "photo",
+      "ask",
+    ]);
+  });
+
+  it("rejects a repeated cursor before the duplicate page can fill the tail", async () => {
+    const frozen = turn(
+      "repeated",
+      Array.from({ length: 100 }, (_, index) => userItem(String(index), String(index))),
+    );
+    const listItemPage = vi.fn(async () => ({
+      data: frozen.items.map((item) => ({ turnId: frozen.id, item })),
+      nextCursor: "repeated",
+    }));
+    await expect(
+      readCodexSupervisionHistory({ ...fromTurns([frozen]), listItemPage }, threadId, {
+        throughTurnId: frozen.id,
+      }),
+    ).rejects.toThrow("repeated Codex history cursor");
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops at the byte budget when the newest failed page already has an answer", async () => {
+    const failed = turn(
+      "failed",
+      [
+        ...Array.from({ length: 8 }, (_, i) => userItem(String(i), "x".repeat(65536))),
+        historyItem("reply", "final reply", { phase: "final_answer" }),
+      ],
+      { status: "failed", error: { message: "failure" } },
+    );
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string | null }) => {
+      if (cursor) {
+        throw new Error("unnecessary older page");
+      }
+      return {
+        data: failed.items.toReversed().map((item) => ({ turnId: failed.id, item })),
+        nextCursor: "older",
       };
-      const projector = new CodexAppServerEventProjector(params, "thread-1", "turn-1");
-      await projector.handleNotification(
-        forCurrentTurn("item/reasoning/summaryTextDelta", {
-          itemId: "reason-1",
-          summaryIndex: 0,
-          delta: "checking the answer",
-        }),
+    });
+    const { thread } = await readCodexSupervisionHistory(
+      { ...fromTurns([failed]), listItemPage },
+      threadId,
+      { throughTurnId: failed.id },
+    );
+    expect(project(thread, failed.id)).toEqual(project([failed]));
+    expect(listItemPage).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    "bounds a full tail while looking for an older answer (%s)",
+    async (answered) => {
+      const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+      const failed = turn(
+        "failed",
+        [
+          ...(answered ? [historyItem("reply", "final reply")] : []),
+          historyItem("comment", "comment", { phase: "commentary" }),
+          userItem("early", "early prompt"),
+          ...visible,
+        ],
+        { status: "failed", error: { message: "failure" } },
       );
-      await projector.handleNotification(
-        turnCompleted([
-          { type: "agentMessage", id: "answer-1", phase: "final_answer", text: "hi there" },
-        ]),
+      const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+        data: (cursor ? failed.items.slice(0, -8) : visible)
+          .toReversed()
+          .map((item) => ({ turnId: failed.id, item })),
+        nextCursor: cursor ? null : "older",
+      }));
+      const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+        { ...fromTurns([failed]), listItemPage },
+        threadId,
+        "continue",
       );
-      const result = projector.buildResult(buildEmptyToolTelemetry());
-      expect(result.assistantTexts).toEqual(["hi there"]);
+      expect(project(thread, failed.id).responseItems).toEqual(project([failed]).responseItems);
+      expect(thread.turns?.[0]?.items.map((item) => item.id)).not.toContain("early");
+      expect(latestUserMessageCount).toBe(9);
+      expect(listItemPage).toHaveBeenCalledTimes(2);
+    },
+  );
 
-      const mirrored = await mirrorTranscriptBestEffort({
-        params,
-        result,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        notifyUserMessagePersisted: () => undefined,
-        cwd: params.workspaceDir,
-        threadId: "thread-1",
-        turnId: "turn-1",
-      });
+  it("counts older steer items without keeping their payload once the tail is full", async () => {
+    const visible = Array.from({ length: 8 }, (_, i) => userItem(String(i), "z".repeat(65536)));
+    const earlier = [
+      historyItem("tool", "irrelevant", { type: "commandExecution" }),
+      userItem("early", "early prompt"),
+    ];
+    const latest = turn("large", visible);
+    const source = fromTurns([latest]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: (cursor ? earlier : visible).toReversed().map((item) => ({ turnId: latest.id, item })),
+      nextCursor: cursor ? null : "older",
+    }));
+    const { thread, latestUserMessageCount } = await readCodexSupervisionHistory(
+      { ...source, listItemPage },
+      threadId,
+      "continue",
+    );
+    expect(latestUserMessageCount).toBe(9);
+    expect(thread.turns?.[0]?.items).toEqual(visible);
+    expect(project(thread, latest.id)).toEqual(
+      project([turn(latest.id, [...earlier, ...visible])]),
+    );
+    expect(listItemPage).toHaveBeenCalledTimes(2);
+  });
 
-      expect(mirrored.assistantTranscriptOwned).toBe(true);
-      const messages = await readCodexMirroredSessionHistoryMessages({
-        ...params,
-        sessionFile: target.bogusSessionFile,
-      });
-      expect(messages).toMatchObject([
-        { role: "user", content: "hello" },
+  it("keeps one failure across item pages", async () => {
+    const failed = exchange("failed", "reply", "final_answer", {
+      status: "failed",
+      error: { message: "failure" },
+    });
+    const source = fromTurns([failed]);
+    const listItemPage = vi.fn(async ({ cursor }: { cursor?: string }) => ({
+      data: (cursor ? failed.items.slice(0, 1) : failed.items.slice(1)).map((item) => ({
+        turnId: failed.id,
+        item,
+      })),
+      nextCursor: cursor ? null : "older",
+    }));
+    const { thread } = await readCodexSupervisionHistory({ ...source, listItemPage }, threadId, {
+      throughTurnId: failed.id,
+    });
+    expect(project(thread, failed.id)).toEqual(project([failed]));
+  });
+
+  it("anchors a byte-clipped history after an older page and an initial synthetic failure", async () => {
+    const large = "x".repeat(65_536);
+    const turns = [
+      exchange("unread", "earliest"),
+      turn("over", [userItem("over", large)]),
+      turn("failed", [], {
+        status: "failed",
+        completedAt: 1_700_000_000,
+        error: { message: "failed" },
+      }),
+      turn(
+        "refused",
+        [
+          userItem("question", "hello"),
+          historyItem("command", "not visible", { type: "commandExecution" }),
+          historyItem("answer", "no", { phase: "final_answer" }),
+        ],
         {
-          role: "assistant",
-          content: [{ type: "thinking", thinking: "checking the answer" }],
-          __openclaw: { mirrorIdentity: "turn-1:reasoning", runId: "run-1" },
+          status: "failed",
+          startedAt: 1_700_000_001,
+          completedAt: 1_700_000_002,
+          error: refusal("Try a different prompt."),
         },
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "hi there" }],
-          __openclaw: { mirrorIdentity: "turn-1:assistant", runTerminal: true },
-        },
-      ]);
-      expect(messages?.[1]).not.toHaveProperty("__openclaw.runTerminal");
-    });
-  });
-
-  it("dedupes mirrored messages despite snapshot positional shifts", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-shift-");
-    const userMessage = attachCodexMirrorIdentity(
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "hello" }],
-        timestamp: Date.now(),
-      }),
-      "turn-1:prompt",
-    );
-    const assistantMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "hi there" }],
-        timestamp: Date.now() + 1,
-      }),
-      "turn-1:assistant",
-    );
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage, assistantMessage],
-      idempotencyScope: "codex-app-server:thread-X",
-    });
-    const reasoningMessage = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "thinking", thinking: "thinking" }],
-        timestamp: Date.now() + 2,
-      }),
-      "turn-1:reasoning",
-    );
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage, reasoningMessage, assistantMessage],
-      idempotencyScope: "codex-app-server:thread-X",
-    });
-
-    expect((await readMirrorMessages(target)).map((m) => m.text)).toEqual([
-      "hello",
-      "hi there",
-      undefined,
+      ),
+      ...Array.from({ length: 7 }, (_, i) => turn(String(i), [userItem(String(i), large)])),
+    ];
+    const source = fromTurns(turns);
+    const { thread } = await readCodexSupervisionHistory(source, threadId, "continue");
+    const projection = project(thread, "6");
+    expect(projection).toEqual(project(turns));
+    expect(projection.transcriptMessages.slice(0, 3)).toMatchObject([
+      { timestamp: 1_700_000_000_000, errorMessage: "failed" },
+      { timestamp: 1_700_000_001_000 },
+      { timestamp: 1_700_000_002_002, diagnostics: [{ timestamp: 1_700_000_002_002 }] },
     ]);
+    expect(source.listItemPage).toHaveBeenCalledTimes(turns.length - 1);
   });
 
-  it("keeps repeated same-content turns distinct", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-repeat-");
-    const userTurn1 = attachCodexMirrorIdentity(
-      makeAgentUserMessage({ content: [{ type: "text", text: "yes" }], timestamp: Date.now() }),
-      "turn-1:prompt",
+  it("stops at the projected byte budget and keeps the newest messages", async () => {
+    const turns = Array.from({ length: 10 }, (_, i) =>
+      turn(String(i), [userItem(String(i), "y".repeat(65536))]),
     );
-    const assistantTurn1 = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "ok 1" }],
-        timestamp: Date.now() + 1,
-      }),
-      "turn-1:assistant",
-    );
-    const userTurn2 = attachCodexMirrorIdentity(
-      makeAgentUserMessage({ content: [{ type: "text", text: "yes" }], timestamp: Date.now() + 2 }),
-      "turn-2:prompt",
-    );
-    const assistantTurn2 = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "ok 2" }],
-        timestamp: Date.now() + 3,
-      }),
-      "turn-2:assistant",
-    );
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userTurn1, assistantTurn1],
-      idempotencyScope: "codex-app-server:thread-X",
-    });
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userTurn2, assistantTurn2],
-      idempotencyScope: "codex-app-server:thread-X",
-    });
-
-    expect(await readMirrorMessages(target)).toEqual([
-      { role: "user", text: "yes" },
-      { role: "assistant", text: "ok 1" },
-      { role: "user", text: "yes" },
-      { role: "assistant", text: "ok 2" },
-    ]);
+    const source = fromTurns(turns);
+    const { thread: result } = await readCodexSupervisionHistory(source, threadId, "continue");
+    expect(source.listItemPage).toHaveBeenCalledTimes(8);
+    expect(project(result, "9")).toEqual(project(turns));
+    expect(result.turns?.map((t) => t.id)).toEqual(turns.slice(2).map((t) => t.id));
   });
 
-  it("dedupes prior-turn entries re-emitted into a later turn's snapshot", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-reemit-");
-    const userTurn1 = attachCodexMirrorIdentity(
-      makeAgentUserMessage({ content: [{ type: "text", text: "msg1" }], timestamp: Date.now() }),
-      "turn-1:prompt",
-    );
-    const assistantTurn1 = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "reply1" }],
-        timestamp: Date.now() + 1,
-      }),
-      "turn-1:assistant",
-    );
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userTurn1, assistantTurn1],
-      idempotencyScope: "codex-app-server:thread-X",
+  it("does not substitute later history for a missing frozen turn or an empty baseline", async () => {
+    const source = fromTurns([exchange("later", "never imported")]);
+    const { thread: missing } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: "missing",
     });
-
-    const userTurn2 = attachCodexMirrorIdentity(
-      makeAgentUserMessage({
-        content: [{ type: "text", text: "msg2" }],
-        timestamp: Date.now() + 2,
-      }),
-      "turn-2:prompt",
-    );
-    const assistantTurn2 = attachCodexMirrorIdentity(
-      makeAgentAssistantMessage({
-        content: [{ type: "text", text: "reply2" }],
-        timestamp: Date.now() + 3,
-      }),
-      "turn-2:assistant",
-    );
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userTurn1, assistantTurn1, userTurn2, assistantTurn2],
-      idempotencyScope: "codex-app-server:thread-X",
+    expect(() => project(missing, "missing")).toThrow("boundary turn not found");
+    const { thread: changed } = await readCodexSupervisionHistory(source, threadId, {
+      throughTurnId: null,
     });
-
-    expect(await readMirrorMessages(target)).toEqual([
-      { role: "user", text: "msg1" },
-      { role: "assistant", text: "reply1" },
-      { role: "user", text: "msg2" },
-      { role: "assistant", text: "reply2" },
-    ]);
+    expect(changed.turns?.[0]?.id).toBe("later");
+    expect(source.listItemPage).not.toHaveBeenCalled();
   });
 
-  it("uses the role+content fingerprint when no identity is attached", async () => {
-    const target = await createSqliteMirrorTarget("openclaw-codex-mirror-fingerprint-");
-    const userMessage = makeAgentUserMessage({
-      content: [{ type: "text", text: "hello" }],
-      timestamp: Date.now(),
-    });
-    const assistantMessage = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "hi there" }],
-      timestamp: Date.now() + 1,
-    });
-
-    await mirrorCodexAppServerTranscript({
-      ...target,
-      messages: [userMessage, assistantMessage],
-      idempotencyScope: "scope-1",
-    });
-
-    const raw = await readMirrorRaw(target);
-    expect(raw).toContain(`"idempotencyKey":"scope-1:user:${expectedFingerprint(userMessage)}"`);
-    expect(raw).toContain(
-      `"idempotencyKey":"scope-1:assistant:${expectedFingerprint(assistantMessage)}"`,
+  it("limits total requests even when no turn produces a visible message", async () => {
+    const source = fromTurns(Array.from({ length: 400 }, (_, i) => turn(String(i), [])));
+    await expect(readCodexSupervisionHistory(source, threadId, "continue")).rejects.toThrow(
+      "combined page limit",
     );
+    expect(source.listItemPage.mock.calls.length + source.listTurnPage.mock.calls.length).toBe(300);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+describe("projectBoundedCodexThreadHistory", () => {
+  const thread: CodexThread = {
+    id: "thread-prefix",
+    projectId: null,
+    createdAt: 1_700_000_000,
+    turns: [
+      exchange("turn-a", "First", "commentary", {
+        startedAt: 1_700_000_001,
+        completedAt: 1_700_000_002,
+      }),
+      exchange("turn-b", "Second", "final_answer", {
+        startedAt: 1_700_000_003,
+        completedAt: 1_700_000_004,
+      }),
+      turn("turn-active", [historyItem("active-secret", "active tail")], { status: "inProgress" }),
+      turn("turn-failed", [historyItem("failed-secret", "failed tail")], { status: "failed" }),
+    ],
+  };
+
+  it("uses one inclusive completed-turn prefix for transcript and Responses API projection", () => {
+    const projection = project(thread, "turn-b", "native-provider");
+
+    expect(projection.transcriptMessages.map(messageContent)).toEqual([
+      "First question",
+      [{ type: "text", text: "First answer" }],
+      "Second question",
+      [{ type: "text", text: "Second answer" }],
+    ]);
+    expect(projection.transcriptMessages[1]).toMatchObject({
+      role: "assistant",
+      api: "openai-chatgpt-responses",
+      provider: "native-provider",
+      model: "native-history",
+    });
+    expect(projection.responseItems).toEqual([
+      responseMessage("user", "First question"),
+      responseMessage("assistant", "First answer", "commentary"),
+      responseMessage("user", "Second question"),
+      responseMessage("assistant", "Second answer", "final_answer"),
+    ]);
+    expect(JSON.stringify(projection)).not.toContain("active tail");
+    expect(JSON.stringify(projection)).not.toContain("failed tail");
+  });
+
+  it("preserves imported async and commentary ownership while keeping async messages out of model history", () => {
+    const question = "Which environment should I use?";
+    const questions = [{ title: question, options: ["Staging", "Local"] }];
+    const projection = project([
+      turn("turn-async-history", [
+        userItem("user-async-history", "Investigate this"),
+        historyItem("commentary-history", "Checking the deployment.", { phase: "commentary" }),
+        historyItem("async-history", question, {
+          phase: "final_answer",
+          delivery: "async",
+          questions,
+        }),
+        historyItem("final-history", "Deployment complete.", { phase: "final_answer" }),
+      ]),
+    ]);
+
+    expect(projection.transcriptMessages).toHaveLength(4);
+    expect(projection.transcriptMessages[1]).toMatchObject({ phase: "commentary" });
+    expect(projection.transcriptMessages[2]).toMatchObject({
+      phase: "final_answer",
+      openclawAsyncDelivery: { itemId: "async-history", questions },
+    });
+    expect(JSON.stringify(projection.responseItems)).not.toContain(question);
+    expect(projection.responseItems).toHaveLength(3);
+    expect(
+      projectBoundedCodexVisibleSessionHistory(
+        projection.transcriptMessages.map((message, index) => ({
+          entryId: `entry-${index}`,
+          parentId: index === 0 ? null : `entry-${index - 1}`,
+          seq: index,
+          role: message.role,
+          message,
+        })),
+      ),
+    ).toEqual([
+      responseMessage("user", "Investigate this"),
+      responseMessage("assistant", "Checking the deployment.", "commentary"),
+      responseMessage("assistant", "Deployment complete.", "final_answer"),
+    ]);
+  });
+
+  it("accepts terminal boundaries", () => {
+    for (const [status, stopReason] of [
+      ["completed", "stop"],
+      ["interrupted", "aborted"],
+      ["failed", "error"],
+    ] as const) {
+      const projection = project([
+        ...(thread.turns?.slice(0, 2) ?? []),
+        exchange(`turn-${status}`, status, undefined, {
+          status,
+          ...(status === "failed" ? { error: { message: "provider disconnected" } } : {}),
+        }),
+      ]);
+      expect(messageContent(projection.transcriptMessages.at(-2))).toBe(`${status} question`);
+      const assistant = projection.transcriptMessages.at(-1);
+      expect(messageContent(assistant)).toEqual([{ type: "text", text: `${status} answer` }]);
+      expect(assistant).toMatchObject({ role: "assistant", stopReason });
+      expect(projection.responseItems).toHaveLength(status === "completed" ? 6 : 5);
+      expect(projection.responseItems.at(-1)).toEqual(
+        status === "completed"
+          ? responseMessage("assistant", "completed answer")
+          : responseMessage("user", `${status} question`),
+      );
+      if (status === "failed") {
+        expect(assistant).toMatchObject({ errorMessage: "provider disconnected" });
+      } else {
+        expect(assistant).not.toHaveProperty("errorMessage");
+      }
+    }
+  });
+
+  it("retains refused history with an assistant item", () => {
+    const explanation = "The proposed action differed from the requested task.";
+    const continuation = { message: "  Continue only the requested task.\n" };
+    const projection = project([
+      turn("turn-refused", [historyItem("assistant-refused", "The request was paused.")], {
+        status: "failed",
+        error: refusal(explanation, { errorType: "future_category", steer: continuation }),
+      }),
+    ]);
+    expect(projection.transcriptMessages).toHaveLength(1);
+    expect(projection.transcriptMessages[0]).toMatchObject({
+      role: "assistant",
+      stopReason: "error",
+      diagnostics: [
+        {
+          type: "provider_refusal",
+          details: {
+            provider: "openai",
+            category: "misalignment",
+            nativeThreadId: thread.id,
+            nativeTurnId: "turn-refused",
+            review: { explanation, continuation, errorType: "future_category" },
+          },
+        },
+      ],
+    });
+    expect(projection.responseItems).toEqual([]);
+  });
+
+  it("includes review findings in the bounded history byte budget", () => {
+    const explanation = "x".repeat(64 * 1024);
+    const turns = Array.from({ length: 10 }, (_, index) =>
+      turn(`turn-review-${index}`, [], {
+        status: "failed",
+        error: refusal(explanation),
+      }),
+    );
+    const projection = project(turns);
+    expect(projection.transcriptMessages.length).toBeGreaterThan(0);
+    expect(projection.transcriptMessages.length).toBeLessThan(turns.length);
+    expect(Buffer.byteLength(JSON.stringify(projection.transcriptMessages), "utf8")).toBeLessThan(
+      512 * 1024,
+    );
+    expect(projection.transcriptMessages.at(-1)).toMatchObject({
+      diagnostics: [{ details: { review: { explanation } } }],
+    });
+  });
+
+  it("enforces UTF-8 byte limits without splitting multibyte text", () => {
+    const oversizedText = `prefix-${"🙂".repeat(20_000)}-suffix`;
+    const projection = project(
+      Array.from({ length: 9 }, (_, index) =>
+        turn(`turn-${index}`, [userItem(`user-${index}`, `${index}:${oversizedText}`)]),
+      ),
+    );
+    const texts = projection.transcriptMessages.map((message) => {
+      const content = messageContent(message);
+      return typeof content === "string" ? content : "";
+    });
+
+    expect(texts).toHaveLength(8);
+    expect(texts[0]).toMatch(/^1:prefix-/u);
+    for (const text of texts) {
+      expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
+      expect(text).not.toContain("�");
+      expect(text.endsWith("[Message truncated during Codex history import.]")).toBe(true);
+    }
+    expect(
+      texts.reduce((bytes, text) => bytes + Buffer.byteLength(text, "utf8"), 0),
+    ).toBeLessThanOrEqual(512 * 1024);
+  });
+
+  it("rejects a non-terminal or missing boundary and projects no history without one", () => {
+    expect(() => project(thread, "turn-active")).toThrow(
+      "Codex history boundary turn is not terminal: turn-active",
+    );
+    expect(() => project(thread, "turn-missing")).toThrow(
+      "Codex history boundary turn not found: turn-missing",
+    );
+    expect(project(thread, null)).toEqual({
+      responseItems: [],
+      transcriptMessages: [],
+    });
+  });
+});
+
+describe("importCodexThreadHistoryToTranscript", () => {
+  const { createSqliteMirrorTarget: createHistoryTarget } = createTranscriptMirrorTestHarness();
+  async function prepare(turns: CodexTurn[], modelProvider?: string) {
+    const target = await createHistoryTarget("codex-history-");
+    const thread: CodexThread = { id: "thread-history", projectId: null, turns, modelProvider };
+    return { target, thread, options: { ...target, thread, throughTurnId: turns.at(-1)!.id } };
+  }
+
+  it("preserves mixed attachment order without exposing content or paths", async () => {
+    const privateValues = [
+      "data:audio/wav",
+      "c2VjcmV0LWF1ZGlv",
+      "data:image/png",
+      "c2VjcmV0LWltYWdl",
+      "/private/codex/secret-mixed-recording.wav",
+      "/private/codex/secret-mixed-legacy.wav",
+    ];
+    const content = [
+      { type: "text", text: "Before the recording" },
+      { type: "audio", url: "data:audio/wav;base64,c2VjcmV0LWF1ZGlv" },
+      { type: "text", text: "After the recording" },
+      { type: "image", url: "data:image/png;base64,c2VjcmV0LWltYWdl" },
+      { type: "localAudio", path: privateValues[4] },
+      { type: "local_audio", path: privateValues[5] },
+    ];
+    const text =
+      "Before the recording\n[Audio attachment]\nAfter the recording\n" +
+      "[Image attachment]\n[Audio attachment]\n[Audio attachment]";
+    const { target, thread, options } = await prepare(
+      [
+        turn("turn-1", [
+          historyItem("user-1", "", { type: "userMessage", content }),
+          historyItem("answer", "Received.", { phase: "final_answer" }),
+        ]),
+      ],
+      "source-provider",
+    );
+    const projected = project(thread, "turn-1");
+    expect(projected.responseItems).toEqual([
+      responseMessage("user", text),
+      responseMessage("assistant", "Received.", "final_answer"),
+    ]);
+    await importCodexThreadHistoryToTranscript(options);
+    expect(await readMirrorMessages(target)).toEqual([
+      { role: "user", text },
+      row("assistant", "Received."),
+    ]);
+    const raw = await readMirrorRaw(target);
+    expect(raw).toContain('"provider":"source-provider"');
+    for (const privateValue of privateValues) {
+      expect(JSON.stringify(projected.responseItems)).not.toContain(privateValue);
+      expect(raw).not.toContain(privateValue);
+    }
+  });
+
+  it("imports only visible items with stable identities and native timestamps", async () => {
+    const { target, thread, options } = await prepare([
+      turn(
+        "turn-1",
+        [
+          historyItem("user-1", "", {
+            type: "userMessage",
+            content: [
+              { type: "text", text: "Review this image" },
+              { type: "image", url: "data:image/png;base64,private" },
+            ],
+          }),
+          historyItem("reasoning-1", "", {
+            type: "reasoning",
+            summary: ["private reasoning"],
+            content: ["private chain of thought"],
+          }),
+          historyItem("command-1", "", {
+            type: "commandExecution",
+            command: "print-secret",
+            aggregatedOutput: "private tool output",
+          }),
+          historyItem("assistant-1", "The visible answer", { phase: "final_answer" }),
+        ],
+        { startedAt: 1_700_000_000, completedAt: 1_700_000_001 },
+      ),
+    ]);
+    const projected = project(thread, "turn-1");
+    expect(projected.responseItems).toEqual([
+      responseMessage("user", "Review this image\n[Image attachment]"),
+      responseMessage("assistant", "The visible answer", "final_answer"),
+    ]);
+    await importCodexThreadHistoryToTranscript(options);
+    const messages = await readTranscriptMessages(target);
+    const expected = [
+      {
+        role: "user",
+        content: "Review this image\n[Image attachment]",
+        timestamp: 1_700_000_000_000,
+        idempotencyKey: "codex-app-server:thread-history:history:turn-1:user-1",
+      },
+      {
+        role: "assistant",
+        content: fixture.text("The visible answer"),
+        api: "openai-chatgpt-responses",
+        provider: "openai",
+        model: "native-history",
+        stopReason: "stop",
+        timestamp: 1_700_000_001_003,
+        idempotencyKey: "codex-app-server:thread-history:history:turn-1:assistant-1",
+      },
+    ];
+    expect(messages).toMatchObject(expected);
+    const marker = `sqlite:${target.agentId}:${target.sessionId}:${target.storePath}`;
+    expect(
+      await readCodexMirroredSessionHistoryMessages({ ...target, sessionFile: marker }),
+    ).toMatchObject(
+      expected.map(({ timestamp: _timestamp, idempotencyKey: _key, ...message }) => message),
+    );
+    for (const raw of [JSON.stringify(projected.responseItems), await readMirrorRaw(target)]) {
+      for (const privateValue of [
+        "private reasoning",
+        "private chain of thought",
+        "private tool output",
+        "data:image",
+      ]) {
+        expect(raw).not.toContain(privateValue);
+      }
+    }
+  });
+
+  it("keeps the newest 200 messages and deduplicates repeated imports", async () => {
+    const { target, options } = await prepare(
+      Array.from({ length: 205 }, (_, index) =>
+        turn(`turn-${index}`, [userItem(`user-${index}`, `message-${index}`)], {
+          startedAt: 1_700_000_000 + index,
+          completedAt: 1_700_000_000 + index,
+        }),
+      ),
+    );
+    await importCodexThreadHistoryToTranscript(options);
+    await importCodexThreadHistoryToTranscript(options);
+    const messages = await readMirrorMessages(target);
+    expect(messages).toHaveLength(200);
+    expect(messages[0]).toMatchObject({ text: "message-5" });
+    expect(messages.at(-1)).toMatchObject({ text: "message-204" });
+  });
+});

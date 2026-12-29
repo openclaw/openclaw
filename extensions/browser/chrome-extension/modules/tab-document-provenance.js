@@ -1,11 +1,9 @@
 import { tabEligibility } from "./tab-eligibility.js";
 
 function frameDocumentUrl(frame) {
-  // CDP splits the fragment from its URL; Chrome tabs expose the complete URL.
   return `${frame.url}${frame.urlFragment ?? ""}`;
 }
 
-/** Commanded document provenance never owns tab deletion or URL restoration. */
 export function createTabDocumentProvenance({ access }) {
   const documents = new Map();
   const lifetimes = new Map();
@@ -13,7 +11,7 @@ export function createTabDocumentProvenance({ access }) {
   function lifecycle(tabId) {
     let value = lifetimes.get(tabId);
     if (!value) {
-      value = { root: 0, attachment: 0 };
+      value = { root: 0, attachment: 0, rootUrl: undefined };
       lifetimes.set(tabId, value);
     }
     return value;
@@ -47,8 +45,6 @@ export function createTabDocumentProvenance({ access }) {
   }
 
   async function navigateTab(tabId, epoch, params, isAttached, isConnectionCurrent, sendCommand) {
-    // Only the authenticated command owner calls this with native callbacks.
-    // The caller's frame id is a constraint, never root-frame evidence.
     const attachmentEpoch = isAttached();
     const attachment = lifecycle(tabId).attachment;
     const current = () =>
@@ -118,6 +114,7 @@ export function createTabDocumentProvenance({ access }) {
     const frameUrl = root ? frameDocumentUrl(event.params.frame) : undefined;
     if (root) {
       lifecycle(event.tabId).root += 1;
+      lifecycle(event.tabId).rootUrl = frameUrl;
       access.recordRootCommit(event.tabId, frameUrl);
     }
     if (document) {
@@ -131,22 +128,36 @@ export function createTabDocumentProvenance({ access }) {
       } else {
         try {
           document.navigation.observe(event, send);
-        } catch {
-          // Revocation discards queued native events; it never reauthorizes them.
-        }
+        } catch {}
         return;
       }
     }
     send(event);
   }
 
+  function resolveTabSnapshot(tabId, tab) {
+    const rootUrl = lifetimes.get(tabId)?.rootUrl;
+    return tab?.id === tabId &&
+      tab.url === "about:blank" &&
+      typeof rootUrl === "string" &&
+      tab.pendingUrl === rootUrl
+      ? { ...tab, url: rootUrl }
+      : tab;
+  }
+
   return {
     get: (tabId) => documents.get(tabId),
     rootRevision: (tabId) => lifecycle(tabId).root,
+    resolveTabSnapshot,
+    resolveTabUpdate: (tabId, tab, change) =>
+      change.status === "loading" && change.url === undefined
+        ? resolveTabSnapshot(tabId, tab)
+        : tab,
     observeTab,
     revokeDocument,
     retireAttachment: (tabId) => {
       lifecycle(tabId).attachment += 1;
+      lifecycle(tabId).rootUrl = undefined;
       if (documents.has(tabId)) {
         access.invalidateTab(tabId);
       }
@@ -168,9 +179,6 @@ export function createTabDocumentProvenance({ access }) {
   };
 }
 
-// A blank navigation can commit before Page.navigate returns its loader id.
-// Retain only bounded native events until the command and root commit agree;
-// revocation discards them without replay or URL restoration.
 const MAX_PENDING_EVENTS = 128;
 const MAX_PENDING_BYTES = 256 * 1024;
 

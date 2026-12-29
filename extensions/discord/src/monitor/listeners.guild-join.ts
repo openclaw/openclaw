@@ -19,6 +19,9 @@ import { resolveDiscordPreflightChannelAccess } from "./message-handler.prefligh
 const DISCORD_GUILD_JOIN_INTRO_MAX_AGE_MS = 5 * 60 * 1_000;
 
 export class DiscordGuildJoinIntroductionListener extends GuildCreateListener {
+  private stopped = false;
+  private readonly pendingReports = new Set<ReturnType<typeof reportChannelRoomJoin>>();
+
   constructor(
     private readonly params: {
       readPolicy?: DiscordLivePolicyReader;
@@ -34,13 +37,18 @@ export class DiscordGuildJoinIntroductionListener extends GuildCreateListener {
   }
 
   async handle(data: Parameters<GuildCreateListener["handle"]>[0], client: Client): Promise<void> {
+    if (this.stopped) {
+      return;
+    }
     const policy = await this.params.readPolicy?.();
+    if (this.stopped) {
+      return;
+    }
     const params = { ...this.params, ...policy };
     if (!("joined_at" in data) || data.unavailable || !params.botUserId) {
       return;
     }
     const joinAgeMs = Date.now() - Date.parse(data.joined_at);
-    // Fresh joined_at excludes startup snapshots; the core durable claim suppresses reconnect replay.
     if (
       !Number.isFinite(joinAgeMs) ||
       joinAgeMs < 0 ||
@@ -79,7 +87,6 @@ export class DiscordGuildJoinIntroductionListener extends GuildCreateListener {
           discordOptions,
         ))
       ) {
-        // Keep the first denied room for a recorded skip, but keep seeking an allowed destination.
         targetChannel ??= channel;
         const channelConfig = resolveDiscordChannelConfig({
           guildInfo,
@@ -99,12 +106,15 @@ export class DiscordGuildJoinIntroductionListener extends GuildCreateListener {
             guildInfo,
             channelConfig,
             channelMatchMeta: `guild=${data.id} channel=${channel.id}`,
-          }).allowed;
+          });
         if (roomAllowed) {
           targetChannel = channel;
           break;
         }
       }
+    }
+    if (this.stopped) {
+      return;
     }
     if (policy?.isCurrent() === false) {
       params.logger?.info("Discord guild join introduction skipped: access policy changed", {
@@ -122,7 +132,7 @@ export class DiscordGuildJoinIntroductionListener extends GuildCreateListener {
     }
     const selectedChannel = targetChannel;
 
-    await reportChannelRoomJoin({
+    const report = reportChannelRoomJoin({
       cfg: params.cfg,
       channel: "discord",
       accountId: params.accountId,
@@ -162,5 +172,16 @@ export class DiscordGuildJoinIntroductionListener extends GuildCreateListener {
         }
       },
     });
+    this.pendingReports.add(report);
+    try {
+      await report;
+    } finally {
+      this.pendingReports.delete(report);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    await Promise.allSettled(this.pendingReports);
   }
 }

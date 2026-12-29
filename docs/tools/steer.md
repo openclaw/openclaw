@@ -2,71 +2,74 @@
 summary: "Steer an active run without changing queue mode"
 read_when:
   - Using /steer or /tell while an agent is already running
-  - Comparing /steer with /queue modes
+  - Comparing /steer, /followup, and /queue modes
   - Deciding whether to steer the current run or an ACP session
 title: "Steer"
 sidebarTitle: "Steer"
 ---
 
-`/steer` first tries to send guidance to an already-active run. It is for
-"adjust this run while it is still working" moments. If the current runtime
-cannot accept steering, OpenClaw sends the message as a normal prompt instead
-of dropping it.
-
-`/tell` is an alias of `/steer`. The two names are interchangeable everywhere
-on this page.
-
-## Current session
-
-Use top-level `/steer` to target the active run for the current session:
+`/steer` sends guidance to the agent while it is still working. `/tell` is an
+alias.
 
 ```text
 /steer prefer the smaller patch and keep the tests focused
 /tell summarize before making the next tool call
 ```
 
-Behavior:
+## Current session
 
-- Targets only the current session's active run.
-- Works independently of the session's `/queue` mode.
-- Starts a normal turn with the same message when the session is idle or the
-  active run cannot accept steering.
-- Uses the active runtime's steering path, so the model sees the guidance at
-  the next supported runtime boundary.
+- `/steer` targets only the current session's active run. It does not reach
+  sub-agents.
+- It works regardless of the session's `/queue` mode.
+- The model sees the guidance at the next point where the runtime accepts input,
+  usually between steps.
+- If the session is idle, or the run cannot accept steering, the text starts a
+  normal turn instead.
+
+In a shared session, steering another person's active turn is on by default when
+your access allows it. With
+`messages.queue.allowCollaborativeSteering: false`, your message waits as a
+separate turn under your own identity instead. Set
+`messages.queue.collaborativeSteeringFallback: "reject"` to refuse it and offer
+`/followup <message>`. See [Steering scope](/concepts/queue-steering#scope).
+
+`/steer` and `/tell` need a Gateway. In `openclaw chat` or
+`openclaw tui --local`, select `/queue steer` and send the guidance as a normal
+message.
+
+## One message as a new turn
+
+Use `/followup <message>` when a message should start its own turn instead of
+changing work in progress:
+
+```text
+/followup review the completed patch and summarize the remaining risks
+```
+
+The message waits behind current and queued work, or starts right away when the
+session is idle. It does not answer a pending question or change the saved
+`/queue` mode. OpenClaw reports whether it was queued, started, or rejected.
+`/followup` also works in `openclaw chat` and `openclaw tui --local`.
 
 ## Steer vs queue
 
-`/queue steer` makes normal inbound messages try to steer the active run when
-they arrive while a run is active. `/steer <message>` is an explicit command
-that tries to inject that command's message into the active run at the next
-supported runtime boundary, regardless of the stored `/queue` setting. When
-that injection is not available, the command prefix is stripped and `<message>`
-continues as a normal prompt.
+| Command                              | Use it when                                          |
+| ------------------------------------ | ---------------------------------------------------- |
+| `/steer <message>`                   | You want to guide the active run right now.          |
+| `/followup <message>`                | Only this message should wait for its own turn.      |
+| `/queue steer`                       | Future normal messages should steer active runs.     |
+| `/queue collect` / `/queue followup` | Future normal messages should wait for a later turn. |
+| `/queue interrupt`                   | The newest message should replace the active run.    |
 
-The explicit `/steer` (and `/tell`) command is Gateway-backed. In
-`openclaw chat` or `openclaw tui --local`, select `/queue steer` and send the
-guidance as a normal message; the embedded runtime applies the same steering
-policy without forwarding a Gateway command.
-
-Use:
-
-- `/steer <message>` when you want to guide the active run right now.
-- `/queue steer` when you want future normal messages to steer active runs by
-  default.
-- `/queue collect` or `/queue followup` when future normal messages should wait
-  for a later turn instead of steering the active run.
-- `/queue interrupt` when the newest message should replace the active run
-  instead of steering it.
-
-For queue modes and steering boundaries, see [Command queue](/concepts/queue) and
-[Steering queue](/concepts/queue-steering).
-
-## Sub-agents
-
-Top-level `/steer` targets the current session's active run. Sub-agents report
-back to their parent/requester session; `/subagents` is for visibility only.
+See [Command queue](/concepts/queue) and [Steering queue](/concepts/queue-steering).
 
 ## ACP sessions
+
+In a chat whose model is an ACP agent (for example `acp-antigravity/...`),
+messages join the running turn when the agent supports steering. Antigravity
+1.5.0 and later and agents that advertise ACP steering support it. With other
+agents, the message runs as a follow-up turn. Images always run as a follow-up
+turn.
 
 Use `/acp steer` when the target is an ACP harness session:
 
@@ -74,8 +77,9 @@ Use `/acp steer` when the target is an ACP harness session:
 /acp steer --session agent:main:acp:codex tighten the repro
 ```
 
-See [ACP agents](/tools/acp-agents) for ACP session selection and runtime
-behavior.
+`/acp steer` does not add input to the running turn. It runs the instruction
+after that turn finishes. To stop work in progress first, use `/acp cancel`. See
+[ACP controls](/tools/acp-agents/controls#acp-controls).
 
 ## Related
 
@@ -83,3 +87,4 @@ behavior.
 - [Command queue](/concepts/queue)
 - [Steering queue](/concepts/queue-steering)
 - [Sub-agents](/tools/subagents)
+- [ACP agents](/tools/acp-agents)

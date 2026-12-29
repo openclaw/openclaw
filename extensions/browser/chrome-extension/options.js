@@ -13,12 +13,13 @@ async function refresh() {
   const status = await chrome.runtime.sendMessage({ type: "getStatus" });
   const custodyBlocked = status.retiredCopilotCustodyBlocked === true;
   retiredCustody.classList.toggle("hidden", !custodyBlocked);
+  const connectionError = status.state === "error" && status.hint;
   connectionStatus.textContent = status.paired
     ? custodyBlocked
       ? "Paired; automation paused"
       : status.state === "on"
         ? "Connected"
-        : "Paired; relay unavailable"
+        : connectionError || "Paired; relay unavailable"
     : "Not paired";
   automaticSetup.checked = !status.nativeBootstrap?.disabled && !custodyBlocked;
   bootstrapStatus.textContent = custodyBlocked
@@ -52,44 +53,41 @@ async function showResult(task, success) {
   await refresh();
 }
 
-automaticSetup.addEventListener("change", () => {
-  void showResult(
-    () =>
-      chrome.runtime.sendMessage({
-        type: "setNativeBootstrapEnabled",
-        enabled: automaticSetup.checked,
-      }),
-    automaticSetup.checked ? "Automatic setup enabled." : "Automatic setup disabled.",
-  );
-});
-useLocal.addEventListener("click", () => {
-  void showResult(
-    () => chrome.runtime.sendMessage({ type: "setNativeBootstrapEnabled", enabled: true }),
-    "Looking for local OpenClaw…",
-  );
-});
-accessMode.addEventListener("change", () => {
-  void showResult(
-    () => chrome.runtime.sendMessage({ type: "setAccessMode", accessMode: accessMode.value }),
-    "Access mode updated.",
-  );
-});
-pair.addEventListener("click", () => {
-  void showResult(
-    () =>
-      chrome.runtime.sendMessage({
-        type: "pair",
-        pairingString: pairingString.value,
-        accessMode: accessMode.value,
-      }),
-    "Manual pairing saved.",
-  );
-});
-disconnect.addEventListener("click", () => {
-  void showResult(
-    () => chrome.runtime.sendMessage({ type: "unpair" }),
-    "Disconnected. Automatic setup is disabled.",
-  );
-});
+for (const [element, event, request, success] of [
+  [
+    automaticSetup,
+    "change",
+    () => ({ type: "setNativeBootstrapEnabled", enabled: automaticSetup.checked }),
+    () => (automaticSetup.checked ? "Automatic setup enabled." : "Automatic setup disabled."),
+  ],
+  [
+    useLocal,
+    "click",
+    () => ({ type: "setNativeBootstrapEnabled", enabled: true }),
+    () => "Looking for local OpenClaw…",
+  ],
+  [
+    accessMode,
+    "change",
+    () => ({ type: "setAccessMode", accessMode: accessMode.value }),
+    () => "Access mode updated.",
+  ],
+  [
+    pair,
+    "click",
+    () => ({ type: "pair", pairingString: pairingString.value, accessMode: accessMode.value }),
+    () => "Manual pairing saved.",
+  ],
+  [
+    disconnect,
+    "click",
+    () => ({ type: "unpair" }),
+    () => "Disconnected. Automatic setup is disabled.",
+  ],
+]) {
+  element.addEventListener(event, () => {
+    void showResult(() => chrome.runtime.sendMessage(request()), success());
+  });
+}
 
 void refresh();

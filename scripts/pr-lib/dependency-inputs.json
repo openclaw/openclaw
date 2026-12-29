@@ -1,0 +1,108 @@
+{
+  "files": [
+    "openclaw.mjs",
+    "node-version.mjs",
+    "cli-root-options.mjs",
+    "runtime-process-scripts.generated.mjs",
+    "runtime-process-bootstrap.generated.mjs",
+    "scripts/preinstall-package-manager-warning.mjs",
+    "scripts/postinstall-bundled-plugins.mjs",
+    "scripts/prepare-git-hooks.mjs",
+    "scripts/prepare-protocol-validators.mjs",
+    "scripts/generate-gateway-validators.mts",
+    "scripts/generate-control-ui-validators.mts",
+    "scripts/lib/bundled-plugin-source-utils.mts",
+    "scripts/lib/generated-output-utils.mts",
+    "scripts/lib/typebox-standalone.mts",
+    "scripts/tsx.mjs",
+    "scripts/lib/tsx-cli-shim.mjs",
+    "scripts/lib/local-check-runtime.mts",
+    "scripts/lib/managed-cleanup-handoff.mts",
+    ".oxfmtrc.jsonc",
+    "ui/src/pages/chat/chat-transcript-metadata.ts",
+    "scripts/lib/package-lifecycle-marker.mjs",
+    "scripts/lib/fs-safe-prebuild.mjs",
+    "scripts/windows-cmd-helpers.mjs",
+    "scripts/lib/fs-safe-npm-cli-preload.generated.mjs",
+    "scripts/lib/fs-safe-npm-cli-protocol.mjs",
+    "scripts/generate-kysely-types.mts",
+    "scripts/lib/direct-run.mjs",
+    "package.json",
+    "pnpm-workspace.yaml",
+    "tsconfig.json",
+    "packages/gateway-protocol/package.json",
+    "packages/normalization-core/package.json",
+    "packages/plugin-package-contract/src/recommended-prompts.ts",
+    "scripts/native-protocol-inputs.json",
+    "scripts/prepare-native-protocol.mjs",
+    "src/infra/directory-walk.ts",
+    "packages/gateway-protocol/scripts/native-codegen.ts",
+    "scripts/protocol-gen-swift.ts",
+    "scripts/protocol-gen-kotlin.ts",
+    "scripts/runtime-postbuild-shared.mjs",
+    "scripts/runtime-postbuild-shared.mts",
+    "scripts/lib/protocol-codegen-schema.ts",
+    "scripts/lib/protocol-codegen-names.mts",
+    "scripts/lib/record-shared.mjs",
+    "scripts/check-protocol-event-coverage.mts",
+    "src/gateway/session-method-policy.ts",
+    "src/gateway/operator-scopes.ts",
+    "src/shared/gateway-method-policy.ts",
+    "src/gateway/events.ts",
+    "scripts/check-install-dependency-ownership.mjs",
+    "config/tsconfig/oxlint.source.json",
+    "packages/tsconfig.json",
+    "packages/normalization-core/tsconfig.json",
+    "scripts/tsconfig.json",
+    "src/tsconfig.json",
+    "src/gateway/tsconfig.json",
+    "src/state/openclaw-state-schema.sql",
+    "src/state/openclaw-agent-schema.sql"
+  ],
+  "directories": [
+    "packages/gateway-protocol/src",
+    "packages/normalization-core/src",
+    "src/gateway/methods"
+  ],
+  "validatorDirectories": [
+    "packages/gateway-protocol/src",
+    "packages/normalization-core/src"
+  ],
+  "generated": [
+    ".artifacts/kysely",
+    ".artifacts/protocol-validators",
+    ".openclaw-lifecycle-pending",
+    ".pr-bin",
+    ".pr-dependency-check",
+    "apps/android/app/build/generated/openclaw-protocol",
+    "apps/shared/OpenClawKit/.build/protocol",
+    "packages/gateway-protocol/src/compiled",
+    "ui/src/lib/protocol-validators.generated"
+  ],
+  "presence": [
+    ".git",
+    "src",
+    "extensions",
+    "git-hooks"
+  ],
+  "auditSha256": "7cf9ec7b8ce064bac7a625914906e3af25345c22173f300bc28a5262bdb94da1",
+  "manifestMetadata": {
+    "package.json": {
+      "blob": "6a1964cc468e1f07a5fc72e68f46854be31a012e",
+      "field": "testCommands"
+    },
+    ".agents/skills/telegram-e2e-userbot/runtime/package.json": {
+      "blob": "c3244426617741b17e63d2d6e58db080ee5761c2",
+      "field": "testCommands"
+    },
+    "extensions/onnx/package.json": {
+      "blob": "2e28f2cff700882165b819e026bea294e6b5cdb7",
+      "field": "staticAssets"
+    }
+  },
+  "runtime": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "modules": "147"
+  }
+}

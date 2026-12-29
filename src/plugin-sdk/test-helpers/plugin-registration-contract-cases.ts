@@ -1,6 +1,3 @@
-/**
- * Installs bundled plugin registration contract cases used across provider tests.
- */
 import type { PluginRegistrationContractParams } from "./plugin-registration-contract.js";
 
 export const pluginRegistrationContractCases = {
@@ -65,7 +62,7 @@ export const pluginRegistrationContractCases = {
     webSearchProviderIds: ["gemini"],
     realtimeVoiceProviderIds: ["google"],
     speechProviderIds: ["google"],
-    mediaUnderstandingProviderIds: ["google"],
+    mediaUnderstandingProviderIds: ["google", "google-vertex"],
     imageGenerationProviderIds: ["google"],
     videoGenerationProviderIds: ["google"],
   },
@@ -76,6 +73,10 @@ export const pluginRegistrationContractCases = {
   groq: {
     pluginId: "groq",
     mediaUnderstandingProviderIds: ["groq"],
+  },
+  kie: {
+    pluginId: "kie",
+    videoGenerationProviderIds: ["kie"],
   },
   lmstudio: {
     pluginId: "lmstudio",
@@ -113,6 +114,10 @@ export const pluginRegistrationContractCases = {
       groupHint: "Kimi Code membership · https://www.kimi.com/membership/pricing",
     },
   },
+  novita: {
+    pluginId: "novita",
+    videoGenerationProviderIds: ["novita"],
+  },
   nvidia: {
     pluginId: "nvidia",
     providerIds: ["nvidia"],
@@ -138,7 +143,6 @@ export const pluginRegistrationContractCases = {
     realtimeVoiceProviderIds: ["openai"],
     mediaUnderstandingProviderIds: ["openai"],
     imageGenerationProviderIds: ["openai"],
-    videoGenerationProviderIds: ["openai"],
   },
   "opencode-go": {
     pluginId: "opencode-go",
@@ -232,5 +236,6 @@ export const pluginRegistrationContractCases = {
   zai: {
     pluginId: "zai",
     mediaUnderstandingProviderIds: ["zai"],
+    videoGenerationProviderIds: ["zai"],
   },
 } satisfies Record<string, PluginRegistrationContractParams>;

@@ -4,11 +4,9 @@ title: "Modes, scope, and backend"
 read_when: "You are deciding which sessions run sandboxed and how they share environments."
 ---
 
-The mode, scope, and backend settings, how a creator-role requirement overrides agent mode, and what the runtime identity includes.
+Choose which sessions are sandboxed, which sessions share a sandbox, and where the sandbox runs.
 
 ## Modes, scope, and backend
-
-Three independent settings control sandbox behavior:
 
 | Setting | Key                               | Values                                            | Default  |
 | ------- | --------------------------------- | ------------------------------------------------- | -------- |
@@ -16,55 +14,70 @@ Three independent settings control sandbox behavior:
 | Scope   | `agents.defaults.sandbox.scope`   | `agent`, `session`, `shared`                      | `agent`  |
 | Backend | `agents.defaults.sandbox.backend` | `docker`, `podman`, `ssh`, `openshell`, `crabbox` | `docker` |
 
-**Mode** controls when sandboxing applies:
+### Mode
 
-- `off`: no agent-wide sandboxing; sessions whose creator role requires a sandbox still run sandboxed.
-- `non-main`: sandbox every session except the agent's main session. The main session key is always `agent:<agentId>:main` (or `global` when `session.scope` is `"global"`); it is not configurable. Group/channel sessions use their own keys, so they always count as non-main and get sandboxed.
-- `all`: every session runs in a sandbox.
+| Mode       | Sandboxed sessions                                                                                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`      | None, unless the creator's role requires it.                                                                                                                                             |
+| `non-main` | Every session except the agent's main session, `agent:<agentId>:main` (or `global` when `session.scope` is `"global"`). Groups, channels, and direct messages from others are sandboxed. |
+| `all`      | All.                                                                                                                                                                                     |
 
-Set a named operator role's `sandbox` policy to `"required"` to sandbox that
-role's newly created sessions regardless of agent mode. The creator requirement
-is immutable for the session; unavailable backends fail closed, and elevated
-execution or Gateway/node host overrides cannot bypass it. The default
-`"inherit"` preserves existing agent-mode behavior. See
+To always sandbox some people's sessions, set `sandbox: "required"` on their operator role.
+This applies to sessions they create from then on and overrides the mode. Nobody can turn it
+off for a session, and commands fail if the sandbox cannot start. See
 [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
-**Scope** controls how many containers/environments are created:
+### Per-chat sandbox opt-out
 
-- `agent`: one container per agent.
-- `session`: one container per session.
-- `shared`: one container shared by all sandboxed sessions (per-agent `docker`/`ssh`/`browser` overrides are ignored under this scope).
+An administrator (`operator.admin`) can turn off the sandbox for one chat. Stop any active run
+first, then call `sessions.patch` with `sandboxMode: "off"`. Send `sandboxMode: null` to go
+back to the configured setting. This does not work when a role requires the sandbox.
 
-Required sandboxes with proven Gateway-profile creators use that profile as
-their isolation boundary. Different guests on the same agent receive separate
-environments and workspaces, regardless of configured scope. Sessions created
-by the same profile reuse its existing environment and workspace, including
-when the configured scope is `session`; this reuse does not rekey those paths.
-Channel, unknown, and other non-profile creators instead receive a separate
-required sandbox per canonical session. A matching raw ID cannot reuse a
-profile's resources. Required sandboxing and the read-only workspace cap remain
-in force; backend failure never falls back to host execution.
-Sessions without a role-required sandbox keep the configured scope behavior.
+- The choice stays through restarts and resets. A fork does not inherit it.
+- To avoid overwriting someone else's change, also send `expectedSessionId`, `expectedLifecycleRevision`, and `expectedSandboxMode` (`null` for no override). `sessions.patchMany` accepts them for each session.
 
-The [creator namespace migration](/reference/database-schemas#creator-namespace-migration)
-does not delete or adopt old ambiguous workspaces or containers. Such sessions
-start with separate resources after upgrade. Preserve any needed old data
-before normal sandbox retention or manual cleanup, then recover selected files
-explicitly as an operator; do not copy an entire ambiguous environment into a
-trusted profile workspace automatically.
+When you use a native agent in a chat, OpenClaw can offer **Continue for this session**. If an
+administrator accepts, that agent uses its own permissions in this chat, with Full access and
+without the optional sandbox. A reset or a runtime change ends this. See
+[native runtime permissions](/tools/acp-agents-setup#permissions-for-native-chat-runtimes).
 
-Non-shared runtime identity also includes the resolved agent workspace path. This prevents co-hosted workspaces that reuse the same agent or session keys from sharing Docker, browser, SSH, OpenShell, or plugin-provided sandbox state. `shared` scope intentionally remains workspace-independent.
+### Scope and backend
 
-The first use after upgrading from an older release creates non-shared runtimes and sandbox workspaces under the workspace-qualified identity. Existing non-shared runtimes are not adopted; this is an intentional one-time reset. They can age out through configured prune settings or be removed with `openclaw sandbox recreate`; the next use provisions the current identity.
+| Scope     | Sandboxes                                                                            |
+| --------- | ------------------------------------------------------------------------------------ |
+| `agent`   | One for each agent                                                                   |
+| `session` | One for each session                                                                 |
+| `shared`  | One for all sessions. Per-agent `docker`, `ssh`, and `browser` settings are ignored. |
 
-**Backend** controls which runtime executes sandboxed tools. Docker and Podman share `agents.defaults.sandbox.docker`; SSH-specific config lives under `agents.defaults.sandbox.ssh`; OpenShell-specific config lives under `plugins.entries.openshell.config`; Crabbox lease settings live under `plugins.entries.crabbox.config.sandbox` (see [Crabbox backend](/gateway/sandboxing/crabbox-backend)).
+`/new` and `/reset` do not replace a session's container. To replace it, get the key from
+`openclaw sandbox list` and run `openclaw sandbox recreate --session "<scope key>"`. Workspace
+files stay. Managed project sessions do get a new sandbox on reset. See
+[Workspace access](/gateway/sandboxing/workspace-access#managed-project-workspaces).
 
-|                     | Docker or Podman backend                  | SSH                            | OpenShell                                           |
-| ------------------- | ----------------------------------------- | ------------------------------ | --------------------------------------------------- |
-| **Where it runs**   | Local Docker or Podman container          | Any SSH-accessible host        | OpenShell managed sandbox                           |
-| **Setup**           | Docker and/or Podman                      | SSH key + target host          | OpenShell plugin enabled                            |
-| **Workspace model** | Bind-mount or copy                        | Remote-canonical (seed once)   | `mirror` or `remote`                                |
-| **Network control** | `docker.network` (default: none)          | Depends on remote host         | Depends on OpenShell                                |
-| **Browser sandbox** | Docker engine only                        | Not supported                  | Not supported yet                                   |
-| **Bind mounts**     | `docker.binds`                            | N/A                            | N/A                                                 |
-| **Best for**        | Local development and container isolation | Offloading to a remote machine | Managed remote sandboxes with optional two-way sync |
+**Sandboxes required by a role** ignore the scope. Each person gets one private environment
+and workspace per agent, shared by that person's sessions. Sessions without a known person,
+such as channel sessions, each get their own.
+
+**When you revoke a guest's access,** OpenClaw cancels their background commands and stops
+their private Docker or Podman container. Files stay.
+
+<Warning>
+Revoking access does not stop shared containers, containers that also served someone else or that existed before the Gateway started, sandbox browsers, or other backends. Processes that were detached inside them can keep running.
+</Warning>
+
+**After an upgrade** from an older release, sandboxes that are not shared can start empty.
+Old containers and workspaces are not deleted or reused. Copy the files you need before you
+run `openclaw sandbox recreate` or let them be pruned. See
+[creator namespace migration](/reference/database-schemas#creator-namespace-migration).
+
+### Compare backends
+
+| Backend          | Where tools run           | Settings                                                                                      |
+| ---------------- | ------------------------- | --------------------------------------------------------------------------------------------- |
+| Docker or Podman | Local container           | `agents.defaults.sandbox.docker`                                                              |
+| SSH              | Any host you reach by SSH | `agents.defaults.sandbox.ssh`                                                                 |
+| OpenShell        | OpenShell sandbox         | `plugins.entries.openshell.config`                                                            |
+| Crabbox          | Temporary cloud machine   | `plugins.entries.crabbox.config.sandbox`. See [Crabbox](/gateway/sandboxing/crabbox-backend). |
+
+See the [capability matrix](/gateway/sandboxing/supported-capability-matrix) for what each
+one supports.

@@ -6,7 +6,6 @@ import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 
 export type PublishedModelCatalogOwnerCandidate = Readonly<{
-  /** Captured during preparation; undefined is a known-unbound runtime. */
   catalogOwner: Readonly<{ agentId: string; workspaceDir: string }> | undefined;
   agentId?: string;
   agentDir: string;
@@ -16,24 +15,17 @@ export type PublishedModelCatalogOwnerCandidate = Readonly<{
   authModes: PreparedAgentCredentialModes;
   authStore?: AuthProfileStore;
   metadataSnapshot: PluginMetadataSnapshot;
-  /** Registry owned by this prepared generation; omitted from read-only builds. */
   pluginRegistry?: PluginRegistry;
-  /** Reports whether this exact lifecycle generation is still published. */
   isCurrent: () => boolean;
   modelCatalog: ModelCatalogSnapshot;
+  accountCatalog?: import("./prepared-model-runtime-auth.js").PreparedAccountCatalogAccess;
 }>;
 
-export type ResolvedPublishedModelCatalogOwner = Readonly<{
-  catalogOwner: NonNullable<PublishedModelCatalogOwnerCandidate["catalogOwner"]>;
-  agentId: string;
-  agentDir: string;
-  workspaceDir: string;
-  config: OpenClawConfig;
-  observationConfig: OpenClawConfig;
-  authModes: PreparedAgentCredentialModes;
-  authStore: AuthProfileStore;
-  metadataSnapshot: PluginMetadataSnapshot;
-  pluginRegistry?: PluginRegistry;
-  isCurrent: () => boolean;
-  modelCatalog: ModelCatalogSnapshot;
-}>;
+export type ResolvedPublishedModelCatalogOwner = Readonly<
+  PublishedModelCatalogOwnerCandidate & {
+    catalogOwner: NonNullable<PublishedModelCatalogOwnerCandidate["catalogOwner"]>;
+    agentId: string;
+    workspaceDir: string;
+    authStore: AuthProfileStore;
+  }
+>;

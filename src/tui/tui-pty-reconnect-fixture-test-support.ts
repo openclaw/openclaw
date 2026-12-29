@@ -1,8 +1,39 @@
-// Injects reconnect terminal outcomes into the generated real-runTui PTY backend.
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { PtyRun } from "./tui-pty-test-support.js";
+
+export function createTuiReconnectRelease(tempDir: string, holdReconnect = false) {
+  const releasePath = holdReconnect ? path.join(tempDir, "reconnect.release") : undefined;
+  let releasePromise: Promise<void> | undefined;
+  const releaseReconnect = () => {
+    releasePromise ??= releasePath ? writeFile(releasePath, "") : Promise.resolve();
+    return releasePromise;
+  };
+  return {
+    env: { OPENCLAW_TUI_PTY_RECONNECT_RELEASE_PATH: releasePath },
+    releaseReconnect,
+    wrapDispose(run: PtyRun) {
+      if (!releasePath) {
+        return;
+      }
+      const dispose = run.dispose;
+      run.dispose = async () => {
+        try {
+          await releaseReconnect();
+        } finally {
+          await dispose();
+        }
+      };
+    },
+  };
+}
+
 export const TUI_PTY_RECONNECT_FIXTURE = {
   variables: `
       const disconnectReason = process.env.OPENCLAW_TUI_PTY_DISCONNECT_REASON;
+      const reconnectReleasePath = process.env.OPENCLAW_TUI_PTY_RECONNECT_RELEASE_PATH;
       const reconnectOutcome = process.env.OPENCLAW_TUI_PTY_RECONNECT_OUTCOME;
+      const peerMessage = { role: "user", content: "Peer message", __openclaw: { id: "peer", seq: 1 } };
       const reconnectMembership = process.env.OPENCLAW_TUI_PTY_RECONNECT_MEMBERSHIP;
       const replacementReconnect = ["replacement", "appeared", "gap"].includes(reconnectOutcome);
       let disconnectPending = disconnectReason === undefined
@@ -36,10 +67,38 @@ export const TUI_PTY_RECONNECT_FIXTURE = {
           }
           record("disconnect");
           this.onDisconnected?.(disconnectReason);
-          setTimeout(() => this.onConnected?.(), 50);
+          if (reconnectReleasePath) {
+            const reconnect = () => {
+              if (!existsSync(reconnectReleasePath)) return;
+              watcher.close();
+              this.onConnected?.();
+            };
+            const watcher = watch(dirname(reconnectReleasePath), reconnect);
+            // Register first so a release created before or during watch setup is observed.
+            reconnect();
+          } else {
+            setTimeout(() => {
+              this.onConnected?.();
+              if (reconnectOutcome === "recreated") {
+                this.onEvent?.({
+                  event: "session.message",
+                  payload: {
+                    sessionKey: reconnectSessionKey,
+                    sessionId: "recreated",
+                    updatedAt: Date.now(),
+                    message: peerMessage,
+                  },
+                });
+              }
+            }, 50);
+          }
         }
   `,
   sendChat: `
+          if (reconnectOutcome === "recreated" && opts.message.startsWith("/followup ")) {
+            reconnectSessionKey = opts.sessionKey;
+            return { runId, status: "queued" };
+          }
           if (reconnectOutcome && opts.message === "reconnect terminal proof") {
             reconnectRunId = runId;
             reconnectSessionKey = opts.sessionKey;
@@ -68,6 +127,14 @@ export const TUI_PTY_RECONNECT_FIXTURE = {
           }
   `,
   loadHistory: `
+          if (reconnectOutcome === "recreated") {
+            if (reconnectHistoryReady) record("recreatedHistory", { inputRunIds: opts.inputRunIds ?? [] });
+            const sessionId = reconnectHistoryReady ? "recreated" : "original";
+            return {
+              sessionInfo: { key: sessionKey, sessionId },
+              messages: reconnectHistoryReady ? [peerMessage] : [],
+            };
+          }
           if (reconnectHistoryReady && reconnectOutcome) {
             if (replacementReconnect) {
               replacementReconnectHistoryLoads += 1;

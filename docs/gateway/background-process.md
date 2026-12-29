@@ -1,160 +1,213 @@
 ---
-summary: "Background exec execution and process management"
+summary: "Run commands in the background, keep services running, and manage them with the process tool"
 read_when:
   - Adding or modifying background exec behavior
   - Debugging long-running exec tasks
 title: "Background exec and process tool"
 ---
 
-OpenClaw runs shell commands through the `exec` tool and keeps long-running tasks in memory. The `process` tool manages those background sessions.
+Agents run shell commands through the `exec` tool. A slow command moves to the background and returns a session ID. The `process` tool lists, reads, and stops background commands.
+
+- **Ordinary commands** end when the Gateway stops.
+- **Services** started with `background: true` on a Linux or macOS Gateway can [survive a restart](#durable-processes).
+
+Commands sent to a remote node (`host=node`) run to completion and never create a background session.
 
 ## exec tool
 
-Parameters:
+| Parameter        | Description                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `command`        | Required. Shell command to run.                                                                                                      |
+| `workdir`        | Working directory; omit to use the default.                                                                                          |
+| `env`            | Extra environment variables for the command.                                                                                         |
+| `yieldMs`        | Milliseconds before an ordinary command returns a session ID (default 10000).                                                        |
+| `background`     | Start an independent service immediately.                                                                                            |
+| `awaitResults`   | Wait for a bounded command. After two minutes it returns a session ID and keeps running. Cannot be combined with `background: true`. |
+| `timeoutSeconds` | Time limit. Default `tools.exec.timeoutSeconds`; services have none unless configured. `0` disables it. See [Timeouts](#timeouts).   |
+| `pty`            | Run in a pseudo-terminal when available, for CLIs that need a terminal.                                                              |
+| `elevated`       | Run outside the sandbox if elevated mode is allowed (`gateway` by default, or `node` when the exec target is `node`).                |
+| `host`           | Exec target: `auto`, `sandbox`, `gateway`, or `node`.                                                                                |
+| `node`           | Node id or name, used with `host: "node"`.                                                                                           |
 
-| Parameter        | Description                                                                                                                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`        | Required. Shell command to run.                                                                                                                                   |
-| `workdir`        | Working directory; omit to use the default cwd.                                                                                                                   |
-| `env`            | Extra environment variables for the command.                                                                                                                      |
-| `yieldMs`        | Milliseconds to wait before backgrounding (default 10000).                                                                                                        |
-| `background`     | Run in background immediately.                                                                                                                                    |
-| `timeoutSeconds` | Timeout in seconds (default `tools.exec.timeoutSeconds`); kills the process on expiry. Set `timeoutSeconds: 0` to disable the exec process timeout for that call. |
-| `pty`            | Run in a pseudo-terminal when available (TTY-required CLIs, coding agents).                                                                                       |
-| `elevated`       | Run outside the sandbox if elevated mode is enabled/allowed (`gateway` by default, or `node` when the exec target is `node`).                                     |
-| `host`           | Exec target: `auto`, `sandbox`, `gateway`, or `node`.                                                                                                             |
-| `node`           | Node id/name, used with `host: "node"`.                                                                                                                           |
+### Running and yielding
 
-Behavior:
+- A backgrounded command returns `status: "running"`, a `sessionId`, and a short output tail.
+- With `host=node`, `background` and `yieldMs` are ignored with a warning.
+- If tool policy blocks `process`, `exec` ignores `yieldMs` and `background` and runs to completion.
+- Commands receive `OPENCLAW_SHELL=exec`, so shell profiles can detect them.
 
-- Foreground runs return retained output directly and disclose when earlier output exceeded the aggregate cap.
-- When backgrounded (explicit or via `yieldMs` timeout), the tool returns `status: "running"` + `sessionId` and a short output tail.
-- Backgrounded and `yieldMs` runs inherit `tools.exec.timeoutSeconds` unless the call passes an explicit `timeoutSeconds`.
-- Returning a background session ID does not stop the process timeout. For a persistent service on the gateway or in a sandbox, use `background: true` with `timeoutSeconds: 0`, then stop it with `process` action `kill` when finished. Host and worker lifecycle limits still apply.
-- Output stays in memory up to the per-session aggregate cap until the session is polled or cleared.
-- Finished sessions expire after their configured TTL, measured from completion. Each exec captures its agent's retention setting when admitted; using another agent's process tool does not change existing results' lifetimes. The registry also retains at most 50 finished sessions and 2,000,000 total retained output characters, evicting the oldest records first. The newest completed session retains its capped per-session aggregate even when that record alone exceeds the global limit.
-- If the `process` tool is disallowed, `exec` runs synchronously and ignores `yieldMs`/`background`.
-- Spawned exec commands receive `OPENCLAW_SHELL=exec` for context-aware shell/profile rules.
-- For long-running work that starts now: start it once and rely on automatic completion wake (when enabled) once the command emits output or fails.
-- If automatic completion wake is unavailable, or you need quiet-success confirmation for a command that exits cleanly with no output, poll with `process`.
-- Don't emulate reminders or delayed follow-ups with `sleep` loops or repeated polling — use cron for future work.
+### Timeouts
+
+- Moving to the background does not stop the timer. An ordinary command is still killed at `tools.exec.timeoutSeconds`.
+- A larger `timeoutSeconds` extends that limit.
+- A smaller `timeoutSeconds` only returns the session ID earlier. It kills the command instead when `awaitResults` is set, on a node host, or without the `process` tool.
+- For a service, `timeoutSeconds` is its lifetime.
+- After a timeout, check for side effects before running the command again.
+
+### Services and leftover processes
+
+- Use `background: true` only for an independent service. The limits are 16 services per session and 64 per Gateway. At the limit, new services fail to start; stop one with `process kill`.
+- **Stop** and `/stop` cancel ordinary commands but leave services running.
+- Resetting, starting a new, deleting, or archiving a session stops everything it started.
+- Deleting an automation that runs in its own session stops the commands and services its runs started. Turning it off leaves them running.
+- A hidden subagent's services stop when the subagent finishes. To keep a service, start it from the parent session.
+- When a one-shot `openclaw agent --local` run ends, its services keep running and are printed.
+- Processes a command leaves behind (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon such as `nginx`) are reported with a session ID, so you can stop them. Their later output is discarded; redirect it to a file to keep it.
+- On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself. It does not keep the command's [secret egress proxy](/gateway/secrets/secret-store-and-egress) access open, so later requests can fail with `407`. If it needs no stored secret, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
+- A `pty` request can fall back to a non-terminal process with a warning. OpenClaw cloud workers always do.
+
+### Output retention
+
+- Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
+- Finished sessions normally expire after `tools.exec.cleanupMs`. Retention targets are 50 finished sessions and 2,000,000 characters total. Results from jobs the turn is waiting for are kept until delivery; count and output pruning also keeps the newest result.
+
+### Completion wakes
+
+When a background command exits, OpenClaw continues the conversation that started it. The agent receives the exit code, duration, and the last 2,000 characters of output. It may stay silent when the result needs no action.
+
+- New output does not start a turn; only the exit does.
+- Results that finish together share one turn. A result that OpenClaw could not save gets its own turn.
+- Failures and timeouts also wake the session. Commands you cancel do not.
+- Isolated cron runs are woken only while the run is active. Jobs with `delivery.mode: "none"` are never woken.
+- Subagents and isolated cron runs end with their final reply. They must call `sessions_yield` to wait for a command.
+- A hidden subagent's final reply also stops its commands. If it already yielded for a command that is still running, a plain reply keeps the task open instead. The command's exit wakes it, and its parent receives that reply together with the final one. Services never keep a task open.
+- The turn runs with the permissions of the person who started the command, checked again at that time. If they lost access, the completion is shown as not run.
+
+To wait for a condition, run one background command that loops until it holds and exits non-zero on failure. Use [cron](/automation/cron-jobs) for reminders and recurring work.
 
 ### Env overrides
 
-| Variable                                 | Effect                                                                                                           |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `OPENCLAW_BASH_YIELD_MS`                 | Default yield before backgrounding (ms). Default 10000, clamped 10-120000.                                       |
-| `OPENCLAW_BASH_MAX_OUTPUT_CHARS`         | In-memory aggregate cap in characters. Default 200000, clamped 1000-200000.                                      |
-| `OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS` | Pending stdout/stderr cap per stream. Default 30000, clamped 1000-200000 and limited by the aggregate cap.       |
-| `OPENCLAW_BASH_JOB_TTL_MS`               | TTL for finished sessions (ms), bounded to 1m-3h.                                                                |
-| `OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS`    | Idle-output threshold before writable background sessions are marked as likely waiting for input. Default 15000. |
+| Variable                                 | Effect                                                                                          |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `OPENCLAW_BASH_YIELD_MS`                 | Default yield before backgrounding (ms). Default 10000, clamped 10-120000.                      |
+| `OPENCLAW_BASH_MAX_OUTPUT_CHARS`         | Output kept per session. Default 200000, clamped 1000-200000.                                   |
+| `OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS` | Unread output kept per stream. Default 30000, clamped 1000-200000 and limited by the cap above. |
+| `OPENCLAW_BASH_JOB_TTL_MS`               | How long finished sessions are kept (ms), bounded to 1m-3h.                                     |
+| `OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS`    | Idle time before a session is marked as likely waiting for input. Default 15000.                |
 
 ### Config (preferred over env overrides)
 
-| Key                                   | Default | Effect                                                                          |
-| ------------------------------------- | ------- | ------------------------------------------------------------------------------- |
-| `tools.exec.backgroundMs`             | 10000   | Same as `OPENCLAW_BASH_YIELD_MS`.                                               |
-| `tools.exec.timeoutSeconds`           | 1800    | Default per-call timeout.                                                       |
-| `tools.exec.cleanupMs`                | 1800000 | Same as `OPENCLAW_BASH_JOB_TTL_MS`.                                             |
-| `tools.exec.notifyOnExit`             | true    | Enqueue a system event + request heartbeat when a backgrounded exec exits.      |
-| `tools.exec.notifyOnExitEmptySuccess` | false   | Also enqueue completion events for successful backgrounded runs with no output. |
+| Key                                   | Default | Effect                                                     |
+| ------------------------------------- | ------- | ---------------------------------------------------------- |
+| `tools.exec.backgroundMs`             | 10000   | Same as `OPENCLAW_BASH_YIELD_MS`.                          |
+| `tools.exec.timeoutSeconds`           | 1800    | Default per-call timeout.                                  |
+| `tools.exec.cleanupMs`                | 1800000 | Same as `OPENCLAW_BASH_JOB_TTL_MS`.                        |
+| `tools.exec.notifyOnExit`             | true    | Continue the conversation when a background command exits. |
+| `tools.exec.notifyOnExitEmptySuccess` | true    | Also continue it when a command succeeds with no output.   |
+
+### Lost background commands
+
+If the Gateway restarts or crashes while an ordinary command is running, the conversation gets a notice after startup. The notice names the session ID and start time and starts a turn, so the agent can decide whether to run the command again.
+
+After a crash on macOS or Windows, or for a command in a sandbox container, the notice says the command may still be running. Check before you repeat it.
+
+Reset, archived, incognito, hidden subagent, and ended cron sessions get no notice.
+
+### Disable automatic completion turns
+
+Completion turns are model turns marked `[OpenClaw exec completion]`. To keep background commands but stop these turns:
+
+```bash
+openclaw config set tools.exec.notifyOnExit false
+```
+
+`agents.entries.<id>.tools.exec.notifyOnExit` overrides the global value for one agent. Commands already running keep the setting they started with. Read results with `process poll` or `process log`.
+
+### Durable processes
+
+A `background: true` service on the Gateway host keeps running across Gateway restarts:
+
+```json
+{ "tool": "exec", "command": "npm run build", "background": true }
+```
+
+Requirements:
+
+- **Linux**: systemd 250 or newer and a reachable user manager for the Gateway's user, with `XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS` set.
+- **macOS**: the Gateway runs in a logged-in user's GUI session. `launchctl managername` must report `Aqua`.
+
+Otherwise the service runs as an ordinary command with no error, and a restart reports it as [lost](#lost-background-commands). This also applies to:
+
+- sandbox, node, worker, and Windows execution
+- incognito sessions
+- `pty: true`
+- any service that uses the [secret egress proxy](/gateway/secrets#secret-egress-proxy). To survive a restart, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy)
+
+What to expect:
+
+- After a restart, `process` commands work with the same session IDs. The command is never run twice.
+- Removing a member of an OpenClaw ID v2 claw stops the services they started, also after a restart. The Gateway logs a warning if one may still run. Services started before this was recorded can lack a known starter. They keep running, and the warning lists their units and the command to stop them.
+- A host reboot, or logging out on macOS, ends durable services. OpenClaw does not enable linger.
+- Interactive input is refused. Use `pty: true` if the service needs input; it then runs as an ordinary command.
+- Output goes to a log under `$OPENCLAW_STATE_DIR/processes/`. The log has no size limit and can contain anything the command prints, including secrets. It is deleted when the finished session expires.
+- On Linux, each service is a transient `openclaw-proc-<id>` user unit and shares the [host memory budget](/tools/exec#host-memory-protection).
+- On macOS, permissions granted to the Gateway or app, such as Full Disk Access, may not apply to the service.
+- With a [managed GitHub identity](/gateway/config-tools/github-identity), `gh` and `git` pick up refreshed credentials. The command's own `$GH_TOKEN` keeps its launch value.
 
 ## Worker environments
 
-On a paired-node or node-backed cloud worker, background processes belong to the
-session's environment. Finishing or cancelling a turn leaves already-backgrounded
-commands running. A later turn in the same environment can use `process` to poll,
-send input, or stop them; foreground commands still stop when their turn is cancelled.
+To run managed background work on a paired device, enable [session hosting](/nodes/session-hosting) and select that device for the session.
 
-The retained worker occupies one node worker slot. Reusing it needs no additional
-slot. If a command finishes between turns, its retained output remains available
-to the next turn, subject to the normal process output limits and TTL. Once a turn
-finishes with no live background commands, the worker exits. Moving or retiring
-the environment, replacing its ownership, or stopping the node also stops its
-processes. Process handles do not survive a worker or node restart.
+- Background commands keep running between turns. Later turns can poll, send input, or stop them.
+- Cancelling an active turn stops them. So does moving the session, or restarting or stopping the node.
+- Completions do not wake the session. Use `process poll` in a later turn.
+- Closing a portal does not stop the development server. Use `process kill`.
 
-If the node's pairing is revoked or its provider no longer recognizes the lease,
-the session placement fails. Physical cleanup can remain pending until OpenClaw
-confirms that the exact worker has stopped; an unconfirmed stop does not release
-its ownership record.
+## Control UI
 
-Worker completion does not currently wake the Gateway session automatically;
-use `process poll` in a later turn to inspect the result. Closing a portal closes
-its proxy, not the development server: stop the server with `process kill`.
+Open **Processes** from the chat side panel's **+** menu or the header's **Panels** menu. It shows this conversation's running and recently finished commands with their status, duration, and output. **Stop** ends one process. An automation's chat also shows commands from its runs, including after you turn the automation off, except from runs you can't open.
 
-## Child process bridging
+## Process cleanup
 
-When spawning long-running child processes outside the exec/process tools (CLI respawns, gateway helpers), attach the child-process bridge helper so termination signals forward and listeners detach on exit/close. This avoids orphaned processes on systemd and keeps shutdown consistent across platforms.
+Timeouts, cancellation, and `process kill` stop the whole process tree. A running ordinary command blocks safe Gateway restart and host suspension until it exits. Durable services do not.
 
-A supervised command's timeout also covers startup, including blocked private-input
-delivery. The timeout result can return while cleanup continues. Scope retirement
-and Gateway shutdown wait for the cleanup owner separately; when that owner reports
-uncertainty, they report failure instead of treating the timeout as proof that the
-command has stopped.
-
-For owned POSIX process groups, cleanup also waits for the operating system to
-confirm that the group has disappeared after graceful shutdown. A completed
-command or closed output pipe alone does not establish that its descendants have
-stopped. Forced termination without confirmed cleanup remains uncertain. Local
-TUI shell shutdown uses the same cleanup owner for its own commands.
-
-One-shot tool cleanup keeps configured sandbox runtimes on their
-[session, agent, or shared lifetime](/gateway/sandboxing#modes-scope-and-backend). It joins the local
-command transport and backend cleanup for that command. It does not stop a shared
-sandbox or claim that every remote descendant has exited. Host commands, including
-elevated commands from sandboxed sessions, still require owned process-tree cleanup.
-
-When a host command requires process-tree cleanup, a `pty` request falls back to
-the child-process path before starting a native PTY and reports a warning. Commands
-that require a terminal may fail under that fallback. Cleanup failures remain
-uncertain rather than being reported as a clean shutdown.
+After a crash, detached processes may survive. Check for them before you repeat work.
 
 ## process tool
 
-Actions:
+| Action      | Effect                                                                 |
+| ----------- | ---------------------------------------------------------------------- |
+| `list`      | Running and finished sessions.                                         |
+| `poll`      | Read new output and exit status. `timeout` waits up to 30000 ms.       |
+| `log`       | Read all kept output. Supports line-based `offset` and `limit`.        |
+| `write`     | Send stdin (`data`, optional `eof`).                                   |
+| `send-keys` | Send key tokens or bytes to a terminal session.                        |
+| `submit`    | Send Enter: a carriage return to a terminal, or a line feed to a pipe. |
+| `paste`     | Send literal text, optionally wrapped in bracketed paste mode.         |
+| `kill`      | Request termination.                                                   |
+| `clear`     | Remove a finished session. Refuses a running one.                      |
 
-| Action      | Effect                                                                        |
-| ----------- | ----------------------------------------------------------------------------- |
-| `list`      | Running + finished sessions.                                                  |
-| `poll`      | Drain new output for a session (also reports exit status).                    |
-| `log`       | Read aggregated output and input-recovery hints. Supports `offset` + `limit`. |
-| `write`     | Send stdin (`data`, optional `eof`).                                          |
-| `send-keys` | Send explicit key tokens or bytes to a PTY-backed session.                    |
-| `submit`    | Send Enter/carriage return to a PTY-backed session.                           |
-| `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
-| `kill`      | Terminate a background session.                                               |
-| `clear`     | Remove a finished session from memory.                                        |
-| `remove`    | Kill if running, otherwise clear if finished.                                 |
+- `process` sees commands from its own session and parent sessions of the same agent. It does not see sibling sessions or other agents. Participants can only list, poll, and read logs.
+- `kill` returns `cancellationRequested: true` before the process has stopped. Use `poll` to confirm. `finalizationFailed: true` means cleanup failed.
+- An unknown session ID does not prove that the process stopped.
+- `waitingForInput` appears when a session accepts input and has been idle for 15 seconds. Read `log` first, then send input.
+- `log` without `offset` and `limit` returns the last 200 lines. With only `offset`, it returns everything from that line.
+- In [Code Mode](/tools/code-mode), failures include an `error` message alongside `status: "failed"`.
 
-Notes:
+## Preserving diagnostic output
 
-- Only backgrounded sessions are listed/persisted — in memory only, not on disk. Sessions are lost on process restart.
-- Resetting or deleting a session clears only its completed background processes; other sessions, explicit shared scopes, and running processes remain unaffected.
-- A live background session blocks cooperative host suspension and safe Gateway restart until the process owner confirms its actual exit.
-- `process remove` can hide a running session immediately after requesting termination; suspension and restart remain blocked until exit confirmation.
-- Session logs are only saved to chat history if you run `process poll`/`log` and the tool result is recorded.
-- `process` is scoped per agent; it only sees sessions started by that agent.
-- Use `poll`/`log` for status, logs, or completion confirmation when automatic completion wake is unavailable.
-- Use `log` before recovering an interactive CLI, so the current transcript, stdin state, and input-wait hint are visible together.
-- Use `write`/`send-keys`/`submit`/`paste`/`kill` when you need input or intervention.
-- `process list` includes a derived `name` (command verb + target) for quick scans.
-- `process list`, `poll`, and `log` report `waitingForInput` only when the session still has writable stdin and has been idle longer than the input-wait threshold (default 15000 ms, `OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS`).
-- `process log` uses line-based `offset`/`limit`. When both are omitted, it returns the last 200 lines with a paging hint. When `offset` is set and `limit` isn't, it returns from `offset` to the end (not capped to 200).
-- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Discarded output cannot be recovered; paged logs can inspect only the retained portion.
-- `poll`'s `timeout` waits up to that many milliseconds before returning; values above 30000 are clamped to 30000.
-- Polling is for on-demand status, not wait-loop scheduling. If the work should happen later, use cron.
+`process log` reads only output kept in memory, which an ordinary command loses on restart. To keep a build log, redirect it to a file:
 
-In [Code Mode](/tools/code-mode), `process` returns its structured details directly.
-For `action: "log"`, `output` contains the requested log page, including paging,
-retention, and input-recovery hints. Failed process actions include an `error`
-message alongside `status: "failed"`, so the agent can choose the next action.
+```bash
+mkdir -p .dev-runtime && npm run build > .dev-runtime/build.log 2>&1
+```
+
+PowerShell on Windows:
+
+```powershell
+New-Item -ItemType Directory -Force .dev-runtime -ErrorAction Stop | Out-Null
+npm.cmd run build > .dev-runtime/build.log 2>&1
+exit $LASTEXITCODE
+```
+
+Use a different filename for each run you want to keep. Redirection may need [exec approval](/tools/exec-approvals). Sandbox and worker cleanup can remove the file. Delete logs that contain sensitive output.
 
 ## Examples
 
-Run a long task and poll later:
+Run a task longer than the yield window and poll later:
 
 ```json
-{ "tool": "exec", "command": "sleep 5 && echo done", "yieldMs": 1000 }
+{ "tool": "exec", "command": "sleep 30 && echo done" }
 ```
 
 ```json
@@ -167,10 +220,10 @@ Inspect an interactive session before sending input:
 { "tool": "process", "action": "log", "sessionId": "<id>" }
 ```
 
-Start immediately in background:
+Move a build to the background after one second:
 
 ```json
-{ "tool": "exec", "command": "npm run build", "background": true }
+{ "tool": "exec", "command": "npm run build", "yieldMs": 1000 }
 ```
 
 Send stdin:
@@ -179,13 +232,21 @@ Send stdin:
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
 ```
 
-Send PTY keys:
+On Linux terminals, a line longer than 4,095 bytes is rejected. Use a file for longer input.
+
+Set `eof: true` to finish input:
+
+```json
+{ "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }
+```
+
+Send terminal keys:
 
 ```json
 { "tool": "process", "action": "send-keys", "sessionId": "<id>", "keys": ["C-c"] }
 ```
 
-Submit current line:
+Submit the current line:
 
 ```json
 { "tool": "process", "action": "submit", "sessionId": "<id>" }

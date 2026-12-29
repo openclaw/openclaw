@@ -1,4 +1,3 @@
-// Resolve Discord API runtime values within their owning workspace package.
 import { createRequire } from "node:module";
 import type * as DiscordApiTypes from "discord-api-types/v10";
 
@@ -7,15 +6,19 @@ const discordApiTypes = requireDiscordApiTypes("discord-api-types/v10") as typeo
 
 export default discordApiTypes;
 export const {
+  AllowedMentionsTypes,
   ApplicationCommandOptionType,
   ApplicationCommandType,
+  ApplicationFlags,
   ButtonStyle,
+  ChannelFlags,
   ChannelType,
   ComponentType,
   GatewayCloseCodes,
   GatewayDispatchEvents,
   GatewayIntentBits,
   GatewayOpcodes,
+  GuildMemberFlags,
   InteractionContextType,
   InteractionResponseType,
   InteractionType,
@@ -24,6 +27,7 @@ export const {
   MessageType,
   PermissionFlagsBits,
   PresenceUpdateStatus,
+  RESTJSONErrorCodes,
   Routes,
   StickerFormatType,
   TextInputStyle,

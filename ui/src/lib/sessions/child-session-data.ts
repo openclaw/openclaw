@@ -1,34 +1,52 @@
-import type { GatewaySessionRow } from "../../api/types.ts";
-import type { SessionCapability } from "./index.ts";
-import { fetchPagedSessionRows } from "./paged-session-rows.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import type { SessionCapability, SessionListOptions } from "./index.ts";
+import type { SessionArchivedFilter } from "./navigation.ts";
 
-// Matches the Gateway default and covers the default 50-child Swarm roster.
-// Custom larger groups keep paging through the bounded retry loop below.
 const CHILD_SESSION_LIST_PAGE_SIZE = 100;
+export const CHILD_SESSION_ROSTER_PAGE_SIZE = 10_000;
+export const childSessionArchiveFilter = (filter: SessionArchivedFilter) =>
+  filter === "active" ? undefined : filter;
+
+export function childSessionListQuery(parentKey: string, pageSize = CHILD_SESSION_LIST_PAGE_SIZE) {
+  return {
+    spawnedBy: parentKey,
+    limit: pageSize,
+    includeGlobal: false,
+    includeUnknown: false,
+    configuredAgentsOnly: true,
+  };
+}
 
 export async function fetchChildSessionRows(params: {
-  sessions: Pick<SessionCapability, "list" | "inheritRow">;
-  parentKey: string;
+  sessions: Pick<SessionCapability, "refreshList" | "listSnapshot">;
+  query: SessionListOptions & { spawnedBy: string };
   isCurrent: () => boolean;
-  pageSize?: number;
+  initialResult?: SessionsListResult;
 }): Promise<GatewaySessionRow[] | null> {
-  const pageSize = params.pageSize ?? CHILD_SESSION_LIST_PAGE_SIZE;
-  return fetchPagedSessionRows({
-    list: (offset) =>
-      params.sessions.list({
-        spawnedBy: params.parentKey,
-        ...(offset > 0 ? { offset } : {}),
-        limit: pageSize,
-        includeGlobal: false,
-        includeUnknown: false,
-        configuredAgentsOnly: true,
-      }),
-    isCurrent: params.isCurrent,
-    missingResultError: "child session list returned no result",
-    mapPageRows: (rows) => {
-      const runtimeSampledAt = Date.now();
-      // Keep each server page's lifecycle sample coherent across sibling rows.
-      return rows.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row));
-    },
-  });
+  const { query, sessions, isCurrent } = params;
+  if (!params.initialResult || sessions.listSnapshot(query).loading) {
+    await sessions.refreshList(query);
+  }
+  const readWindow = () => {
+    const { result, pagination, error } = sessions.listSnapshot(query);
+    if (error || !result) {
+      throw new Error(error || "child session list returned no result");
+    }
+    if (pagination?.hasMore) {
+      return pagination.nextOffset ?? 0;
+    }
+    return pagination && pagination.count < (pagination.totalCount ?? 0) ? 0 : result.sessions;
+  };
+  if (!isCurrent()) {
+    return null;
+  }
+  const first = readWindow();
+  if (typeof first !== "number") {
+    return first;
+  }
+  const { continueChildSessionRows } = await retryControlUiImport(
+    () => import("./paged-session-rows.ts"),
+  );
+  return continueChildSessionRows(sessions, query, readWindow, isCurrent);
 }

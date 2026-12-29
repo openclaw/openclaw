@@ -5,20 +5,20 @@ import {
   type CronScheduledToolCallerOrigin,
   type CronScheduledToolPolicy,
 } from "../cron/scheduled-tool-policy.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 
-/** Trusted runtime context for a scheduled run with a server-stamped tool cap. */
+export type ScheduledOwnerSender = Readonly<{ messageProvider: string; senderId: string }>;
+
 export type ScheduledToolPolicyContext = (
   | Extract<CronScheduledToolPolicy, { mode: "trusted" }>
   | (Extract<CronScheduledToolPolicy, { mode: "account" }> & {
-      /** Missing legacy runtime contexts are treated as unknown and fail closed. */
       ownerOrigin?: CronScheduledToolCallerOrigin;
     })
 ) & {
-  /** Restrict-only policy for the rebuilt exec tool; absence keeps baseline exec. */
   execTarget?: { host: "gateway"; ask?: "always" };
+  ownerSender?: ScheduledOwnerSender;
 };
 
-/** Separates a scheduled creator's authorization identity from its delivery route. */
 export function resolveScheduledToolCallerContext(params: {
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   accountId?: string;
@@ -41,39 +41,34 @@ export function resolveScheduledToolCallerContext(params: {
   };
 }
 
-/** Builds scheduled policy context only when both the cap and trusted owner exist. */
 export function resolveScheduledToolPolicyContext(params: {
-  toolsAllow?: readonly string[];
+  toolsAllow?: ToolGrant<readonly string[]>;
   scheduledToolPolicy?: unknown;
   callerOrigin?: unknown;
   execTarget?: unknown;
+  ownerSender?: ScheduledOwnerSender;
 }): ScheduledToolPolicyContext | undefined {
   if (params.toolsAllow === undefined) {
     return undefined;
   }
   const rawPolicy = params.scheduledToolPolicy;
-  // Already-resolved contexts carry context-only fields (ownerOrigin,
-  // execTarget) that the strict persisted-policy normalizer rejects; rebuild
-  // the closed policy shape for both modes before normalizing.
+  const policyRecord = isRecord(rawPolicy) ? rawPolicy : undefined;
   const policy = normalizeCronScheduledToolPolicy(
-    isRecord(rawPolicy) && rawPolicy.mode === "account"
+    policyRecord?.mode === "account"
       ? {
-          version: rawPolicy.version,
-          mode: rawPolicy.mode,
-          ownerSessionKey: rawPolicy.ownerSessionKey,
-          ownerAccountId: rawPolicy.ownerAccountId,
+          version: policyRecord.version,
+          mode: policyRecord.mode,
+          ownerSessionKey: policyRecord.ownerSessionKey,
+          ownerAccountId: policyRecord.ownerAccountId,
         }
-      : isRecord(rawPolicy) && rawPolicy.mode === "trusted"
-        ? { version: rawPolicy.version, mode: rawPolicy.mode }
+      : policyRecord?.mode === "trusted"
+        ? { version: policyRecord.version, mode: policyRecord.mode }
         : rawPolicy,
   );
   if (!policy) {
     return undefined;
   }
-  // Accept the persisted `{version: 1, host}` shape and an already-resolved
-  // context's bare `{host}` shape; anything else keeps the baseline (no pin).
-  const rawExecTarget =
-    params.execTarget ?? (isRecord(rawPolicy) ? rawPolicy.execTarget : undefined);
+  const rawExecTarget = params.execTarget ?? policyRecord?.execTarget;
   const pinned =
     isRecord(rawExecTarget) &&
     rawExecTarget.host === "gateway" &&
@@ -85,14 +80,16 @@ export function resolveScheduledToolPolicyContext(params: {
           },
         }
       : {};
+  const owner = params.ownerSender ? { ownerSender: params.ownerSender } : {};
   if (policy.mode === "trusted") {
-    return { ...policy, ...pinned };
+    return { ...policy, ...pinned, ...owner };
   }
   return {
     ...policy,
     ownerOrigin: normalizeCronScheduledToolCallerOrigin(
-      params.callerOrigin ?? (isRecord(rawPolicy) ? rawPolicy.ownerOrigin : undefined),
+      params.callerOrigin ?? policyRecord?.ownerOrigin,
     ),
     ...pinned,
+    ...owner,
   };
 }

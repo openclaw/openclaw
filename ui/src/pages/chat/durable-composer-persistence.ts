@@ -1,56 +1,58 @@
+import { readChatWorkContext } from "../../../../src/chat/work-context.js";
+import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
+import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
+import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
 import type {
-  ChatAttachment,
-  ChatGoalDraftMode,
-  DurableComposerDraftAttachment,
-  HumanMention,
-} from "../../lib/chat/chat-types.ts";
-import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
-import { generateAttachmentId, getChatAttachmentBlob } from "./attachment-payload-store.ts";
+  DurableComposerDraft,
+  DurableComposerDraftScope,
+  writeDurableComposerDraft,
+} from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  loadExistingComposerStore,
+  readInitialChatDraft,
+  retireDurableComposerDraft,
+} from "../../lib/chat/composer-draft-store.ts";
+import { draftRecordKey as durableComposerScopeIdentity } from "../../lib/chat/control-ui-database.runtime.ts";
+import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
+import { generateAttachmentId, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 
-export type DurableChatComposerSnapshot = {
-  scope: DurableComposerDraftScope;
-  expectedRevision: number;
-  expectedWriteId?: string;
-  expectedWriteIds?: readonly string[];
-  revision: number;
-  text: string;
-  mentions?: readonly HumanMention[];
-  goalMode?: ChatGoalDraftMode;
-  storedAttachments: DurableComposerDraftAttachment[] | null;
-  writeId: string;
-};
+export type DurableChatComposerSnapshot = Omit<
+  DurableComposerDraft,
+  "attachments" | "questionDrafts"
+> &
+  Parameters<typeof writeDurableComposerDraft>[2] & {
+    scope: DurableComposerDraftScope;
+    storedAttachments: StoredAttachment[] | null;
+    storedGoalAttachments?: StoredAttachment[] | null;
+  };
 
 type RestoreBaseline = {
   scope: DurableComposerDraftScope;
   latestRevision: number;
+  dictationConflict: boolean;
+  attachmentVersion?: string;
   signature: string;
 };
 
-type RestoredDraft = {
-  revision: number;
-  text: string;
-  mentions?: readonly HumanMention[];
-  goalMode?: ChatGoalDraftMode;
+type RestoredDraft = Pick<
+  DurableComposerDraft,
+  "revision" | "attachmentVersion" | "text" | "mentions" | "goalMode" | "replyTarget"
+> & {
   attachments: ChatAttachment[];
+  goalAttachments: ChatAttachment[];
+  writeId?: string;
 };
 
 const reportedStorageOwners = new Set<string>();
 
-const durableComposerStore = import("../../lib/chat/composer-draft-store.runtime.ts");
-
-function durableComposerOwnerKey(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope]);
-}
-
-export function durableComposerScopeIdentity(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
-}
+export { durableComposerScopeIdentity };
 
 export function reportDurableComposerStorageError(
   scope: DurableComposerDraftScope,
   onStorageError: () => void,
 ) {
-  const owner = durableComposerOwnerKey(scope);
+  const owner = JSON.stringify([scope.gatewayOwner, scope.recoveryScope]);
   if (reportedStorageOwners.has(owner)) {
     return;
   }
@@ -58,63 +60,29 @@ export function reportDurableComposerStorageError(
   onStorageError();
 }
 
-export function chatAttachmentDraftSignature(
-  text: string,
-  attachments: readonly ChatAttachment[],
-  goalMode?: ChatGoalDraftMode | null,
-  mentions?: readonly HumanMention[],
-): string {
-  // Admission and recovery mint a new ID for each payload. Preview URLs and
-  // moving the same bytes between Blob/data-URL storage do not change that owner.
-  return JSON.stringify([
-    text,
-    goalMode ?? null,
-    mentions ?? [],
-    attachments.map((attachment) => [
-      attachment.id,
-      attachment.mimeType,
-      attachment.fileName ?? "",
-      attachment.sizeBytes ?? -1,
-      attachment.browserAnnotation ?? null,
-    ]),
-  ]);
-}
-
-export function readBlobAsDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.addEventListener("error", () => reject(reader.error ?? new Error("Blob read failed")), {
-      once: true,
-    });
-    reader.addEventListener(
-      "load",
-      () =>
-        typeof reader.result === "string"
-          ? resolve(reader.result)
-          : reject(new Error("Blob read returned no data")),
-      { once: true },
-    );
-    reader.readAsDataURL(blob);
-  });
-}
-
 export function captureDurableChatAttachments(
   attachments: readonly ChatAttachment[],
-): DurableComposerDraftAttachment[] | null {
-  const stored: DurableComposerDraftAttachment[] = [];
+): StoredAttachment[] | null {
+  const stored: StoredAttachment[] = [];
   for (const attachment of attachments) {
-    const blob = getChatAttachmentBlob(attachment);
+    const blob = getChatAttachmentStorageData(attachment);
     if (!blob) {
       return null;
     }
     stored.push({
       blob,
       mimeType: attachment.mimeType,
+      ...(attachment.origin ? { origin: attachment.origin } : {}),
+      ...(attachment.recordedAudio
+        ? { recordedAudio: true, recordingRevision: attachment.recordingRevision }
+        : {}),
       ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
       ...(typeof attachment.sizeBytes === "number" ? { sizeBytes: attachment.sizeBytes } : {}),
-      ...(attachment.browserAnnotation
-        ? { browserAnnotation: { ...attachment.browserAnnotation } }
+      ...(attachment.browserAnnotation ? { browserAnnotation: attachment.browserAnnotation } : {}),
+      ...(attachment.selectionAnnotation
+        ? { selectionAnnotation: attachment.selectionAnnotation }
         : {}),
+      ...(attachment.workContext ? { workContext: attachment.workContext } : {}),
     });
   }
   return stored;
@@ -122,213 +90,221 @@ export function captureDurableChatAttachments(
 
 export async function hydrateDurableComposerAttachments(
   stored: readonly DurableComposerDraftAttachment[],
+  reads = new Map<Blob, Promise<{ id: string; dataUrl: string }>>(),
 ): Promise<ChatAttachment[]> {
-  // No registry or URL ownership until the complete batch reaches a live owner.
-  return Promise.all(
-    stored.map(async ({ blob, ...metadata }) => {
+  const restored = await Promise.all(
+    stored.map(async ({ blob, selectionAnnotation, ...metadata }) => {
+      if (metadata.workContext !== undefined && !readChatWorkContext(metadata.workContext)) {
+        return undefined;
+      }
+      const annotation = readChatSelectionAnnotation(selectionAnnotation);
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
+      const read =
+        reads.get(blob) ??
+        readBlobAsDataUrl(source).then((dataUrl) => ({ id: generateAttachmentId(), dataUrl }));
+      reads.set(blob, read);
       return {
         ...metadata,
-        id: generateAttachmentId(),
-        ...(metadata.browserAnnotation
-          ? { browserAnnotation: { ...metadata.browserAnnotation } }
-          : {}),
-        dataUrl: await readBlobAsDataUrl(source),
+        ...(annotation ? { selectionAnnotation: annotation } : {}),
+        ...(await read),
       };
     }),
   );
+  return restored.filter((attachment) => attachment !== undefined);
 }
 
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
-  const { writeDurableComposerDraft } = await durableComposerStore;
   const payloadUnavailable = snapshot.storedAttachments === null;
-  const result = await writeDurableComposerDraft(
+  const store = await loadDurableComposerStore().catch(() => undefined);
+  if (!store) {
+    return { result: { status: "storage-failed" as const }, payloadUnavailable };
+  }
+  const preserveText = !payloadUnavailable || snapshot.consumeDictation !== undefined;
+  const result = await store.writeDurableComposerDraft(
     snapshot.scope,
     {
       revision: snapshot.revision,
-      text: payloadUnavailable ? "" : snapshot.text,
-      ...(snapshot.mentions?.length && !payloadUnavailable ? { mentions: snapshot.mentions } : {}),
+      ...(snapshot.attachmentVersion !== undefined
+        ? { attachmentVersion: snapshot.attachmentVersion }
+        : {}),
+      text: preserveText ? snapshot.text : "",
+      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
       ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
+      ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
+      ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
+      ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
       attachments: snapshot.storedAttachments ?? [],
+      goalAttachments: snapshot.storedGoalAttachments ?? undefined,
     },
     {
       expectedRevision: snapshot.expectedRevision,
       ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
       ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
       writeId: snapshot.writeId,
+      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
     },
   );
   return { result, payloadUnavailable };
 }
 
-async function blobsEqual(left: Blob, right: Blob): Promise<boolean> {
-  if (left.size !== right.size || left.type !== right.type) {
-    return false;
-  }
-  const [leftBytes, rightBytes] = await Promise.all([left.arrayBuffer(), right.arrayBuffer()]);
-  const leftView = new Uint8Array(leftBytes);
-  const rightView = new Uint8Array(rightBytes);
-  return leftView.every((byte, index) => byte === rightView[index]);
-}
-
-export async function durableComposerDraftMatches(
-  draft: {
-    text: string;
-    mentions?: readonly HumanMention[];
-    attachments: DurableComposerDraftAttachment[];
-  },
-  text: string,
-  attachments: DurableComposerDraftAttachment[] | null,
-  mentions?: readonly HumanMention[],
-): Promise<boolean> {
-  if (
-    attachments === null ||
-    draft.text !== text ||
-    JSON.stringify(draft.mentions ?? []) !== JSON.stringify(mentions ?? []) ||
-    draft.attachments.length !== attachments.length
-  ) {
-    return false;
-  }
-  for (const [index, stored] of draft.attachments.entries()) {
-    const current = attachments[index];
-    if (
-      !current ||
-      stored.mimeType !== current.mimeType ||
-      stored.fileName !== current.fileName ||
-      stored.sizeBytes !== current.sizeBytes ||
-      JSON.stringify(stored.browserAnnotation) !== JSON.stringify(current.browserAnnotation) ||
-      !(await blobsEqual(stored.blob, current.blob))
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
+  restoring: Promise<void> = Promise.resolve();
+  initialRead?: Promise<void>;
 
   constructor(
-    private readonly onStorageError: () => void,
+    private readonly onStorageError: (operation: "save" | "restore") => void,
     private readonly onConflict: () => void,
   ) {}
 
+  private reportSaveError(scope: DurableComposerDraftScope) {
+    reportDurableComposerStorageError(scope, () => this.onStorageError("save"));
+  }
+
   resetRestoreScope() {
+    this.initialRead = undefined;
     this.restoreGeneration += 1;
     this.restoredScopeKey = "";
   }
 
-  persist(snapshot: DurableChatComposerSnapshot) {
-    const run = async () => {
-      const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
-      if (payloadUnavailable) {
-        reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
-      }
-      if (result.status === "storage-failed" || result.status === "payload-too-large") {
-        reportDurableComposerStorageError(snapshot.scope, this.onStorageError);
-      } else if (result.status === "conflict") {
-        this.resetRestoreScope();
-        this.onConflict();
-      }
-    };
-    // Start every CAS write before page teardown. IndexedDB readwrite ordering and
-    // draft revisions serialize snapshots without delaying attachment writes behind text.
-    void run();
+  async persist(snapshot: DurableChatComposerSnapshot) {
+    const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
+    if (payloadUnavailable) {
+      this.reportSaveError(snapshot.scope);
+    }
+    if (result.status === "storage-failed" || result.status === "payload-too-large") {
+      this.reportSaveError(snapshot.scope);
+    } else if (result.status === "conflict") {
+      this.resetRestoreScope();
+      this.onConflict();
+    }
+    return (
+      !payloadUnavailable &&
+      (result.status === "persisted" || result.status === "payload-too-large")
+    );
   }
 
-  retire(scope: DurableComposerDraftScope, minimumRevision: number) {
+  async retire(scope: DurableComposerDraftScope, minimumRevision: number) {
     this.resetRestoreScope();
-    const run = async () => {
-      const { retireDurableComposerDraft } = await durableComposerStore;
-      const result = await retireDurableComposerDraft(scope, minimumRevision);
-      if (result.status === "storage-failed") {
-        reportDurableComposerStorageError(scope, this.onStorageError);
-      }
-    };
-    void run();
+    const result = await retireDurableComposerDraft(scope, minimumRevision);
+    if (result.status === "storage-failed") {
+      this.reportSaveError(scope);
+    }
   }
 
   restore(
-    baseline: RestoreBaseline,
+    scope: DurableComposerDraftScope,
+    prepare: () => Omit<RestoreBaseline, "scope"> & {
+      onCurrentWins: (storedRevision: number, storedWriteId?: string) => void | Promise<void>;
+    },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
-    apply: (draft: RestoredDraft) => void,
-    onCurrentWins: (storedRevision: number) => void,
+    apply: (draft: RestoredDraft) => void | Promise<void>,
   ) {
-    const scopeIdentity = durableComposerScopeIdentity(baseline.scope);
+    const scopeIdentity = durableComposerScopeIdentity(scope);
     if (this.restoredScopeKey === scopeIdentity) {
       return;
     }
+    const { onCurrentWins, ...prepared } = prepare();
+    const baseline = { scope, ...prepared };
     this.restoredScopeKey = scopeIdentity;
     const generation = ++this.restoreGeneration;
-    void this.restoreScope(baseline, generation, current, apply, onCurrentWins);
-  }
-
-  private async restoreScope(
-    baseline: RestoreBaseline,
-    generation: number,
-    current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
-    apply: (draft: RestoredDraft) => void,
-    onCurrentWins: (storedRevision: number) => void,
-  ) {
-    const { readDurableComposerDraft, prepareDurableComposerRecovery } = await durableComposerStore;
-    if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
-      const recovery = await prepareDurableComposerRecovery(baseline.scope);
-      if (recovery.status === "storage-failed") {
-        reportDurableComposerStorageError(baseline.scope, this.onStorageError);
+    const isCurrent = () => {
+      const active = current();
+      return (
+        generation === this.restoreGeneration &&
+        active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
+        active.scope.recoveryScope === baseline.scope.recoveryScope &&
+        active.scope.scopeKey === baseline.scope.scopeKey &&
+        active.signature === baseline.signature &&
+        active.revision === baseline.latestRevision
+      );
+    };
+    const initial =
+      scope.scopeKey.startsWith("chat:v3:") && typeof indexedDB !== "undefined"
+        ? readInitialChatDraft(scopeIdentity)
+        : undefined;
+    const recover = async () => {
+      const store = await loadExistingComposerStore().catch(() => null);
+      if (store === null) {
+        return undefined;
+      }
+      if (!store) {
+        return { status: "not-found" as const, revision: undefined, writeId: undefined };
+      }
+      if (scope.scopeKey.startsWith("chat:v3:")) {
+        const recovery = await store.prepareDurableComposerRecovery(scope);
+        if (recovery.status === "storage-failed") {
+          return undefined;
+        }
+      }
+      return store.readDurableComposerDraft(scope);
+    };
+    const restoring = (async () => {
+      const saved = initial && (await initial);
+      const result = saved ?? (await recover());
+      if (!result) {
         return;
       }
-    }
-    const result = await readDurableComposerDraft(baseline.scope);
-    if (result.status === "storage-failed") {
-      reportDurableComposerStorageError(baseline.scope, this.onStorageError);
-      return;
-    }
-    const revision = result.status === "found" ? result.draft.revision : result.revision;
-    if (revision === undefined || revision < baseline.latestRevision) {
-      if (this.isBaselineCurrent(baseline, generation, current())) {
-        onCurrentWins(revision ?? 0);
-      }
-      return;
-    }
-    let attachments: ChatAttachment[] = [];
-    if (result.status === "found") {
-      try {
-        attachments = await hydrateDurableComposerAttachments(result.draft.attachments);
-      } catch {
-        reportDurableComposerStorageError(baseline.scope, this.onStorageError);
+      if (result.status === "storage-failed") {
+        if (isCurrent()) {
+          this.onStorageError("restore");
+        }
         return;
       }
-    }
-    if (!this.isBaselineCurrent(baseline, generation, current())) {
-      return;
-    }
-    apply({
-      revision,
-      text: result.status === "found" ? result.draft.text : "",
-      ...(result.status === "found" && result.draft.mentions
-        ? { mentions: result.draft.mentions }
-        : {}),
-      ...(result.status === "found" && result.draft.goalMode
-        ? { goalMode: result.draft.goalMode }
-        : {}),
-      attachments,
-    });
-  }
-
-  private isBaselineCurrent(
-    baseline: RestoreBaseline,
-    generation: number,
-    active: { scope: DurableComposerDraftScope | null; signature: string; revision: number },
-  ): boolean {
-    return (
-      generation === this.restoreGeneration &&
-      active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
-      active.scope.recoveryScope === baseline.scope.recoveryScope &&
-      active.scope.scopeKey === baseline.scope.scopeKey &&
-      active.signature === baseline.signature &&
-      active.revision === baseline.latestRevision
-    );
+      const revision = result.status === "found" ? result.draft.revision : result.revision;
+      const draft = result.status === "found" ? result.draft : undefined;
+      const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
+      const sameAttachments =
+        draft &&
+        baseline.attachmentVersion !== undefined &&
+        baseline.attachmentVersion === attachmentVersion;
+      if (
+        revision === undefined ||
+        (!baseline.dictationConflict && revision < baseline.latestRevision && !sameAttachments)
+      ) {
+        if (isCurrent()) {
+          await onCurrentWins(
+            revision ?? 0,
+            result.status === "found" ? result.draft.writeId : result.writeId,
+          );
+        }
+        return;
+      }
+      let attachments: ChatAttachment[] = [];
+      let goalAttachments: ChatAttachment[] = [];
+      if (draft) {
+        try {
+          const reads = new Map<Blob, Promise<{ id: string; dataUrl: string }>>();
+          attachments = await hydrateDurableComposerAttachments(draft.attachments, reads);
+          goalAttachments = await hydrateDurableComposerAttachments(
+            draft.goalAttachments ?? [],
+            reads,
+          );
+        } catch {
+          if (isCurrent()) {
+            this.onStorageError("restore");
+          }
+          return;
+        }
+      }
+      if (!isCurrent()) {
+        return;
+      }
+      await apply({
+        revision,
+        writeId: result.status === "found" ? result.draft.writeId : result.writeId,
+        attachmentVersion,
+        text: draft ? draft.text : "",
+        ...(draft?.mentions ? { mentions: draft.mentions } : {}),
+        ...(draft?.goalMode ? { goalMode: draft.goalMode } : {}),
+        ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
+        attachments,
+        goalAttachments,
+      });
+    })();
+    this.restoring = restoring;
+    this.initialRead = initial?.then((saved) => (saved ? restoring : undefined));
   }
 }

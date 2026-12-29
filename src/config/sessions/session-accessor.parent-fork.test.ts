@@ -1,272 +1,244 @@
-// Behavior tests for the accessor parent-fork transcript boundary.
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
+import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { rewriteTranscriptEntriesInSessionManager } from "../../agents/embedded-agent-runner/transcript-rewrite.js";
+import { sanitizeToolUseResultPairingForModel } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import {
+  createUsageFixture,
+  createZeroUsageFixture,
+} from "../../agents/test-helpers/usage-fixtures.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import * as agentExecution from "../../state/openclaw-agent-execution.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { parseSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import {
+  forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
-  replaceTranscriptEvents,
+  replaceSessionEntrySync,
 } from "./session-accessor.js";
+import { withoutHostSql } from "./session-accessor.observation.test-support.js";
+import {
+  forkSessionEntryFromParentTargetWithPatch as forkWithPatch,
+  prepareSessionForkTranscript,
+} from "./session-accessor.sqlite-parent-session.js";
+import { resolveSqliteStoreScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import * as storeTargetRuntime from "./session-store-target-runtime.js";
+import * as reconcile from "./session-transcript-reconcile.js";
+import { messageEvent as createMessageEvent } from "./transcript-message.test-support.js";
+import {
+  scanSessionTranscriptTree,
+  selectSessionTranscriptTreePathNodes,
+} from "./transcript-tree.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 
-const roots: string[] = [];
+const forkableClaudeCliBackend = {
+  id: "claude-cli",
+  pluginId: "anthropic",
+  modelProvider: "anthropic",
+  config: { command: "claude", forkArg: "--fork-session", resumeAtArg: "--resume-session-at" },
+  bundleMcp: false,
+  ownsNativeCompaction: false,
+} satisfies ReturnType<
+  (typeof import("../../plugins/cli-backends.runtime.js"))["resolveRuntimeCliBackends"]
+>[number];
 
-async function makeRoot(prefix: string): Promise<string> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-  roots.push(root);
-  return root;
+afterEach(() => cliBackendsTesting.resetDepsForTest());
+
+const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-parent-fork-");
+
+async function createStore() {
+  const root = sessionDirs.make();
+  const sessionsDir = path.join(root, "sessions");
+  await fs.mkdir(sessionsDir);
+  return { root, storePath: path.join(sessionsDir, "sessions.json") };
 }
 
-// Seeds the parent transcript rows into the SQLite-backed accessor so the fork
-// can read the parent branch by session id, mirroring the old raw-.jsonl setup.
-async function seedParentTranscript(params: {
-  storePath: string;
-  parentSessionId: string;
-  events: Record<string, unknown>[];
-}): Promise<void> {
-  await replaceTranscriptEvents(
-    {
-      agentId: "main",
-      sessionId: params.parentSessionId,
-      sessionKey: "agent:main:main",
-      storePath: params.storePath,
-    },
-    params.events,
-  );
-}
-
-// Persists a child session entry so SessionManager.open can resolve the forked
-// SQLite transcript (the fork writes transcript rows only, not the entry).
-async function persistChildEntry(params: {
-  storePath: string;
-  sessionFile: string;
-  sessionId: string;
-}): Promise<void> {
-  await replaceSessionEntry(
-    { sessionKey: "agent:main:child", storePath: params.storePath },
-    {
-      sessionId: params.sessionId,
-      sessionFile: params.sessionFile,
-      updatedAt: Date.now(),
-    },
-  );
-}
-
-function openForkedChildSession(storePath: string, sessionId: string): SessionManager {
-  return SessionManager.open({
+const header = (id: string, cwd: string, timestamp = "2026-06-15T00:00:00.000Z") => ({
+  type: "session",
+  version: 3,
+  id,
+  timestamp,
+  cwd,
+});
+const event = (type: string, id: string, fields: Record<string, unknown>) => ({
+  type,
+  id,
+  ...fields,
+});
+const messageEvent = (
+  id: string,
+  parentId: string | null | undefined,
+  role: string,
+  content: unknown,
+) =>
+  event("message", id, {
+    ...(parentId === undefined ? {} : { parentId }),
+    timestamp: "2026-06-15T00:00:01.000Z",
+    message: { role, content },
+  });
+const labelEvent = (id: string, parentId: string, targetId: string, label: string) =>
+  event("label", id, { parentId, targetId, label, timestamp: "2026-06-15T00:00:02.000Z" });
+const leafEvent = (
+  id: string,
+  parentId: string,
+  targetId: string | null,
+  extra: { appendParentId?: string | null; appendMode?: "side" } = {},
+) => event("leaf", id, { parentId, targetId, timestamp: "2026-06-15T00:00:03.000Z", ...extra });
+const metadata = (id: string, parentId: string) =>
+  event("metadata", id, { parentId, payload: { source: "plugin" } });
+const cliBinding = (sessionId: string, resumeCheckpointId: string) => ({
+  sessionId,
+  resumeCheckpointId,
+});
+const appendUser = (session: SessionManager, content = "continued") =>
+  session.appendMessageAsync({ role: "user", content, timestamp: Date.now() });
+const childEvents = async (storePath: string, sessionId: string) =>
+  (await loadTranscriptEvents({
     agentId: "main",
     sessionId,
+    sessionKey: "agent:main:child",
+    storePath,
+  })) as Record<string, unknown>[];
+
+async function seedParentTranscript(
+  storePath: string,
+  parentSessionId: string,
+  events: Record<string, unknown>[],
+): Promise<void> {
+  await withTranscriptWriteSequence(
+    {
+      agentId: "main",
+      sessionId: parentSessionId,
+      sessionKey: "agent:main:main",
+      storePath,
+    },
+    (transcript) => transcript.replaceEvents(events),
+  );
+}
+
+async function forkChildTranscript(
+  storePath: string,
+  parentSessionId: string,
+  targetStorePath?: string,
+) {
+  const forked = await forkSessionFromParentTranscript({
+    parentEntry: { sessionId: parentSessionId, updatedAt: Date.now() },
+    agentId: "main",
+    parentSessionKey: "agent:main:main",
+    sessionKey: "agent:main:child",
+    storePath,
+    targetStorePath,
+  });
+  if (forked.status !== "created") {
+    throw new Error("expected forked session");
+  }
+  return forked.transcript;
+}
+
+async function openForkedChildSession(
+  storePath: string,
+  fork: { sessionId: string; sessionFile: string },
+): Promise<SessionManager> {
+  await replaceSessionEntry(
+    { sessionKey: "agent:main:child", storePath },
+    { sessionId: fork.sessionId, sessionFile: fork.sessionFile, updatedAt: Date.now() },
+  );
+  return SessionManager.openAsync({
+    agentId: "main",
+    sessionId: fork.sessionId,
     sessionKey: "agent:main:child",
     storePath,
   });
 }
 
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+async function forkFixture(parentId: string, events: Record<string, unknown>[]) {
+  const { root, storePath } = await createStore();
+  await seedParentTranscript(storePath, parentId, [header(parentId, root), ...events]);
+  const fork = await forkChildTranscript(storePath, parentId);
+  return {
+    records: () => childEvents(storePath, fork.sessionId),
+    open: () => openForkedChildSession(storePath, fork),
+  };
+}
+
+it("checks authority inside same- and cross-database transcript commits", async () => {
+  const root = sessionDirs.make();
+  const storePath = path.join(root, "sessions.json");
+  const parentSessionId = "parent-guarded";
+  await seedParentTranscript(storePath, parentSessionId, [
+    header(parentSessionId, root, "2026-08-18T00:00:00.000Z"),
+    messageEvent("private-message", null, "user", "private context"),
+  ]);
+
+  for (const agentId of ["main", "work"]) {
+    const target = {
+      agentId,
+      sessionId: `${agentId === "main" ? "same" : "cross"}-database-child`,
+      sessionKey: `agent:${agentId}:guarded-child`,
+      targetStorePath: agentId === "main" ? undefined : path.join(root, "work-sessions.json"),
+    };
+    const commitGuard = () => {
+      throw new Error("session participation changed");
+    };
+    await expect(
+      forkSessionFromParentTranscript({
+        agentId: "main",
+        commitGuard,
+        parentEntry: { sessionId: parentSessionId, updatedAt: 1 },
+        parentSessionKey: "agent:main:main",
+        sessionKey: target.sessionKey,
+        storePath,
+        targetSessionId: target.sessionId,
+        ...(target.targetStorePath ? { targetStorePath: target.targetStorePath } : {}),
+      }),
+    ).rejects.toThrow("session participation changed");
+    await expect(
+      loadTranscriptEvents({
+        agentId: target.agentId,
+        sessionId: target.sessionId,
+        sessionKey: target.sessionKey,
+        storePath: target.targetStorePath ?? storePath,
+      }),
+    ).resolves.toEqual([]);
+  }
 });
 
-describe("forkSessionFromParentTranscript", () => {
-  it.each(["existing-entry", "decision-skip"])(
-    "checks authority before applying a %s child patch",
-    async (reason) => {
-      const root = await makeRoot("openclaw-parent-fork-skip-guard-");
-      const storePath = path.join(root, "sessions.json");
-      const parentKey = "agent:main:main";
-      const childKey = "agent:main:child";
-      await replaceSessionEntry(
-        { sessionKey: parentKey, storePath },
-        {
-          sessionId: "parent-guarded",
-          updatedAt: 1,
-          totalTokens: 200_000,
-          totalTokensFresh: true,
-          totalTokensVersion: 1,
-        },
-      );
-      await replaceSessionEntry(
-        { sessionKey: childKey, storePath },
-        { sessionId: "child-guarded", updatedAt: 1, label: "original" },
-      );
-      const original = loadSessionEntry({ sessionKey: childKey, storePath });
-      await expect(
-        forkSessionEntryFromParentTarget({
-          storePath,
-          parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
-          sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
-          skipForkWhen: () => reason === "existing-entry",
-          skipPatch: () => ({ label: "unauthorized" }),
-          decisionSkipPatch: () => ({ label: "unauthorized" }),
-          commitGuard: () => {
-            throw new Error("parent authority closed");
-          },
-        }),
-      ).rejects.toThrow("parent authority closed");
-      expect(loadSessionEntry({ sessionKey: childKey, storePath })).toEqual(original);
-    },
-  );
-
-  it("checks authority inside same- and cross-database transcript commits", async () => {
-    const root = await makeRoot("openclaw-parent-fork-guard-");
-    const storePath = path.join(root, "sessions.json");
-    const parentSessionId = "parent-guarded";
-    await seedParentTranscript({
-      storePath,
-      parentSessionId,
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: parentSessionId,
-          timestamp: "2026-08-18T00:00:00.000Z",
-          cwd: root,
-        },
-        {
-          type: "message",
-          id: "private-message",
-          parentId: null,
-          timestamp: "2026-08-18T00:00:01.000Z",
-          message: { role: "user", content: "private context" },
-        },
-      ],
-    });
-
-    for (const target of [
-      {
-        agentId: "main",
-        sessionId: "same-database-child",
-        sessionKey: "agent:main:guarded-child",
-        targetStorePath: undefined,
-      },
-      {
-        agentId: "work",
-        sessionId: "cross-database-child",
-        sessionKey: "agent:work:guarded-child",
-        targetStorePath: path.join(root, "work-sessions.json"),
-      },
-    ]) {
-      const commitGuard = () => {
-        throw new Error("session participation changed");
-      };
-      await expect(
-        forkSessionFromParentTranscript({
-          agentId: "main",
-          commitGuard,
-          parentEntry: { sessionId: parentSessionId, updatedAt: 1 },
-          parentSessionKey: "agent:main:main",
-          sessionKey: target.sessionKey,
-          storePath,
-          targetSessionId: target.sessionId,
-          ...(target.targetStorePath ? { targetStorePath: target.targetStorePath } : {}),
-        }),
-      ).rejects.toThrow("session participation changed");
-      await expect(
-        loadTranscriptEvents({
-          agentId: target.agentId,
-          sessionId: target.sessionId,
-          sessionKey: target.sessionKey,
-          storePath: target.targetStorePath ?? storePath,
-        }),
-      ).resolves.toEqual([]);
-    }
-  });
-
-  it("forks the active branch without synchronously opening the session manager", async () => {
-    const root = await makeRoot("openclaw-parent-fork-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
+it.each([undefined, "missing-ancestor"])(
+  "forks the active branch across stores (ancestor=%s)",
+  async (ancestor) => {
+    const { root, storePath } = await createStore();
+    const targetStorePath = path.join(root, "target-sessions.json");
     const cwd = path.join(root, "workspace");
     await fs.mkdir(cwd);
     const parentSessionId = "parent-session";
     const lines: Record<string, unknown>[] = [
-      {
-        type: "session",
-        version: 3,
-        id: parentSessionId,
-        timestamp: "2026-05-01T00:00:00.000Z",
-        cwd,
-      },
-      {
-        type: "message",
-        id: "user-1",
-        parentId: null,
-        timestamp: "2026-05-01T00:00:01.000Z",
-        message: { role: "user", content: "hello" },
-      },
-      {
-        type: "message",
-        id: "assistant-1",
-        parentId: "user-1",
-        timestamp: "2026-05-01T00:00:02.000Z",
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "hi" }],
-          api: "openai-responses",
-          provider: "openai",
-          model: "gpt-5.4",
-          stopReason: "stop",
-          timestamp: 2,
-        },
-      },
-      {
-        type: "label",
-        id: "label-1",
-        parentId: "assistant-1",
-        timestamp: "2026-05-01T00:00:03.000Z",
-        targetId: "user-1",
-        label: "start",
-      },
-      {
-        type: "message",
-        id: "delivery-side-branch",
-        parentId: "label-1",
-        timestamp: "2026-05-01T00:00:04.000Z",
-        message: { role: "assistant", content: "side delivery" },
-      },
-      {
-        type: "leaf",
-        id: "active-leaf",
-        parentId: "delivery-side-branch",
-        timestamp: "2026-05-01T00:00:05.000Z",
-        targetId: "label-1",
-      },
+      header(parentSessionId, cwd, "2026-05-01T00:00:00.000Z"),
+      messageEvent("user-1", ancestor, "user", "hello"),
+      messageEvent("assistant-1", undefined, "assistant", [{ type: "text", text: "hi" }]),
+      labelEvent("label-1", "assistant-1", "user-1", "start"),
+      messageEvent("delivery-side-branch", "label-1", "assistant", "side delivery"),
+      leafEvent("active-leaf", "delivery-side-branch", "label-1"),
     ];
-    await seedParentTranscript({ storePath, parentSessionId, events: lines });
+    await seedParentTranscript(storePath, parentSessionId, lines);
 
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: parentSessionId,
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("Expected forked session");
-    }
-    const fork = forked.transcript;
+    const fork = await withoutHostSql(() =>
+      forkChildTranscript(storePath, parentSessionId, targetStorePath),
+    );
     expect(fork.sessionFile).toBe("agent:main:child");
     expect(fork.sessionId).not.toBe(parentSessionId);
-    const forkedEntries = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
+    const forkedEntries = await childEvents(targetStorePath, fork.sessionId);
     const forkedHeader = forkedEntries[0];
-    expect(forkedHeader?.type).toBe("session");
-    expect(forkedHeader?.version).toBe(3);
-    expect(forkedHeader?.id).toBe(fork.sessionId);
-    expect(forkedHeader?.cwd).toBe(cwd);
     expect(
       parseSqliteSessionFileMarker(
         typeof forkedHeader?.parentSession === "string" ? forkedHeader.parentSession : undefined,
@@ -275,611 +247,946 @@ describe("forkSessionFromParentTranscript", () => {
       agentId: "main",
       sessionId: parentSessionId,
     });
-    expect(forkedEntries.map((entry) => entry.type)).toEqual([
-      "session",
-      "message",
-      "message",
-      "label",
-      "leaf",
+    expect(forkedEntries).toMatchObject([
+      { type: "session", version: 3, id: fork.sessionId, cwd },
+      { type: "message", id: "user-1", parentId: null },
+      { type: "message", id: "assistant-1", parentId: "user-1" },
+      { type: "label", targetId: "user-1", label: "start" },
+      { type: "leaf", targetId: "label-1", appendParentId: "label-1" },
     ]);
-    const forkedLabel = forkedEntries.find((entry) => entry.type === "label");
-    expect(forkedLabel?.type).toBe("label");
-    expect(forkedLabel?.targetId).toBe("user-1");
-    expect(forkedLabel?.label).toBe("start");
-    expect(forkedEntries.at(-1)).toMatchObject({
-      type: "leaf",
-      targetId: "label-1",
-      appendParentId: "label-1",
-    });
     expect(JSON.stringify(forkedEntries)).not.toContain("side delivery");
-  });
+  },
+);
 
-  it("keeps opaque append-parent metadata on the active fork branch", async () => {
-    const root = await makeRoot("openclaw-parent-fork-opaque-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    const parentSessionId = "parent-opaque";
-    const entries: Record<string, unknown>[] = [
-      {
-        type: "session",
-        version: 3,
-        id: parentSessionId,
-        timestamp: "2026-06-15T00:00:00.000Z",
-        cwd: root,
-      },
-      {
-        type: "message",
-        id: "active-root",
-        parentId: null,
-        timestamp: "2026-06-15T00:00:01.000Z",
-        // Canonical assistant content is a block array; the SQLite transcript
-        // store round-trips it verbatim (the file-era string->text-block repair
-        // in normalizeLoadedFileEntry only runs on the JSONL read path).
-        message: { role: "assistant", content: [{ type: "text", text: "active root" }] },
-      },
-      {
-        type: "label",
-        id: "active-label",
-        parentId: "active-root",
-        timestamp: "2026-06-15T00:00:01.500Z",
-        targetId: "active-root",
-        label: "selected",
-      },
-      {
-        type: "message",
-        id: "side-delivery",
-        parentId: "active-root",
-        timestamp: "2026-06-15T00:00:02.000Z",
-        message: { role: "assistant", content: "side delivery" },
-      },
-      {
-        type: "metadata",
-        id: "plugin-metadata",
-        parentId: "side-delivery",
-        payload: { source: "plugin" },
-      },
-      {
-        type: "leaf",
-        id: "active-leaf",
-        parentId: "side-delivery",
-        timestamp: "2026-06-15T00:00:03.000Z",
-        targetId: "active-root",
-        appendParentId: "plugin-metadata",
-        appendMode: "side",
-      },
-    ];
-    await seedParentTranscript({ storePath, parentSessionId, events: entries });
-
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: parentSessionId,
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session");
-    }
-    const fork = forked.transcript;
-    const forkedRecords = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    const serialized = JSON.stringify(forkedRecords);
-    expect(serialized).toContain('"id":"active-root"');
-    expect(serialized).toContain('"id":"plugin-metadata"');
-    expect(serialized).not.toContain("side delivery");
-    expect(forkedRecords.find((entry) => entry.id === "plugin-metadata")).toMatchObject({
-      parentId: "active-root",
-    });
-    expect(forkedRecords.find((entry) => entry.type === "label")).toMatchObject({
-      targetId: "active-root",
-      label: "selected",
-    });
-    expect(forkedRecords.at(-1)).toMatchObject({
-      type: "leaf",
-      targetId: "active-root",
+it("keeps opaque append-parent metadata on the active fork branch", async () => {
+  const { records, open } = await forkFixture("parent-opaque", [
+    messageEvent("active-root", null, "assistant", [{ type: "text", text: "active root" }]),
+    labelEvent("active-label", "active-root", "active-root", "selected"),
+    messageEvent("side-delivery", "active-root", "assistant", "side delivery"),
+    metadata("plugin-metadata", "side-delivery"),
+    leafEvent("active-leaf", "side-delivery", "active-root", {
       appendParentId: "plugin-metadata",
       appendMode: "side",
-    });
-    await persistChildEntry({
-      storePath,
-      sessionFile: fork.sessionFile,
-      sessionId: fork.sessionId,
-    });
-    const reopened = openForkedChildSession(storePath, fork.sessionId);
-    reopened.appendMessage({ role: "user", content: "continued", timestamp: Date.now() });
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    expect(records.at(-1)).toMatchObject({ type: "message", parentId: "plugin-metadata" });
-    expect(records.at(-1)).not.toHaveProperty("appendMode");
-    expect(reopened.buildSessionContext().messages).toMatchObject([
-      { role: "assistant", content: [{ type: "text", text: "active root" }] },
-      { role: "user", content: "continued" },
+    }),
+  ]);
+  const forkedRecords = await records();
+  expect(JSON.stringify(forkedRecords)).not.toContain("side delivery");
+  expect(forkedRecords.find((entry) => entry.id === "plugin-metadata")).toMatchObject({
+    parentId: "active-root",
+  });
+  expect(forkedRecords.find((entry) => entry.type === "label")).toMatchObject({
+    targetId: "active-root",
+    label: "selected",
+  });
+  expect(forkedRecords.at(-1)).toMatchObject({
+    type: "leaf",
+    targetId: "active-root",
+    appendParentId: "plugin-metadata",
+    appendMode: "side",
+  });
+  const reopened = await open();
+  await appendUser(reopened);
+  const continued = (await records()).at(-1);
+  expect(continued).toMatchObject({ type: "message", parentId: "plugin-metadata" });
+  expect(continued).not.toHaveProperty("appendMode");
+  expect(reopened.buildSessionContext().messages).toMatchObject([
+    { role: "assistant", content: [{ type: "text", text: "active root" }] },
+    { role: "user", content: "continued" },
+  ]);
+});
+
+it("keeps an explicit empty visible branch separate from its opaque append parent", async () => {
+  const { records, open } = await forkFixture("parent-empty-opaque", [
+    messageEvent("inactive-root", null, "user", "inactive history"),
+    leafEvent("empty-leaf", "inactive-root", null, {
+      appendParentId: null,
+    }),
+    metadata("plugin-metadata", "inactive-root"),
+  ]);
+
+  const reopened = await open();
+  expect(reopened.buildSessionContext().messages).toEqual([]);
+  const continuedId = await appendUser(reopened);
+  await reopened.appendMessageAsync({
+    role: "assistant",
+    content: "done",
+    api: "responses",
+    provider: "openai",
+    model: "gpt-test",
+    timestamp: Date.now(),
+  } as unknown as AssistantMessage);
+  const continued = await records();
+  expect(continued.some((record) => record.id === "inactive-root")).toBe(false);
+  expect(continued.find((record) => record.id === continuedId)).toMatchObject({
+    type: "message",
+    parentId: "plugin-metadata",
+  });
+});
+
+it("keeps visible history when the next append explicitly starts a root branch", async () => {
+  const { records, open } = await forkFixture("parent-root-append", [
+    messageEvent("visible-root", null, "assistant", "visible history"),
+    leafEvent("root-append-control", "inactive-tail", "visible-root", { appendParentId: null }),
+  ]);
+  const reopened = await open();
+  expect(reopened.buildSessionContext().messages).toHaveLength(1);
+  await appendUser(reopened, "new root");
+  expect((await records()).at(-1)).toMatchObject({ type: "message", parentId: null });
+});
+
+it.each(["transcript", "last-completed", "entry", "message"] as const)(
+  "keeps rewritten messages when forking by %s",
+  async (mode) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-rewritten";
+    const parentSessionKey = "agent:main:main";
+    const sessionKey = "agent:main:child";
+    const parentEntry = { sessionId, updatedAt: 1 };
+    const parentScope = { agentId: "main", sessionKey: parentSessionKey, storePath };
+    await replaceSessionEntry(parentScope, parentEntry);
+    await seedParentTranscript(storePath, sessionId, [
+      header(sessionId, root),
+      messageEvent("user-1", null, "user", "first question"),
+      messageEvent("assistant-1", "user-1", "assistant", "unedited answer"),
+      messageEvent("user-2", "assistant-1", "user", "second question"),
     ]);
-  });
-
-  it("keeps parentless visible history with a disjoint append cursor", async () => {
-    const root = await makeRoot("openclaw-parent-fork-disjoint-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    await seedParentTranscript({
-      storePath,
-      parentSessionId: "parent-disjoint",
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: "parent-disjoint",
-          timestamp: "2026-06-15T00:00:00.000Z",
-          cwd: root,
-        },
-        {
-          type: "message",
-          id: "visible-user",
-          timestamp: "2026-06-15T00:00:01.000Z",
-          message: { role: "user", content: "visible question" },
-        },
-        {
-          type: "message",
-          id: "visible-assistant",
-          timestamp: "2026-06-15T00:00:02.000Z",
-          message: { role: "assistant", content: "visible answer" },
-        },
-        {
-          type: "metadata",
-          id: "append-root",
-          parentId: null,
-          payload: { source: "plugin" },
-        },
-        {
-          type: "leaf",
-          id: "active-leaf",
-          parentId: "append-root",
-          timestamp: "2026-06-15T00:00:03.000Z",
-          targetId: "visible-assistant",
-          appendParentId: "append-root",
-        },
-      ],
-    });
-
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: "parent-disjoint",
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session");
-    }
-    const fork = forked.transcript;
-    await persistChildEntry({
-      storePath,
-      sessionFile: fork.sessionFile,
-      sessionId: fork.sessionId,
-    });
-    const reopened = openForkedChildSession(storePath, fork.sessionId);
-    expect(reopened.buildSessionContext().messages).toHaveLength(2);
-    reopened.appendMessage({ role: "user", content: "continued", timestamp: Date.now() });
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    const serialized = JSON.stringify(records);
-    expect(serialized).toContain("visible question");
-    expect(serialized).toContain("visible answer");
-    expect(serialized).toContain('"id":"append-root"');
-    expect(records.at(-1)).toMatchObject({ type: "message", parentId: "append-root" });
-  });
-
-  it("keeps an explicit empty visible branch separate from its opaque append parent", async () => {
-    const root = await makeRoot("openclaw-parent-fork-empty-opaque-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    await seedParentTranscript({
-      storePath,
-      parentSessionId: "parent-empty-opaque",
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: "parent-empty-opaque",
-          timestamp: "2026-06-15T00:00:00.000Z",
-          cwd: root,
-        },
-        {
-          type: "message",
-          id: "inactive-root",
-          parentId: null,
-          timestamp: "2026-06-15T00:00:01.000Z",
-          message: { role: "user", content: "inactive history" },
-        },
-        {
-          type: "leaf",
-          id: "empty-leaf",
-          parentId: "inactive-root",
-          timestamp: "2026-06-15T00:00:02.000Z",
-          targetId: null,
-          appendParentId: null,
-        },
-        {
-          type: "metadata",
-          id: "plugin-metadata",
-          parentId: "inactive-root",
-          payload: { source: "plugin" },
-        },
-      ],
-    });
-
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: "parent-empty-opaque",
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session");
-    }
-    const fork = forked.transcript;
-    await persistChildEntry({
-      storePath,
-      sessionFile: fork.sessionFile,
-      sessionId: fork.sessionId,
-    });
-    const reopened = openForkedChildSession(storePath, fork.sessionId);
-    expect(reopened.buildSessionContext().messages).toEqual([]);
-    const continuedId = reopened.appendMessage({
-      role: "user",
-      content: "continued",
-      timestamp: Date.now(),
-    });
-    reopened.appendMessage({
+    const parent = await SessionManager.openAsync({ ...parentScope, sessionId });
+    const answer = (text: string): AssistantMessage => ({
       role: "assistant",
-      content: "done",
-      api: "responses",
+      content: [{ type: "text", text }],
+      api: "openai-responses",
       provider: "openai",
       model: "gpt-test",
-      timestamp: Date.now(),
-    } as unknown as AssistantMessage);
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    expect(records.some((record) => record.id === "inactive-root")).toBe(false);
-    expect(records.find((record) => record.id === continuedId)).toMatchObject({
-      type: "message",
-      parentId: "plugin-metadata",
+      usage: createZeroUsageFixture(),
+      stopReason: "stop",
+      timestamp: 1,
     });
-  });
-
-  it("keeps a reachable branch suffix when an older parent is missing", async () => {
-    const root = await makeRoot("openclaw-parent-fork-missing-ancestor-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    await seedParentTranscript({
-      storePath,
-      parentSessionId: "parent-missing-ancestor",
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: "parent-missing-ancestor",
-          timestamp: "2026-06-15T00:00:00.000Z",
-          cwd: root,
-        },
-        {
-          type: "message",
-          id: "reachable-tail",
-          parentId: "missing-parent",
-          timestamp: "2026-06-15T00:00:01.000Z",
-          message: { role: "assistant", content: "reachable tail" },
-        },
-      ],
+    const rewrite = await rewriteTranscriptEntriesInSessionManager({
+      sessionManager: parent,
+      replacements: [{ entryId: "assistant-1", message: answer("rewritten answer") }],
     });
+    expect(rewrite.changed).toBe(true);
+    await parent.appendMessageAsync(answer("second answer"));
+    const entryId = await appendUser(parent, "third question");
+    assert(entryId);
 
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: "parent-missing-ancestor",
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session");
+    let childSessionId: string | undefined;
+    if (mode === "entry") {
+      const forked = await forkSessionEntryFromParentTarget({
+        storePath,
+        parentTarget: { canonicalKey: parentSessionKey, storeKeys: [parentSessionKey] },
+        sessionTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        fallbackEntry: { sessionId: "", updatedAt: 1 },
+      });
+      childSessionId = forked.status === "forked" ? forked.fork.sessionId : undefined;
+    } else if (mode === "message") {
+      const forked = await forkSessionAtMessage({ ...parentScope, entryId, targetKey: sessionKey });
+      childSessionId = forked.status === "created" ? forked.entry.sessionId : undefined;
+    } else {
+      const forked = await forkSessionFromParentTranscript({
+        agentId: "main",
+        parentEntry,
+        parentSessionKey,
+        sessionKey,
+        storePath,
+        ...(mode === "last-completed" ? { forkFrom: mode } : {}),
+      });
+      childSessionId = forked.status === "created" ? forked.transcript.sessionId : undefined;
     }
-    const fork = forked.transcript;
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    const serialized = JSON.stringify(records);
-    expect(serialized).toContain("reachable tail");
-    expect(serialized).not.toContain("missing-parent");
-  });
-
-  it("keeps visible history when the next append explicitly starts a root branch", async () => {
-    const root = await makeRoot("openclaw-parent-fork-root-append-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    await seedParentTranscript({
-      storePath,
-      parentSessionId: "parent-root-append",
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: "parent-root-append",
-          timestamp: "2026-06-15T00:00:00.000Z",
-          cwd: root,
-        },
-        {
-          type: "message",
-          id: "visible-root",
-          parentId: null,
-          timestamp: "2026-06-15T00:00:01.000Z",
-          message: { role: "assistant", content: "visible history" },
-        },
-        {
-          type: "leaf",
-          id: "root-append-control",
-          parentId: "inactive-tail",
-          timestamp: "2026-06-15T00:00:02.000Z",
-          targetId: "visible-root",
-          appendParentId: null,
-        },
-      ],
+    assert(childSessionId);
+    const child = await openForkedChildSession(storePath, {
+      sessionId: childSessionId,
+      sessionFile: sessionKey,
     });
 
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: "parent-root-append",
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session");
-    }
-    const fork = forked.transcript;
-    await persistChildEntry({
-      storePath,
-      sessionFile: fork.sessionFile,
-      sessionId: fork.sessionId,
-    });
-    const reopened = openForkedChildSession(storePath, fork.sessionId);
-    expect(reopened.buildSessionContext().messages).toHaveLength(1);
-    reopened.appendMessage({ role: "user", content: "new root", timestamp: Date.now() });
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    expect(records.at(-1)).toMatchObject({ type: "message", parentId: null });
-  });
-
-  it("preserves supported current-version linear transcripts", async () => {
-    const root = await makeRoot("openclaw-parent-fork-linear-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    await seedParentTranscript({
-      storePath,
-      parentSessionId: "parent-linear",
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: "parent-linear",
-          timestamp: "2026-06-15T00:00:00.000Z",
-          cwd: root,
-        },
-        {
-          type: "message",
-          id: "linear-user",
-          timestamp: "2026-06-15T00:00:01.000Z",
-          message: { role: "user", content: "hello" },
-        },
-        {
-          type: "message",
-          id: "linear-assistant",
-          timestamp: "2026-06-15T00:00:02.000Z",
-          message: { role: "assistant", content: "hi" },
-        },
-        {
-          type: "metadata",
-          id: "linear-metadata",
-          parentId: "linear-assistant",
-          payload: { source: "plugin" },
-        },
-      ],
-    });
-
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: "parent-linear",
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session");
-    }
-    const fork = forked.transcript;
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    expect(records.slice(1)).toMatchObject([
-      { id: "linear-user", parentId: null },
-      { id: "linear-assistant", parentId: "linear-user" },
-      { id: "linear-metadata", parentId: "linear-assistant" },
+    expect(child.buildSessionContext().messages).toMatchObject([
+      { role: "user", content: "first question" },
+      { role: "assistant", content: [{ type: "text", text: "rewritten answer" }] },
+      { role: "user", content: "second question" },
+      { role: "assistant", content: [{ type: "text", text: "second answer" }] },
+      ...(mode === "transcript" || mode === "entry"
+        ? [{ role: "user", content: "third question" }]
+        : []),
     ]);
-    await persistChildEntry({
-      storePath,
-      sessionFile: fork.sessionFile,
-      sessionId: fork.sessionId,
+  },
+);
+
+it("branches the current parent CLI session and preserves writes made during preparation", async () => {
+  const root = sessionDirs.make();
+  const storePath = path.join(root, "sessions.json");
+  const parentKey = "agent:main:main";
+  const childKey = "agent:main:child";
+  const parentSessionId = "parent-cli-binding";
+  const scope = (sessionKey: string) => ({ sessionKey, storePath });
+  const patch = (
+    sessionKey: string,
+    fields: Partial<NonNullable<ReturnType<typeof loadSessionEntry>>>,
+  ) =>
+    replaceSessionEntrySync(scope(sessionKey), {
+      ...loadSessionEntry(scope(sessionKey))!,
+      ...fields,
     });
-    const reopened = openForkedChildSession(storePath, fork.sessionId);
-    expect(reopened.buildSessionContext().messages).toHaveLength(2);
-    reopened.appendMessage({ role: "user", content: "continued", timestamp: Date.now() });
-    const continuedRecords = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    expect(continuedRecords.at(-1)).toMatchObject({
-      type: "message",
-      parentId: "linear-metadata",
-    });
+  await replaceSessionEntry(scope(parentKey), {
+    sessionId: parentSessionId,
+    updatedAt: 1,
+    cliSessionBindings: {
+      "claude-cli": cliBinding("native-parent", "parent-checkpoint"),
+      "codex-cli": cliBinding("codex-parent", "codex-checkpoint"),
+    },
   });
-
-  it("creates a header-only child when the parent has no entries", async () => {
-    const root = await makeRoot("openclaw-parent-fork-empty-");
-    const sessionsDir = path.join(root, "sessions");
-    await fs.mkdir(sessionsDir);
-    const storePath = path.join(sessionsDir, "sessions.json");
-    const parentSessionId = "parent-empty";
-    await seedParentTranscript({
-      storePath,
-      parentSessionId,
-      events: [
-        {
-          type: "session",
-          version: 3,
-          id: parentSessionId,
-          timestamp: "2026-05-01T00:00:00.000Z",
-          cwd: root,
-        },
-      ],
-    });
-
-    const forked = await forkSessionFromParentTranscript({
-      parentEntry: {
-        sessionId: parentSessionId,
-        updatedAt: Date.now(),
-      },
-      agentId: "main",
-      parentSessionKey: "agent:main:main",
-      sessionKey: "agent:main:child",
-      storePath,
-    });
-
-    if (forked.status !== "created") {
-      throw new Error("expected forked session entry");
-    }
-    const fork = forked.transcript;
-    const records = (await loadTranscriptEvents({
-      agentId: "main",
-      sessionId: fork.sessionId,
-      sessionKey: "agent:main:child",
-      storePath,
-    })) as Record<string, unknown>[];
-    expect(records).toHaveLength(1);
-    const header = records[0];
-    expect(header?.type).toBe("session");
-    expect(header?.version).toBe(4);
-    expect(header?.id).toBe(fork.sessionId);
-    expect(
-      parseSqliteSessionFileMarker(
-        typeof header?.parentSession === "string" ? header.parentSession : undefined,
-      ),
-    ).toMatchObject({
-      agentId: "main",
-      sessionId: parentSessionId,
-    });
+  await replaceSessionEntry(scope(childKey), {
+    sessionId: "old-child",
+    updatedAt: 1,
+    usageReport: { state: "available" },
+    inputTokens: 75,
+    cacheRead: 25,
+    estimatedCostUsd: 1,
+    promptCacheExpiresAt: 123,
+    totalTokens: 88_876,
+    totalTokensFresh: true,
+    totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
   });
-
-  it("clears a reused child token snapshot after parent identity spread", async () => {
-    const root = await makeRoot("openclaw-parent-fork-reused-child-");
-    const storePath = path.join(root, "sessions.json");
-    const parentKey = "agent:main:main";
-    const childKey = "agent:main:child";
-    const parentSessionId = "parent-reused-child";
-    await replaceSessionEntry(
-      { sessionKey: parentKey, storePath },
-      { sessionId: parentSessionId, updatedAt: 1 },
-    );
-    await replaceSessionEntry(
-      { sessionKey: childKey, storePath },
+  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)));
+  let preparedWrite = false;
+  cliBackendsTesting.setDepsForTest({
+    resolveRuntimeCliBackends: () => [
       {
-        sessionId: "old-child",
-        updatedAt: 1,
-        totalTokens: 88_876,
-        totalTokensFresh: true,
-        totalTokensVersion: 1,
-      },
-    );
-    await seedParentTranscript({
-      storePath,
-      parentSessionId,
-      events: [
-        { type: "session", version: 3, id: parentSessionId, timestamp: "2026-05-01T00:00:00Z" },
-        {
-          type: "message",
-          id: "parent-user",
-          parentId: null,
-          message: { role: "user", content: "fork me" },
+        ...forkableClaudeCliBackend,
+        normalizeConfig: (config) => {
+          expect(database.db.isTransaction).toBe(false);
+          if (!preparedWrite) {
+            preparedWrite = true;
+            patch(childKey, { label: "concurrent child" });
+            patch(parentKey, {
+              cliSessionBindings: {
+                "claude-cli": cliBinding("current-parent", "current-checkpoint"),
+                "codex-cli": cliBinding("codex-parent", "codex-checkpoint"),
+              },
+            });
+          }
+          return config;
         },
-      ],
-    });
+      },
+    ],
+    resolvePluginSetupCliBackend: () => undefined,
+  });
+  await seedParentTranscript(storePath, parentSessionId, [
+    { type: "session", version: 3, id: parentSessionId, timestamp: "2026-05-01T00:00:00Z" },
+    event("message", "parent-user", {
+      parentId: null,
+      message: { role: "user", content: "fork me" },
+    }),
+  ]);
 
-    const result = await forkSessionEntryFromParentTarget({
+  const result = await forkSessionEntryFromParentTarget({
+    storePath,
+    parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
+    sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
+  });
+
+  expect(result.status).toBe("forked");
+  const childEntry = loadSessionEntry(scope(childKey));
+  const binding = cliBinding("current-parent", "current-checkpoint");
+  expect(childEntry).toMatchObject({
+    label: "concurrent child",
+    totalTokensFresh: false,
+  });
+  expect(childEntry?.usageReport).toBeUndefined();
+  expect(childEntry?.inputTokens).toBeUndefined();
+  expect(childEntry?.cacheRead).toBeUndefined();
+  expect(childEntry?.estimatedCostUsd).toBeUndefined();
+  expect(childEntry?.promptCacheExpiresAt).toBeUndefined();
+  expect([childEntry?.totalTokens, childEntry?.totalTokensVersion]).toEqual([undefined, undefined]);
+  expect(childEntry?.cliSessionBindings).toEqual({
+    "claude-cli": { ...binding, forkNextResume: true },
+  });
+  expect(loadSessionEntry(scope(parentKey))?.cliSessionBindings?.["claude-cli"]).toEqual(binding);
+});
+
+it.each(["executor", "discovery"] as const)(
+  "commits bundled fork and existing-child patches without caller-thread SQL (cleanupFailure=%s)",
+  async (cleanupFailure) => {
+    const storePath = path.join(sessionDirs.make(), "shared.sqlite");
+    const agentId = "research";
+    const parentKey = "agent:research:main";
+    const childKey = "agent:research:typed-child";
+    const parentScope = { agentId, sessionKey: parentKey, storePath };
+    const childScope = { agentId, sessionKey: childKey, storePath };
+    const parentTranscriptScope = { ...parentScope, sessionId: "typed-parent" };
+    expect(openOpenClawAgentDatabase({ agentId: "main", path: storePath }).agentId).toBe("main");
+    await replaceSessionEntry(parentScope, { sessionId: "typed-parent", updatedAt: 1 });
+    await replaceTranscriptEvents(parentTranscriptScope, [
+      { type: "session", version: 3, id: "typed-parent", timestamp: "2026-09-15T00:00:00Z" },
+      createMessageEvent("assistant", null, { role: "assistant", content: "parent context" }),
+    ]);
+    const parentEntry = loadSessionEntry(parentScope);
+    const parentEvents = await loadTranscriptEvents(parentTranscriptScope);
+    const params = {
+      agentId,
       storePath,
       parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
       sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
+      fallbackEntry: { sessionId: "", updatedAt: 1 },
+    };
+    const cleanupError = new Error(`synthetic fork ${cleanupFailure} cleanup failure`);
+    let cleanupFailures = 0;
+    const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+    const discover = storeTargetRuntime.withSessionStoreTarget;
+    const cleanupSpy =
+      cleanupFailure === "executor"
+        ? vi
+            .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+            .mockImplementation(async (...args): ReturnType<typeof capture> => {
+              const owner = await capture(...args);
+              const release = owner.release.bind(owner);
+              owner.release = async () => {
+                await release();
+                cleanupFailures++;
+                throw cleanupError;
+              };
+              return owner;
+            })
+        : vi
+            .spyOn(storeTargetRuntime, "withSessionStoreTarget")
+            .mockImplementation(async <T>(...args: Parameters<typeof discover<T>>): Promise<T> => {
+              await discover(...args);
+              cleanupFailures++;
+              throw cleanupError;
+            });
+    let fork: Awaited<ReturnType<typeof forkWithPatch>>;
+    try {
+      fork = await withoutHostSql(async () => {
+        const result = await forkWithPatch(params, { forked: { label: "forked child" } });
+        expect(result).toMatchObject({ status: "forked", sessionEntry: { label: "forked child" } });
+        expect(
+          await forkWithPatch(params, {
+            skipExisting: true,
+            skipped: { label: "existing child" },
+          }),
+        ).toMatchObject({
+          status: "skipped",
+          reason: "existing-entry",
+          sessionEntry: { label: "existing child" },
+        });
+        return result;
+      });
+    } finally {
+      cleanupSpy.mockRestore();
+    }
+    expect(cleanupFailures).toBeGreaterThan(0);
+    assert(fork.status === "forked", "expected forked session");
+    expect(fork.fork.sessionFile).toBe(childKey);
+    expect(fork.fork.sessionId).not.toBe("typed-parent");
+    expect(fork.parentEntry).toEqual(parentEntry);
+    expect(loadSessionEntry(childScope)).toMatchObject({
+      sessionId: fork.fork.sessionId,
+      label: "existing child",
+      forkedFromParent: true,
+      forkSource: { sessionKey: parentKey, sessionId: "typed-parent" },
     });
+    const forkEvents = (await loadTranscriptEvents({
+      ...childScope,
+      sessionId: fork.fork.sessionId,
+    })) as Record<string, unknown>[];
+    const forkHeader = forkEvents[0];
+    expect(forkHeader).toMatchObject({ type: "session", id: fork.fork.sessionId });
+    expect(
+      parseSqliteSessionFileMarker(
+        typeof forkHeader?.parentSession === "string" ? forkHeader.parentSession : undefined,
+      ),
+    ).toEqual({ agentId, sessionId: "typed-parent", storePath });
+    expect(forkEvents.slice(1)).toEqual(parentEvents.slice(1));
+    expect(loadSessionEntry(parentScope)).toEqual(parentEntry);
+    await expect(loadTranscriptEvents(parentTranscriptScope)).resolves.toEqual(parentEvents);
+  },
+);
 
-    expect(result.status).toBe("forked");
-    const childEntry = loadSessionEntry({ sessionKey: childKey, storePath });
-    expect(childEntry?.totalTokens).toBeUndefined();
-    expect(childEntry?.totalTokensFresh).toBe(false);
-    expect(childEntry?.totalTokensVersion).toBeUndefined();
+it.each(["linear", "side", "root"] as const)(
+  "keeps an in-flight fork's missing tool results neutral (cursor=%s)",
+  async (cursor) => {
+    const { root, storePath } = await createStore();
+    const parentSessionId = "parent-in-flight";
+    const calls = ["completed", "spawn", "parallel"].map((id) => ({
+      type: "toolCall",
+      id,
+      name: id === "spawn" ? "sessions_spawn" : "read",
+      arguments: {},
+    }));
+    const completed = {
+      role: "toolResult",
+      toolCallId: "completed",
+      toolName: "read",
+      content: [{ type: "text", text: "real tool failure" }],
+      isError: true,
+      timestamp: 0,
+    };
+    await seedParentTranscript(storePath, parentSessionId, [
+      header(parentSessionId, root),
+      messageEvent("context", null, "user", "CONTEXT_MARKER"),
+      event("message", "calls", {
+        parentId: "context",
+        timestamp: "2026-06-15T00:00:01.000Z",
+        message: { role: "assistant", content: calls, stopReason: "toolUse", timestamp: 0 },
+      }),
+      event("message", "done", {
+        parentId: "calls",
+        timestamp: "2026-06-15T00:00:02.000Z",
+        message: completed,
+      }),
+      ...(cursor === "linear"
+        ? []
+        : [
+            metadata("opaque", "done"),
+            leafEvent("selected", "opaque", "done", {
+              appendParentId: cursor === "root" ? null : "opaque",
+              ...(cursor === "side" ? { appendMode: "side" as const } : {}),
+            }),
+          ]),
+    ]);
+    const parentTarget = {
+      agentId: "main",
+      sessionId: parentSessionId,
+      sessionKey: "agent:main:main",
+      storePath,
+    };
+    const before = await loadTranscriptEvents(parentTarget);
+    const fork = await forkChildTranscript(storePath, parentSessionId);
+    const child = await openForkedChildSession(storePath, fork);
+    if (cursor !== "linear") {
+      expect(child.getAppendParentId()).toBe(cursor === "root" ? null : "opaque");
+      expect(child.getAppendMode()).toBe(cursor === "side" ? "side" : undefined);
+    }
+    await appendUser(child, "Read the file and return its contents and CONTEXT_MARKER.");
+    if (cursor !== "linear") {
+      expect((await childEvents(storePath, fork.sessionId)).at(-1)).toMatchObject({
+        type: "message",
+        parentId: cursor === "root" ? null : "opaque",
+      });
+    }
+    const messages = sanitizeToolUseResultPairingForModel(
+      child.buildSessionContext().messages,
+      true,
+    );
+    const results = messages.filter((message) => message.role === "toolResult");
+    expect(results).toHaveLength(3);
+    expect(results.find((message) => message.toolCallId === "completed")).toEqual(completed);
+    for (const id of ["spawn", "parallel"]) {
+      const result = results.find((message) => message.toolCallId === id);
+      expect(result).toMatchObject({ isError: false });
+      expect(JSON.stringify(result?.content)).toContain(
+        "not available when this conversation was forked",
+      );
+      expect(JSON.stringify(result?.content)).not.toContain("aborted");
+    }
+    expect(messages[0]).toMatchObject({ role: "user", content: "CONTEXT_MARKER" });
+    expect(messages.at(-1)).toMatchObject({
+      role: "user",
+      content: "Read the file and return its contents and CONTEXT_MARKER.",
+    });
+    expect(await loadTranscriptEvents(parentTarget)).toEqual(before);
+  },
+);
+
+const turn = (id: string, stopReason: "stop" | "toolUse" = "stop") => [
+  messageEvent(`${id}-user`, undefined, "user", `${id} question`),
+  event("message", `${id}-reply`, {
+    message: {
+      role: "assistant",
+      provider: "openai",
+      model: "gpt-test",
+      stopReason,
+      content:
+        stopReason === "stop"
+          ? [{ type: "text", text: `${id} answer` }]
+          : [{ type: "toolCall", id: `${id}-call`, name: "read", arguments: {} }],
+    },
+  }),
+];
+const compaction = (id: string, firstKeptEntryId: string) =>
+  event("compaction", id, { summary: `${id} summary`, firstKeptEntryId, tokensBefore: 100 });
+const custom = (id: string, customType: string, data: Record<string, unknown>) =>
+  event("custom", id, { customType, data });
+const frozen = { prunedToolResults: [{ key: "result", mode: "soft" }] };
+const beforeWindow = [
+  event("model_change", "model", { provider: "openai", modelId: "gpt-test" }),
+  event("thinking_level_change", "thinking", { thinkingLevel: "high" }),
+  custom("saved", "openclaw.code-mode-store", { set: {}, delete: [], networkContent: {} }),
+  custom("pruned", "openclaw.cache-ttl", frozen),
+  ...turn("retired"),
+];
+const carried = ["model", "thinking", "saved"];
+
+async function prepareContext(
+  storePath: string,
+  sessionId: string,
+  contextOnly: boolean,
+  forkFrom?: "last-completed",
+) {
+  const fork = await prepareSessionForkTranscript({
+    agentId: "main",
+    parentEntry: { sessionId, updatedAt: 1 },
+    parentSessionKey: "agent:main:main",
+    sessionKey: "agent:main:child",
+    storePath,
+    contextOnly,
+    ...(forkFrom ? { forkFrom } : {}),
   });
+  assert(fork.status === "prepared");
+  return describeCopy(fork.events);
+}
+
+async function forkHelperContext(storePath: string, sessionId: string) {
+  const parentKey = "agent:main:main";
+  const childKey = "agent:main:child";
+  if (!loadSessionEntry({ sessionKey: parentKey, storePath })) {
+    await replaceSessionEntry({ sessionKey: parentKey, storePath }, { sessionId, updatedAt: 1 });
+  }
+  const fork = await forkWithPatch({
+    contextOnly: true,
+    storePath,
+    parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
+    sessionTarget: { canonicalKey: childKey, storeKeys: [childKey] },
+    fallbackEntry: { sessionId: "", updatedAt: 1 },
+  });
+  assert(fork.status === "forked");
+  return describeCopy(await childEvents(storePath, fork.fork.sessionId));
+}
+
+function describeCopy(events: unknown[]) {
+  const tree = scanSessionTranscriptTree(events);
+  const nodes = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+  return {
+    header: events[0],
+    leaf: tree.leafId,
+    append: tree.appendParentId,
+    path: nodes.map((node) => node.id),
+    ids: events.slice(1).map((entry) => (entry as { id: string }).id),
+    context: buildSessionContext(nodes.map((node) => node.entry).filter(isIndexedSessionEntry)),
+  };
+}
+
+it.each<{
+  name: string;
+  forkFrom?: "last-completed";
+  unindexed?: boolean;
+  rebuilding?: boolean;
+  rewritten?: boolean;
+  events: Record<string, unknown>[];
+  copied: string[];
+  helperKeeps?: string[];
+}>([
+  {
+    name: "a compaction that kept an old system prompt first",
+    events: [
+      custom("prompt", "openclaw.system-prompt", { renderedPrefix: "old" }),
+      ...turn("kept"),
+      compaction("cut", "prompt"),
+      ...turn("later"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction",
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction of an upgraded chat with unindexed rows",
+    unindexed: true,
+    events: [
+      event("model_change", "malformed", { provider: "openai" }),
+      ...turn("kept"),
+      compaction("cut", "kept-user"),
+      ...turn("later"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction while the transcript index is rebuilding",
+    rebuilding: true,
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "the latest compaction of rewritten history",
+    rewritten: true,
+    events: [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "a reset that keeps recent messages",
+    events: [
+      custom("unselected", "example.note", {}),
+      ...turn("kept"),
+      event("reset", "cut", { reason: "reset", firstKeptEntryId: "unselected" }),
+      ...turn("later"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+    helperKeeps: ["unselected"],
+  },
+  {
+    name: "the last completed reply when the active turn has compacted",
+    forkFrom: "last-completed",
+    events: [
+      ...turn("kept"),
+      compaction("cut", "kept-user"),
+      ...turn("later"),
+      ...turn("active", "toolUse"),
+      compaction("busy-cut", "active-user"),
+      messageEvent("active-tail", undefined, "user", "steer"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "a reset that keeps a placed background result",
+    events: [
+      ...turn("kept"),
+      event("message", "background", {
+        message: {
+          role: "assistant",
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true,
+          openclawModelPlacement: "pending",
+          content: [{ type: "text", text: "background answer" }],
+          stopReason: "stop",
+        },
+      }),
+      custom("placed", "openclaw.background-result-placement", {
+        afterEntryId: "kept-reply",
+        resultEntryIds: ["background"],
+      }),
+      event("reset", "cut", { reason: "reset", firstKeptEntryId: "kept-user" }),
+      ...turn("later"),
+    ],
+    copied: [
+      "pruned",
+      "kept-user",
+      "kept-reply",
+      "background",
+      "placed",
+      "cut",
+      "later-user",
+      "later-reply",
+    ],
+  },
+  {
+    name: "the last completed reply before a malformed model change",
+    forkFrom: "last-completed",
+    events: [
+      ...turn("kept"),
+      compaction("cut", "kept-user"),
+      ...turn("later"),
+      event("model_change", "malformed", { provider: "openai" }),
+      compaction("busy-cut", "later-user"),
+      ...turn("active", "toolUse"),
+    ],
+    copied: ["pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"],
+  },
+  {
+    name: "a reset with nothing after it",
+    events: [event("reset", "cut", { reason: "reset" })],
+    copied: ["cut"],
+  },
+  {
+    name: "a compaction that keeps no messages",
+    forkFrom: "last-completed",
+    events: [compaction("cut", "cut"), ...turn("active", "toolUse")],
+    copied: ["pruned", "cut"],
+  },
+])(
+  "copies only the model context for $name",
+  async ({ forkFrom, unindexed, rebuilding, rewritten, events, copied, helperKeeps = [] }) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-context";
+    const parent: Record<string, unknown>[] = [header(sessionId, root)];
+    let parentId: unknown = null;
+    for (const entry of [...beforeWindow, ...events]) {
+      parent.push({
+        timestamp: "2026-06-15T00:00:01.000Z",
+        ...entry,
+        parentId,
+        ...(rewritten ? { appendMode: "side" } : {}),
+      });
+      parentId = entry.id;
+    }
+    if (rewritten) {
+      parent.push({
+        ...event("leaf", "selected", { targetId: parentId, appendParentId: parentId }),
+        timestamp: "2026-06-15T00:00:02.000Z",
+        parentId,
+      });
+    }
+    await seedParentTranscript(storePath, sessionId, parent);
+    if (unindexed) {
+      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+        .db.prepare("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= ?")
+        .run(sessionId, beforeWindow.length);
+    }
+    if (rebuilding) {
+      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteStoreScope(storePath)))
+        .db.prepare(
+          "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
+        )
+        .run(sessionId);
+    }
+    const side = await prepareContext(storePath, sessionId, true, forkFrom);
+    const full = await prepareContext(storePath, sessionId, false, forkFrom);
+    expect(side.ids).toEqual([...carried, ...copied]);
+    expect(side.header).toMatchObject({ inheritedThrough: [copied.at(-1)] });
+    expect([side.leaf, full.leaf]).toEqual([copied.at(-1), copied.at(-1)]);
+    expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+    expect(side.context).toEqual(full.context);
+    if (!forkFrom) {
+      const helper = await forkHelperContext(storePath, sessionId);
+      expect(helper.ids).toEqual([...carried, ...helperKeeps, ...copied]);
+      expect(helper.leaf).toBe(full.leaf);
+      expect(helper.context).toEqual(full.context);
+    }
+  },
+);
+
+it.each<{
+  name: string;
+  events?: Record<string, unknown>[];
+  index?: "rebuilding" | "stale";
+  checkpoint?: string;
+  short?: boolean;
+}>([
+  {
+    name: "its native checkpoint is kept",
+    checkpoint: "later",
+    short: true,
+  },
+  { name: "the chat has no compaction or reset", events: turn("later") },
+  { name: "the transcript index is being rebuilt", index: "rebuilding", short: true },
+  { name: "the transcript index is stale and nothing rebuilds it", index: "stale" },
+  { name: "its native checkpoint came before the compaction", checkpoint: "retired" },
+])("chooses how much a helper copies when $name", async ({ events, index, checkpoint, short }) => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-helper";
+  const parent: Record<string, unknown>[] = [header(sessionId, root)];
+  let parentId: unknown = null;
+  for (const entry of [
+    ...beforeWindow,
+    ...(events ?? [...turn("kept"), compaction("cut", "kept-user"), ...turn("later")]),
+  ]) {
+    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+    parentId = entry.id;
+  }
+  if (checkpoint) {
+    const reply = parent.find((entry) => entry.id === `${checkpoint}-reply`);
+    assert(reply);
+    reply.message = {
+      ...(reply.message as object),
+      provider: "claude-cli",
+      __openclaw: {
+        importedFrom: "claude-cli",
+        cliSessionId: "native-parent",
+        externalId: "checkpoint",
+      },
+    };
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [forkableClaudeCliBackend],
+      resolvePluginSetupCliBackend: () => undefined,
+    });
+    await replaceSessionEntry(
+      { sessionKey: "agent:main:main", storePath },
+      {
+        sessionId,
+        updatedAt: 1,
+        cliSessionBindings: { "claude-cli": cliBinding("native-parent", "checkpoint") },
+      },
+    );
+  }
+  await seedParentTranscript(storePath, sessionId, parent);
+  const full = await prepareContext(storePath, sessionId, false);
+  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply"]));
+  if (index) {
+    const database = toDatabaseOptions(resolveSqliteStoreScope(storePath));
+    openOpenClawAgentDatabase(database)
+      .db.prepare(
+        "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = ?",
+      )
+      .run(sessionId);
+    if (index === "rebuilding") {
+      reconcile.startSessionTranscriptIndexReconcile(database);
+    }
+  }
+  const helper = await forkHelperContext(storePath, sessionId);
+  expect(helper.ids).toEqual(
+    short
+      ? [...carried, "pruned", "kept-user", "kept-reply", "cut", "later-user", "later-reply"]
+      : full.ids,
+  );
+  expect(helper.context).toEqual(full.context);
+});
+
+it.each(["cancelled", "too large", "without a compaction or reset"] as const)(
+  "stops a helper waiting for the index rebuild when %s",
+  async (stop) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-waiting";
+    const usage = createUsageFixture(stop === "too large" ? 150_000 : 10, 10, 0);
+    const cut =
+      stop === "without a compaction or reset"
+        ? []
+        : [{ ...compaction("cut", "only-user"), parentId: "only-user" }];
+    await seedParentTranscript(storePath, sessionId, [
+      header(sessionId, root),
+      messageEvent("only-user", null, "user", "only question"),
+      ...cut,
+      event("message", "only-reply", {
+        parentId: cut.length > 0 ? "cut" : "only-user",
+        message: { role: "assistant", content: [{ type: "text", text: "only answer" }], usage },
+      }),
+    ]);
+    await replaceSessionEntry(
+      { sessionKey: "agent:main:main", storePath },
+      { sessionId, updatedAt: 1 },
+    );
+    const waiting = Promise.withResolvers<void>();
+    const running = vi
+      .spyOn(reconcile, "isSessionTranscriptIndexReconcileRunning")
+      .mockReturnValue(true);
+    const wait = vi
+      .spyOn(reconcile, "waitForPreparedSessionTranscriptProjection")
+      .mockImplementation((_id, _options, signal) => {
+        waiting.resolve();
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () => reject(new Error("index wait cancelled", { cause: signal.reason })),
+            { once: true },
+          );
+        });
+      });
+    const controller = new AbortController();
+    try {
+      const fork = forkWithPatch({
+        contextOnly: true,
+        signal: controller.signal,
+        storePath,
+        parentTarget: { canonicalKey: "agent:main:main", storeKeys: ["agent:main:main"] },
+        sessionTarget: { canonicalKey: "agent:main:child", storeKeys: ["agent:main:child"] },
+        fallbackEntry: { sessionId: "", updatedAt: 1 },
+      });
+      if (stop !== "cancelled") {
+        await expect(fork).resolves.toMatchObject(
+          stop === "too large"
+            ? { status: "skipped", reason: "decision-skip" }
+            : { status: "forked" },
+        );
+        expect(wait).not.toHaveBeenCalled();
+        return;
+      }
+      await waiting.promise;
+      controller.abort();
+      await expect(fork).rejects.toMatchObject({ name: "AbortError" });
+      expect(loadSessionEntry({ sessionKey: "agent:main:child", storePath })).toBeUndefined();
+    } finally {
+      running.mockRestore();
+      wait.mockRestore();
+    }
+  },
+);
+
+it.each([undefined, "last-completed"] as const)(
+  "keeps the message order of imported history stored before its parents (forkFrom=%s)",
+  async (forkFrom) => {
+    const { root, storePath } = await createStore();
+    const sessionId = "parent-imported";
+    const [question, answer] = turn("imported");
+    const [nextQuestion, nextAnswer] = turn("next");
+    const rows: Record<string, unknown>[] = [
+      messageEvent("first", null, "user", "first question"),
+      { ...answer, parentId: "imported-user", appendMode: "side" },
+      { ...question, parentId: "first", appendMode: "side" },
+      leafEvent("selected", "imported-user", "imported-reply", {
+        appendParentId: "imported-reply",
+      }),
+      { ...compaction("cut", "imported-user"), parentId: "imported-reply" },
+      { ...nextQuestion, parentId: "cut" },
+      { ...nextAnswer, parentId: "next-user" },
+      messageEvent("busy-user", "next-reply", "user", "busy question"),
+    ];
+    for (const row of rows) {
+      row.timestamp ??= "2026-06-15T00:00:01.000Z";
+    }
+    await seedParentTranscript(storePath, sessionId, [header(sessionId, root), ...rows]);
+    const side = await prepareContext(storePath, sessionId, true, forkFrom);
+    const full = await prepareContext(storePath, sessionId, false, forkFrom);
+    expect(side.path).toEqual([
+      "first",
+      "imported-user",
+      "imported-reply",
+      "cut",
+      "next-user",
+      "next-reply",
+      ...(forkFrom ? [] : ["busy-user"]),
+    ]);
+    expect(side.path).toEqual(full.path);
+    expect(side.context).toEqual(full.context);
+    if (!forkFrom) {
+      const helper = await forkHelperContext(storePath, sessionId);
+      expect(helper.path).toEqual(full.path);
+      expect(helper.context).toEqual(full.context);
+    }
+  },
+);
+
+it("copies the whole chat when a compaction keeps messages from an entry of an unknown type", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-unknown-entry";
+  const [question, answer] = turn("kept");
+  const parent: Record<string, unknown>[] = [header(sessionId, root)];
+  let parentId: unknown = null;
+  for (const entry of [
+    ...beforeWindow,
+    question,
+    event("opaque-synthetic", "opaque", {}),
+    answer,
+    compaction("cut", "opaque"),
+    ...turn("later"),
+  ]) {
+    assert(entry);
+    parent.push({ timestamp: "2026-06-15T00:00:01.000Z", ...entry, parentId });
+    parentId = entry.id;
+  }
+  await seedParentTranscript(storePath, sessionId, parent);
+  const side = await prepareContext(storePath, sessionId, true);
+  const full = await prepareContext(storePath, sessionId, false);
+  expect(full.ids).toEqual(expect.arrayContaining(["retired-user", "retired-reply", "kept-reply"]));
+  expect(side.context).toEqual(full.context);
+  expect(side.ids).toEqual(full.ids);
+});
+
+it("keeps the append position when a side chat's parent has no compaction or reset", async () => {
+  const { root, storePath } = await createStore();
+  const sessionId = "parent-side-root-append";
+  await seedParentTranscript(storePath, sessionId, [
+    header(sessionId, root),
+    messageEvent("visible-root", null, "assistant", "visible history"),
+    leafEvent("root-append-control", "visible-root", "visible-root", { appendParentId: null }),
+  ]);
+  const side = await prepareContext(storePath, sessionId, true);
+  const full = await prepareContext(storePath, sessionId, false);
+  expect(side.append).toBeNull();
+  expect(side.append).toEqual(full.append);
+  expect(side.path).toEqual(["visible-root"]);
+  expect(side.context).toEqual(full.context);
+});
+
+it("starts an ordinary fork fresh when its parent only holds a reset", async () => {
+  const { records } = await forkFixture("parent-reset-only", [
+    {
+      ...event("reset", "cut", { reason: "reset" }),
+      parentId: null,
+      timestamp: "2026-06-15T00:00:01.000Z",
+    },
+  ]);
+  const forked = await records();
+  expect(forked).toHaveLength(1);
+  expect(forked[0]).toMatchObject({ type: "session" });
+  expect(forked[0]).not.toHaveProperty("inheritedThrough");
 });

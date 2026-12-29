@@ -1,25 +1,86 @@
-/**
- * Shell plans for pinned sandbox filesystem operations.
- *
- * Selects the local interpreter and supplies quoted Python source to local and remote transports.
- */
-import { PATH_ALIAS_POLICIES } from "../../infra/path-alias-guards.js";
-import { SANDBOX_PINNED_MUTATION_PYTHON } from "./fs-bridge-mutation-python.js";
+import { PATH_ALIAS_POLICIES } from "@openclaw/fs-safe/advanced";
+import {
+  GUEST_FILESYSTEM_PYTHON,
+  GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE,
+} from "@openclaw/fs-safe/guest";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   PathSafetyCheck,
   PinnedSandboxDirectoryEntry,
   PinnedSandboxEntry,
 } from "./fs-bridge-path-safety.js";
-import type { SandboxFsCommandPlan } from "./fs-bridge-shell-command-plans.js";
+import type { SandboxResolvedFsPath } from "./fs-paths.js";
 
-const SANDBOX_PINNED_MUTATION_PYTHON_CANDIDATES = [
+export type SandboxFsCommandPlan = {
+  checks: PathSafetyCheck[];
+  script: string;
+  args?: string[];
+  stdin?: Buffer | string;
+  allowFailure?: boolean;
+};
+
+export const SANDBOX_PINNED_MUTATION_PYTHON_CANDIDATES = [
   "/usr/bin/python3",
   "/usr/local/bin/python3",
   "/opt/homebrew/bin/python3",
   "/bin/python3",
 ] as const;
 
-export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = `'${SANDBOX_PINNED_MUTATION_PYTHON.replaceAll("'", `'\\''`)}'`;
+export const PINNED_MUTATION_ACTION_LABELS = {
+  write: "write files",
+  create: "create files",
+  mkdir: "create directories",
+  remove: "remove files",
+  "copy-destination": "copy files",
+} as const;
+
+function buildHelperPythonShellLiteral(source: string, failurePrefix: string): string {
+  const script = [
+    "import sys",
+    "def report_failure(kind, error, traceback):",
+    `    print(${failurePrefix}kind.__name__ + ': ' + str(error), file=sys.stderr)`,
+    "sys.excepthook = report_failure",
+    source,
+  ].join("\n");
+  return `'${script.replaceAll("'", `'\\''`)}'`;
+}
+
+export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = buildHelperPythonShellLiteral(
+  GUEST_FILESYSTEM_PYTHON,
+  "sys.argv[1] + ' failed (1): ' + ",
+);
+
+export const SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE = 27;
+
+const sandboxPinnedReadPython = [
+  "import errno, sys",
+  "try:",
+  `    exec(${JSON.stringify(GUEST_FILESYSTEM_PYTHON)})`,
+  "except OSError as error:",
+  "    if error.errno == errno.ENOENT:",
+  `        sys.exit(${GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE})`,
+  "    if len(sys.argv) > 5 and error.errno == errno.EFBIG:",
+  `        sys.exit(${SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE})`,
+  "    raise",
+].join("\n");
+
+export const SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL = buildHelperPythonShellLiteral(
+  sandboxPinnedReadPython,
+  "",
+);
+
+const SANDBOX_HELPER_STDERR_HEAD_CHARS = 500;
+const SANDBOX_HELPER_STDERR_TAIL_CHARS = 1_495;
+
+export function formatSandboxHelperStderr(stderr: Buffer): string {
+  const message = stderr.toString("utf8").trim();
+  if (message.length <= 2_000) {
+    return message;
+  }
+  const head = sliceUtf16Safe(message, 0, SANDBOX_HELPER_STDERR_HEAD_CHARS);
+  const tail = sliceUtf16Safe(message, -SANDBOX_HELPER_STDERR_TAIL_CHARS);
+  return `${head}\n...\n${tail}`;
+}
 
 export type PinnedSandboxOperation =
   | {
@@ -58,7 +119,6 @@ function pinnedEntryArgs(pinned: PinnedSandboxEntry): string[] {
   return [pinned.mountRootPath, pinned.relativeParentPath, pinned.basename];
 }
 
-/** Encode only already-admitted pinned facts; transport and path checks stay with each bridge. */
 export function buildPinnedMutationArgs(operation: PinnedSandboxOperation): string[] {
   switch (operation.kind) {
     case "read":
@@ -94,30 +154,45 @@ export function buildPinnedMutationArgs(operation: PinnedSandboxOperation): stri
 
 type CheckedPinnedOperation =
   | (Exclude<PinnedSandboxOperation, { kind: "read" | "copy" | "rename" }> & {
-      check: PathSafetyCheck;
+      target: SandboxResolvedFsPath;
     })
   | (Extract<PinnedSandboxOperation, { kind: "copy" | "rename" }> & {
-      sourceCheck: PathSafetyCheck;
-      destinationCheck: PathSafetyCheck;
+      sourceTarget: SandboxResolvedFsPath;
+      destinationTarget: SandboxResolvedFsPath;
     });
 
+const PINNED_OPERATION_CHECK_OPTIONS = {
+  write: { action: "write files", requireWritable: true },
+  create: { action: "create files", requireWritable: true },
+  readdir: { action: "list directories", allowedType: "directory" },
+  mkdirp: { action: "create directories", requireWritable: true, allowedType: "directory" },
+  remove: { action: "remove files", requireWritable: true, allowedType: "file-or-directory" },
+  rename: { action: "rename files", requireWritable: "subtree", allowedType: "file-or-directory" },
+  copy: { action: "copy files", requireWritable: true },
+} satisfies Record<CheckedPinnedOperation["kind"], PathSafetyCheck["options"]>;
+
 export function buildPinnedMutationPlan(operation: CheckedPinnedOperation): SandboxFsCommandPlan {
-  const checks =
+  const options: PathSafetyCheck["options"] = { ...PINNED_OPERATION_CHECK_OPTIONS[operation.kind] };
+  if (operation.kind === "remove" && operation.recursive) {
+    options.requireWritable = "subtree";
+  }
+  const checks: PathSafetyCheck[] =
     operation.kind === "copy" || operation.kind === "rename"
-      ? [operation.sourceCheck, operation.destinationCheck]
-      : [operation.check];
+      ? [
+          {
+            target: operation.sourceTarget,
+            options:
+              operation.kind === "copy" ? { action: options.action, allowedType: "file" } : options,
+          },
+          { target: operation.destinationTarget, options },
+        ]
+      : [{ target: operation.target, options }];
   if (operation.kind === "remove" || operation.kind === "rename") {
-    const check = operation.kind === "remove" ? operation.check : operation.sourceCheck;
-    checks[0] = {
-      target: check.target,
-      options: { ...check.options, aliasPolicy: PATH_ALIAS_POLICIES.unlinkTarget },
-    };
+    checks[0]!.options = { ...checks[0]!.options, aliasPolicy: PATH_ALIAS_POLICIES.unlinkTarget };
   }
   const args = buildPinnedMutationArgs(operation);
   return {
     checks,
-    recheckBeforeCommand: true,
-    // -c executes reliably on older Python builds while stdin carries payload bytes.
     script: [
       "set -eu",
       "python_cmd=''",

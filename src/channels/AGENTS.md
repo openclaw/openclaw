@@ -1,57 +1,30 @@
 # Channels Boundary
 
-`src/channels/**` is core channel implementation. Plugin authors should not
-import from this tree directly.
+## Ownership
+
+- Core owns shared actions, message tools and dispatch. Channels own accounts, security, conversations and transport. Keep commands, approvals, URLs and actions typed until encoding. Never infer commands from strings.
+- Scope single-channel fields to relevant actions in `describeMessageTool`. Only shared fields belong in core.
 
 ## Public Contracts
 
-- Docs:
-  - `docs/plugins/sdk-channel-plugins.md`
-  - `docs/plugins/architecture.md`
-  - `docs/plugins/sdk-overview.md`
-- Definition files:
-  - `src/channels/plugins/types.plugin.ts`
-  - `src/channels/plugins/types.core.ts`
-  - `src/channels/plugins/types.adapters.ts`
-  - `src/plugin-sdk/core.ts`
-  - `src/plugin-sdk/channel-contract.ts`
+- Channel plugin types: `src/channels/plugins/types.{plugin,core,adapters}.ts`.
+
+## Durable Ingress
+
+`src/channels/message/ingress-drain.ts` and `ingress-monitor.ts` own ingress with claim and retry owners. Prove in `ingress-drain.test.ts`, `ingress-claim-owner.test.ts` and `ingress-retry-policy.test.ts`.
+
+- Tombstone with `complete()` at adoption, not settlement. Never delete. Supersede only before adoption. Core reply-run/queue interruption owns later stops.
+- Keep claims and watchdogs through deferral. Refresh every `claimLeaseMs / 3` during dispatch and deferral. Release or fail transient errors and timeouts through shared retry policy.
+- Ordinary failures require both attempts and age (default 8 and 24 hours). Runtime recovery counts two actual failures per live queue, excluding backoff. Replay at next owner eligibility before retaining failure.
 
 ## Boundary Rules
 
-- Keep extension-facing channel surfaces flowing through `openclaw/plugin-sdk/*`
-  instead of direct imports from `src/channels/**`.
-- When a bundled or third-party channel needs a new seam, add a typed SDK
-  contract or facade first.
-- Treat channel entrypoints such as `channel.ts`, `shared.ts`,
-  `channel.setup.ts`, `gateway.ts`, and `outbound.ts` as hot import paths. Do
-  not statically pull async-only surfaces like send, monitor, probe,
-  directory-live, setup/login flows, or large `runtime-api.ts` barrels into
-  those files unless startup truly needs them.
-- Prefer a small local seam such as `channel-api.ts`, `*.runtime.ts`, or
-  `*.runtime-api.ts` to keep heavy runtime code off the hot path.
-- For core discovery paths used by Gateway or agent tools, prefer lightweight
-  bundled-plugin artifacts first and full channel plugin loading only as a
-  fallback.
-- When a caller only needs already-registered plugin fixtures in a test, offer a
-  loaded-plugin-only mode instead of silently falling back to bundled runtime
-  materialization.
-- Put target parsing, thread-binding hints, native command descriptors, message
-  tool descriptors, gateway auth bypass paths, and setup-promotion hints in
-  small plugin-owned helpers reused by both the full channel plugin and any
-  lightweight artifact.
-- If a helper is called repeatedly by tests, install/reset the test plugin
-  registry in the same lifecycle scope as the runtime reset. A `beforeAll`
-  registry with `afterEach` runtime reset is a signal that later tests may fall
-  through to bundled/default runtime loading.
-- Do not mix static and dynamic imports for the same heavy module family across
-  a channel boundary change. If the path should stay lazy, keep it lazy end to
-  end.
-- Remember that shared channel changes affect both built-in and extension
-  channels. Check routing, pairing, allowlists, command gating, onboarding, and
-  reply behavior across the full set.
+- Keep async operations and broad runtime barrels out of `channel.ts`, `shared.ts`, `channel.setup.ts`, `gateway.ts` and `outbound.ts` unless startup requires them. Prefer narrow local runtime modules.
+- Gateway/tool discovery reads light artifacts first for targets, thread hints, command/tool descriptors, auth bypass and setup promotion. For registered plugins only, pass `{ loadedOnly: true }` to `resolveChannelPluginRegistration` without bundled fallback.
+- Install/reset test registries on the same lifecycle as runtime resets.
+- Prove shared routing, pairing, allowlists, command gates, onboarding and replies across built-in and bundled channels.
 
 ## Verification
 
-- If you touch hot channel entrypoints or lazy-loading seams, run `pnpm build`.
-- For bundled plugin channel changes that can affect startup/import cost, run:
-  `OPENCLAW_LOCAL_CHECK=0 node --import tsx scripts/profile-extension-memory.mts --extension <id> --skip-combined --concurrency 1`
+- Bundled plugin channel changes that can affect startup/import cost:
+  `pnpm test:extensions:memory -- --extension <id> --skip-combined --concurrency 1`

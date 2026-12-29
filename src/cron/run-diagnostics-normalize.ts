@@ -1,4 +1,3 @@
-/** Dependency-light normalization helpers for stored cron run diagnostics. */
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -13,7 +12,6 @@ const MAX_SUMMARY_CHARS = 2_000;
 
 type CronRunDiagnosticsNormalizeOptions = {
   nowMs?: () => number;
-  // Authoring injects redaction; ledger/history reads trust canonical stored text.
   redactText?: (value: string) => string;
 };
 
@@ -49,13 +47,6 @@ export function formatUnknownError(error: unknown): string {
   return String(error);
 }
 
-export function normalizeDiagnosticToolName(value: unknown): string | undefined {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  return normalizeOptionalString(value);
-}
-
 export function normalizeExitCode(value: unknown): number | null | undefined {
   return asFiniteNumber(value) ?? (value === null ? null : undefined);
 }
@@ -64,8 +55,6 @@ export function tailText(value: string, maxChars: number): string {
   if (value.length <= maxChars) {
     return value;
   }
-  // Exec output often ends with the actionable failure; keep the tail when
-  // bounding diagnostic text for run logs and control surfaces.
   return sliceUtf16Safe(value, -maxChars);
 }
 
@@ -98,7 +87,6 @@ export function normalizeCronRunDiagnosticSummary(value: string | undefined): st
   return `${truncateUtf16Safe(normalized, MAX_SUMMARY_CHARS - 1)}…`;
 }
 
-/** Normalizes stored cron diagnostic payloads into bounded entries. */
 export function normalizeCronRunDiagnosticsCore(
   value: unknown,
   opts?: CronRunDiagnosticsNormalizeOptions,
@@ -136,8 +124,6 @@ export function normalizeCronRunDiagnosticsCore(
       ...(entry.truncated === true || normalized.truncated ? { truncated: true } : {}),
     });
     if (entries.length > MAX_ENTRIES) {
-      // Keep the latest diagnostics because late tool/exec failures usually
-      // explain the final cron result better than setup noise.
       entries.shift();
     }
   }

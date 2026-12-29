@@ -1,42 +1,40 @@
-/** Final persistence, telemetry, and delivery for an isolated cron run. */
-import {
-  asNonNegativeFiniteNumber,
-  asPositiveFiniteNumber as resolvePositiveContextTokens,
-} from "@openclaw/normalization-core/number-coercion";
+import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasAcceptedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
+import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
-  buildAgentRunTerminalReplySnapshot,
-  normalizeAgentRunTerminalReplySnapshot,
-} from "../../agents/agent-run-terminal-reply.js";
-import { resolveAuthoredModelContextTokens } from "../../agents/context-resolution.js";
-import { hasCommittedMessagingToolDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { hasIntentionalTerminalCompletion } from "../../agents/embedded-agent-runner/result-fallback-classifier.js";
-import {
-  CODE_MODE_MCP_CATALOG_MISS_MESSAGE,
+  formatMcpCatalogMissMessage,
   isEmbeddedRunTerminalToolFailure,
 } from "../../agents/embedded-agent-runner/terminal-tool-failure.js";
-import { deriveContextPromptTokens, hasBillableUsage } from "../../agents/usage.js";
-import { isSilentReplyPayloadText } from "../../auto-reply/tokens.js";
+import { keepsLearning, learningProgress } from "../../agents/knowledge-scribe-scope.js";
+import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
+import { shouldSuppressReasoningPayload } from "../../auto-reply/reply-payload.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveTrustedSessionContextTokens,
 } from "../../config/sessions/context-token-provenance.js";
-import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
-import {
-  createChildDiagnosticTraceContext,
-  freezeDiagnosticTraceContext,
-} from "../../infra/diagnostic-trace-context.js";
+import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
+import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
+import { runWithExportedDiagnosticTraceContext } from "../../infra/diagnostic-trace-propagation.js";
 import { resolveSourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { hasPendingAutomationContinuation } from "../automation-result.js";
+import { learningReportError } from "../conversation-learning.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
   createCronRunDiagnosticsFromError,
   mergeCronRunDiagnostics,
 } from "../run-diagnostics.js";
-import type { CronDeliveryTrace, CronRunTelemetry } from "../types.js";
+import type {
+  CronDeliveryTrace,
+  CronFailureNotificationDetail,
+  CronRunTelemetry,
+} from "../types.js";
 import { resolveCronChannelOutputPolicy } from "./channel-output-policy.js";
+import type { DispatchCronDeliveryState } from "./delivery-dispatch-types.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
 import { buildCronDeliveryTrace, loadCronDeliveryRuntime } from "./run-delivery-trace.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
@@ -45,38 +43,72 @@ import {
   setCronSessionAgentHarnessId,
   setCronSessionRuntimeModel,
 } from "./run-session-state.js";
+import { resolveCronRunUsage } from "./run-usage.js";
 import {
   DEFAULT_CONTEXT_TOKENS,
   deriveSessionTotalTokens,
   hasNonzeroUsage,
 } from "./run.runtime.js";
-import type { RunCronAgentTurnResult } from "./run.types.js";
+import type { CronExecutionResult, RunCronAgentTurnResult } from "./run.types.js";
 import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
-
-type CronExecutionRuntime = typeof import("./run-executor.runtime.js");
-type CronExecutionResult = Awaited<ReturnType<CronExecutionRuntime["executeCronRun"]>>;
 
 const cronContextRuntimeLoader = createLazyImportLoader(() => import("./run-context.runtime.js"));
 
+export function resolveCronRecoveryClassification(
+  operation?: Pick<ReplyOperation, "staleExpiryReason" | "recoveryClassification" | "abortSignal">,
+  options?: { includePendingTools: boolean },
+): string | undefined {
+  if (operation?.staleExpiryReason === "rate_limited") {
+    return undefined;
+  }
+  const classification = operation?.recoveryClassification;
+  const failure = options?.includePendingTools
+    ? readSessionWatchdogFailure(operation?.abortSignal.reason)
+    : undefined;
+  return classification && failure?.pendingTools.length
+    ? `${classification} staleReason=${failure.staleReason} pendingTools=${JSON.stringify(failure.pendingTools)}`
+    : classification;
+}
+
+export function resolveCronRecoveryFailureDetail(
+  classification?: string,
+): CronFailureNotificationDetail | undefined {
+  return classification?.trim() ? { kind: "agent-stall", classification } : undefined;
+}
+
 export async function finalizeCronRun(params: {
+  runId: string;
   prepared: PreparedCronRunContext;
+  automationResult?: AutomationResult;
   execution: CronExecutionResult;
   abortReason: () => string;
   isAborted: () => boolean;
+  settleUsage: (contextTokens: number) => Promise<CronRunTelemetry["usage"]>;
   markCronRunSessionCleanupHandled: () => void;
   beforeSessionDelete: () => void;
+  recoveryClassification?: string;
+  recoveryError?: string;
 }): Promise<RunCronAgentTurnResult> {
-  const { prepared, execution } = params;
+  const { prepared, execution, recoveryClassification, recoveryError } = params;
   const finalRunResult = execution.runResult;
-  const replyDisposition = (
-    normalizeAgentRunTerminalReplySnapshot(finalRunResult.meta?.terminalReply) ??
-    buildAgentRunTerminalReplySnapshot({
-      visibleText: finalRunResult.meta?.finalAssistantVisibleText,
-      rawText: finalRunResult.meta?.finalAssistantRawText,
-      terminalReplyKind: finalRunResult.meta?.terminalReplyKind,
-    })
-  ).disposition;
-  const payloads = finalRunResult.payloads ?? [];
+  // A denial from another attempt belongs in diagnostics, not ahead of the selected failure.
+  const failureSignal = finalRunResult.meta?.failureSignal ?? execution.carriedExecDenial;
+  const diagnosticResult = execution.carriedExecDenial
+    ? { ...finalRunResult, meta: { ...finalRunResult.meta, failureSignal } }
+    : finalRunResult;
+  const replyDisposition = finalRunResult.meta?.terminalReply?.disposition ?? "empty";
+  const pendingContinuation = hasPendingAutomationContinuation(finalRunResult.meta);
+  const includeReasoning = prepared.agentPayload?.includeReasoning === true;
+  const visiblePayloads = (finalRunResult.payloads ?? []).filter(
+    (payload) => !shouldSuppressReasoningPayload(payload),
+  );
+  const conflictNotice = finalRunResult.meta?.workspaceConflictNotice;
+  const notices = visiblePayloads.filter(
+    (payload) => conflictNotice !== undefined && payload.text === conflictNotice,
+  );
+  const payloads = visiblePayloads.filter((payload) => !notices.includes(payload));
+  const finishRun: typeof prepared.withRunSession = (outcome) =>
+    prepared.withRunSession(conflictNotice ? { ...outcome, conflictNotice } : outcome);
   const cleanupRunSession = async (reason: string) => {
     await cleanupCronRunSessionAfterRun({
       job: prepared.input.job,
@@ -90,13 +122,10 @@ export async function finalizeCronRun(params: {
     params.markCronRunSessionCleanupHandled();
   };
 
-  // Late aborted results may still contain billable usage. Recheck before each
-  // metadata mutation because lazy runtime loads below can yield to the timeout.
   if (!params.isAborted()) {
     if (finalRunResult.meta?.systemPromptReport) {
       prepared.cronSession.sessionEntry.systemPromptReport = finalRunResult.meta.systemPromptReport;
     }
-    // CLI session ids belong to native continuity, never the local transcript owner.
     if (finalRunResult.meta?.executionTrace?.runner !== "cli") {
       adoptCronRunSessionMetadata({
         entry: prepared.cronSession.sessionEntry,
@@ -105,33 +134,23 @@ export async function finalizeCronRun(params: {
       });
     }
   }
-  const usage = finalRunResult.meta?.agentMeta?.usage;
-  const diagnosticUsage = finalRunResult.meta?.agentMeta?.diagnosticUsage ?? usage;
+  const usage = resolveCronRunUsage(execution.completedPromptRuns);
   const lastCallUsage = finalRunResult.meta?.agentMeta?.lastCallUsage;
   const promptTokens = finalRunResult.meta?.agentMeta?.promptTokens;
-  const modelUsed =
-    finalRunResult.meta?.agentMeta?.model ??
-    execution.fallbackModel ??
-    execution.liveSelection.model;
-  const providerUsed =
-    finalRunResult.meta?.agentMeta?.provider ??
-    execution.fallbackProvider ??
-    execution.liveSelection.provider;
+  const modelUsed = finalRunResult.meta?.agentMeta?.model ?? execution.fallbackModel;
+  const providerUsed = finalRunResult.meta?.agentMeta?.provider ?? execution.fallbackProvider;
   const runtimeContextTokens = resolvePositiveContextTokens(
     finalRunResult.meta?.agentMeta?.contextTokens,
   );
-  const modelContextTokens = (await cronContextRuntimeLoader.load()).resolveContextTokensForModel({
+  const { contextTokens: modelContextTokens, authoredContextTokens } = (
+    await cronContextRuntimeLoader.load()
+  ).resolveModelContextTokenProjection({
     cfg: prepared.cfgWithAgentDefaults,
     provider: providerUsed,
     model: modelUsed,
     allowAsyncLoad: false,
   });
   const agentHarnessId = normalizeOptionalString(finalRunResult.meta?.agentMeta?.agentHarnessId);
-  const authoredContextTokens = resolveAuthoredModelContextTokens({
-    cfg: prepared.cfgWithAgentDefaults,
-    provider: providerUsed,
-    model: modelUsed,
-  });
   const retainedRuntimeContextTokens = resolveTrustedSessionContextTokens({
     entry: prepared.cronSession.sessionEntry,
     provider: providerUsed,
@@ -147,8 +166,6 @@ export async function finalizeCronRun(params: {
     authoredContextTokens,
   });
   const contextTokens = runtimeContextTokens ?? projectedContextTokens ?? DEFAULT_CONTEXT_TOKENS;
-  // Preserve persisted provenance only when the projector selected that owner;
-  // a current/authored clamp stays resolved so removed caps cannot stick.
   const projectedUsesPersistedContext =
     retainedRuntimeContextTokens !== undefined &&
     (prepared.cronSession.sessionEntry.modelSelectionLocked === true ||
@@ -162,6 +179,21 @@ export async function finalizeCronRun(params: {
         : "resolved";
 
   if (!params.isAborted()) {
+    const repair =
+      prepared.input.job.cyberAccessProgram === undefined
+        ? prepareSessionAccessProgramRepair({
+            config: prepared.cfgWithAgentDefaults,
+            agentId: prepared.agentId,
+            entry: prepared.cronSession.sessionEntry,
+            meta: finalRunResult.meta?.agentMeta,
+          })
+        : undefined;
+    if (repair) {
+      Object.assign(
+        prepared.cronSession.sessionEntry,
+        reduceSessionBookkeeping(prepared.cronSession.sessionEntry, repair),
+      );
+    }
     setCronSessionRuntimeModel({
       entry: prepared.cronSession.sessionEntry,
       provider: providerUsed,
@@ -174,38 +206,15 @@ export async function finalizeCronRun(params: {
     prepared.cronSession.sessionEntry.contextTokens = contextTokens;
     prepared.cronSession.sessionEntry.contextTokensSource = contextTokensSource;
   }
-  let telemetry: CronRunTelemetry = { model: modelUsed, provider: providerUsed };
-  if (hasNonzeroUsage(usage)) {
-    const input = usage.input ?? 0;
-    const output = usage.output ?? 0;
-    const cacheRead = usage.cacheRead ?? 0;
-    const cacheWrite = usage.cacheWrite ?? 0;
-    const lastCallTotalTokens = deriveSessionTotalTokens({
-      usage: lastCallUsage,
-      contextTokens,
-      promptTokens,
-    });
-    const totalTokens =
-      typeof lastCallTotalTokens === "number" && lastCallTotalTokens > 0
-        ? lastCallTotalTokens
-        : undefined;
-    prepared.cronSession.sessionEntry.inputTokens = input;
-    prepared.cronSession.sessionEntry.outputTokens = output;
-    const bucketTotalTokens = input + output + cacheRead + cacheWrite;
-    // Keep telemetry totals consistent when a provider reports only a partial
-    // aggregate alongside the normalized billing buckets.
-    const aggregateTotalTokens =
-      typeof usage.total === "number" && Number.isFinite(usage.total)
-        ? Math.max(bucketTotalTokens, usage.total)
-        : bucketTotalTokens;
-    const telemetryUsage: NonNullable<CronRunTelemetry["usage"]> = {
-      input_tokens: input,
-      output_tokens: output,
-      ...(aggregateTotalTokens > 0 ? { total_tokens: aggregateTotalTokens } : {}),
-      ...(cacheRead > 0 ? { cache_read_tokens: cacheRead } : {}),
-      ...(cacheWrite > 0 ? { cache_write_tokens: cacheWrite } : {}),
-    };
-    if (typeof totalTokens === "number" && Number.isFinite(totalTokens) && totalTokens > 0) {
+  if (
+    execution.currentContextSnapshot ||
+    hasNonzeroUsage(usage) ||
+    hasNonzeroUsage(finalRunResult.meta?.agentMeta?.usage)
+  ) {
+    const totalTokens = execution.currentContextSnapshot
+      ? execution.currentContextSnapshot.tokens
+      : deriveSessionTotalTokens({ lastCallUsage, contextTokens, promptTokens });
+    if (totalTokens !== undefined) {
       prepared.cronSession.sessionEntry.totalTokens = totalTokens;
       prepared.cronSession.sessionEntry.totalTokensFresh = true;
       prepared.cronSession.sessionEntry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
@@ -214,94 +223,24 @@ export async function finalizeCronRun(params: {
       prepared.cronSession.sessionEntry.totalTokensFresh = false;
       prepared.cronSession.sessionEntry.totalTokensVersion = undefined;
     }
-    prepared.cronSession.sessionEntry.cacheRead = cacheRead;
-    prepared.cronSession.sessionEntry.cacheWrite = cacheWrite;
-    telemetry = {
-      model: modelUsed,
-      provider: providerUsed,
-      usage: telemetryUsage,
-    };
-  }
-  if (hasBillableUsage(usage) || hasBillableUsage(diagnosticUsage)) {
-    const { estimateAggregateUsageCost, resolveModelCostConfig } =
-      await import("../../utils/usage-format.js");
-    const costConfig = resolveModelCostConfig({
-      provider: providerUsed,
-      model: modelUsed,
-      config: prepared.cfgWithAgentDefaults,
-      agentDir: prepared.agentDir,
-    });
-    if (hasBillableUsage(usage)) {
-      // Monetary facts do not establish token/context counters; unknown cost clears old dollars.
-      prepared.cronSession.sessionEntry.estimatedCostUsd = asNonNegativeFiniteNumber(
-        estimateAggregateUsageCost({ usage, cost: costConfig }),
-      );
-    }
-    if (isDiagnosticsEnabled(prepared.cfgWithAgentDefaults) && hasBillableUsage(diagnosticUsage)) {
-      const diagnosticInput = diagnosticUsage?.input ?? 0;
-      const diagnosticOutput = diagnosticUsage?.output ?? 0;
-      const diagnosticCacheRead = diagnosticUsage?.cacheRead ?? 0;
-      const diagnosticCacheWrite = diagnosticUsage?.cacheWrite ?? 0;
-      const usagePromptTokens = diagnosticInput + diagnosticCacheRead + diagnosticCacheWrite;
-      const diagnosticBucketTotalTokens = usagePromptTokens + diagnosticOutput;
-      const diagnosticTotalTokens =
-        typeof diagnosticUsage?.total === "number" && Number.isFinite(diagnosticUsage.total)
-          ? Math.max(diagnosticBucketTotalTokens, diagnosticUsage.total)
-          : diagnosticBucketTotalTokens;
-      const diagnosticEstimatedCostUsd = asNonNegativeFiniteNumber(
-        estimateAggregateUsageCost({ usage: diagnosticUsage, cost: costConfig }),
-      );
-      const contextUsedTokens = deriveContextPromptTokens({
-        lastCallUsage,
-        promptTokens,
-        usage,
-      });
-      emitTrustedDiagnosticEvent({
-        type: "model.usage",
-        ...(finalRunResult.diagnosticTrace
-          ? {
-              trace: freezeDiagnosticTraceContext(
-                createChildDiagnosticTraceContext(finalRunResult.diagnosticTrace),
-              ),
-            }
-          : {}),
-        sessionKey: prepared.runSessionKey,
-        sessionId: prepared.currentRunSessionId(),
-        channel: "cron",
-        agentId: prepared.agentId,
-        provider: providerUsed,
-        model: modelUsed,
-        usage: {
-          input: diagnosticInput,
-          output: diagnosticOutput,
-          cacheRead: diagnosticCacheRead,
-          cacheWrite: diagnosticCacheWrite,
-          promptTokens: usagePromptTokens,
-          total: diagnosticTotalTokens,
-        },
-        lastCallUsage,
-        context: {
-          limit: contextTokens,
-          ...(contextUsedTokens !== undefined ? { used: contextUsedTokens } : {}),
-        },
-        ...(diagnosticEstimatedCostUsd !== undefined
-          ? { costUsd: diagnosticEstimatedCostUsd }
-          : {}),
-        durationMs: execution.runEndedAt - execution.runStartedAt,
-      });
+    if (prepared.runSessionKey === prepared.agentSessionKey) {
+      prepared.cronSession.contextTotalsAccounted = true;
     }
   }
-  await prepared.persistSessionEntry();
-  await prepared.runContinuationSession?.seal({ basePersisted: true });
+  const telemetry: CronRunTelemetry = {
+    model: modelUsed,
+    provider: providerUsed,
+    usage: await params.settleUsage(contextTokens),
+  };
 
   if (params.isAborted()) {
-    return prepared.withRunSession({
+    return finishRun({
       status: "error",
       error: params.abortReason(),
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("cron-setup", params.abortReason()),
       ),
       ...telemetry,
@@ -309,9 +248,15 @@ export async function finalizeCronRun(params: {
   }
   const cronPayloadOutcome = resolveCronPayloadOutcome({
     payloads,
+    notices,
+    terminalReplyDisposition: replyDisposition,
     runLevelError: finalRunResult.meta?.error,
-    failureSignal: finalRunResult.meta?.failureSignal,
-    finalAssistantVisibleText: finalRunResult.meta?.finalAssistantVisibleText,
+    failureSignal:
+      finalRunResult.meta?.error || finalRunResult.meta?.aborted
+        ? finalRunResult.meta.failureSignal
+        : failureSignal,
+    finalAssistantVisibleText:
+      replyDisposition === "visible" ? finalRunResult.meta?.finalAssistantVisibleText : undefined,
     preferFinalAssistantVisibleText: (
       await resolveCronChannelOutputPolicy(prepared.resolvedDelivery.channel, {
         deliveryRequested: prepared.deliveryRequested,
@@ -320,26 +265,27 @@ export async function finalizeCronRun(params: {
   });
   if (finalRunResult.meta?.aborted === true && !cronPayloadOutcome.hasFatalErrorPayload) {
     const metaErrorMessage = normalizeOptionalString(finalRunResult.meta.error?.message);
-    const error = metaErrorMessage ?? "cron isolated agent run aborted";
+    const error =
+      metaErrorMessage ||
+      (recoveryClassification && recoveryClassification.trim().length > 0
+        ? (recoveryError ?? recoveryClassification)
+        : "cron isolated agent run aborted");
     await cleanupRunSession("cron-delete-after-run-aborted");
-    return prepared.withRunSession({
+    return finishRun({
       status: "error",
       error,
+      failureNotificationDetail: resolveCronRecoveryFailureDetail(recoveryClassification),
       replyDisposition,
       diagnostics: mergeCronRunDiagnostics(
         prepared.preflightDiagnostics,
-        createCronRunDiagnosticsFromAgentResult(finalRunResult, { finalStatus: "error" }),
+        createCronRunDiagnosticsFromAgentResult(diagnosticResult, { finalStatus: "error" }),
         createCronRunDiagnosticsFromError("agent-run", error),
       ),
       ...telemetry,
     });
   }
-  const {
-    deliveryDisposition,
-    deliveryPayloadHasStructuredContent,
-    hasFatalStructuredErrorPayload,
-    pendingPresentationWarningError,
-  } = cronPayloadOutcome;
+  const { deliveryDisposition, hasFatalStructuredErrorPayload, pendingPresentationWarningError } =
+    cronPayloadOutcome;
   let {
     synthesizedText,
     deliveryPayloads,
@@ -348,137 +294,164 @@ export async function finalizeCronRun(params: {
     hasFatalErrorPayload,
     embeddedRunError,
   } = cronPayloadOutcome;
+  if (includeReasoning && !hasFatalErrorPayload && deliveryDisposition.kind === "visible") {
+    deliveryPayloads = [
+      ...(finalRunResult.payloads ?? []).filter(shouldSuppressReasoningPayload),
+      ...deliveryPayloads,
+    ];
+  }
   const terminalToolFailure = finalRunResult.meta?.terminalToolFailure;
   const hasTerminalToolFailure = isEmbeddedRunTerminalToolFailure(terminalToolFailure);
   if (hasFatalErrorPayload && hasTerminalToolFailure) {
-    summary = CODE_MODE_MCP_CATALOG_MISS_MESSAGE;
+    summary = embeddedRunError = formatMcpCatalogMissMessage(terminalToolFailure);
   }
-  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
+  if (
+    prepared.deliveryRequested &&
+    !hasFatalErrorPayload &&
+    deliveryDisposition.kind === "visible" &&
+    keepsLearning(prepared.input.job)
+  ) {
+    const error = learningReportError(summary, learningProgress.getStore() ?? {});
+    if (error) {
+      hasFatalErrorPayload = true;
+      embeddedRunError = summary = outputText = synthesizedText = error;
+      deliveryPayloads = [{ text: error }];
+    }
+  }
+  const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(diagnosticResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",
   });
-  const runDiagnostics = mergeCronRunDiagnostics(prepared.preflightDiagnostics, agentDiagnostics);
-  const resolveRunOutcome = (result?: {
-    deliveryState?: RunCronAgentTurnResult["deliveryState"];
-    delivered?: boolean;
-    deliveryAttempted?: boolean;
-    deliveryError?: string;
-    deliverySuppressionReason?: RunCronAgentTurnResult["deliverySuppressionReason"];
-    delivery?: CronDeliveryTrace;
-  }) =>
-    prepared.withRunSession({
-      status: hasFatalErrorPayload ? "error" : "ok",
-      ...(hasFatalErrorPayload
-        ? { error: embeddedRunError ?? "cron isolated run returned an error payload" }
+  const runningCommandIds = listChatRunningSessions({
+    agentId: prepared.agentId,
+    sessionKey: prepared.runSessionKey,
+  })
+    .filter((session) => session.backgrounded)
+    .map((session) => session.id);
+  const runDiagnostics = mergeCronRunDiagnostics(
+    prepared.preflightDiagnostics,
+    agentDiagnostics,
+    runningCommandIds.length > 0
+      ? createCronRunDiagnosticsFromError(
+          "exec",
+          `Background commands still running after the run ended: ${runningCommandIds.join(", ")}. Inspect them with process log.`,
+          { severity: "info" },
+        )
+      : undefined,
+  );
+  const resolveRunOutcome = (
+    result?: Partial<DispatchCronDeliveryState> & { delivery?: CronDeliveryTrace },
+  ) => {
+    const disposition = result?.disposition;
+    const failure =
+      disposition?.kind === "error" && disposition.errorKind !== "delivery-target"
+        ? disposition
+        : undefined;
+    const useRunFailure = hasFatalErrorPayload && !failure;
+    const runError = embeddedRunError ?? "cron isolated run returned an error payload";
+    const deliveryError = disposition && useRunFailure ? undefined : result?.deliveryError;
+    const deliveryDiagnosticError = deliveryError ?? failure?.error;
+    const output = failure
+      ? {}
+      : disposition && !useRunFailure
+        ? { summary: result?.summary, outputText: result?.outputText }
+        : { summary, outputText };
+    return finishRun({
+      status: failure || hasFatalErrorPayload ? "error" : "ok",
+      ...(useRunFailure &&
+      !hasTerminalToolFailure &&
+      !pendingPresentationWarningError &&
+      finalRunResult.meta?.aborted !== true
+        ? {
+            agentTerminal: hasFatalStructuredErrorPayload
+              ? cronPayloadOutcome.agentTerminal
+              : finalRunResult.meta?.failureSignal === undefined && finalRunResult.meta?.error
+                ? finalRunResult.meta.agentTerminal
+                : undefined,
+          }
         : {}),
-      summary,
-      outputText,
+      ...(failure
+        ? { error: failure.error, ...(failure.errorKind ? { errorKind: failure.errorKind } : {}) }
+        : hasFatalErrorPayload
+          ? { error: runError }
+          : {}),
+      ...output,
+      result:
+        pendingContinuation || spawnOnlyHandoff || disposition?.kind === "pending"
+          ? undefined
+          : params.automationResult,
+      ...(params.automationResult &&
+      !pendingContinuation &&
+      !spawnOnlyHandoff &&
+      !hasFatalErrorPayload &&
+      !failure &&
+      disposition?.kind !== "pending"
+        ? {
+            summary:
+              params.automationResult.outcome === "no_change"
+                ? undefined
+                : params.automationResult.summary,
+          }
+        : {}),
       replyDisposition,
       deliveryState: result?.deliveryState,
-      delivered: result?.delivered,
+      delivered:
+        useRunFailure && disposition?.kind === "pending"
+          ? undefined
+          : (failure?.delivered ?? result?.delivered),
       deliveryAttempted: result?.deliveryAttempted,
-      deliveryError: result?.deliveryError,
+      deliveryError,
       deliverySuppressionReason: result?.deliverySuppressionReason,
       delivery: result?.delivery,
       diagnostics: mergeCronRunDiagnostics(
         runDiagnostics,
-        hasFatalErrorPayload && !hasTerminalToolFailure
-          ? createCronRunDiagnosticsFromError(
-              "agent-run",
-              embeddedRunError ?? "cron isolated run returned an error payload",
-            )
+        result?.diagnostics,
+        useRunFailure && !hasTerminalToolFailure
+          ? createCronRunDiagnosticsFromError("agent-run", runError)
           : undefined,
-        result?.deliveryError
-          ? createCronRunDiagnosticsFromError("delivery", result.deliveryError)
+        deliveryDiagnosticError
+          ? createCronRunDiagnosticsFromError("delivery", deliveryDiagnosticError)
           : undefined,
       ),
       ...telemetry,
     });
-  const failPendingPresentationWarningUnlessDelivered = (delivered?: boolean) => {
-    if (pendingPresentationWarningError && delivered !== true) {
-      hasFatalErrorPayload = true;
-      embeddedRunError = pendingPresentationWarningError;
-    }
   };
-
-  const acceptedSessionSpawn = hasAcceptedSessionSpawn(finalRunResult.acceptedSessionSpawns);
-  const heartbeatOnlyResponse =
-    prepared.deliveryRequested && !hasFatalErrorPayload && deliveryDisposition.kind !== "visible";
-  const heartbeatControlOnlyResponse =
-    heartbeatOnlyResponse &&
-    (deliveryDisposition.kind === "empty" ||
-      (deliveryDisposition.kind === "heartbeat" && deliveryDisposition.controlOnly));
+  const acceptedSessionSpawn = hasOwedSessionSpawn(finalRunResult.acceptedSessionSpawns);
+  const quietResponse = !hasFatalErrorPayload && deliveryDisposition.kind !== "visible";
   const spawnOnlyHandoff =
     acceptedSessionSpawn &&
-    (heartbeatControlOnlyResponse ||
+    (quietResponse ||
       (deliveryPayloads.length === 0 && normalizeOptionalString(synthesizedText) === undefined));
-  if (spawnOnlyHandoff && heartbeatControlOnlyResponse) {
-    // Parent heartbeat acknowledgments cannot fulfill child delivery; one-shot
-    // cleanup must wait for actual descendant output before retiring the job.
+  if (spawnOnlyHandoff && quietResponse) {
     deliveryPayloads = [];
     synthesizedText = undefined;
     summary = undefined;
     outputText = undefined;
   }
-  const skipHeartbeatDelivery = heartbeatOnlyResponse && !spawnOnlyHandoff;
+  const announcesNoticeOnly =
+    prepared.deliveryRequested &&
+    quietResponse &&
+    replyDisposition !== "silent" &&
+    !spawnOnlyHandoff &&
+    notices.length > 0;
+  if (announcesNoticeOnly) {
+    deliveryPayloads = notices;
+  }
+  const skipQuietDelivery =
+    prepared.deliveryRequested && quietResponse && !spawnOnlyHandoff && !announcesNoticeOnly;
+  const noChange =
+    params.automationResult?.outcome === "no_change" &&
+    !hasFatalErrorPayload &&
+    !pendingContinuation &&
+    !spawnOnlyHandoff;
+  const policySuppression = !prepared.resolvedDelivery.ok
+    ? prepared.resolvedDelivery.deliverySuppressionReason
+    : undefined;
   const sourceDeliveryOutcome = resolveSourceDeliveryOutcome(prepared.sourceDelivery, {
     didSendViaMessageTool: finalRunResult.didSendViaMessagingTool,
     messageToolSentTargets: finalRunResult.messagingToolSentTargets,
   });
-  let queueSourceSessionMessageToolAwareness: (() => Promise<void>) | undefined;
-  if (sourceDeliveryOutcome.visibleDeliveries.length > 0) {
-    const { queueCronMessageToolDeliveryAwareness } = await loadCronDeliveryRuntime();
-    queueSourceSessionMessageToolAwareness = await queueCronMessageToolDeliveryAwareness({
-      cfg: prepared.cfgWithAgentDefaults,
-      runSessionKey: prepared.runSessionKey,
-      job: prepared.input.job,
-      agentId: prepared.agentId,
-      agentSessionKey: prepared.agentSessionKey,
-      deferredTargetSessionKey:
-        prepared.input.job.sessionTarget === "current" ? prepared.sourceSessionKey : undefined,
-      runStartedAt: execution.runStartedAt,
-      resolvedDelivery: prepared.resolvedDelivery,
-      sourceDeliveryOutcome,
-    });
-  }
-  const hasCommittedTerminalProgress =
-    hasCommittedMessagingToolDeliveryEvidence(finalRunResult) ||
-    finalRunResult.didSendDeterministicApprovalPrompt === true ||
-    acceptedSessionSpawn ||
-    (finalRunResult.successfulCronAdds ?? 0) > 0;
-  const hasIntentionalSilentReply =
-    finalRunResult.meta?.terminalReplyKind === "silent-empty" ||
-    isSilentReplyPayloadText(finalRunResult.meta?.finalAssistantRawText) ||
-    isSilentReplyPayloadText(finalRunResult.meta?.finalAssistantVisibleText);
-  if (
-    prepared.deliveryRequested &&
-    !hasFatalErrorPayload &&
-    !sourceDeliveryOutcome.satisfiesSourceDelivery &&
-    !hasCommittedTerminalProgress &&
-    !hasIntentionalSilentReply &&
-    !hasIntentionalTerminalCompletion(finalRunResult) &&
-    deliveryPayloads.length === 0 &&
-    normalizeOptionalString(synthesizedText) === undefined
-  ) {
-    await queueSourceSessionMessageToolAwareness?.();
-    const error = "cron isolated run completed without a final assistant payload";
-    return prepared.withRunSession({
-      status: "error",
-      error,
-      summary: error,
-      outputText: error,
-      replyDisposition,
-      delivered: false,
-      deliveryAttempted: false,
-      diagnostics: mergeCronRunDiagnostics(
-        runDiagnostics,
-        createCronRunDiagnosticsFromError("agent-run", error),
-      ),
-      ...telemetry,
-    });
-  }
+  const hasIntentionalSilentReply = replyDisposition === "silent";
   if (hasFatalStructuredErrorPayload && prepared.deliveryRequested) {
-    // Structured run error payloads belong in cron state and failure alerts,
-    // not the normal completion announce path where provider JSON can leak.
     await cleanupRunSession("cron-delete-after-run-fatal-error");
     const deliveryTrace = buildCronDeliveryTrace({
       deliveryPlan: prepared.deliveryPlan,
@@ -487,22 +460,21 @@ export async function finalizeCronRun(params: {
       fallbackUsed: false,
       delivered: sourceDeliveryOutcome.verifiedMessageToolDelivery,
     });
-    await queueSourceSessionMessageToolAwareness?.();
     return resolveRunOutcome({
       delivered: sourceDeliveryOutcome.verifiedMessageToolDelivery,
       deliveryAttempted: sourceDeliveryOutcome.verifiedMessageToolDelivery,
       delivery: deliveryTrace,
     });
   }
-  // Dispatch owns transcript cleanup from here; a thrown delivery error must retain it too.
   params.markCronRunSessionCleanupHandled();
-  const { dispatchCronDelivery, resolveCronDeliveryBestEffort } = await loadCronDeliveryRuntime();
-  const deliveryResult = await dispatchCronDelivery({
-    cfg: prepared.input.cfg,
+  const { dispatchCronDelivery } = await loadCronDeliveryRuntime();
+  const deliveryParams: Parameters<typeof dispatchCronDelivery>[0] = {
     cfgWithAgentDefaults: prepared.cfgWithAgentDefaults,
     deps: prepared.input.deps,
     job: prepared.input.job,
+    deliveryAttemptFence: prepared.input.deliveryAttemptFence,
     agentId: prepared.agentId,
+    workspaceDir: prepared.workspaceDir,
     agentSessionKey: prepared.agentSessionKey,
     sourceSessionKey: prepared.sourceSessionKey,
     sourceSessionGeneration: prepared.sourceSessionGeneration,
@@ -512,33 +484,41 @@ export async function finalizeCronRun(params: {
     sessionUpdatedAt: prepared.cronSession.sessionEntry.updatedAt,
     beforeSessionDelete: params.beforeSessionDelete,
     runStartedAt: execution.runStartedAt,
-    runEndedAt: execution.runEndedAt,
     timeoutMs: prepared.timeoutMs,
     resolvedDelivery: prepared.resolvedDelivery,
     deliveryPlan: prepared.deliveryPlan,
     deliveryRequested: prepared.deliveryRequested,
     undeliveredRunStatus: hasFatalErrorPayload || pendingPresentationWarningError ? "error" : "ok",
-    skipDelivery: skipHeartbeatDelivery
-      ? hasIntentionalSilentReply
+    executionReplyAlreadyVisible:
+      prepared.inputProvenance === undefined &&
+      prepared.agentSessionKey === prepared.runSessionKey &&
+      replyDisposition === "visible",
+    skipDelivery:
+      policySuppression ??
+      (noChange
         ? "silent"
-        : deliveryDisposition.kind
-      : undefined,
+        : skipQuietDelivery
+          ? hasIntentionalSilentReply
+            ? "silent"
+            : deliveryDisposition.kind
+          : undefined),
     spawnOnlyHandoff,
     sourceDeliveryOutcome,
-    queueSourceSessionMessageToolAwareness,
-    deliveryBestEffort: resolveCronDeliveryBestEffort(prepared.input.job),
-    deliveryPayloadHasStructuredContent,
+    deliveryBestEffort: prepared.input.job.delivery?.bestEffort === true,
+    dropReplyMedia: prepared.input.dropReplyMedia,
     deliveryPayloads,
     synthesizedText,
     ttsAuto: prepared.cronSession.sessionEntry.ttsAuto,
     summary,
     outputText,
-    telemetry,
     abortSignal: prepared.input.abortSignal ?? prepared.input.signal,
     isAborted: params.isAborted,
     abortReason: params.abortReason,
-    withRunSession: prepared.withRunSession,
-  });
+  };
+  const deliveryResult = await runWithExportedDiagnosticTraceContext(
+    finalRunResult.diagnosticTrace,
+    () => dispatchCronDelivery(deliveryParams),
+  );
   const deliveryTrace = buildCronDeliveryTrace({
     deliveryPlan: prepared.deliveryPlan,
     resolvedDelivery: prepared.resolvedDelivery,
@@ -548,55 +528,15 @@ export async function finalizeCronRun(params: {
       deliveryResult.deliveryAttempted &&
       !sourceDeliveryOutcome.satisfiesSourceDelivery,
     delivered: deliveryResult.delivered,
+    receipts: deliveryResult.deliveryReceipts,
   });
-  if (deliveryResult.result) {
-    const deliveryError = deliveryResult.result.deliveryError ?? deliveryResult.deliveryError;
-    const deliveryDiagnosticError =
-      deliveryError ??
-      (deliveryResult.result.status === "error" ? deliveryResult.result.error : undefined);
-    const resultWithDeliveryMeta: RunCronAgentTurnResult = {
-      ...deliveryResult.result,
-      replyDisposition,
-      deliveryState: deliveryResult.deliveryState,
-      delivered: deliveryResult.result.delivered ?? deliveryResult.delivered,
-      deliveryAttempted:
-        deliveryResult.result.deliveryAttempted ?? deliveryResult.deliveryAttempted,
-      deliveryError,
-      delivery: deliveryTrace,
-      diagnostics: mergeCronRunDiagnostics(
-        runDiagnostics,
-        deliveryResult.result.diagnostics,
-        deliveryDiagnosticError
-          ? createCronRunDiagnosticsFromError("delivery", deliveryDiagnosticError)
-          : undefined,
-      ),
-    };
-    failPendingPresentationWarningUnlessDelivered(
-      resultWithDeliveryMeta.delivered ?? deliveryResult.delivered,
-    );
-    if (!hasFatalErrorPayload) {
-      return resultWithDeliveryMeta;
-    }
-    if (deliveryResult.result.status !== "ok") {
-      return resultWithDeliveryMeta;
-    }
-    return resolveRunOutcome({
-      deliveryState: deliveryResult.deliveryState,
-      delivered: deliveryResult.result.delivered,
-      deliveryAttempted: resultWithDeliveryMeta.deliveryAttempted,
-      deliverySuppressionReason: resultWithDeliveryMeta.deliverySuppressionReason,
-      delivery: deliveryTrace,
-    });
+  if (!deliveryResult.disposition) {
+    summary = deliveryResult.summary;
+    outputText = deliveryResult.outputText;
   }
-  summary = deliveryResult.summary;
-  outputText = deliveryResult.outputText;
-  failPendingPresentationWarningUnlessDelivered(deliveryResult.delivered);
-  return resolveRunOutcome({
-    deliveryState: deliveryResult.deliveryState,
-    delivered: deliveryResult.delivered,
-    deliveryAttempted: deliveryResult.deliveryAttempted,
-    deliveryError: deliveryResult.deliveryError,
-    deliverySuppressionReason: deliveryResult.deliverySuppressionReason,
-    delivery: deliveryTrace,
-  });
+  if (pendingPresentationWarningError && deliveryResult.delivered !== true) {
+    hasFatalErrorPayload = true;
+    embeddedRunError = pendingPresentationWarningError;
+  }
+  return resolveRunOutcome({ ...deliveryResult, delivery: deliveryTrace });
 }

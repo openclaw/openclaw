@@ -7,164 +7,100 @@ read_when:
 title: "Media playback"
 ---
 
-OpenClaw chat clients play assistant audio and video attachments inline. The
-Gateway keeps those attachments behind session-scoped access, serves seekable
-byte ranges, and can prepare a portable playback rendition for recognized
-formats that are not safe across every client.
+OpenClaw chat clients play audio clips and video attachments from the assistant inline. The Gateway can convert formats that not every client plays.
 
-This page covers playback in OpenClaw clients. Channel delivery, inbound media
-understanding, and live voice conversations use separate paths; see
-[Image and media support](/nodes/images),
-[Media understanding](/nodes/media-understanding), and [Talk mode](/nodes/talk).
+This page covers playback only. See [Image and media support](/nodes/images) for sending media to channels, [Media understanding](/nodes/media-understanding) for transcripts and descriptions, and [Talk mode](/nodes/talk) for live voice. For large videos that you upload in the Control UI, see [video preparation](/web/control-ui/chat#video-preparation-compatibility).
 
 ## Client support
 
-| Client          | Playback path                                       | Operator notes                                                                                                                                                                                                                                                                          |
-| --------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Control UI      | Themed inline audio cards and native video controls | Audio cards provide play/pause, seek, elapsed and total time, download, a voice-note badge, and keyboard controls. Space toggles playback; Left/Right seek by five seconds. Starting one audio card pauses the previous one. Video upload is available from the chat attachment picker. |
-| iOS and macOS   | `AVAudioPlayer` for audio and `AVPlayer` for video  | Inline media coordinates with Talk and Listen so two speech paths do not play over each other. For a pinned-TLS Gateway, the app performs a bounded authenticated download before video playback instead of bypassing certificate pinning.                                              |
-| Android         | Media3 ExoPlayer                                    | The app streams video through the authenticated Gateway HTTP client, requests Android audio focus, and coordinates attachment playback with Talk/TTS. Cached transcript media rows remain visible offline, but playback needs a connection to obtain a fresh media ticket.              |
-| Linux companion | Control UI inside the companion WebView             | Codec availability comes from GStreamer. Released packages include or declare the expected codec plugins; see [Linux media codecs](/platforms/linux#media-codecs).                                                                                                                      |
+| Client          | Notes                                                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Control UI      | Audio cards with play, seek, and download, plus native video controls. Space plays or pauses; Left/Right seek by five seconds. Only one audio card plays at a time. |
+| iOS and macOS   | Press **Play** to load and start audio. Leaving the attachment stops it. With a pinned TLS certificate, video downloads before it plays.                            |
+| Android         | Loads audio on demand and streams video. Playback needs a connection, even for messages that you can read offline.                                                  |
+| Linux companion | Formats depend on GStreamer. See [Linux media codecs](/platforms/linux#media-codecs).                                                                               |
+
+<a id="audio-previews-and-loading" />
 
 ## Portable formats
 
-The Gateway classifies these formats as the portable native set shared by the
-browser, Apple players, and Android Media3:
+These formats play in every client. OpenClaw converts the others that it recognizes:
 
-| Kind  | Portable native input                                                                   | Recognized transcode input                                         | Playback target                                          |
-| ----- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
-| Audio | MP3; AAC in M4A/MP4; PCM WAV                                                            | AAC, AIFF, AMR/AMR-WB, CAF, FLAC, Ogg/Opus/Vorbis, WebM audio, WMA | AAC in M4A (`audio/mp4`)                                 |
-| Video | H.264 MP4 with a portable profile and 4:2:0 pixel format; AAC or MP3 audio when present | AVI, FLV, Matroska/MKV, QuickTime/MOV, WebM, ASF, WMV              | H.264/AAC MP4 with 4:2:0 pixel format, at most 1920×1080 |
-
-The Linux companion can also play formats supplied by its installed GStreamer
-plugins. Browser and operating-system updates may add native formats, but the
-table above is the cross-client contract OpenClaw targets.
+| Kind  | Plays everywhere                                                                            | Converted when possible                                            | Converted to                                             |
+| ----- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
+| Audio | MP3; AAC in M4A/MP4; PCM WAV                                                                | AAC, AIFF, AMR/AMR-WB, CAF, FLAC, Ogg/Opus/Vorbis, WebM audio, WMA | AAC in M4A (`audio/mp4`)                                 |
+| Video | H.264 MP4/M4V with a portable profile and 4:2:0 pixel format; AAC or MP3 audio when present | AVI, FLV, Matroska/MKV, QuickTime/MOV, WebM, ASF, WMV              | H.264/AAC MP4 with 4:2:0 pixel format, at most 1920×1080 |
 
 ## Lazy playback renditions
 
-Both Gateway byte routes accept `?playback=1`: the managed attachment route
-under `/api/chat/media/outgoing/.../full` and the Control UI assistant-media
-route. Attachment metadata can report `playback: "native"` or
-`playback: "transcode"` so a client can choose the rendition deliberately.
+OpenClaw converts a file the first time a client plays it. The Control UI shows **Preparing playback** meanwhile. If conversion is not possible, you get the original file and can still download it. Sources can be up to 20 minutes long. Converted copies are kept for seven days, independently of `attachments.ttlHours`.
 
-Playback conversion is lazy:
-
-1. A native source passes through unchanged.
-2. A recognized non-portable source starts a bounded `ffmpeg` job. The route
-   returns HTTP `202` with `{ "status": "preparing" }` while the rendition is
-   being prepared.
-3. A later request receives the cached M4A or MP4 rendition.
-4. If inspection or conversion is unavailable, fails, or exceeds a limit, the
-   route falls back to the original bytes. The client can then show its
-   unplayable-media fallback and keep the download action available.
-
-The Control UI checks rendition readiness with `HEAD` before loading the inline
-player. It shows **Preparing playback** while conversion is pending and keeps
-the download action available when playback is unavailable.
-
-Transcoding accepts sources up to 20 minutes and never raises the normal audio
-or video byte cap. Cached playback renditions use a fixed seven-day retention
-that Gateway maintenance enforces at startup and hourly, independently of
-`attachments.ttlHours`.
+For custom clients: both Gateway media routes, `/api/chat/media/outgoing/.../full` and the Control UI assistant-media route, accept `?playback=1`. While the copy is being prepared, the route returns HTTP `202` with `{ "status": "preparing" }`; retry, or check with `HEAD`. Attachment metadata can report `playback: "native"` or `playback: "transcode"`. Images and documents are always served as the original file.
 
 ## Managed attachments and access
 
-Agent-produced audio and video are stored as managed media artifacts. Images
-keep their separate managed-image artifact family. Native clients resolve the
-artifact through `artifacts.download`, which returns inline base64 bytes when
-the artifact is byte-backed or a short-lived, ticketed URL when it is
-Gateway-managed.
+To attach a local file in an assistant reply, put `MEDIA:/absolute/path/movie.mp4` on its own line. The session must be allowed to read that path. For an app or development server, use a [portal](/gateway/portals) instead.
 
-Download filenames preserve Unicode characters and literal percent sequences
-such as `%20`.
+Remote `MEDIA:` references must be public HTTPS URLs without credentials. A rejected reference shows an error in the chat. `MEDIA:` inside a sentence or a code block stays as text.
 
-Native clients resolve ticketed media against the connected Gateway URL,
-preserving its reverse-proxy path prefix. A Gateway reached at
-`wss://gateway.example/openclaw` loads managed media beneath
-`https://gateway.example/openclaw/api/chat/media/outgoing/`, not the server root.
+For custom clients, `artifacts.download` returns the file as base64 or as a short-lived URL. Do not store that URL; request a new one when needed. Resolve it against the Gateway URL, including any path prefix from a reverse proxy. For example, a Gateway at `wss://gateway.example/openclaw` serves media under `https://gateway.example/openclaw/api/chat/media/outgoing/`.
 
-The ticketed byte routes support:
+These URLs support:
 
 - `Range` requests with HTTP `206 Partial Content` for seeking
-- `ETag` and `If-Range` for safe resume of immutable managed originals
-- `HEAD` requests with the same content metadata and no response body
+- `ETag` and `If-Range` for resuming downloads of managed originals
+- `HEAD` requests
 
-For immutable originals, `If-None-Match` compares complete quoted tags using weak comparison. Commas and asterisks inside a quoted tag are literal; only a standalone `*` is a wildcard. A nonmatching tag leaves the normal full or ranged response intact.
-
-Local assistant files can change, and playback renditions can become available
-after a conversion retry. These responses revalidate without reusable validators:
-cached ETags or modification dates cannot suppress fresh bytes, and `If-Range`
-requests receive the full representation. Ordinary `Range` requests still support
-seeking. Managed playback responses remain private to the client cache.
-
-Do not copy a ticketed URL into durable configuration. Clients reacquire a
-ticket from the authenticated Gateway when needed.
+Local assistant files and converted copies do not support `If-Range`; such a request returns the full file.
 
 ## Metadata and limits
 
-Chat attachments may include `sizeBytes`, `durationMs`, `width`, and `height`.
-OpenClaw also uses `ffprobe`, when available, to fill audio duration and video
-duration/dimensions for media facts and the Control UI `?meta=1` availability
-probe. Video dimensions account for non-square pixels and quarter-turn display
-rotation; image dimensions account for EXIF orientation. Probing is best-effort:
-a missing or failed probe leaves fields absent instead of rejecting the attachment.
+Chat attachments may include `sizeBytes`, `durationMs`, `width`, and `height`. Duration and video dimensions need `ffprobe` on the Gateway host. Missing values do not block playback.
 
-Gateway-managed assistant attachments use these per-file caps:
+Assistant attachments in the Control UI have these limits per file:
 
-| Kind  | Maximum size |
-| ----- | -----------: |
-| Image |       12 MiB |
-| Audio |       16 MiB |
-| Video |       16 MiB |
+| Kind        | Maximum size |
+| ----------- | -----------: |
+| Image       |       12 MiB |
+| Local audio |        4 GiB |
+| Local video |        4 GiB |
 
-These are playback/storage caps, not the separate media-understanding limits.
-For transcription and description limits, see
-[Image and media support](/nodes/images#limits-and-errors).
+Channels have their own limits. For transcription and description, see [Limits and errors](/nodes/images#limits-and-errors).
 
 ## Troubleshooting
 
 ### Duration or dimensions are missing
 
-Check that `ffprobe` is installed on the Gateway host and visible on its
-`PATH`:
+Check that `ffprobe` is on the `PATH` of the Gateway host:
 
 ```bash
 ffprobe -version
 ```
 
-Playback of an already portable file can still work without metadata.
+Playback can still work without it.
 
 ### A recognized format downloads instead of playing
 
-Check both media tools on the Gateway host:
+Check both tools on the Gateway host:
 
 ```bash
 ffmpeg -version
 ffprobe -version
 ```
 
-`ffprobe` classifies codecs and duration; `ffmpeg` creates the portable
-rendition. If either step cannot safely handle the source, OpenClaw serves the
-original file and the client keeps its fallback/download path.
+Without them, or when the file cannot be converted, OpenClaw serves the original.
 
 ### Playback stays in preparing state
 
-The first rendition request is asynchronous. Wait briefly and retry. Very
-large, longer than 20-minute, unprobeable, or unsupported sources remain on the
-original-byte fallback instead of blocking the Gateway.
+Wait briefly and retry. Files longer than 20 minutes or in an unsupported format are not converted.
 
 ### Linux reports a codec error
 
-Use the package and source-build instructions in
-[Linux media codecs](/platforms/linux#media-codecs). The `.deb` depends on the
-required GStreamer plugin packages; the AppImage carries the media framework
-and codecs installed by the release build.
+See [Linux media codecs](/platforms/linux#media-codecs).
 
 ### Android shows a media row while offline
 
-That is expected. Android caches the transcript metadata, not the attachment
-bytes or its short-lived download capability. Reconnect, then play again so the
-app can request a new ticket.
+That is expected. The message is saved on the phone, but the media is not. Reconnect, then play it again.
 
 ## Related
 

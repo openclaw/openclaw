@@ -6,20 +6,22 @@ read_when:
 title: "Kimi search"
 ---
 
-Kimi is a `web_search` provider backed by Moonshot's native web search. Moonshot
-synthesizes one answer with inline citations, similar to Gemini and Grok's
-grounded-response providers, rather than returning a ranked result list.
+Kimi is a `web_search` provider backed by Moonshot. It returns a list of results with
+titles, URLs, and descriptions, not an AI-written answer.
 
 ## Setup
 
-The `moonshot` plugin does not ship with OpenClaw; install it first.
+The `moonshot` plugin does not ship with OpenClaw, so install it first.
 
 <Steps>
   <Step title="Install the plugin">
     ```bash
     openclaw plugins install @openclaw/moonshot-provider
-    openclaw gateway restart
     ```
+
+    Installation applies to a running Gateway automatically; otherwise it takes effect
+    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+
   </Step>
   <Step title="Create a key">
     Get an API key from [Moonshot AI](https://platform.moonshot.cn/).
@@ -36,10 +38,8 @@ The `moonshot` plugin does not ship with OpenClaw; install it first.
 </Steps>
 
 Choosing **Kimi** during `openclaw onboard` or `openclaw configure --section web`
-also prompts for:
-
-- the Moonshot API region: `https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`
-- the web-search model (defaults to `kimi-k2.6`)
+also prompts for the Moonshot API region: `https://api.moonshot.ai/v1` or
+`https://api.moonshot.cn/v1`.
 
 ## Config
 
@@ -52,7 +52,6 @@ also prompts for:
           webSearch: {
             apiKey: "sk-...", // optional if KIMI_API_KEY or MOONSHOT_API_KEY is set
             baseUrl: "https://api.moonshot.ai/v1",
-            model: "kimi-k2.6",
           },
         },
       },
@@ -68,38 +67,36 @@ also prompts for:
 }
 ```
 
-`tools.web.search.provider` is auto-detected from available API keys when omitted;
-set it to `kimi` explicitly if multiple search credentials are configured.
+When `tools.web.search.provider` is omitted, OpenClaw picks a provider from the
+available API keys. Set it to `kimi` if you have several search credentials.
 
-Configure Kimi-specific `apiKey`, `baseUrl`, and `model` values under
-`plugins.entries.moonshot.config.webSearch`.
+If Kimi's `baseUrl` is unset, OpenClaw uses the China host when
+`models.providers.moonshot.baseUrl` is `https://api.moonshot.cn/v1`, and
+`https://api.moonshot.ai/v1` otherwise. `.cn` keys fail with HTTP 401 on the
+international host.
 
-Defaults: `baseUrl` defaults to `https://api.moonshot.ai/v1` when omitted, `model`
-defaults to `kimi-k2.6`.
+`plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored, so you can
+remove it. If your config still has a `tools.web.search.kimi` block, run
+`openclaw doctor --fix` to move it into the plugin config.
 
-If chat traffic uses the China host (`models.providers.moonshot.baseUrl`:
-`https://api.moonshot.cn/v1`), Kimi `web_search` reuses that host automatically
-when its own `baseUrl` is unset, so `.cn` keys do not accidentally hit the
-international endpoint (which returns HTTP 401 for those keys). Set an explicit
-Kimi `baseUrl` to override this inheritance.
+<a id="grounding-requirement" />
 
-## Grounding requirement
+## Search results
 
-OpenClaw only returns a Kimi `web_search` result after Moonshot's response
-includes native web-search grounding evidence, such as a `$web_search` tool-call
-replay, `search_results`, or citation URLs. If Kimi answers directly with no
-grounding (for example "I cannot browse the internet"), OpenClaw returns a
-`kimi_web_search_ungrounded` error instead of treating that text as a search
-result. Retry the query, switch to a structured provider such as Brave, or use
-`web_fetch` / the browser tool when you already have a target URL.
+Each result has `title`, `url`, `description`, `siteName`, and `published` when
+available. Searches are billed at Moonshot's
+[web-search pricing](https://platform.kimi.ai/docs/pricing/websearch), not the price of
+your chat model.
 
 ## Tool parameters
 
-| Parameter                                                       | Supported                                                                                                                |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `query`                                                         | Yes                                                                                                                      |
-| `count`                                                         | Accepted for cross-provider compatibility, but ignored: Kimi always returns one synthesized answer, not an N-result list |
-| `country`, `language`, `freshness`, `date_after`, `date_before` | No                                                                                                                       |
+| Parameter                                                       | Supported                            |
+| --------------------------------------------------------------- | ------------------------------------ |
+| `query`                                                         | Yes                                  |
+| `count`                                                         | Number of results (1–10, default: 5) |
+| `country`, `language`, `freshness`, `date_after`, `date_before` | No                                   |
+
+When `count` is omitted, `tools.web.search.maxResults` applies.
 
 ## Related
 

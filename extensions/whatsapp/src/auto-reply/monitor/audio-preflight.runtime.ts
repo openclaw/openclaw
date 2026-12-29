@@ -1,10 +1,9 @@
-// Whatsapp plugin module implements audio preflight behavior.
-import { transcribeFirstAudio as transcribeFirstAudioImpl } from "openclaw/plugin-sdk/media-runtime";
+import { createChannelPreflightAudio } from "openclaw/plugin-sdk/media-understanding-runtime";
+import { hasWhatsAppAudioBody } from "./audio-preflight.js";
 
-type TranscribeFirstAudio = typeof import("openclaw/plugin-sdk/media-runtime").transcribeFirstAudio;
+export const groupAudio = createChannelPreflightAudio({
+  channel: "whatsapp",
+  isAudio: hasWhatsAppAudioBody,
+});
 
-export async function transcribeFirstAudio(
-  ...args: Parameters<TranscribeFirstAudio>
-): ReturnType<TranscribeFirstAudio> {
-  return await transcribeFirstAudioImpl(...args);
-}
+export { transcribeFirstAudio } from "openclaw/plugin-sdk/media-runtime";

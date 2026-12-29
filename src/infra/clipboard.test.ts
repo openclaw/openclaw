@@ -1,4 +1,3 @@
-// Covers platform clipboard command selection.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const runCommandWithTimeoutMock = vi.hoisted(() => vi.fn());
@@ -29,20 +28,6 @@ describe("copyToClipboard", () => {
       input: "hello",
     });
     expect(runCommandWithTimeoutMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("falls through failed attempts until a later command succeeds", async () => {
-    runCommandWithTimeoutMock
-      .mockRejectedValueOnce(new Error("missing pbcopy"))
-      .mockResolvedValueOnce({ code: 1, killed: false })
-      .mockResolvedValueOnce({ code: 0, killed: false });
-
-    await expect(copyToClipboard("hello")).resolves.toBe(true);
-    expect(runCommandWithTimeoutMock.mock.calls.map((call) => call[0])).toEqual([
-      ["pbcopy"],
-      ["xclip", "-selection", "clipboard"],
-      ["wl-copy"],
-    ]);
   });
 
   it("uses a startup-free WSL2 shell bridge for clip.exe without putting the value in argv", async () => {
@@ -85,13 +70,15 @@ describe("copyToClipboard", () => {
       .mockRejectedValueOnce(new Error("missing pbcopy"))
       .mockRejectedValueOnce(new Error("missing xclip"))
       .mockRejectedValueOnce(new Error("missing wl-copy"))
-      .mockRejectedValueOnce(new Error("missing clip.exe"))
       .mockResolvedValueOnce({ code: 0, killed: false });
 
     const value = "\u4f60\u597d\u4e16\u754c \ud83c\udf89 caf\u00e9";
     await expect(copyToClipboard(value)).resolves.toBe(true);
 
-    const [argv, options] = runCommandWithTimeoutMock.mock.calls[4] as [
+    expect(runCommandWithTimeoutMock.mock.calls.some(([argv]) => argv.includes("clip.exe"))).toBe(
+      false,
+    );
+    const [argv, options] = runCommandWithTimeoutMock.mock.calls[3] as [
       string[],
       { timeoutMs: number; input: string },
     ];
@@ -101,6 +88,17 @@ describe("copyToClipboard", () => {
       timeoutMs: 3000,
       input: Buffer.from(value, "utf8").toString("base64"),
     });
+  });
+
+  it("copies WSL Unicode text via PowerShell without relying on the clip.exe code page", async () => {
+    isWSL2SyncMock.mockReturnValue(true);
+    runCommandWithTimeoutMock.mockResolvedValueOnce({ code: 0, killed: false });
+    const value = "שלום 東京";
+    await expect(copyToClipboard(value)).resolves.toBe(true);
+    expect(runCommandWithTimeoutMock).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"]),
+      { timeoutMs: 3000, input: Buffer.from(value, "utf8").toString("base64") },
+    );
   });
 
   it("returns false when every clipboard backend fails or is killed", async () => {

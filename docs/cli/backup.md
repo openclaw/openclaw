@@ -1,9 +1,11 @@
 ---
-summary: "CLI reference for `openclaw backup` (archives, SQLite snapshots, and Git history)"
+doc-schema-version: 1
+summary: "CLI reference for `openclaw backup` (local and offsite archives, SQLite snapshots, Git history, and schedules)"
 read_when:
   - You want a first-class backup archive for local OpenClaw state
   - You need a compact, verified snapshot of one OpenClaw SQLite database
   - You want scheduled, versioned database backups in an operator-owned Git repository
+  - You want encrypted offsite archives, retention, or external backup status
   - You want to preview which paths would be included before reset or uninstall
   - You want to restore from a `.tar.gz` archive previously created by `openclaw backup`
 title: "Backup"
@@ -11,411 +13,319 @@ title: "Backup"
 
 # `openclaw backup`
 
-Create a local backup archive for OpenClaw state, config, auth profiles, channel/provider credentials, sessions, and optionally workspaces.
+Back up OpenClaw state, config, credentials, sessions, and workspaces. Archives cover everything. SQLite snapshots and Git history cover databases only.
+
+This page lists the commands. To choose a method and plan recovery, see [Backups](/install/backups).
 
 ```bash
-openclaw backup create
-openclaw backup create --output ~/Backups
-openclaw backup create --dry-run --json
 openclaw backup create --verify
-openclaw backup create --no-include-workspace
-openclaw backup create --only-config
+openclaw backup create --dry-run --json
+openclaw backup create --to offsite --keep-daily 7 --keep-weekly 4 --keep-monthly 12
+openclaw backup list --from offsite
 openclaw backup verify ./2026-03-09T08-00-00.000+08-00-openclaw-backup.tar.gz
-openclaw backup restore ./2026-03-09T08-00-00.000+08-00-openclaw-backup.tar.gz --target ./restored-openclaw
-openclaw backup sqlite create --global --repository ~/Backups/openclaw-sqlite
+openclaw backup restore --from offsite latest --target ./restored-openclaw
 openclaw backup sqlite create --agent main --repository ~/Backups/openclaw-sqlite
 openclaw backup sqlite list --repository ~/Backups/openclaw-sqlite
-openclaw backup sqlite verify ~/Backups/openclaw-sqlite/<snapshot-id>
-openclaw backup sqlite verify ~/Backups/openclaw-sqlite/<snapshot-id> --scratch ~/Private/openclaw-scratch
-openclaw backup sqlite restore ~/Backups/openclaw-sqlite/<snapshot-id> --target ./restored/openclaw.sqlite
-openclaw backup git init --repository ~/Backups/openclaw-git --remote <private-git-url>
 openclaw backup git create --repository ~/Backups/openclaw-git --all --push
-openclaw backup git log --repository ~/Backups/openclaw-git
-openclaw backup git verify --repository ~/Backups/openclaw-git --global
-openclaw backup git restore --repository ~/Backups/openclaw-git --agent main --target ./restored/agent.sqlite
-openclaw backup enable --repository ~/Backups/openclaw-git --every 24h --push
+openclaw backup enable --to offsite --every 24h --keep-daily 7
 openclaw backup disable
+openclaw backup record --status ok --target host-restic --bytes 1048576
 ```
 
-Archive `create`, `verify`, and `restore`, plus SQLite `create`, `list`, `verify`, and
-`restore`, accept `--json` for one machine-readable result on stdout.
+`create`, `list`, `verify`, `restore`, `record`, `cleanup-postgres` and the `sqlite` commands accept `--json`.
 
-## Notes
+## Review historical PostgreSQL copies
 
-- The archive embeds a schema-version-1 `manifest.json` with the resolved source paths and archive layout. Additive ownership metadata records configured agent ids and roots, including agent roots already covered by another asset; existing archive layout and older archives remain supported.
-- Default output is a timestamped `.tar.gz` archive in the current working directory. Timestamped filenames use your machine's local timezone and include the UTC offset. If the current working directory is inside a backed-up source tree, OpenClaw falls back to your home directory for the default archive location.
-- Existing archive files are never overwritten. Output paths inside the source state/workspace trees are rejected to avoid self-inclusion.
-- `openclaw backup verify <archive>` checks that the archive contains exactly one root manifest, rejects traversal-style archive paths, unsafe symbolic links, and SQLite sidecars, confirms every manifest-declared payload exists, validates every SQLite snapshot's file shape, and runs full integrity and role checks on canonical OpenClaw databases. Dedicated plugin schemas remain opaque because they may require owner-defined SQLite capabilities. `openclaw backup create --verify` runs that validation immediately after writing the archive.
-- Full archives include the active config and its required `$include` files, including dependencies outside the state directory. They preserve authored bytes, comments, and environment placeholders; resolved secrets are not written into the config copy. These additional files may contain sensitive data, so protect the archive accordingly.
-- AppleDouble metadata named `._*.sqlite`, such as `._cron.sqlite`, is excluded from state and agent database roots only when its file signature confirms the format. Real SQLite files and hardlink aliases with these names still require verified snapshots.
-- Full archives refuse unresolved include graphs, files that change during config capture, and include aliases that cannot be represented safely. Fix missing or unreadable files, use regular-file include paths, or pause concurrent edits and retry. `--no-include-workspace` still includes required config dependencies, even within an excluded workspace.
-- `openclaw backup create --only-config` backs up just the active JSON config file, **not** its `$include` dependencies. It is a root-file export, not a complete modular-config recovery point.
-- Config files are pinned before database capture. SQLite snapshots retain their existing per-database consistency and sanitization; the archive is not one atomic snapshot across config and all databases. Later writes remain live and may not appear in the archive.
+With [server recovery captures](/gateway/postgresql#doctor-capture-retention), older Doctor copies don’t say whether an update created them. The automatic limits leave them alone. Review them separately:
+
+```bash
+openclaw backup cleanup-postgres --dry-run
+openclaw backup cleanup-postgres --dry-run --json
+```
+
+Preview lists IDs, stores, ages, sizes and protection reasons. It reports stores outside the state directory but excludes their copies. Verification can take time. Estimated reclaimable bytes include tables and indexes, not guaranteed free space.
+
+Before removing a copy, verify an independent backup and stop the Gateway and other writers. Use the same profile and state directory. Keep server captures enabled. Replace the ID below with one from the preview:
+
+```bash
+openclaw backup cleanup-postgres --remove <capture-id> --yes
+```
+
+Repeat `--remove` for each reviewed ID. Neither `--yes` alone nor an ID alone deletes anything. Removal permanently loses those rollback points. Only older verified legacy copies with a newer verified copy of the same store qualify. Live stores, known update copies, pending retirements and unverifiable copies stay protected. Resolve unfinished updates and recovery first.
+
+Preview again after cleanup. If a batch stops, keep the report. Retry only `not-removed` and `not-attempted` IDs explicitly. For `pending` or `unconfirmed` results, follow [Doctor capture recovery](/gateway/postgresql#doctor-capture-retention). Never drop schemas by name.
+
+## Create an archive
+
+| Option                                            | Meaning                                                                             |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `--output <path>`                                 | Archive path or destination directory. With `--to`, also keep a local copy.         |
+| `--to <location>`                                 | Upload the verified archive to an [offsite location](#offsite-archives).            |
+| `--namespace <name>`                              | Offsite namespace. Default: the hostname.                                           |
+| `--claim-namespace`                               | Take over an offsite namespace that belongs to another installation.                |
+| `--keep-daily`, `--keep-weekly`, `--keep-monthly` | Offsite [retention](#offsite-retention) counts.                                     |
+| `--dry-run`                                       | Print the plan without writing the archive.                                         |
+| `--verify`                                        | Verify the archive after writing it. Always on with `--to`.                         |
+| `--json`                                          | Output JSON. Progress goes to stderr.                                               |
+| `--no-include-workspace`                          | Leave out workspace files. State, config, credentials, and agent databases stay.    |
+| `--only-config`                                   | Archive only the main config file, **not** its `$include` files. Not a full backup. |
+| `--local-companion`                               | [Local restart checkpoint](#local-companion-checkpoints) without PostgreSQL rows.   |
+| `--exclude-worktree-templates`                    | Leave out worktree templates that OpenClaw can rebuild.                             |
+| `--exclude-migration-backups`                     | Leave out Doctor's [pre-migration originals](#pre-migration-originals).             |
+
+- By default the archive is a timestamped `.tar.gz` in the current directory, or in your home directory if the current directory is being backed up.
+- Existing files are never overwritten. You cannot write the archive inside a directory it backs up.
+- Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
+- If a file changes during the backup, the command can fail. Retry when the workspace is idle.
+
+### Verify an archive
+
+`openclaw backup verify <archive>` checks the file list, paths, and every database in the archive. A database listed as `opaque` was copied but not checked. Archives from older releases report `sqliteInventoryVerified: false`.
+
+To find a file, read `manifest.json` in the archive. Original paths such as `.openclaw/agents/` do not appear as they are.
+
+## What gets backed up
+
+- The state directory (usually `~/.openclaw`), the config file, and its `$include` files
+- `credentials/`, also when it is outside the state directory
+- Every configured agent directory, with its database and auth profiles
+- Workspaces, unless you pass `--no-include-workspace`
+- Data that active plugins declare as [`backupResources`](/plugins/manifest/surfaces#backupresources-reference)
+
+### Omitted paths
+
+| Path                                                                                   | Recovery                                                                      |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| State `dev/`, `git/`, `npm/`, `npm-runtime/`, `plugin-runtime-deps/`, `tmp/`, `tools/` | Reinstall or update the runtime or plugin. Commit or copy local `dev/` edits. |
+| State `.pnpm-store/`                                                                   | `pnpm install` refills it.                                                    |
+| `extensions/**/node_modules/`                                                          | `openclaw plugins update <id>` or `openclaw plugins install <spec> --force`.  |
+| `plugin-skills/`                                                                       | `openclaw skills list` or a new agent session rebuilds it.                    |
+| `agents/<agentId>/agent/**/{tmp,.tmp}/`                                                | Not needed.                                                                   |
+| Managed chat worktrees                                                                 | Not recovered. Commit and push your work.                                     |
+| `<stateDir>.update-captures/`                                                          | Private update data. It is never exported.                                    |
+| Legacy raw audit files and `.quarantined-*`                                            | The audit history in the database is included.                                |
+
+### Volatile files
+
+These files change while OpenClaw runs, so archives skip them. **This includes completed `.jsonl` transcripts and logs in these folders.** Copy them separately if you need them. The JSON output lists them in `skipped`.
+
+| Location                                                         | Skipped                                               |
+| ---------------------------------------------------------------- | ----------------------------------------------------- |
+| `sessions/`, `agents/<agentId>/sessions/`, `cron/runs/`, `logs/` | `.jsonl`, `.log`                                      |
+| `delivery-queue/`, `session-delivery-queue/`                     | `.json`, `.delivered`, `.tmp`                         |
+| `browser/<profile>/user-data/`                                   | `SingletonCookie`, `SingletonLock`, `SingletonSocket` |
+| `sandbox/skills-workspaces/`                                     | Everything                                            |
+| Everywhere, including workspaces                                 | `.sock`, `.pid`, `.tmp`, and `.tmp.*`                 |
+
+### Pre-migration originals
+
+Archives include Doctor’s `<database>.pre-startup-migration-*.bak` originals by default. For PostgreSQL server copies, this includes the local files left in a `.postgres.bak.retiring-<schema>` directory after [interrupted cleanup](/gateway/postgresql#doctor-capture-retention).
+
+Use `--exclude-migration-backups` only if you have a separate backup from before the upgrade. It omits both regular and staged originals, lists them as excluded and leaves the files on disk unchanged.
+
+### Databases
+
+OpenClaw's own databases are captured safely while the Gateway runs, including plugin, Codex, and removed-agent databases. A custom Codex `sqlite_home` is not included. Missing [cold transcripts](/install/backups#cold-transcript-backups) fail the backup.
+
+Other SQLite files, for example in a workspace, are copied as they are with an `opaque` warning. A copy made while a program writes to the file can be damaged, so back those up with their own tool.
+
+On Windows, close programs that hold files open if the backup fails with `EBUSY` or `EPERM`.
+
+### Symbolic links
+
+Links are saved as links; their targets are not copied. Targets outside the state directory are listed in `externalSymbolicLinks`. Back those up separately and check them before you restore on another host. OpenClaw v2026.9.4 and earlier cannot restore archives with absolute links.
+
+## Secrets in full archives
+
+Full archives contain your saved model sign-ins and other credentials. There is **no option to remove them**. Even `--only-config` can contain credentials. Protect archives like the state directory. See the [credential storage map](/gateway/security/secrets-and-storage#credential-storage-map).
+
+`--exclude-secrets` works only for [Git backups](#versioned-git-backups). To set up another installation without your sign-ins, start it fresh instead of restoring an archive.
+
+## PostgreSQL stores
+
+Archives and Git backups include PostgreSQL stores while the Gateway runs. Keep the files of each capture together. Before you upgrade, keep a verified backup from the release you might return to, because older releases such as 2026.11.3 cannot read newer exports. Older archives can lack plugin stores; to include them, make a new backup on the source. See the [PostgreSQL guide](/gateway/postgresql#backup-and-restore).
+
+## Local companion checkpoints
+
+When all OpenClaw databases are in PostgreSQL, `backup create --local-companion --verify` archives only the local files. Restore it with `restore --local-companion`.
+
+This is **not disaster recovery**: PostgreSQL rows do not roll back. Stop the Gateway before you activate the restored files, keep the same PostgreSQL database, and run `openclaw doctor`. Never run both installations with the same credentials.
+
+## Offsite archives
+
+Set up a location once, then upload to it:
+
+```bash
+openclaw storage init offsite
+openclaw storage test offsite
+openclaw backup create --to offsite
+```
+
+Use the built-in `filesystem` provider or [Cloudflare R2](/plugins/cloudflare). Encryption and credentials are part of the [storage configuration](/cli/storage). Keep the encryption passphrase and the location's marker: if you lose either, you may not be able to restore. A copy that you save with `--output` is not encrypted.
+
+If a location that used to work reports that it is not initialized, reconnect the disk or fix the bucket. Run `openclaw storage init <name>` only for a new destination.
+
+Each installation needs its own namespace: 1 to 128 letters, digits, `.`, `_`, or `-`. Set one if the hostname can change. If another installation owns the namespace, the backup is refused. To take over from a retired installation, stop it and pass `--claim-namespace`.
+
+### Offsite retention
+
+After a successful upload, OpenClaw applies `--keep-daily`, `--keep-weekly`, and `--keep-monthly` to that namespace. Each keeps the newest backup of that many days, weeks, or months (UTC) that have one. Without these flags, OpenClaw keeps all backups.
+
+The newest backup always stays. For backups from the same second, the current upload takes priority over earlier uploads. Overlapping uploads can both survive until the next retention run.
+
+### List and verify remote archives
+
+```bash
+openclaw backup list --from offsite --namespace gateway --json
+openclaw backup verify --from offsite --namespace gateway latest
+```
+
+`list` requires `--from`. `verify` and `restore` accept a key from the list or `latest`. `latest` picks the first entry in the list, even when timestamps tie. These commands change nothing at the location and work from any machine.
 
 ## Restore a full archive
-
-Restore a complete archive into a fresh staging directory without touching the
-live state directory:
 
 ```bash
 openclaw backup restore <archive.tar.gz> --target <fresh-directory>
 ```
 
-The target must not exist or must be an empty directory, and it cannot be inside
-the live state directory or any configured live agent directory. Restore
-verifies the archive and its SQLite databases before creating or writing the
-target, refuses a non-empty target, and removes an incomplete extraction if
-anything fails. It never restores in place and has no `--force` mode. The
-extracted layout retains the archive root, manifest, and `payload/` paths
-exactly as recorded in the archive.
+| Option                             | Meaning                                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------ |
+| `--target <dir>`                   | Required. A new or empty directory outside the live state and agent folders.               |
+| `--from <location>`                | Read a key or `latest` from a storage location.                                            |
+| `--namespace <name>`               | Namespace. Default: the hostname.                                                          |
+| `--local-companion`                | Restore a local companion checkpoint.                                                      |
+| `--postgres-connection-env <name>` | Import PostgreSQL through the connection string in this variable instead of the archive's. |
+| `--json`                           | Output JSON.                                                                               |
+
+Restore verifies the archive and never overwrites your live installation. PostgreSQL stores are imported into new namespaces, so the connection secret must be available. After `--postgres-connection-env`, update the connection in the restored config before you use it. To test a restore while the source Gateway runs, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill).
 
 <Warning>
-  Restoring an archive is time travel. Messaging-channel credentials with
-  ratchet state, especially WhatsApp, may desynchronize after rollback and need
-  relinking. Approvals and delivery/dedupe state also roll back, so review
-  pending approvals before resuming the Gateway. Plugin `node_modules` trees
-  are not archived; after activation, run `openclaw plugins update <id>` or
-  reinstall with `openclaw plugins install <spec> --force`. The generated
-  `plugin-skills/` symlink index is also omitted; run `openclaw skills list` or
-  start an agent session after activation to rebuild it from plugin metadata.
+Restoring takes the whole installation back in time.
+
+- Messaging channels, especially WhatsApp, can lose sync and need to be linked again.
+- Approvals and delivery records also go back. Review pending approvals before you start the Gateway.
+- Plugin dependencies are not in the archive. Run `openclaw plugins update <id>`, or reinstall with `openclaw plugins install <spec> --force`.
 </Warning>
 
-Activation is a separate offline operator step. Stop the Gateway, move the
-restored state asset into place or point `OPENCLAW_STATE_DIR` at that asset,
-then run `openclaw doctor` before restarting. Use `manifest.json` as the source
-of truth for the state, config, credentials, workspace, and configured agent
-paths. Restore custom agent roots to the locations configured by `agentDir`, or
-update those settings to their new locations before restarting. See
-[Restore a full archive](/install/backups#restore-a-full-archive) for the full
-disaster-recovery sequence.
-
-## Private update captures
-
-The managed `<stateDir>.update-captures/` root is excluded from ordinary archives,
-SQLite snapshots, Git backups, and support exports. Selecting a containing or
-nested workspace does not override this rule. Selecting a capture file as config
-or as a database backup source refuses the backup. Other states' captures are
-recognized by the exact sibling layout: `<owner>/` beside
-`<owner>.update-captures/`, with an existing owner directory. Canonical path
-aliases receive the same protection. Unrelated similarly named workspace
-directories remain included; a suffix alone does not establish ownership.
-
-Marked private directories remain excluded after their owner is removed or
-renamed, or the marked directory is moved or copied. Keep the marker with the
-whole directory. Files copied out without it are not recognized by this rule.
-The fixed `.openclaw-private-update-capture` file contains exactly
-`openclaw-private-update-capture-v1` followed by a newline. Export checks inspect
-only selected paths and their ancestors, including canonical aliases. They do
-not parse workspace manifests or scan for other state roots. A malformed or
-unreadable marker refuses export of that selection; a support bundle reports
-the refusal without including that input.
-
-The marker is an exclusion instruction, not proof of artifact ownership or
-permission to reopen, adopt, or delete it. Producers must durably write it before
-raw data, including in each independently movable staging or capture directory.
-Cleanup must preserve it until private contents are gone. This exclusion does
-not create captures, change retention, or change ordinary backup sanitization.
+To activate it, stop the Gateway, move the restored state into place or set `OPENCLAW_STATE_DIR`, put custom agent directories back as listed in `manifest.json`, and run `openclaw doctor`. See [Restore a full archive](/install/backups#restore-a-full-archive).
 
 ## SQLite snapshots
 
-Use `openclaw backup sqlite` when you need a portable artifact for one OpenClaw-owned SQLite database instead of a broad state archive.
-
-Snapshot creation accepts exactly one named source. Agent sources always use
-the current configuration's resolved `<agentDir>/openclaw-agent.sqlite`, even
-when `agentDir` is outside the state directory:
-
-| Command                                                         | Database               |
-| --------------------------------------------------------------- | ---------------------- |
-| `openclaw backup sqlite create --global --repository <dir>`     | Shared OpenClaw state  |
-| `openclaw backup sqlite create --agent <id> --repository <dir>` | One per-agent database |
-
-The repository contains one directory per committed snapshot. Each snapshot directory contains exactly:
-
-- `manifest.json`
-- `database.sqlite`
-
-Snapshot creation verifies the live database before reading it, uses SQLite's online backup API to capture committed WAL state without holding one long read transaction, closes the live database, compacts the private copy with `VACUUM`, verifies the generated database again, and publishes the completed directory without overwriting existing paths. Global snapshots remove every delivery queue row before compaction, including pending work, failed ownership fences, and completion or idempotency receipts, so neither payload detail nor ownership tombstones are published or retained in free pages. Restoring this sanitized, portable snapshot is therefore not an exactly-once delivery continuation boundary. This is an intentional privacy and no-replay portability tradeoff.
-
-Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files as a portability artifact. Copy only completed snapshot directories.
-
-When a database contains cold transcripts, snapshot creation embeds each
-referenced compressed archive in its private database copy after checking
-the file's size and SHA-256, even if automatic archival is disabled.
-Full archives and Git backups use the same cold payload capture. A restored
-database needs no original cold directory;
-missing or corrupt source archives fail backup creation. See
-[Cold transcript backups](/install/backups#cold-transcript-backups).
-
-SQLite snapshots can contain auth profiles, session state, plugin state, and other sensitive records. Protect repositories with the same permissions, encryption, retention policy, and destination restrictions as the live OpenClaw state directory.
-
-### Verify and restore
-
 ```bash
-openclaw backup sqlite verify <snapshot-directory>
+openclaw backup sqlite create --global --repository <dir>
+openclaw backup sqlite create --agent <id> --repository <dir>
+openclaw backup sqlite verify <snapshot-directory> [--scratch <private-dir>]
 openclaw backup sqlite restore <snapshot-directory> --target <new-database-path>
 ```
 
-Verification checks the strict manifest shape, artifact size and SHA-256, SQLite integrity, foreign keys, schema version, database role and owner, and OpenClaw-owned index definitions.
+Each snapshot is a directory with one verified database. It includes [trajectory logs](/tools/trajectory). Global snapshots leave out messages waiting for delivery. For PostgreSQL, use `backup create`.
 
-Verification validates a private content-pinned copy so pathname races cannot swap the bytes SQLite inspects. By default, that temporary copy is created beside the snapshot repository and removed before the command returns. The staging root and its ancestor chain must prevent other users from replacing it. POSIX roots must be current-user-owned and not group/world writable; sticky ancestors such as `/tmp` are accepted for user-owned children. macOS ACL grants that expose or make staging replaceable are rejected. Windows roots and ancestors must be owned by the current user or a trusted OS principal, with ACLs that deny untrusted staging access. For a read-only mount or network share, pass `--scratch <existing-private-directory>` on storage with equivalent encryption and destination controls.
+Do not copy live `.sqlite`, `-wal`, `-shm`, or `-journal` files instead: that copy is incomplete. Protect the repository like the state directory.
 
-Snapshot creation applies the same owner, ACL, ancestor, and path-identity checks to the repository before staging or publishing database bytes. Newly created directory edges and final publication metadata are synchronized through the shared `fs-safe` durability boundary before success is reported on supported filesystems.
-
-Restore repeats verification and writes only to a fresh target. It refuses an existing target, `-wal`, `-shm`, or `-journal` sidecar and never performs an in-place replacement of a live OpenClaw database. The target parent has the same path-security requirements as verification scratch. Activating a restored database remains an explicit offline operator step.
-
-Snapshot repositories are local directories. Scheduling, upload, retention, incremental WAL bundles, failover, and restore-on-boot behavior are intentionally outside this command.
+Verification needs a private work folder next to the repository. For read-only or network storage, pass `--scratch`. Restore writes only to a new path. A snapshot from a newer release is refused; an older one is migrated when opened.
 
 ## Versioned Git backups
 
-`openclaw backup git` stores deterministic, per-table JSONL dumps in a plain Git repository owned by the operator. One repository can hold the shared database and every per-agent database:
-
-```text
-global/manifest.json
-global/schema.sql
-global/tables/<table>.jsonl
-agents/<agentId>/manifest.json
-agents/<agentId>/schema.sql
-agents/<agentId>/tables/<table>.jsonl
-```
-
-Initialize the repository, then create a snapshot of the shared database and
-all configured agent databases:
+`openclaw backup git` saves each database table as text in your own Git repository.
 
 ```bash
 openclaw backup git init --repository ~/Backups/openclaw-git --remote <private-git-url>
 openclaw backup git create --repository ~/Backups/openclaw-git --all --push
+openclaw backup git log --repository ~/Backups/openclaw-git
+openclaw backup git verify --repository ~/Backups/openclaw-git --global
+openclaw backup git restore --repository ~/Backups/openclaw-git --store workboard --target ./restored/workboard.sqlite
 ```
 
-The repository root must be owned by the current user and must not be group- or
-world-writable. OpenClaw checks this when initializing or adopting a repository
-and before every create. On POSIX systems, repair unsafe permissions with
-`chmod 700 <repository>` after confirming its ownership.
+| Option                | Commands                | Meaning                                                               |
+| --------------------- | ----------------------- | --------------------------------------------------------------------- |
+| `--repository <path>` | all                     | Required. Repository directory.                                       |
+| `--remote <url>`      | init                    | Add as `origin`.                                                      |
+| `--all`               | create                  | Shared state, all agents, and PostgreSQL plugin stores.               |
+| `--global`            | create, verify, restore | Shared state database.                                                |
+| `--agent <id>`        | create, verify, restore | Agent database. Repeatable for create.                                |
+| `--store <id>`        | verify, restore         | Plugin or extra store.                                                |
+| `--push`              | create                  | Push the current branch to `origin`. A failed push is only a warning. |
+| `--exclude-secrets`   | create                  | Leave out tables with credentials.                                    |
+| `--limit <n>`         | log                     | Maximum commits. Default: `20`.                                       |
+| `--ref <commit>`      | verify, restore         | Default: `HEAD`.                                                      |
+| `--target <path>`     | restore                 | Required. New path.                                                   |
 
-The repository must be dedicated to OpenClaw backups. An existing `global/` or
-`agents/<agentId>/` scope is backup-owned only when it is empty or contains a
-valid schema-version-1 `manifest.json`. OpenClaw refuses to replace any other
-scope. With `--all`, it validates every existing entry under `agents/` before
-removing stale backup-owned agent scopes, so an unowned entry aborts the cleanup
-before anything is deleted.
+Use a repository only for these backups, owned by you, with `chmod 700 <repository>`. An unfinished merge or rebase, a conflicting file, or a hook that changes the files makes the backup fail.
 
-You can also select `--global`, repeat `--agent <id>`, or combine the shared database with selected agents. Explicit agent selections, `--all`, and scheduled backups resolve each database from its configured `agentDir`; historical artifact verification and restore use the artifact's recorded agent id without requiring that agent to remain in the current configuration. Snapshot creation uses the same online backup, sanitizer, `VACUUM`, owner validation, and integrity checks as `backup sqlite create`; it never reads live SQLite files directly. Rows and schema entries have deterministic ordering, and integers and blobs use lossless encodings. The command creates one commit named `openclaw backup <ISO8601>`. If the database content is unchanged, it prints `no changes` and creates no commit.
-
-Git staging is restricted to the backup-owned `global` and `agents` paths;
-unrelated files elsewhere in an adopted repository are never staged.
-
-`--push` pushes the current branch to `origin`. A push failure after a successful local commit is a warning and does not discard or mark the local backup as failed.
+Stop the Gateway before you restore a PostgreSQL store. After you restore an older database, run `openclaw doctor --fix`.
 
 <Warning>
-  Git history is durable. Without `--exclude-secrets`, snapshots include
-  credential material and any pushed remote must be private.
+Do not store backup files in Git LFS; OpenClaw cannot restore them. If a Git LFS rule in `.gitattributes` changes the files, the backup stops before it replaces anything. Remove the rule for those paths or use a separate repository, then create and verify a new backup. If you delete `.gitattributes`, commit the deletion before you retry.
 
-`src/state/secret-state-tables.ts` is the source of truth for redaction. At this revision, `--exclude-secrets` omits these shared-state tables:
-
-- `audit_identity_keys`
-- `apns_registrations`
-- `channel_ingress_events`
-- `channel_pairing_requests`
-- `clawhub_promotion_claims`
-- `config_revision_keys`
-- `device_auth_tokens`
-- `device_bootstrap_tokens`
-- `device_identities`
-- `device_pairing_join_codes`
-- `device_pairing_paired`
-- `gateway_origin_device_tokens`
-- `mcp_oauth_pending_authorizations`
-- `mcp_oauth_stores`
-- `native_hook_relay_bridges`
-- `secret_store_entries`
-- `web_push_subscriptions`
-- `worker_environment_credentials`
-
-It also omits `config_machine_state` rows whose keys begin with `authProfiles.`,
-`nodeHost.`, or `webPush.vapidKeys`, while retaining other machine-state rows.
-
-It omits these per-agent tables:
-
-- `auth_profile_state`
-- `auth_profile_store`
-- `session_suggestions`
-
-The backup manifest records omitted tables in `excludedTables` and omitted
-machine-state prefixes in `excludedConfigStateKeyPrefixes`. Restore reports
-omitted tables and machine-state prefixes so a redacted snapshot cannot be
-mistaken for a complete credential backup.
+Git history is permanent. Without `--exclude-secrets`, it contains your credentials, so push only to a private remote.
 </Warning>
 
-Inspect or verify history without changing the live databases:
-
-```bash
-openclaw backup git log --repository ~/Backups/openclaw-git --limit 20
-openclaw backup git verify --repository ~/Backups/openclaw-git --ref <commit> --global
-openclaw backup git verify --repository ~/Backups/openclaw-git --ref <commit> --agent main
-```
-
-Git history output must fit within a 16 MiB read. If a log request reports an
-output-limit error, retry with a smaller `--limit`. An oversized commit subject
-can exceed the limit even with `--limit 1`; inspect that history directly with
-Git. OpenClaw reports the failure without returning partial history entries.
-
-Verification restores the selected snapshot into private scratch space, checks each table's row count and SHA-256, runs `PRAGMA integrity_check` and `PRAGMA foreign_key_check`, and removes the scratch copy. Restore writes only to a fresh target and refuses existing `-wal`, `-shm`, and `-journal` sidecars:
-
-```bash
-openclaw backup git restore --repository ~/Backups/openclaw-git --ref <commit> --global --target ./restored/openclaw.sqlite
-```
-
-Restore rebuilds content-backed FTS5 indexes after loading their content tables. It deliberately omits the derived `session_transcript_index_state` projection so Gateway startup reconciliation rebuilds transcript search. `vec0` virtual tables are not materialized because the extension is unavailable in the restore process; memory indexing recreates them and schedules a full reindex.
-
-Git backup creation, restore, and verification stream table data instead of
-retaining complete table dumps in memory. Restores still require space for the
-materialized Git files and the private SQLite staging copy; verification does
-not write a second set of table dumps.
+`--exclude-secrets` leaves out device, pairing, push, node host, worker, and OAuth credentials, model sign-ins and API keys, the secret store, audit identity keys, and bundled plugin credentials. It also leaves out queued channel messages and session suggestions. It does not scan custom plugin data, so another plugin's credentials can stay in. The manifest lists what was left out in `excludedTables` and `excludedConfigStateKeyPrefixes`. After such a restore, sign in again and recreate hosted media links.
 
 ## Schedule backups
 
-Provision one Gateway-owned automation with a fixed name:
-
 ```bash
+openclaw backup enable --to offsite --every 24h --keep-daily 7 --keep-weekly 4 --keep-monthly 12
 openclaw backup enable --repository ~/Backups/openclaw-git --every 24h --push
+openclaw backup disable --offsite
 ```
 
-The interval defaults to `24h` when `--every` is omitted. An explicitly empty or whitespace-only interval is rejected before a schedule is created or updated.
+| Option                                            | Mode    | Meaning                                               |
+| ------------------------------------------------- | ------- | ----------------------------------------------------- |
+| `--every <duration>`                              | both    | Interval. Default: `24h`.                             |
+| `--to <location>`                                 | offsite | Storage location.                                     |
+| `--namespace <name>`                              | offsite | Default: the hostname.                                |
+| `--claim-namespace`                               | offsite | Take over the namespace on every run.                 |
+| `--no-include-workspace`                          | offsite | Leave out workspaces.                                 |
+| `--keep-daily`, `--keep-weekly`, `--keep-monthly` | offsite | [Retention](#offsite-retention).                      |
+| `--repository <path>`                             | Git     | Repository directory.                                 |
+| `--push`                                          | Git     | Push after each backup. Needs an `origin` remote.     |
+| `--global-only`, `--agent <id>`                   | Git     | Back up less than all databases.                      |
+| `--exclude-secrets`                               | Git     | Leave out credentials. Default when you use `--push`. |
+| `--include-secrets`                               | Git     | Keep credentials in pushed backups.                   |
+| `--offsite`, `--git`                              | disable | Remove only that schedule. Default: both.             |
 
-The default scope is every database. Use `--global-only` or `--agent <id>` to narrow it, and add `--exclude-secrets` for a redacted history. Pushed schedules (`--push`) redact credential-bearing tables and secret-prefixed machine-state rows by default because an unattended recurring push retains them durably in remote history; pass `--include-secrets` for explicit full-fidelity remote backups (restores from redacted history need device re-pairing and provider re-authentication). `--push` also requires the repository to already have an `origin` remote. Re-running `backup enable` updates the existing automation instead of creating a duplicate. `openclaw backup disable` removes it; disabling an already-missing job is a successful no-op. Backup scheduling currently requires a local Gateway because the command job runs on the Gateway host; for a remote Gateway, create the cron job manually with `openclaw cron add`.
-
-Disabling a schedule finds the managed automation across all list pages, even after renaming it. Unrelated automations with the same name are left in place.
+Running `enable` again replaces the schedule and any changes you made with `cron edit`. A run can take up to 24 hours. These commands need a local Gateway; for a remote one use `openclaw cron add`.
 
 ## Recorded runs and freshness
 
-Every real archive, SQLite snapshot, and Git create attempt records a compact outcome in the existing shared state database. Dry runs are not recorded. The log retains the newest 200 attempts, so frequent schedules remain bounded.
+`openclaw status` shows the newest offsite backup. **Settings → Agent Defaults → Session → Backups** in the Control UI and the `backup.status` RPC show the history.
 
-`openclaw status` shows one `Backups` overview row, and `openclaw status --json` includes the latest attempt and latest successful run. `openclaw doctor` prints an informational hint when no successful backup is recorded or the newest successful backup is more than 14 days old. Recording is best-effort: a record-write failure prints a warning but never changes a successful backup into a failed command.
+`openclaw doctor` warns when no backup succeeded in the last 14 days, or when an offsite schedule failed or missed three intervals.
 
-## What gets backed up
+### Record external backup jobs
 
-`openclaw backup create` plans sources from your local OpenClaw install:
+If you back up with another tool, record its result so that OpenClaw can show it:
 
-- The state directory (usually `~/.openclaw`)
-- The active config file path
-- The resolved `credentials/` directory when it exists outside the state directory
-- Every configured agent directory, including custom `agentDir` roots outside the state directory
-- Workspace directories discovered from the current config, unless you pass `--no-include-workspace`
-- Durable resources declared by effectively activated, loadable plugin manifests
+```bash
+openclaw backup record --status failed --target host-restic --error "Backup destination unavailable"
+```
 
-Auth profiles and other per-agent runtime state live in
-`<agentDir>/openclaw-agent.sqlite`. The default agent root is
-`<stateDir>/agents/<agentId>/agent`, but a custom root remains authoritative
-whether it is outside the state directory, inside a workspace, or nested under
-an otherwise regenerable managed state root. `--no-include-workspace` omits
-ordinary workspace sources, not configured agent directories.
+| Option              | Meaning                                           |
+| ------------------- | ------------------------------------------------- |
+| `--status <status>` | Required. `ok` or `failed`.                       |
+| `--target <label>`  | Required. Job label. Use the same one every time. |
+| `--bytes <n>`       | Backup size in bytes.                             |
+| `--error <text>`    | Failure details.                                  |
 
-`--only-config` skips state, agent, credentials-directory, workspace, and
-plugin-resource discovery and archives only the active config file path.
-
-OpenClaw builds one immutable, configuration-derived ownership inventory before
-planning sources, SQLite snapshots, exclusions, results, and the embedded
-manifest. Paths are canonicalized: config, credentials, workspaces, and agents
-already covered by another included root are not duplicated as top-level
-sources. A custom agent root becomes a distinct `agent` asset only when no
-existing asset covers it; the manifest still records its agent id and root when
-another asset contains it. Missing paths are reported as skipped.
-
-During archive creation, OpenClaw excludes known live-mutation paths before `tar` reads them. This avoids races between a file's recorded size and concurrent writes. The filter applies these state-relative rules under each backed-up state directory:
-
-| State-relative scope                         | Skipped entries                                       |
-| -------------------------------------------- | ----------------------------------------------------- |
-| `sessions/**`                                | `.jsonl`, `.log`                                      |
-| `agents/<agentId>/sessions/**`               | `.jsonl`, `.log`                                      |
-| `cron/runs/**`                               | `.jsonl`, `.log`                                      |
-| `logs/**`                                    | `.jsonl`, `.log`                                      |
-| `delivery-queue/**`                          | `.json`, `.delivered`, `.tmp`                         |
-| `session-delivery-queue/**`                  | `.json`, `.delivered`, `.tmp`                         |
-| `browser/<profile>/user-data/`               | `SingletonCookie`, `SingletonLock`, `SingletonSocket` |
-| `sandbox/skills-workspaces/**`               | All entries                                           |
-| Any path under the backed-up state directory | `.sock`, `.pid`, `.tmp`                               |
-
-The active config file remains included even when its name or location matches a rule above. This exception keeps only the selected config file; neighboring files under excluded directories stay out of the archive.
-
-These rules do not filter workspace files outside the state directory. They also omit completed transcript and log files that match the table, so retain those records separately when needed. The JSON result's `skippedVolatileCount` reports intentionally omitted volatile entries; regenerable agent temporary roots are listed separately in `skipped` and are not included in that count.
-
-Chromium singleton entries coordinate one running browser on one host and are recreated when that profile starts; the rest of the profile's `user-data/` remains in the archive. Sandbox skills workspaces are generated copies of current skill sources and are materialized again when OpenClaw prepares the next sandbox context after restore; adjacent sandbox registry and other durable state remain included.
-
-SQLite databases owned by the state directory or any configured agent directory
-are captured with SQLite's online backup API and compacted offline with
-`VACUUM`, including custom agent roots covered by a workspace or managed state
-asset. Committed WAL changes are included, deleted-page remnants and transient
-leases are removed, sidecars are omitted, and canonical OpenClaw databases must
-match their expected role and agent owner. Unsafe aliasing or an owner mismatch
-fails closed. A plugin-owned database that requires unavailable owner-defined
-SQLite capabilities also fails closed rather than falling back to a direct file
-copy. Other workspace SQLite files outside configured agent roots remain raw
-workspace files and do not receive the SQLite snapshot or compaction guarantee.
-
-Hardlinks to a generic SQLite database share one captured image, stored as a
-separate regular archive entry for each name. Every hardlink must be an included
-`.sqlite` file under the state directory or a configured agent root. If exactly
-one name has a nonempty write-ahead log (WAL), that
-name supplies the committed data. Closed databases without a nonempty WAL remain
-supported. Multiple nonempty WALs, a nonempty rollback journal, or hardlinks
-outside the backup inventory cause an explicit refusal with no archive. Close
-the database writers cleanly and include every hardlink in those roots before retrying.
-Canonical OpenClaw database aliases retain their existing owner validation and
-sanitization.
-
-Installed plugin source and manifest files under the state directory's `extensions/` tree are included, but their nested `node_modules/` dependency trees are skipped as rebuildable install artifacts. After restoring an archive, use `openclaw plugins update <id>` or reinstall with `openclaw plugins install <spec> --force` if a restored plugin reports missing dependencies.
-
-The state directory's `plugin-skills/` root is a generated, OpenClaw-owned symlink index, not authoritative state. Backup creation reports and omits that root because its absolute targets are specific to the source installation. After activating restored state, run `openclaw skills list` or start an agent session to rebuild the links from current plugin metadata.
-
-Agent-scoped temporary trees under `agents/<agentId>/agent/**/{tmp,.tmp}/` are also omitted and reported as regenerable. This includes temporary files directly below an agent directory and temporary trees inside agent runtime homes; durable sibling directories remain included. An explicitly configured config file, credentials directory, or workspace nested below an omitted temporary root remains included.
-
-Symbolic links are archived as link entries with their original target text, including absolute and dangling targets. Creation never follows a link to copy its target. Targets outside the state directory, including separately backed-up config, credentials, or workspace targets, are recorded in the manifest and JSON result's `externalSymbolicLinks` list and reported in the text summary. Restore recreates the links after extracting the file content; it never writes through a restored link. Verification rejects archive entries nested beneath a symbolic link.
-
-Absolute links retain their original location after restore, including links to separately backed-up config or credentials. They are no longer rewritten to relative targets. Review these links before activating a restored tree on another host or at another path. Older releases, including v2026.9.4, reject archives with absolute or escaping link targets; use the current release to restore those archives. Existing archives remain readable.
-
-Installer-managed and rebuildable runtime roots under the state directory are
-also skipped: `dev/`, `git/`, `npm/`, legacy `npm-runtime/`, `tmp/`, and
-`tools/`. These contain managed checkouts, package trees, compiler caches,
-temporary files, and downloaded runtimes rather than authoritative user state;
-reinstall or update the corresponding runtime or plugin after restore.
-Effectively activated, loadable plugins can declare additional durable or
-regenerable state- or agent-relative roots through
-[`backupResources`](/plugins/manifest/surfaces#backupresources-reference). Disabled or
-unloadable plugins cannot exclude data. Explicit config, credentials, workspace,
-agent, and plugin-included paths override exclusions, and any excluded parent
-remains traversable to reach those protected descendants. Names such as `tmp`
-and `.tmp` are not blanket exclusions in custom agent directories; only an
-applicable owner declaration can omit their durable-looking siblings.
-
-Local edits inside a managed `dev/` checkout are developer source, not OpenClaw product state, and are not included. Commit and push those edits or copy the checkout separately before relying on a state backup.
+Run it with the Gateway's state directory. It does not run or check the backup job.
 
 ## Invalid config behavior
 
-`openclaw backup` bypasses the normal config preflight so it can still help during recovery. Workspace discovery depends on a valid config, so `openclaw backup create` fails fast when the config file exists but is invalid and workspace backup is still enabled.
-
-For a partial backup in that situation, rerun with
-`--no-include-workspace`: it keeps state, config, and the external credentials
-directory in scope without workspace discovery. Because malformed configuration
-also prevents resolving custom agent ownership and effectively activated plugin
-resources, the result records those unresolved scopes as skipped diagnostics;
-do not treat that recovery archive as a complete backup.
-
-`--only-config` also works when the config is malformed, since it does not parse the config for workspace discovery.
+`create` and `--dry-run` fail if the config or an `$include` file is not valid JSON5. Copy the file that the error names to a safe place, fix it, run `openclaw config validate`, and retry.
 
 ## Size and performance
 
-OpenClaw does not enforce a built-in maximum backup size or per-file size limit. An archive write that produces no data for five minutes fails and removes its partial temporary file instead of hanging indefinitely. Practical limits otherwise come from:
-
-- Available space for the temporary archive write plus the final archive
-- Time to walk large workspace trees and compress them into a `.tar.gz`
-- Time to rescan the archive with `--verify` or `openclaw backup verify`
-- Destination filesystem behavior: OpenClaw requires no-overwrite hard-link publication so a final archive path never exposes an in-progress copy; unsupported filesystems fail with an actionable error
-
-If final-directory durability confirmation fails after publication, the command reports failure but preserves the complete final entry rather than risk deleting a concurrent replacement.
-
-Large workspaces are usually the main driver of archive size. Use `--no-include-workspace` for a smaller/faster backup, or `--only-config` for the smallest archive.
+- Workspaces take the most space. Use `--no-include-workspace` for a smaller archive.
+- Verification and restore accept up to **64 GiB** of uncompressed SQLite data and up to 64 GiB of PostgreSQL data.
+- Verification needs temporary space for all databases plus **256 MiB**. On Linux and macOS, set `TMPDIR` to a private directory with enough room.
+- The destination must support hard links. A write that stalls for five minutes fails.
+- `openclaw doctor --fix` removes leftover temporary backup folders. Delete old `openclaw-backup-verify-*` folders yourself after the backup processes stop.
 
 ## Related
 
+- [Backups](/install/backups)
 - [CLI reference](/cli)
 - [Migrating an OpenClaw install](/install/migrating)
-- [Restore a full archive](/install/backups#restore-a-full-archive)
+- [Storage locations](/concepts/storage-locations)
+- [Storage CLI](/cli/storage)

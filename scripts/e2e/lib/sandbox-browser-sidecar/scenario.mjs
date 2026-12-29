@@ -5,7 +5,6 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveSandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 
 const execFileAsync = promisify(execFile);
 
@@ -18,8 +17,13 @@ function requireEnv(name) {
 }
 
 const root = requireEnv("OPENCLAW_E2E_ROOT");
+const hostRoot = requireEnv("OPENCLAW_E2E_HOST_ROOT");
+const workspaceAccess = requireEnv("OPENCLAW_E2E_WORKSPACE_ACCESS");
+assert.notEqual(root, hostRoot, "DooD proof requires different Gateway and daemon paths");
+assert(["none", "ro", "rw"].includes(workspaceAccess));
 const sandboxImage = requireEnv("OPENCLAW_E2E_SANDBOX_IMAGE");
 const browserImage = requireEnv("OPENCLAW_E2E_BROWSER_IMAGE");
+const withObserver = workspaceAccess === "rw";
 const sandboxPrefix = requireEnv("OPENCLAW_E2E_SANDBOX_PREFIX");
 const browserPrefix = requireEnv("OPENCLAW_E2E_BROWSER_PREFIX");
 const browserNetwork = requireEnv("OPENCLAW_E2E_BROWSER_NETWORK");
@@ -37,8 +41,10 @@ const ownedContainerNames = new Set();
 process.env.HOME = path.join(root, "home");
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = configPath;
+const { resolveSandboxContext } = await import("openclaw/plugin-sdk/agent-harness-runtime");
 
 const config = {
+  skills: { load: { extraDirs: [path.join(root, "skill-source")] } },
   gateway: {
     auth: {
       mode: "token",
@@ -65,7 +71,7 @@ const config = {
         mode: "all",
         backend: "docker",
         scope: "session",
-        workspaceAccess: "rw",
+        workspaceAccess,
         workspaceRoot: sandboxRoot,
         docker: {
           image: sandboxImage,
@@ -78,8 +84,8 @@ const config = {
           image: browserImage,
           containerPrefix: browserPrefix,
           network: browserNetwork,
-          headless: true,
-          noVncEnabled: false,
+          headless: !withObserver,
+          noVncEnabled: withObserver,
           autoStart: true,
           autoStartTimeoutMs: 120_000,
         },
@@ -88,21 +94,24 @@ const config = {
   },
 };
 
-async function run(command, args, options = {}) {
-  return await execFileAsync(command, args, {
+function run(command, args) {
+  return execFileAsync(command, args, {
     cwd: "/app",
     env: process.env,
     maxBuffer: 8 * 1024 * 1024,
-    ...options,
   });
 }
 
-async function docker(args, options) {
-  return await run("docker", args, options);
+function docker(args) {
+  return run("docker", args);
+}
+
+async function fileOwnership(filePath) {
+  const { uid, gid, mode } = await fs.stat(filePath);
+  return { uid, gid, mode: mode & 0o777 };
 }
 
 async function listTaskContainers() {
-  // Container names can shorten the configured prefix; the scope label stays exact.
   const { stdout } = await docker([
     "ps",
     "-a",
@@ -140,10 +149,118 @@ function requestJson(baseUrl, requestPath, init = {}) {
   });
 }
 
+async function verifyObserver(params) {
+  const { chromium } = await import("playwright-core");
+  const { stdout: container } = await docker([
+    "run",
+    "-d",
+    "--network",
+    "host",
+    "--read-only",
+    "--tmpfs",
+    "/tmp",
+    "--label",
+    `openclaw.sessionKey=${scopeKey}`,
+    "-e",
+    "HOME=/tmp/observer-home",
+    "--entrypoint",
+    "chromium",
+    browserImage,
+    "--headless=new",
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-background-networking",
+    "--no-first-run",
+    "--user-data-dir=/tmp/observer",
+    "--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-port=0",
+    "about:blank",
+  ]);
+  const id = container.trim();
+  try {
+    const { stdout: port } = await docker([
+      "exec",
+      id,
+      "bash",
+      "-ec",
+      "for i in {1..100}; do if [[ -s /tmp/observer/DevToolsActivePort ]]; then head -1 /tmp/observer/DevToolsActivePort; exit; fi; sleep .1; done; exit 1",
+    ]);
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port.trim()}`);
+    try {
+      const page = await browser.contexts()[0].newPage();
+      await page.setViewportSize({ width: 1500, height: 1000 });
+      // Playwright's close event omits the status. Keep the real socket and its
+      // immediate prototype, which noVNC inspects when attaching the channel.
+      await page.addInitScript(() => {
+        window.WebSocket = new Proxy(WebSocket, {
+          construct(target, args) {
+            const socket = Reflect.construct(target, args);
+            socket.addEventListener(
+              "close",
+              ({ wasClean, code }) => {
+                document.documentElement.dataset.viewerClose = `${wasClean}:${code}`;
+              },
+              { once: true },
+            );
+            return socket;
+          },
+        });
+      });
+      const noVncUrl = (await resolveSandboxContext(params))?.browser?.noVncUrl;
+      assert(noVncUrl, "headed sandbox did not issue an observer URL");
+      await page
+        .context()
+        .addCookies([
+          { name: "openclaw_observer_fixture", value: "ui-state", url: new URL(noVncUrl).origin },
+        ]);
+      await page.route(noVncUrl, (route) =>
+        route.continue({
+          headers: { ...route.request().headers(), Authorization: `Bearer ${browserToken}` },
+        }),
+      );
+      await page.goto(noVncUrl);
+      await page.waitForURL((url) => url.pathname === "/vnc.html");
+      const waitForPixel = (rgb) =>
+        page.waitForFunction((expected) => {
+          const canvas = document.querySelector("#noVNC_container canvas");
+          if (!(canvas instanceof HTMLCanvasElement) || canvas.width < 251) {
+            return false;
+          }
+          const pixel = canvas.getContext("2d")?.getImageData(250, 250, 1, 1).data;
+          return pixel && [pixel[0], pixel[1], pixel[2]].join(",") === expected;
+        }, rgb);
+      await waitForPixel("21,129,202");
+      await page.locator("#noVNC_container canvas").click({ position: { x: 250, y: 250 } });
+      await page.keyboard.press("q");
+      await waitForPixel("210,81,34");
+      await page.locator("#noVNC_disconnect_button").evaluate((button) => button.click());
+      await page.waitForFunction(() => document.documentElement.dataset.viewerClose, undefined, {
+        timeout: 10_000,
+      });
+      const closed = await page.locator("html").getAttribute("data-viewer-close");
+      assert(["true:1000", "true:1005"].includes(closed), `unexpected viewer close: ${closed}`);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await docker(["rm", "-f", id]);
+  }
+}
+
 async function startFixtureServer() {
   const server = http.createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(`<!doctype html><html><body><main><h1>${marker}</h1></main></body></html>`);
+    response.end(`<!doctype html><style>html, body { margin: 0; height: 100%; background: rgb(21,129,202) }</style>
+      <body tabindex="0"><h1>${marker}</h1><output>waiting</output>
+      <script>
+        document.body.onpointerdown = () => { document.body.focus(); document.body.dataset.clicked = "yes"; };
+        document.body.onkeydown = event => {
+          if (document.body.dataset.clicked === "yes") {
+            document.querySelector("output").textContent = "Key " + event.key;
+            document.body.style.background = "rgb(210,81,34)";
+          }
+        };
+      </script></body>`);
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -157,9 +274,30 @@ async function startFixtureServer() {
   };
 }
 
+const gatewayIdentity = { uid: process.geteuid(), gid: process.getegid() };
+const fixtureOwnership = {
+  gateway: gatewayIdentity,
+  workspace: await fileOwnership(workspaceDir),
+  nestedData: await fileOwnership(path.join(root, "nested data")),
+};
+process.stdout.write(
+  `${JSON.stringify({ stage: "fixture-ownership", workspaceAccess, ...fixtureOwnership })}\n`,
+);
+assert.notEqual(gatewayIdentity.uid, 0, "Gateway fixture must use the image's non-root user");
+for (const { uid, gid, mode } of [fixtureOwnership.workspace, fixtureOwnership.nestedData]) {
+  assert.deepEqual({ uid, gid }, gatewayIdentity, "bind source owner differs from Gateway user");
+  assert.equal(mode, 0o755, "bind source permissions must not mask ownership mismatches");
+}
+
 await fs.mkdir(process.env.HOME, { recursive: true });
 await fs.mkdir(stateDir, { recursive: true });
-await fs.mkdir(workspaceDir, { recursive: true });
+await fs.writeFile(path.join(workspaceDir, "USER.md"), marker);
+await fs.writeFile(path.join(root, "nested data", "proof.txt"), marker);
+await fs.mkdir(path.join(root, "skill-source", "mount-proof"), { recursive: true });
+await fs.writeFile(
+  path.join(root, "skill-source", "mount-proof", "SKILL.md"),
+  `---\nname: mount-proof\ndescription: deterministic sandbox mount proof\n---\n${marker}\n`,
+);
 await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 
 const fixture = await startFixtureServer();
@@ -204,6 +342,119 @@ try {
   ownedContainerNames.add(first.containerName);
   ownedContainerNames.add(first.browser.containerName);
 
+  const skillPath =
+    workspaceAccess === "rw"
+      ? "/workspace/.openclaw/sandbox-skills/skills/mount-proof/SKILL.md"
+      : "/workspace/skills/mount-proof/SKILL.md";
+  const nestedPath =
+    workspaceAccess === "none"
+      ? undefined
+      : `${workspaceAccess === "ro" ? "/agent" : "/workspace"}/data/proof.txt`;
+  for (const filePath of ["/workspace/USER.md", skillPath, ...(nestedPath ? [nestedPath] : [])]) {
+    assert.match((await first.fsBridge.readFile({ filePath })).toString(), new RegExp(marker));
+    const read = await first.backend.runShellCommand({ script: 'cat "$1"', args: [filePath] });
+    assert.match(
+      read.stdout.toString(),
+      new RegExp(marker),
+      "sandbox exec disagrees with Gateway file tools",
+    );
+    const browserRead = await docker([
+      "exec",
+      first.browser.containerName,
+      "/bin/sh",
+      "-c",
+      'cat "$1"',
+      "--",
+      filePath,
+    ]);
+    assert.match(browserRead.stdout, new RegExp(marker), "browser mount exposes different bytes");
+  }
+  const write = { filePath: "/workspace/roundtrip.txt", data: marker };
+  if (workspaceAccess === "ro") {
+    await assert.rejects(first.fsBridge.writeFile(write));
+    const attempted = await first.backend.runShellCommand({
+      script: 'printf %s "$2" > "$1"',
+      args: [write.filePath, marker],
+      allowFailure: true,
+    });
+    assert.notEqual(attempted.code, 0, "read-only workspace accepted an exec write");
+  } else {
+    await first.fsBridge.writeFile(write);
+    const read = await first.backend.runShellCommand({
+      script: 'cat "$1"',
+      args: [write.filePath],
+    });
+    assert.equal(read.stdout.toString(), marker);
+    await first.backend.runShellCommand({
+      script: 'printf %s "$2" > "$1"',
+      args: [write.filePath, `${marker}-exec`],
+    });
+    if (workspaceAccess === "rw") {
+      const { stdout } = await docker([
+        "inspect",
+        "--format",
+        "{{.Config.User}}",
+        first.containerName,
+      ]);
+      const sandboxUser = stdout.trim();
+      const roundtrip = await fileOwnership(path.join(workspaceDir, "roundtrip.txt"));
+      process.stdout.write(
+        `${JSON.stringify({ stage: "roundtrip-ownership", workspaceAccess, sandboxUser, roundtrip })}\n`,
+      );
+      assert.equal(sandboxUser, `${gatewayIdentity.uid}:${gatewayIdentity.gid}`);
+      assert.deepEqual({ uid: roundtrip.uid, gid: roundtrip.gid }, gatewayIdentity);
+      assert.equal(roundtrip.mode, 0o600, "roundtrip must remain private to its owner");
+    }
+    assert.equal(
+      (await first.fsBridge.readFile({ filePath: write.filePath })).toString(),
+      `${marker}-exec`,
+    );
+  }
+  for (const filePath of [skillPath, ...(nestedPath ? [nestedPath] : [])]) {
+    await assert.rejects(first.fsBridge.writeFile({ filePath, data: "must-not-write" }));
+    const attempted = await first.backend.runShellCommand({
+      script: 'printf x > "$1"',
+      args: [filePath],
+      allowFailure: true,
+    });
+    assert.notEqual(attempted.code, 0, "read-only skill or nested Gateway mount accepted a write");
+  }
+  const mountProof = [];
+  for (const containerName of [first.containerName, first.browser.containerName]) {
+    const { stdout } = await docker(["inspect", "--format", "{{json .Mounts}}", containerName]);
+    const managed = JSON.parse(stdout).filter(
+      (mount) =>
+        mount.Destination === "/agent" ||
+        mount.Destination.startsWith("/agent/") ||
+        mount.Destination === "/workspace" ||
+        mount.Destination.startsWith("/workspace/"),
+    );
+    assert(managed.length > 0);
+    assert.equal(
+      managed.some((mount) => mount.Destination === "/agent"),
+      workspaceAccess === "ro",
+    );
+    for (const mount of managed) {
+      assert.equal(mount.Type, "bind");
+      assert(
+        mount.Source.startsWith(`${hostRoot}/`),
+        "sandbox source was not translated into the daemon namespace",
+      );
+    }
+    mountProof.push(
+      managed
+        .map((mount) => ({
+          source: path.relative(hostRoot, mount.Source),
+          destination: mount.Destination,
+          writable: mount.RW,
+        }))
+        .toSorted((a, b) =>
+          a.destination < b.destination ? -1 : a.destination > b.destination ? 1 : 0,
+        ),
+    );
+  }
+  assert.deepEqual(mountProof[0], mountProof[1], "shell/browser managed mount plans differ");
+
   const unauthenticated = await fetch(`${first.browser.bridgeUrl}/`);
   assert.equal(unauthenticated.status, 401, "browser bridge accepted an unauthenticated request");
   await unauthenticated.body?.cancel();
@@ -214,12 +465,33 @@ try {
   });
   assert.equal(typeof opened.targetId, "string", "bridge did not return an opened tab");
 
-  const snapshot = await requestJson(
-    first.browser.bridgeUrl,
-    `/snapshot?format=ai&targetId=${encodeURIComponent(opened.targetId)}`,
-  );
+  const snapshotPath = `/snapshot?format=ai&targetId=${encodeURIComponent(opened.targetId)}`;
+  const snapshot = await requestJson(first.browser.bridgeUrl, snapshotPath);
   assert.equal(snapshot.format, "ai", "bridge returned the wrong snapshot format");
   assert.match(snapshot.snapshot, new RegExp(marker), "snapshot did not contain the HTML marker");
+
+  if (withObserver) {
+    const { stdout: packages } = await docker([
+      "exec",
+      first.browser.containerName,
+      "dpkg-query",
+      "-W",
+      "-f=${binary:Package}\n",
+    ]);
+    assert.doesNotMatch(packages, /^(?:libpython|python[23]|novnc$|websockify$)/m);
+    await docker([
+      "exec",
+      first.browser.containerName,
+      "sh",
+      "-ec",
+      "! command -v python && ! command -v python2 && ! command -v python3 && ! command -v websockify",
+    ]);
+    await verifyObserver(params);
+    const afterInput = await requestJson(first.browser.bridgeUrl, snapshotPath);
+    assert.match(afterInput.snapshot, /Key q/);
+  } else {
+    assert.equal(first.browser.noVncUrl, undefined);
+  }
 
   const { stdout: listStdout } = await run("openclaw", ["sandbox", "list", "--browser", "--json"]);
   const listed = JSON.parse(listStdout);
@@ -248,6 +520,8 @@ try {
   process.stdout.write(
     `${JSON.stringify({
       ok: true,
+      workspaceAccess,
+      managedMounts: mountProof,
       sandboxContainer: first.containerName,
       browserContainer: first.browser.containerName,
       marker,
@@ -260,6 +534,4 @@ try {
   await cleanupTaskResources();
 }
 
-// resolveSandboxContext owns an in-process bridge server that intentionally
-// stays live for agent reuse. This standalone scenario has finished its cleanup.
 process.exit(0);

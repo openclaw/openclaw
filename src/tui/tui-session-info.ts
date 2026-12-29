@@ -14,7 +14,19 @@ export type SessionInfoEntry = SessionInfo & {
   providerOverride?: string;
 };
 
-/** Compare only session facts that change visible TUI behavior. */
+export function copyDefinedSessionInfo<K extends keyof SessionInfo>(
+  target: Pick<SessionInfo, K>,
+  source: Pick<SessionInfo, K> | undefined,
+  keys: readonly K[],
+): void {
+  for (const key of keys) {
+    const value = source?.[key];
+    if (value !== undefined) {
+      target[key] = value;
+    }
+  }
+}
+
 export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): boolean {
   return (
     left.thinkingLevel === right.thinkingLevel &&
@@ -25,6 +37,7 @@ export function sessionInfoUiEquals(left: SessionInfo, right: SessionInfo): bool
     left.verboseLevel === right.verboseLevel &&
     left.traceLevel === right.traceLevel &&
     left.reasoningLevel === right.reasoningLevel &&
+    left.effectiveQueueMode === right.effectiveQueueMode &&
     left.model === right.model &&
     left.modelProvider === right.modelProvider &&
     left.agentRuntime?.id === right.agentRuntime?.id &&

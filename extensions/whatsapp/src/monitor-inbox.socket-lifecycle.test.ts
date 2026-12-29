@@ -1,4 +1,3 @@
-// WhatsApp monitor inbox behavior split by ownership.
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { describe, expect, it, vi } from "vitest";
@@ -19,6 +18,7 @@ import {
   DEFAULT_ACCOUNT_ID,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxMonitorOptions,
   type InboxOnMessage,
@@ -66,11 +66,11 @@ async function primeCapturedReplyWithSuccessor(params: {
   await waitForMessageCalls(onMessage, 1);
   const inbound = inboundMessage(onMessage);
 
-  // Model the health monitor replacing controller A while its captured reply remains live.
   socketRef.current = null;
   shouldRetryDisconnect = false;
   const successorSock = {
     sendMessage: vi.fn(async () => ({ key: { id: params.acceptedMessageId } })),
+    fetchAccountReachoutTimelock: vi.fn().mockResolvedValue({ isActive: false }),
   };
   controllerContexts.set(DEFAULT_ACCOUNT_ID, {
     getActiveListener: () => null,
@@ -115,6 +115,104 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
+  it("socket session marks a failed media upload as retryable no-send", async () => {
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage);
+    const uploadFailure = Object.assign(new Error("Media upload failed on all hosts"), {
+      isBoom: true,
+      output: { statusCode: 500 },
+    });
+    sock.sendMessage.mockRejectedValueOnce(uploadFailure);
+    sock.sendMessage.mockRejectedValueOnce(new Error("bad-request"));
+    try {
+      await expect(
+        listener.sendMessage("+1555", "report", Buffer.from("png"), "image/png"),
+      ).rejects.toMatchObject({
+        name: "PlatformMessageNotDispatchedError",
+        retryable: true,
+        cause: uploadFailure,
+      });
+      await expect(
+        listener.sendMessage("+1555", "report", Buffer.from("png"), "image/png"),
+      ).rejects.not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("socket session keeps a media upload failure ambiguous after an earlier interrupted send", async () => {
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
+      shouldRetryDisconnect: () => true,
+      disconnectRetryPolicy: fastReconnectPolicy(2),
+    });
+    const uploadFailure = Object.assign(new Error("Media upload failed on all hosts"), {
+      isBoom: true,
+      output: { statusCode: 500 },
+    });
+    sock.sendMessage.mockRejectedValueOnce(new Error("operation timed out"));
+    sock.sendMessage.mockRejectedValueOnce(uploadFailure);
+    try {
+      const failure = await listener
+        .sendMessage("+1555", "report", Buffer.from("png"), "image/png")
+        .catch((error: unknown) => error);
+      expect(sock.sendMessage).toHaveBeenCalledTimes(2);
+      expect(failure).toBe(uploadFailure);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("socket session marks an upload failure as no-send after a queued attempt never reached Baileys", async () => {
+    const socketRef: NonNullable<InboxMonitorOptions["socketRef"]> = { current: null };
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
+      socketRef,
+      shouldRetryDisconnect: () => true,
+      disconnectRetryPolicy: fastReconnectPolicy(2),
+    });
+    socketRef.current = sock as unknown as NonNullable<InboxMonitorOptions["socketRef"]>["current"];
+    const uploadFailure = Object.assign(new Error("Media upload failed on all hosts"), {
+      isBoom: true,
+      output: { statusCode: 500 },
+    });
+    let releaseFirstSend: (value: { key: { id: string } }) => void = () => {};
+    sock.sendMessage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseFirstSend = resolve;
+        }),
+    );
+    const replacementSock = {
+      sendMessage: vi.fn().mockRejectedValueOnce(uploadFailure),
+      sendPresenceUpdate: vi.fn(async () => undefined),
+      fetchAccountReachoutTimelock: vi.fn().mockResolvedValue({ isActive: false }),
+    };
+    try {
+      const firstSend = listener.sendMessage("+1555", "earlier text");
+      await vi.waitFor(() => expect(sock.sendMessage).toHaveBeenCalledTimes(1));
+      const mediaSend = listener
+        .sendMessage("+1555", "report", Buffer.from("png"), "image/png")
+        .catch((error: unknown) => error);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      socketRef.current = replacementSock as unknown as NonNullable<
+        InboxMonitorOptions["socketRef"]
+      >["current"];
+      releaseFirstSend({ key: { id: "earlier" } });
+      await firstSend;
+
+      const failure = await mediaSend;
+      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+      expect(replacementSock.sendMessage).toHaveBeenCalledTimes(1);
+      expect(failure).toMatchObject({
+        name: "PlatformMessageNotDispatchedError",
+        retryable: true,
+        cause: uploadFailure,
+      });
+    } finally {
+      await listener.close();
+    }
+  });
+
   it("socket session stays unavailable on connect in self-chat mode", async () => {
     const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
       selfChatMode: true,
@@ -147,6 +245,7 @@ describe("web monitor inbox socket lifecycle", () => {
     const replacementSock = {
       sendMessage: createAcceptedSendMessageMock(),
       sendPresenceUpdate: vi.fn(async () => undefined),
+      fetchAccountReachoutTimelock: vi.fn().mockResolvedValue({ isActive: false }),
     };
     socketRef.current = replacementSock as unknown as NonNullable<
       InboxMonitorOptions["socketRef"]
@@ -156,12 +255,22 @@ describe("web monitor inbox socket lifecycle", () => {
     await inbound.platform.sendMedia({ text: "after-reconnect" });
     await inbound.platform.sendComposing();
 
-    expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(1, "999@s.whatsapp.net", {
-      text: "pong",
-    });
-    expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(2, "999@s.whatsapp.net", {
-      text: "after-reconnect",
-    });
+    expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(
+      1,
+      "999@s.whatsapp.net",
+      {
+        text: "pong",
+      },
+      expect.objectContaining({ messageId: expect.any(String) }),
+    );
+    expect(replacementSock.sendMessage).toHaveBeenNthCalledWith(
+      2,
+      "999@s.whatsapp.net",
+      {
+        text: "after-reconnect",
+      },
+      expect.objectContaining({ messageId: expect.any(String) }),
+    );
     expect(replacementSock.sendPresenceUpdate).toHaveBeenCalledWith(
       "composing",
       "999@s.whatsapp.net",
@@ -190,6 +299,7 @@ describe("web monitor inbox socket lifecycle", () => {
     const replacementSock = {
       sendMessage: createAcceptedSendMessageMock(),
       sendPresenceUpdate: vi.fn(async () => undefined),
+      fetchAccountReachoutTimelock: vi.fn().mockResolvedValue({ isActive: false }),
     };
     socketRef.current = null;
     sleepWithAbortMock.mockImplementationOnce(async () => {
@@ -201,9 +311,13 @@ describe("web monitor inbox socket lifecycle", () => {
     await inbound?.platform.reply("pong");
 
     expect(sleepWithAbortMock).toHaveBeenCalledWith(10, undefined);
-    expect(replacementSock.sendMessage).toHaveBeenCalledWith("999@s.whatsapp.net", {
-      text: "pong",
-    });
+    expect(replacementSock.sendMessage).toHaveBeenCalledWith(
+      "999@s.whatsapp.net",
+      {
+        text: "pong",
+      },
+      expect.objectContaining({ messageId: expect.any(String) }),
+    );
     expect(sock.sendMessage).not.toHaveBeenCalled();
 
     await listener.close();
@@ -225,12 +339,11 @@ describe("web monitor inbox socket lifecycle", () => {
 
     await inbound?.platform.reply("pong");
 
-    expect(sock.sendMessage).toHaveBeenNthCalledWith(1, "999@s.whatsapp.net", {
-      text: "pong",
-    });
-    expect(sock.sendMessage).toHaveBeenNthCalledWith(2, "999@s.whatsapp.net", {
-      text: "pong",
-    });
+    const firstId = sock.sendMessage.mock.calls[0]?.[2]?.messageId;
+    expect(firstId).toEqual(expect.any(String));
+    expect(sock.sendMessage.mock.calls[1]?.[2]?.messageId).toBe(firstId);
+    await inbound?.platform.reply("next logical send");
+    expect(sock.sendMessage.mock.calls[2]?.[2]?.messageId).not.toBe(firstId);
     expect(socketRef.current).toBe(sock);
     expect(sleepWithAbortMock).toHaveBeenCalledTimes(1);
 
@@ -351,7 +464,11 @@ describe("web monitor inbox socket lifecycle", () => {
         } else {
           await expect(sendPromise).resolves.toBeDefined();
           if (target.endsWith("@g.us")) {
-            expect(sock.sendMessage).toHaveBeenCalledWith(target, { text: send.text });
+            expect(sock.sendMessage).toHaveBeenCalledWith(
+              target,
+              { text: send.text },
+              expect.objectContaining({ messageId: expect.any(String) }),
+            );
           }
         }
       }
@@ -390,23 +507,6 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
-  it("socket session times out stalled sends at the Baileys query timeout", async () => {
-    const onMessage = vi.fn(async () => undefined);
-    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
-    vi.useFakeTimers();
-    try {
-      sock.sendMessage.mockImplementationOnce(() => new Promise(() => {}));
-
-      const sendPromise = listener.sendMessage("+1555", "hello");
-      await expectSocketOperationTimeout("sendMessage", sendPromise);
-      expect(vi.getTimerCount()).toBe(0);
-      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-      await listener.close();
-    }
-  });
-
   it("socket session preserves the socket after a local send timeout", async () => {
     const onMessage = vi.fn(async () => undefined);
     const socketRef = createSocketRef();
@@ -416,17 +516,31 @@ describe("web monitor inbox socket lifecycle", () => {
       upsertId: "local-timeout-terminal",
       retryPolicy: fastReconnectPolicy(2),
     });
+    await waitForInboundWorkDrained();
     vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    let sendTimeoutIndex = -1;
     try {
-      sock.sendMessage.mockImplementationOnce(() => new Promise(() => {}));
+      sock.sendMessage.mockImplementationOnce(() => {
+        sendTimeoutIndex = setTimeoutSpy.mock.calls.length;
+        return new Promise(() => {});
+      });
 
       const replyPromise = inbound.platform.reply("pong");
       await expectSocketOperationTimeout("sendMessage", replyPromise);
       expect(sock.sendMessage).toHaveBeenCalledTimes(1);
       expect(socketRef.current).toBe(sock);
       expect(sleepWithAbortMock).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(0);
+      expect(setTimeoutSpy.mock.calls[sendTimeoutIndex]?.[1]).toBe(
+        DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+      );
+      const sendTimeout = setTimeoutSpy.mock.results[sendTimeoutIndex];
+      expect(sendTimeout?.type).toBe("return");
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(sendTimeout?.value);
     } finally {
+      clearTimeoutSpy.mockRestore();
+      setTimeoutSpy.mockRestore();
       vi.useRealTimers();
       await listener.close();
     }
@@ -530,15 +644,28 @@ describe("web monitor inbox socket lifecycle", () => {
     const onMessage = vi.fn(async () => undefined);
     const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
     vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    let presenceTimeoutIndex = -1;
     try {
       sock.sendPresenceUpdate.mockClear();
-      sock.sendPresenceUpdate.mockImplementationOnce(() => new Promise(() => {}));
+      sock.sendPresenceUpdate.mockImplementationOnce(() => {
+        presenceTimeoutIndex = setTimeoutSpy.mock.calls.length;
+        return new Promise(() => {});
+      });
 
       const presencePromise = listener.sendComposingTo("+1555");
       await expectSocketOperationTimeout("sendPresenceUpdate", presencePromise);
       expect(sock.sendPresenceUpdate).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
+      expect(setTimeoutSpy.mock.calls[presenceTimeoutIndex]?.[1]).toBe(
+        DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+      );
+      const presenceTimeout = setTimeoutSpy.mock.results[presenceTimeoutIndex];
+      expect(presenceTimeout?.type).toBe("return");
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(presenceTimeout?.value);
     } finally {
+      clearTimeoutSpy.mockRestore();
+      setTimeoutSpy.mockRestore();
       vi.useRealTimers();
       await listener.close();
     }
@@ -553,9 +680,6 @@ describe("web monitor inbox socket lifecycle", () => {
     vi.useFakeTimers();
     try {
       const messageId = nextMessageId("read-receipt-timeout");
-      // A WhatsApp socket whose read-receipt acknowledgement never resolves
-      // (e.g. a stalled Baileys privacy IQ query) would otherwise hang the
-      // inbound delivery pipeline forever.
       sock.readMessages.mockImplementationOnce(() => new Promise(() => {}));
 
       sock.ev.emit(
@@ -570,14 +694,12 @@ describe("web monitor inbox socket lifecycle", () => {
       );
       await waitForMessageCalls(onMessage, 1);
 
-      // The read receipt is attempted on the stalled socket...
       await vi.waitFor(() => {
         expect(sock.readMessages).toHaveBeenCalledWith([
           { remoteJid: "999@s.whatsapp.net", id: messageId, participant: undefined, fromMe: false },
         ]);
       });
 
-      // ...and is bounded by the socket operation timeout rather than hanging.
       await vi.advanceTimersByTimeAsync(DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
       await vi.waitFor(() => {
         const loggedTimeoutFailure = logSpy.mock.calls.some(
@@ -629,19 +751,27 @@ describe("web monitor inbox socket lifecycle", () => {
       await inbound.platform.sendMedia({ text: "media after restart" });
 
       expect(successorSock.sendMessage).toHaveBeenCalledTimes(2);
-      expect(successorSock.sendMessage).toHaveBeenNthCalledWith(1, "999@s.whatsapp.net", {
-        text: "pong",
-      });
-      expect(successorSock.sendMessage).toHaveBeenNthCalledWith(2, "999@s.whatsapp.net", {
-        text: "media after restart",
-      });
+      expect(successorSock.sendMessage).toHaveBeenNthCalledWith(
+        1,
+        "999@s.whatsapp.net",
+        {
+          text: "pong",
+        },
+        expect.objectContaining({ messageId: expect.any(String) }),
+      );
+      expect(successorSock.sendMessage).toHaveBeenNthCalledWith(
+        2,
+        "999@s.whatsapp.net",
+        {
+          text: "media after restart",
+        },
+        expect.objectContaining({ messageId: expect.any(String) }),
+      );
     } finally {
       await close();
     }
   });
 
-  // Reconnects may rotate the self identity from a phone JID to a LID; the
-  // matching e164 must keep the captured reply usable across that rotation.
   it("socket session accepts a successor with equivalent LID and phone identity", async () => {
     const { inbound, successorSock, close } = await primeCapturedReplyWithSuccessor({
       upsertId: "outbound-successor-lid",
@@ -652,16 +782,18 @@ describe("web monitor inbox socket lifecycle", () => {
     try {
       await inbound.platform.reply("pong");
       expect(successorSock.sendMessage).toHaveBeenCalledTimes(1);
-      expect(successorSock.sendMessage).toHaveBeenCalledWith("999@s.whatsapp.net", {
-        text: "pong",
-      });
+      expect(successorSock.sendMessage).toHaveBeenCalledWith(
+        "999@s.whatsapp.net",
+        {
+          text: "pong",
+        },
+        expect.objectContaining({ messageId: expect.any(String) }),
+      );
     } finally {
       await close();
     }
   });
 
-  // A re-linked successor can belong to another account, so mismatched self
-  // identity must fail closed instead of sending the captured reply there.
   it("socket session refuses a successor with a mismatched self identity", async () => {
     const { inbound, successorSock, close } = await primeCapturedReplyWithSuccessor({
       upsertId: "outbound-successor-mismatch",

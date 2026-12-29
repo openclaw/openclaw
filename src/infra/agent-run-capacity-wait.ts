@@ -1,4 +1,5 @@
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { bumpAgentRunIndexVersion } from "./agent-run-registry-state.js";
 import { getAgentRunContext, getAgentRunLifecycleGeneration } from "./agent-run-registry.js";
 
 export function isAgentRunWaitingForCapacity(runId: string): boolean {
@@ -10,7 +11,6 @@ export function isAgentRunWaitingForCapacity(runId: string): boolean {
   );
 }
 
-/** Records a scheduler-owned wait and releases only the exact captured run instance. */
 export function registerAgentRunCapacityWait(
   runId: string,
   lifecycleGeneration: string,
@@ -26,6 +26,7 @@ export function registerAgentRunCapacityWait(
   const waits = (context.capacityWaits ??= new Set());
   const token = Symbol("agent-run-capacity-wait");
   const publish = () => {
+    bumpAgentRunIndexVersion(runId, context);
     if (
       context.sessionKey &&
       context.projectSessionLifecycle !== false &&
@@ -35,6 +36,7 @@ export function registerAgentRunCapacityWait(
         sessionKey: context.sessionKey,
         agentId: context.agentId,
         reason: "run-capacity",
+        scope: "runtime",
       });
     }
   };
@@ -43,8 +45,6 @@ export function registerAgentRunCapacityWait(
     publish();
   }
   return () => {
-    // Queue cancellation and lifecycle rotation can outlive a recycled run id.
-    // A stale callback must never publish or clear a replacement's wait state.
     if (
       getAgentRunContext(runId) !== context ||
       context.lifecycleGeneration !== getAgentRunLifecycleGeneration() ||

@@ -1,4 +1,3 @@
-/** Normalizes cron create/patch payloads before validation and persistence. */
 import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -6,18 +5,21 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
+  readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
-import { sanitizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict, sanitizeAgentId } from "../routing/session-key.js";
+import { isOffsetlessIsoDateTime } from "../shared/iso-time.js";
 import { shouldDefaultCronDeliveryToAnnounce } from "./delivery-defaults.js";
 import { parseDeliveryInput } from "./delivery-field-schemas.js";
+import { normalizeCronInferenceBinding } from "./inference-binding.js";
 import { normalizeCronCommandArgv, normalizeCronPayload } from "./normalize-payload.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
 import { parseAbsoluteTimeMs } from "./parse.js";
 import { normalizeCronRuntimeAuthority } from "./runtime-authority.js";
 import { coerceFiniteScheduleNumber } from "./schedule-number.js";
 import {
-  normalizeCronScheduledToolCallerOrigin,
   normalizeCronScheduledToolPolicy,
   normalizeCronToolsAllowExecTarget,
   normalizeCronToolsAllowExecTargetRequirement,
@@ -29,21 +31,17 @@ import {
 } from "./session-target.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "./stagger.js";
 import { normalizeCronStreamBatching } from "./stream-schedule.js";
-import { isSystemOwnedCronPayloadKind, type CronJobCreate, type CronJobPatch } from "./types.js";
+import { normalizeCronToolsAllowProvenance } from "./tools-allow-provenance.js";
+import type { CronJobCreate, CronJobPatch } from "./types.js";
 
 type UnknownRecord = Record<string, unknown>;
 
 type NormalizeOptions = {
   applyDefaults?: boolean;
-  /** Session context used to resolve "current" sessionTarget during create-time defaulting. */
   sessionContext?: { sessionKey?: string };
 };
 
-const DEFAULT_OPTIONS: NormalizeOptions = {
-  applyDefaults: false,
-};
-
-function coerceSchedule(schedule: UnknownRecord) {
+function coerceSchedule(schedule: UnknownRecord, authored = false) {
   const next = snapshotOwnCronRecord(schedule);
   const rawKind = normalizeLowercaseStringOrEmpty(next.kind);
   const kind =
@@ -51,30 +49,37 @@ function coerceSchedule(schedule: UnknownRecord) {
     rawKind === "every" ||
     rawKind === "cron" ||
     rawKind === "on-exit" ||
-    rawKind === "stream"
+    rawKind === "stream" ||
+    rawKind === "event"
       ? rawKind
       : undefined;
   const exprRaw = normalizeOptionalString(next.expr) ?? "";
   const timezone = normalizeOptionalString(next.tz);
-  const commandRaw = normalizeOptionalString(next.command) ?? "";
+  const commandRaw = readNonBlankString(next.command) ?? "";
   const streamCommand = normalizeCronCommandArgv(next.command);
-  const cwdRaw = normalizeOptionalString(next.cwd) ?? "";
+  const cwdRaw = readNonBlankString(next.cwd) ?? "";
   const streamMode = normalizeOptionalLowercaseString(next.mode);
   const streamMatch = typeof next.match === "string" ? next.match : undefined;
   const everyMs = coerceFiniteScheduleNumber(next.everyMs);
   const anchorMs = coerceFiniteScheduleNumber(next.anchorMs);
   const atString = normalizeOptionalString(next.at) ?? "";
-  const parsedAtMs = atString ? parseAbsoluteTimeMs(atString) : null;
 
   if (kind) {
     next.kind = kind;
   }
 
-  const parsedAtIso = parsedAtMs !== null ? timestampMsToIsoString(parsedAtMs) : undefined;
-  if (atString) {
-    next.at = parsedAtIso ?? atString;
-  } else if (parsedAtIso !== undefined) {
-    next.at = parsedAtIso;
+  if (authored && kind === "at" && timezone && isOffsetlessIsoDateTime(atString)) {
+    const resolved = parseOffsetlessIsoDateTimeInTimeZone(atString, timezone);
+    if (!resolved.ok) {
+      throw new TypeError(
+        resolved.reason === "invalid-timezone"
+          ? "Use an IANA timezone such as America/New_York for schedule.tz."
+          : "That local time does not exist. Check the date or choose a time outside the DST gap.",
+      );
+    }
+    next.at = resolved.iso;
+  } else if (atString) {
+    next.at = timestampMsToIsoString(parseAbsoluteTimeMs(atString)) ?? atString;
   }
 
   if (exprRaw) {
@@ -122,47 +127,25 @@ function coerceSchedule(schedule: UnknownRecord) {
   const staggerMs = normalizeCronStaggerMs(next.staggerMs);
   if (staggerMs !== undefined) {
     next.staggerMs = staggerMs;
+  } else if (next.kind === "cron" && next.staggerMs !== undefined) {
+    throw new TypeError("schedule.staggerMs must be a valid number or non-negative integer string");
   } else if ("staggerMs" in next) {
     delete next.staggerMs;
   }
 
-  if (next.kind === "at") {
-    // Keep each schedule variant canonical so persisted jobs do not carry stale
-    // fields from a previous kind after CLI/API normalization.
-    delete next.everyMs;
-    delete next.anchorMs;
-    delete next.expr;
-    delete next.tz;
-    delete next.staggerMs;
-  } else if (next.kind === "every") {
-    delete next.at;
-    delete next.expr;
-    delete next.tz;
-    delete next.staggerMs;
-  } else if (next.kind === "cron") {
-    delete next.at;
-    delete next.everyMs;
-    delete next.anchorMs;
-    delete next.command;
-    delete next.cwd;
-  } else if (next.kind === "on-exit") {
-    delete next.at;
-    delete next.everyMs;
-    delete next.anchorMs;
-    delete next.expr;
-    delete next.tz;
-    delete next.staggerMs;
-    delete next.mode;
-    delete next.match;
-    delete next.batchMs;
-    delete next.maxBatchBytes;
-  } else if (next.kind === "stream") {
-    delete next.at;
-    delete next.everyMs;
-    delete next.anchorMs;
-    delete next.expr;
-    delete next.tz;
-    delete next.staggerMs;
+  if (kind) {
+    if (kind !== "at") {
+      delete next.at;
+    }
+    if (kind !== "every") {
+      delete next.everyMs;
+      delete next.anchorMs;
+    }
+    if (kind !== "cron") {
+      delete next.expr;
+      delete next.tz;
+      delete next.staggerMs;
+    }
   }
 
   if (next.kind !== "on-exit" && next.kind !== "stream") {
@@ -176,13 +159,17 @@ function coerceSchedule(schedule: UnknownRecord) {
     delete next.maxBatchBytes;
   }
 
+  if (next.kind !== "event") {
+    delete next.source;
+    delete next.options;
+  }
   return { ...next };
 }
 
-function coerceTrigger(trigger: UnknownRecord): UnknownRecord {
+function coerceTrigger(trigger: UnknownRecord, authored = false): UnknownRecord {
   const input = snapshotOwnCronRecord(trigger);
   const script = typeof input.script === "string" ? input.script.trim() : "";
-  const once = parseBoolean(input.once);
+  const once = parseBoolean(input.once) ?? (authored ? input.once : undefined);
   return {
     script,
     ...(once !== undefined ? { once } : {}),
@@ -194,61 +181,32 @@ function coerceDelivery(delivery: UnknownRecord) {
   const parsed = parseDeliveryInput(next);
   if (parsed.mode !== undefined) {
     next.mode = parsed.mode;
-  } else if ("mode" in next) {
-    delete next.mode;
   }
-  if ("channel" in next && next.channel === null) {
-    next.channel = null;
-  } else if (parsed.channel !== undefined) {
-    next.channel = parsed.channel;
-  } else if ("channel" in next) {
-    delete next.channel;
+  for (const field of ["channel", "to", "threadId", "accountId"] as const) {
+    if (next[field] === null) {
+      continue;
+    }
+    if (parsed[field] !== undefined) {
+      next[field] = parsed[field];
+    } else {
+      delete next[field];
+    }
   }
-  if ("to" in next && next.to === null) {
-    next.to = null;
-  } else if (parsed.to !== undefined) {
-    next.to = parsed.to;
-  } else if ("to" in next) {
-    delete next.to;
-  }
-  if ("threadId" in next && next.threadId === null) {
-    next.threadId = null;
-  } else if (parsed.threadId !== undefined) {
-    next.threadId = parsed.threadId;
-  } else if ("threadId" in next) {
-    delete next.threadId;
-  }
-  if ("accountId" in next && next.accountId === null) {
-    next.accountId = null;
-  } else if (parsed.accountId !== undefined) {
-    next.accountId = parsed.accountId;
-  } else if ("accountId" in next) {
-    delete next.accountId;
-  }
-  if ("failureDestination" in next) {
-    // Null is an explicit clear signal in patches; invalid objects are dropped.
-    if (next.failureDestination === null) {
-      next.failureDestination = null;
-    } else if (isRecord(next.failureDestination)) {
+  if ("failureDestination" in next && next.failureDestination !== null) {
+    if (isRecord(next.failureDestination)) {
       next.failureDestination = coerceFailureDestination(next.failureDestination);
     } else {
       delete next.failureDestination;
     }
   }
-  if ("completionDestination" in next) {
-    // Completion destinations are currently webhook-only, so other shapes are
-    // discarded before they can persist as ambiguous config.
-    if (next.completionDestination === null) {
-      next.completionDestination = null;
+  if ("completionDestination" in next && next.completionDestination !== null) {
+    const completionDestination = isRecord(next.completionDestination)
+      ? coerceCompletionDestination(next.completionDestination)
+      : null;
+    if (completionDestination) {
+      next.completionDestination = completionDestination;
     } else {
-      const completionDestination = isRecord(next.completionDestination)
-        ? coerceCompletionDestination(next.completionDestination)
-        : null;
-      if (completionDestination) {
-        next.completionDestination = completionDestination;
-      } else {
-        delete next.completionDestination;
-      }
+      delete next.completionDestination;
     }
   }
   return { ...next };
@@ -269,60 +227,35 @@ function coerceCompletionDestination(value: UnknownRecord) {
 
 function coerceFailureDestination(value: UnknownRecord) {
   const next = snapshotOwnCronRecord(value);
-  if ("channel" in next) {
-    if (next.channel === null) {
-      next.channel = null;
-    } else if (next.channel === undefined) {
-      next.channel = undefined;
+  if (next.threadId != null) {
+    const threadId = parseDeliveryInput({ threadId: next.threadId }).threadId;
+    if (threadId !== undefined) {
+      next.threadId = threadId;
     } else {
-      const channel = normalizeOptionalLowercaseString(next.channel);
-      if (channel) {
-        next.channel = channel;
-      } else {
-        delete next.channel;
-      }
+      delete next.threadId;
     }
   }
-  if ("to" in next) {
-    if (next.to === null) {
-      next.to = null;
-    } else if (next.to === undefined) {
-      next.to = undefined;
+  for (const [field, normalize] of [
+    ["channel", normalizeOptionalLowercaseString],
+    ["to", normalizeOptionalString],
+    ["accountId", normalizeOptionalString],
+  ] as const) {
+    if (next[field] == null) {
+      continue;
+    }
+    const normalized = normalize(next[field]);
+    if (normalized) {
+      next[field] = normalized;
     } else {
-      const to = normalizeOptionalString(next.to);
-      if (to) {
-        next.to = to;
-      } else {
-        delete next.to;
-      }
+      delete next[field];
     }
   }
-  if ("accountId" in next) {
-    if (next.accountId === null) {
-      next.accountId = null;
-    } else if (next.accountId === undefined) {
-      next.accountId = undefined;
+  if (next.mode != null) {
+    const mode = normalizeOptionalLowercaseString(next.mode);
+    if (mode === "announce" || mode === "webhook") {
+      next.mode = mode;
     } else {
-      const accountId = normalizeOptionalString(next.accountId);
-      if (accountId) {
-        next.accountId = accountId;
-      } else {
-        delete next.accountId;
-      }
-    }
-  }
-  if ("mode" in next) {
-    if (next.mode === null) {
-      next.mode = null;
-    } else if (next.mode === undefined) {
-      next.mode = undefined;
-    } else {
-      const mode = normalizeOptionalLowercaseString(next.mode);
-      if (mode === "announce" || mode === "webhook") {
-        next.mode = mode;
-      } else {
-        delete next.mode;
-      }
+      delete next.mode;
     }
   }
   return { ...next };
@@ -337,8 +270,6 @@ function normalizeSessionTarget(raw: unknown) {
   if (lower === "main" || lower === "isolated" || lower === "current") {
     return lower;
   }
-  // Custom session targets must still pass the same session-id safety gate used
-  // by runtime session resolution.
   if (lower.startsWith("session:")) {
     return `session:${assertSafeCronSessionTargetId(trimmed.slice(8))}`;
   }
@@ -346,9 +277,6 @@ function normalizeSessionTarget(raw: unknown) {
 }
 
 function normalizeWakeMode(raw: unknown) {
-  if (typeof raw !== "string") {
-    return undefined;
-  }
   const trimmed = normalizeOptionalLowercaseString(raw);
   if (trimmed === "now" || trimmed === "next-heartbeat") {
     return trimmed;
@@ -356,16 +284,26 @@ function normalizeWakeMode(raw: unknown) {
   return undefined;
 }
 
-/** Normalizes raw cron job input without deciding whether create-time defaults apply. */
 export function normalizeCronJobInput(
   raw: unknown,
-  options: NormalizeOptions = DEFAULT_OPTIONS,
+  options: NormalizeOptions & { authored?: boolean } = { applyDefaults: false },
 ): UnknownRecord | null {
   if (!isRecord(raw)) {
     return null;
   }
   const base = snapshotOwnCronRecord(raw);
   const next = snapshotOwnCronRecord(base);
+
+  function normalizeTarget(value: string, field: "agentId" | "owner.agentId") {
+    if (!options.authored) {
+      return sanitizeAgentId(value);
+    }
+    const id = normalizeAgentIdStrict(value);
+    if (!id.ok) {
+      throw new TypeError(`Invalid ${field}. Use an agent ID from agents.list.`);
+    }
+    return id.value;
+  }
 
   for (const field of ["declarationKey", "displayName"] as const) {
     if (field in base && typeof base[field] === "string") {
@@ -387,7 +325,7 @@ export function normalizeCronJobInput(
     );
     if (agentId || sessionKey || accountId) {
       next.owner = {
-        ...(agentId ? { agentId: sanitizeAgentId(agentId) } : {}),
+        ...(agentId ? { agentId: normalizeTarget(agentId, "owner.agentId") } : {}),
         ...(sessionKey ? { sessionKey } : {}),
         ...(accountId ? { accountId } : {}),
       };
@@ -396,60 +334,22 @@ export function normalizeCronJobInput(
     }
   }
 
-  if ("scheduledToolPolicy" in base) {
-    const scheduledToolPolicy = normalizeCronScheduledToolPolicy(base.scheduledToolPolicy);
-    if (scheduledToolPolicy) {
-      next.scheduledToolPolicy = scheduledToolPolicy;
-    } else {
-      delete next.scheduledToolPolicy;
+  for (const [field, normalize] of [
+    ["scheduledToolPolicy", normalizeCronScheduledToolPolicy],
+    ["toolsAllowProvenance", normalizeCronToolsAllowProvenance],
+    ["toolsAllowExecTarget", normalizeCronToolsAllowExecTarget],
+    ["toolsAllowExecTargetRequirement", normalizeCronToolsAllowExecTargetRequirement],
+    ["runtimeAuthority", normalizeCronRuntimeAuthority],
+    ["inferenceBinding", normalizeCronInferenceBinding],
+  ] as const) {
+    if (!(field in base)) {
+      continue;
     }
-  }
-
-  if ("toolsAllowProvenance" in base) {
-    const provenance = isRecord(base.toolsAllowProvenance)
-      ? snapshotOwnCronRecord(base.toolsAllowProvenance)
-      : undefined;
-    if (
-      isRecord(provenance) &&
-      provenance.version === 1 &&
-      provenance.source === "final-executable-surface"
-    ) {
-      next.toolsAllowProvenance = {
-        version: 1,
-        source: "final-executable-surface",
-        callerOrigin: normalizeCronScheduledToolCallerOrigin(provenance.callerOrigin),
-      };
+    const value = normalize(base[field]);
+    if (value) {
+      next[field] = value;
     } else {
-      delete next.toolsAllowProvenance;
-    }
-  }
-
-  if ("toolsAllowExecTarget" in base) {
-    const execTarget = normalizeCronToolsAllowExecTarget(base.toolsAllowExecTarget);
-    if (execTarget) {
-      next.toolsAllowExecTarget = execTarget;
-    } else {
-      delete next.toolsAllowExecTarget;
-    }
-  }
-
-  if ("toolsAllowExecTargetRequirement" in base) {
-    const requirement = normalizeCronToolsAllowExecTargetRequirement(
-      base.toolsAllowExecTargetRequirement,
-    );
-    if (requirement) {
-      next.toolsAllowExecTargetRequirement = requirement;
-    } else {
-      delete next.toolsAllowExecTargetRequirement;
-    }
-  }
-
-  if ("runtimeAuthority" in base) {
-    const runtimeAuthority = normalizeCronRuntimeAuthority(base.runtimeAuthority);
-    if (runtimeAuthority) {
-      next.runtimeAuthority = runtimeAuthority;
-    } else {
-      delete next.runtimeAuthority;
+      delete next[field];
     }
   }
   if (base.runtimeAuthorityRecoveryRequired === true) {
@@ -458,30 +358,13 @@ export function normalizeCronJobInput(
     delete next.runtimeAuthorityRecoveryRequired;
   }
 
-  if ("agentId" in base) {
-    const agentId = base.agentId;
-    if (agentId === null) {
-      next.agentId = null;
-    } else if (typeof agentId === "string") {
-      const trimmed = agentId.trim();
+  for (const field of ["agentId", "sessionKey"] as const) {
+    if (typeof base[field] === "string") {
+      const trimmed = base[field].trim();
       if (trimmed) {
-        next.agentId = sanitizeAgentId(trimmed);
+        next[field] = field === "agentId" ? normalizeTarget(trimmed, field) : trimmed;
       } else {
-        delete next.agentId;
-      }
-    }
-  }
-
-  if ("sessionKey" in base) {
-    const sessionKey = base.sessionKey;
-    if (sessionKey === null) {
-      next.sessionKey = null;
-    } else if (typeof sessionKey === "string") {
-      const trimmed = sessionKey.trim();
-      if (trimmed) {
-        next.sessionKey = trimmed;
-      } else {
-        delete next.sessionKey;
+        delete next[field];
       }
     }
   }
@@ -512,19 +395,17 @@ export function normalizeCronJobInput(
   }
 
   if (isRecord(base.schedule)) {
-    next.schedule = coerceSchedule(base.schedule);
+    next.schedule = coerceSchedule(base.schedule, options.authored);
   }
 
   if (isRecord(base.payload)) {
-    next.payload = normalizeCronPayload(base.payload);
+    next.payload = normalizeCronPayload(base.payload, options.authored);
   }
 
-  if ("trigger" in base) {
-    if (base.trigger === null) {
-      next.trigger = null;
-    } else if (isRecord(base.trigger)) {
-      next.trigger = coerceTrigger(base.trigger);
-    } else {
+  if ("trigger" in base && base.trigger !== null) {
+    if (isRecord(base.trigger)) {
+      next.trigger = coerceTrigger(base.trigger, options.authored);
+    } else if (!options.authored || base.trigger === undefined) {
       delete next.trigger;
     }
   }
@@ -534,8 +415,6 @@ export function normalizeCronJobInput(
   }
 
   if (options.applyDefaults) {
-    // Defaults apply only on create; patch normalization must preserve omitted
-    // fields so partial updates do not rewrite unrelated cron settings.
     if (!next.wakeMode) {
       next.wakeMode = "now";
     }
@@ -548,13 +427,8 @@ export function normalizeCronJobInput(
       isRecord(next.payload)
     ) {
       next.name = inferCronJobName({
-        schedule: next.schedule as { kind?: unknown; everyMs?: unknown; expr?: unknown },
-        payload: next.payload as {
-          kind?: unknown;
-          text?: unknown;
-          message?: unknown;
-          argv?: unknown;
-        },
+        schedule: next.schedule,
+        payload: next.payload,
       });
     } else if (typeof next.name === "string") {
       const trimmed = next.name.trim();
@@ -564,10 +438,7 @@ export function normalizeCronJobInput(
     }
     if (!next.sessionTarget && isRecord(next.payload)) {
       const kind = typeof next.payload.kind === "string" ? next.payload.kind : "";
-      // Agent turns bind to the creating conversation by default: the run carries
-      // that chat's context and announces its result there. Callers without session
-      // context are downgraded to isolated by resolveCronCurrentSessionTarget.
-      if (kind === "systemEvent" || isSystemOwnedCronPayloadKind(kind)) {
+      if (kind === "systemEvent") {
         next.sessionTarget = "main";
       } else if (kind === "agentTurn") {
         next.sessionTarget = "current";
@@ -606,11 +477,8 @@ export function normalizeCronJobInput(
       next.deleteAfterRun = true;
     }
     if ("schedule" in next && isRecord(next.schedule) && next.schedule.kind === "cron") {
-      const schedule = next.schedule as UnknownRecord;
-      const explicit = normalizeCronStaggerMs(schedule.staggerMs);
-      if (explicit !== undefined) {
-        schedule.staggerMs = explicit;
-      } else {
+      const schedule = next.schedule;
+      if (schedule.staggerMs === undefined) {
         const expr = typeof schedule.expr === "string" ? schedule.expr : "";
         const defaultStaggerMs = resolveDefaultCronStaggerMs(expr);
         if (defaultStaggerMs !== undefined) {
@@ -621,8 +489,6 @@ export function normalizeCronJobInput(
     const payload = isRecord(next.payload) ? next.payload : null;
     const payloadKind = payload && typeof payload.kind === "string" ? payload.kind : "";
     const sessionTarget = typeof next.sessionTarget === "string" ? next.sessionTarget : "";
-    // Agent turns resolve to current with context and isolated without it.
-    // Current and custom session ids share isolated announce semantics.
     const hasDelivery = "delivery" in next && next.delivery !== undefined;
     if (!hasDelivery && shouldDefaultCronDeliveryToAnnounce({ payloadKind, sessionTarget })) {
       next.delivery = { mode: "announce" };
@@ -632,7 +498,6 @@ export function normalizeCronJobInput(
   return { ...next };
 }
 
-/** Normalizes a raw cron create request and applies create-time defaults. */
 export function normalizeCronJobCreate(
   raw: unknown,
   options?: Omit<NormalizeOptions, "applyDefaults">,
@@ -640,10 +505,10 @@ export function normalizeCronJobCreate(
   return normalizeCronJobInput(raw, {
     applyDefaults: true,
     ...options,
+    authored: true,
   }) as CronJobCreate | null;
 }
 
-/** Normalizes a raw cron patch request without filling omitted fields. */
 export function normalizeCronJobPatch(
   raw: unknown,
   options?: NormalizeOptions,
@@ -651,5 +516,6 @@ export function normalizeCronJobPatch(
   return normalizeCronJobInput(raw, {
     applyDefaults: false,
     ...options,
+    authored: true,
   }) as CronJobPatch | null;
 }

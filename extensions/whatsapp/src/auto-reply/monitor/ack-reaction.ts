@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements ack reaction behavior.
 import {
   createAckReactionHandle,
   type AckReactionHandle,
@@ -8,7 +7,10 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { sendReactionWhatsApp } from "../../send.js";
 import { formatError } from "../../session.js";
-import { resolveWhatsAppReactionEligibility } from "./reaction-eligibility.js";
+import {
+  resolveWhatsAppReactionEligibility,
+  resolveWhatsAppReactionTarget,
+} from "./reaction-eligibility.js";
 
 export async function maybeSendAckReaction(params: {
   cfg: OpenClawConfig;
@@ -16,22 +18,14 @@ export async function maybeSendAckReaction(params: {
   agentId: string;
   sessionKey: string;
   verbose: boolean;
-  info: (obj: unknown, msg: string) => void;
-  warn: (obj: unknown, msg: string) => void;
+  warn: (obj: object, msg: string) => void;
 }): Promise<AckReactionHandle | null> {
-  const eligibility = await resolveWhatsAppReactionEligibility({
-    cfg: params.cfg,
-    msg: params.msg,
-    agentId: params.agentId,
-    sessionKey: params.sessionKey,
-    verbose: params.verbose,
-  });
+  const eligibility = await resolveWhatsAppReactionEligibility(params);
   if (eligibility.status === "disabled") {
     return null;
   }
   const { chatId, messageId, emoji, reactionOptions } = eligibility;
 
-  params.info({ chatId, messageId, emoji }, "sending ack reaction");
   return createAckReactionHandle({
     ackReactionValue: emoji,
     send: () => sendReactionWhatsApp(chatId, messageId, emoji, reactionOptions),
@@ -45,7 +39,23 @@ export async function maybeSendAckReaction(params: {
         },
         "failed to send ack reaction",
       );
-      logVerbose(`WhatsApp ack reaction failed for chat ${chatId}: ${formatError(err)}`);
     },
   });
+}
+
+export async function maybeSendJoinedReaction(
+  params: Parameters<typeof resolveWhatsAppReactionTarget>[0] & {
+    ackReaction?: AckReactionHandle | null;
+  },
+): Promise<void> {
+  const target = resolveWhatsAppReactionTarget(params);
+  if (target?.scope !== "group-mentions" || (await params.ackReaction?.ackReactionPromise)) {
+    return;
+  }
+  const { chatId, messageId, reactionOptions } = target;
+  try {
+    await sendReactionWhatsApp(chatId, messageId, "👍", reactionOptions);
+  } catch {
+    logVerbose("whatsapp: failed to send joined reaction");
+  }
 }

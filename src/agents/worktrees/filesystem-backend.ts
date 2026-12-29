@@ -1,111 +1,105 @@
 import fs from "node:fs/promises";
-import { extractErrorCode, isMissingPathError } from "../../infra/errors.js";
-import { runCommandWithTimeout, type SpawnResult } from "../../process/exec.js";
-import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "./git.js";
-
-export type WorktreeFilesystemOptions = {
-  signal?: AbortSignal;
-  commitGuard: () => void;
-};
-
-export interface WorktreeFilesystemBackend {
-  id: string;
-  createTemplate: (path: string, options: WorktreeFilesystemOptions) => Promise<void>;
-  cloneTemplate: (
-    source: string,
-    destination: string,
-    options: WorktreeFilesystemOptions,
-  ) => Promise<void>;
-}
-
-// Linux's BTRFS_SUPER_MAGIC identifies the destination volume, not its mount name.
-const BTRFS_SUPER_MAGIC = 0x9123683e;
+import path from "node:path";
+import { prepareSessionSourceEffect } from "../../config/sessions/session-source-authority.js";
+import type {
+  WorktreeFilesystemBackend,
+  WorktreeFilesystemOptions,
+} from "./filesystem-backend.types.js";
+import {
+  nativeWorktreeFilesystem,
+  prepareWorktreeFilesystemMutation,
+} from "./filesystem-native.js";
+import { setWorktreePreparationTemplate } from "./preparation-timing.js";
+import { cloneRefsTreeInWorker } from "./provisioned-copy-host.js";
 
 function assertActive(options: WorktreeFilesystemOptions): void {
   options.signal?.throwIfAborted();
   options.commitGuard();
 }
 
-async function requireAbsentDestination(
-  destination: string,
-  options: WorktreeFilesystemOptions,
-): Promise<void> {
-  assertActive(options);
-  try {
-    await fs.lstat(destination);
-  } catch (error) {
-    assertActive(options);
-    if (isMissingPathError(error)) {
-      return;
-    }
-    throw error;
-  }
-  assertActive(options);
-  // Snapshotting onto an existing directory creates a child instead of failing.
-  throw new Error(`Worktree filesystem destination already exists: ${destination}`);
+async function createTemplateDirectory(destination: string, options: WorktreeFilesystemOptions) {
+  const source = await prepareSessionSourceEffect(options.commitGuard);
+  await using _ = { [Symbol.asyncDispose]: async () => await source.release?.() };
+  await prepareWorktreeFilesystemMutation(options, source);
+  options.signal?.throwIfAborted();
+  source.assertCurrent();
+  await fs.mkdir(destination);
+  options.signal?.throwIfAborted();
+  source.assertCurrent();
 }
 
-async function runBtrfsMutation(
-  args: string[],
-  destination: string,
-  options: WorktreeFilesystemOptions,
-): Promise<void> {
-  await requireAbsentDestination(destination, options);
-  assertActive(options);
-  const result = await runCommandWithTimeout(["btrfs", "--quiet", "subvolume", ...args], {
-    timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
-    maxOutputBytes: 64 * 1024,
-    signal: options.signal,
-    killProcessTree: true,
-  });
-  assertActive(options);
-  if (result.termination !== "exit" || result.code !== 0) {
-    throw new Error(
-      `Btrfs subvolume ${args[0]} failed: ${result.stderr.trim() || result.termination}`,
-    );
-  }
-}
-
-const btrfsBackend: WorktreeFilesystemBackend = {
-  id: "btrfs",
-  async createTemplate(destination, options) {
-    await runBtrfsMutation(["create", "--", destination], destination, options);
-  },
-  async cloneTemplate(source, destination, options) {
-    await runBtrfsMutation(["snapshot", "--", source, destination], destination, options);
-  },
-};
-
-/** Probe without creating artifacts; the caller supplies an existing destination parent. */
 export async function detectWorktreeFilesystemBackend(
   parentPath: string,
   options: WorktreeFilesystemOptions,
 ): Promise<WorktreeFilesystemBackend | null> {
   assertActive(options);
-  if (process.platform !== "linux") {
-    return null;
-  }
-  const volume = await fs.statfs(parentPath);
+  setWorktreePreparationTemplate("unavailable", { reason: "filesystem-probe" });
+  const backend = await nativeWorktreeFilesystem.probe(parentPath, options);
   assertActive(options);
-  if (volume.type !== BTRFS_SUPER_MAGIC) {
-    return null;
-  }
-  let result: SpawnResult;
-  try {
-    result = await runCommandWithTimeout(["btrfs", "--version"], {
-      timeoutMs: 30_000,
-      maxOutputBytes: 4096,
-      signal: options.signal,
-      killProcessTree: true,
-    });
-  } catch (error) {
-    assertActive(options);
-    const code = extractErrorCode(error);
-    if (code === "ENOENT" || code === "EACCES" || code === "ENOEXEC") {
+  if (process.platform === "win32") {
+    if (backend !== "refs") {
       return null;
     }
-    throw error;
+    const clusterSize = (await fs.statfs(parentPath)).bsize;
+    return {
+      id: "refs",
+      estimateCloneBytes: (entries, indexBytes) =>
+        16 * 1024 ** 2 + 2 * indexBytes + entries * (8192 + clusterSize),
+      createTemplate: createTemplateDirectory,
+      async cloneTemplate(source, destination, cloneOptions) {
+        await cloneRefsTreeInWorker(source, destination, cloneOptions);
+      },
+    };
   }
+  if (backend !== "apfs" && backend !== "btrfs" && backend !== "xfs") {
+    return null;
+  }
+  const apfs =
+    backend === "apfs" ? (await import("./filesystem-apfs.native.js")).apfsFilesystem : undefined;
   assertActive(options);
-  return result.termination === "exit" && result.code === 0 ? btrfsBackend : null;
+  if (apfs) {
+    const parentAcl = await apfs.readDirectoryAcl(parentPath, options);
+    assertActive(options);
+    if (parentAcl === undefined || parentAcl === "inheritable") {
+      setWorktreePreparationTemplate("unavailable", { reason: "parent-acl" });
+      return null;
+    }
+  }
+  const assertCloneAcls = async (
+    directory: string,
+    parent: string,
+    aclOptions: WorktreeFilesystemOptions,
+  ) => {
+    if (!apfs) {
+      return;
+    }
+    const acl = await apfs.readDirectoryAcl(parent, aclOptions);
+    if (
+      acl === undefined ||
+      acl === "inheritable" ||
+      (await apfs.readDirectoryAcl(directory, aclOptions)) !== "none"
+    ) {
+      throw new Error("APFS directory cloning cannot preserve directory ACLs; use Git checkout");
+    }
+  };
+  return {
+    id: backend,
+    estimateCloneBytes: (entries, indexBytes) =>
+      16 * 1024 ** 2 + 2 * indexBytes + (backend === "btrfs" ? 0 : entries * 8192),
+    async createTemplate(destination, templateOptions) {
+      if (backend === "apfs") {
+        await createTemplateDirectory(destination, templateOptions);
+      } else {
+        await nativeWorktreeFilesystem.createSource(destination, templateOptions);
+      }
+    },
+    async cloneTemplate(source, destination, cloneOptions) {
+      const parent = path.dirname(destination);
+      await assertCloneAcls(source, parent, cloneOptions);
+      assertActive(cloneOptions);
+      await nativeWorktreeFilesystem.copy(source, destination, cloneOptions);
+      assertActive(cloneOptions);
+      await assertCloneAcls(destination, parent, cloneOptions);
+    },
+  };
 }

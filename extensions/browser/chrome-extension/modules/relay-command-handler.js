@@ -1,4 +1,5 @@
-/** Build the authenticated application-command dispatcher for the relay socket. */
+import { assertExtensionOriginCommand } from "./extension-origin-barrier.js";
+
 export function createRelayCommandHandler({
   send,
   isCurrent,
@@ -13,8 +14,10 @@ export function createRelayCommandHandler({
   requireNavigatedTab,
   navigateTab,
 }) {
+  const inputDispatches = new Map();
   return async (message) => {
     const { seq } = message;
+    let releaseInput;
     const assertCurrent = () => {
       if (!isCurrent()) {
         throw new Error("relay connection was replaced or closed");
@@ -47,18 +50,33 @@ export function createRelayCommandHandler({
           reply({ type: "result", seq, result: {} });
           return;
         case "cdp": {
+          assertExtensionOriginCommand(message.method, message.params);
           const assertAttachment = captureDebugger(message.tabId);
           const epoch = captureAccess(message.tabId, message.method);
+          if (typeof message.method === "string" && message.method.startsWith("Input.")) {
+            const previous = inputDispatches.get(message.tabId);
+            const dispatched = new Promise((resolve) => {
+              releaseInput = () => {
+                resolve();
+                if (inputDispatches.get(message.tabId) === dispatched) {
+                  inputDispatches.delete(message.tabId);
+                }
+              };
+            });
+            inputDispatches.set(message.tabId, dispatched);
+            await previous;
+          }
           await requireTab(message.tabId, epoch);
           assertAttachment();
           const target = message.sessionId
             ? { tabId: message.tabId, sessionId: message.sessionId }
             : { tabId: message.tabId };
-          // Provenance preflight and navigation share the command's original
-          // native generation, including policy awaits before either dispatch.
           const sendCommand = async (method, params) => {
             assertAttachment();
-            const result = await chrome.debugger.sendCommand(target, method, params);
+            const pending = chrome.debugger.sendCommand(target, method, params);
+            releaseInput?.();
+            releaseInput = undefined;
+            const result = await pending;
             assertAttachment();
             return result;
           };
@@ -91,8 +109,6 @@ export function createRelayCommandHandler({
         case "closeTab": {
           const epoch = captureAccess(message.tabId);
           await requireTab(message.tabId, epoch);
-          // Chrome closes the debugger with the tab. Detaching first would retire
-          // the controlled document's authority before its explicit close can run.
           await chrome.tabs.remove(message.tabId);
           reply({ type: "result", seq, result: {} });
           return;
@@ -120,6 +136,8 @@ export function createRelayCommandHandler({
           message: error instanceof Error ? error.message : String(error),
         });
       }
+    } finally {
+      releaseInput?.();
     }
   };
 }

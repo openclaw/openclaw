@@ -1,11 +1,28 @@
 import SwiftUI
 
 struct ChatFullMessageReaderRequest: Identifiable, Sendable {
-    let sessionKey: String
+    let target: OpenClawChatSessionTarget
     let messageID: String
+    private let transport: any OpenClawChatTransport
+
+    @MainActor
+    init(viewModel: OpenClawChatViewModel, messageID: String) {
+        self.target = viewModel.currentSessionTarget
+        self.messageID = messageID
+        let transport = viewModel.transport
+        self.transport = if viewModel.explicitSessionAgentID == nil, let agentID = self.target.agentID {
+            transport.scoped(toAgentID: agentID) ?? transport
+        } else {
+            transport
+        }
+    }
 
     var id: String {
-        "\(self.sessionKey)\u{0}\(self.messageID)"
+        "\(self.target.agentID ?? "")\u{0}\(self.target.sessionKey)\u{0}\(self.messageID)"
+    }
+
+    func load() async throws -> OpenClawChatMessage? {
+        try await self.transport.requestFullMessage(sessionKey: self.target.sessionKey, messageID: self.messageID)
     }
 }
 
@@ -18,16 +35,18 @@ struct ChatFullMessageReader: View {
     }
 
     let request: ChatFullMessageReaderRequest
+    let viewModel: OpenClawChatViewModel
     let markdownVariant: ChatMarkdownVariant
-    let load: @MainActor @Sendable () async throws -> OpenClawChatMessage?
 
     @Environment(\.dismiss) private var dismiss
+    @State private var loadedRevision: UUID?
     @State private var phase: Phase = .loading
 
     var body: some View {
+        let revision = self.viewModel.fullMessageRevision(for: self.request.messageID)
         NavigationStack {
             Group {
-                switch self.phase {
+                switch self.loadedRevision == revision ? self.phase : .loading {
                 case .loading:
                     VStack(spacing: 10) {
                         ProgressView()
@@ -42,9 +61,13 @@ struct ChatFullMessageReader: View {
                             context: .assistant,
                             variant: self.markdownVariant,
                             textColor: OpenClawChatTheme.assistantText)
+                            .chatMarkdownFileLinks()
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(20)
+                            #if os(iOS)
+                            .modifier(ChatBlockReaderPresenter())
+                            #endif
                     }
                 case let .failed(message):
                     ContentUnavailableView(
@@ -56,23 +79,33 @@ struct ChatFullMessageReader: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("Full Message")
             .toolbar {
+                #if os(iOS)
+                OpenClawSheetCloseItem { self.dismiss() }
+                #else
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Close") { self.dismiss() }
                 }
+                #endif
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 560, minHeight: 420)
+        #if os(iOS)
+        .openClawSheetHeaderEdge()
+        #elseif os(macOS)
+            .frame(minWidth: 560, minHeight: 420)
         #endif
-        .task(id: self.request.id) {
-            await self.loadMessage()
+        .task(id: revision) {
+            await self.loadMessage(revision: revision)
         }
     }
 
-    private func loadMessage() async {
+    private func loadMessage(revision: UUID) async {
+        guard self.request.target == self.viewModel.currentSessionTarget else { return }
         self.phase = .loading
         do {
-            guard let message = try await self.load() else {
+            let message = try await self.request.load()
+            guard self.isCurrent(revision) else { return }
+            self.loadedRevision = revision
+            guard let message else {
                 self.phase = .failed(String(localized: "The full message is no longer available."))
                 return
             }
@@ -85,7 +118,55 @@ struct ChatFullMessageReader: View {
         } catch is CancellationError {
             return
         } catch {
+            guard self.isCurrent(revision) else { return }
+            self.loadedRevision = revision
             self.phase = .failed(String(localized: "The full message could not be loaded."))
         }
     }
+
+    private func isCurrent(_ revision: UUID) -> Bool {
+        !Task.isCancelled &&
+            revision == self.viewModel.fullMessageRevision(for: self.request.messageID) &&
+            self.request.target == self.viewModel.currentSessionTarget
+    }
 }
+
+#if os(iOS)
+@MainActor
+struct ChatInlineMessageReader<Content: View>: View {
+    let preview: OpenClawChatMessage
+    let request: ChatFullMessageReaderRequest
+    @ViewBuilder let content: (OpenClawChatMessage) -> Content
+
+    @Environment(\.openClawChatGateway) private var gateway
+    @State private var expanded: OpenClawChatMessage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        let ready = self.gateway?.isResolverReady() == true
+        VStack(alignment: .leading, spacing: 4) {
+            self.content(self.expanded ?? self.preview.inlinePreview())
+            if self.failed {
+                Button(String(localized: "Show more")) {
+                    self.attempt += 1
+                }
+                .font(OpenClawChatTypography.body)
+            }
+        }
+        .task(id: "\(self.attempt):\(ready)") {
+            guard self.expanded == nil else { return }
+            self.failed = false
+            do {
+                let full = try await self.request.load()
+                guard !Task.isCancelled else { return }
+                self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
+                self.failed = self.expanded == nil && !self.preview.isOversizedPlaceholder
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.failed = true
+            }
+        }
+    }
+}
+#endif

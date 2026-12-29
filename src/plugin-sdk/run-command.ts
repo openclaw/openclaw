@@ -1,30 +1,20 @@
-// Run command helpers execute plugin commands with normalized errors and captured output.
 import { formatErrorMessage } from "../infra/errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
-/** Captured process result returned by plugin command execution helpers. */
 export type PluginCommandRunResult = {
-  /** Process exit code, with `1` used when the command failed before spawning or did not report one. */
   code: number;
-  /** Captured standard output as UTF-8 text. */
   stdout: string;
-  /** Captured standard error, normalized to include timeout or thrown-error messages. */
   stderr: string;
 };
 
-/** Options for commands that are launched on behalf of a plugin runtime. */
 export type PluginCommandRunOptions = {
-  /** Executable and arguments, with the command name in the first slot. */
   argv: string[];
-  /** Hard execution limit in milliseconds before the command is terminated. */
   timeoutMs: number;
-  /** Working directory for the child process. Defaults to the current process directory. */
   cwd?: string;
-  /** Environment passed to the child process. Defaults to the current process environment. */
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 };
 
-/** Run a plugin-managed command with timeout handling and normalized stdout/stderr results. */
 export async function runPluginCommandWithTimeout(
   options: PluginCommandRunOptions,
 ): Promise<PluginCommandRunResult> {
@@ -38,6 +28,7 @@ export async function runPluginCommandWithTimeout(
       timeoutMs: options.timeoutMs,
       cwd: options.cwd,
       env: options.env,
+      signal: options.signal,
     });
     const timedOut = result.termination === "timeout" || result.termination === "no-output-timeout";
     return {

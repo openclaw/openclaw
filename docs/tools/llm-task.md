@@ -6,10 +6,9 @@ read_when:
 title: "LLM task"
 ---
 
-`llm-task` is a bundled **optional plugin tool** that runs a single JSON-only
-LLM call and returns structured output, optionally validated against a JSON
-Schema. It gives workflow engines like Lobster an LLM step without custom
-OpenClaw code per workflow.
+`llm-task` is a bundled **optional plugin tool** that makes one LLM call and returns
+JSON, optionally validated against a JSON Schema. Use it to add an LLM step to a
+workflow engine such as Lobster.
 
 ## Enable
 
@@ -35,9 +34,8 @@ OpenClaw code per workflow.
 }
 ```
 
-`alsoAllow` adds `llm-task` on top of the active tool profile without
-restricting other core tools. Use `tools.allow` only if you want a restrictive
-allowlist mode instead.
+`alsoAllow` adds `llm-task` to the active tool profile. `tools.allow` instead limits the
+agent to the tools you list.
 
 ## Config (optional)
 
@@ -49,12 +47,12 @@ allowlist mode instead.
         "enabled": true,
         "llm": {
           "allowModelOverride": true,
-          "allowedCompletionModels": ["openai/gpt-6-astra"],
+          "allowedCompletionModels": ["openai/gpt-5.6-sol"],
           "allowAuthProfileOverride": true
         },
         "config": {
           "defaultProvider": "openai",
-          "defaultModel": "gpt-6-astra",
+          "defaultModel": "gpt-5.6-sol",
           "defaultAuthProfileId": "main",
           "maxTokens": 800,
           "timeoutMs": 30000
@@ -65,15 +63,16 @@ allowlist mode instead.
 }
 ```
 
-The `llm` block is host-owned authorization. `allowedCompletionModels` restricts every
-completion, so include the resolved agent default as well as any override targets.
-`allowAuthProfileOverride` permits `defaultAuthProfileId` and the per-call
-`authProfileId` parameter. The `config` keys are selection defaults used when a
-tool call omits the corresponding parameter.
+| Key                            | Effect                                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `llm.allowModelOverride`       | Lets calls select a model other than the agent default.                                           |
+| `llm.allowedCompletionModels`  | Restricts every call to these models. Include the agent's default model as well as any overrides. |
+| `llm.allowAuthProfileOverride` | Permits `defaultAuthProfileId` and the per-call `authProfileId` parameter.                        |
+| `config.*`                     | Defaults used when a call omits the matching parameter.                                           |
 
-Run `openclaw doctor --fix` once for llm-task entries created by older releases.
-Doctor grants the shipped model/profile selection permissions and moves any
-legacy `config.allowedModels` value into `llm.allowedCompletionModels` without widening it.
+If an older release created your `llm-task` entry, run `openclaw doctor --fix` once. It
+adds the `llm` permissions and moves `config.allowedModels` to
+`llm.allowedCompletionModels`.
 
 ## Tool parameters
 
@@ -81,7 +80,7 @@ legacy `config.allowedModels` value into `llm.allowedCompletionModels` without w
 | --------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt`        | string | Required. Task instruction for the LLM.                                                                                                       |
 | `input`         | any    | Optional payload; serialized to JSON and appended to the prompt.                                                                              |
-| `schema`        | object | Optional JSON Schema the parsed output must validate against.                                                                                 |
+| `schema`        | object | Optional JSON Schema. OpenClaw validates the output against it.                                                                               |
 | `provider`      | string | Overrides `defaultProvider` / the agent's default provider.                                                                                   |
 | `model`         | string | Overrides `defaultModel`; accepts bare model ids, aliases, or a `provider/model` ref (a duplicate provider prefix is stripped automatically). |
 | `thinking`      | string | Reasoning level (e.g. `low`, `medium`); must be one supported by the resolved model.                                                          |
@@ -92,48 +91,33 @@ legacy `config.allowedModels` value into `llm.allowedCompletionModels` without w
 
 ## Output
 
-Returns `details.json` (the parsed, schema-validated JSON) plus `details.provider`
-and `details.model` naming what actually ran.
+Returns `details.json` (the parsed JSON) plus `details.provider` and `details.model`,
+which name what actually ran.
 
-Each call starts a fresh prompt-only inference operation. It does not reuse the
-calling agent's transcript or native runtime session, run agent lifecycle hooks,
-or deliver model output to a channel. OpenClaw uses the selected provider,
-model, auth profile, and runtime exactly once; it does not fall back to another
-route when that owner cannot provide a literal zero-tool call.
+Each call starts fresh. The model does not see the agent's conversation, the call does
+not run lifecycle hooks or post to a channel, and OpenClaw does not fall back to another
+provider or model.
 
-A selected agent harness must implement isolated completion. Otherwise the call
-fails before inference with a `does not support isolated completion` error.
-This fail-closed behavior prevents a JSON task from silently becoming a normal
-tool-capable agent turn.
+Not every runtime can do this:
 
-CLI runtimes must provide the equivalent isolated preparation guarantee. The
-bundled Claude and Gemini CLI runtimes do; a different CLI runtime that has not
-adopted this internal contract fails before its process starts.
-
-Gemini CLI isolated completion supports Gemini API-key and Vertex auth. Google
-OAuth and compute/Code Assist auth are rejected because managed-account policy
-can add administrator-required tools after local CLI settings are loaded.
-Gemini prompts containing native `@path` includes or a leading `/command` also
-fail before inference because Gemini CLI has no literal raw-input mode.
+- A runtime without support fails with `does not support isolated completion`. The
+  bundled Claude and Gemini CLI runtimes are supported.
+- Gemini CLI needs Gemini API-key or Vertex auth. Google OAuth and compute/Code Assist
+  auth are rejected. Prompts that contain `@path` includes or start with a `/command`
+  also fail.
+- Agents API may keep its own built-in helpers available to the model. Use another
+  runtime if your workflow must run with no tools at all.
 
 ## Example: Lobster workflow step
 
 ### Important limitation
 
-The example below assumes the **standalone Lobster CLI** is running where
-`openclaw.invoke` already has the correct gateway URL/auth context.
+The example below works only with the **standalone Lobster CLI**, where
+`openclaw.invoke` has the correct Gateway URL and auth.
 
-For the bundled **embedded** Lobster runner inside OpenClaw, this nested CLI
-pattern is **not currently reliable**:
-
-```lobster
-openclaw.invoke --tool llm-task --action json --args-json '{ ... }'
-```
-
-Until embedded Lobster has a supported bridge for this flow, prefer either:
-
-- direct `llm-task` tool calls outside Lobster, or
-- Lobster steps that do not rely on nested `openclaw.invoke` calls.
+Nested `openclaw.invoke` calls are **not reliable** in the **embedded** Lobster runner
+inside OpenClaw. There, call `llm-task` directly outside Lobster, or use Lobster steps
+that do not need `openclaw.invoke`.
 
 Standalone Lobster CLI example:
 
@@ -159,13 +143,7 @@ openclaw.invoke --tool llm-task --action json --args-json '{
 
 ## Safety notes
 
-- **JSON-only**: the model is instructed to return only a JSON value, no code
-  fences, no commentary.
-- **No tools**: the selected runtime must expose a literal empty model-callable
-  tool surface. OpenClaw rejects tool-shaped results instead of treating them as
-  task output.
-- **Isolated**: the run has no agent transcript, session reuse, lifecycle hooks,
-  channel delivery, or provider fallback.
+- The model gets no tools, except for the Agents API limitation above.
 - Treat output as untrusted unless you validate it with `schema`.
 - Put approvals before any side-effecting step (send, post, exec) that consumes
   this output.

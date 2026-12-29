@@ -1,197 +1,305 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { serialize } from "node:v8";
-import { Worker } from "node:worker_threads";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createDeferredCore } from "../shared/deferred.js";
-import { INCOGNITO_AGENT_SQLITE_BASENAME } from "../state/openclaw-agent-db.paths.js";
-import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
-import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { captureSqliteWorkerClosePolicy } from "./bun-sqlite-library.js";
+import { captureStateDatabaseAccess } from "./gateway-state-owner.js";
+import { runtimeNeedsTypeScriptLoader } from "./runtime-worker-url.js";
 import {
-  decodeSqliteWorkerReplyValue,
-  prepareSqliteWorkerRequest,
+  SQLITE_WORKER_ADMISSION_TIMEOUT_MS as ADMISSION_TIMEOUT_MS,
+  assertSqliteWorkerActorReusable,
+  createSqliteWorkerAdmissionWarning,
+  captureSqliteWorkerOpen,
+  captureSqliteWorkerAdmissionPaths,
+  findUnclaimedSharedStateActors,
+  findReusableSqliteWorkerClient,
+  closeUnclaimedSharedStateActors,
+  prepareSqliteWorkerDatabaseAdmission,
+  reclaimSqliteWorkerClient,
+  reserveSqliteWorkerClient,
+  resolveOpenedSqliteWorkerIdentity,
+  resolveSqliteWorkerModuleUrl,
+  retainSqliteWorkerAdmissionCleanup,
+  retainSqliteWorkerAdmissionPathReferences,
+  suspendSqliteWorkerScheduledMaintenance,
+  validateSqliteWorkerDatabaseLocator,
+  waitForSqliteOpen,
+} from "./sqlite-worker-broker-admission.js";
+import { createSqliteWorkerLifecycle } from "./sqlite-worker-broker-lifecycle.js";
+import {
+  settleSqliteWorkerJob,
+  dispatchSqliteWorkerJob,
+  failSqliteWorkerSlot,
 } from "./sqlite-worker-broker-reply.js";
 import type {
   Actor,
-  DispatchState,
+  CompletedSqliteWorkerOutcome,
+  EnqueueOptions,
   Job,
+  PreparedSqliteWorkerOpen,
   RequestBody,
   Slot,
+  SqliteWorkerReplyOwner,
   SqliteWorkerStoreOptions,
+  StoreClient,
+  SqliteWorkerClientBinding,
+  SqliteWorkerOpenCustody,
+  SqliteWorkerInputPreparation,
+  SqliteWorkerInputRetention,
 } from "./sqlite-worker-broker.types.js";
-import { createSqliteWorkerClient } from "./sqlite-worker-client.js";
+import {
+  createSqliteWorkerClient,
+  runSqliteWorkerClientOperation,
+} from "./sqlite-worker-client.js";
 import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
   SqliteWorkerError,
   type SqliteWorkerOperations,
-  type SqliteWorkerReply,
   type SqliteWorkerStore,
 } from "./sqlite-worker-contract.js";
-import { readDatabasePathIdentity } from "./sqlite-worker-identity.js";
+import { readSqliteDatabaseAdmissionDeadline } from "./sqlite-worker-database-admission-relay.js";
+import { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
+import type { SqliteWorkerAdmissionFactory } from "./sqlite-worker-operation-admission.js";
+import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
+import {
+  sqliteWorkerRequestBytes,
+  type SqliteWorkerStateContext,
+} from "./sqlite-worker-state-context.js";
+import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
+import { trackWorkerRequest, type WorkerRequestObservation } from "./worker-request-diagnostics.js";
 
-const MAX_WORKERS = 4;
 const MAX_STORES = 64;
-const MAX_REQUESTS = 128;
-const MAX_QUEUED_BYTES = 64 * 1024 * 1024;
-const runOutsideCaller = AsyncLocalStorage.snapshot();
+const MAX_QUEUED_COMMAND_BYTES = 64 * 1024 * 1024;
+export const SQLITE_WORKER_MAX_REQUESTS_PER_WORKER = 128;
+const SQLITE_WORKER_MAX_QUEUED_BYTES = 256 * 1024 * 1024;
+
+function captureSqliteWorkerRetirementReaders(
+  actor: Actor,
+): [() => Actor["closeReceipt"], () => boolean] {
+  return [() => actor.closeReceipt, () => actor.openDispatch.openRefused === true];
+}
 
 export class SqliteWorkerBroker {
+  private readonly explicitSqliteCloseReleasesNativeResources = captureSqliteWorkerClosePolicy();
+  private readonly maxWorkers = resolveSqliteBrokerWorkerCount();
+  private readonly waiters = new Map<Slot, Set<(error?: unknown) => void>>();
+  private readonly resuming = new Set<Slot>();
+  private readonly warnAdmission = createSqliteWorkerAdmissionWarning();
   private readonly actors = new Map<string, Actor>();
   private readonly slots = new Set<Slot>();
   private readonly clients = new Set<object>();
+  private readonly stores = new Map<object, StoreClient>();
+  private readonly operations = new Set<Promise<void>>();
+  private readonly lifecycle = createSqliteWorkerLifecycle({
+    explicitSqliteCloseReleasesNativeResources: this.explicitSqliteCloseReleasesNativeResources,
+    actors: this.actors,
+    slots: this.slots,
+    stores: this.stores,
+    enqueueClose: (actor, maintenanceScope) =>
+      this.enqueue(actor.slot, { type: "close", actor: actor.id }, 0, { maintenanceScope }),
+    fail: (slot, error) => this.fail(slot, error),
+  });
   private nextActor = 0;
   private nextRequest = 0;
-  private requests = 0;
+  private readonly requests = new WeakMap<Slot, number>();
   private bytes = 0;
-  private admissionBytes = 0;
-  private admissionTail: Promise<void> = Promise.resolve();
+  private readonly inputAdmission = new SqliteWorkerInputAdmission({
+    queuedBytes: () => this.bytes,
+    isClosing: () => this.draining !== undefined,
+    maxQueuedBytes: SQLITE_WORKER_MAX_QUEUED_BYTES,
+    maxQueuedInputBytes: MAX_QUEUED_COMMAND_BYTES,
+    maxMessageBytes: SQLITE_WORKER_MAX_MESSAGE_BYTES,
+    maxPendingOpens: MAX_STORES,
+  });
   private draining?: Promise<void>;
+
+  reserveInputPreparation(
+    inputBytes: number,
+    retention: SqliteWorkerInputRetention = "stream",
+  ): SqliteWorkerInputPreparation {
+    return this.inputAdmission.reserveInputPreparation(inputBytes, retention);
+  }
 
   open<Operations extends SqliteWorkerOperations>(
     options: SqliteWorkerStoreOptions,
+    stateContext?: SqliteWorkerStateContext,
+    assertCurrent?: () => void,
+    custody: SqliteWorkerOpenCustody = {},
   ): Promise<SqliteWorkerStore<Operations> | undefined> {
-    const basename = path.basename(options.databasePath);
-    if (
-      !options.databasePath ||
-      options.databasePath.startsWith("file:") ||
-      basename === ":memory:" ||
-      basename === INCOGNITO_AGENT_SQLITE_BASENAME
-    ) {
-      return Promise.reject(
-        new Error(
-          "SQLite worker stores require a file-backed filesystem path; in-memory and incognito databases are not supported",
-        ),
-      );
+    try {
+      validateSqliteWorkerDatabaseLocator(options.databasePath);
+    } catch (error) {
+      return Promise.reject(toErrorObject(error, "SQLite worker database locator is invalid"));
     }
     if (this.draining) {
       return Promise.reject(new SqliteWorkerError("SQLite worker host is closing", "closed"));
     }
-    if (this.clients.size >= MAX_STORES) {
-      return Promise.reject(
-        new SqliteWorkerError("SQLite worker store capacity reached", "overloaded"),
-      );
-    }
     const client = {};
-    this.clients.add(client);
-    let snapshot: {
-      moduleUrl: URL;
-      databasePath: string;
-      input: Buffer;
-      existingOnly: boolean;
-    };
+    let reserved: boolean;
+    let snapshot: PreparedSqliteWorkerOpen;
     try {
-      snapshot = {
-        moduleUrl: new URL(options.moduleUrl),
-        databasePath: path.resolve(options.databasePath),
-        input: serialize(options.input),
-        existingOnly: options.existingOnly === true,
-      };
+      reserved = reserveSqliteWorkerClient(this.clients, this.stores.values(), MAX_STORES, client);
+      snapshot = captureSqliteWorkerOpen(options, stateContext, assertCurrent, custody);
+      const generation = options.runtimeGeneration;
+      generation?.retain(this, async () => {
+        await this.inputAdmission.joinOpens();
+        return await this.lifecycle.settleGeneration(generation);
+      });
     } catch (error) {
       this.clients.delete(client);
       return Promise.reject(toErrorObject(error, "SQLite worker input could not be serialized"));
     }
-    const { input } = snapshot;
-    if (
-      input.byteLength > SQLITE_WORKER_MAX_MESSAGE_BYTES ||
-      this.bytes + this.admissionBytes + input.byteLength > MAX_QUEUED_BYTES
-    ) {
-      this.clients.delete(client);
-      return Promise.reject(
-        new SqliteWorkerError("SQLite worker open input capacity reached", "overloaded"),
-      );
-    }
-    const previous = this.admissionTail;
-    const released = createDeferredCore();
-    this.admissionTail = released.promise;
-    this.admissionBytes += input.byteLength;
-    // Opening can create the physical file. Publish its identity before admitting any alias.
-    return previous
-      .then(() => this.openAdmitted<Operations>(snapshot, client))
+    const reusable = reserved
+      ? findReusableSqliteWorkerClient(this.stores.values(), snapshot.databasePath)
+      : undefined;
+    let preparation: Awaited<ReturnType<typeof prepareSqliteWorkerDatabaseAdmission>> | undefined;
+    return this.inputAdmission
+      .open(
+        sqliteWorkerRequestBytes(snapshot.input, snapshot.stateContext, snapshot.preparation),
+        snapshot.databasePath,
+        async () => {
+          if (!reserved) {
+            await reclaimSqliteWorkerClient(
+              snapshot,
+              this.stores.values(),
+              () =>
+                reserveSqliteWorkerClient(this.clients, this.stores.values(), MAX_STORES, client),
+              () => this.draining !== undefined,
+            );
+          }
+          return this.openAdmitted<Operations>(snapshot, client, undefined, preparation);
+        },
+        snapshot.signal,
+        reusable ? () => this.openAdmitted<Operations>(snapshot, client, reusable) : undefined,
+        snapshot.carrierClass,
+        async () => {
+          preparation = await prepareSqliteWorkerDatabaseAdmission(snapshot);
+          return { readIdentities: new Map([[snapshot.databasePath, preparation.identity]]) };
+        },
+      )
       .catch((error: unknown) => {
         this.clients.delete(client);
         throw error;
-      })
-      .finally(() => {
-        this.admissionBytes -= input.byteLength;
-        released.resolve();
       });
   }
 
   private async openAdmitted<Operations extends SqliteWorkerOperations>(
-    options: {
-      moduleUrl: URL;
-      databasePath: string;
-      input: Buffer;
-      existingOnly: boolean;
-    },
+    options: PreparedSqliteWorkerOpen,
     client: object,
+    reusable?: StoreClient,
+    preparation?: Awaited<ReturnType<typeof prepareSqliteWorkerDatabaseAdmission>>,
   ): Promise<SqliteWorkerStore<Operations> | undefined> {
-    if (
-      options.moduleUrl.protocol !== "file:" ||
-      options.moduleUrl.search ||
-      options.moduleUrl.hash
-    ) {
-      throw new Error("SQLite worker backend must be a static local module URL");
+    const { maintenanceScope, cleanupAccess } = options;
+    const databaseIdentity = options.expectedIdentity
+      ? {
+          databasePath: options.databasePath,
+          key: options.expectedIdentity,
+          birthtime: options.expectedBirthtime,
+        }
+      : undefined;
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+    const { databasePath, inputHash, identity, key } = preparation?.identity.key.startsWith("file:")
+      ? preparation
+      : await prepareSqliteWorkerDatabaseAdmission(options);
+    options.assertCurrent?.();
+    if (reusable && this.actors.get(key) !== reusable.actor) {
+      return undefined;
     }
-    const databasePath = path.resolve(options.databasePath);
+    const stateAccess = await captureStateDatabaseAccess(
+      options.stateDatabasePath ?? identity.canonicalPath,
+    );
+    const assertStateAccess = await stateAccess.prepareAccess({
+      maintenanceScope: options.maintenanceScope,
+      schemaLease: options.cleanupAccess,
+    });
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
+    assertStateAccess();
     const input = options.input;
-    const inputHash = createHash("sha256").update(input).digest("hex");
-    const identity = await readDatabasePathIdentity(databasePath);
-    const { key, canonicalPath } = identity;
-    const admittedPaths = new Set([databasePath, canonicalPath]);
-    if (
-      [...this.actors.values()].some(
-        (entry) =>
-          entry.key !== key &&
-          [...admittedPaths].some((pathname) => entry.pathReferences.has(pathname)),
-      )
-    ) {
-      throw new Error(
-        "SQLite database pathname changed while its worker owner is active; close the existing store first",
-      );
-    }
+    const admittedPaths = captureSqliteWorkerAdmissionPaths(
+      databasePath,
+      identity,
+      this.actors.values(),
+    );
     if (options.existingOnly && !key.startsWith("file:")) {
       this.clients.delete(client);
       return undefined;
     }
-    const modulePath = await realpath(fileURLToPath(options.moduleUrl));
-    const moduleUrl = pathToFileURL(modulePath).href;
-    if (!/\.[cm]?[jt]s$/.test(modulePath) || !(await stat(modulePath)).isFile()) {
-      throw new Error("SQLite worker backend must identify a JavaScript or TypeScript file");
-    }
+    const { modulePath, moduleUrl } = await resolveSqliteWorkerModuleUrl(options.moduleUrl);
+    options.signal?.throwIfAborted();
+    options.assertCurrent?.();
     let actor = this.actors.get(key);
-    if (actor?.closing) {
-      await actor.closing;
+    if (reusable && (actor !== reusable.actor || reusable.sealed || !reusable.isAvailable())) {
+      return undefined;
+    }
+    if (actor?.slot.failed) {
+      await waitForSqliteOpen(this.lifecycle.retireActor(actor), options.signal);
       return this.openAdmitted(options, client);
     }
-    if (actor) {
-      if (actor.slot.failed) {
-        throw actor.slot.failed;
+    let resumeScheduledMaintenance: (() => void) | undefined;
+    if (actor?.retirementRequested || actor?.cleanupState === "pending") {
+      const pending = actor.retirementRequested ? actor.retirement : actor.closing;
+      if (pending) {
+        await waitForSqliteOpen(pending, options.signal);
+        return this.openAdmitted(options, client);
       }
-      if (actor.moduleUrl !== moduleUrl || actor.inputHash !== inputHash) {
-        throw new Error("SQLite database already belongs to another worker backend");
+      throw new SqliteWorkerError(
+        actor.retirementRequested
+          ? "SQLite actor retirement must finish before reopening"
+          : "SQLite worker cleanup is pending; retry close before reopening",
+        "closed",
+      );
+    }
+    if (actor) {
+      assertSqliteWorkerActorReusable(actor, moduleUrl, inputHash, options.stateContext);
+      if (options.onNativeLost) {
+        (actor.nativeLostObservers ??= new Set()).add(options.onNativeLost);
       }
       actor.references += 1;
+      resumeScheduledMaintenance = suspendSqliteWorkerScheduledMaintenance(actor, maintenanceScope);
     } else {
-      const slot = await this.acquireSlot();
+      const slot = await this.lifecycle.acquireSlot(
+        options,
+        { maxWorkers: this.maxWorkers, maxStores: MAX_STORES },
+        (replySlot) => this.createReplyOwner(replySlot),
+      );
+      try {
+        options.assertCurrent?.();
+        options.signal?.throwIfAborted();
+        if (this.actors.has(key)) {
+          throw new SqliteWorkerError(
+            "SQLite database owner was admitted while acquiring a worker; retry open",
+            "overloaded",
+          );
+        }
+      } catch (error) {
+        return this.lifecycle.rejectSlotAdmission(slot, error);
+      }
+      const nativeStopped = createDeferredCore();
       actor = {
+        ...(options.onNativeLost ? { nativeLostObservers: new Set([options.onNativeLost]) } : {}),
+        runtimeGeneration: options.runtimeGeneration,
+        nativeStopped: nativeStopped.promise,
+        markNativeStopped: nativeStopped.resolve,
         id: ++this.nextActor,
+        databaseEngine: options.databaseEngine,
         key,
-        // Native ownership pins its opening paths even after the first client closes.
+        identity,
         pathReferences: new Map([...admittedPaths].map((pathname) => [pathname, 1])),
         moduleUrl,
         inputHash,
         slot,
         references: 1,
         opened: Promise.resolve(),
-        openDispatch: { dispatched: false },
+        openDispatch: { custody: slot.custody.createRequest() },
         initialized: false,
+        backendClosed: false,
+        databasePath,
+        stateAccess,
+        stateContext: options.stateContext,
+        stateDatabasePath: options.stateDatabasePath,
       };
       this.actors.set(key, actor);
+      resumeScheduledMaintenance = suspendSqliteWorkerScheduledMaintenance(actor, maintenanceScope);
       slot.actors.add(actor);
       slot.pendingOpens -= 1;
       const opening = actor;
@@ -200,247 +308,254 @@ export class SqliteWorkerBroker {
         {
           type: "open",
           actor: actor.id,
+          databaseIdentity,
           moduleUrl,
           databasePath,
+          ...(options.createAdmission
+            ? { openAdmission: "input" as const }
+            : options.createOpenAdmission
+              ? { openAdmission: "identity" as const }
+              : {}),
           ...(options.existingOnly ? { existingIdentity: key } : {}),
           input,
-          ...(/\.[cm]?ts$/.test(modulePath)
+          ...(options.preparation ? { preparation: options.preparation } : {}),
+          ...(runtimeNeedsTypeScriptLoader(modulePath)
             ? { sourceLoaderUrl: import.meta.resolve("tsx/esm/api") }
             : {}),
         },
-        input.byteLength,
-        undefined,
-        opening.openDispatch,
+        sqliteWorkerRequestBytes(input, options.stateContext, options.preparation),
+        {
+          dispatchState: opening.openDispatch,
+          signal: options.signal,
+          assertCurrent: options.assertCurrent,
+          maintenanceScope: options.maintenanceScope,
+          cleanupAccess: options.cleanupAccess,
+          createAdmission: options.createAdmission ?? options.createOpenAdmission,
+        },
       ).then(async () => {
         opening.initialized = true;
-        const openedIdentity = await readDatabasePathIdentity(databasePath);
-        const physical = openedIdentity.key;
-        if (openedIdentity.canonicalPath !== canonicalPath) {
-          throw new Error("SQLite database canonical pathname changed during open");
-        }
-        if (!physical.startsWith("file:")) {
-          throw new Error("SQLite worker backend did not establish its database file");
-        }
-        const existing = this.actors.get(physical);
-        if (existing && existing !== opening) {
-          throw new Error(
-            "SQLite database identity collided with an existing worker owner during open",
-          );
-        }
-        if (key.startsWith("file:") && physical !== key) {
-          throw new Error("SQLite database file identity changed during open");
-        }
-        if (physical !== key) {
+        const physical = await resolveOpenedSqliteWorkerIdentity(
+          databasePath,
+          opening.createdIdentity ?? identity,
+          (id) => {
+            const existing = this.actors.get(id);
+            return existing !== undefined && existing !== opening;
+          },
+        );
+        opening.identity = opening.createdIdentity ?? physical;
+        if (physical.key !== key) {
           this.actors.delete(key);
-          opening.key = physical;
-          this.actors.set(physical, opening);
+          opening.key = physical.key;
+          this.actors.set(physical.key, opening);
         }
       });
     }
+    const owned = actor;
     try {
+      retainSqliteWorkerAdmissionCleanup(
+        owned,
+        options.retainCleanup,
+        this.lifecycle.closeActor.bind(this.lifecycle, owned, maintenanceScope),
+      );
+      if (options.onNativeStopped) {
+        const [readCloseReceipt, readOpenRefused] = captureSqliteWorkerRetirementReaders(owned);
+        options.onNativeStopped(owned.nativeStopped, readCloseReceipt, readOpenRefused);
+      }
       await actor.opened;
+      options.assertCurrent?.();
+      if (actor.retirementRequested) {
+        throw new SqliteWorkerError("SQLite actor retired during client admission", "closed");
+      }
       if (actor.slot.failed) {
         throw actor.slot.failed;
       }
     } catch (error) {
-      actor.references -= 1;
-      if (!actor.references) {
-        if (actor.initialized) {
-          let cleanupFailure: { error: unknown } | undefined;
-          try {
-            await this.closeActor(actor);
-          } catch (cleanupError) {
-            cleanupFailure = { error: cleanupError };
-          }
-          if (cleanupFailure) {
-            throw new AggregateError(
-              [error, cleanupFailure.error],
-              "SQLite worker admission and cleanup failed",
-              { cause: error },
-            );
-          }
-        } else {
-          if (actor.openDispatch.dispatched) {
-            // A throwing factory cannot prove that all partially opened native handles closed.
-            this.fail(actor.slot, error);
-            await actor.slot.exit;
-          }
-          this.forget(actor);
-          await this.retireEmpty(actor.slot);
-        }
-      }
-      throw error;
+      resumeScheduledMaintenance?.();
+      return this.lifecycle.rejectActorAdmission(actor, error, options.maintenanceScope);
     }
-    const owned = actor;
-    for (const pathname of admittedPaths) {
-      owned.pathReferences.set(pathname, (owned.pathReferences.get(pathname) ?? 0) + 1);
-    }
-    return createSqliteWorkerClient<Operations>({
-      dispatch: (payload, signal) =>
-        this.enqueue(
-          owned.slot,
-          { type: "execute", actor: owned.id, input: payload },
-          payload.byteLength,
-          signal,
-        ),
-      release: async () => {
-        owned.references -= 1;
-        try {
-          if (!owned.references) {
-            await this.closeActor(owned);
-          }
-        } finally {
-          this.clients.delete(client);
-          for (const pathname of admittedPaths) {
-            const references = owned.pathReferences.get(pathname) ?? 0;
-            if (references > 1) {
-              owned.pathReferences.set(pathname, references - 1);
-            } else {
-              owned.pathReferences.delete(pathname);
-            }
-          }
-        }
-      },
+    return this.bindClient<Operations>(owned, client, {
+      releasePaths: retainSqliteWorkerAdmissionPathReferences(owned, admittedPaths),
+      databaseIdentity,
+      maintenanceScope,
+      cleanupAccess,
+      resumeScheduledMaintenance,
+      retireIdle: options.retireIdle,
     });
   }
 
-  private async acquireSlot(): Promise<Slot> {
-    const available = [...this.slots].filter((slot) => !slot.failed && !slot.retiring);
-    if (this.slots.size >= MAX_WORKERS) {
-      if (!available.length) {
-        await Promise.race([...this.slots].map((slot) => slot.exit));
-        return this.acquireSlot();
-      }
-      if (process.versions.bun) {
-        throw new SqliteWorkerError(
-          "Bun SQLite workers support at most four distinct open databases; close a store or use Node",
-          "overloaded",
-        );
-      }
-      const selected = available.reduce((left, right) =>
-        left.actors.size <= right.actors.size ? left : right,
-      );
-      selected.pendingOpens += 1;
-      return selected;
-    }
-    if (process.versions.bun && process.platform === "darwin") {
-      ensureSqliteLibrarySelected();
-    }
-    const url = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sqliteStore);
-    const worker = runOutsideCaller(
-      () =>
-        new Worker(url, {
-          execArgv: url.pathname.endsWith(".ts")
-            ? ["--import", import.meta.resolve("tsx/esm")]
-            : [],
-        }),
+  private bindClient<Operations extends SqliteWorkerOperations>(
+    owned: Actor,
+    client: object,
+    binding: SqliteWorkerClientBinding,
+  ): SqliteWorkerStore<Operations> {
+    const releaseClient = this.lifecycle.bindClientRelease({
+      actor: owned,
+      client,
+      clientReservations: this.clients,
+      releasePaths: binding.releasePaths,
+      maintenanceScope: binding.maintenanceScope,
+      resumeScheduledMaintenance: binding.resumeScheduledMaintenance,
+      readDraining: () => this.draining,
+    });
+    const { store, client: storeClient } = createSqliteWorkerClient<Operations>({
+      actor: owned,
+      isDraining: () => this.draining !== undefined,
+      isAvailable: () => !owned.slot.failed && !owned.cleanupState && !owned.retirementRequested,
+      retireIdle: binding.retireIdle,
+      databaseIdentity: binding.databaseIdentity,
+      cleanupAccess: binding.cleanupAccess,
+      dispatch: (request, bytes, options) => this.enqueue(owned.slot, request, bytes, options),
+      release: (reclaiming): Promise<void> => releaseClient(store, reclaiming),
+    });
+    this.stores.set(store, storeClient);
+    return store;
+  }
+
+  runOperation<Operations extends SqliteWorkerOperations, T>(
+    store: SqliteWorkerStore<Operations>,
+    operation: (scope: Pick<SqliteWorkerStore<Operations>, "execute">) => T | Promise<T>,
+    stateContext?: SqliteWorkerStateContext,
+    assertCurrent?: (commandType: PropertyKey) => void,
+    createAdmission?: SqliteWorkerAdmissionFactory,
+  ): Promise<T> {
+    return runSqliteWorkerClientOperation(
+      this.draining ? undefined : this.stores.get(store),
+      operation,
+      stateContext,
+      (pending) => {
+        this.operations.add(pending);
+        return () => this.operations.delete(pending);
+      },
+      assertCurrent,
+      createAdmission,
     );
-    const exited = createDeferredCore();
-    const slot: Slot = {
-      worker,
-      actors: new Set(),
-      queue: [],
-      exit: exited.promise,
-      pendingOpens: 1,
+  }
+
+  isAvailable(store: object): boolean {
+    return this.stores.get(store)?.isAvailable() ?? false;
+  }
+
+  retireActor(identity: object): Promise<void> {
+    return this.lifecycle.retireActor(identity);
+  }
+
+  getActorIdentity(
+    store: object,
+  ): Readonly<Pick<Actor, "key" | "databasePath" | "identity" | "createdIdentity">> {
+    const client = this.stores.get(store);
+    if (!client || client.sealed || !client.actor.stateContext) {
+      throw new SqliteWorkerError("SQLite shared actor binding is unavailable", "closed");
+    }
+    return client.actor;
+  }
+
+  hasUnclaimedSharedStateCleanup(databasePath: string): boolean {
+    return findUnclaimedSharedStateActors(this.actors.values(), databasePath).length > 0;
+  }
+
+  async closeUnclaimedSharedState(databasePath: string): Promise<void> {
+    await this.inputAdmission.joinOpens();
+    await closeUnclaimedSharedStateActors(this.actors.values(), databasePath, (actor) =>
+      this.lifecycle.closeActor(actor),
+    );
+  }
+
+  private createReplyOwner(slot: Slot): SqliteWorkerReplyOwner {
+    return {
+      fail: (reason, currentError, openOutcome, completed) =>
+        this.fail(slot, reason, currentError, openOutcome, completed),
+      finish: (job, error, value, settlement) => this.finish(slot, job, error, value, settlement),
+      dispatch: () => this.dispatch(slot),
     };
-    this.slots.add(slot);
-    worker.on("message", (reply: SqliteWorkerReply) => {
-      const job = slot.current;
-      if (!job || reply.id !== job.request.id) {
-        this.fail(slot, new Error("SQLite worker returned an unexpected response"));
-        return;
-      }
-      if (!reply.ok) {
-        const error = Object.assign(new Error(reply.error.message), {
-          name: reply.error.name,
-          ...(reply.error.code === undefined ? {} : { code: reply.error.code }),
-        });
-        if (job.request.type !== "execute" || reply.retire) {
-          this.fail(slot, error, job.request.type !== "execute" ? error : undefined);
-          return;
-        }
-        slot.current = undefined;
-        this.finish(job, error);
-        this.dispatch(slot);
-        return;
-      }
-      let value: unknown;
-      try {
-        const result = decodeSqliteWorkerReplyValue(job, reply);
-        if (result.type === "continue") {
-          // Continuations retain the current job and its reserved transport credits through drain.
-          slot.worker.postMessage(result.request, []);
-          return;
-        }
-        value = result.value;
-      } catch (error) {
-        this.fail(slot, error);
-        return;
-      }
-      slot.current = undefined;
-      this.finish(job, undefined, value);
-      this.dispatch(slot);
-    });
-    worker.on("error", (error) => this.fail(slot, error));
-    worker.on("messageerror", (error) => this.fail(slot, error));
-    worker.once("exit", (code) => {
-      this.fail(slot, new Error(`SQLite worker exited with code ${code}`));
-      this.slots.delete(slot);
-      exited.resolve();
-    });
-    worker.unref();
-    return slot;
   }
 
   private enqueue(
     slot: Slot,
     body: RequestBody,
     bytes: number,
-    signal?: AbortSignal,
-    dispatchState?: DispatchState,
+    options: EnqueueOptions,
+    admitted = false,
+    observation = trackWorkerRequest("sqlite_writer", options.requestClass ?? body.type),
   ): Promise<unknown> {
-    if (this.draining && body.type !== "close") {
-      return Promise.reject(new SqliteWorkerError("SQLite worker host is closing", "closed"));
+    const {
+      signal,
+      dispatchState,
+      scope,
+      assertCurrent,
+      createAdmission,
+      maintenanceScope,
+      cleanupAccess,
+    } = options;
+    const reject = (error: Error) => {
+      observation.completed();
+      return Promise.reject(error);
+    };
+    if (this.draining && body.type !== "close" && !scope?.active) {
+      return reject(new SqliteWorkerError("SQLite worker host is closing", "closed"));
     }
     if (slot.failed) {
-      return Promise.reject(slot.failed);
+      return reject(slot.failed);
     }
-    const activeInput = body.type === "execute" && bytes > MAX_QUEUED_BYTES;
+    const activeInput = body.type === "execute" && bytes > MAX_QUEUED_COMMAND_BYTES;
     const reservedBytes = activeInput ? SQLITE_WORKER_MAX_MESSAGE_BYTES : bytes;
     if (
       body.type !== "close" &&
       ((body.type !== "execute" && bytes > SQLITE_WORKER_MAX_MESSAGE_BYTES) ||
         (activeInput && (slot.current || slot.queue.length > 0 || slot.pendingOpens > 0)) ||
-        this.requests >= MAX_REQUESTS ||
-        this.bytes + this.admissionBytes + reservedBytes > MAX_QUEUED_BYTES)
+        this.bytes + this.inputAdmission.retainedBytes + reservedBytes >
+          SQLITE_WORKER_MAX_QUEUED_BYTES)
     ) {
-      return Promise.reject(
-        new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"),
-      );
+      return reject(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
+    }
+    if (
+      body.type !== "close" &&
+      ((this.requests.get(slot) ?? 0) >= SQLITE_WORKER_MAX_REQUESTS_PER_WORKER ||
+        (!admitted && this.waiters.has(slot)))
+    ) {
+      if (activeInput || this.draining) {
+        return reject(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
+      }
+      return this.waitForCapacity(slot, body, bytes, options, observation);
     }
     const result = createDeferredCore<unknown>();
     const job: Job = {
+      custody: dispatchState?.custody ?? slot.custody.createRequest(),
+      observation,
+      signal,
+      maintenanceScope,
+      cleanupAccess,
+      createAdmission,
+      assertCurrent,
       dispatchState,
-      request: { ...body, id: ++this.nextRequest },
+      request: {
+        ...body,
+        id: ++this.nextRequest,
+        databaseAdmissionDeadlineAtMs: readSqliteDatabaseAdmissionDeadline(),
+      },
       bytes: reservedBytes,
+      result: result.promise,
       resolve: result.resolve,
       reject: result.reject,
       detach: () => signal?.removeEventListener("abort", abort),
     };
     const abort = () => {
+      job.custody.cancel();
       const index = slot.queue.indexOf(job);
       if (index >= 0) {
         slot.queue.splice(index, 1);
-        this.finish(job, signal?.reason ?? new Error("SQLite worker operation canceled"));
+        void this.finish(
+          slot,
+          job,
+          signal?.reason ?? new Error("SQLite worker operation canceled"),
+        );
       }
-      // Once dispatched, retain the Promise until the database outcome is known.
     };
-    this.requests += 1;
+    this.requests.set(slot, (this.requests.get(slot) ?? 0) + 1);
     this.bytes += reservedBytes;
     if (activeInput) {
-      // A complete oversized value is active-operation memory, never retained in the bounded queue.
+      signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) {
-        this.finish(job, signal.reason ?? new Error("SQLite worker operation canceled"));
+        void this.finish(slot, job, signal.reason ?? new Error("SQLite worker operation canceled"));
       } else {
         this.dispatchJob(slot, job);
       }
@@ -453,6 +568,56 @@ export class SqliteWorkerBroker {
     }
     this.dispatch(slot);
     return result.promise;
+  }
+
+  private waitForCapacity(
+    slot: Slot,
+    body: RequestBody,
+    bytes: number,
+    options: EnqueueOptions,
+    observation: WorkerRequestObservation,
+  ): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const started = Date.now();
+      const signal = options.signal;
+      const waiters = this.waiters.get(slot) ?? new Set<(error?: unknown) => void>();
+      const resume = (error?: unknown) => {
+        if (!waiters.delete(resume)) {
+          return;
+        }
+        if (!waiters.size) {
+          this.waiters.delete(slot);
+        }
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        releaseInput();
+        let failure = error;
+        if (failure === undefined && Date.now() - started >= ADMISSION_TIMEOUT_MS) {
+          this.warnAdmission(this.waiters.get(slot)?.size ?? 0, Date.now() - started);
+          failure = new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
+        }
+        if (failure !== undefined) {
+          observation.completed();
+          reject(toErrorObject(failure, "SQLite worker admission failed"));
+        } else {
+          resolve(this.enqueue(slot, body, bytes, options, true, observation));
+        }
+      };
+      const abort = () => resume(signal?.reason ?? new Error("SQLite worker operation canceled"));
+      const timer = setTimeout(() => {
+        this.warnAdmission(this.waiters.get(slot)?.size ?? 0, Date.now() - started);
+        resume(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
+      }, ADMISSION_TIMEOUT_MS);
+      const releaseInput = this.inputAdmission.retain(bytes);
+      waiters.add(resume);
+      this.waiters.set(slot, waiters);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) {
+        abort();
+      } else if (waiters.size >= SQLITE_WORKER_MAX_REQUESTS_PER_WORKER) {
+        this.warnAdmission(waiters.size, 0);
+      }
+    });
   }
 
   private dispatch(slot: Slot): void {
@@ -468,127 +633,96 @@ export class SqliteWorkerBroker {
   }
 
   private dispatchJob(slot: Slot, job: Job): void {
+    job.custody.activate();
     slot.current = job;
-    job.detach();
     slot.worker.ref();
-    try {
-      slot.worker.postMessage(prepareSqliteWorkerRequest(job), []);
-      if (job.dispatchState) {
-        job.dispatchState.dispatched = true;
+    job.observation.started(slot.worker.threadId, slot.worker.performance);
+    void dispatchSqliteWorkerJob(slot, job, (error, retire) => {
+      if (slot.current !== job) {
+        return;
       }
-    } catch (error) {
-      slot.current = undefined;
-      this.finish(job, error);
-      this.dispatch(slot);
-    }
-  }
-
-  private finish(job: Job, error?: unknown, value?: unknown): void {
-    job.inputTransfer?.producer.cancel();
-    job.inputTransfer = undefined;
-    job.transfer = undefined;
-    job.detach();
-    this.requests -= 1;
-    this.bytes -= job.bytes;
-    if (error !== undefined) {
-      job.reject(error);
-    } else {
-      job.resolve(value);
-    }
-  }
-
-  private fail(slot: Slot, reason: unknown, currentError?: Error): void {
-    if (slot.failed) {
-      return;
-    }
-    const error = toErrorObject(reason, "SQLite worker failed");
-    slot.failed = new SqliteWorkerError(error.message, "unavailable");
-    const current = slot.current;
-    slot.current = undefined;
-    if (current) {
-      current.inputTransfer?.producer.cancel();
-      current.inputTransfer = undefined;
-      current.transfer = undefined;
-    }
-    const queued = slot.queue.splice(0);
-    // Join native exit before releasing any operation that might have touched SQLite.
-    void this.retire(slot).then(() => {
-      if (current) {
-        this.finish(
-          current,
-          currentError ??
-            new SqliteWorkerError(
-              `SQLite worker stopped before its result was received: ${error.message}`,
-              current.request.type === "execute" ? "outcome-unknown" : "unavailable",
-            ),
-        );
-      }
-      for (const job of queued) {
-        this.finish(job, slot.failed);
-      }
-    });
-  }
-
-  private closeActor(actor: Actor): Promise<void> {
-    if (actor.closing) {
-      return actor.closing;
-    }
-    actor.closing = (async () => {
-      try {
-        await this.enqueue(actor.slot, { type: "close", actor: actor.id }, 0);
-      } catch (error) {
-        this.fail(actor.slot, error instanceof Error ? error : new Error(String(error)));
-        await actor.slot.exit;
-        throw error;
-      } finally {
-        if (process.versions.bun) {
-          // Bun retains native statements after close; keep pathname ownership until VM exit.
-          await this.retire(actor.slot);
+      if (retire) {
+        this.fail(slot, error, toErrorObject(error, "SQLite worker transfer failed"));
+      } else {
+        const pending = this.finish(slot, job, error);
+        const release = () => {
+          if (slot.current === job) {
+            slot.current = undefined;
+          }
+          this.dispatch(slot);
+        };
+        if (pending) {
+          void pending.then(release, (failure: unknown) => this.fail(slot, failure));
+        } else {
+          release();
         }
-        this.forget(actor);
-        await this.retireEmpty(actor.slot);
       }
-    })();
-    return actor.closing;
-  }
-
-  private forget(actor: Actor): void {
-    if (this.actors.get(actor.key) === actor) {
-      this.actors.delete(actor.key);
-    }
-    actor.slot.actors.delete(actor);
-  }
-
-  private async retireEmpty(slot: Slot): Promise<void> {
-    if (!slot.actors.size && !slot.pendingOpens) {
-      await this.retire(slot);
-    }
-  }
-
-  private retire(slot: Slot): Promise<void> {
-    slot.retiring ??= (async () => {
-      await slot.worker.terminate();
-      await slot.exit;
-    })();
-    return slot.retiring;
-  }
-
-  close(): Promise<void> {
-    this.draining ??= (async () => {
-      await this.admissionTail;
-      const results = await Promise.allSettled(
-        [...this.actors.values()].map((actor) => this.closeActor(actor)),
-      );
-      const errors = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (errors.length) {
-        throw new AggregateError(errors, "SQLite worker host cleanup failed");
-      }
-    })().finally(() => {
-      this.clients.clear();
-      this.draining = undefined;
     });
+  }
+
+  private finish(
+    slot: Slot,
+    job: Job,
+    error?: unknown,
+    value?: unknown,
+    settlement?: SqliteWorkerOperationSettlement,
+  ): void | Promise<void> {
+    if (job.finishing) {
+      const settled = () => {};
+      return job.result.then(settled, settled);
+    }
+    job.finishing = true;
+    return settleSqliteWorkerJob(job, error, value, settlement, () => {
+      job.observation.completed();
+      this.requests.set(slot, (this.requests.get(slot) ?? 0) - 1);
+      this.bytes -= job.bytes;
+      if (!this.resuming.has(slot)) {
+        this.resuming.add(slot);
+        while ((this.requests.get(slot) ?? 0) < SQLITE_WORKER_MAX_REQUESTS_PER_WORKER) {
+          const resume = this.waiters.get(slot)?.values().next().value;
+          if (!resume) {
+            break;
+          }
+          resume();
+        }
+        this.resuming.delete(slot);
+      }
+    });
+  }
+
+  private fail(
+    slot: Slot,
+    reason: unknown,
+    currentError?: Error,
+    openOutcome?: "refused-before-agent-open",
+    completed?: CompletedSqliteWorkerOutcome,
+  ): void {
+    failSqliteWorkerSlot(slot, reason, {
+      currentError,
+      openOutcome,
+      completed,
+      waiters: this.waiters.get(slot),
+      retire: () => this.lifecycle.retireFailedSlot(slot),
+      finish: (job, failure, value, settlement) =>
+        this.finish(slot, job, failure, value, settlement),
+    });
+  }
+
+  close(beforeSharedStateClose?: () => Promise<void>): Promise<void> {
+    if (beforeSharedStateClose) {
+      this.lifecycle.sealClients(this.waiters.values(), true);
+      return beforeSharedStateClose().then(() => this.close());
+    }
+    this.draining ??= this.lifecycle
+      .closeHost({
+        inputAdmission: this.inputAdmission,
+        operations: this.operations,
+        waiters: this.waiters.values(),
+      })
+      .then(() => this.clients.clear())
+      .finally(() => {
+        this.draining = undefined;
+      });
     return this.draining;
   }
 }

@@ -1,4 +1,3 @@
-// Vitest production spawn boundary config owns one module-mocking suite in a dedicated worker.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 
@@ -13,6 +12,7 @@ export function createAgentsSpawnProductionBoundaryVitestConfig(
     isolate: true,
     name: owner.name,
     passWithNoTests: true,
+    pool: "forks",
     useNonIsolatedRunner: false,
   });
 }

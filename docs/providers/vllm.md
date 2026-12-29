@@ -6,15 +6,14 @@ read_when:
 title: "vLLM"
 ---
 
-vLLM serves open-source (and some custom) models through an **OpenAI-compatible** HTTP API. OpenClaw connects using the `openai-completions` API and can **auto-discover** models when you opt in with `VLLM_API_KEY`.
+vLLM serves open-source models through an **OpenAI-compatible** HTTP API. OpenClaw can **auto-discover** the models your server offers.
 
-| Property         | Value                                      |
-| ---------------- | ------------------------------------------ |
-| Provider ID      | `vllm`                                     |
-| API              | `openai-completions` (OpenAI-compatible)   |
-| Auth             | `VLLM_API_KEY` environment variable        |
-| Default base URL | `http://127.0.0.1:8000/v1`                 |
-| Streaming usage  | Supported (`stream_options.include_usage`) |
+| Property         | Value                                    |
+| ---------------- | ---------------------------------------- |
+| Provider ID      | `vllm`                                   |
+| API              | `openai-completions` (OpenAI-compatible) |
+| Auth             | `VLLM_API_KEY` environment variable      |
+| Default base URL | `http://127.0.0.1:8000/v1`               |
 
 ## Getting started
 
@@ -26,11 +25,7 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
     vllm serve <model-id>
     ```
 
-    See the [vLLM online serving docs](https://docs.vllm.ai/en/latest/serving/online_serving/) for flags. vLLM commonly runs on:
-
-    ```text
-    http://127.0.0.1:8000/v1
-    ```
+    See the [vLLM online serving docs](https://docs.vllm.ai/en/latest/serving/online_serving/) for flags. The default base URL is `http://127.0.0.1:8000/v1`.
 
   </Step>
   <Step title="Set the API key environment variable">
@@ -55,15 +50,15 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
     ```
 
   </Step>
-  <Step title="Verify the model is available">
+  <Step title="Check available models">
     ```bash
-    openclaw models list --provider vllm
+    openclaw models list --refresh --provider vllm
     ```
   </Step>
 </Steps>
 
 <Tip>
-For non-interactive setup (CI, scripting), pass the base URL, key, and model directly:
+For non-interactive setup, pass the base URL, key, and model directly:
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health \
@@ -78,15 +73,33 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 
 ## Model discovery (implicit provider)
 
-When `VLLM_API_KEY` is set (or an auth profile exists) and `models.providers.vllm` is **not** defined, OpenClaw queries `GET http://127.0.0.1:8000/v1/models` and converts the returned IDs into model entries.
+When `VLLM_API_KEY` is set (or an auth profile exists) and `models.providers.vllm` is **not** defined, OpenClaw lists the models from `http://127.0.0.1:8000/v1/models`.
 
-<Note>
-If you set `models.providers.vllm` explicitly, OpenClaw uses only your declared models. Add `"vllm/*": {}` to `agents.defaults.models` to make OpenClaw also query that configured provider's `/models` endpoint and include all advertised vLLM models.
-</Note>
+If you define `models.providers.vllm`, OpenClaw uses only the models you declare. Add `"vllm/*": {}` to `agents.defaults.models` to also include every model that server advertises:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "vllm/*": {},
+      },
+    },
+  },
+}
+```
+
+OpenClaw marks a discovered model as reasoning when it recognizes the ID, for example `deepseek-ai/DeepSeek-V4-Flash` or `Qwen/Qwen3-32B`. Other IDs, including renamed aliases like `yk_deepseek_v4`, start with `reasoning: false`, which disables thinking. To enable it, set `reasoning: true` in `models.providers.vllm.models`.
+
+### Serving context limits
+
+OpenClaw reads the server's `max_model_len` during discovery and never exceeds it, even when you set a larger `contextWindow` or `contextTokens`. Smaller configured limits still apply. A manual provider configuration without `"vllm/*"` does not check the server.
+
+After you change vLLM's serving limit, run `openclaw models list --refresh --provider vllm`. New turns then use the new limit.
 
 ## Explicit configuration
 
-Configure explicitly when vLLM runs on a different host or port, you want to pin `contextWindow`/`maxTokens`, your server requires a real API key, or you connect to a trusted loopback, LAN, or Tailscale endpoint:
+Configure the provider explicitly when vLLM runs on a different host or port, needs a real API key, or when you want to set `contextWindow` or `maxTokens`:
 
 ```json5
 {
@@ -96,7 +109,7 @@ Configure explicitly when vLLM runs on a different host or port, you want to pin
         baseUrl: "http://127.0.0.1:8000/v1",
         apiKey: "${VLLM_API_KEY}",
         api: "openai-completions",
-        timeoutSeconds: 300, // Optional: extend request timeout for slow local models
+        timeoutSeconds: 600, // Optional: allow ten minutes for cold starts
         models: [
           {
             id: "your-model-id",
@@ -114,39 +127,101 @@ Configure explicitly when vLLM runs on a different host or port, you want to pin
 }
 ```
 
-To keep the provider dynamic without listing every model, add a wildcard to the visible model catalog:
+## Advanced configuration
+
+### Realtime Talk with vLLM-Omni
+
+Use a named Talk provider entry for a vLLM-Omni Realtime duplex endpoint. You
+choose the entry name (here `haru`). This is separate from the vLLM chat provider.
 
 ```json5
 {
-  agents: {
-    defaults: {
-      models: {
-        "vllm/*": {},
+  talk: {
+    realtime: {
+      provider: "haru", // Change to "openai" to switch providers.
+      transport: "gateway-relay",
+      providers: {
+        openai: { model: "gpt-realtime-2.1" },
+        haru: {
+          protocol: "vllm-omni-duplex",
+          model: "higurashi-ai/Haru-4B",
+          baseUrl: "ws://localhost:8000/v1/realtime",
+          turnDetection: "none",
+          audio: {
+            input: { encoding: "pcm_f32le", primeSilenceSamples: 3200 },
+          },
+        },
       },
     },
   },
 }
 ```
 
-## Advanced configuration
+Set the model on each provider entry, because a top-level `talk.realtime.model`
+overrides them all. `baseUrl` is the full WebSocket endpoint. If the server
+requires a bearer token, set `providers.haru.apiKey`; OpenClaw does not reuse your
+OpenAI credentials.
+
+| Setting under the provider entry  | Supported values                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------------------- |
+| `protocol`                        | `vllm-omni-duplex`                                                                  |
+| `turnDetection`                   | `none` (default) for model-managed turns, or `server-vad` for servers supporting it |
+| `audio.input.encoding`            | `pcm16` (default) or `pcm_f32le`                                                    |
+| `audio.input.sampleRateHz`        | 8,000–48,000 Hz; default 24,000                                                     |
+| `audio.input.primeSilenceSamples` | Startup silence at the input sample rate; default 0                                 |
+| `audio.input.frameSamples`        | Fixed input chunk size, only if your server requires it; 1 sample to 1 second       |
+| `audio.output.encoding`           | `pcm16` (default) or `g711_ulaw`                                                    |
+| `audio.output.sampleRateHz`       | 8,000–48,000 Hz for PCM16 (default 24,000); 8,000 Hz for μ-law                      |
+
+If you set both, `primeSilenceSamples` must be a multiple of `frameSamples`.
+
+This supports direct spoken conversation only, not agent tools or agent consults.
+
+### Prioritize interactive requests
+
+When interactive and background work share one vLLM engine, enable native
+priority scheduling on the server:
+
+```bash
+vllm serve <model-id> --scheduling-policy priority
+```
+
+Then opt in for that model in OpenClaw:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "vllm/your-model-id": { params: { priorityScheduling: true } },
+      },
+    },
+  },
+}
+```
+
+`priorityScheduling` is off by default. Set it on each `vllm/*` model that should
+use it; agent-specific model params can override it. Fallback models do not
+inherit it.
+
+| Request                                        | Native `priority` |
+| ---------------------------------------------- | ----------------: |
+| Interactive user turn or manual `/compact`     |            `-100` |
+| Delegated or unclassified work                 |               `0` |
+| Cron, heartbeat, memory, or helper completions |             `100` |
+
+Lower numbers run first when the server is busy. When enabled, these values
+replace any `extraBody.priority` or `extra_body.priority` you set. See the
+[vLLM scheduler reference](https://docs.vllm.ai/en/stable/api/vllm/config/scheduler/).
+
+vLLM rejects nonzero priorities without priority scheduling. Before you switch the
+server back to its default scheduler, turn off `priorityScheduling` and remove any
+nonzero priority overrides.
 
 <AccordionGroup>
-  <Accordion title="Proxy-style behavior">
-    vLLM is treated as a proxy-style OpenAI-compatible `/v1` backend, not a native OpenAI endpoint:
-
-    | Behavior                                | Applied?                         |
-    | --------------------------------------- | -------------------------------- |
-    | Native OpenAI request shaping           | No                               |
-    | `service_tier`                          | Not sent                         |
-    | Responses `store`                       | Not sent                         |
-    | Prompt-cache hints                      | Not sent                         |
-    | OpenAI reasoning-compat payload shaping | Not applied                      |
-    | Hidden OpenClaw attribution headers     | Not injected on custom base URLs |
-
-  </Accordion>
 
   <Accordion title="Qwen thinking controls">
-    For Qwen models, set `compat.thinkingFormat: "qwen-chat-template"` on the model row when the server expects Qwen chat-template kwargs. These models expose a binary `/think` profile (`off`, `on`) because Qwen chat-template thinking is an on/off flag, not an OpenAI-style effort ladder.
+    For Qwen models, set `compat.thinkingFormat: "qwen-chat-template"` on the model entry. `/think` then offers `off` (default) and `on`.
 
     ```json5
     {
@@ -167,23 +242,26 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
     }
     ```
 
-    OpenClaw maps `/think off` to:
+    | Key under `compat`          | Use                                                                                                           |
+    | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
+    | `thinkingFormat`            | `"qwen-chat-template"` sends `chat_template_kwargs.enable_thinking`; `"qwen"` sends a top-level `enable_thinking`, as DashScope expects |
+    | `supportedReasoningEfforts` | Effort levels your template accepts, for example `["low", "medium", "xhigh"]`. `/think` then offers them plus `off` |
+    | `reasoningEffortMap`        | Maps OpenClaw levels to your template's own names, for example `{ low: "LOW", high: "HIGH" }`. Names are case-sensitive |
+    | `supportsReasoningEffort`   | `false` keeps thinking as on or off only                                                                      |
 
-    ```json
-    {
-      "chat_template_kwargs": {
-        "enable_thinking": false,
-        "preserve_thinking": true
-      }
-    }
-    ```
+    `params.extra_body` on the model overrides these request values.
 
-    Non-`off` thinking levels send `enable_thinking: true`. If your endpoint expects DashScope-style top-level flags instead, use `compat.thinkingFormat: "qwen"` to send `enable_thinking` at the request root.
+  </Accordion>
+
+  <Accordion title="DeepSeek V4 thinking controls">
+    For model IDs containing `deepseek-v4` or `deepseek_v4`, set `reasoning: true` on the model entry. `/think` then controls the DeepSeek chat template. The template accepts `low`, `medium`, `high`, `max`, or an integer from 1 to 100. To send an integer, map a level to it, for example `thinkingLevelMap: { medium: "50" }`.
+
+    Your own `chat_template_kwargs` and `params.extra_body` take precedence, as does an explicit Qwen `thinkingFormat`.
 
   </Accordion>
 
   <Accordion title="Nemotron 3 thinking controls">
-    For `vllm/nemotron-3-*` models with thinking off, the bundled plugin sends:
+    For Nemotron 3 models (including served-name aliases such as `vllm/yk_nemotron-3-super`) with thinking off, the bundled plugin sends:
 
     ```json
     {
@@ -218,9 +296,7 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
   </Accordion>
 
   <Accordion title="Qwen tool calls appear as text">
-    First confirm vLLM was started with the right tool-call parser and chat template for the model. vLLM documents `hermes` for Qwen2.5 models and `qwen3_xml` for Qwen3-Coder models.
-
-    Symptoms: skills/tools never run, the assistant prints raw JSON/XML such as `{"name":"read","arguments":...}`, or vLLM returns an empty `tool_calls` array when OpenClaw sends `tool_choice: "auto"`.
+    The assistant prints raw JSON or XML such as `{"name":"read","arguments":...}`, or tools never run. First confirm that vLLM was started with the right tool-call parser and chat template for the model. vLLM documents `hermes` for Qwen2.5 models and `qwen3_xml` for Qwen3-Coder models.
 
     Some Qwen/vLLM combinations return structured tool calls only when the request uses `tool_choice: "required"`. Force it per model with `params.extra_body`:
 
@@ -248,46 +324,17 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
     openclaw config set agents.defaults.models '{"vllm/Qwen-Qwen2.5-Coder-32B-Instruct":{"params":{"extra_body":{"tool_choice":"required"}}}}' --strict-json --merge
     ```
 
-    This is an opt-in workaround: it forces every turn with tools to make a tool call, so use it only for a dedicated model entry where that is acceptable. Do not set it as a global default for all vLLM models, and do not pair it with a proxy that converts arbitrary assistant text into executable tool calls.
+    This forces a tool call on every turn that has tools, so use it only on a dedicated model entry. Do not apply it to all vLLM models, and do not combine it with a proxy that converts assistant text into executable tool calls.
 
   </Accordion>
 
-  <Accordion title="Custom base URL">
-    If your vLLM server runs on a non-default host or port, set `baseUrl` in the explicit provider config:
-
-    ```json5
-    {
-      models: {
-        providers: {
-          vllm: {
-            baseUrl: "http://192.168.1.50:9000/v1",
-            apiKey: "${VLLM_API_KEY}",
-            api: "openai-completions",
-            timeoutSeconds: 300,
-            models: [
-              {
-                id: "my-custom-model",
-                name: "Remote vLLM Model",
-                reasoning: false,
-                input: ["text"],
-                contextWindow: 64000,
-                maxTokens: 4096,
-              },
-            ],
-          },
-        },
-      },
-    }
-    ```
-
-  </Accordion>
 </AccordionGroup>
 
 ## Troubleshooting
 
 <AccordionGroup>
   <Accordion title="Slow first response or remote server timeout">
-    For large local models, remote LAN hosts, or tailnet links, set a provider-scoped request timeout:
+    For large local models or remote hosts, set a request timeout on the provider:
 
     ```json5
     {
@@ -297,7 +344,7 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
             baseUrl: "http://192.168.1.50:8000/v1",
             apiKey: "${VLLM_API_KEY}",
             api: "openai-completions",
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [{ id: "your-model-id", name: "Local vLLM Model" }],
           },
         },
@@ -305,7 +352,7 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
     }
     ```
 
-    `timeoutSeconds` applies to vLLM model HTTP requests only: connection setup, response headers, body streaming, and the total guarded-fetch abort. It also raises the LLM idle/stream watchdog ceiling above the implicit ~120s default for this provider. Prefer this over increasing `agents.defaults.timeoutSeconds`, which controls the whole agent run.
+    `timeoutSeconds: 600` allows ten minutes each for connecting, the first event, and gaps between chunks, not for the total duration. The default is 300 seconds for the first event. The gap limit is also 300 seconds, except on loopback, private LAN, tailnet, and `.local` endpoints, which have none. Set `remote: true` on the provider to use the timing for hosted endpoints instead. A lower agent or run timeout still applies.
 
   </Accordion>
 
@@ -316,16 +363,14 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
     curl http://127.0.0.1:8000/v1/models
     ```
 
-    If you see a connection error, verify the host, port, and that vLLM started in OpenAI-compatible server mode. OpenClaw trusts the exact configured `models.providers.vllm.baseUrl` origin for guarded model requests on loopback, LAN, and Tailscale endpoints. Metadata, link-local, and local-use NAT64 (`64:ff9b:1::/48`) origins remain blocked without explicit opt-in. Set `models.providers.vllm.request.allowPrivateNetwork: true` only when vLLM requests must reach another private origin, or `false` to opt out of exact-origin trust.
+    If you see a connection error, verify the host, port, and that vLLM started in OpenAI-compatible server mode.
+
+    OpenClaw allows requests to the exact `models.providers.vllm.baseUrl` origin on loopback, LAN, and Tailscale. Set `models.providers.vllm.request.allowPrivateNetwork: true` only when requests must reach another private origin, or `false` to block private addresses. Metadata and link-local addresses stay blocked unless you opt in.
 
   </Accordion>
 
   <Accordion title="Auth errors on requests">
-    If requests fail with auth errors, set a real `VLLM_API_KEY` that matches your server configuration, or configure the provider explicitly under `models.providers.vllm`.
-
-    <Tip>
-    If your vLLM server does not enforce auth, any non-empty value for `VLLM_API_KEY` works as an opt-in signal for OpenClaw.
-    </Tip>
+    Set a real `VLLM_API_KEY` that matches your server configuration. If the server does not enforce auth, any non-empty value works.
 
   </Accordion>
 
@@ -333,19 +378,7 @@ To keep the provider dynamic without listing every model, add a wildcard to the 
     Auto-discovery requires `VLLM_API_KEY` to be set. If you have defined `models.providers.vllm`, OpenClaw uses only your declared models unless `agents.defaults.models` includes `"vllm/*": {}`.
   </Accordion>
 
-  <Accordion title="Tools render as raw text">
-    If a Qwen model prints JSON/XML tool syntax instead of executing a skill:
-
-    - Start vLLM with the correct parser/template for that model.
-    - Confirm the exact model id with `openclaw models list --provider vllm`.
-    - Add a dedicated per-model `params.extra_body.tool_choice: "required"` override only if `tool_choice: "auto"` still returns empty or text-only tool calls.
-
-  </Accordion>
 </AccordionGroup>
-
-<Warning>
-More help: [Troubleshooting](/help/troubleshooting) and [FAQ](/help/faq).
-</Warning>
 
 ## Related
 

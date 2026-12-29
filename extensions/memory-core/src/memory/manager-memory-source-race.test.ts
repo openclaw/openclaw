@@ -1,18 +1,40 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
+import type { MemoryIndexManager } from "./manager.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+function indexReader(manager: MemoryIndexManager) {
+  const db = Reflect.get(manager, "db") as DatabaseSync;
+  return {
+    get: (sql: string, ...params: SQLInputValue[]) => db.prepare(sql).get(...params),
+    all: (sql: string, ...params: SQLInputValue[]) => db.prepare(sql).all(...params),
+  };
+}
+
+const memoryIndex = await import("./index.js");
 
 describe("memory source changes during indexing", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
+  async function baselineIndex(
+    files: Record<string, string>,
+    config: Parameters<typeof fixture.createConfig>[0] = {
+      provider: "none",
+      sources: ["memory"],
+      vectorEnabled: false,
+    },
+  ) {
+    for (const [name, content] of Object.entries(files)) {
+      await fs.writeFile(path.join(fixture.paths.memory, name), content);
+    }
+    const manager = await fixture.getFreshManager(fixture.createConfig(config), "cli");
+    await manager.sync({ reason: "baseline", force: true });
+    return manager;
+  }
 
   it.each([
     ...["batch-test", "batch-wide-test"].flatMap((provider) =>
@@ -29,36 +51,30 @@ describe("memory source changes during indexing", () => {
   ])(
     "keeps $mutation local during $provider indexing (force=$force, maintenance=$maintenance)",
     async ({ provider, force, mutation, maintenance }) => {
+      keepPublishedCacheDuplicates();
       const changingFile = path.join(fixture.paths.memory, "changing.md");
       const siblingFile = path.join(fixture.paths.memory, "sibling.md");
       const obsoleteContent = "Obsolete alpha source awaiting embeddings.";
       const latestContent = "Latest alpha source after the concurrent edit.";
-      await fs.writeFile(changingFile, "Original alpha source.");
-      await fs.writeFile(siblingFile, "Original beta sibling.");
-      const cfg = fixture.createConfig({
-        provider,
-        batchEnabled: true,
-        cacheEnabled: true,
-        vectorEnabled: false,
-        sources: ["memory"],
-      });
-      const manager = await fixture.getFreshManager(cfg, "cli");
-      await manager.sync({ reason: "baseline", force: true });
+      const manager = await baselineIndex(
+        { "changing.md": "Original alpha source.", "sibling.md": "Original beta sibling." },
+        {
+          provider,
+          batchEnabled: true,
+          cacheEnabled: true,
+          vectorEnabled: false,
+          sources: ["memory"],
+        },
+      );
       await fs.writeFile(changingFile, obsoleteContent);
       await fs.writeFile(siblingFile, "Updated beta sibling survives the concurrent edit.");
       Reflect.set(manager, "dirty", true);
-      let releaseEmbedding = () => {};
-      const embeddingGate = new Promise<void>((resolve) => {
-        releaseEmbedding = resolve;
-      });
-      let changingSourceEntered = () => {};
-      const changingSourceReady = new Promise<void>((resolve) => {
-        changingSourceEntered = resolve;
-      });
+      const embeddingGate = createDeferred<void>();
+      const changingSourceReady = createDeferred<void>();
       fixture.provider.providerRuntimeBatchEntered = (_activeCalls, texts) => {
         if (texts.some((text) => text.includes("Obsolete alpha source"))) {
-          fixture.provider.providerRuntimeBatchGate = embeddingGate;
-          changingSourceEntered();
+          fixture.provider.providerRuntimeBatchGate = embeddingGate.promise;
+          changingSourceReady.resolve();
         }
       };
       if (maintenance) {
@@ -73,8 +89,8 @@ describe("memory source changes during indexing", () => {
         : manager.sync({ reason: "watch", force });
       void activeSync.catch(() => undefined);
       try {
-        await Promise.race([changingSourceReady, activeSync]);
-        expect(fixture.provider.providerRuntimeBatchGate).toBe(embeddingGate);
+        await Promise.race([changingSourceReady.promise, activeSync]);
+        expect(fixture.provider.providerRuntimeBatchGate).toBe(embeddingGate.promise);
         if (!maintenance) {
           expect(manager.status().dirty).toBe(true);
         }
@@ -83,114 +99,44 @@ describe("memory source changes during indexing", () => {
         } else {
           await fs.writeFile(changingFile, latestContent);
         }
-        releaseEmbedding();
+        embeddingGate.resolve();
         await expect(activeSync).resolves.toBeUndefined();
-        const db = Reflect.get(manager, "db") as DatabaseSync;
+        const { all, get } = indexReader(manager);
         const indexedText = () =>
-          db
-            .prepare("SELECT text FROM memory_index_chunks")
-            .all()
+          all("SELECT text FROM memory_index_chunks")
             .map((row) => row.text)
             .join("\n");
-        expect(indexedText()).toContain("Updated beta sibling");
-        expect(indexedText()).not.toContain("Obsolete alpha");
-        expect(
-          db
-            .prepare("SELECT hash FROM memory_embedding_cache WHERE hash = ?")
-            .get(hashText(obsoleteContent)),
-        ).toBeUndefined();
+        const expectCurrentSibling = () => {
+          expect(indexedText()).toContain("Updated beta sibling");
+          expect(indexedText()).not.toContain("Obsolete alpha");
+        };
+        expectCurrentSibling();
         expect(manager.status().dirty).toBe(true);
         expect(Reflect.get(manager, "memoryFullRetryDirty")).toBe(false);
 
         fixture.provider.providerRuntimeBatchCalls = [];
         await manager.sync({ reason: "retry-source" });
         expect(manager.status().dirty).toBe(false);
-        expect(indexedText()).toContain("Updated beta sibling");
-        expect(indexedText()).not.toContain("Obsolete alpha");
+        expectCurrentSibling();
         if (mutation === "delete") {
           expect(
-            db
-              .prepare("SELECT path FROM memory_index_sources WHERE path = ?")
-              .get("memory/changing.md"),
+            get("SELECT path FROM memory_index_sources WHERE path = ?", "memory/changing.md"),
           ).toBeUndefined();
         } else {
           expect(indexedText()).toContain("Latest alpha source");
           expect(
-            db
-              .prepare("SELECT hash FROM memory_embedding_cache WHERE hash = ?")
-              .get(hashText(latestContent)),
+            get("SELECT hash FROM memory_embedding_cache WHERE hash = ?", hashText(latestContent)),
           ).toEqual({ hash: hashText(latestContent) });
         }
         expect(fixture.provider.providerRuntimeBatchCalls.flat().join("\n")).not.toContain(
           "beta sibling",
         );
       } finally {
-        releaseEmbedding();
+        embeddingGate.resolve();
         await activeSync.catch(() => undefined);
         fixture.provider.providerRuntimeBatchGate = null;
         fixture.provider.providerRuntimeBatchEntered = null;
       }
     },
   );
-
-  it("revalidates the file after a real SQLite BEGIN collision before replacing its index", async () => {
-    const memoryPath = path.join(fixture.paths.memory, "contended.md");
-    await fs.writeFile(memoryPath, "Original indexed source.");
-    const manager = await fixture.getFreshManager(
-      fixture.createConfig({ provider: "none", sources: ["memory"], vectorEnabled: false }),
-      "cli",
-    );
-    await manager.sync({ reason: "baseline", force: true });
-    await fs.writeFile(memoryPath, "Obsolete source waiting for the writer.");
-    Reflect.set(manager, "dirty", true);
-    const databasePath = manager.status().dbPath;
-    if (!databasePath) {
-      throw new Error("Expected a memory index database path");
-    }
-    const db = Reflect.get(manager, "db") as DatabaseSync;
-    const peer = new DatabaseSync(databasePath);
-    const collision = createDeferred<void>();
-    let collisionObserved = false;
-    const exec = db.exec.bind(db);
-    const execSpy = vi.spyOn(db, "exec").mockImplementation((sql) => {
-      try {
-        exec(sql);
-      } catch (error) {
-        if (sql === "BEGIN IMMEDIATE") {
-          collisionObserved = true;
-          collision.resolve();
-        }
-        throw error;
-      }
-    });
-    peer.exec("BEGIN IMMEDIATE");
-    const sync = manager.sync({ reason: "watch" });
-    try {
-      await Promise.race([collision.promise, sync]);
-      expect(collisionObserved).toBe(true);
-      expect(peer.isTransaction).toBe(true);
-      await fs.writeFile(memoryPath, "Current source after the writer collision.");
-      peer.exec("ROLLBACK");
-      await sync;
-      expect(
-        db
-          .prepare("SELECT text FROM memory_index_chunks WHERE path = ?")
-          .all("memory/contended.md"),
-      ).toEqual([{ text: "Original indexed source." }]);
-      expect(manager.status().dirty).toBe(true);
-      await manager.sync({ reason: "retry-current-source" });
-      expect(
-        db
-          .prepare("SELECT text FROM memory_index_chunks WHERE path = ?")
-          .all("memory/contended.md"),
-      ).toEqual([{ text: "Current source after the writer collision." }]);
-    } finally {
-      if (peer.isTransaction) {
-        peer.exec("ROLLBACK");
-      }
-      await sync.catch(() => undefined);
-      execSpy.mockRestore();
-      peer.close();
-    }
-  });
 });

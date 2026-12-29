@@ -1,22 +1,49 @@
 ---
-summary: "ComfyUI workflow image, video, and music generation setup in OpenClaw"
+summary: "ComfyUI workflow generation and Comfy Cloud MCP OAuth setup in OpenClaw"
 title: "ComfyUI"
 read_when:
   - You want to use local ComfyUI workflows with OpenClaw
   - You want to use Comfy Cloud with image, video, or music workflows
+  - You want to connect Comfy Cloud with account OAuth through MCP
   - You need the comfy plugin config keys
 ---
+
+Use Comfy Cloud's hosted MCP server for account OAuth and Comfy's own discovery
+and generation tools. Use the `comfy` plugin for workflow-driven runs through
+OpenClaw's shared media tools, with an API key for cloud workflows.
+
+## Comfy Cloud with MCP OAuth
+
+Save the hosted server and sign in with your Comfy account:
+
+```bash
+openclaw mcp set comfy '{"url":"https://cloud.comfy.org/mcp","transport":"streamable-http","auth":"oauth"}'
+openclaw mcp login comfy
+openclaw mcp status --verbose
+```
+
+Open the authorization URL printed by `login` and follow the CLI instructions.
+If the browser cannot reach the loopback callback, use the printed `--code`
+fallback. See the [MCP OAuth workflow](/cli/mcp/transports#oauth-workflow)
+for callback, refresh, and sign-in recovery details.
+
+After authorization, ask your agent to find Comfy templates or generate media.
+Generation requires an active Comfy Cloud subscription. See Comfy's
+[MCP setup guide](https://docs.comfy.org/agent-tools/mcp).
+
+This sign-in does not configure the workflow plugin below, which needs its own API key.
+To sign out, run `openclaw mcp logout comfy`.
+
+## Workflow plugin
 
 Install the official `comfy` plugin for workflow-driven ComfyUI runs:
 
 ```bash
 openclaw plugins install @openclaw/comfy-provider
-openclaw gateway restart
 ```
 
-The plugin is entirely workflow-driven: OpenClaw does not map generic `size`,
-`aspectRatio`, `resolution`, `durationSeconds`, or TTS-style controls onto
-your graph.
+OpenClaw does not map `size`, `aspectRatio`, `resolution`, `durationSeconds`, or TTS
+controls onto your graph; set them in the workflow.
 
 | Property     | Detail                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------ |
@@ -24,14 +51,12 @@ your graph.
 | Model        | `comfy/workflow`                                                                           |
 | Shared tools | `image_generate`, `video_generate`, `music_generate`                                       |
 | Auth         | Optional `headers` for local HTTP auth; `COMFY_API_KEY` or `COMFY_CLOUD_API_KEY` for cloud |
-| API          | ComfyUI `/prompt` / `/history` / `/view`; Comfy Cloud `/api/*`                             |
 
 ## What it supports
 
-- Image generation and editing from a workflow JSON (edit takes 1 uploaded reference image)
-- Video generation from a workflow JSON, text-to-video or image-to-video (1 reference image)
-- Music/audio generation through the shared `music_generate` tool, with an optional 1 reference image
-- Output download from a configured node, or from all matching output nodes when none is configured
+- Image generation and editing, with 1 reference image for edits
+- Text-to-video and image-to-video, with 1 reference image
+- Music and audio generation, with an optional reference image
 
 ## Getting started
 
@@ -219,16 +244,11 @@ Comfy supports shared top-level connection settings plus per-capability workflow
 | `allowPrivateNetwork` | boolean                | Allow a private/LAN `baseUrl` in cloud mode or a local private-DNS FQDN.              |
 | `headers`             | object                 | Extra request headers; each value accepts a string or SecretRef.                      |
 
-Use `headers.Authorization` for a ComfyUI instance behind HTTP authentication.
-Prefer a [secret reference](/gateway/config-secrets-env#secrets) for credentials.
-Headers apply to uploads, workflow submissions, polling, and downloads in both
-modes. They override default headers case-insensitively, except `Content-Type`
-on image uploads: the runtime sets the multipart boundary. An unavailable
-header SecretRef fails before any request is sent. Reflected header values are
-redacted from response errors.
+Use `headers.Authorization` for a ComfyUI instance behind HTTP authentication, with
+a [secret reference](/gateway/config-secrets-env#secrets) for the credential.
 
 <Note>
-In `local` mode, loopback/private IP literals and single-label service names such as `http://comfyui:8188` work without `allowPrivateNetwork`. Public-looking private-DNS FQDNs such as `https://comfy.local.example.com` require `allowPrivateNetwork: true`. Private-origin trust stays scoped to the configured scheme, hostname, and port; local redirects cannot leave the configured hostname, while cloud redirects to public CDNs are checked with the default SSRF policy.
+In `local` mode, loopback and private IP addresses and single-label names such as `http://comfyui:8188` work without `allowPrivateNetwork`. A private-DNS name such as `https://comfy.local.example.com` needs `allowPrivateNetwork: true`.
 </Note>
 
 ### Per-capability keys
@@ -246,6 +266,9 @@ These keys apply inside the `image`, `video`, or `music` sections:
 | `pollIntervalMs`             | No       | `1500`   | Polling interval in milliseconds for job completion.                                                                                            |
 | `timeoutMs`                  | No       | `300000` | Timeout in milliseconds for the workflow run.                                                                                                   |
 
+The timeout covers the whole run, including uploads and downloads. When it expires, OpenClaw stops
+waiting, but ComfyUI may still finish the job.
+
 The `image` and `video` sections also support a reference-image input node:
 
 | Key                   | Required                             | Default   | Description                                         |
@@ -253,31 +276,11 @@ The `image` and `video` sections also support a reference-image input node:
 | `inputImageNodeId`    | Yes (when passing a reference image) | --        | Node ID that receives the uploaded reference image. |
 | `inputImageInputName` | No                                   | `"image"` | Input name on the image node.                       |
 
-`apiKey` accepts either a literal string or a [secret reference](/gateway/config-secrets-env#secrets) object.
-
 ## Workflow details
 
 <AccordionGroup>
-  <Accordion title="Image workflows">
-    Set the default image model to `comfy/workflow`:
-
-    ```json5
-    {
-      agents: {
-        defaults: {
-          mediaModels: {
-            image: {
-              primary: "comfy/workflow",
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    **Reference-image editing example:**
-
-    To enable image editing with an uploaded reference image, add `inputImageNodeId` to your image config:
+  <Accordion title="Image editing">
+    To edit an uploaded reference image, add `inputImageNodeId` to your image config:
 
     ```json5
     {
@@ -318,57 +321,25 @@ The `image` and `video` sections also support a reference-image input node:
     }
     ```
 
-    Comfy video workflows support text-to-video and image-to-video through the configured graph.
+    Your workflow decides how the reference image is used. OpenClaw sends it to `inputImageNodeId`
+    even when the request labels it `first_frame` or `last_frame`, so check that the workflow puts it
+    where you want it.
 
-    <Note>
-    OpenClaw does not pass input videos into Comfy workflows. Only text prompts and single reference images are supported as inputs.
-    </Note>
+    OpenClaw does not pass input videos into Comfy workflows.
 
   </Accordion>
 
   <Accordion title="Music workflows">
-    The bundled plugin registers a music-generation provider for workflow-defined audio or music outputs, surfaced through the shared `music_generate` tool. It accepts an optional reference image (up to 1):
+    Point the `music` config section at your audio workflow JSON and output node, then use the shared `music_generate` tool:
 
     ```text
     /tool music_generate prompt="Warm ambient synth loop with soft tape texture"
     ```
 
-    Use the `music` config section to point at your audio workflow JSON and output node.
-
   </Accordion>
 
-  <Accordion title="Backward compatibility">
-    Existing top-level image config (without the nested `image` section) still works:
-
-    ```json5
-    {
-      plugins: {
-        entries: {
-          comfy: {
-            config: {
-              workflowPath: "./workflows/flux-api.json",
-              promptNodeId: "6",
-              outputNodeId: "9",
-            },
-          },
-        },
-      },
-    }
-    ```
-
-    OpenClaw treats that legacy shape as the image workflow config. You do not need to migrate immediately, but the nested `image` / `video` / `music` sections are recommended for new setups. If you only use image generation, the legacy flat config and the new nested `image` section are functionally equivalent.
-
-  </Accordion>
-
-  <Accordion title="Live tests">
-    Opt-in live coverage exists for the bundled plugin:
-
-    ```bash
-    OPENCLAW_LIVE_TEST=1 COMFY_LIVE_TEST=1 pnpm test:live -- extensions/comfy/comfy.live.test.ts
-    ```
-
-    The live test skips individual image, video, or music cases unless the matching Comfy workflow section is configured.
-
+  <Accordion title="Top-level image config">
+    Older configs with `workflowPath`, `promptNodeId`, and `outputNodeId` directly under `config` still work as the image workflow. Use the nested `image`, `video`, and `music` sections for new setups.
   </Accordion>
 </AccordionGroup>
 

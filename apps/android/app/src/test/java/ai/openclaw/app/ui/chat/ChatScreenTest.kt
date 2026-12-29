@@ -5,6 +5,7 @@ import ai.openclaw.app.SessionCatalog
 import ai.openclaw.app.SessionCatalogEntry
 import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPlanStep
 import ai.openclaw.app.chat.ChatPlanStepStatus
@@ -17,6 +18,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 class ChatScreenTest {
   @Test
@@ -34,14 +38,28 @@ class ChatScreenTest {
   }
 
   @Test
-  fun assistantContentUsesTheFullRowWhileUserMessagesRemainBubbles() {
+  fun richAssistantContentKeepsRoomWhileUserBubblesReserveATrailingGutter() {
     assertEquals(1f, chatBubbleWidthFraction(isUser = false), 0.0001f)
     assertEquals(0.78f, chatBubbleWidthFraction(isUser = true), 0.0001f)
     assertEquals(24, CHAT_BUBBLE_CORNER_RADIUS_DP)
   }
 
   @Test
-  fun progressCardCompletionControlsTheAttachedPanelState() {
+  fun detachedAttachmentsPreserveAudioVideoPrecedenceAndAssistantRuns() {
+    val image = ChatMessageContent(type = "image")
+    val file = ChatMessageContent(type = "file")
+    val text = ChatMessageContent(text = "Between images")
+    assertTrue(image.isDetachedChatAttachment())
+    assertTrue(file.isDetachedChatAttachment())
+    for (part in listOf(image, file)) {
+      assertFalse(part.copy(mimeType = "audio/mpeg").isDetachedChatAttachment())
+      assertFalse(part.copy(mimeType = "video/mp4").isDetachedChatAttachment())
+    }
+    assertEquals(listOf(listOf(image, file), listOf(text), listOf(image)), chatMessageContentGroups(listOf(image, file, text, image)))
+  }
+
+  @Test
+  fun progressCardCompletionAndPausedPresentationFollowCurrentWork() {
     val note = ChatProgressCard(revision = 1, updatedAt = 1L, markdown = "note", steps = emptyList())
     val completed = note.copy(steps = listOf(ChatPlanStep("Done", ChatPlanStepStatus.Completed)))
     val paused = note.copy(steps = listOf(ChatPlanStep("Waiting", ChatPlanStepStatus.InProgress)))
@@ -50,13 +68,25 @@ class ChatScreenTest {
     assertTrue(progressCardIsComplete(note, hasActiveRun = false))
     assertTrue(progressCardIsComplete(completed, hasActiveRun = true))
     assertFalse(progressCardIsComplete(paused, hasActiveRun = false))
+
+    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = null))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = null))
+    assertFalse(progressCardIsPaused(note, activeRunCount = 0, session = null))
+    assertFalse(progressCardIsPaused(completed, activeRunCount = 0, session = null))
+    val pending = note.copy(steps = listOf(ChatPlanStep("Later", ChatPlanStepStatus.Pending)))
+    assertFalse(progressCardIsPaused(pending, activeRunCount = 0, session = null))
+
+    val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, status = "done", startedAt = 2L, hasActiveSubagentRun = true)
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 0, session = session))
+    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = session.copy(hasActiveSubagentRun = false)))
+    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = session.copy(hasActiveSubagentRun = false)))
   }
 
   @Test
   fun fastModeControlRequiresSupportAndAnIdleConnectedChat() {
     fun enabled(
       supported: Boolean = true,
-      adminAuthorized: Boolean = true,
+      writeAuthorized: Boolean = true,
       connected: Boolean = true,
       gatewayAvailable: Boolean = true,
       loading: Boolean = false,
@@ -64,11 +94,11 @@ class ChatScreenTest {
       activeRun: Boolean = false,
       streaming: Boolean = false,
       settingsMutationPending: Boolean = false,
-    ) = chatFastModeControlEnabled(supported, adminAuthorized, connected, gatewayAvailable, loading, sending, activeRun, streaming, settingsMutationPending)
+    ) = chatFastModeControlEnabled(supported, writeAuthorized, connected, gatewayAvailable, loading, sending, activeRun, streaming, settingsMutationPending)
 
     assertTrue(enabled())
     assertFalse(enabled(supported = false))
-    assertFalse(enabled(adminAuthorized = false))
+    assertFalse(enabled(writeAuthorized = false))
     assertFalse(enabled(connected = false))
     assertFalse(enabled(gatewayAvailable = false))
     assertFalse(enabled(loading = true))
@@ -85,21 +115,6 @@ class ChatScreenTest {
     assertEquals(
       "Messages: 2",
       branchMetadataText(SessionBranch("leaf", "", 2, updatedAt = null, active = false)),
-    )
-  }
-
-  @Test
-  fun longUserMessagesProduceABoundedPlainTextPreview() {
-    assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview("Short prompt"))
-    assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview(List(12) { "line" }.joinToString("\n")))
-    assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview("a".repeat(700)))
-    assertEquals(
-      List(12) { "line" }.joinToString("\n") + "…",
-      ChatUserMessageDisclosurePolicy.collapsedPreview(List(13) { "line" }.joinToString("\n")),
-    )
-    assertEquals(
-      "a".repeat(700) + "…",
-      ChatUserMessageDisclosurePolicy.collapsedPreview("a".repeat(701)),
     )
   }
 
@@ -154,7 +169,7 @@ class ChatScreenTest {
       resolveChatComposerPrimaryAction(talkActive = false, runActive = true, hasContent = false),
     )
     assertEquals(
-      ChatComposerPrimaryAction.StartTalk,
+      ChatComposerPrimaryAction.Talk,
       resolveChatComposerPrimaryAction(talkActive = false, runActive = false, hasContent = false),
     )
   }
@@ -199,21 +214,21 @@ class ChatScreenTest {
   }
 
   @Test
-  fun healthyEmptyChatShowsStarterStateInsteadOfLoadingPlaceholder() {
-    assertFalse(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = true,
-        gatewayOffline = false,
-      ),
-    )
-    assertTrue(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = false,
-        gatewayOffline = false,
-      ),
-    )
+  fun healthyEmptyChatShowsStarterStateOnlyOnceItsHistoryLoaded() {
+    fun state(
+      loading: Boolean,
+      access: ChatHistoryAccess,
+      healthOk: Boolean = true,
+    ) = emptyChatState(historyLoading = loading, historyAccess = access, healthOk = healthOk, gatewayOffline = false)
+
+    assertEquals(EmptyChatState.Ready, state(loading = false, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Ready, state(loading = true, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Unknown, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Loaded, healthOk = false))
   }
 
   @Test
@@ -257,10 +272,8 @@ class ChatScreenTest {
         hosts =
           listOf(
             SessionCatalogHost(
-              catalogId = "codex",
               hostId = "local",
               label = "Local",
-              kind = "local",
               connected = true,
               sessions = listOf(matching),
             ),
@@ -270,5 +283,54 @@ class ChatScreenTest {
     assertEquals("openclaw", chatHeaderProjectLabel("agent:main:thread-1", listOf(catalog)))
     assertNull(chatHeaderProjectLabel("agent:main:other", listOf(catalog)))
     assertNull(chatHeaderProjectLabel("", listOf(catalog)))
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class ChatUserMessageDisclosurePolicyTest {
+  @Test
+  fun longUserMessagesProduceABoundedPlainTextPreview() {
+    assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview("Short prompt"))
+    assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview(List(12) { "line" }.joinToString("\n")))
+    assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview("a".repeat(700)))
+    assertEquals(
+      List(12) { "line" }.joinToString("\n") + "…",
+      ChatUserMessageDisclosurePolicy.collapsedPreview(List(13) { "line" }.joinToString("\n")),
+    )
+    assertEquals(
+      "a".repeat(700) + "…",
+      ChatUserMessageDisclosurePolicy.collapsedPreview("a".repeat(701)),
+    )
+  }
+
+  @Test
+  fun collapsedPreviewDisplaysTwelveRowsAcrossLineEndings() {
+    val rows = List(12) { "- x" }
+    for ((sourceBreak, displayBreak) in listOf("\r" to "\n", "\r\n" to "\r\n")) {
+      val source = rows.joinToString(sourceBreak)
+      assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview(source))
+      assertEquals(
+        rows.joinToString(displayBreak) + "…",
+        ChatUserMessageDisclosurePolicy.collapsedPreview("$source$sourceBreak- x"),
+      )
+    }
+
+    val mixed = rows.joinToString("\n").replaceFirst("\n", "\r")
+    assertEquals(rows.joinToString("\n") + "…", ChatUserMessageDisclosurePolicy.collapsedPreview("$mixed\n- x"))
+  }
+
+  @Test
+  fun characterLimitPreservesWholeGraphemes() {
+    for (cluster in listOf("👍🏽", "🇳🇿", "👩‍👩‍👧‍👦", "e\u0301")) {
+      val exactFit = "a".repeat(700 - cluster.length) + cluster
+      assertNull(ChatUserMessageDisclosurePolicy.collapsedPreview(exactFit))
+      assertEquals("$exactFit…", ChatUserMessageDisclosurePolicy.collapsedPreview(exactFit + "x"))
+
+      for (included in 1 until cluster.length) {
+        val prefix = "a".repeat(700 - included)
+        assertEquals("$prefix…", ChatUserMessageDisclosurePolicy.collapsedPreview(prefix + cluster))
+      }
+    }
   }
 }

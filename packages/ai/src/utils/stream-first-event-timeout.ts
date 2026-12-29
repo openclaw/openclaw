@@ -1,13 +1,12 @@
+import { types } from "node:util";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-
-type StreamStage = "responses" | "completions";
 
 export type FirstStreamEventTimeoutContext = {
   provider?: string;
   api?: string;
   model?: string;
   timeoutMs: number;
-  stage?: StreamStage;
+  stage?: "responses" | "completions";
   hint?: string;
   abort?: (reason: Error) => void;
   onTimeout?: (reason: Error) => void;
@@ -46,9 +45,12 @@ export function createFirstStreamEventTimeoutError(context: FirstStreamEventTime
     formatOptionalField("api", context.api),
     formatOptionalField("model", context.model),
   ].join("");
-  return new Error(
-    `${stage}HTTP stream opened but did not deliver a first SSE event within ${context.timeoutMs}ms after streaming headers (first-event timeout).${details}` +
-      (context.hint ? ` ${context.hint}` : ""),
+  return Object.assign(
+    new Error(
+      `${stage}HTTP stream opened but did not deliver a first SSE event within ${context.timeoutMs}ms after streaming headers (first-event timeout).${details}` +
+        (context.hint ? ` ${context.hint}` : ""),
+    ),
+    { name: "FirstStreamEventTimeoutError" },
   );
 }
 
@@ -57,9 +59,7 @@ export function createFirstStreamEventAbortController(
 ): FirstStreamEventAbortController {
   const controller = new AbortController();
   const abortFromParent = () => {
-    if (!controller.signal.aborted) {
-      controller.abort(parentSignal?.reason);
-    }
+    controller.abort(parentSignal?.reason);
   };
   if (parentSignal?.aborted) {
     abortFromParent();
@@ -69,9 +69,7 @@ export function createFirstStreamEventAbortController(
   return {
     signal: controller.signal,
     abort(reason: Error) {
-      if (!controller.signal.aborted) {
-        controller.abort(reason);
-      }
+      controller.abort(reason);
     },
     dispose() {
       parentSignal?.removeEventListener("abort", abortFromParent);
@@ -82,53 +80,162 @@ export function createFirstStreamEventAbortController(
 export function withFirstStreamEventTimeout<T>(
   stream: AsyncIterable<T>,
   context: FirstStreamEventTimeoutContext,
-): AsyncIterable<T> {
+): AsyncIterable<T>;
+export function withFirstStreamEventTimeout(
+  stream: AsyncIterable<unknown>,
+  context: FirstStreamEventTimeoutContext,
+): AsyncIterable<unknown> {
   const timeoutMs = clampTimerTimeoutMs(context.timeoutMs);
   if (timeoutMs === undefined || context.timeoutMs <= 0) {
     return stream;
   }
   const timeoutContext = { ...context, timeoutMs };
   return {
-    async *[Symbol.asyncIterator]() {
-      const iterator = stream[Symbol.asyncIterator]();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let completed = false;
-      const clear = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = undefined;
+    [Symbol.asyncIterator]() {
+      type Result = IteratorResult<unknown, unknown>;
+      let source: AsyncIterator<unknown, unknown> | undefined;
+      let closed = false;
+      let active: PromiseWithResolvers<Result>;
+      let tail: PromiseWithResolvers<Result> | undefined;
+
+      function enqueue(operation: () => void): Promise<Result> {
+        const previous = tail;
+        const request = Promise.withResolvers<Result>();
+        tail = request;
+        if (previous) {
+          const start = () => {
+            active = request;
+            operation();
+          };
+          void previous.promise.then(start, start);
+        } else {
+          active = request;
+          operation();
         }
-      };
-      try {
-        const first = await new Promise<IteratorResult<T>>((resolve, reject) => {
-          timer = setTimeout(() => {
-            const timeoutError = createFirstStreamEventTimeoutError(timeoutContext);
-            timeoutContext.onTimeout?.(timeoutError);
-            reject(timeoutError);
-            timeoutContext.abort?.(timeoutError);
-          }, timeoutMs);
-          timer.unref?.();
-          iterator.next().then(resolve, reject);
-        }).finally(clear);
-        if (first.done) {
-          completed = true;
-          return;
+        return request.promise;
+      }
+
+      function release() {
+        if (active === tail) {
+          tail = undefined;
         }
-        yield first.value;
-        for (;;) {
-          const next = await iterator.next();
-          if (next.done) {
-            completed = true;
-            return;
-          }
-          yield next.value;
-        }
-      } finally {
-        clear();
-        if (!completed) {
-          void iterator.return?.().catch(() => undefined);
+        return active;
+      }
+
+      function close() {
+        if (!closed) {
+          closed = true;
+          void source?.return?.().catch(() => undefined);
         }
       }
+
+      function fail(error: unknown) {
+        let rejection = error;
+        try {
+          close();
+        } catch (closeError) {
+          rejection = closeError;
+        }
+        release().reject(rejection);
+      }
+
+      function finish(value?: unknown) {
+        closed = true;
+        release().resolve({ done: true, value });
+      }
+
+      async function readFirst(iterator: AsyncIterator<unknown, unknown>): Promise<Result> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await new Promise<Result>((resolve, reject) => {
+            timer = setTimeout(() => {
+              const timeoutError = createFirstStreamEventTimeoutError(timeoutContext);
+              timeoutContext.onTimeout?.(timeoutError);
+              reject(timeoutError);
+              timeoutContext.abort?.(timeoutError);
+            }, timeoutMs);
+            timer.unref?.();
+            void iterator.next().then(resolve, reject);
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function read() {
+        if (closed) {
+          finish();
+          return;
+        }
+        try {
+          let result: Result;
+          if (source) {
+            result = await source.next();
+          } else {
+            source = stream[Symbol.asyncIterator]();
+            result = await readFirst(source);
+          }
+          if (result.done) {
+            finish();
+            return;
+          }
+          let value = result.value;
+          if (types.isPromise(value)) {
+            value = await value;
+          } else if ((typeof value === "object" && value !== null) || typeof value === "function") {
+            const then: unknown = Reflect.get(value, "then");
+            if (typeof then === "function") {
+              const receiver = value;
+              const pending = Promise.withResolvers<unknown>();
+              queueMicrotask(() => {
+                try {
+                  Reflect.apply(then, receiver, [pending.resolve, pending.reject]);
+                } catch (error) {
+                  pending.reject(error);
+                }
+              });
+              value = await pending.promise;
+            }
+          }
+          release().resolve({ done: false, value });
+        } catch (error) {
+          fail(error);
+        }
+      }
+      const startRead = () => {
+        void read();
+      };
+
+      async function end(value: unknown) {
+        try {
+          const resolved = await value;
+          close();
+          finish(resolved);
+        } catch (error) {
+          fail(error);
+        }
+      }
+
+      const iterator: AsyncIteratorObject<unknown> = {
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+        next() {
+          return enqueue(startRead);
+        },
+        return(value) {
+          return enqueue(() => {
+            void end(value);
+          });
+        },
+        throw(error) {
+          return enqueue(() => fail(error));
+        },
+        async [Symbol.asyncDispose]() {
+          await iterator.return?.();
+        },
+      };
+      return iterator;
     },
   };
 }

@@ -4,16 +4,15 @@ read_when:
   - You want to edit exec approvals from the CLI
   - You need to manage allowlists on gateway or node hosts
   - You need to list or resolve a pending approval without a chat surface
+  - An agent cannot run commands and you need to distinguish tool access from approvals
 title: "Approvals"
 ---
 
 # `openclaw approvals`
 
-Manage exec approvals for the **local host**, **gateway host**, or a **node host**. With no target flag, commands read/write the local approvals document in shared SQLite state. Use `--gateway` to target the gateway, or `--node <id|name|ip>` to target a specific node.
+View and edit the approval policy for shell commands, and answer pending approvals. Alias: `openclaw exec-approvals`.
 
-Alias: `openclaw exec-approvals`
-
-Related: [Exec approvals](/tools/exec-approvals), [Nodes](/nodes)
+See [Exec approvals](/tools/exec-approvals) for how approvals work.
 
 ## Common commands
 
@@ -25,20 +24,21 @@ openclaw approvals pending
 openclaw approvals resolve <id> <allow-once|allow-always|deny>
 ```
 
-`get` shows the effective exec policy for the target: the requested `tools.exec` policy, the host approvals-file policy, and the merged effective result. Nodes with a host-native policy, such as the Windows companion, show that policy directly instead of applying OpenClaw approvals-file policy math.
+`get` shows the requested `tools.exec` policy, the host's approvals policy, and the effective result. The host policy is the one that is enforced. `get` does not include per-session overrides; run `/exec` in the session to see those.
 
-For file-backed nodes, the merged view requires a host-resolved policy snapshot. Older nodes show the effective policy as unavailable instead of assuming the Gateway's requested policy also applies on the host.
+### Choose the host
 
-<Note>
-Per-session `/exec` overrides are not included. Run `/exec` in the relevant session to inspect its current defaults.
-</Note>
+`get`, `set`, and `allowlist` act on one host:
 
-Precedence:
+| Target                  | Host                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| no flag                 | This machine.                                                                                            |
+| `--gateway`             | The configured Gateway.                                                                                  |
+| `--node <id\|name\|ip>` | A node. It must support `system.execApprovals.get/set` (macOS app, headless node, or Windows companion). |
 
-- The host approvals document is the enforceable source of truth.
-- Requested `tools.exec` policy can narrow or broaden intent, but the effective result is derived from host rules.
-- `--node` combines the node host approvals document with gateway `tools.exec` policy (both apply at runtime).
-- If gateway config is unavailable, the CLI falls back to the node approvals snapshot and notes that the final runtime policy could not be computed.
+They also accept `--url`, `--token`, `--timeout`, and `--json`.
+
+If a Gateway is running on this machine, the CLI edits through it and needs `operator.admin`. When that fails, nothing is written directly. Update or stop the Gateway before you retry. After an uncertain save, run `openclaw approvals get --json` before you retry. If the policy changed since you read it, the save is rejected; reload it and apply your edit again.
 
 ## Pending approvals
 
@@ -49,13 +49,7 @@ openclaw approvals pending
 openclaw approvals pending --json
 ```
 
-Complete enumeration and the matching operator-wide `resolve` flow use `operator.admin` because approval records otherwise retain requester/reviewer filtering. Resolution also requests the dedicated `operator.approvals` scope. The standard CLI operator grant includes both scopes; a restricted third-party client should not request admin merely to emulate this command.
-
-Human output shows the approval kind, agent/session attribution, request age, time until expiry, a shortened command or summary, and a shell-neutral `id64_<base64url>` id token. A `Full request text` block always follows the compact table with every complete token and a losslessly escaped request, so terminal-width shortening cannot hide a suffix or the token needed for resolution. Copy the complete token into `resolve`. Unsafe terminal characters in other fields are shown as visible Unicode escapes. JSON output returns normalized entries under `approvals`, preserving the original raw `id`, `summary`, `createdAtMs`, and `expiresAtMs` for scripts; raw ids remain accepted by `resolve` unless they use the reserved `id64_` display-token prefix.
-
-If a supplied `id64_` value matches both a literal raw id and the decoded display token for another approval, the CLI rejects it as ambiguous instead of risking resolution of the wrong request.
-
-Resolve one approval by its full id:
+Copy the complete ID from the `Full request text` block into `resolve`:
 
 ```bash
 openclaw approvals resolve <id> allow-once
@@ -63,25 +57,30 @@ openclaw approvals resolve <id> allow-always
 openclaw approvals resolve <id> deny --reason "Not expected during maintenance"
 ```
 
-For exec requests, `allow-always` means **always allow here**: the generated
-grant is tied to the command's exact arguments and current working directory.
-The same command from another directory requires a separate approval.
+- `allow-always` applies only to the same command, arguments, and working directory.
+- For an automation (cron) run, `allow-always` creates a [standing grant](#standing-grants). It lasts for `tools.exec.grantExpiryDays`, or until revoked if that is unset. Use `--expires-in-days <n>` to set another lifetime.
+- `--reason` only appears in the CLI output. It is not saved.
+- Repeating the same decision succeeds. A conflicting decision, or an expired or missing approval, exits non-zero.
 
-For approvals raised by an automation (cron) run, `allow-always` mints a
-scoped standing grant instead of a JSON allowlist entry (see
-[Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations)).
-By default the grant lives until revoked; `--expires-in-days <n>` freezes an
-explicit lifetime instead of the configured `tools.exec.grantExpiryDays`
-default:
+`pending` and `resolve` always use the Gateway and accept `--url`, `--token`, and `--timeout`. They need the `operator.admin` scope, and `resolve` also needs `operator.approvals`. The standard CLI pairing has both. JSON entries include `id`, `summary`, `createdAtMs`, and `expiresAtMs`; `resolve` accepts these raw IDs too.
+
+### Disable new permanent approvals
+
+Set `allowAlways` to `false` in `defaults` or in one agent's entry. Existing grants and allowlists stay. Update both the Gateway and the node first; with an older Gateway, the node can reject even **Allow once**.
+
+This example uses `jq` to change the Gateway default. Review the file before you apply it.
 
 ```bash
-openclaw approvals resolve <id> allow-always --expires-in-days 30
+openclaw approvals get --gateway --json | jq -e '.file | objects | .defaults.allowAlways = false' > approvals.json
+openclaw approvals set --gateway --file approvals.json
+openclaw approvals get --gateway --json | jq '.file.defaults.allowAlways'
 ```
+
+The last command should print `false`. Check agent-specific overrides as well. For a node, replace `--gateway` with `--node <id>`. See [permanent exec grants](/tools/exec-approvals#permanent-exec-grants-allowalways).
 
 ## Standing grants
 
-Standing grants minted by allow-always on automation approvals are listed and
-revoked from the same command group:
+List and revoke the grants that let automations run a command without asking:
 
 ```bash
 openclaw approvals grants list
@@ -89,17 +88,11 @@ openclaw approvals grants list --json
 openclaw approvals grants revoke <grant-id>
 ```
 
-The list shows the owning automation, the exact command, the use count, and
-each grant's state (until revoked, expires in N days, expired, or revoked).
-Revocation is idempotent and takes effect at the next occurrence's spawn
-boundary — that occurrence prompts again. Editing or deleting the automation
-invalidates its grants without needing an explicit revoke.
-
-The CLI reads the unified approval record to select its kind, checks the requested decision against the record's allowed decisions, and then calls the unified resolver. A first successful decision exits `0`. Repeating the recorded decision also exits `0` and reports `already resolved (same decision)`. A conflicting decision, missing approval, expired approval, or decision unavailable for that approval kind prints a clear error and exits non-zero.
-
-`--reason` adds a local note to the CLI confirmation. The current Gateway approval record has no free-text resolution-reason field, so this note is not persisted or sent to other approval surfaces.
+The list shows the automation, the exact command, the use count, and the expiry. After you revoke a grant, the next run asks again. Editing or deleting the automation also cancels its grants. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 
 ## Replace approvals from a file
+
+`set` replaces the whole policy. It reads JSON or JSON5 from `--file` or `--stdin`.
 
 ```bash
 openclaw approvals set --file ./exec-approvals.json
@@ -110,9 +103,7 @@ openclaw approvals set --node <id|name|ip> --file ./exec-approvals.json
 openclaw approvals set --gateway --file ./exec-approvals.json
 ```
 
-`set` accepts JSON5, not only strict JSON. Use either `--file` or `--stdin`, not both.
-
-Host-native Windows nodes use their own policy shape:
+Windows companion nodes use their own format:
 
 ```bash
 openclaw approvals set --node <id|name|ip> --stdin <<'EOF'
@@ -123,14 +114,24 @@ openclaw approvals set --node <id|name|ip> --stdin <<'EOF'
 EOF
 ```
 
-The CLI reads the node's current hash first and sends it with the update, so concurrent local edits are rejected instead of overwritten. `rules` is required because this operation replaces the node's complete rule list; `defaultAction` is optional. A node that reports its native policy as disabled cannot be configured remotely; enable or configure the policy on that host first. Host-native policies do not support the `allowlist add|remove` helpers.
+`rules` is required and replaces the full list. `defaultAction` is optional. If the node reports its policy as disabled, enable it on that machine first. These nodes do not support `allowlist add` or `allowlist remove`.
 
 ## "Never prompt" / YOLO example
 
-Set the host approvals defaults to `full` + `off` for a host that should never stop on exec approvals:
+<Warning>
+With this policy, agents run any command on the host without asking.
+</Warning>
+
+On the local machine, use the preset:
 
 ```bash
-openclaw approvals set --stdin <<'EOF'
+openclaw exec-policy preset yolo
+```
+
+For a Gateway, set the host policy, then the matching config on the Gateway host:
+
+```bash
+openclaw approvals set --gateway --stdin <<'EOF'
 {
   version: 1,
   defaults: {
@@ -140,26 +141,13 @@ openclaw approvals set --stdin <<'EOF'
   }
 }
 EOF
-```
-
-For nodes that expose an OpenClaw approvals document, use the same body with `openclaw approvals set --node <id|name|ip> --stdin`. Host-native nodes require their owner-specific shape shown above.
-
-This changes the **host approvals document** only. To keep the requested OpenClaw policy aligned, also set:
-
-```bash
 openclaw config set tools.exec.host gateway
 openclaw config set tools.exec.mode full
 ```
 
-`tools.exec.host=gateway` is explicit here because `host=auto` still means "sandbox when available, otherwise gateway": YOLO is about approvals, not routing. Use `gateway` (or `/exec host=gateway`) when you want host exec even with a sandbox configured.
+Set `askFallback` explicitly, because it defaults to `deny`. Set `tools.exec.host` too: `auto` uses a sandbox when one is available.
 
-Omitted `askFallback` defaults to `deny`. Set `askFallback: "full"` explicitly when upgrading a no-UI host that should keep never-prompt behavior.
-
-Local shortcut for the same intent, on the local machine only:
-
-```bash
-openclaw exec-policy preset yolo
-```
+For a node, use `--node <id|name|ip>` instead of `--gateway`, and set `tools.exec.host` to `node`.
 
 ## Allowlist helpers
 
@@ -171,30 +159,22 @@ openclaw approvals allowlist add --agent "*" "/usr/bin/uname"
 openclaw approvals allowlist remove "~/path/to/**/bin/rg"
 ```
 
-Adding an existing pattern or removing a missing one succeeds without writing.
-With `--json`, these commands return the unchanged, redacted approvals snapshot.
+`--agent <id>` limits the rule to one agent. The default is `"*"`, all agents.
 
-## Common options
+A pattern matches the executable only, not its arguments. A pattern such as `"python3 safe.py"` therefore prints a warning. To restrict arguments, set [`argPattern`](/tools/exec-approvals#restricting-arguments-with-argpattern) with `openclaw approvals set`.
 
-`get`, `set`, and `allowlist add|remove` all support:
-
-- `--node <id|name|ip>` (resolves id, name, IP, or id prefix; same resolver as `openclaw nodes`)
-- `--gateway`
-- shared node RPC options: `--url`, `--token`, `--timeout`, `--json`
-
-No target flag means the local approvals row in the shared state database.
-
-`allowlist add|remove` also supports `--agent <id>` (defaults to `"*"`, applying to all agents).
-
-`pending` and `resolve` always use the Gateway because pending requests are live Gateway state. They support the shared Gateway connection options `--url`, `--token`, and `--timeout`; `pending` also supports `--json`.
+If `remove` finds the pattern only under other agents, it names them. Run it again with `--agent`.
 
 ## `openclaw exec-policy`
 
-`openclaw exec-policy` is the **local-only** convenience command that keeps requested `tools.exec.*` config and the local host approvals document in sync in one step:
+Check why an agent can or cannot run commands, or change the local policy and config together.
 
 ```bash
 openclaw exec-policy show
-openclaw exec-policy show --json
+openclaw exec-policy show --agent main
+openclaw exec-policy show --session agent:main:main
+openclaw exec-policy show --agent main --verbose
+openclaw exec-policy show --agent main --json
 
 openclaw exec-policy preset yolo
 openclaw exec-policy preset cautious --json
@@ -202,29 +182,45 @@ openclaw exec-policy preset cautious --json
 openclaw exec-policy set --host gateway --security full --ask off --ask-fallback full --json
 ```
 
-Presets (`yolo`, `cautious`, `deny-all`) apply `host`, `security`, `ask`, and `askFallback` together. `set` applies only the flags you pass; each accepted value is validated (`--host auto|sandbox|gateway|node`, `--security deny|allowlist|full`, `--ask off|on-miss|always`, `--ask-fallback deny|allowlist|full`).
+### Inspect terminal access
 
-`show`, `preset`, and `set` accept `--json` and return the same requested,
-host, and effective policy facts as one JSON object.
+An agent needs two things to run commands: the `exec` tool and a command approval. `show` reports them separately, with a suggested next step. For example, `agents.entries.main.tools.profile: "messaging"` removes terminal tools even when `tools.profile` is `"full"`, and no approval setting brings them back.
 
-Scope:
+| Flag              | Description                                                                                                                                   |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--agent <id>`    | Agent to inspect. Needed when you have several.                                                                                               |
+| `--session <key>` | Check the tools of an existing session through the Gateway. Accepts `--url`, `--port`, `--token`, `--password`, and `--timeout`.              |
+| `--verbose`       | Add policy sources and the full approval tables.                                                                                              |
+| `--json`          | Add `toolAccess` with `local` findings and, with `--session`, a `live` result. If no agent is selected, return `toolAccessSelectionRequired`. |
 
-- Updates the local config file and local approvals document together; does not push policy to the gateway or a node host.
-- `--host node` is rejected: node exec approvals are fetched from the node at runtime, so local `exec-policy` cannot synchronize them. Use `openclaw approvals set --node <id|name|ip>` instead.
-- `exec-policy show` marks `host=node` scopes as node-managed at runtime instead of deriving an effective policy from the local approvals document.
+Read the result:
 
-For remote host approvals, use `openclaw approvals set --gateway` or `openclaw approvals set --node <id|name|ip>` directly.
+- **OFF** or **BLOCKED**: a policy excludes the terminal tools. **PARTIAL** means only some are excluded. If `alsoAllow` can fix it, the report gives the config path and tool names. Add them to the existing list.
+- **UNVERIFIED**: local policy allows the tool, or the Gateway or session could not be checked. This does not prove that the tool works.
+- **PREVIEW**: the session's tool list was fetched. It can be cached, and it does not prove that a tool will run. In JSON, `live.status: "verified"` means the same.
 
-## Notes
+To be certain, run a command in the session. Approvals shown here are for the local host. For other hosts use `openclaw approvals get --gateway` or `--node`.
 
-- The node host must advertise `system.execApprovals.get/set` (macOS app, headless node host, or Windows companion).
-- Generated grants became directory-bound in `2026.8.1`. After upgrading from `2026.7.1` or earlier, run `openclaw doctor --fix` if the update did not already do so. Doctor removes only inactive generated grants; manual allowlist rules stay in place. Rerun affected workflows to approve them in the intended directory.
-- Approvals are stored per host in
-  `$OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config`, or
-  `~/.openclaw/state/openclaw.sqlite#exec_approvals_config` when the variable is
-  unset. The suffix identifies the singleton SQLite row.
+### Synchronize local command approvals
+
+`preset` and `set` update `tools.exec.*` in the local config and the local approvals policy together. They do not change tool profiles, the Gateway host, or nodes.
+
+| Command                      | Values                         |
+| ---------------------------- | ------------------------------ |
+| `preset <name>`              | `yolo`, `cautious`, `deny-all` |
+| `set --host <host>`          | `auto`, `sandbox`, `gateway`   |
+| `set --security <level>`     | `deny`, `allowlist`, `full`    |
+| `set --ask <mode>`           | `off`, `on-miss`, `always`     |
+| `set --ask-fallback <level>` | `deny`, `allowlist`, `full`    |
+
+`set` changes only the flags you pass. `--host node` is rejected; use `openclaw approvals set --node <id|name|ip>`. All commands accept `--json`.
+
+## Upgrade note
+
+After you upgrade from `2026.7.1` or earlier, run `openclaw doctor --fix` if the update did not. It removes old generated grants that were not tied to a directory. Manual allowlist rules stay. Run the affected workflows again to approve them.
 
 ## Related
 
 - [CLI reference](/cli)
 - [Exec approvals](/tools/exec-approvals)
+- [Nodes](/nodes)

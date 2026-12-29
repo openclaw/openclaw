@@ -1,4 +1,3 @@
-// Codex plugin module provides compact protocol fixtures for app-server tests.
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 
 export function itemNotification(
@@ -18,6 +17,6 @@ export function rawItemCompleted(item: JsonObject): CodexServerNotification {
 export function turnCompleted(turn: JsonObject): CodexServerNotification {
   return {
     method: "turn/completed",
-    params: { threadId: "thread-1", turnId: "turn-1", turn },
+    params: { threadId: "thread-1", turnId: "turn-1", turn: { items: [], ...turn } },
   };
 }

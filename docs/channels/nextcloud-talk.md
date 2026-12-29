@@ -5,7 +5,11 @@ read_when:
 title: "Nextcloud Talk"
 ---
 
-Nextcloud Talk is a downloadable channel plugin (`@openclaw/nextcloud-talk`) that connects OpenClaw to a self-hosted Nextcloud instance through a Talk webhook bot. Direct messages, rooms, reactions, and markdown messages are supported; media goes out as URLs.
+Nextcloud Talk is a downloadable channel plugin (`@openclaw/nextcloud-talk`) that connects OpenClaw to a self-hosted Nextcloud instance through a Talk webhook bot.
+
+<a id="capabilities" />
+
+It supports direct messages, rooms, reactions, markdown, and inbound and outbound file shares. Threads and native commands are not supported. Bots cannot initiate DMs; the user must message the bot first.
 
 ## Install
 
@@ -13,41 +17,26 @@ Nextcloud Talk is a downloadable channel plugin (`@openclaw/nextcloud-talk`) tha
 openclaw plugins install @openclaw/nextcloud-talk
 ```
 
-Use the bare package spec to follow the current official release tag. Pin an exact version only when you need a reproducible install.
+Check the [application result](/plugins/manage-plugins#apply-changes-and-inspect) after installing.
 
-From a local checkout (dev workflows):
+<a id="release-qualification-for-attachment-support" />
 
-```bash
-openclaw plugins install ./path/to/local/nextcloud-talk-plugin
-```
+Inbound attachments need an OpenClaw host that provides `runtime.channel.media.deleteMediaBuffer`. Keep the host and plugin on matching releases.
 
-Restart the gateway after installing. Details: [Plugins](/tools/plugin)
+<a id="how-messages-reach-the-agent" />
 
 ## Quick setup (beginner)
 
-1. Install the plugin (above).
-2. On your Nextcloud server, create a bot:
+1. Proxy `/nextcloud-talk-webhook` over HTTPS to the Gateway (default port `18789`). On Nextcloud, register the public URL:
 
    ```bash
    ./occ talk:bot:install "OpenClaw" "<shared-secret>" "<webhook-url>" --feature webhook --feature response --feature reaction
    ```
 
-   Keep `--feature response`: without it, outbound replies fail with 401. Repair an existing bot with `./occ talk:bot:state --feature webhook --feature response --feature reaction <botId> 1`.
+   Replies require `--feature response`. Fix 401s with `./occ talk:bot:state --feature webhook --feature response --feature reaction <botId> 1`.
 
-3. Enable the bot in the target room settings.
-4. Configure OpenClaw:
-   - Config: `channels.nextcloud-talk.baseUrl` + `channels.nextcloud-talk.botSecret`
-   - Or env: `NEXTCLOUD_TALK_BOT_SECRET` (default account only)
-
-   CLI setup (`--url`/`--token` are aliases for the explicit fields; `nc-talk` and `nc` work as channel aliases):
-
-   ```bash
-   openclaw channels add --channel nextcloud-talk \
-     --url https://cloud.example.com \
-     --token "<shared-secret>"
-   ```
-
-   Equivalent explicit fields:
+2. Enable the bot in each target room's settings.
+3. Configure OpenClaw (aliases: `nc-talk`, `nc`):
 
    ```bash
    openclaw channels add --channel nextcloud-talk \
@@ -55,54 +44,72 @@ Restart the gateway after installing. Details: [Plugins](/tools/plugin)
      --secret "<shared-secret>"
    ```
 
-   File-backed secret:
+   `--url` and `--token` alias `--base-url` and `--secret`. Use `--secret-file <path>` or `NEXTCLOUD_TALK_BOT_SECRET` (default account only).
 
-   ```bash
-   openclaw channels add --channel nextcloud-talk \
-     --base-url https://cloud.example.com \
-     --secret-file /path/to/nextcloud-talk-secret
+4. **DMs and files:** Store a dedicated Nextcloud user's app password in a file only the Gateway can read. Add these [config](/gateway/configuration) fields under `channels.nextcloud-talk` (Windows: `C:/path/to/file`):
+
+   ```json5 validate=false
+   { apiUser: "123456", apiPasswordFile: "/path/to/file" }
    ```
 
-5. Restart the gateway (or finish setup).
+   Enable the bot in a one-to-one chat with that user. Without access, OpenClaw applies room rules and drops DMs by default.
 
-Minimal config:
-
-```json5
-{
-  channels: {
-    "nextcloud-talk": {
-      enabled: true,
-      baseUrl: "https://cloud.example.com",
-      botSecret: "shared-secret",
-      dmPolicy: "pairing",
-    },
-  },
-}
-```
+5. Start the Gateway (restart after environment changes). Check `openclaw channels status --probe`. `works` doesn't verify DMs. Send one and [approve the pairing code](#access-control-dms).
 
 ## Notes
 
-- Bots cannot initiate DMs. The user must message the bot first.
-- The webhook URL must be reachable from the Nextcloud server; set `webhookPublicUrl` when the gateway sits behind a proxy. Webhook requests are HMAC-SHA256 signed with the bot secret; invalid signatures are rejected and rate limited.
-- Message webhooks return HTTP 200 only after the raw event is durably stored; storage failures return HTTP 500. The durable `200` carries `x-openclaw-delivery-accepted: durable`, so reverse proxies can require the marker to distinguish OpenClaw acceptance from a generic `200`. Unsupported non-message events return HTTP 200 without the marker and are logged as ignored.
-- Media uploads are not supported by the bot API; outbound media is appended as an `Attachment: <url>` line.
-- The webhook payload does not distinguish DMs from rooms; set `apiUser` + `apiPassword` to enable room-type lookups (cached about 5 minutes). Without them, every conversation is treated as a room.
-- Outbound requests go through the SSRF guard. For a Nextcloud host on a trusted private/internal network, opt in with `channels.nextcloud-talk.network.dangerouslyAllowPrivateNetwork: true`.
-- With `apiUser`/`apiPassword` and `webhookPublicUrl` set, `openclaw channels status` probes the bot and warns when the `response` feature is missing.
+- Room text needs no API user. Adding one to private rooms avoids failed lookups and possible throttling but grants read access.
+- With `webhookPublicUrl` also set, `openclaw channels status` checks the bot and warns when the `response` feature is missing.
+- For a Nextcloud host on a trusted private network, set `channels.nextcloud-talk.network.dangerouslyAllowPrivateNetwork: true`.
+- Webhook requests are signed with the bot secret; invalid signatures are rejected and rate limited. A `200` response means the message was stored, not that the sender is allowed.
+- More than 64 concurrent webhook requests get `429`, and those deliveries may be lost. If you reach this limit, cap concurrency at your reverse proxy.
+
+Pre-July-2026 JSON replay caches under `<state-dir>/nextcloud-talk/replay-dedupe/`
+stop Doctor with recovery guidance. [Upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+and run its Doctor before installing the latest version.
+
+## Moving existing webhook endpoints to the Gateway
+
+New installations use only the Gateway port. Older installations listened on port
+`8788`; Doctor keeps that working with a `legacyWebhook: { port: 8788, host: "0.0.0.0" }`
+pin. `openclaw doctor --fix` also migrates `webhookPort` and `webhookHost` to
+`legacyWebhook`.
+
+Nextcloud stores the callback URL, so OpenClaw cannot change it for you. To move
+to the Gateway port:
+
+1. Keep the public HTTPS address and change the reverse proxy's upstream to the
+   Gateway HTTP port (`18789` by default), preserving `webhookPath`. If Nextcloud
+   connects directly, update the bot callback instead.
+2. If the public address changed, update `webhookPublicUrl`. This field is used
+   for status checks only.
+3. Change proxy health checks to the Gateway's own; the plain `200 ok` `/healthz`
+   response exists only on the legacy port.
+4. Verify delivery with `openclaw channels status --probe` and a test message.
+5. Remove the `legacyWebhook` pin and restart the account. Keep
+   `meta.migrations.webhookListeners` so Doctor does not recreate the pin.
+
+See [webhook migrations](/gateway/doctor/config-migrations#channel-webhook-listeners)
+for included and read-only config sources.
+
+Path rules:
+
+- Paths match exactly, including query strings, case, and trailing slashes.
+- Do not use `/health`, `/healthz`, `/ready`, `/readyz`, `/startup`, `/startupz`,
+  or anything under `/api/channels`. Doctor warns about these, and an account
+  without a legacy listener cannot start with one. Use `/nextcloud-talk-webhook`.
+- Accounts can share a Gateway path, but accounts on the same Nextcloud backend
+  then need distinct bot secrets.
 
 ## Access control (DMs)
 
-- Default: `channels.nextcloud-talk.dmPolicy = "pairing"`. Unknown senders get a pairing code.
-- Approve via:
-  - `openclaw pairing list nextcloud-talk`
-  - `openclaw pairing approve nextcloud-talk <CODE>`
-- Public DMs: `channels.nextcloud-talk.dmPolicy="open"` plus `channels.nextcloud-talk.allowFrom=["*"]`.
-- `allowFrom` matches Nextcloud user IDs only (lowercased); display names are ignored.
+- `channels.nextcloud-talk.dmPolicy` defaults to `"pairing"`. Approve senders with `openclaw pairing list nextcloud-talk` and `openclaw pairing approve nextcloud-talk <CODE>`.
+- Public DMs: `dmPolicy: "open"` plus `allowFrom: ["*"]`.
+- All sender allowlists accept bare Nextcloud user IDs (`alice`) or Talk actor IDs (`users/alice`), case-insensitively. Display names are ignored. Other actor types such as `guests/alice` do not match `alice`.
 
 ## Rooms (groups)
 
-- Default: `channels.nextcloud-talk.groupPolicy = "allowlist"` (mention-gated).
-- Allowlist rooms with `channels.nextcloud-talk.rooms`, keyed by room token; `"*"` sets a wildcard default:
+`channels.nextcloud-talk.groupPolicy` defaults to `"allowlist"` (mention-gated). Allow rooms by room token; `"*"` sets a wildcard default:
 
 ```json5
 {
@@ -116,55 +123,84 @@ Minimal config:
 }
 ```
 
-- Per-room keys: `requireMention` (default true), `enabled` (false disables the room), `allowFrom` (per-room sender allowlist), `tools` (allow/deny tool overrides), `skills` (limit loaded skills), `systemPrompt`.
-- To allow no rooms, keep the allowlist empty or set `channels.nextcloud-talk.groupPolicy="disabled"`.
+- Per-room keys: `requireMention` (default true), `enabled` (false disables the room), `allowFrom` (sender allowlist), `tools` (allow/deny overrides), `skills` (limit loaded skills), `systemPrompt`.
+- A room with its own non-empty `allowFrom` admits only those senders, even under `groupPolicy: "open"`. Otherwise `"open"` admits every sender.
+- To allow no rooms, keep the allowlist empty or set `groupPolicy: "disabled"`.
 
-## Capabilities
+## Quoted replies
 
-| Feature         | Status        |
-| --------------- | ------------- |
-| Direct messages | Supported     |
-| Rooms           | Supported     |
-| Threads         | Not supported |
-| Media           | URL-only      |
-| Reactions       | Supported     |
-| Native commands | Not supported |
+On Talk 21 and later, the agent sees the quoted message's text and author, subject to the context-visibility policy. Quoted files contribute only their caption or filename.
+
+For new incoming replies, the Control UI shows the visible parent’s Talk message ID above the reply. The label contains only the ID and channel name.
+
+## Inbound file shares
+
+Share the file into the Talk conversation. Uploading it only to Nextcloud Files does not notify the bot.
+
+- `channels.nextcloud-talk.mediaAllowFrom` lists the user IDs whose attachments may be downloaded. When omitted or empty, no attachments are accepted. Use `["*"]` only when every authorized sender may send media.
+- Normal DM, room, sender, and mention rules must admit the message first. If only the media rule denies a file, its caption still reaches the agent.
+- `channels.nextcloud-talk.mediaMaxMb` limits inbound and outbound media, falling back to `agents.defaults.mediaMaxMb` (default: 20 MB).
+- The API account must be able to access the room share, and the file link must use the exact `baseUrl` origin. Talk's `hide-download` restriction is honored.
+- If a file cannot be used, the agent gets an attachment-unavailable marker with the caption, and the reason is logged.
+
+## Outbound attachments
+
+Bot-only accounts post HTTP(S) attachment links as text. Native file sends, local files, and voice notes require `apiUser` and `apiPassword` (or `apiPasswordFile`).
+
+Use a dedicated Nextcloud user with an app password, writable Files storage, and enough quota, and add it to every target room with permission to chat. Files appear as messages from this **API user**, not the bot. Incomplete or failing API credentials produce an error, not a fallback link.
+
+- Voice replies (`message` with `asVoice: true`, or TTS) use voice notes for MP3 and WAV. Other formats are sent as ordinary files.
+- Files are uploaded to `OpenClaw/` in the API user's Files and stay there so recipients can download them. Remove them manually when no longer needed.
+- If OpenClaw reports uncertain delivery, check the room before retrying. A retry can post a duplicate.
+
+## Silent sends
+
+Use the message tool's `silent: true` option to post without Talk notifications, including mentions. Silent attachments require the server's `media-caption` capability (Talk 18+); without it the send fails.
+
+## Starting an agent turn in another room
+
+Use the message tool with `action: "send"`, `run: true`, and an explicit Talk room
+token to post a request and start a turn in that room's existing OpenClaw session.
+The destination must be a group or public room with its own session for the
+sending agent. The sending account needs `apiUser` and `apiPassword` (or
+`apiPasswordFile`) with access to that room. Direct chats and rooms that share a
+session across accounts are refused.
 
 ## Configuration reference (Nextcloud Talk)
 
-Full configuration: [Configuration](/gateway/configuration)
+Keys live under `channels.nextcloud-talk`. Full configuration: [Configuration](/gateway/configuration)
 
-Provider options:
+| Key                                      | Meaning                                                                                                                                                  |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                                | Enable/disable channel startup                                                                                                                           |
+| `baseUrl`                                | Nextcloud instance URL                                                                                                                                   |
+| `botSecret`                              | Bot shared secret (string or secret reference)                                                                                                           |
+| `botSecretFile`                          | Secret file path. Symlinks are rejected                                                                                                                  |
+| `apiUser`                                | API login for room lookups, the status check, and attachments                                                                                            |
+| `apiPassword`, `apiPasswordFile`         | API/app password, or its file path                                                                                                                       |
+| `legacyWebhook`                          | `false \| { port, host? }`. Opens a forwarding listener; `host` defaults to `0.0.0.0`. Named accounts inherit the root value; set `false` to override it |
+| `webhookPath`                            | Webhook path (default: `/nextcloud-talk-webhook`)                                                                                                        |
+| `webhookPublicUrl`                       | Externally reachable webhook URL                                                                                                                         |
+| `dmPolicy`                               | `pairing \| allowlist \| open \| disabled` (default: pairing). `open` admits everyone only with `allowFrom: ["*"]`                                       |
+| `allowFrom`                              | DM allowlist (user IDs or `accessGroup:<name>`)                                                                                                          |
+| `mediaAllowFrom`                         | Inbound attachment allowlist. Named accounts inherit the root list; an explicit empty list denies media                                                  |
+| `groupPolicy`                            | `allowlist \| open \| disabled` (default: allowlist)                                                                                                     |
+| `groupAllowFrom`                         | Room sender allowlist (user IDs or `accessGroup:<name>`); falls back to `allowFrom` when unset                                                           |
+| `rooms`                                  | Per-room settings and allowlist ([Rooms](#rooms-groups))                                                                                                 |
+| `historyLimit`, `dmHistoryLimit`         | Group and DM history limits (0 disables)                                                                                                                 |
+| `dms`                                    | Per-DM overrides keyed by user ID (`historyLimit`)                                                                                                       |
+| `textChunkLimit`                         | Outbound text chunk size in chars (default: 4000)                                                                                                        |
+| `mediaMaxMb`                             | Media size limit in MB; falls back to `agents.defaults.mediaMaxMb` (default: 20)                                                                         |
+| `streaming.chunkMode`                    | `length` (default) or `newline` to split on blank lines first                                                                                            |
+| `streaming.block.enabled`                | Enable or disable block streaming                                                                                                                        |
+| `streaming.block.coalesce`               | Block streaming coalesce tuning                                                                                                                          |
+| `replyToMode`                            | `off \| first \| all \| batched` (default: `all`)                                                                                                        |
+| `responsePrefix`                         | Outbound reply prefix                                                                                                                                    |
+| `markdown.tables`                        | Table rendering mode (`off \| bullets \| code \| block`)                                                                                                 |
+| `network.dangerouslyAllowPrivateNetwork` | Allow private/internal Nextcloud hosts                                                                                                                   |
+| `accounts.<id>`, `defaultAccount`        | Per-account overrides (same keys), and the default account                                                                                               |
 
-- `channels.nextcloud-talk.enabled`: enable/disable channel startup.
-- `channels.nextcloud-talk.baseUrl`: Nextcloud instance URL.
-- `channels.nextcloud-talk.botSecret`: bot shared secret (string or secret reference).
-- `channels.nextcloud-talk.botSecretFile`: regular-file secret path. Symlinks are rejected.
-- `channels.nextcloud-talk.apiUser`: API user for room lookups (DM detection) and the status probe.
-- `channels.nextcloud-talk.apiPassword`: API/app password for room lookups.
-- `channels.nextcloud-talk.apiPasswordFile`: API password file path.
-- `channels.nextcloud-talk.webhookPort`: webhook listener port (default: 8788).
-- `channels.nextcloud-talk.webhookHost`: webhook host (default: 0.0.0.0).
-- `channels.nextcloud-talk.webhookPath`: webhook path (default: /nextcloud-talk-webhook).
-- `channels.nextcloud-talk.webhookPublicUrl`: externally reachable webhook URL.
-- `channels.nextcloud-talk.dmPolicy`: `pairing | allowlist | open | disabled` (default: pairing). `open` requires `allowFrom=["*"]`.
-- `channels.nextcloud-talk.allowFrom`: DM allowlist (user IDs).
-- `channels.nextcloud-talk.groupPolicy`: `allowlist | open | disabled` (default: allowlist).
-- `channels.nextcloud-talk.groupAllowFrom`: room sender allowlist (user IDs); falls back to `allowFrom` when unset.
-- `channels.nextcloud-talk.rooms`: per-room settings and allowlist (see above).
-- Static sender access groups can be referenced from `allowFrom` and `groupAllowFrom` with `accessGroup:<name>`.
-- `channels.nextcloud-talk.historyLimit`: group history limit (0 disables).
-- `channels.nextcloud-talk.dmHistoryLimit`: DM history limit (0 disables).
-- `channels.nextcloud-talk.dms`: per-DM overrides keyed by user ID (`historyLimit`).
-- `channels.nextcloud-talk.textChunkLimit`: outbound text chunk size in chars (default: 4000).
-- `channels.nextcloud-talk.streaming.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
-- `channels.nextcloud-talk.streaming.block.enabled`: enable or disable block streaming for this channel.
-- `channels.nextcloud-talk.streaming.block.coalesce`: block streaming coalesce tuning.
-- `channels.nextcloud-talk.replyToMode`: reply-reference mode (`off | first | all | batched`; default: `all`). Named accounts can override it with `channels.nextcloud-talk.accounts.<id>.replyToMode`.
-- `channels.nextcloud-talk.responsePrefix`: outbound reply prefix.
-- `channels.nextcloud-talk.markdown.tables`: markdown table rendering mode (`off | bullets | code | block`).
-- `channels.nextcloud-talk.network.dangerouslyAllowPrivateNetwork`: allow private/internal Nextcloud hosts past the SSRF guard.
-- `channels.nextcloud-talk.accounts.<id>`: per-account overrides (same keys); `defaultAccount` picks the default. Env vars `NEXTCLOUD_TALK_BOT_SECRET` / `NEXTCLOUD_TALK_API_PASSWORD` apply to the default account only.
+Env vars `NEXTCLOUD_TALK_BOT_SECRET` and `NEXTCLOUD_TALK_API_PASSWORD` apply to the default account only.
 
 ## Related
 

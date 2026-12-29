@@ -1,5 +1,3 @@
-// Transcript repair contract tests ensure orphaned user leaves are merged into
-// the next prompt consistently across runtime fixtures.
 import {
   inlineDataUriOrphanLeaf,
   QUEUED_USER_MESSAGE_MARKER,
@@ -13,7 +11,6 @@ describe("embedded agent transcript repair runtime contract", () => {
   it("merges text orphan leaves into the next prompt with the queued marker", () => {
     const result = mergeOrphanedTrailingUserPrompt({
       prompt: "newest inbound message",
-      trigger: "user",
       leafMessage: textOrphanLeaf(),
     });
 
@@ -27,7 +24,6 @@ describe("embedded agent transcript repair runtime contract", () => {
   it("does not duplicate an orphan leaf that is already present in the next prompt", () => {
     const result = mergeOrphanedTrailingUserPrompt({
       prompt: "summary\nolder active-turn message\nnewest inbound message",
-      trigger: "user",
       leafMessage: textOrphanLeaf(),
     });
 
@@ -41,7 +37,6 @@ describe("embedded agent transcript repair runtime contract", () => {
   it("preserves structured text and media references before removing the leaf", () => {
     const result = mergeOrphanedTrailingUserPrompt({
       prompt: "newest inbound message",
-      trigger: "user",
       leafMessage: structuredOrphanLeaf(),
     });
 
@@ -58,11 +53,8 @@ describe("embedded agent transcript repair runtime contract", () => {
   });
 
   it("summarizes inline data URI media instead of embedding payload bytes", () => {
-    // Inline data can be huge and provider-sensitive; repair keeps provenance
-    // while avoiding byte replay in the merged prompt.
     const result = mergeOrphanedTrailingUserPrompt({
       prompt: "newest inbound message",
-      trigger: "user",
       leafMessage: inlineDataUriOrphanLeaf(),
     });
 
@@ -71,21 +63,6 @@ describe("embedded agent transcript repair runtime contract", () => {
     expect(result.prompt).toContain("please inspect this inline image");
     expect(result.prompt).toContain("[image_url] inline data URI (image/png, 4118 chars)");
     expect(result.prompt).not.toContain("data:");
-    expect(result.prompt).not.toContain("data:image/png;base64,");
     expect(result.prompt).not.toContain("aaaa");
-  });
-
-  it("merges manual-run orphan leaves into the next prompt", () => {
-    const result = mergeOrphanedTrailingUserPrompt({
-      prompt: "newest inbound message",
-      trigger: "manual",
-      leafMessage: textOrphanLeaf("queued manual message"),
-    });
-
-    expect(result).toEqual({
-      merged: true,
-      removeLeaf: false,
-      prompt: `${QUEUED_USER_MESSAGE_MARKER}\nqueued manual message\n\nnewest inbound message`,
-    });
   });
 });

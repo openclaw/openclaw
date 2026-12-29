@@ -1,4 +1,3 @@
-// Control UI tests cover the working claw's optical alignment.
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readStyleSheet } from "../../../../test/helpers/ui-style-fixtures.js";
@@ -33,9 +32,8 @@ describeBrowser("working claw browser layout", () => {
       const css = [
         "ui/src/styles/base.css",
         "ui/src/styles/components.css",
+        "ui/src/styles/chat/startup-layout.css",
         "ui/src/styles/chat/working-indicator.css",
-        // Production code splitting can attach grouped chat CSS after the
-        // indicator chunk. The centering invariant must not depend on order.
         "ui/src/styles/chat/grouped.css",
       ]
         .map((file) => readStyleSheet(file))
@@ -63,14 +61,17 @@ describeBrowser("working claw browser layout", () => {
           paintedCenter: center(".chat-reading-indicator svg"),
           statusCenter: center(".chat-working-indicator__status"),
           translate: getComputedStyle(svg).translate,
+          width: getComputedStyle(svg).width,
+          height: getComputedStyle(svg).height,
         };
       });
 
-      // As a flex item, inline-flex is blockified to flex in computed style.
       expect(geometry.display).toBe("flex");
       expect(geometry.layoutCenter).toBeCloseTo(geometry.statusCenter, 3);
       expect(geometry.paintedCenter).toBeCloseTo(geometry.statusCenter, 3);
       expect(geometry.translate).toBe("none");
+      expect(geometry.width).toBe("18px");
+      expect(geometry.height).toBe("18px");
     } finally {
       await page.close();
     }

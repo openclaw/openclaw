@@ -1,28 +1,15 @@
 ---
-summary: "Sandboxing tools on an arbitrary SSH-accessible machine, and its remote-canonical workspace"
+summary: "Sandboxing tools on an arbitrary SSH-accessible machine, and its remote workspace as the source of truth"
 title: "SSH backend"
 read_when: "You are offloading sandboxed tool execution to a remote machine over SSH."
 ---
 
-The remote utility contract, authentication material, and the remote-canonical workspace this backend seeds once.
+Run an agent's commands and file tools on another machine that you reach over SSH.
 
 ## SSH backend
 
-Use `backend: "ssh"` to sandbox `exec`, file tools, and media reads on an arbitrary SSH-accessible machine.
-
-The remote environment must provide `/bin/sh`, `python3`, and GNU-compatible
-`stat` (`-c`) and `readlink` (`-f`) for the filesystem bridge. These utilities
-must be available to the non-interactive SSH command, not just an interactive
-login shell. The Gateway host does not need these remote utilities: a macOS or
-Windows Gateway can use an SSH target that supplies them. This is a remote
-utility contract, not a Linux-only Gateway requirement.
-
-Creating a new remote workspace also requires atomic no-replace directory rename:
-`renameat2` on Linux or `renameatx_np` on macOS, supported by the remote filesystem.
-An older libc or filesystem without that capability cannot publish a new staged
-workspace. Initialization fails without replacing an existing directory; it does
-not fall back to an overwrite or nested move. Existing remote workspaces continue
-to be adopted without reseeding.
+The remote machine needs `/bin/sh`, `python3`, and GNU `stat` and `readlink`, available to
+non-interactive SSH commands. The Gateway can run on macOS or Windows.
 
 ```json5
 {
@@ -35,16 +22,7 @@ to be adopted without reseeding.
         workspaceAccess: "rw",
         ssh: {
           target: "user@gateway-host:22",
-          workspaceRoot: "/tmp/openclaw-sandboxes",
-          strictHostKeyChecking: true,
-          updateHostKeys: true,
           identityFile: "~/.ssh/id_ed25519",
-          certificateFile: "~/.ssh/id_ed25519-cert.pub",
-          knownHostsFile: "~/.ssh/known_hosts",
-          // Or use SecretRefs / inline contents instead of local files:
-          // identityData: { source: "env", provider: "default", id: "SSH_IDENTITY" },
-          // certificateData: { source: "env", provider: "default", id: "SSH_CERTIFICATE" },
-          // knownHostsData: { source: "env", provider: "default", id: "SSH_KNOWN_HOSTS" },
         },
       },
     },
@@ -52,8 +30,22 @@ to be adopted without reseeding.
 }
 ```
 
-Defaults: `command: "ssh"`, `workspaceRoot: "/tmp/openclaw-sandboxes"`, `strictHostKeyChecking: true`, `updateHostKeys: true`.
+Keys under `agents.defaults.sandbox.ssh`:
 
-- **Lifecycle**: OpenClaw creates a per-scope remote root under `sandbox.ssh.workspaceRoot`. On first use after create or recreate, it seeds that remote workspace from the local workspace once. After that, `exec`, `read`, `write`, `edit`, `apply_patch`, prompt media reads, and inbound media staging run directly against the remote workspace over SSH. OpenClaw does not sync remote changes back to the local workspace automatically.
-- **Authentication material**: `identityFile`/`certificateFile`/`knownHostsFile` reference existing local files. `identityData`/`certificateData`/`knownHostsData` accept inline strings or SecretRefs, resolved through the normal secrets runtime snapshot, written to temp files with mode `0600`, and deleted when the SSH session ends. If both a `*File` and `*Data` variant are set for the same item, `*Data` wins for that session.
-- **Remote-canonical consequences**: the remote SSH workspace becomes the real sandbox state after the initial seed. Host-local edits made outside OpenClaw after the seed step are not visible remotely until you recreate the sandbox. `openclaw sandbox recreate` deletes the per-scope remote root and seeds again from local on next use. Browser sandboxing is not supported on this backend, and `sandbox.docker.*` settings do not apply to it.
+| Key                                                 | Default                     | Meaning                                                                         |
+| --------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
+| `target`                                            | none                        | `user@host` or `user@host:port`                                                 |
+| `command`                                           | `"ssh"`                     | SSH client to run                                                               |
+| `workspaceRoot`                                     | `"/tmp/openclaw-sandboxes"` | Remote directory for sandbox workspaces                                         |
+| `strictHostKeyChecking`                             | `true`                      | Refuse unknown or changed host keys                                             |
+| `updateHostKeys`                                    | `true`                      | Accept key updates from a known host                                            |
+| `identityFile`, `certificateFile`, `knownHostsFile` | none                        | Local files for authentication                                                  |
+| `identityData`, `certificateData`, `knownHostsData` | none                        | The same, as text or a [SecretRef](/gateway/secrets). Used instead of the file. |
+
+### Remote workspace
+
+- OpenClaw copies the local workspace to the remote machine once, on first use. After that, tools and reply attachments use the remote copy.
+- Changes are not copied back to the Gateway. Later local edits are not visible on the remote machine.
+- `openclaw sandbox recreate` **deletes the remote workspace** and copies the local one again on the next use. Save remote changes first.
+- `unsafe remote sandbox workspace path` means other users can change a directory in the path. The workspace root and its parents must belong to root or the SSH user, and must not be writable by others, except for sticky directories such as `/tmp`. Fix the directory in the error or choose another `workspaceRoot`.
+- The sandboxed browser and `sandbox.docker.*` settings do not work with this backend.

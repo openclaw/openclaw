@@ -10,8 +10,7 @@ sidebarTitle: "Session hosting"
 
 ## Host OpenClaw sessions
 
-The macOS menu bar app and the headless node host can opt into full OpenClaw
-session hosting with the same node-local setting:
+The macOS menu bar app and the headless node host can host full OpenClaw sessions. Set this on the node, then restart the app or node host:
 
 ```json5
 {
@@ -25,132 +24,147 @@ session hosting with the same node-local setting:
 Only enable session hosting on a machine you trust as shared Gateway infrastructure. Hosting consent applies to the device, not to an individual person's ownership of it. Existing session authorization still controls who may dispatch work.
 </Warning>
 
-Restart the app or node host after enabling this setting. The macOS app owns
-one paired node identity and uses the shared node runtime for session hosting;
-do not start a second CLI node for the same Mac. Its native camera, screen, and
-desktop capabilities remain on that identity. If the shared runtime cannot
-start, native capabilities remain available, but session hosting is unavailable.
+Do not start a second CLI node on a Mac that runs the app.
 
-Approving an updated capability surface on a connected host automatically
-refreshes its session-hosting declaration and current worker slots. The Gateway
-waits for that fresh declaration before making the host available again; the
-app or node-host process does not need to restart.
+- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node.
+- **Already-paired headless node:**
 
-When a session first needs the current worker build, the Gateway sends its sealed
-worker artifact to the paired host. The node verifies the exact content hash,
-publishes the artifact atomically, and prewarms it when supported by the execution mode.
-The artifact contains its complete JavaScript dependency closure; the node does
-not install packages or execute lifecycle scripts. Installation belongs to the
-session request and receives its cancellation signal. Reconnect maintenance does
-not install or prewarm a worker build.
+  ```bash
+  openclaw config set nodeHost.workerRuns.enabled true
+  openclaw node install --force
+  ```
 
-Once installed, persistent nodes retain one current worker artifact per Gateway
-namespace, even with no sessions. Older builds remain only while a live or
-recoverable placement needs them; normal maintenance removes unreferenced builds.
-Each new dispatch still validates the installed artifact and reuses it when valid,
-avoiding another download. Cloud-enrolled nodes keep their own execution-mode-specific
-installation and retention lifecycle.
+- **Foreground process:** run `openclaw connect <join-url> --session-host`. The join URL is single-use; later, use `openclaw node run --session-host`. See [Reconnect a paired node](/cli/connect#reconnect-a-paired-node).
 
-You can also enroll and enable a service host in one step with
-`openclaw connect --service --session-host`. In Control UI New Session, a
-write-scoped operator selects a Gateway project or folder and then either a
-specific paired device or **Auto**. OpenClaw creates a
-session-owned managed worktree on the Gateway, dispatches it with the exact
-`deviceId` or `autoDevice: true`, and sends the first turn only after the chosen
-device placement becomes active. New Session does not bind `execNode` or browse
-the device filesystem.
+A paired node can host a chat as soon as it connects. It runs its own installed OpenClaw, and the Gateway never sends it a build. Workers use the node's HTTP or HTTPS forward proxy, if any. Plugin `before_agent_run` policies run on the Gateway before a node turn starts; see [hook boundaries](/plugins/hooks#choose-a-hook).
 
-The Devices page shows the validated Gateway-owned worker version in the node's
-metadata. If the current artifact is missing or fails validation, Devices shows
-a **worker missing** warning; an explicit new session installs the current bundle.
-This status is observational and reconnect-scoped: launch still
-requires the exact durable receipt and current node authority.
+### Node and Gateway versions
 
-Node hosts must support the current private worker-supervisor dialect before
-they can host sessions. An older connected host remains visible but disabled in
-the session picker. Update OpenClaw on that device and reconnect it; for a
-headless node, run `openclaw update` followed by `openclaw node restart`. The
-Gateway does not fall back to the node's local OpenClaw package or an older
-supervisor dialect.
+| Device status                          | Action                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Update required** in the picker      | [Update the node by hand](/install/updating/automatic-updates#update-a-node-by-hand), or select **Update** if the picker offers it. |
+| Devices shows the node needs an update | Update and reconnect it to restore requester-scoped background-process Stop.                                                        |
 
-This setting enables supervised session turns on the paired device, including
-Gateway-owned workspace transfer and result reconciliation. By default, each
-node has one worker slot per available CPU core. Configure the slot count with
-`nodeHost.workerRuns.capacity`. Launches beyond capacity wait up to 10 seconds
-for a durable slot; while all slots are occupied, the node remains available
-for status and cancellation but is not selected for a new session turn.
+Update the node and Gateway to the same release where you can. Older combinations keep working without some newer features.
 
-The picker derives every device row from `environments.list`. Every selected
-runtime requires an available, connected paired session host. OpenClaw worker
-turns additionally require valid exact worker slots with at least one free
-slot. Codex paired-device execution launches its exec-server directly, so it
-does not consume or require a worker slot; instead, its required command must
-appear in the node's effective `invocableCommands`, not merely its declared
-capabilities. A declared command is usable only when the approved pairing and
-Gateway command allowlist both authorize it. Connected non-hosts, ineligible
-or saturated hosts, update-required devices, and unavailable hosts remain
-visible but disabled with an actionable reason. Enable hosting with
-`openclaw connect --service --session-host` or the `nodeHost.workerRuns`
-setting, then restart the node host. Update-required hosts must be upgraded and
-restarted before selection.
+### Choose a device
 
-While node inventory refreshes, or if that refresh fails, the picker keeps known
-devices visible but disables remote selection and Start until fresh inventory
-arrives. Local remains selectable; cached worker slots never authorize a new
-remote session.
+In Control UI New Session, a write-scoped operator chooses a paired device or **Auto**. **New workspace** starts an empty isolated workspace; a GitHub repository or Gateway Git checkout is optional. New Session does not bind `execNode`.
 
-Choose **Auto** to let the Gateway select an eligible paired,
-connected session host. For OpenClaw worker turns, it selects the host with the
-most available worker slots and breaks ties by device ID. Runtimes that do not
-consume worker slots choose the eligible host with the lowest device ID instead.
-If a selected host disconnects, reaches capacity, or otherwise becomes
-ineligible before dispatch finishes, the Gateway tries the next ranked host, up
-to three hosts total. Other dispatch failures are returned immediately. If no
-host is eligible, the error explains whether no session hosts are paired, hosts
-are disconnected or at capacity, a host needs an update, or the selected runtime
-is unsupported. The dispatch response identifies the device that was selected.
+A device is selectable when it is connected, paired, and hosting sessions. Other devices show **Unavailable**; focus or tap the row for the reason.
 
-When a known session host disconnects, its paired-device record preserves only
-the last accepted current-v6 hosting consent. The offline row remains visible
-and disabled with status unavailable. A current disabled or empty v6
-publication records false; older v1-v5 and update-required dialects do not
-overwrite the last current fact. Connected inventory always wins over stored
-history, a missing stored value means false, and exact worker slots are never
-persisted or shown as offline capacity.
+**Auto** picks an eligible device. If none is eligible, the error says why. API callers pass an exact `deviceId` or `autoDevice: true`.
 
-If the device is offline, its active placement remains active: availability is
-process-current, not a terminal placement state. `sessions.list` and
-`sessions.describe` project `runner: { kind: "device", status: "offline" }`
-until that exact current-v6 node runner reconnects. Gateway restart therefore
-shows an active device placement as offline until reconnect; current inventory
-then changes the projection to `available` and emits a session refresh. Exact
-worker slots gate only new placements whose runtime consumes a worker slot;
-they do not affect Codex remote execution or an existing session's availability.
+The selected model's **harness** must also support the device. For OpenAI models on the Codex harness, install the official Codex plugin on the node, not only the Gateway:
 
-Control UI shows **Device offline** and waits by default without giving up the
-placement, workspace, or authority. Retry the next turn after the device
-returns. **Continue on Gateway…** is a separate destructive choice: it fences
-the device owner and continues from the last Gateway-synced workspace without
-replaying the interrupted turn. Unsynced device files and in-flight work may be
-lost. A paired node remains dormant for 14 days after its exact recorded
-disconnect; at that boundary its old worker environment is treated as gone and
-the session placement reconciles normally. Pairing itself remains, so a later
-reconnect can provision a fresh environment. Legacy pairings without exact node
-disconnect history are retained fail-safe rather than expired from unrelated
-device activity. Removing the device pairing, silently pruning a superseded
-pairing, or removing only its node role invalidates clients first, then runs
-targeted environment and placement reconciliation; explicit removal waits for
-the credential fence before returning success, and the periodic sweep retries
-failed provider or placement cleanup.
+```bash
+openclaw plugins install @openclaw/codex
+openclaw node restart
+```
 
-See [Anthropic: Claude sessions across computers](/providers/anthropic#claude-sessions-across-computers)
-for the Control UI behavior and storage sources.
+If the plugin is installed but disabled, run `openclaw plugins enable codex` before restarting. Then approve the node's updated command surface on the Gateway. Until then, the picker keeps the device unavailable for Codex because the command is missing from its `invocableCommands`. Or choose a model that uses the OpenClaw harness.
+
+### Tools on hosted turns
+
+Hosted turns have the same tools and policy as Gateway-local turns, including `tools.fs.workspaceOnly`, `tools.exec.applyPatch.enabled`, and `tools.exec.applyPatch.allowModels`. File and process tools run on the node; tools such as web search, memory, and session discovery run on the Gateway.
+
+For OpenClaw device sessions, the turn itself runs on the Gateway:
+
+- The device needs a current OpenClaw, `/bin/sh`, and `python3`. Windows cannot host them.
+- `exec` and `process` run on the hosting device when the effective exec host is `auto`, `gateway` or `sandbox`. `exec host=node` with another `node=` runs on that node.
+- Commands follow the hosting device's exec approvals, even in Full access: a device set to `ask: "always"` still prompts, and Ask mode prompts for each command. A device with `tools.exec.security: "deny"` refuses commands and file tools.
+- On an SSH worker, a command that needs review is refused, so use Full access.
+
+Reply attachments inside the workspace are copied back, with relative or absolute `MEDIA:` paths. Paths outside it produce a remote-file attachment error.
+
+On a dedicated, ephemeral node, the launcher can set `OPENCLAW_NODE_WORKER_EXECUTION` to a JSON object for process workers:
+
+| Field           | Purpose                                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| `pathPrepend`   | Absolute tool directories the node admits for the agent's configured search path.                      |
+| `gitConfigFile` | Node-owned, read-only Git system configuration file.                                                   |
+| `toolData`      | Named public strings for installed tools, passed to local exec as JSON in `OPENCLAW_WORKER_TOOL_DATA`. |
+
+Every local exec command can read `toolData`, so never put secrets in it.
+
+### Capacity and idle workers
+
+Worker slots apply only to runtimes that launch a worker process on the node, not to OpenClaw or Codex sessions. `nodeHost.workerRuns.capacity` defaults to one slot per CPU core. Launches beyond capacity wait up to 10 seconds for a slot.
+
+After a turn, a node can keep up to two idle workers for up to two minutes so follow-ups start faster. Each uses several hundred MiB of memory. Chat **Stop** cancels active work but does not release an idle worker; use placement Stop or reclaim for that.
+
+### Offline devices
+
+When a host disconnects, its sessions stay assigned to it. Control UI shows **Device offline**, and `sessions.list` and `sessions.describe` show `runner: { kind: "device", status: "offline" }`. Retry the turn after the device returns.
+
+If the device disconnects while its workspace is still being copied, the chat shows **Waiting for the device to reconnect**. The copy starts again when the device returns, and then your message runs. To cancel the message instead, choose **Stop**. In a new chat, setup still finishes when the device returns, and you can then send a message as usual. In a chat whose device session was stopped earlier, choose **Restart session…** once the device is back. A Gateway restart while the chat waits also cancels the message; choose **Restart session…** once the device is back. If the device was cloning a repository instead of receiving a copy, setup does not repeat. Choose **Restart session…** once it is back.
+
+<Warning>
+**Continue on Gateway…** is destructive. It continues from the last Gateway-synced workspace without replaying the interrupted turn, so unsynced device files and in-flight work may be lost.
+</Warning>
+
+After 14 days offline, the device is treated as having lost its worker environment. Pairing remains, and a later reconnect creates a fresh environment. Disabling hosting does not discard a session's workspace.
+
+See [Claude sessions across computers](/providers/anthropic#claude-sessions-across-computers) for Claude session behavior and storage.
+
+### Writable volume ancestors
+
+Startup rejects a group- or world-writable ancestor of the node's private state unless its sticky-directory rules permit it. On a dedicated node whose storage is isolated from other writers, you can trust specific ancestors:
+
+```bash
+OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS='["/sandbox"]' openclaw node run --session-host
+```
+
+Set this in the node service or container environment, not a workspace `.env`, and restart the node. Use canonical absolute paths; an entry does not cover its subdirectories.
+
+This relaxes only the writability check. Use it only when no untrusted writer, including processes sharing the node's UID, can rename or recreate those directories. A dedicated Pod, PVC, or `ReadWriteOnce` access mode alone does not guarantee that.
+
+### Work in an existing device folder
+
+Session hosting allows existing folders by default. To restrict them, configure the paired device and restart the node host:
+
+```json5
+{
+  nodeHost: {
+    workerRuns: {
+      enabled: true,
+      folders: ["~/Projects"],
+    },
+  },
+}
+```
+
+| `nodeHost.workerRuns.folders` | Behavior                                                                    |
+| ----------------------------- | --------------------------------------------------------------------------- |
+| Unset (default)               | Any existing directory, except filesystem roots and private worker storage. |
+| Non-empty list                | Only those roots and their subdirectories. Symlinks cannot escape them.     |
+| `[]`                          | Existing-folder sessions are disabled.                                      |
+
+Paths must be absolute or home-relative (`~/`). This is a guardrail, not an exec sandbox: operators can already run agents with exec on the node. If `operator.write` sessions rely on `tools.fs.workspaceOnly`, also set a root list, because the selected folder becomes the workspace root.
+
+Choose **Existing folder on** _device_ in the workspace picker. It appears for a specific device that advertises `workerHost.deviceFolders: true`, with the OpenClaw runtime, but not for **Auto** or cloud workers. Operators with `operator.admin` can browse folders (`fs.listDir`); others enter an absolute path. The folder is checked when the session is created.
+
+<Warning>
+The agent works directly in the folder, with no worktree or copy on the Gateway. Back up important files before giving an agent write access.
+</Warning>
+
+- Deleting the session does not remove the folder.
+- The session records `deviceFolder: { deviceId, path }`. Do not combine it with a project, repository, managed worktree, or Gateway `cwd`.
+- The session cannot move to another device or continue on the Gateway.
+- Once the session is open, you can attach images, up to 25 MiB per message, if the model accepts them. They are never written to the folder. Other attachments are refused; refer to files in the folder by path.
+- Session files and media previews need the device online. Editing from the Files panel and workspace reveal are unavailable.
+
+### Restrict Linux worker filesystem access
+
+Set `nodeHost.workerRuns.isolation` to `"filesystem"` to limit the worker and its child processes. They can write only the workspace, a private HOME, and a temporary directory, and can otherwise read only runtime code, system libraries, and CA files. It requires Linux with Landlock ABI 3 or later; without it, launches fail. Stop existing workers before enabling it, and restart the node host afterwards.
+
+OpenClaw-runtime sessions don't run on nodes with `"filesystem"` or `"container"` isolation yet; the Gateway refuses the placement. Codex sessions are unaffected.
+
+This mode does not restrict network access, signals, or inherited file descriptors. If Git history cannot be exported, verified file changes are kept and the session reports that commits were not adopted. After an abrupt node-host exit, remove leftover temporary directories only once its worker processes have exited.
 
 ### Isolate hosted worker sessions in containers
 
-By default, hosted OpenClaw worker sessions run directly on the paired node.
-Set `nodeHost.workerRuns.isolation` to `"container"` on that node to run each
-worker inside its own container instead:
+Set isolation to `"container"` on the node to run each worker in its own container:
 
 ```json5
 {
@@ -159,64 +173,29 @@ worker inside its own container instead:
       enabled: true,
       isolation: "container",
       // Optional: use a digest-pinned, private-registry, or preloaded image.
-      // containerImage: "registry.example.com/openclaw/node:24.19.0-slim",
+      // containerImage: "registry.example.com/openclaw/node:24.24.0-slim",
     },
   },
 }
 ```
 
-Restart the node host after changing either setting. Isolation defaults to
-`"none"`, preserving the existing direct-process behavior. This setting is
-enforced locally on the node; the Gateway cannot silently disable it or fall
-back to an unisolated worker.
+| Setting                              | Default             | Values                                             |
+| ------------------------------------ | ------------------- | -------------------------------------------------- |
+| `nodeHost.workerRuns.isolation`      | `"none"`            | `"none"`, `"filesystem"` (Linux), `"container"`    |
+| `nodeHost.workerRuns.containerImage` | `node:24.24.0-slim` | Any image with Node.js 24.16.0+ on 24.x or 26.1.0+ |
 
-Container isolation is supported on Linux and macOS node hosts; Windows is
-unsupported because native Windows paths cannot be mounted at their original
-paths inside the container. The node must have a working Docker-compatible
-container engine. OpenClaw tries the `docker` CLI first, including Docker-backed
-OrbStack installations, and then `podman`. The selected engine and daemon are
-checked when the node host starts and again before each container is created.
-If the platform is unsupported, neither engine works, or the daemon changes,
-session hosting or the affected launch fails visibly instead of falling back to
-an unisolated worker. Install or start the engine, verify `docker version` or
-`podman version`, and restart the node host.
+Restart the node host after changing either setting. The Gateway cannot disable isolation.
 
-The default image is `node:24.19.0-slim`; the engine pulls it on first use when it
-is not already present. Set `nodeHost.workerRuns.containerImage` to choose a
-digest-pinned image, a private-registry image, or an image already available
-to the engine. The image must provide a supported Node.js 24.16+ or 26.1+ runtime on
-its standard executable search path. If the image cannot be pulled, is
-inaccessible, or does not provide a suitable Node.js runtime, that session
-launch fails visibly; it never retries as a bare host process. Preload the
-image or configure registry access before hosting sessions on an offline or
-restricted node. Existing explicit image settings are preserved; replace older Node
-images with a supported release before upgrading OpenClaw. Worker startup requires
-a supported runtime; older releases may fail before the runtime diagnostic can run.
+**Refused placements.** If the node refuses a `sessions.dispatch`, the session's turns run on the Gateway. To forbid that, set [`cloudWorkers.requiredProfile`](/gateway/config-cloud-workers#required-worker-profile) to a device profile for this node.
 
-Each worker container receives only two host bind mounts: its verified worker
-bundle root is read-only, and its assigned session workspace is read-write.
-Both are mounted at their original absolute host paths so the sealed bundle
-and workspace descriptor remain valid; the session workspace is also the
-container working directory. OpenClaw passes only the existing frozen,
-non-secret worker environment allowlist and adds no other host mounts.
-Container isolation protects the rest of the host filesystem and separates
-the worker process, but the worker can still modify its assigned workspace
-and connect to the Gateway.
+**Engine.** Linux and macOS nodes need a working Docker-compatible engine; Windows is not supported. OpenClaw tries `docker` (including OrbStack), then `podman`. If a launch fails, check `docker version` or `podman version` and restart the node host.
 
-The container uses the engine's normal outbound networking and must be able
-to reach the Gateway worker WebSocket endpoint. A Gateway address such as
-`127.0.0.1` or `localhost` that works on the node host points back into the
-container when used by the worker; configure a Gateway address reachable from
-the container network instead. If a Gateway requires a custom certificate
-authority, `NODE_EXTRA_CA_CERTS` must point to a certificate already inside
-the mounted bundle or session workspace; OpenClaw will not mount another host
-path for it. Browser assignments that require access to host-only browser
-state are not supported in container-isolated sessions.
+**Image.** The default image is pulled on first use and can change when OpenClaw updates. Before upgrading an offline node, preload the new image or set `containerImage` to a cached one such as `node:26.15.1-slim`. Node.js 24.24.0+ or 26.15.1+ is strongly recommended for security.
 
-Cancellation and fencing terminate the container itself rather than only the
-container-engine client. The node host records the container's durable engine
-and container identity, checks that identity during restart reconciliation,
-and removes orphaned worker containers labeled for the same Gateway. If the
-node-host process exits unexpectedly, a running container can survive until
-the next node-host startup; keep the node host under a restarting service if
-that cleanup window must remain short.
+**Access.** The container can write the session workspace and a private HOME that is not your home directory. It gets no other host mounts and no secrets from the environment. Browser assignments that need host-only browser state are not supported.
+
+**Network.** The container uses the engine's normal outbound networking and must reach the Gateway's worker WebSocket. `127.0.0.1` and `localhost` point back into the container, so configure an address reachable from it.
+
+**Certificates.** On Linux, `NODE_EXTRA_CA_CERTS` works with `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, or `/etc/ssl/ca-bundle.pem`. Any other certificate must be inside the session workspace or worker bundle.
+
+**Shutdown.** If the node host exits unexpectedly, a container can keep running until the next node-host start. Run the node host under a restarting service.

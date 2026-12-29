@@ -8,128 +8,229 @@ title: "Agent harness attempt runtime"
 sidebarTitle: "Attempt runtime"
 ---
 
-The helpers a selected harness calls while an attempt is running and as it finalizes: guarded input injection, tool-result middleware, terminal outcome classification, live token usage, and agent-end side effects. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
+The helpers a harness calls while an attempt is running and as it finalizes. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
+
+The `openclaw/plugin-sdk/agent-harness-attempt-runtime` and `openclaw/plugin-sdk/agent-harness-tool-runtime` subpaths are private to official plugins. Do not import them from a third-party plugin. The same applies to `file-access-runtime`, used below for staged files.
+
+## Native thinking intent
+
+`AgentHarnessAttemptParamsV3` and `EmbeddedRunAttemptParamsV3` are available from
+`openclaw/plugin-sdk/agent-harness-runtime`. Only the native-auth branch allows
+omitted `thinkLevel`. Preserve that omission through native start, resume, and
+turn requests so the runtime keeps its own settings. A supplied level is explicit
+intent, including `"off"`; validate it against the actual native model.
+
+In V1 and V2, `thinkLevel` is always required.
 
 ## Guarded active-run injection
 
-Backends that accept source-bound controls advertise `messageInjectionV2` on
-their active-run handle. The capability is contextually typed by
-`setActiveEmbeddedRun` from `openclaw/plugin-sdk/agent-harness-runtime`; its type
-can also be derived from that function's handle parameter. It requires
-`version: 2`, `isAvailable()`, and
-`queueMessage(text, options, assertCurrent, authorityKind)`.
-The required third argument is a host-owned assertion for that individual
-injection, not a run ID, fingerprint, or diagnostic identity. The required
-`authorityKind` is `"run"` for ordinary input or `"source-bound"` for input
-whose source lifetime also constrains dispatch. Both retain the backing-run
-check; a source-bound input must never be relabeled as ordinary input.
+A backend that accepts source-bound controls sets `messageInjectionV2` on its
+active-run handle. `setActiveEmbeddedRun` from
+`openclaw/plugin-sdk/agent-harness-runtime` provides the type.
 
-Invoke `assertCurrent()` alongside the backend's own live-run check after
-awaited preparation and immediately before queue mutation or provider dispatch.
-The host normalizes false or throwing source authority into rejection and keeps
-that injection revoked even if the source later appears current again. Plugins
-invoke the supplied assertion; they do not reconstruct its authority. Batched
-backends retain and revalidate each item's assertion, including before retries;
-omit revoked items without cancelling independently accepted work or poisoning
-later authorized controls.
+| Member                                                                     | Required | Use                                 |
+| -------------------------------------------------------------------------- | -------- | ----------------------------------- |
+| `version: 2`                                                               | Yes      | Contract version.                   |
+| `isAvailable()`                                                            | Yes      | Whether the run can take input now. |
+| `queueMessage(text, options, assertCurrent, authorityKind)`                | Yes      | Injects one message.                |
+| `claimPendingUserInputAnswer(text, options, assertCurrent, authorityKind)` | No       | Answers a pending question.         |
+| `cancelPendingUserInput(resolvedBy, assertCurrent, authorityKind)`         | No       | Cancels a pending question.         |
 
-Optional V2 `claimPendingUserInputAnswer(text, options, assertCurrent, authorityKind)`
-and `cancelPendingUserInput(resolvedBy, assertCurrent, authorityKind)` methods
-require the same assertion and authority kind. Carry it through question registration and persistence to the final
-claim or cancellation boundary. Do not implement V2 by checking only before
-calling an SDK method that itself awaits before dispatch. If the sink cannot
-enforce the assertion, leave V2 unsupported.
+`authorityKind` is `"run"` for ordinary input or `"source-bound"` for input that is
+valid only while its source is. Never relabel source-bound input as ordinary input.
 
-The V1 `messageInjection`, queue options, `queueAgentHarnessMessage`, and
-`setActiveEmbeddedRun` signatures shipped in v2026.8.1 remain source-compatible.
+- Call `assertCurrent()` after awaited preparation and immediately before you change
+  the queue or send to the provider, including before retries.
+- If you batch input, keep each item's own assertion. Drop revoked items without
+  cancelling the others.
+- Call `options.onQueueSettled()` once, after the input commits, is canceled, or is
+  finally rejected. `onQueueAccepted(true)` only reports admission. The callback
+  accepts optional `(error, closeReason)` arguments; the built-in runner supplies
+  its settlement error and steering-close reason. Existing no-argument callbacks
+  and backend calls remain supported. Missing arguments do not establish whether
+  an input was read or withdrawn. Observing settlement does not request a wait
+  for transcript commit.
+- If the provider confirms reading later than it receives the input, call
+  `options.onInputSubmitted()` once it has the input. A waiting sender then knows it was
+  sent, and the next queued input can follow.
+- If your runtime cannot check the assertion at the point of dispatch, do not
+  implement V2.
+
+Register a session-keyed native run from the host-provided `runAttempt` callback.
+A standalone session-keyed call throws `AgentHarnessPreflightError` with code
+`SESSION_CONTROLLER_ADMISSION_REQUIRED`; move it into the attempt. This applies to
+V1 harnesses too. Do not mark ordinary session work as detached to avoid it.
+
 Pass the resolved agent ID as the fifth `setActiveEmbeddedRun` argument so raw
-`global` and `unknown` keys retain their owner. Legacy calls inside a matching
-live host binding inherit its validated agent; an ambient caller alone does not
-supply ownership. Outside that binding, omitted ownership uses the qualified
-session key or the configured default agent for session activity.
-Unscoped V1 injection retains its existing behavior. Source-bound controls
-require V2 and reject visibly before queue or I/O when only V1 is available;
-they never fall back to an unchecked V1 callback. Existing deprecation windows
-are unchanged.
+`global` and `unknown` keys keep their owner. The returned cleanup function clears
+only that registration; call it, or pass it as the sixth `clearActiveEmbeddedRun`
+argument. A stale registration returns `undefined`.
 
-Copilot remains V1-only: `@github/copilot-sdk` 1.0.11 awaits trace-context and
-JSON-RPC writer preparation after `send` entry without a final-dispatch guard.
-Scoped steering therefore fails before its queue, question claim, or provider
-I/O; ordinary unscoped injection is unchanged. Check status, cancel the run, or
-start a new explicit request instead. Update the runtime when guarded injection
-is supported. Once upstream supplies a final-dispatch assertion, migrate
-Copilot to V2 and remove this internal V1 reliance; do not add an unchecked
-fallback or shorten the shipped API's deprecation window.
+V1 `messageInjection` still works for ordinary input. Source-bound controls need V2
+and are rejected visibly when only V1 is available.
+
+`queueAgentHarnessMessage` returns `true` only when the active turn can take the input
+now; it refuses images for a text-only model, for example. It never retries a later
+refusal, which `onQueueAccepted(false)` reports. Backends that accept
+`waitForTranscriptCommit: true` must set `supportsTranscriptCommitWait`.
+
+Copilot uses V1, so it rejects source-bound steering. Check status, cancel the run, or
+start a new request instead.
 
 ## Tool-result middleware
 
-Bundled plugins and explicitly enabled installed plugins with matching
-manifest contracts can attach runtime-neutral tool-result middleware through
-`api.registerAgentToolResultMiddleware(...)` when their manifest declares the
-targeted runtime ids in `contracts.agentToolResultMiddleware`. This trusted
-seam is for async tool-result transforms that must run before OpenClaw or
-Codex feeds tool output back into the model.
+Bundled plugins, and installed plugins you explicitly enable, can transform tool
+results before the harness feeds them back to the model. Call
+`api.registerAgentToolResultMiddleware(...)` and list the target runtime ids in the
+manifest's `contracts.agentToolResultMiddleware`. Supported ids are `agentsapi`,
+`codex`, and `openclaw`. After a plugin reload or install, changes apply to later runs.
 
-Middleware options may combine `runtimes` with a `matcher` tool-name list.
-Each registration keeps that pair intact, so registering the same handler for
-different runtimes does not broaden either matcher. Matchers use non-empty
-canonical OpenClaw tool ids; omit `matcher` to match all tools.
+| Option     | Default                       | Purpose                                                                       |
+| ---------- | ----------------------------- | ----------------------------------------------------------------------------- |
+| `runtimes` | every runtime in the manifest | A subset of the declared runtimes. Empty or undeclared runtimes are rejected. |
+| `matcher`  | all tools                     | Non-empty standard OpenClaw tool ids to match.                                |
 
-Legacy bundled plugins can still use
-`api.registerCodexAppServerExtensionFactory(...)` for Codex app-server-only
-middleware, but new result transforms should use the runtime-neutral API. The
-embedded-runner-only `api.registerEmbeddedExtensionFactory(...)` hook has been
-removed; embedded tool-result transforms must use runtime-neutral middleware.
+Each registration keeps its own `runtimes` and `matcher` pair.
 
-Retain `details.messageDelivery.sourceReplyDelivered` from the host message tool
-before middleware transforms its result, and carry it into the attempt result.
-This confirms a final external source reply and does not depend on destination
-arguments or transcript mirrors.
+`api.registerCodexAppServerExtensionFactory(...)` and
+`api.registerEmbeddedExtensionFactory(...)` are removed. See the
+[replacement](/plugins/sdk-migration/removed-surfaces#codex-app-server-extension-factories).
+
+In the harness, read `details.messageDelivery.sourceReplyDelivered` from the host
+message tool before middleware changes its result, and carry it into the attempt
+result. It confirms that the final reply reached the external source.
+
+Two helpers from `openclaw/plugin-sdk/agent-harness-runtime` read message-tool data.
+Neither proves delivery or grants local-file trust:
+
+- `extractMessagingToolSourceReplyPayload(result)` returns internal source-reply payloads.
+- `collectMessagingMediaUrlsFromRecord(args)` returns attachment references for
+  deduplication after a confirmed delivery.
+
+## Reply attachments from a remote workspace
+
+A harness whose files are remote can call the optional
+`params.hostCapabilities.prepareReplyMedia` before closing its file transport.
+The host applies the sender's read policy and the channel/account byte limit, then
+saves the attachment for delivery. If the capability is absent, remote attachments are
+unavailable.
+
+| Request                                                                      | Result             | Harness action                                                                                                 |
+| ---------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `kind: "attempt"`, `attempt`                                                 | `preparedMedia`    | Set `attempt.preparedReplyMedia` on the same result object. Core applies it after final answer selection.      |
+| `kind: "payload"`, `payload`                                                 | Prepared `payload` | Deliver this copy through `onBlockReply`; keep the persisted message unchanged.                                |
+| `kind: "artifact"`, `buffer`, `fileName`, `assertCurrent`, optional `signal` | Prepared `payload` | Use for bytes you already downloaded from the provider. Validate the artifact's session, turn, and path first. |
+
+For `attempt` and `payload` requests:
+
+- Supply `readWorkspaceFile(relativePath, { maxBytes, signal })`. It must enforce the
+  byte limit and workspace boundary and honor cancellation. Keep it alive until
+  preparation finishes.
+- Supply `workspaceRoot` when the remote workspace has a different absolute path.
+- Supply `assertCurrent` when native session or transport access can be revoked
+  independently of the attempt.
+
+File paths in these replies belong to the remote workspace. A path outside it fails with
+a notice, even if the same file exists on the Gateway. HTTP references and `media://`
+attachments still work. Missing, denied, and oversized attachments produce the usual
+delivery failure notice. Do not rewrite assistant text to insert Gateway file paths.
+
+<a id="shared-attempt-mechanics" />
+
+## Prompt context and hooks
+
+Combine `currentInboundContext` with the current prompt for each message, including on
+resumed sessions. Steering has its own `options.currentInboundContext`; do not reuse the
+first turn's context. Keep this context out of the original user transcript and question
+answers. It is model context, not tool authority.
+
+`resolveAgentHarnessBeforePromptBuildResult` from
+`openclaw/plugin-sdk/agent-harness-runtime` runs prompt hooks:
+
+| Parameter                     | Use                                                                                                                              |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `currentUserMessage`          | The admitted message. A string plus a separate `currentUserMessageId` also works.                                                |
+| `messages`                    | History, as an array or an async loader. The loader runs only when a `before_prompt_build` hook needs history.                   |
+| `execContext`                 | `toolNames` (a function that returns the callable tool names), `execOverrides`, and `bashElevated`. Adds per-turn exec guidance. |
+| `developerInstructions.build` | Callback that receives `toolsAllow` and `hasToolRestrictions`. Apply or reject per-turn tool restrictions here.                  |
+
+An omitted `toolsAllow` or a `*` entry is unrestricted. An empty list, or one without
+`*`, is restrictive. Agents API does not enforce hook tool lists.
+
+## Assistant events
+
+`data.itemId` on an assistant event identifies the native text item. If you persist part
+of an item while it is still streaming, also set `data.occurrenceId` to an opaque string
+for that interval:
+
+- Fix the occurrence before you wait for persistence, and start a new one for later text.
+  Keep the item ID and delta text the same.
+- After the transcript write succeeds, return the captured IDs in `assistantItemIds`.
+
+Text with neither ID stays live until the turn ends.
+
+If an event's text is exactly the previous item text plus `data.delta`, you can pass the
+previous text as `assistantAppendBase`. Send corrections as snapshots with the
+replacement flag.
+
+<a id="shared-host-tool-result-facts" />
+
+## Workspace-staged attachments
+
+Attachments can refer to files staged under the prepared workspace. Check them with
+`root(workspaceDir)` and `createStagedInputPathMatcher(root)` from
+`openclaw/plugin-sdk/file-access-runtime`, then read with
+`root.read(relativePath, { maxBytes })`. Use the admitted media facts, not paths taken
+from user or model text.
+
+<a id="final-tool-argument-validation" />
 
 ## Terminal outcome classification
 
-Native harnesses that own their own protocol projection can use
+When a completed turn has no visible assistant text, call
 `classifyAgentHarnessTerminalOutcome(...)` from
-`openclaw/plugin-sdk/agent-harness-runtime` when a completed turn produced no
-visible assistant text. The helper returns `empty`, `reasoning-only`, or
-`planning-only` so OpenClaw's fallback policy can decide whether to retry on a
-different model. `planning-only` requires the harness's explicit `planText`
-field; OpenClaw does not infer it from assistant prose. The helper
-intentionally leaves prompt errors, in-flight turns, and intentional silent
-replies such as `NO_REPLY` unclassified.
+`openclaw/plugin-sdk/agent-harness-runtime`. It returns `empty`, `reasoning-only`, or
+`planning-only`, which OpenClaw uses to decide whether to retry on another model.
+`planning-only` needs your explicit `planText` field. Prompt errors, in-flight turns, and
+intentional silent replies such as `NO_REPLY` are not classified.
 
 ## Live output-token usage
 
-Call `params.hostCapabilities.reportOutputTokens?.(outputTokens)` once per
-completed model response. Pass that response's output tokens, not a
-thread-lifetime or cumulative attempt total. Deduplicate native response
-notifications before calling it.
+Call `params.hostCapabilities.reportOutputTokens?.(outputTokens, totalTokens)` once per
+completed model response. Pass that response's output tokens and, when known, its
+total tokens including input and cached tokens, not a thread-lifetime or cumulative
+attempt total. Automation token budgets use the total to stop a run before its next
+step. Deduplicate native response notifications before calling it.
 
-The host binds this callback to the admitted run, adds the response to its
-lifecycle-scoped total, and publishes the cumulative `usage` event globally and
-through `params.onAgentEvent`. Do not emit a second usage event. Retries share
-the same run total; run cleanup releases it. A closed or superseded capability
-rejects reporting. Invalid or nonpositive counts do not emit an event.
-
-The capability is optional for compatibility with older hosts; when absent,
-live output-token reporting is unavailable. Keep last-response context
-snapshots and persisted billing usage separate from this live counter.
+OpenClaw adds the response to the run total, including across retries, and publishes the
+`usage` event. Do not emit a second one. Invalid or nonpositive counts are ignored. The
+capability is absent on older hosts. Report billing usage separately.
 
 ## Agent-end side effects
 
-Native harnesses must call `runAgentEndSideEffects(...)` from
-`openclaw/plugin-sdk/agent-harness-runtime` after they finalize an attempt. It
-dispatches the portable `agent_end` hook and OpenClaw's research capture
-without delaying interactive replies. Use `awaitAgentEndSideEffects(...)` for
-local, non-interactive runs where the attempt must not resolve until those
-side effects finish. Both helpers accept the same `{ event, ctx }` payload as
-`runAgentHarnessAgentEndHook(...)`; their failures do not alter the completed
-attempt result.
+Native harnesses must await `runAgentEndSideEffectsAsync(...)` from
+`openclaw/plugin-sdk/agent-harness-runtime` after they finalize an attempt. It starts the
+`agent_end` hook without waiting for it. For local, non-interactive runs that must also
+wait for plugin hooks, use `awaitAgentEndSideEffects(...)`. Both take the same
+`{ event, ctx }` payload as `runAgentHarnessAgentEndHook(...)`, and their failures do not
+change the attempt result.
 
-Pass `ctx.foregroundPromptContext` built with
-`buildEmbeddedForegroundPromptContext(params, agentDir)` from the same
-`EmbeddedRunAttemptParams` the attempt ran with. The detached Skill Workshop
-experience review rebuilds its system prompt and tool catalog from that
-context, so the review shares the foreground turn's prompt-cache prefix.
-Omit it only for runs that have no foreground prompt, such as CLI hook
-contexts; the review is skipped for those.
+The synchronous `runAgentEndSideEffects(...)` is deprecated through 2026-12-31 and is
+removed in the first January 2027 stable release.
+
+| Field                         | Set it to                                                                                                                                                 |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `event.modelIterations`       | The number of model calls, when the harness observes them directly.                                                                                       |
+| `ctx.toolNames`               | The OpenClaw tool names the model could call.                                                                                                             |
+| `ctx.readOnly`                | `params.hostCapabilities.readOnly`, or stricter if the native runtime is. Treat an absent value as read-only. Delayed work keeps this restriction.        |
+| `completedTurnSource`         | The transcript target and entry id of the turn's final message. Hooks receive it as `ctx.completedTurn`. Omit it when no final entry should be reviewed.  |
+| `ctx.foregroundPromptContext` | `buildEmbeddedForegroundPromptContext(params, agentDir)`, from the attempt's own parameters. Without it, the Skill Workshop experience review is skipped. |
+
+The helpers add `event.skillsUsed`. These aliases are deprecated and supported through
+2026-12-31:
+
+| Alias                         | Use                     |
+| ----------------------------- | ----------------------- |
+| `ctx.modelIterations`         | `event.modelIterations` |
+| `ctx.skillWorkshopAvailable`  | `ctx.toolNames`         |
+| `skillExperienceReviewSource` | `completedTurnSource`   |

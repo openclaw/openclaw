@@ -1,31 +1,43 @@
 ---
-summary: "Validate config, restart the Gateway, and prove a new cloud worker profile end to end"
+summary: "Validate config, confirm the profile is advertised, and prove a new cloud worker profile end to end"
 title: "Verify a cloud worker profile"
 read_when: "You added or changed a cloud worker profile and want to prove it works before relying on it."
 ---
 
-The checks to run before and after restarting the Gateway, and the end-to-end flow that read-only readiness checks do not substitute for.
-
 ## Verify the profile
 
-Validate before restarting the Gateway:
+1. Validate the saved config and the provider plugin:
 
-```bash
-openclaw config validate --json
-openclaw plugins inspect crabbox --runtime --json
-```
+   ```bash
+   openclaw config validate --json
+   openclaw plugins inspect crabbox --runtime --json
+   ```
 
-Changes under `cloudWorkers.profiles` require a Gateway restart. The default `gateway.reload.mode: "hybrid"` watches the config and performs that restart automatically; with reload watching disabled, run `openclaw gateway restart`.
+2. Apply the change. Changes under `cloudWorkers` apply without a restart. With `gateway.reload.mode: "off"`, run `openclaw gateway restart` after a direct file edit. Running workers keep their old settings.
 
-To use the same profile with Codex, enable a trusted Codex plugin installation on the Gateway and explicitly add `codex.exec-server.stdio.v1` to `gateway.nodes.commands.allow`. Bootstrap includes and enables the required plugin in the cloud node's isolated state automatically. Installing the runtime does not grant execution authority: persistent command enablement does not replace the critical launch approval. **Allow once** covers one exec-server launch; **Allow always** covers later launches only while the exact placement, node pairing, environment owner, command approval scope, and workspace stay current.
+3. Check that Crabbox is new enough and the profile is listed:
 
-After the Gateway is back, prove the profile is advertised and compare it with Crabbox's read-only lease inventory:
+   ```bash
+   crabbox --version   # 0.85.1 or newer
+   openclaw gateway call environments.list --params '{}'
+   crabbox list --provider aws --json
+   ```
 
-```bash
-openclaw gateway call environments.list --params '{}'
-crabbox list --provider aws --json
-```
+   Your profile id must appear under `profiles`.
 
-The `environments.list` response must include the configured id under `profiles`. `crabbox list` is non-mutating. By contrast, `crabbox warmup` provisions a lease, and `crabbox stop` or `crabbox release` tears one down; use those mutating commands only when you intend to create or destroy cloud resources.
+4. For Codex, enable a trusted Codex plugin on the Gateway and add `codex.exec-server.stdio.v1` to `gateway.nodes.commands.allow`. You still [approve each launch](/gateway/cloud-workers/security-model#codex-on-a-node).
 
-Before relying on a new profile, authorize provider spend and test allocation, setup, node enrollment, a turn in the selected runtime, and a workspace edit reconciled back to the Gateway. Test cancellation and interrupted-dispatch replay against the same lease, then stop the session and verify teardown using Crabbox's provider-specific cleanup contract. Read-only readiness checks and mocked tests are not substitutes for this end-to-end verification.
+5. Run a real session. This costs money at your provider.
+   - Dispatch a session and run a turn with the runtime you plan to use.
+   - Edit a file and check that the change reaches the Gateway.
+   - Cancel a dispatch and start it again.
+   - Stop the session and check that the machine is gone in your provider's console.
+
+The checks in steps 1 to 3 do not replace step 5.
+
+`crabbox list` is read-only. `crabbox warmup` creates a machine, and `crabbox stop` or `crabbox release` removes one. A machine missing from the list is not proof that it was deleted. Add `--retained` to find machines whose cleanup is unconfirmed.
+
+## Related
+
+- [Cloud worker configuration](/gateway/config-cloud-workers)
+- [Troubleshooting](/gateway/cloud-workers/troubleshooting)

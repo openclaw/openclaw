@@ -23,7 +23,7 @@ Use a macOS VM only when you specifically need macOS-only capabilities such as i
 Run OpenClaw in a sandboxed macOS VM on your existing Apple Silicon Mac using [Lume](https://cua.ai/docs/lume). This gives you:
 
 - Full macOS environment in isolation (your host stays clean)
-- iMessage support via `imsg`; the default local path is impossible on Linux/Windows
+- iMessage support via `imsg`
 - Instant reset by cloning VMs
 - No extra hardware or cloud costs
 
@@ -36,21 +36,13 @@ If you want macOS in the cloud, hosted Mac providers work too:
 
 Once you have SSH access to a macOS VM, continue at [Install OpenClaw](#6-install-openclaw) below.
 
-## Quick path (Lume, experienced users)
-
-1. Install Lume.
-2. `lume create openclaw --os macos --ipsw latest`
-3. Complete Setup Assistant, enable Remote Login (SSH).
-4. `lume run openclaw --no-display`
-5. SSH in, install OpenClaw, configure channels.
-6. Done.
-
 ## What you need (Lume)
 
 - Apple Silicon Mac (M1/M2/M3/M4)
 - macOS Sequoia or later on the host
 - ~60 GB free disk space per VM
-- ~20 minutes
+
+<a id="quick-path-lume-experienced-users" />
 
 ## 1) Install Lume
 
@@ -61,7 +53,7 @@ Once you have SSH access to a macOS VM, continue at [Install OpenClaw](#6-instal
 If `~/.local/bin` is not in your PATH:
 
 ```bash
-echo 'export PATH="$PATH:$HOME/.local/bin"' >> ~/.zshrc && source ~/.zshrc
+echo 'export PATH="$PATH:$HOME/.local/bin"' >> "${ZDOTDIR:-$HOME}/.zshrc" && source "${ZDOTDIR:-$HOME}/.zshrc"
 ```
 
 Verify:
@@ -78,11 +70,7 @@ Docs: [Lume Installation](https://cua.ai/docs/lume/guide/getting-started/install
 lume create openclaw --os macos --ipsw latest
 ```
 
-This downloads macOS and creates the VM. A VNC window opens automatically.
-
-<Note>
-The download can take a while depending on your connection.
-</Note>
+This downloads macOS, creates the VM, and opens a VNC window.
 
 ## 3) Complete Setup Assistant
 
@@ -116,29 +104,36 @@ Replace `youruser` with the account you created, and the IP with your VM's IP.
 
 ## 6) Install OpenClaw
 
-Inside the VM, use the following command on npm 12 or npm 11.16+. On npm 11.15
-and earlier, omit `--allow-scripts=openclaw`.
+Inside the VM, run the [installer script](/install/installer). It installs Node and OpenClaw
+and starts onboarding:
 
 ```bash
-npm install -g openclaw@latest --allow-scripts=openclaw
-openclaw onboard --install-daemon
+curl -fsSL https://openclaw.ai/install.sh | bash
 ```
 
 Follow the onboarding prompts to set up your model provider (Anthropic, OpenAI, etc.).
 
+The Gateway must run as a background service. If you answered no to that question during
+onboarding, press **Ctrl+C** to stop the Gateway. Then install the service and check it:
+
+```bash
+openclaw gateway install
+openclaw gateway status
+```
+
+If you already manage Node in the VM, you can [install with npm](/install#npm-pnpm-or-bun)
+instead.
+
 ## 7) Configure channels
 
-Keep the Telegram token in the Gateway environment rather than copying it into
-`openclaw.json`. Add `TELEGRAM_BOT_TOKEN=<bot-token>` to
-`~/.openclaw/.env`, then load it in the current shell and add the channel:
+For Telegram, add `TELEGRAM_BOT_TOKEN=<bot-token>` to `~/.openclaw/.env`, then run:
 
 ```bash
 export TELEGRAM_BOT_TOKEN="<bot-token>"
 openclaw channels add --channel telegram --use-env
 ```
 
-The managed Gateway reads the same state-directory `.env` after restart. For
-WhatsApp, configure your allowlist and then scan the login QR code:
+For WhatsApp, set your allowlist and then scan the QR code:
 
 ```bash
 openclaw config set channels.whatsapp.dmPolicy allowlist
@@ -155,15 +150,28 @@ lume stop openclaw
 lume run openclaw --no-display
 ```
 
-The VM runs in the background; OpenClaw's daemon keeps the gateway running. To check status:
+Check the Gateway:
 
 ```bash
 ssh youruser@192.168.64.X "openclaw status"
 ```
 
-## Bonus: iMessage integration
+## 9) Open the dashboard from your Mac
 
-This is the killer feature of running on macOS. Use [iMessage](/channels/imessage) with `imsg` to add Messages to OpenClaw.
+Keep the Gateway bound to the VM's loopback address. On your Mac, start an
+[SSH tunnel](/gateway/remote) and leave it running:
+
+```bash
+ssh -N -L 127.0.0.1:18789:127.0.0.1:18789 youruser@192.168.64.X
+```
+
+In another terminal, SSH into the VM and run `openclaw dashboard --json --browser-only`. Open
+the `browserUrl` it prints in your Mac's browser. The link works once and expires soon. Keep
+the output private, because it can contain Gateway credentials. See
+[Dashboard](/web/dashboard) for authentication details and [Remote access](/gateway/remote)
+for alternatives such as Tailscale Serve.
+
+## Bonus: iMessage integration
 
 Inside the VM:
 
@@ -186,7 +194,7 @@ Add to your OpenClaw config:
 }
 ```
 
-Restart the gateway. Your agent can now send and receive iMessages. Full setup details: [iMessage channel](/channels/imessage).
+Restart the Gateway. For details, see [iMessage channel](/channels/imessage).
 
 ## Save a golden image
 
@@ -207,22 +215,20 @@ lume run openclaw --no-display
 
 ## Running 24/7
 
-Keep the VM running by:
+The VM stops while the host Mac sleeps. On the host, keep the Mac plugged in and turn off sleep in System Settings, or use `caffeinate`.
 
-- Keeping your Mac plugged in
-- Disabling sleep in System Settings -> Energy Saver
-- Using `caffeinate` if needed
+Closing a laptop lid still puts the Mac to sleep, unless you connect power, an external display, a keyboard, and a mouse. See [Apple's closed-display instructions](https://support.apple.com/en-us/102501).
 
-For true always-on, consider a dedicated Mac mini or a small VPS. See [VPS hosting](/vps).
+For an always-on Gateway, use a Mac mini or a small [VPS](/vps).
 
 ## Troubleshooting
 
-| Problem                  | Solution                                                                            |
-| ------------------------ | ----------------------------------------------------------------------------------- |
-| Cannot SSH into VM       | Check "Remote Login" is enabled in the VM's System Settings                         |
-| VM IP not showing        | Wait for VM to fully boot, run `lume get openclaw` again                            |
-| Lume command not found   | Add `~/.local/bin` to your PATH                                                     |
-| WhatsApp QR not scanning | Ensure you are logged into the VM (not host) when running `openclaw channels login` |
+| Problem                  | Solution                                                                                |
+| ------------------------ | --------------------------------------------------------------------------------------- |
+| Cannot SSH into VM       | Check "Remote Login" is enabled in the VM's System Settings                             |
+| VM IP not showing        | Wait for VM to fully boot, run `lume get openclaw` again                                |
+| Lume command not found   | Add `~/.local/bin` to your PATH                                                         |
+| WhatsApp QR not scanning | Check that you are logged into the VM (not host) when running `openclaw channels login` |
 
 ## Related docs
 

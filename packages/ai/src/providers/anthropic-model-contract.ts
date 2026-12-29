@@ -1,43 +1,160 @@
-// Model-bound thinking cannot be exposed or replayed after a model switch.
 import {
-  CLAUDE_FABLE_5_THINKING_PROFILE,
+  bindsClaudeThinkingPrefix,
+  rejectsClaudeAssistantPrefill,
   requiresClaudeDefaultSampling,
   requiresClaudeMandatoryAdaptiveThinking,
   resolveClaudeFable5ModelIdentity,
-  resolveClaudeMythos5ModelIdentity,
+  resolveClaudeMessagesThinkingProfile,
+  resolveClaudeHaiku55ModelIdentity,
+  resolveClaudeModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
 import type { AnthropicEffort } from "../provider-options.js";
+import { resolveAnthropicWireApi } from "../transports/anthropic-messages-api.js";
+import { restorePausedSearchReplay } from "../transports/anthropic-search-replay.js";
 import type {
   Context,
   Model,
-  ModelThinkingLevel,
+  ModelRequestHeaders,
   SimpleStreamOptions,
   StopReason,
 } from "../types.js";
+import { headersToRecord } from "../utils/headers.js";
 export {
   bindsClaudeThinkingPrefix,
+  requiresClaudeBetweenToolsThinking,
   requiresClaudeDefaultSampling,
   requiresClaudeMandatoryAdaptiveThinking,
   resolveClaudeFable5ModelIdentity,
+  resolveClaudeHaiku55ModelIdentity,
   resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
+  resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
 } from "@openclaw/llm-core";
 
-export const ANTHROPIC_CLAUDE_CODE_VERSION = "2.1.75";
-export const ANTHROPIC_CLAUDE_CODE_BILLING_SYSTEM_BLOCK = `x-anthropic-billing-header: cc_version=${ANTHROPIC_CLAUDE_CODE_VERSION}; cc_entrypoint=sdk-cli;`;
+export const ANTHROPIC_CLAUDE_CODE_VERSION = "2.1.280";
+
+let learnedClaudeCodeVersion: string | undefined;
+
+function parseClaudeCodeVersion(value: string | undefined): number[] | undefined {
+  const match = value?.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  const parts = match?.slice(1).map(Number);
+  return parts?.every(Number.isSafeInteger) ? parts : undefined;
+}
+
+function isNewerClaudeCodeVersion(candidate: string | undefined, current: string): boolean {
+  const next = parseClaudeCodeVersion(candidate);
+  const base = parseClaudeCodeVersion(current);
+  if (!next || !base) {
+    return false;
+  }
+  for (const [index, part] of next.entries()) {
+    const other = base[index] ?? 0;
+    if (part !== other) {
+      return part > other;
+    }
+  }
+  return false;
+}
+
+function currentClaudeCodeVersionFloor(): string {
+  return learnedClaudeCodeVersion ?? ANTHROPIC_CLAUDE_CODE_VERSION;
+}
+
+function readBadRequestPayload(error: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(error) || error.status !== 400) {
+    return undefined;
+  }
+  const body = error.errorBody ?? error.error;
+  const payload = isRecord(body) && isRecord(body.error) ? body.error : body;
+  return isRecord(payload) ? payload : undefined;
+}
+
+export function readRequiredClaudeCodeVersion(error: unknown): string | undefined {
+  const payload = readBadRequestPayload(error);
+  if (!payload || typeof payload.message !== "string") {
+    return undefined;
+  }
+  const details = payload.details;
+  if (!isRecord(details) || details.error_code !== "claude_code_version_too_old") {
+    return undefined;
+  }
+  const required = payload.message.match(/version (\d+\.\d+\.\d+) or newer is required/)?.[1];
+  return parseClaudeCodeVersion(required) ? required : undefined;
+}
+
+export function raiseClaudeCodeVersionFloor(required: string): boolean {
+  if (!isNewerClaudeCodeVersion(required, currentClaudeCodeVersionFloor())) {
+    return false;
+  }
+  learnedClaudeCodeVersion = required;
+  return true;
+}
+
+export function resetLearnedClaudeCodeVersionForTest(): void {
+  learnedClaudeCodeVersion = undefined;
+}
+
+export function isWebSearchDisabledError(error: unknown): boolean {
+  const payload = readBadRequestPayload(error);
+  return (
+    payload?.type === "invalid_request_error" &&
+    typeof payload.message === "string" &&
+    /^(?:the )?web[ _]search(?: tool)? is (?:not enabled|disabled)(?: for (?:this|your|the) organization)?(?:[.!:]|$)/i.test(
+      payload.message,
+    )
+  );
+}
+
+export function isUnsupportedClaudeFastModeError(error: unknown): boolean {
+  const payload = readBadRequestPayload(error);
+  return (
+    typeof payload?.message === "string" &&
+    payload.message.includes("does not support the `speed` parameter")
+  );
+}
+
+export function buildAnthropicClaudeCodeIdentity(
+  betaHeader: string | undefined,
+  ...headerSources: (ModelRequestHeaders | undefined)[]
+): { headers: Record<string, string>; version: string } {
+  const headers = new Headers({
+    accept: "application/json",
+    "anthropic-dangerous-direct-browser-access": "true",
+    ...(betaHeader ? { "anthropic-beta": betaHeader } : {}),
+    "x-app": "cli",
+  });
+  for (const source of headerSources) {
+    for (const [name, value] of Object.entries(source ?? {})) {
+      if (value === null) {
+        headers.delete(name);
+      } else {
+        headers.set(name, value);
+      }
+    }
+  }
+  const floor = currentClaudeCodeVersionFloor();
+  const candidate = headers.get("user-agent")?.match(/^claude-cli\/(\d+\.\d+\.\d+)$/)?.[1];
+  const version = candidate && isNewerClaudeCodeVersion(candidate, floor) ? candidate : floor;
+  headers.set("user-agent", `claude-cli/${version}`);
+  return { headers: headersToRecord(headers), version };
+}
 
 type ReplayModelRef = {
   provider?: string;
@@ -56,14 +173,11 @@ function normalizeModelId(modelId?: string): string {
 }
 
 function normalizeApi(api?: string): string {
-  const normalized = normalizeLowercaseStringOrEmpty(api);
-  return normalized === "openclaw-anthropic-messages-transport" ? "anthropic-messages" : normalized;
+  return resolveAnthropicWireApi(normalizeLowercaseStringOrEmpty(api));
 }
 
 function hasConcreteResponseModel(ref: ReplayModelRef): boolean {
   const responseModelId = normalizeModelId(ref.responseModelId);
-  // Deployment APIs may echo the requested alias. Only a different response
-  // model proves the backing identity and overrides configured metadata.
   return responseModelId.length > 0 && responseModelId !== normalizeModelId(ref.modelId);
 }
 
@@ -78,21 +192,12 @@ export function usesClaudeFable5MessagesContract(model: {
   );
 }
 
-/** Return whether streamed output must wait for the terminal refusal decision. */
 export function usesClaudeStreamingRefusalContract(model: {
   id?: string;
   params?: Record<string, unknown>;
   api?: string;
 }): boolean {
-  if (normalizeApi(model.api) !== "anthropic-messages") {
-    return false;
-  }
-  return (
-    resolveClaudeFable5ModelIdentity(model) !== undefined ||
-    resolveClaudeMythos5ModelIdentity(model) !== undefined ||
-    resolveClaudeOpus5ModelIdentity(model) !== undefined ||
-    resolveClaudeSonnet5ModelIdentity(model) !== undefined
-  );
+  return normalizeApi(model.api) === "anthropic-messages" && usesClaude5RequestContract(model);
 }
 
 export function requiresClaudeAdaptiveThinking(model: {
@@ -106,7 +211,6 @@ export function requiresClaudeAdaptiveThinking(model: {
   return requiresClaudeMandatoryAdaptiveThinking(model);
 }
 
-/** Return whether omitted thinking should default to adaptive mode. */
 export function defaultsClaudeAdaptiveThinking(model: {
   id?: string;
   params?: Record<string, unknown>;
@@ -114,30 +218,27 @@ export function defaultsClaudeAdaptiveThinking(model: {
 }): boolean {
   return (
     requiresClaudeAdaptiveThinking(model) ||
-    (normalizeApi(model.api) === "anthropic-messages" &&
-      (resolveClaudeOpus5ModelIdentity(model) !== undefined ||
-        resolveClaudeSonnet5ModelIdentity(model) !== undefined))
+    (normalizeApi(model.api) === "anthropic-messages" && usesClaude5RequestContract(model))
   );
 }
 
-/** Resolve provider-native effort once for direct and managed Claude requests. */
 export function resolveAnthropicThinkingEffort(
   model: Model<"anthropic-messages">,
   level: SimpleStreamOptions["reasoning"],
 ): AnthropicEffort {
-  const requestedLevel: ModelThinkingLevel | undefined =
-    level ??
-    (resolveClaudeFable5ModelIdentity(model)
-      ? CLAUDE_FABLE_5_THINKING_PROFILE.defaultLevel
-      : undefined);
   const thinkingLevelMap = resolveClaudeNativeThinkingLevelMap(model);
+  const requestedLevel = level ?? resolveClaudeMessagesThinkingProfile(model)?.defaultLevel;
+  // The implicit Messages fallback applies even without a catalog reasoning
+  // ladder. Honor its remaps and exclusions without lowering unmapped defaults.
   const clampModel = {
     ...model,
-    ...(typeof model.params?.canonicalModelId === "string" ? { reasoning: true } : {}),
+    ...(requestedLevel === undefined || typeof model.params?.canonicalModelId === "string"
+      ? { reasoning: true }
+      : {}),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
   };
-  const resolvedLevel = requestedLevel ? clampThinkingLevel(clampModel, requestedLevel) : undefined;
-  const mapped = resolvedLevel ? thinkingLevelMap?.[resolvedLevel] : undefined;
+  const resolvedLevel = clampThinkingLevel(clampModel, requestedLevel ?? "high");
+  const mapped = thinkingLevelMap?.[resolvedLevel];
   if (typeof mapped === "string") {
     return mapped as AnthropicEffort;
   }
@@ -157,15 +258,14 @@ export function resolveAnthropicThinkingEffort(
   }
 }
 
-/** Normalize Anthropic and Anthropic-compatible terminal reasons identically. */
 export function mapAnthropicStopReason(reason: string | undefined): StopReason {
   switch (reason) {
     case "end_turn":
     case "pause_turn":
-    case "compaction":
     case "stop_sequence":
       return "stop";
     case "max_tokens":
+    case "model_context_window_exceeded":
       return "length";
     case "tool_use":
       return "toolUse";
@@ -177,9 +277,15 @@ export function mapAnthropicStopReason(reason: string | undefined): StopReason {
   }
 }
 
-/** Remove unsupported assistant prefills while preserving completed tool-use turns. */
-export function prepareClaudeNoPrefillRequestContext(model: Model, context: Context): Context {
-  if (!resolveClaudeOpus5ModelIdentity(model) && !resolveClaudeSonnet5ModelIdentity(model)) {
+export function prepareClaudeNoPrefillRequestContext(
+  model: Model,
+  context: Context,
+  options?: { sessionId?: string; authProfileId?: string },
+): Context {
+  if (
+    !rejectsClaudeAssistantPrefill(model) ||
+    restorePausedSearchReplay(context.messages.at(-1), model, options)
+  ) {
     return context;
   }
 
@@ -199,15 +305,13 @@ export function prepareClaudeNoPrefillRequestContext(model: Model, context: Cont
     : { ...context, messages: context.messages.slice(0, end) };
 }
 
-type ClaudeSamplingRequestParams = {
-  temperature?: unknown;
-  top_p?: unknown;
-  top_k?: unknown;
-  service_tier?: unknown;
-};
-
 export function applyClaudeRequestContract(
-  params: ClaudeSamplingRequestParams,
+  params: {
+    temperature?: unknown;
+    top_p?: unknown;
+    top_k?: unknown;
+    service_tier?: unknown;
+  },
   model: {
     id?: string;
     params?: Record<string, unknown>;
@@ -217,86 +321,64 @@ export function applyClaudeRequestContract(
   if (normalizeApi(model.api) !== "anthropic-messages") {
     return;
   }
-  const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
-  const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
-  if (!requiresClaudeDefaultSampling(model) && !opus5 && !sonnet5) {
+  if (!requiresClaudeDefaultSampling(model)) {
     return;
   }
   delete params.temperature;
   delete params.top_p;
   delete params.top_k;
-  if (opus5 || sonnet5) {
+  if (
+    resolveClaudeOpus5ModelIdentity(model) !== undefined ||
+    resolveClaudeSonnet5ModelIdentity(model) !== undefined ||
+    resolveClaudeHaiku55ModelIdentity(model) !== undefined
+  ) {
     delete params.service_tier;
   }
 }
 
-function resolveReplayModelBoundIdentity(ref: ReplayModelRef): string | undefined {
+function resolveReplayClaudeIdentity(ref: ReplayModelRef): string | undefined {
   if (normalizeApi(ref.api) !== "anthropic-messages") {
     return undefined;
   }
   const modelRef = hasConcreteResponseModel(ref)
     ? { id: ref.responseModelId }
     : { id: ref.modelId, params: ref.modelParams };
-  const fableIdentity = resolveClaudeFable5ModelIdentity(modelRef);
-  if (fableIdentity) {
-    return `fable:${fableIdentity}`;
-  }
-  const mythosIdentity = resolveClaudeMythos5ModelIdentity(modelRef);
-  if (mythosIdentity) {
-    return `mythos:${mythosIdentity}`;
-  }
-  const opusIdentity = resolveClaudeOpus5ModelIdentity(modelRef);
-  if (opusIdentity) {
-    return `opus:${opusIdentity}`;
-  }
-  const sonnetIdentity = resolveClaudeSonnet5ModelIdentity(modelRef);
-  return sonnetIdentity ? `sonnet:${sonnetIdentity}` : undefined;
+  const identity = resolveClaudeModelIdentity(modelRef);
+  return identity.startsWith("claude-") ? identity : undefined;
 }
 
-/**
- * Fable 5.1 reads thinking from every earlier Claude generation (verified live:
- * Opus 5, Sonnet 5, Opus 4.8 replay with no drops), while the API silently
- * drops anything it cannot read. Moving onto it therefore keeps prior reasoning;
- * every other cross-identity move, including unregistered Mythos targets, is
- * still dropped here until its replay contract is proven separately.
- */
-function readsPriorClaudeThinking(targetIdentity: string | undefined): boolean {
-  return (
-    targetIdentity !== undefined && /^fable:claude-fable-5-1(?=$|[^a-z0-9])/.test(targetIdentity)
-  );
-}
-
-function isClaudeReplaySource(ref: ReplayModelRef): boolean {
-  const modelId = hasConcreteResponseModel(ref) ? ref.responseModelId : ref.modelId;
-  return /(?:^|[-/])claude-/.test(normalizeModelId(modelId));
-}
-
-export function resolveModelBoundThinkingReplayMode(params: {
-  source: ReplayModelRef;
-  target: ReplayModelRef;
-}): "default" | "preserve" | "drop" {
-  const sourceApi = normalizeApi(params.source.api);
-  const targetApi = normalizeApi(params.target.api);
-  const sourceIdentity = resolveReplayModelBoundIdentity(params.source);
-  const targetIdentity = resolveReplayModelBoundIdentity(params.target);
-  const sameRoute =
-    normalizeLowercaseStringOrEmpty(params.source.provider) ===
-      normalizeLowercaseStringOrEmpty(params.target.provider) &&
-    sourceApi === targetApi &&
-    normalizeModelId(params.source.modelId) === normalizeModelId(params.target.modelId);
-  if (!sourceIdentity && !targetIdentity) {
-    return "default";
-  }
-  if (
-    sourceApi === targetApi &&
-    readsPriorClaudeThinking(targetIdentity) &&
-    isClaudeReplaySource(params.source)
-  ) {
-    return "preserve";
-  }
-  if (!sourceIdentity && !hasConcreteResponseModel(params.source) && targetIdentity && sameRoute) {
-    return "preserve";
-  }
-  const sameModel = sourceApi === targetApi && sourceIdentity === targetIdentity;
-  return sameModel ? "preserve" : "drop";
+export function prepareModelBoundThinkingReplay(
+  target: Pick<Model, "api" | "provider" | "id" | "params">,
+) {
+  const targetApi = normalizeApi(target.api);
+  const targetIdentity = resolveReplayClaudeIdentity({
+    api: target.api,
+    modelId: target.id,
+    modelParams: target.params,
+  });
+  const targetProvider = normalizeLowercaseStringOrEmpty(target.provider);
+  const targetModelId = normalizeModelId(target.id);
+  return (source: ReplayModelRef): "default" | "preserve" | "drop" => {
+    const sourceApi = normalizeApi(source.api);
+    const sourceIdentity = resolveReplayClaudeIdentity(source);
+    if (!sourceIdentity && !targetIdentity) {
+      return "default";
+    }
+    if (sourceIdentity && targetIdentity && sourceApi === targetApi) {
+      return sourceIdentity === targetIdentity || !bindsClaudeThinkingPrefix({ id: sourceIdentity })
+        ? "preserve"
+        : "drop";
+    }
+    if (
+      !sourceIdentity &&
+      !hasConcreteResponseModel(source) &&
+      targetIdentity &&
+      normalizeLowercaseStringOrEmpty(source.provider) === targetProvider &&
+      sourceApi === targetApi &&
+      normalizeModelId(source.modelId) === targetModelId
+    ) {
+      return "preserve";
+    }
+    return sourceApi === targetApi && sourceIdentity === targetIdentity ? "preserve" : "drop";
+  };
 }

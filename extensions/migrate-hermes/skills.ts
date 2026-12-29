@@ -1,12 +1,11 @@
-// Migrate Hermes plugin module implements skills behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createMigrationItem, MIGRATION_REASON_TARGET_EXISTS } from "openclaw/plugin-sdk/migration";
+import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { exists, parseHermesConfig, readText, sanitizeName } from "./helpers.js";
 import type { HermesSource } from "./source.js";
-import type { PlannedTargets } from "./targets.js";
 
 type PlannedSkill = {
   id: string;
@@ -39,11 +38,10 @@ async function discoverSkillRoots(root: string): Promise<string[]> {
   const activeOrg = (await readText(path.join(orgRoot, ".active_org")))?.trim();
   async function visit(dir: string): Promise<string[]> {
     const hasSkill = await exists(path.join(dir, "SKILL.md"));
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.readdir(dir, { withFileTypes: true });
     const roots: string[] = hasSkill ? [dir] : [];
     for (const entry of entries.toSorted((left, right) => left.name.localeCompare(right.name))) {
       const child = path.join(dir, entry.name);
-      // Hermes retains old org mirrors on disk, but only the marked org is active.
       const inactiveOrg =
         (child === orgRoot && !activeOrg) || (dir === orgRoot && entry.name !== activeOrg);
       if (
@@ -63,7 +61,7 @@ async function discoverSkillRoots(root: string): Promise<string[]> {
 
 export async function buildSkillItems(params: {
   source: HermesSource;
-  targets: PlannedTargets;
+  targets: PlannedMigrationTargets;
   overwrite?: boolean;
 }): Promise<MigrationItem[]> {
   if (!params.source.skillsDir) {
@@ -80,9 +78,7 @@ export async function buildSkillItems(params: {
     let skillName = path.basename(source);
     try {
       skillName = normalizeOptionalString(parseHermesConfig(frontmatter).name) ?? skillName;
-    } catch {
-      // Keep copying malformed source files; the skill loader reports invalid frontmatter.
-    }
+    } catch {}
     plannedSkills.push({
       id: `skill:${path
         .relative(params.source.skillsDir, source)

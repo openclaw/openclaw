@@ -1,32 +1,22 @@
-/**
- * agents_list built-in tool.
- *
- * Lists configured or allowed agent ids plus model/runtime metadata for subagent spawn decisions.
- */
 import { Type, type Static } from "typebox";
+import { GatewayAgentRuntimeSchema } from "../../../packages/gateway-protocol/src/schema/model-runtime-options.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { truncateUtf16WithEllipsis } from "../../shared/text-truncate.js";
 import { resolveModelAgentRuntimeMetadata } from "../agent-runtime-metadata.js";
-import { listAgentEntries, listAgentIds } from "../agent-scope-config.js";
-import { resolveAgentConfig, resolveSessionAgentIds } from "../agent-scope.js";
+import { listAgentIds, readAgentConfigEntry } from "../agent-scope-config.js";
+import { resolveSessionAgentIds } from "../agent-scope.js";
+import { resolveAgentEntryDisplayName } from "../identity.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
-import { resolveSubagentAllowedTargetIds } from "../subagents/spawn/subagent-target-policy.js";
+import {
+  resolveSubagentAllowedTargetIds,
+  resolveSubagentSpawnTargetConfig,
+} from "../subagents/spawn/subagent-target-policy.js";
 import { describeAgentsListTool } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult } from "./common.js";
 import { resolveInternalSessionKey, resolveMainSessionAlias } from "./sessions-helpers.js";
 
 const AgentsListToolSchema = Type.Object({});
-const AgentRuntimeSourceSchema = Type.Union([
-  Type.Literal("env"),
-  Type.Literal("agent"),
-  Type.Literal("defaults"),
-  Type.Literal("model"),
-  Type.Literal("provider"),
-  Type.Literal("implicit"),
-  Type.Literal("session"),
-  Type.Literal("session-key"),
-]);
 const AgentsListOutputSchema = Type.Object(
   {
     requester: Type.String(),
@@ -36,13 +26,14 @@ const AgentsListOutputSchema = Type.Object(
         {
           id: Type.String(),
           name: Type.Optional(Type.String()),
+          description: Type.Optional(Type.String()),
           configured: Type.Boolean(),
           model: Type.Optional(Type.String()),
           agentRuntime: Type.Optional(
             Type.Object(
               {
                 id: Type.String(),
-                source: AgentRuntimeSourceSchema,
+                source: GatewayAgentRuntimeSchema.properties.source,
               },
               { additionalProperties: false },
             ),
@@ -59,7 +50,6 @@ type AgentListEntry = Static<typeof AgentsListOutputSchema>["agents"][number];
 
 export function createAgentsListTool(opts?: {
   agentSessionKey?: string;
-  /** Explicit agent ID override for cron/hook sessions. */
   requesterAgentIdOverride?: string;
 }): AnyAgentTool {
   return {
@@ -70,14 +60,10 @@ export function createAgentsListTool(opts?: {
     outputSchema: AgentsListOutputSchema,
     execute: async () => {
       const cfg = getRuntimeConfig();
-      const { mainKey, alias } = resolveMainSessionAlias(cfg);
+      const { alias } = resolveMainSessionAlias(cfg);
       const requesterInternalKey =
         typeof opts?.agentSessionKey === "string" && opts.agentSessionKey.trim()
-          ? resolveInternalSessionKey({
-              key: opts.agentSessionKey,
-              alias,
-              mainKey,
-            })
+          ? resolveInternalSessionKey({ key: opts.agentSessionKey, alias })
           : alias;
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
@@ -85,20 +71,9 @@ export function createAgentsListTool(opts?: {
         agentId: opts?.requesterAgentIdOverride,
       }).sessionAgentId;
 
-      const allowAgents =
-        resolveAgentConfig(cfg, requesterAgentId)?.subagents?.allowAgents ??
-        cfg?.agents?.defaults?.subagents?.allowAgents;
+      const { allowAgents } = resolveSubagentSpawnTargetConfig(cfg, requesterAgentId);
 
-      const configuredAgents = listAgentEntries(cfg);
       const configuredIds = listAgentIds(cfg);
-      const configuredNameMap = new Map<string, string>();
-      for (const entry of configuredAgents) {
-        const name = entry?.name?.trim() ?? "";
-        if (!name) {
-          continue;
-        }
-        configuredNameMap.set(normalizeAgentId(entry.id), name);
-      }
 
       const allowed = resolveSubagentAllowedTargetIds({
         requesterAgentId,
@@ -112,22 +87,26 @@ export function createAgentsListTool(opts?: {
       const ordered = all.includes(requesterAgentId) ? [requesterAgentId, ...rest] : rest;
       const agents: AgentListEntry[] = ordered.map((id) => {
         const resolvedModel = resolveDefaultModelForAgent({ cfg, agentId: id });
-        // Publish the resolved identity (aliases are routing-only) so the model
-        // field matches the agentRuntime derived from the same resolvedModel.
-        const model = `${resolvedModel.provider}/${resolvedModel.model}`;
-        const agentRuntime = resolveModelAgentRuntimeMetadata({
-          cfg,
-          agentId: id,
-          provider: resolvedModel.provider,
-          model: resolvedModel.model,
-        });
-        return {
+        const agent = readAgentConfigEntry(cfg, id);
+        const description = agent?.description?.replace(/\s+/gu, " ").trim();
+        const entry: AgentListEntry = {
           id,
-          name: configuredNameMap.get(id),
+          name: agent ? resolveAgentEntryDisplayName(agent) : undefined,
           configured: configuredIds.includes(id),
-          model,
-          agentRuntime,
         };
+        if (description) {
+          entry.description = truncateUtf16WithEllipsis(description, 180);
+        }
+        if (resolvedModel) {
+          entry.model = `${resolvedModel.provider}/${resolvedModel.model}`;
+          entry.agentRuntime = resolveModelAgentRuntimeMetadata({
+            cfg,
+            agentId: id,
+            provider: resolvedModel.provider,
+            model: resolvedModel.model,
+          });
+        }
+        return entry;
       });
 
       return jsonResult({

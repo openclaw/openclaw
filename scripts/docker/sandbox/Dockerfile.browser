@@ -1,13 +1,36 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.28.0@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 
-FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241
+FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f AS browser-base
+
+FROM browser-base AS browser-tools
+
+RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
+  --mount=type=cache,id=openclaw-sandbox-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
+  apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates golang-go \
+  && cd /tmp \
+  && apt-get download novnc \
+  && dpkg-deb -x novnc_*.deb /assets \
+  && rm -r /assets/usr/share/novnc/utils
+
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+WORKDIR /src
+COPY scripts/docker/sandbox/go.mod scripts/docker/sandbox/go.sum ./
+RUN go mod download \
+  && cp "$(go list -m -f '{{.Dir}}' github.com/coder/websocket)/LICENSE.txt" /websocket-LICENSE
+COPY scripts/docker/sandbox/browser-relay*.go ./
+ENV GOPROXY=off
+RUN go test -mod=readonly ./... \
+  && go build -mod=readonly -trimpath -o /openclaw-sandbox-browser-relay .
+
+FROM browser-base
 
 LABEL org.openclaw.sandbox-browser.contract="2026-05-12-cdp-relay-auth"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN --mount=type=cache,id=openclaw-sandbox-bookworm-apt-cache,target=/var/cache/apt,sharing=locked \
-  --mount=type=cache,id=openclaw-sandbox-bookworm-apt-lists,target=/var/lib/apt,sharing=locked \
+RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
+  --mount=type=cache,id=openclaw-sandbox-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
   apt-get update \
   && apt-get install -y --no-install-recommends \
     bash \
@@ -19,12 +42,14 @@ RUN --mount=type=cache,id=openclaw-sandbox-bookworm-apt-cache,target=/var/cache/
     fonts-noto-color-emoji \
     git \
     jq \
-    novnc \
-    python3 \
-    websockify \
     x11vnc \
     xvfb
 
+# Only the web client is needed at runtime. Debian's novnc package also installs websockify.
+COPY --from=browser-tools /assets/usr/share/novnc /usr/share/novnc
+COPY --from=browser-tools /assets/usr/share/doc/novnc/copyright /usr/share/doc/novnc/copyright
+COPY --from=browser-tools /websocket-LICENSE /usr/share/doc/openclaw-sandbox-browser-relay/websocket-copyright
+COPY --from=browser-tools /openclaw-sandbox-browser-relay /usr/local/bin/openclaw-sandbox-browser-relay
 COPY --chmod=755 scripts/sandbox-browser-entrypoint.sh /usr/local/bin/openclaw-sandbox-browser
 
 RUN useradd --create-home --shell /bin/bash sandbox

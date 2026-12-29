@@ -3,25 +3,33 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnInput,
-  UserTurnMessagePersistenceParams,
-} from "./user-turn-transcript.types.js";
+import { readReplyRecipient } from "./reply-recipient.js";
+import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
+import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
 const REPLY_PREVIEW_TEXT_MAX_CHARS = 2000;
 const REPLY_PREVIEW_SENDER_MAX_CHARS = 200;
 const STEER_TARGET_RUN_ID_MAX_CHARS = 512;
+
+export function buildRunUserTurnIdempotencyKey(runId: string): string {
+  return `${runId}:user`;
+}
 
 export function normalizePersistedSteerTargetRunId(value: unknown): string | undefined {
   const normalized = normalizeOptionalString(value);
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
 }
 
-/** Channel source facts qualify an observation, never an authenticated Gateway profile. */
+export function isSteeredTurnInput(message: object): boolean {
+  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  return typeof meta?.steerTargetRunId === "string";
+}
+
 export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["sender"] {
   const id = normalizeOptionalString(ctx.SenderId);
   return {
@@ -40,7 +48,15 @@ export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["send
           },
         }
       : {}),
+    ...(normalizeOptionalString(ctx.ForwardedFrom) ? { forwarded: true } : {}),
   };
+}
+
+export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
+  const record = asOptionalRecord(value);
+  const id = normalizeOptionalString(record?.id);
+  const name = normalizeOptionalString(record?.name);
+  return id ? { id, ...(name ? { name } : {}) } : undefined;
 }
 
 export function buildPersistedUserTurnMetadata(
@@ -50,15 +66,26 @@ export function buildPersistedUserTurnMetadata(
   const senderId = normalizeOptionalString(input.sender?.id);
   const senderName = normalizeOptionalString(input.sender?.name);
   const senderUsername = normalizeOptionalString(input.sender?.username);
-  const senderIdentity =
-    input.display !== false && (!input.provenance || input.provenance.kind === "external_user")
-      ? readTranscriptSenderIdentity(input.sender?.identity)
-      : undefined;
+  const suggestedBy = readSuggestedBy(input.suggestedBy);
+  const externalChannelTurn =
+    input.display !== false && (!input.provenance || input.provenance.kind === "external_user");
+  const senderIdentity = externalChannelTurn
+    ? readTranscriptSenderIdentity(input.sender?.identity)
+    : undefined;
+  const externalReply = externalChannelTurn
+    ? readExternalReplyReference(input.externalReply)
+    : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
+  const requesterOrigin = input.requesterOrigin
+    ? captureRequesterOrigin({ requesterOrigin: input.requesterOrigin })
+    : undefined;
   return {
-    // Privileged synthetic handoffs may execute owner tools but never author trusted memory.
+    ...(requesterOrigin ? { requesterOrigin } : {}),
+    ...(input.subagentCompletions?.length
+      ? { subagentCompletions: input.subagentCompletions.map((completion) => ({ ...completion })) }
+      : {}),
     ...(input.senderIsOwner === undefined
       ? {}
       : {
@@ -69,9 +96,16 @@ export function buildPersistedUserTurnMetadata(
     ...(senderName ? { senderName } : {}),
     ...(senderUsername ? { senderUsername } : {}),
     ...(senderIdentity && senderIdentity.id === senderId ? { senderIdentity } : {}),
+    ...(suggestedBy ? { suggestedBy } : {}),
+    ...(externalChannelTurn && input.sender?.forwarded === true ? { forwarded: true } : {}),
+    ...(externalReply ? { externalReply } : {}),
+    ...(input.workContext ? { workContext: structuredClone(input.workContext) } : {}),
+    ...(input.appContext ? { appContext: structuredClone(input.appContext) } : {}),
     ...(input.mentions?.length
       ? { humanMentions: input.mentions.map((mention) => ({ ...mention })) }
       : {}),
+    ...(input.humanAddressed ? { humanAddressed: true } : {}),
+    ...(input.replyRecipient ? { replyRecipient: { ...input.replyRecipient } } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyPreviewText
       ? {
@@ -88,7 +122,7 @@ export function buildPersistedUserTurnMetadata(
           },
         }
       : {}),
-    ...(input.transport ? { transport: input.transport } : {}),
+    ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
     ...(input.mediaImageLayout
       ? {
@@ -125,10 +159,6 @@ export function rewritePersistedSteerTargetRunId(
   return nextMessage;
 }
 
-/**
- * Runtime hooks may rewrite roles and redact display/transport fields. Restore only
- * operational facts here; canonical admission preparation deliberately protects more.
- */
 export function restorePreparedUserTurnOperationalMetaForRuntime<
   TMessage extends AgentMessage,
 >(params: { runtimeMessage: TMessage; preparedMessage?: PersistedUserTurnMessage }): TMessage {
@@ -149,6 +179,16 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
     nextMessage.display = false;
   }
   const runtimeMeta = { ...nextMessage["__openclaw"] };
+  delete runtimeMeta.chatRequestIdentity;
+  if (typeof preparedMeta?.chatRequestIdentity === "string") {
+    runtimeMeta.chatRequestIdentity = preparedMeta.chatRequestIdentity;
+  }
+  delete runtimeMeta.requesterOrigin;
+  if (preparedMeta?.requesterOrigin) {
+    runtimeMeta.requesterOrigin = captureRequesterOrigin({
+      requesterOrigin: preparedMeta.requesterOrigin,
+    });
+  }
   delete runtimeMeta.intent;
   if (preparedMeta?.intent) {
     runtimeMeta.intent = preparedMeta.intent;
@@ -160,13 +200,26 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   if (typeof senderIsOwner === "boolean") {
     runtimeMeta.senderIsOwner = senderIsOwner;
   }
-  // Selections belong to the submitted bytes, not a hook's rewritten text.
+  const contentUnchanged = isDeepStrictEqual(
+    params.runtimeMessage.content,
+    params.preparedMessage.content,
+  );
+  if (!contentUnchanged) {
+    delete runtimeMeta.workContext;
+    delete runtimeMeta.appContext;
+  }
   delete runtimeMeta.humanMentions;
-  if (
-    preparedMeta?.humanMentions !== undefined &&
-    isDeepStrictEqual(params.runtimeMessage.content, params.preparedMessage.content)
-  ) {
+  if (preparedMeta?.humanMentions !== undefined && contentUnchanged) {
     runtimeMeta.humanMentions = preparedMeta.humanMentions;
+  }
+  delete runtimeMeta.humanAddressed;
+  if (preparedMeta?.humanAddressed === true) {
+    runtimeMeta.humanAddressed = true;
+  }
+  delete runtimeMeta.replyRecipient;
+  const replyRecipient = readReplyRecipient(params.preparedMessage);
+  if (replyRecipient) {
+    runtimeMeta.replyRecipient = replyRecipient;
   }
   delete nextMessage["__openclaw"];
   if (Object.keys(runtimeMeta).length > 0) {
@@ -175,7 +228,6 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   return nextMessage;
 }
 
-/** Snapshots producer evidence before hooks can replace or mutate the message. */
 export function applyTranscriptSenderIdentityToWrite(
   message: AgentMessage,
   write: () => AgentMessage | null | undefined,
@@ -202,28 +254,39 @@ export function applyTranscriptSenderIdentityToWrite(
   return Object.assign({ ...next }, { __openclaw: redacted });
 }
 
-/** Applies before-message hooks while preserving user-turn transcript metadata. */
+function holdRecordingForReplay(message: PersistedUserTurnMessage): PersistedUserTurnMessage {
+  return message["__openclaw"]?.chatSendRuntime?.recordingRevision
+    ? { ...message, excludeFromContext: true }
+    : message;
+}
+
 export function preparePersistedUserTurnMessageForTranscriptWrite(
   message: PersistedUserTurnMessage,
   params: Pick<UserTurnMessagePersistenceParams, "agentId" | "sessionKey" | "beforeMessageWrite">,
 ): PersistedUserTurnMessage | undefined {
   if (!params.beforeMessageWrite) {
-    return message;
+    return holdRecordingForReplay(message);
   }
   const originalIdempotencyKey = Reflect.get(message, "idempotencyKey");
   const idempotencyKey =
     typeof originalIdempotencyKey === "string" ? originalIdempotencyKey : undefined;
   const provenance = normalizeInputProvenance(Reflect.get(message, "provenance"));
   const originalMeta = message["__openclaw"];
+  const chatRequestIdentity = originalMeta?.chatRequestIdentity;
+  const requesterOrigin = originalMeta?.requesterOrigin
+    ? captureRequesterOrigin({ requesterOrigin: originalMeta.requesterOrigin })
+    : undefined;
   const originalContent =
-    originalMeta?.humanMentions === undefined ? undefined : structuredClone(message.content);
-  const humanMentions =
-    originalMeta?.humanMentions === undefined
+    originalMeta?.humanMentions === undefined &&
+    originalMeta?.workContext === undefined &&
+    originalMeta?.appContext === undefined
       ? undefined
-      : structuredClone(originalMeta.humanMentions);
+      : structuredClone(message.content);
+  const workContext = structuredClone(originalMeta?.workContext);
+  const appContext = structuredClone(originalMeta?.appContext);
+  const humanMentions = structuredClone(originalMeta?.humanMentions);
   const display = message.display;
-  const intent =
-    originalMeta?.intent === undefined ? undefined : structuredClone(originalMeta.intent);
+  const intent = structuredClone(originalMeta?.intent);
   const senderIsOwner = originalMeta?.senderIsOwner;
   const replyToId = normalizeOptionalString(originalMeta?.replyToId);
   const originalReplyPreview = asOptionalRecord(originalMeta?.replyToPreview);
@@ -235,18 +298,17 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
         ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
       }
     : undefined;
+  const externalReply = readExternalReplyReference(originalMeta?.externalReply);
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
+  const humanAddressed = originalMeta?.humanAddressed === true;
+  const replyRecipient = readReplyRecipient(message);
   const lateMedia = originalMeta?.lateMedia === true;
   const originalMedia = originalMeta?.media;
   const media = Array.isArray(originalMedia) ? structuredClone(originalMedia) : undefined;
-  const originalMediaImageLayout = originalMeta?.mediaImageLayout;
-  const mediaImageLayout =
-    originalMediaImageLayout === undefined ? undefined : structuredClone(originalMediaImageLayout);
-  // Hooks receive the original message object and may mutate nested metadata in
-  // place. Snapshot transport correlation before handing them that reference.
+  const mediaImageLayout = structuredClone(originalMeta?.mediaImageLayout);
   const originalTransportRecord = asOptionalRecord(originalTransport);
-  const transport = originalTransportRecord ? { ...originalTransportRecord } : undefined;
+  const transport = originalTransportRecord ? structuredClone(originalTransportRecord) : undefined;
   const nextMessage = applyTranscriptSenderIdentityToWrite(message, () =>
     params.beforeMessageWrite!({
       message,
@@ -263,6 +325,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   };
   const protectedMeta: Record<string, unknown> = {
     ...nextUserMessage["__openclaw"],
+    ...(typeof chatRequestIdentity === "string" ? { chatRequestIdentity } : {}),
     ...(typeof senderIsOwner === "boolean" ? { senderIsOwner } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyToPreview ? { replyToPreview } : {}),
@@ -272,16 +335,42 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     ...(mediaImageLayout === undefined ? {} : { mediaImageLayout }),
     ...(intent === undefined ? {} : { intent }),
   };
+  if (externalReply) {
+    protectedMeta.externalReply = externalReply;
+  } else {
+    delete protectedMeta.externalReply;
+  }
   if (intent === undefined) {
     delete protectedMeta.intent;
   }
+  delete protectedMeta.requesterOrigin;
+  if (requesterOrigin) {
+    protectedMeta.requesterOrigin = requesterOrigin;
+  }
+  const contentUnchanged = isDeepStrictEqual(nextUserMessage.content, originalContent);
+  delete protectedMeta.appContext;
+  if (appContext !== undefined && contentUnchanged) {
+    protectedMeta.appContext = appContext;
+  }
+  delete protectedMeta.workContext;
+  if (workContext !== undefined && contentUnchanged) {
+    protectedMeta.workContext = workContext;
+  }
   delete protectedMeta.humanMentions;
-  if (humanMentions !== undefined && isDeepStrictEqual(nextUserMessage.content, originalContent)) {
+  if (humanMentions !== undefined && contentUnchanged) {
     protectedMeta.humanMentions = humanMentions;
   }
   delete protectedMeta.steerTargetRunId;
   if (steerTargetRunId) {
     protectedMeta.steerTargetRunId = steerTargetRunId;
+  }
+  delete protectedMeta.humanAddressed;
+  if (humanAddressed) {
+    protectedMeta.humanAddressed = true;
+  }
+  delete protectedMeta.replyRecipient;
+  if (replyRecipient) {
+    protectedMeta.replyRecipient = replyRecipient;
   }
   const protectedMessage: PersistedUserTurnMessage = {
     ...nextUserMessage,
@@ -292,5 +381,5 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (Object.keys(protectedMeta).length > 0) {
     protectedMessage["__openclaw"] = protectedMeta;
   }
-  return protectedMessage;
+  return holdRecordingForReplay(protectedMessage);
 }

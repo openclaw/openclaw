@@ -1,12 +1,20 @@
-import { asPositiveFiniteNumber as normalizePairingQrExpiresAtMs } from "@openclaw/normalization-core/number-coercion";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  normalizeOptionalString,
   readNonBlankString,
-  readNonBlankString as normalizeTtsSupplementSpokenText,
 } from "@openclaw/normalization-core/string-coerce";
-/** Reply payload contracts and metadata helpers shared by dispatch and channel renderers. */
+import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
+import type { FailoverReason } from "../agents/failover/signal.js";
+import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
+import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
+import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
+import type { CommandOwnerAssertion } from "./command-owner-authority.js";
+import type { BlockReplySource } from "./reply/block-reply-source.types.js";
 
 export type {
   ReplyMediaAttachment,
@@ -14,9 +22,37 @@ export type {
   ReplyPayloadTtsSupplement,
 } from "../shared/reply-payload.types.js";
 
-export type ReplyMediaFailureCode = "file-not-found" | "unsupported-format" | "delivery-failed";
+export type ReplyMediaFailureCode =
+  | "file-not-found"
+  | "file-too-large"
+  | "unsupported-format"
+  | "delivery-failed"
+  | "invalid-reference";
 
-/** Producer-owned outcome for one attachment that could not be delivered. */
+export function formatBtwTextForExternalDelivery(payload: ReplyPayload): string | undefined {
+  const text = normalizeOptionalString(payload.text);
+  if (!text) {
+    return payload.text;
+  }
+  const question = normalizeOptionalString(payload.btw?.question);
+  if (!question) {
+    return payload.text;
+  }
+  const formatted = `BTW\nQuestion: ${question}\n\n${text}`;
+  return text.startsWith("BTW\nQuestion:") ? text : formatted;
+}
+
+export function isRenderablePayload(payload: ReplyPayload): boolean {
+  return hasReplyPayloadContent(payload, {
+    extraContent:
+      payload.audioAsVoice || payload.location != null || hasReplyPayloadSpeechContent(payload),
+  });
+}
+
+export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
+  return payload.isReasoning === true;
+}
+
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
   kind: "image" | "audio" | "video" | "document";
@@ -28,15 +64,13 @@ export function readAskUserQuestionId(
   payload: Pick<ReplyPayload, "channelData">,
 ): string | undefined {
   const askUser = payload.channelData?.askUser;
-  if (!askUser || typeof askUser !== "object" || Array.isArray(askUser)) {
+  if (!isRecord(askUser)) {
     return undefined;
   }
-  const questionId = (askUser as { questionId?: unknown }).questionId;
+  const questionId = askUser.questionId;
   return typeof questionId === "string" && questionId ? questionId : undefined;
 }
 
-// Private device-pair -> Gateway live-display envelope key. Do not re-export
-// through Plugin SDK; this is not a third-party plugin contract.
 const PAIRING_QR_REPLY_CHANNEL_DATA_KEY = "openclawPairingQr";
 
 type PairingQrReplyChannelData = {
@@ -48,23 +82,20 @@ export function readPairingQrReplyChannelData(
   payload: Pick<ReplyPayload, "channelData">,
 ): PairingQrReplyChannelData | undefined {
   const raw = payload.channelData?.[PAIRING_QR_REPLY_CHANNEL_DATA_KEY];
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     return undefined;
   }
-  const record = raw as Record<string, unknown>;
-  const setupCode = readNonBlankString(record.setupCode);
-  const expiresAtMs = normalizePairingQrExpiresAtMs(record.expiresAtMs);
+  const setupCode = readNonBlankString(raw.setupCode);
+  const expiresAtMs = asPositiveFiniteNumber(raw.expiresAtMs);
   return setupCode && expiresAtMs ? { setupCode, expiresAtMs } : undefined;
 }
 
-/** Metadata for fast-auto progress notices. */
 export const FAST_MODE_AUTO_PROGRESS_KIND = "fast-mode-auto";
 
 export function isFastModeAutoProgressPayload(payload: Pick<ReplyPayload, "channelData">): boolean {
   return payload.channelData?.openclawProgressKind === FAST_MODE_AUTO_PROGRESS_KIND;
 }
 
-/** Reply policy facts that provider adapters use to resolve the final transport route. */
 export type ReplyDeliveryContext = {
   chatType?: "direct" | "group" | "channel" | null;
   replyToMode: ReplyToMode;
@@ -72,8 +103,11 @@ export type ReplyDeliveryContext = {
 
 const REPLY_MEDIA_FAILURE_MESSAGES: Record<ReplyMediaFailureCode, string> = {
   "file-not-found": "File not found. Check the path and try again.",
+  "file-too-large": "Too large to attach. Look for this file in Files.",
   "unsupported-format": "Rejected by the local attachment allowlist. Send a supported file type.",
-  "delivery-failed": "Delivery failed. Try sending this file again.",
+  "delivery-failed": "Delivery failed. Try again.",
+  "invalid-reference":
+    "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
 };
 
 function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): string {
@@ -82,7 +116,6 @@ function formatReplyMediaFailures(failures: readonly ReplyMediaFailure[]): strin
     .join("\n");
 }
 
-/** Appends one named, actionable fallback receipt per failed attachment. */
 export function appendReplyMediaFailures(
   text: string | undefined,
   failures: readonly ReplyMediaFailure[],
@@ -94,7 +127,6 @@ export function appendReplyMediaFailures(
   return text?.trim() ? `${text}\n${receipt}` : receipt;
 }
 
-/** Removes producer-authored fallback receipts when structured display cards supersede them. */
 export function stripReplyMediaFailureFallback(
   text: string | undefined,
   failures: readonly ReplyMediaFailure[],
@@ -112,16 +144,22 @@ export function stripReplyMediaFailureFallback(
 
 function hasReplyPayloadMedia(payload: Pick<ReplyPayload, "mediaUrl" | "mediaUrls">): boolean {
   return Boolean(
-    readNonBlankString(payload.mediaUrl) ||
-    (Array.isArray(payload.mediaUrls) && payload.mediaUrls.some(readNonBlankString)),
+    readNonBlankString(payload.mediaUrl) || payload.mediaUrls?.some(readNonBlankString),
   );
 }
 
-/** Returns normalized TTS supplement metadata only when the payload has media to carry it. */
+export function shouldKeepPayloadDuringSilentTurn(payload: ReplyPayload): boolean {
+  return (
+    payload.isError === true ||
+    getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true ||
+    (payload.audioAsVoice === true && hasReplyPayloadMedia(payload))
+  );
+}
+
 export function getReplyPayloadTtsSupplement(
   payload: Pick<ReplyPayload, "mediaUrl" | "mediaUrls" | "ttsSupplement">,
 ): ReplyPayloadTtsSupplement | undefined {
-  const spokenText = normalizeTtsSupplementSpokenText(payload.ttsSupplement?.spokenText);
+  const spokenText = readNonBlankString(payload.ttsSupplement?.spokenText);
   if (!spokenText || !hasReplyPayloadMedia(payload)) {
     return undefined;
   }
@@ -133,20 +171,18 @@ export function getReplyPayloadTtsSupplement(
   };
 }
 
-/** Returns true when the payload is a valid TTS supplement media payload. */
 export function isReplyPayloadTtsSupplement(
   payload: Pick<ReplyPayload, "mediaUrl" | "mediaUrls" | "ttsSupplement">,
 ): boolean {
   return Boolean(getReplyPayloadTtsSupplement(payload));
 }
 
-/** Marks a reply payload as supplemental TTS media while preserving the original shape. */
 export function markReplyPayloadAsTtsSupplement<T extends ReplyPayload>(
   payload: T,
   spokenText: string = payload.spokenText ?? payload.text ?? "",
   options?: { visibleTextAlreadyDelivered?: boolean },
 ): T {
-  const normalizedSpokenText = normalizeTtsSupplementSpokenText(spokenText);
+  const normalizedSpokenText = readNonBlankString(spokenText);
   if (!normalizedSpokenText) {
     return payload;
   }
@@ -162,7 +198,6 @@ export function markReplyPayloadAsTtsSupplement<T extends ReplyPayload>(
   };
 }
 
-/** Removes visible-only fields from a payload that should be delivered as TTS supplement media. */
 export function buildTtsSupplementMediaPayload(payload: ReplyPayload): ReplyPayload {
   const supplement = getReplyPayloadTtsSupplement(payload);
   if (!supplement) {
@@ -175,16 +210,22 @@ export function buildTtsSupplementMediaPayload(payload: ReplyPayload): ReplyPayl
     btw: _btw,
     ...mediaPayload
   } = payload;
-  return {
+  return copyReplyPayloadMetadata(payload, {
     ...mediaPayload,
     spokenText: supplement.spokenText,
     ttsSupplement: supplement,
-  };
+  });
 }
 
-/** WeakMap-backed metadata attached to payload objects without changing wire shape. */
 export type SessionWriterDeliveryAuthority = {
   agentId?: string;
+  readCurrentSession?: () =>
+    | {
+        sessionId: string;
+        lifecycleRevision?: string;
+        activeWriterRunId?: string;
+      }
+    | undefined;
   expectedLifecycleRevision?: string;
   expectedSessionId: string;
   expectedWriterRunId?: string;
@@ -192,42 +233,75 @@ export type SessionWriterDeliveryAuthority = {
   storePath?: string;
 };
 
+export type ReplyInputLane = {
+  release: () => void;
+  retainDelivery: (error: unknown) => boolean;
+  releaseDedupe?: () => void;
+  adoptionFailure?: { error: unknown };
+};
+
+export type AcpSourceRange = {
+  content: string;
+  start: number;
+  separator?: string;
+};
+
 export type ReplyPayloadMetadata = {
-  /** The model failed after a committed recovery compaction in the same turn. */
+  providerNoticeSentence?: string;
+  providerNoticeRendered?: true;
+  silentReply?: true;
   postCompactionModelFailure?: true;
   assistantMessageIndex?: number;
-  /** Visible source represented by this block, excluding synthetic chunk wrappers. */
+  assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
+  assistantMessageStartIndex?: number;
+  precedingInputAnswer?: true;
+  deferredFromFirstInput?: true;
+  precedingInputSends?: {
+    messagingToolSentTargets: MessagingToolSend[];
+    sentTexts: string[];
+    sentMediaUrls?: string[];
+  };
+  carriedMediaSends?: readonly {
+    sources: readonly string[];
+    messagingToolSentTargets: MessagingToolSend[];
+    messagingToolSentMediaUrls: string[];
+  }[];
+  toolVoiceMediaUrls?: readonly string[];
   blockSourceText?: string;
-  /** Persisted assistant speech facts; never serialized into channel payloads. */
+  blockSourceRange?: readonly [start: number, end: number];
+  streamedSourceBoundary?: true;
+  acpSourceRange?: AcpSourceRange;
+  blockReplySources?: readonly BlockReplySource[];
   tts?: AssistantDeliveryTtsFacts;
-  /** Structured message-tool speech is an explicit request, independent of auto-TTS mode. */
+  ttsDirectivesParsed?: true;
   ttsExplicit?: true;
-  /** Original runtime MEDIA references used to identify the persisted assistant row. */
+  ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
-  /** Ordered per-source failures retained until transcript/display projection. */
+  replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
+  toolCreatedMediaUrls?: readonly string[];
+  imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
+  replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];
-  /** The runtime owns the transcript decision for this assistant payload. */
+  assistantMediaFailureSources?: ReadonlyMap<ReplyMediaFailure, string>;
   assistantTranscriptOwned?: boolean;
-  /** Exact channel/account transform owner that already accepted this payload. */
+  localTranscriptDeliveryConfirmed?: true;
+  responsePrefix?: string;
+  responseUsageLine?: string;
   channelReplyTransformOwner?: object;
-  /** Exact dispatcher that already ran its full normalization before side effects. */
   replyDispatcherNormalizationOwner?: object;
-  /** The command owner produced this terminal reply without starting an agent run. */
   commandReply?: true;
-  /** Host-owned acknowledgement after this final payload is confirmed delivered. */
+  inlineCommandReply?: true;
+  contextFreeCommand?: true;
+  queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
-  /** Host-projected monitoring final; notification policy already normalized its text. */
-  heartbeatReply?: true;
-  /** Exact key for replacing a runtime-owned assistant row after media materialization. */
   assistantTranscriptIdempotencyKey?: string;
-  /** Original session-writer claim that must still hold at final delivery. */
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
-  /** Opaque owner for one final-delivery transcript capture on a shared dispatcher. */
   finalDeliveryCapture?: object;
-  /** One host-visible status gates a child-completion wake for this exact turn. */
   continuationStatus?: true;
-  /** Exact persisted delivery owner; WeakMap-only and never serialized. */
+  progressContinuation?: ProgressContinuationCapability;
   pendingFinalDeliveryCompletion?: {
+    commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
+    agentId?: string;
     deliveryId: string;
     intentId: string;
     recoveryRunId?: string;
@@ -235,57 +309,51 @@ export type ReplyPayloadMetadata = {
     sessionKey: string;
     storePath: string;
   };
-  /** replyToId existed before reply threading could inject an implicit target. */
+  pendingFinalDeliveryCleanup?: { preserveActivity?: boolean };
   replyToIdExplicit?: boolean;
-  /** Canonical reply policy used by both message-tool dedupe and final delivery routing. */
+  replyTargetSuppressed?: true;
   replyDelivery?: ReplyDeliveryContext;
-  /** Route identity that produced replyDelivery, used to reject stale cross-route policy. */
   replyDeliverySource?: {
     channel: string;
     accountId?: string;
   };
-  /**
-   * Internal OpenClaw notices and host-owned artifacts are not assistant source
-   * replies. Dispatch may deliver them even when normal assistant source replies
-   * are message-tool-only; sendPolicy deny still wins.
-   */
   deliverDespiteSourceReplySuppression?: boolean;
-  /**
-   * A message-tool reply to the active internal UI source. The final payload is
-   * still the live delivery vehicle; this mirror makes the reply durable for
-   * chat.history and page reloads without turning the internal UI into an
-   * outbound channel.
-   */
+  independentDeliveryIntentId?: string;
+  sourceReplyFinal?: boolean;
   sourceReplyTranscriptMirror?: {
     sessionKey: string;
     agentId?: string;
     expectedSessionId?: string;
-    /** Delivery stays live, but neither side may be appended to a transcript. */
     transcriptWriteBlocked?: boolean;
-    /** The visible reply already owns its durable transcript row. */
     transcriptOwner?: boolean;
     text?: string;
     mediaUrls?: string[];
     idempotencyKey?: string;
   };
   beforeAgentRunBlocked?: boolean;
-  /** Payload preparation generated this provider error; it is not an authored answer. */
   terminalProviderError?: true;
-  /** The warning owner observed this tool failure; presentation text is not evidence. */
-  toolErrorWarning?: { toolName: string };
-  /** Warning synthesized from an observed tool error after the run produced assistant output. */
-  nonTerminalToolErrorWarning?: boolean;
-  /** Unresolved mutating tool failure that makes a heartbeat run terminally failed. */
-  heartbeatTerminalToolFailure?: {
-    toolName: string;
+  runFailureReply?: true;
+  genericRunFailure?: true;
+  rewrittenFailure?: { runId: string; originalText?: string };
+  providerFailure?: {
+    reason: FailoverReason | null;
+    rawError?: string;
+    code?: string;
+    rateLimitResetAt?: number;
+    rateLimitRetriesExhausted?: number;
   };
-  /** Private scratch must survive reply copies without becoming serializable channel data. */
-  heartbeatScratchProposal?: string;
+  toolErrorWarning?: { toolName: string };
+  nonTerminalToolErrorWarning?: boolean;
+  hostNotice?: true;
+  modelFallbackNotice?: true;
+  queueAdmissionNotice?: true | "queued" | "stuck";
 };
 
-const replyPayloadMetadata = new WeakMap<object, ReplyPayloadMetadata>();
+const replyPayloadMetadata = resolveGlobalSingleton(
+  Symbol.for("openclaw.replyPayloadMetadata"),
+  () => new WeakMap<object, ReplyPayloadMetadata>(),
+);
 
-/** Adds internal metadata to a reply payload object. */
 export function setReplyPayloadMetadata<T extends object>(
   payload: T,
   metadata: ReplyPayloadMetadata,
@@ -295,12 +363,103 @@ export function setReplyPayloadMetadata<T extends object>(
   return payload;
 }
 
-/** Reads internal metadata attached to a reply payload object. */
 export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata | undefined {
   return replyPayloadMetadata.get(payload);
 }
 
-/** Revalidates an authority-bearing payload against a freshly loaded session row. */
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
+}
+
+export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
+  return Boolean(
+    getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
+    payload.replyToTag ||
+    payload.replyToCurrent,
+  );
+}
+
+export function stripReplyPayloadResponsePrefix(payload: object, text: string): string {
+  const prefix = getReplyPayloadMetadata(payload)?.responsePrefix;
+  return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+}
+
+export function addReplyPayloadMediaFailures<T extends object>(
+  payload: T,
+  failures: readonly ReplyMediaFailure[] | undefined,
+): T {
+  if (!failures?.length) {
+    return payload;
+  }
+  return setReplyPayloadMetadata(payload, {
+    assistantMediaFailures: [
+      ...(getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? []),
+      ...failures,
+    ],
+  });
+}
+
+export type ReplyPayloadSourceOccurrence = {
+  assistantMessageIndex: number;
+  sourceText: string;
+  sourceRange: readonly [start: number, end: number];
+};
+
+export function readReplyPayloadSourceOccurrence(
+  payload: object,
+): ReplyPayloadSourceOccurrence | undefined {
+  const metadata = getReplyPayloadMetadata(payload);
+  const assistantMessageIndex = metadata?.assistantMessageIndex;
+  const sourceText = metadata?.blockSourceText;
+  const sourceRange = metadata?.blockSourceRange;
+  if (
+    assistantMessageIndex === undefined ||
+    !Number.isSafeInteger(assistantMessageIndex) ||
+    assistantMessageIndex < 0 ||
+    sourceText === undefined ||
+    !sourceRange
+  ) {
+    return undefined;
+  }
+  const [start, end] = sourceRange;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    end - start !== sourceText.length
+  ) {
+    return undefined;
+  }
+  return {
+    assistantMessageIndex,
+    sourceText,
+    sourceRange: [start, end],
+  };
+}
+
+export function hasReplyPayloadSpeechContent(payload: object): boolean {
+  return Boolean(readNonBlankString(getReplyPayloadMetadata(payload)?.tts?.text));
+}
+
+export function isReplyPayloadTargetSuppressed(payload: object): boolean {
+  return getReplyPayloadMetadata(payload)?.replyTargetSuppressed === true;
+}
+
+export function applyReplyPayloadTargetPolicy(payload: ReplyPayload): ReplyPayload {
+  if (!isReplyPayloadTargetSuppressed(payload)) {
+    return payload;
+  }
+  return copyReplyPayloadMetadata(payload, {
+    ...payload,
+    replyToId: undefined,
+    replyToCurrent: false,
+    replyToTag: false,
+  });
+}
+
 export function isReplyPayloadSessionWriterDeliveryAuthorized(
   payload: object,
   entry:
@@ -325,18 +484,46 @@ export function isReplyPayloadSessionWriterDeliveryAuthorized(
   );
 }
 
-/** Returns true when a payload is the synthesized warning for a non-terminal tool error. */
 export function isReplyPayloadNonTerminalToolErrorWarning(payload: object): boolean {
   return getReplyPayloadMetadata(payload)?.nonTerminalToolErrorWarning === true;
 }
 
-/** Copies internal payload metadata when cloning or transforming payload objects. */
 export function copyReplyPayloadMetadata<T extends object>(source: object, payload: T): T {
   const metadata = getReplyPayloadMetadata(source);
   return metadata ? setReplyPayloadMetadata(payload, metadata) : payload;
 }
 
-/** Marks a host-owned payload as deliverable even when normal source replies are suppressed. */
+export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): ReplyPayload[] {
+  return payloads.flatMap((payload) => {
+    if (payload.isError || getReplyPayloadMetadata(payload)?.precedingInputAnswer) {
+      return [payload];
+    }
+    const nonTextPayload = { ...payload, text: undefined };
+    return hasReplyPayloadContent(nonTextPayload)
+      ? [copyReplyPayloadMetadata(payload, nonTextPayload)]
+      : [];
+  });
+}
+
+export function selectAutomationReplyPayloads(
+  payloads: ReplyPayload[],
+  noChange: boolean,
+  quiet: boolean,
+): ReplyPayload[] {
+  return noChange
+    ? payloads.filter((payload) => payload.isError)
+    : quiet
+      ? retainSilentFinalPayloads(payloads)
+      : payloads;
+}
+
+/** Queue status shown while the input waits; never part of the later answer. */
+export function isQueueStatusNotice(
+  notice: ReplyPayloadMetadata["queueAdmissionNotice"],
+): notice is "queued" | "stuck" {
+  return notice === "queued" || notice === "stuck";
+}
+
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
@@ -347,7 +534,8 @@ export function markCommandReplyForDelivery(
   reply: ReplyPayload | ReplyPayload[] | undefined,
 ): ReplyPayload | ReplyPayload[] | undefined {
   const markPayload = (payload: ReplyPayload): ReplyPayload =>
-    setReplyPayloadMetadata(markReplyPayloadForSourceSuppressionDelivery(payload), {
+    setReplyPayloadMetadata(payload, {
+      deliverDespiteSourceReplySuppression: true,
       commandReply: true,
     });
   if (!reply) {
@@ -359,7 +547,6 @@ export function markCommandReplyForDelivery(
   return markPayload(reply);
 }
 
-/** Returns true only when a command owner produced every payload in a non-empty reply. */
 export function isCommandReplyForDelivery(
   reply: ReplyPayload | ReplyPayload[] | undefined,
 ): boolean {
@@ -370,16 +557,31 @@ export function isCommandReplyForDelivery(
   );
 }
 
-/** Returns true for internal status/notice payloads, not assistant answer content. */
 export function isReplyPayloadStatusNotice(
   payload: Pick<ReplyPayload, "isCompactionNotice" | "isFallbackNotice" | "isStatusNotice">,
 ): boolean {
   return Boolean(payload.isCompactionNotice || payload.isFallbackNotice || payload.isStatusNotice);
 }
 
-/** Returns whether a payload carries terminal assistant content rather than a supplemental lane. */
-export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean =>
-  payload.isReasoning !== true &&
-  payload.isCommentary !== true &&
-  !isReplyPayloadStatusNotice(payload) &&
-  !isReplyPayloadTtsSupplement(payload);
+export function isHostNoticePayload(payload: ReplyPayload): boolean {
+  return (
+    payload.isError === true ||
+    isReplyPayloadStatusNotice(payload) ||
+    getReplyPayloadMetadata(payload)?.hostNotice === true
+  );
+}
+
+export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {
+  const metadata = getReplyPayloadMetadata(payload);
+  const supplement = getReplyPayloadTtsSupplement(payload);
+  return (
+    metadata?.independentDeliveryIntentId === undefined &&
+    metadata?.sourceReplyFinal !== false &&
+    payload.isReasoning !== true &&
+    payload.isCommentary !== true &&
+    (!isReplyPayloadStatusNotice(payload) || metadata?.commandReply === true) &&
+    (!supplement ||
+      (supplement.visibleTextAlreadyDelivered !== true &&
+        Boolean(readNonBlankString(payload.text))))
+  );
+};

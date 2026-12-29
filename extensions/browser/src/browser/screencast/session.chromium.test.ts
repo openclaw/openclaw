@@ -1,8 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { WebSocket } from "ws";
 import { getPlaywrightCore } from "../playwright-core.runtime.js";
+import { dismissPanelPasskey, watchPanelPasskeys } from "../pw-panel-passkeys.js";
 import { attachBrowserScreencastViewer, stopBrowserScreencasts } from "./session.js";
 import { parseScreencastFrame, screencastParams, ScreencastViewer } from "./test-support.js";
 
@@ -40,6 +41,60 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SCREENCAST_E2E === "1")(
       await stopBrowserScreencasts();
       state.page = undefined;
       await browser?.close();
+    });
+
+    it("keeps a pending passkey on a history update but not in a replacement document", async () => {
+      const login = await browser.newPage();
+      try {
+        const url = "http://localhost/login";
+        await login.route("http://localhost/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<input aria-label="Email"><button>Sign in</button><output></output>
+              <script>
+                document.querySelector("button").onclick = async () => {
+                  try {
+                    await navigator.credentials.get({publicKey: {challenge: new Uint8Array(32), timeout: 60000}});
+                  } catch (error) {
+                    document.querySelector("output").textContent = error.toString();
+                  }
+                };
+              </script>`,
+          }),
+        );
+        await login.goto(url);
+        const cdp = await login.context().newCDPSession(login);
+        await cdp.send("WebAuthn.enable");
+        await cdp.send("WebAuthn.addVirtualAuthenticator", {
+          options: { protocol: "ctap2", transport: "usb", automaticPresenceSimulation: false },
+        });
+        let pending = false;
+        const stopWatching = await watchPanelPasskeys(login, (value) => {
+          pending = value;
+        });
+        const email = login.getByRole("textbox", { name: "Email" });
+        await email.fill("retained@example.test");
+        await login.getByRole("button").click();
+        await expect.poll(() => pending).toBe(true);
+        await Promise.all([
+          login.waitForURL(url + "#challenge"),
+          login.evaluate(() => history.replaceState(null, "", "#challenge")),
+        ]);
+        expect(await dismissPanelPasskey(login)).toBe(true);
+        await expect
+          .poll(() => login.locator("output").textContent())
+          .toBe("NotAllowedError: The operation either timed out or was not allowed.");
+        expect(await email.inputValue()).toBe("retained@example.test");
+        await expect.poll(() => pending).toBe(false);
+        await login.getByRole("button").click();
+        await expect.poll(() => pending).toBe(true);
+        await login.reload();
+        await expect.poll(() => pending).toBe(false);
+        expect(await dismissPanelPasskey(login)).toBe(false);
+        stopWatching();
+      } finally {
+        await login.close();
+      }
     });
 
     it("streams JPEG with CSS viewport dimensions and closes when the page closes", async () => {

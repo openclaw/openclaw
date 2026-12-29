@@ -7,16 +7,18 @@ import type {
   PluginsInspectResult,
   PluginsReloadResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { callGateway } from "../gateway/call.js";
+import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { waitForPluginMutationAdmission } from "../shared/plugin-lifecycle-admission.js";
+import { registerSignalExitGate } from "./signal-exit-barrier.js";
 
-/** Capture the local client before a Claw batch takes any package or plugin lease. */
 export async function resolvePluginBatchReload(): Promise<PluginInstallBatchReload | undefined> {
   const gateway = await resolvePluginLifecycleGateway();
   return gateway
-    ? async (plugins) => {
+    ? async (plugins, options) => {
         const result = await gateway<PluginsReloadResult>("plugins.reload", {
           plugins,
         });
@@ -25,9 +27,12 @@ export async function resolvePluginBatchReload(): Promise<PluginInstallBatchRelo
             "Gateway did not confirm the plugin batch runtime generation. Inspect plugin status before retrying.",
           );
         }
-        return result.warnings?.length
-          ? { ...result.runtime, warnings: result.warnings }
-          : result.runtime;
+        options?.commitGuard?.();
+        return {
+          ...result.runtime,
+          ...(result.restartRequired ? { restartRequired: true } : {}),
+          ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+        };
       }
     : undefined;
 }
@@ -38,54 +43,89 @@ export type PluginLifecycleGateway = <T>(
   onCapabilityConsent?: PluginCapabilityConsentHandler,
 ) => Promise<T>;
 
-/** Select the local runtime owner before acquiring a lease the Gateway also needs. */
 export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGateway | null> {
   const owner = await readActiveGatewayLockIdentity({ requireInspection: true });
   if (!owner) {
     return null;
   }
-  const request = <T>(method: string, params: Record<string, unknown>) =>
-    callGateway<T>({
-      method,
-      params,
-      localPortOverride: owner.port,
-      ignoreEnvUrlOverride: true,
-      requiredMethods: [...new Set([method, "plugins.reload"])],
-      timeoutMs: 600_000,
-      scopes: ["operator.admin"],
-      clientName: GATEWAY_CLIENT_NAMES.CLI,
-      mode: GATEWAY_CLIENT_MODES.CLI,
-    });
+  const { callGateway } = await import("../gateway/call.js");
+  const request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const waitForDrain = method === "plugins.reload" && params.waitForDrain === true;
+    const controller = new AbortController();
+    const finished = createDeferredCore();
+    const dispatchParams = { ...params };
+    const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
+    try {
+      return await waitForPluginMutationAdmission(
+        600_000,
+        (remaining) =>
+          callGateway<T>({
+            method,
+            params: dispatchParams,
+            // Older Gateways reject unknown plugins.list params; ask only when advertised.
+            onHelloOk: (hello) => {
+              if (
+                !hello.features?.capabilities?.includes(GATEWAY_SERVER_CAPS.PLUGIN_RUNTIME_VERSION)
+              ) {
+                delete dispatchParams.runtimeVersion;
+              }
+            },
+            localPortOverride: owner.port,
+            ignoreEnvUrlOverride: true,
+            requiredMethods: [...new Set([method, "plugins.reload"])],
+            timeoutMs: waitForDrain ? null : remaining,
+            signal: controller.signal,
+            scopes: ["operator.admin"],
+            clientName: GATEWAY_CLIENT_NAMES.CLI,
+            mode: GATEWAY_CLIENT_MODES.CLI,
+          }),
+        controller.signal,
+      );
+    } finally {
+      finished.resolve();
+      releaseExitGate();
+    }
+  };
   return async <T>(
     method: string,
     params: Record<string, unknown>,
     onCapabilityConsent?: PluginCapabilityConsentHandler,
   ) => {
-    try {
-      return await request<T>(method, params);
-    } catch (error) {
-      const consent = readCapabilityConsentErrorDetails(
-        error instanceof Error && "details" in error ? error.details : undefined,
-      );
-      if (!consent || !onCapabilityConsent) {
-        throw error;
+    const reviewedPluginIds = new Set<string>();
+    let requestParams = params;
+    for (;;) {
+      try {
+        return await request<T>(method, requestParams);
+      } catch (error) {
+        const consent = readCapabilityConsentErrorDetails(
+          error instanceof Error && "details" in error ? error.details : undefined,
+        );
+        if (!consent || !onCapabilityConsent || reviewedPluginIds.has(consent.pluginId)) {
+          throw error;
+        }
+        const { plugin, ...inspection } = await request<PluginsInspectResult>("plugins.inspect", {
+          pluginId: consent.pluginId,
+        });
+        if (!inspection.reviewToken) {
+          throw new Error(`Gateway did not return a capability-consent token for "${plugin.id}".`, {
+            cause: error,
+          });
+        }
+        const acknowledgeCapabilities = await onCapabilityConsent({
+          ...inspection,
+          reviewToken: inspection.reviewToken,
+          pluginId: plugin.id,
+          name: plugin.name,
+          ...(plugin.version ? { version: plugin.version } : {}),
+          ...(consent.widened ? { widened: consent.widened } : {}),
+          ...(consent.acceptedAt ? { acceptedAt: consent.acceptedAt } : {}),
+        });
+        if (!acknowledgeCapabilities) {
+          throw error;
+        }
+        reviewedPluginIds.add(consent.pluginId);
+        requestParams = { ...params, acknowledgeCapabilities };
       }
-      const { plugin, ...inspection } = await request<PluginsInspectResult>("plugins.inspect", {
-        pluginId: consent.pluginId,
-      });
-      const acknowledgeCapabilities = await onCapabilityConsent({
-        ...inspection,
-        pluginId: plugin.id,
-        name: plugin.name,
-        ...(plugin.version ? { version: plugin.version } : {}),
-        ...(consent.widened ? { widened: consent.widened } : {}),
-        ...(consent.acceptedAt ? { acceptedAt: consent.acceptedAt } : {}),
-      });
-      if (!acknowledgeCapabilities) {
-        throw error;
-      }
-      // Only consent rejection is retryable. Connection failure is never proof of offline state.
-      return await request<T>(method, { ...params, acknowledgeCapabilities });
     }
   };
 }

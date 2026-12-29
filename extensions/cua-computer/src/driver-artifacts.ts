@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,10 +15,6 @@ function resolvePackageEntry(packageName: string): string | undefined {
   try {
     return requireFromPlugin.resolve(packageName);
   } catch {}
-  // The CUA Driver SDK is ESM-only: its exports map carries only the "import"
-  // condition, so require-condition resolution throws PATH_NOT_EXPORTED even
-  // when the package is installed. Resolve with import conditions before
-  // concluding the package is missing.
   try {
     return fileURLToPath(import.meta.resolve(packageName));
   } catch {
@@ -31,7 +28,6 @@ function resolvePackageJson(packageName: string): string | undefined {
     if (!sdkManifestPath) {
       return undefined;
     }
-    // Native packages belong to the SDK, not the plugin's dependency tree.
     try {
       return createRequire(sdkManifestPath).resolve(`${packageName}/package.json`);
     } catch {
@@ -61,11 +57,16 @@ function resolvePackageJson(packageName: string): string | undefined {
   }
 }
 
-function detectLinuxLibc(): "gnu" | "musl" {
-  const report = process.report?.getReport() as
-    | { header?: { glibcVersionRuntime?: unknown } }
-    | undefined;
-  return typeof report?.header?.glibcVersionRuntime === "string" ? "gnu" : "musl";
+function detectLinuxLibc(): "gnu" | "musl" | undefined {
+  try {
+    const maps = fs.readFileSync("/proc/self/maps", "utf8");
+    if (/\/(?:ld-musl-|libc\.musl-)/u.test(maps)) {
+      return "musl";
+    }
+    return /\/libc(?:\.so\.6|-\d[\d.]*\.so)(?:\s|$)/mu.test(maps) ? "gnu" : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 let installedVerification: CuaDriverArtifactVerification | undefined;

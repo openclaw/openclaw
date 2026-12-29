@@ -1,4 +1,3 @@
-// Slack plugin module implements detected Enterprise Grid installation policy.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import type { OpenClawConfig, SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -81,8 +80,8 @@ function isStableSlackToolsBySenderEntry(value: unknown): boolean {
   if (normalized === "*") {
     return true;
   }
-  const prefixed = /^(?:id:|channel:slack:)([UW][A-Z0-9]{8,})$/.exec(normalized);
-  return Boolean(prefixed?.[1]) || SLACK_USER_ID_RE.test(normalized);
+  const senderId = /^(?:id:|channel:slack:)(.+)$/.exec(normalized)?.[1];
+  return senderId !== undefined && SLACK_USER_ID_RE.test(senderId);
 }
 
 function assertStableEntries(params: {
@@ -115,7 +114,6 @@ function isWorkspaceQualifiedSlackTarget(value: unknown, kind: "channel" | "user
   }
 }
 
-/** Validate every policy surface that would otherwise require name resolution. */
 export function assertEnterpriseSlackPolicyConfig(params: {
   config: SlackAccountConfig;
   accountId: string;
@@ -237,9 +235,6 @@ export function resolveSlackInstallationIdentity(params: {
   const isEnterpriseInstall = auth.is_enterprise_install === true;
   const apiAppId = normalizeOptionalString(auth.app_id);
   const enterpriseId = normalizeOptionalString(auth.enterprise_id);
-  // Slack auth.test does not return app_id for bot tokens. Socket Mode derives it
-  // from the app token; HTTP learns it from the first signed event (provider
-  // onContextIdentity). Durable Agent View markers only persist under this id.
   const transportApiAppId = normalizeOptionalString(params.transportApiAppId);
   if (isEnterpriseInstall) {
     if (!enterpriseId) {

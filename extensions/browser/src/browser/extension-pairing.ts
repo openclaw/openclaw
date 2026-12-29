@@ -1,11 +1,59 @@
-import type { BrowserConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  resolveAuthenticatedLocalGatewayTargetV1,
+  resolveGatewayPort,
+} from "openclaw/plugin-sdk/gateway-config-runtime";
+import type { GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveBrowserConfig } from "./config.js";
-import { ensureExtensionRelayToken } from "./extension-relay/relay-auth.js";
+import { z } from "zod";
+import { relayListenerAudience } from "../../chrome-extension/modules/relay-auth-v2-crypto.js";
+import {
+  resolveBrowserConfig,
+  resolveFirstExtensionProfileName,
+  resolveProfile,
+} from "./config.js";
+import { relayKeyIdFromHex } from "./extension-relay/auth-v2-crypto.js";
+import { readServingRelayStatus } from "./extension-relay/owner-client.js";
+import {
+  ensureExtensionRelayToken,
+  readExtensionRelayToken,
+} from "./extension-relay/relay-auth.js";
 
-/** Gateway route for extension pairing that must wake Browser control. */
 const GATEWAY_EXTENSION_RELAY_PATH = "/browser/extension";
+export const BROWSER_RELAY_DESCRIPTOR_PATH = "/extension/relay-auth";
+const port = z.number().int().min(1).max(65535);
+const gatewayListener = z.object({
+  defaultProfile: z.boolean(),
+  gatewayPort: port,
+  relayPort: port,
+  profile: z.string(),
+  keyId: z.string(),
+});
+
+export function browserPairingProfile(cfg: OpenClawConfig, requested?: string) {
+  const resolved = resolveBrowserConfig(cfg.browser, cfg);
+  const name = requested ?? resolveFirstExtensionProfileName(resolved);
+  const profile = name ? resolveProfile(resolved, name) : null;
+  if (requested && profile?.driver !== "extension") {
+    throw new Error("Browser relay pairing requires an existing extension profile");
+  }
+  return { resolved, name, relayPort: profile?.cdpPort ?? resolved.extensionRelayDefaultPort };
+}
+
+export function describeBrowserGatewayListener(cfg: OpenClawConfig, requested?: string) {
+  const { resolved, name, relayPort } = browserPairingProfile(cfg, requested);
+  const key = readExtensionRelayToken();
+  if (!name || !key) {
+    throw new Error("The selected browser relay has not been paired on this host");
+  }
+  return {
+    defaultProfile: name === resolveFirstExtensionProfileName(resolved),
+    gatewayPort: resolveGatewayPort(cfg),
+    relayPort,
+    profile: name,
+    keyId: relayKeyIdFromHex(key),
+  };
+}
 
 type BrowserExtensionPairing = {
   pairingString: string;
@@ -13,26 +61,9 @@ type BrowserExtensionPairing = {
   topology: "local" | "browser-node" | "direct-remote";
 };
 
-type PairingConfig = OpenClawConfig & { browser?: BrowserConfig };
-
-function firstExtensionRelayPort(cfg: PairingConfig): number {
-  const resolved = resolveBrowserConfig(cfg.browser, cfg);
-  for (const [name, profile] of Object.entries(resolved.profiles)) {
-    if (profile.driver === "extension") {
-      return (
-        profile.cdpPort ?? resolved.extensionRelayPorts[name] ?? resolved.extensionRelayDefaultPort
-      );
-    }
-  }
-  return resolved.extensionRelayDefaultPort;
-}
-
-/** Resolve a safe Gateway relay URL with the v2-bound route path. */
-function buildGatewayExtensionRelayUrl(raw: string): string {
-  let url: URL;
-  try {
-    url = new URL(raw.trim());
-  } catch {
+function buildGatewayExtensionRelayUrl(raw: string): URL {
+  const url = URL.parse(raw.trim());
+  if (!url) {
     throw new Error("--gateway-url must be a valid ws:// or wss:// URL");
   }
   const secure = url.protocol === "wss:";
@@ -45,53 +76,114 @@ function buildGatewayExtensionRelayUrl(raw: string): string {
   }
   if (url.pathname !== "/") {
     throw new Error(
-      "--gateway-url must not include a path prefix; Browser Relay Authentication v2 binds the exact /browser/extension path",
+      "--gateway-url must not include a path prefix; Browser Relay Authentication v3 binds the exact /browser/extension path",
     );
   }
   url.pathname = GATEWAY_EXTENSION_RELAY_PATH;
-  return url.toString();
+  return url;
 }
 
-/**
- * Build the canonical host-owned extension pairing used by both the CLI and
- * native bootstrap. A direct remote pairing is opt-in because its key belongs
- * to the remote Gateway rather than the browser host.
- */
 export async function buildBrowserExtensionPairing(params: {
-  cfg: PairingConfig;
+  cfg: OpenClawConfig;
   gatewayUrl?: string;
   localTransport?: "relay" | "gateway";
-  ensureToken?: typeof ensureExtensionRelayToken;
+  profile?: string;
+  authVersion?: 2 | 3;
+  gatewayRpc?: GatewayRpcOpts;
 }): Promise<BrowserExtensionPairing> {
-  const relayPort = firstExtensionRelayPort(params.cfg);
-  const token = await (params.ensureToken ?? ensureExtensionRelayToken)();
+  const authVersion = params.authVersion ?? 2;
+  let { name, relayPort } = browserPairingProfile(params.cfg, params.profile);
+  const token = await ensureExtensionRelayToken();
   const gateway = params.gatewayUrl?.trim();
-  if (gateway) {
-    const relayUrl = new URL(buildGatewayExtensionRelayUrl(gateway));
-    relayUrl.searchParams.set("gateway", gateway);
-    return {
-      pairingString: `${relayUrl.toString()}#${token}`,
-      relayPort,
-      topology: "direct-remote",
-    };
-  }
-
   const configuredRemote =
-    params.cfg.gateway?.mode === "remote" ? params.cfg.gateway.remote?.url?.trim() : "";
-  if (!configuredRemote && params.cfg.gateway?.tls?.enabled === true) {
+    !gateway && params.cfg.gateway?.mode === "remote" ? params.cfg.gateway.remote?.url?.trim() : "";
+  if (
+    !gateway &&
+    !configuredRemote &&
+    params.cfg.gateway?.tls?.enabled === true &&
+    (authVersion === 2 || params.localTransport === "gateway")
+  ) {
     throw new Error("Gateway TLS pairing requires --gateway-url wss://<certificate-host>[:port]");
   }
-  const gatewayHint = configuredRemote || `ws://127.0.0.1:${resolveGatewayPort(params.cfg)}`;
-  // Native local bootstrap needs the Gateway to wake Browser control. Manual
-  // local pairing and browser nodes target an already-running host relay.
+  const nativeGateway = !gateway && !configuredRemote && params.localTransport === "gateway";
+  const rpcTarget = params.gatewayRpc?.port || params.gatewayRpc?.url;
+  const local =
+    authVersion === 3 && (nativeGateway || (gateway && !rpcTarget))
+      ? await resolveAuthenticatedLocalGatewayTargetV1()
+      : null;
+  const gatewayPort = local?.port ?? resolveGatewayPort(params.cfg);
+  const gatewayHint =
+    gateway ||
+    configuredRemote ||
+    local?.url ||
+    `${params.cfg.gateway?.tls?.enabled ? "wss" : "ws"}://127.0.0.1:${gatewayPort}`;
   const relayUrl =
-    !configuredRemote && params.localTransport === "gateway"
-      ? new URL(buildGatewayExtensionRelayUrl(gatewayHint))
+    gateway || nativeGateway
+      ? buildGatewayExtensionRelayUrl(gatewayHint)
       : new URL(`ws://127.0.0.1:${relayPort}/extension`);
+  if (authVersion === 2 && nativeGateway && params.profile) {
+    relayUrl.searchParams.set("profile", params.profile);
+  }
   relayUrl.searchParams.set("gateway", gatewayHint);
+  if (authVersion === 3) {
+    let defaultProfile = false;
+    let listener = relayListenerAudience("relay", relayPort);
+    if (gateway || nativeGateway) {
+      const rpc = rpcTarget
+        ? params.gatewayRpc
+        : local
+          ? { port: String(local.port), expectUrl: local.url }
+          : relayUrl.protocol === "ws:"
+            ? { port: relayUrl.port || "80" }
+            : { url: gatewayHint };
+      const { callGatewayFromCli } = await import("openclaw/plugin-sdk/gateway-runtime");
+      const running = gatewayListener.parse(
+        await callGatewayFromCli(
+          "browser.request",
+          { ...rpc, json: true },
+          {
+            method: "GET",
+            path: BROWSER_RELAY_DESCRIPTOR_PATH,
+            target: "host",
+            query: params.profile ? { profile: params.profile } : {},
+          },
+          { scopes: ["operator.admin"], progress: false },
+        ),
+      );
+      if (running.keyId !== relayKeyIdFromHex(token)) {
+        throw new Error("The selected Gateway does not own this browser relay pairing");
+      }
+      listener = relayListenerAudience("gateway", running.gatewayPort);
+      relayPort = running.relayPort;
+      name = running.profile;
+      defaultProfile = running.defaultProfile;
+    }
+    if (name) {
+      relayUrl.searchParams.set("profile", name);
+      if (defaultProfile) {
+        relayUrl.searchParams.set("defaultProfile", "1");
+      }
+    }
+    relayUrl.searchParams.set("listener", listener);
+    if (!gateway) {
+      const owner = await readServingRelayStatus(relayPort, name ?? "default", token);
+      const releasedOwner = owner && owner.authVersion !== 3;
+      if (releasedOwner && !nativeGateway) {
+        throw new Error("Update the running browser relay before requesting a v3 pairing.");
+      }
+      if (nativeGateway && !releasedOwner) {
+        relayUrl.searchParams.set("relayPort", String(relayPort));
+      }
+    }
+  }
   return {
     pairingString: `${relayUrl.toString()}#${token}`,
     relayPort,
-    topology: configuredRemote ? "browser-node" : "local",
+    topology:
+      gateway && params.localTransport !== "gateway"
+        ? "direct-remote"
+        : configuredRemote
+          ? "browser-node"
+          : "local",
   };
 }

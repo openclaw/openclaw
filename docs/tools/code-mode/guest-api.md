@@ -9,10 +9,24 @@ read_when:
 
 ## Guest runtime API
 
+Cells are plain JavaScript. The TypeScript below only documents the API. Every `exec` starts
+with fresh variables; `wait` resumes the same cell.
+
 ```typescript
 declare const catalog: ToolCatalog;
 declare const MCP: Record<string, unknown>;
 declare const namespaces: Record<string, unknown>;
+declare const API: {
+  list(prefix?: string): Promise<{
+    files: Array<{ path: string; description?: string; bytes?: number }>;
+  }>;
+  read(path: string): Promise<{
+    path: string;
+    description?: string;
+    content: string;
+    bytes: number;
+  }>;
+};
 
 declare function setTimeout(
   callback: (...args: unknown[]) => void,
@@ -23,56 +37,47 @@ declare function clearTimeout(id: number): void;
 declare function text(value: unknown): void;
 declare function json(value: unknown): void;
 declare function yield_control(reason?: string): Promise<void>;
+declare function store(key: string, value: unknown): Promise<void>;
+declare function load(key: string): Promise<unknown>;
 ```
 
-`TextEncoder` and `TextDecoder` are available for local text and byte transforms.
-Encoder and decoder instances survive `wait` snapshot restoration. They run
-inside the QuickJS sandbox and grant no filesystem, module, or network access.
-Returned values still use the JSON-only bridge; emit decoded text or an array of
-byte values rather than a binary attachment.
+Rules for cells:
 
-`console.log`, `console.info`, `console.warn`, `console.error`, and
-`console.debug` emit diagnostic text through the same ordered output channel as
-`text` and `json`, not through host logs. They return `undefined`;
-`console.error` does not throw. Non-log methods prefix their message with the
-level, such as `[warn]`. Arguments are separated by spaces; printf-style tokens
-like `%s` stay literal. Other Console API methods are not provided.
+- `import`, `import()`, and `require()` are not available.
+- `API.read(path)` returns a record. The text is in `(await API.read(path)).content`.
+- `TextEncoder` and `TextDecoder` are available. Results must be JSON: return text or an array of
+  byte values, not binary data.
+- `console.log`, `info`, `warn`, `error`, and `debug` write to the cell's output, not to host logs.
+  Long console output is truncated; use `text` or `json` for results.
+- Timers continue across `wait`.
 
-Console inspection is intentionally bounded rather than a Node/browser console
-emulation. Strings are unquoted; objects and arrays use compact JSON-shaped
-inspection of enumerable own properties, with an Error's own message included.
-It does not invoke getters or custom `toJSON` methods. Cycles, accessors,
-unawaited promises, and inspection failures get diagnostic placeholders. Each
-call visits at most 100 values, 50 properties per object, and four object levels.
-String values and keys retain up to 512 UTF-16 code units; a message retains up
-to 4096, plus a truncation suffix, without splitting surrogate pairs.
+### Call tools
 
-Across all resumes, console entries have an additional conservative limit of
-16,384 serialized JSON UTF-16 code units (less than 49,152 UTF-8 bytes). Once
-full, a single `[console output truncated]` entry replaces the next message and
-further console calls are ignored. The existing cumulative `maxOutputBytes`
-and model-result caps still apply to console output together with `text`,
-`json`, and the final value or error. Use explicit `text`/`json` with narrower
-inputs when diagnostic inspection is insufficient.
+Every enabled tool, except MCP tools, is an async global function. The prompt lists some of them.
+Use `catalog.search(...)` to find the others:
 
-Guest timers are bridged through the host, so they survive QuickJS snapshot/resume and remain bounded by the Code Mode execution and snapshot limits.
-`clearTimeout` also cancels a timer created before an earlier suspension; this
-applies to interactive Code Mode and headless automation scripts.
+```javascript
+const content = await read({ path: "README.md" });
 
-Every effective non-MCP tool is also installed as an async global function.
-The model-visible `exec` description includes a bounded, deterministic subset
-of final callable names, compact input hints, and trusted declared output hints.
-Descriptions remain deferred so adversarial catalog prose cannot steer the
-model. When that index omits a tool, call `catalog.search(...)`; its results are
-callable functions.
+const [search] = await catalog.search("search the web", { limit: 1 });
+const schema = await search.describe();
+const hits = await search({ query: "OpenClaw code mode" });
+```
 
-The arrow in each quick-index line describes the callable function's value.
-`-> Array<{ id: string }>` is a declared output hint; `-> ?` is output unknown.
-Unknown outputs stay raw-first: return the value unchanged, observe it, then
-filter or map it in a later `exec` instead of feeding guessed fields into
-dependent logic in the same program. This also
-applies when a declared-output read feeds a final `-> ?` call: return that
-call's raw value without wrapping it in the requested answer shape.
+In the prompt, `-> Array<{ id: string }>` is a declared result shape, and `-> ?` is unknown. For an
+unknown shape, return the value first, or save it with `await results.save(value)`, and use its
+fields in a later cell. See
+[Reuse data across cells](/tools/code-mode/quickstart#reuse-data-across-cells).
+
+A call returns the tool's JSON result:
+
+- If a tool reports an error, the value has a `message`.
+- A shell `exec` returns the command output in `aggregated`, and notes from OpenClaw in
+  `warningText`.
+- `ls`, `find`, and `grep` return their text in `content`. Directory pages also have `nextAfter`.
+- MCP tools return `content`, and optionally `structuredContent` and `isError`.
+
+### Search the catalog
 
 ```typescript
 type ToolCatalogMetadata = {
@@ -80,42 +85,51 @@ type ToolCatalogMetadata = {
   toolName: string;
   label?: string;
   description: string;
-  source: "openclaw" | "client";
+  source: "openclaw" | "client" | "mcp";
+  apiPath?: string;
   input?: string;
   output?: string;
 };
 
 type ToolCatalogHandle = ((input?: unknown) => Promise<unknown>) &
   ToolCatalogMetadata & {
-    describe(): Promise<ToolCatalogDescription>;
+    describe(options?: {
+      includeRarelyNeededOutputSchema?: boolean;
+    }): Promise<ToolCatalogDescription | McpCatalogDescription>;
     toJSON(): ToolCatalogMetadata;
   };
 ```
 
-Returning `await catalog.search(...)` or `catalog.all()` serializes each
-callable handle to this bounded metadata. Serialization does not call
-`describe()` or start another bridge request; inside the same program, the
-handle remains callable.
-
-`input` is a bounded TypeScript-style signature for the common case. Use
-the handle's `describe()` when the exact full schema is still needed. Client
-entries use `input: "unknown"` so their untrusted schemas stay deferred until
-`describe()`. `output` is
-present only for a complete compact hint derived from a trusted OpenClaw core
-or plugin `outputSchema`. MCP and client output-schema claims are not promoted
-into this trusted catalog hint.
-
-Plugin tools use `source: "openclaw"`; there is no separate `"plugin"` source
-value. MCP entries are excluded from generic catalog discovery and remain
-available only through `MCP`.
-
-Full schema is loaded only on demand:
+- `input` is a short signature. `describe()` returns the full schema.
+- `output` is present only for OpenClaw and plugin tools with a complete result schema.
+- MCP handles have `source: "mcp"`, a `callableName` such as `MCP.accounting.listInvoices`, and an
+  `apiPath` such as `mcp/accounting.d.ts`. Read the server's declarations with
+  `(await API.read(handle.apiPath)).content`. `catalog.all()` does not list MCP tools.
+- Reading MCP metadata marks the turn as containing external content. The exception is a local stdio
+  server whose tools all set `openWorldHint: false`.
+- `describe()` leaves out `outputSchema` to save space. Read
+  `API.read("tools/<callableName>.d.ts")`, or pass `{ includeRarelyNeededOutputSchema: true }` for the
+  original schema.
 
 ```typescript
 type ToolCatalogDescription = Omit<ToolCatalogMetadata, "toolName"> & {
   name: string;
   parameters: unknown;
   outputSchema?: unknown;
+};
+```
+
+MCP description shape:
+
+```typescript
+type McpCatalogDescription = {
+  kind: "mcp_api";
+  scope: "tool";
+  server: { identifier: string; serverName: string };
+  header: string;
+  tools: unknown[];
+  schemas: Record<string, unknown>;
+  note: string;
 };
 ```
 
@@ -128,60 +142,95 @@ type ToolCatalog = {
 };
 ```
 
-`catalog.search(...)` returns a frozen array of callable handles, or an empty
-array when no tools match. If the matching callable names exceed the available program-data
-inbox capacity, search rejects with guidance to narrow the request.
-It never silently substitutes an empty or partial match list. A narrower search
-remains available after the error.
+`catalog.search(...)` returns callable handles, or an empty array. It fails, with advice to narrow
+the query, if there are too many matches.
 
-Paired Gateway nodes are available through the `nodes` global:
+### Use paired nodes
 
-```typescript
+The `nodes` global gives access to paired nodes:
+
+```javascript
 const available = await nodes.list();
 const node = await nodes.get(available[0].id);
 const status = await node.invoke("device.status");
 ```
 
-`nodes.list()` returns paired node ids, names, platforms, connection state, and
-advertised commands. `nodes.get(idOrName)` resolves an exact id before a display
-name and returns a handle with `id`, `name`, and `invoke(command, params?)`.
-Invocation uses the normal `nodes` tool path, so pairing, command policy, scopes,
-approvals, timeouts, hooks, and telemetry are unchanged. A handle includes
-`listDir(path)` only when the node advertises `fs.listDir`. It does not include
-`exec`: the generic nodes surface reserves `system.run` for the normal shell
-`exec` tool with a node host.
+`nodes.list()` returns ids, names, platforms, connection state, and commands. `nodes.get(idOrName)`
+matches an exact id first, then a display name. The normal `nodes` tool rules, scopes, and approvals
+apply. A handle has `listDir(path)` only if the node advertises `fs.listDir`; that list omits files.
+To run commands on a node, use the shell `exec` tool.
 
-Call quick-index globals directly, or use callable catalog handles when lookup
-is needed:
+## File edits and multiline commands
 
-```typescript
-const content = await read({ path: "README.md" });
+Prefer the `edit` or `apply_patch` tool for file changes.
 
-const [tool] = await catalog.search("...");
-const result = await tool({ query: "OpenClaw" });
+JavaScript strings cannot contain literal newlines. Join command lines with `"\n"`, and write a
+backslash as `\\`:
 
-const [search] = await catalog.search("search the web", { limit: 1 });
-const schema = await search.describe();
-const hits = await search({ query: "OpenClaw code mode" });
+```javascript
+return await exec({
+  command: ["printf '%s\\n' '$HOME'", "printf '%s\\n' '`literal` ${value}\\n'"].join("\n"),
+});
 ```
 
-Calling a global or catalog handle returns the normal tool's JSON `details`
-value directly. Exact catalog ids and raw `{ tool, result }` envelopes are not
-guest-visible.
+This passes two command lines to the shell. Check the result before you run steps that depend on it.
 
-The `ls`, `find`, and `grep` tools include their bounded listing or search text
-in `content`, including empty-result messages and truncation notices. Directory
-pages retain `nextAfter`; search results retain their existing limit and
-truncation metadata.
+## Reading skill companions
 
-### Reading paginated file data
+`await skills.read(name)` returns the instructions of an installed skill. For skills on the local
+Gateway, `await skills.read(name, "references/workflow.md")` returns a text file from the skill's
+directory (256 KiB maximum). See [skill reads](/tools/skills#search-installed-skills).
 
-For text file pages, `read(...)` returns file text in `content`; filename-resolution
-and pagination notices stay in the human-readable tool display, not the structured
-file data. Existing file redaction still applies. Check `kind` before parsing:
-`"truncated"` means more data is available at `continuation`. Read that next page
-with the same path and the returned `offset`, optional `cursor`, and optional
-`limit`. Join line continuations with `"\n"`; append cursor continuations directly.
-Do not strip display-notice patterns from file data: those strings may be actual
-file contents. Each call still honors its explicit `limit`; if more file data
-remains, the result is `"truncated"` and its continuation describes the next page.
+## Session store
+
+Use `await store(key, value)` and `await load(key)` to keep small JSON values
+across cells and turns in the same session, including Gateway restarts:
+
+```javascript
+await store("shipmentSummary", { unpaid: 3, totalTons: 42 });
+```
+
+In a later cell or turn:
+
+```javascript
+const summary = await load("shipmentSummary");
+return summary;
+```
+
+| Rule         | Value                                                           |
+| ------------ | --------------------------------------------------------------- |
+| Key          | Non-empty string, at most 256 characters; otherwise `TypeError` |
+| Value size   | At most 256 KiB of encoded JSON per value                       |
+| Total size   | At most 1 MiB across all keys                                   |
+| Over a limit | `RangeError` (`error.code === "store_range"`); store unchanged  |
+| Delete       | `await store(key, undefined)`                                   |
+| Missing key  | `await load(key)` returns `undefined`                           |
+| Loaded value | Detached copy                                                   |
+
+Good to know:
+
+- Other cells see a write only after the writing cell completes. A failed, cancelled, or expired cell
+  discards its writes.
+- If a write could not be saved, the cell completes with a warning.
+- Values are stored in the session transcript, survive compaction and session resets, and are not sent to the model.
+- Each person in a shared session has a separate store: the owner and each invited participant see only their own values, and the 1 MiB total applies to each person.
+- Cells without a session cannot use the store.
+- For larger data that you need only in this reply, use `results.save(value)`.
+
+## Reading paginated file data
+
+`read(...)` returns the file text in `content`. File text, including `.env` files, is not masked.
+
+If `kind` is `"truncated"`, there is more data. Request the next page with the same path and the
+values in `continuation`: `offset` and, if present, `cursor` and `limit`. Join pages with `"\n"`,
+except pages that continue with a `cursor`, which you append directly.
+`truncation.totalLines` and `truncation.totalBytes` appear only when the reader reaches the end of the
+file.
+
+On Windows, files without a UTF-16 BOM are read as UTF-8 or the system encoding.
+
+## Related
+
+- [Code Mode output](/tools/code-mode/output)
+- [Code Mode tool surface](/tools/code-mode/tool-surface)
+- [Code Mode quickstart](/tools/code-mode/quickstart)

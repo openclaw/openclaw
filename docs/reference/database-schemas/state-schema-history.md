@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "Shared state database schema versions, their changes, and their first releases"
 read_when:
   - "Looking up which release first shipped a state schema version"
@@ -8,137 +9,167 @@ title: "State schema history"
 
 ## State schema history
 
-Doctor completes recognized schema-1 databases that predate the audit ledger before later workspace and agent checks run. Missing ownership metadata or a missing audit ledger at schema 2 or newer still prevents repair.
+**Published in** names the first stable release with each change, or the first beta when no stable release has it. `Unreleased` means neither. Before an upgrade, read the target release's version of this page: your installed `openclaw update --dry-run` does not show the target's migrations.
 
-| Version | Change                                                                                                                                                                                                                                                                                                                          | First release       |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| 1       | Initial shared state database                                                                                                                                                                                                                                                                                                   | `v2026.5.30-beta.1` |
-| 2       | Metadata-only message audit events ([#103903](https://github.com/openclaw/openclaw/pull/103903))                                                                                                                                                                                                                                | `v2026.7.2-beta.1`  |
-| 3       | `STRICT` tables and schema-drift hardening ([#108663](https://github.com/openclaw/openclaw/pull/108663))                                                                                                                                                                                                                        | `v2026.7.2-beta.2`  |
-| 4       | Session watch provenance replaces encoded sentinel rows                                                                                                                                                                                                                                                                         | Unreleased          |
-| 5       | Durable cloud-worker result references on pending workspace fences ([`7a7d6bb`](https://github.com/openclaw/openclaw/commit/7a7d6bb51f42bd896de2b8a4df2ee66f3dce0a21), [#110952](https://github.com/openclaw/openclaw/pull/110952))                                                                                             | `v2026.7.2-beta.4`  |
-| 6       | Every committed shared-state table becomes part of the canonical runtime schema ([`509a5f0`](https://github.com/openclaw/openclaw/commit/509a5f03737642fec4a940e6d605887f7957ddc8), [#113473](https://github.com/openclaw/openclaw/pull/113473))                                                                                | `v2026.7.2-beta.5`  |
-| 7       | Retired inferred-commitment storage removed                                                                                                                                                                                                                                                                                     | Unreleased          |
-| 8       | Cloud-worker placement execution modes and mode-aware turn claims                                                                                                                                                                                                                                                               | Unreleased          |
-| 9       | In-root agent database registry paths stored relative to the state directory                                                                                                                                                                                                                                                    | Unreleased          |
-| 10      | Six dead tables retired (agent_model_catalogs, android_notification_recent_packages, command_log_entries, diagnostic_stability_bundles, media_blobs, model_capability_cache)                                                                                                                                                    | Unreleased          |
-| 11      | Legacy skill curator lifecycle table and never-read proposal origin-run projection retired                                                                                                                                                                                                                                      | Unreleased          |
-| 12      | Thirteen singleton/cache tables retired; durable state folded into config_machine_state                                                                                                                                                                                                                                         | Unreleased          |
-| 13      | State consolidation: cron jobs and subagent runs become JSON-canonical (113 projection columns, five unused indexes removed); installed_plugin_index and shared auth-profile singletons fold into config_machine_state; workspace_attestations merges into workspace_setup_state; gateway origin device tokens become canonical | Unreleased          |
-| 14      | Source-qualified cron creator capture; historical human job creators remain unknown                                                                                                                                                                                                                                             | Unreleased          |
-| 15      | Conversation bindings use exact target keys; redundant agent/session projections removed                                                                                                                                                                                                                                        | Unreleased          |
-| 16      | Skill Workshop ownership moves from workspace/provenance columns to per-agent directory containment                                                                                                                                                                                                                             | Unreleased          |
-| 17      | Prepared worker lifecycle facts and one-use node workspace bindings                                                                                                                                                                                                                                                             | Unreleased          |
+| Version | Change                                                           | Published in  |
+| ------- | ---------------------------------------------------------------- | ------------- |
+| 1       | Initial shared state database                                    | `v2026.6.1`   |
+| 2       | Metadata-only message audit events                               | `v2026.8.1`   |
+| 3       | `STRICT` tables                                                  | `v2026.8.1`   |
+| 4       | Session watch records                                            | `v2026.8.1`   |
+| 5       | Cloud-worker result references                                   | `v2026.8.1`   |
+| 6       | All shared tables become part of the required schema             | `v2026.8.1`   |
+| 7       | Inferred-commitment storage removed                              | `v2026.8.1`   |
+| 8       | Cloud-worker execution modes                                     | `v2026.8.1`   |
+| 9       | Agent database paths stored relative to the state directory      | `v2026.8.1`   |
+| 10      | Six unused tables removed                                        | `v2026.8.1`   |
+| 11      | Old skill lifecycle table removed                                | `v2026.8.1`   |
+| 12      | Thirteen small tables merged into `config_machine_state`         | `v2026.8.1`   |
+| 13      | Cron jobs and subagent runs stored as JSON; shared auth moved    | `v2026.8.1`   |
+| 14      | Cron creators recorded with their source                         | `v2026.8.1`   |
+| 15      | Conversation bindings use exact target keys                      | `v2026.8.1`   |
+| 16      | Skill Workshop skills stored per agent                           | `v2026.9.3`   |
+| 17      | Prepared cloud workers                                           | `v2026.9.4`   |
+| 18      | Original requester kept with GitHub publications                 | `v2026.9.6`   |
+| 19      | Channel owner authorization and revocation                       | `v2026.9.7`   |
+| 20      | Interrupted one-shot cron jobs are not sent twice                | `v2026.10.1`  |
+| 21      | Meeting-transcript selectors and delivery retention              | `v2026.10.10` |
+| 22      | ACP resume columns and stable list cursors                       | `v2026.10.10` |
+| 23      | Meeting-transcript start times indexed                           | `v2026.11.5`  |
+| 24      | Cron history indexes                                             | `v2026.11.5`  |
+| 25      | Operator restrictions kept for recovered subagent completions    | `v2026.11.5`  |
+| 26      | Session state storage                                            | `v2026.11.5`  |
+| 27      | Redundant indexes removed                                        | `v2026.11.5`  |
+| 28      | Draft choice kept with GitHub publications                       | `v2026.11.5`  |
+| 29      | Client credentials moved to a separate local database            | `v2026.11.5`  |
+| 30      | Automation execution and delivery policies                       | `v2026.11.5`  |
+| 31      | Local workspace baselines stored by path                         | `v2026.11.5`  |
+| 32      | PostgreSQL index ordering                                        | `v2026.11.5`  |
+| 33      | PostgreSQL index ordering for partial indexes                    | `v2026.11.5`  |
+| 34      | Default cron store no longer depends on the state directory path | `v2026.11.5`  |
+| 35      | Shared storage for local workspace baselines                     | `v2026.11.5`  |
+| 36      | Install tables renamed to Template names                         | `v2026.11.5`  |
+| 37      | Provider resource records for workers                            | `v2026.11.10` |
+| 38      | Repositories bound to one worker disk                            | `v2026.11.10` |
+| 39      | Retained workers                                                 | `v2026.11.10` |
+| 40      | Original requester kept with pending workers                     | `v2026.11.10` |
+| 41      | Approval requester profile                                       | `v2026.12.1`  |
+| 42      | Reserved worker-loss metadata                                    | `v2026.12.6`  |
+| 43      | Fewer indexes for meeting transcripts and PostgreSQL leases      | Unreleased    |
+
+First beta releases: schema 1 in `v2026.5.30-beta.1`, schema 2 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
+
+## Upgrade and rollback rules
+
+These rules apply to every version unless its notes below say otherwise.
+
+- Stop the Gateway and all other writers, then take a [verified backup](/cli/backup) before upgrading. Gateway startup or `openclaw doctor --fix` runs the migration, on SQLite and PostgreSQL. Doctor backs up first; [startup usually does not](/reference/database-schemas/versioning#declared-migration-backup-scopes).
+- A failed migration rolls back.
+- Older builds refuse newer schemas. Rollback requires the verified pre-upgrade backup, restored with its matching build. It loses later writes and does not undo external effects such as sent messages. Never lower the schema markers or remove added columns.
+- Migrations free space for reuse but do not shrink the database file.
+- Updates run by 2026.9.2 publish the new version later. See [older updaters](/reference/database-schemas/versioning#schema-bumps-and-older-updaters).
+- State versions are independent of [agent schema versions](/reference/database-schemas/agent-schema-history).
+
+## Version notes
+
+<a id="state-schema-42" /><a id="state-schema-41" />
+
+Versions not listed here need no action beyond the rules above.
+
+### State schema 40
+
+Workers that were still being created during the upgrade can fail or be kept for cleanup. Create them again. Ready, idle, and attached workers are not affected.
+
+<a id="state-schema-39" /><a id="state-schema-38" />
+
+### State schema 37
+
+Before a rollback, check your provider for worker resources created since the backup. The restored database does not know about them.
+
+<a id="state-schema-36" />
+
+### State schema 35
+
+If OpenClaw cannot rebuild a missing workspace baseline, it reports an error and keeps your files.
+
+### State schema 34
+
+You can move a state directory, or restore its backup elsewhere, and keep its cron jobs and history. If OpenClaw cannot tell which cron store was the default, run `openclaw doctor --fix` to choose it.
+
+<a id="state-schemas-32-and-33" /><a id="state-schemas-32-33" /><a id="state-schema-31" />
+
+### State schema 30
+
+Older schedulers cannot enforce `activeHours`, `idleOnly`, `payload.skipIfScratchEmpty`, `payload.includeReasoning`, or owner and direct-message delivery, so they refuse the database. Doctor converts supported heartbeat monitors and task jobs. See [Heartbeat migration](/gateway/heartbeat).
+
+### State schema 29
+
+Client credentials move to `<resolved-client-root>/client/credentials.sqlite`, on SQLite and PostgreSQL. Update the native apps and run the matching `openclaw doctor --fix`. After a rollback, credentials issued since the upgrade are lost and those clients must pair again. See [local client credentials](/reference/database-schemas/versioning#local-client-credentials).
+
+<a id="state-schema-28" /><a id="state-schema-27" /><a id="state-schema-26" />
+
+### State schema 25
+
+Do not go back to an older build by replacing only the package. Older builds ignore a subagent's operator restriction and can run it with System access.
+
+<a id="state-schema-24" />
+
+### State schema 23
+
+Meeting start dates stored without a timezone are read once, in the timezone of the process that runs the migration. Dates that cannot be read sort last and do not match date filters.
+
+<a id="state-schema-22" />
+
+### State schema 21
+
+See [state schema 21 to 20 recovery](/reference/database-schemas/integrity-and-recovery#example-state-schema-21-to-20) before you roll back.
+
+### State schema 20
+
+An interrupted one-shot cron job is not sent twice.
+
+- OpenClaw runs an interrupted job again only when its delivery had not started.
+- Otherwise the job stays disabled with an Unknown delivery status. Check the recipient before you retry it.
+- Restoring a pre-upgrade backup loses later delivery records. Check what was sent before you retry an automation.
+
+### Skill Workshop proposal retirement (state schema 20, same version)
+
+Skill Workshop does not use proposals. `openclaw doctor --fix`, including during `openclaw update`, exports every `pending` or `quarantined` draft to `<agentDir>/workshop-skills/.drafts/<proposalId>/SKILL.md`, then removes the proposal tables and files.
+
+**Applied, rejected, and stale proposals, event history, and review results are discarded.** If an export fails, Doctor keeps everything and warns you; rerun it to continue. Going back to a build that reads proposals needs the pre-upgrade backup.
+
+### State schema 19
+
+Unlinking a channel account, or changing its role, alias, or owner, permanently ends the authorization for work already started. Changing `gateway.roles` or `gateway.auth.identityScopes` does the same. Restoring the old value does not bring it back.
+
+A restored backup also loses later revocations. Restore it into a separate state directory and check them first.
+
+### State schema 18
+
+A pending GitHub publication without a known requester cannot continue after the upgrade. Finished records stay readable.
+
+Before a rollback, check which GitHub changes were already made. Restoring the backup does not undo pushed commits or pull requests.
 
 ### State schema 17
 
-Schema 17 adds the complete prepared-worker storage contract. The nullable
-`worker_environments` columns `preparation_key`, `preparation_demand_at_ms`,
-`preparation_expires_at_ms`, and `preparation_consumed_at_ms` form one constrained
-tuple for one-use capacity. The separate nullable `last_activated_at_ms` column
-stores successful activation time. Ready-pool admission writes the preparation
-tuple; consuming that capacity and assigning a session placement share one
-transaction. Successful placement activation records its demand time in the
-same transaction. Consumption survives failed attachment, placement retirement,
-and reopen, while terminal rows retain unexpired demand and uncertain cleanup.
-Migration leaves all five values `NULL` on existing workers and does not infer
-demand, activation, or unused capacity from historical rows.
-
-Dedicated nodes register fixed build paths in the first-use
-`node_worker_prepared_workspaces` table. It records the exact environment and
-completed `preparation_key`, a required `cache_key` identifying compatible
-project/runtime contents, and fixed workspace and HOME paths. Separate required
-`source_manifest_ref` and `prepared_manifest_ref` digests identify the clean Git
-baseline and completed setup tree. Initial binding verifies the completed tree;
-replay preserves the bound session's edits. Binding records the session and
-owner epoch once. Retirement keeps that binding until machine teardown, so
-retired paths cannot be claimed by another session.
-
-Registration creates the node-only table inside its existing synchronous write
-transaction. An aborted registration rolls back that DDL, and a later attempt
-can create it again. Ordinary database open and migration leave the table
-absent. Per-agent schemas and native companion tables do not change; native
-clients can continue validating and reading their existing owned tables at
-state schema 17 without performing migrations.
-
-Startup and `openclaw doctor --fix` apply the schema-16 Skill Workshop migration
-before the prepared-worker migration when opening a schema-15 database. A
-schema-16 database receives only the prepared-worker migration. The tuple
-constraint belongs to the last added column, so migration scans existing
-environments once and preserves the table instead of rebuilding it. Leases,
-credentials, placements, inference turns, unknown additive data, and uncertain
-cleanup remain intact. No provider operation runs in the migration transaction.
-
-Migration content and its version facts commit together; failure rolls back all
-database changes from that attempt. Both published markers normally advance to
-17 in that transaction. When an older updater still owns trailing ledger reads,
-the existing [version-publication deferral](/reference/database-schemas/versioning#schema-bumps-and-older-updaters)
-keeps the published markers at their earlier version and records applied content
-17 separately. Reopening does not repeat that content migration. Workshop
-directory relocation runs afterward, outside the schema transaction.
-
-Before upgrading, stop older writers and create a verified, WAL-aware backup.
-Builds supporting state schema 16 or earlier refuse the published schema 17.
-To roll back, complete cloud cleanup with a compatible build, stop all writers,
-then restore the pre-upgrade backup into a separate state directory. Restoring
-does not retain changes made after that backup. Do not lower either version
-marker or erase a consumed binding. Unresolved provider cleanup can continue
-incurring charges until deletion is confirmed.
+Before a rollback, finish cloud cleanup with a compatible build. Unfinished provider cleanup can keep costing money until deletion is confirmed. Then stop all writers and restore the backup into a separate state directory.
 
 ### State schema 16
 
-Schema 16 removes `workspace_dir` and `claim_released_time` from
-`skill_workshop_proposals`. It also removes `workspace_dir` and
-`idx_skill_workshop_collection_reviews_workspace_time` from collection review
-history and adds `owner_agent_id` plus its owner/time index. Proposal rows remain intact. A proposal whose claim a
-collection review had released becomes `stale` with a status reason, so the
-skill path it once created stays user-owned and Doctor never relocates it.
-
-Skill Workshop ownership is now the physical
-`<state-dir>/agents/<agentId>/agent/workshop-skills` directory. Startup and `openclaw doctor --fix`
-drop the retired columns and index in the shared schema transaction. Both then
-run the same migration to relocate applied legacy Workshop creates to the
-inferred owner agent and retarget eligible pending creates. Conflicts and ambiguous ownership become
-stale proposals and leave the legacy directories unchanged. Review history rows
-map to a unique owner agent when possible; otherwise the schema migration discards them as
-cache-class state.
-
-If a database reports schema 16 but still has recognized schema-15 Workshop
-columns, update preflight identifies the pending migration and Doctor runs it
-before rebuilding canonical indexes. Proposal-only legacy columns are handled
-the same way. The repair preserves attributable review rows and unrelated
-indexes; unrecognized column sets or dependencies on retired columns still
-refuse and roll back the transaction.
-
-Skill-only workspace relocation uses the existing `migration_runs` and
-`migration_sources` tables to save pre-move directory identity, file hashes,
-and the workspace attestation timestamp. After relocation, only matching
-attestation-only state is retired; setup state, path aliases, and newer
-attestations remain intact. Interrupted migrations reuse the saved pre-move
-facts rather than inferring them from an empty directory. Workspace reset
-removes pending workspace-scoped receipts. No additional schema version or
-table is required.
+Skill Workshop skills are stored in `<state-dir>/agents/<agentId>/agent/workshop-skills`. Startup and Doctor move existing skills to the agent that owns them. If the owner is unclear or files conflict, the old directories stay unchanged. Review history without a clear owner is discarded.
 
 ### State schema 15
 
-Schema 15 removes `target_agent_id` and `target_session_id` from `current_conversation_bindings`. The target index uses the complete `target_session_key` and remains non-unique: several conversations may point at the same destination. This lets plugin-owned targets persist without inventing an OpenClaw agent owner. Channel/account isolation, plugin approvals, binding identifiers, target keys, JSON metadata, expiry, and detach behavior are unchanged.
-
-Startup and `openclaw doctor --fix` run the migration in the existing exclusive write transaction. They remove only the two projections and replace the target index, preserving all other row values. A dependent trigger, index, or failed schema check rolls the transaction back; migration does not discard an unknown dependency to force the upgrade. Column removal rewrites the binding table, so upgrade cost scales with its size.
-
-Stop older writers and create a verified, WAL-aware backup before upgrading. Builds supporting shared-state schema 14 or earlier refuse the migrated database. To return to an older build, restore that pre-upgrade backup into a separate state directory; do not lower the version markers or reconstruct an agent projection. See [Downgrade](/install/updating#downgrade) for the general recovery contract.
+A custom trigger or index on `current_conversation_bindings` stops the migration and rolls it back. Restore a downgrade backup into a separate state directory. See [Downgrade](/install/updating#downgrade).
 
 ### State schema 13
 
-Schema 13 makes `cron_jobs.job_json`, `cron_jobs.state_json`, and `subagent_runs.payload_json` the canonical records. Physical columns remain only where production queries, ordering, or runtime-only updates require them. Cron jobs shrink from 75 columns to 15, and subagent runs shrink from 59 columns to six. Migration preserves failure-destination fields explicitly configured as undefined by encoding them as JSON `null`; it also normalizes legacy run-status aliases into `state_json` before removing the redundant projections.
-
-Workspace attestations merge into `workspace_setup_state`. Migration preserves attestation timestamps and generated bootstrap hashes when older databases have no `workspace_path_aliases` table. Attestation-only workspaces retain a null path until the workspace is encountered again.
-
-The shared-state `auth_profile_stores` and `auth_profile_state` singletons move into `config_machine_state` under `authProfiles.store` and `authProfiles.state`; per-agent auth tables remain unchanged. Because these rows contain credentials, secret-redacted Git backups omit the `authProfiles.` machine-state prefix.
+Shared auth profiles move into `config_machine_state` as `authProfiles.store` and `authProfiles.state`. They contain credentials, so secret-redacted Git backups leave them out.
 
 ### State schema 11
 
-Schema 11 removes the `skill_lifecycle` and `skill_workshop_proposal_origin_runs` tables. Archived-skill lifecycle state is discarded during the upgrade: previously archived Workshop skills return to the active collection, where weekly collection review judges them by content. The origin-run rows were a never-read projection; canonical proposal provenance stays in `skill_workshop_proposals.record_json`. Recorded skill usage and collection-review state are preserved.
+Archived Workshop skills become active again, and the next weekly review judges them.
 
 ### State schema 9
 
-Schema 9 stores an `agent_databases.path` value relative to the state directory when the registered agent database is inside that directory. During migration, a foreign default-layout row is re-anchored to the in-root counterpart when that file exists. It is deleted only when the same agent already holds its in-root registration, because dual default-layout registrations cannot produce a valid combined session list. Otherwise, the absolute row is preserved, so genuine external registrations are never deleted. This keeps a copied state directory self-contained without dropping supported external database paths.
+A copied state directory uses its own agent databases, not the originals. Agent databases outside the state directory keep their absolute paths.

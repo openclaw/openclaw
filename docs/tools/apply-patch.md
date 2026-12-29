@@ -6,10 +6,8 @@ read_when:
 title: "apply_patch tool"
 ---
 
-Apply file changes using a structured patch format. This is ideal for multi-file
-or multi-hunk edits where a single `edit` call would be brittle.
-
-The tool accepts a single `input` string that wraps one or more file operations:
+`apply_patch` edits several files, or several places in a file, in one call. It takes
+one required string, `input`:
 
 ```text
 *** Begin Patch
@@ -35,25 +33,30 @@ The tool accepts a single `input` string that wraps one or more file operations:
 ```
 
 `*** Move to:` goes on the line directly after its `*** Update File:` header.
-`*** End of File` goes after the hunk lines it terminates, marking that the hunk
-runs to the end of the file.
+`*** End of File` goes after a hunk that runs to the end of the file.
 
-## Parameters
-
-- `input` (required): Full patch contents including `*** Begin Patch` and `*** End Patch`.
+<a id="parameters" />
 
 ## Notes
 
-- Patch paths support relative paths (from the workspace directory) and absolute paths.
-- `tools.exec.applyPatch.workspaceOnly` defaults to `true` (workspace-contained). Set it to `false` only if you intentionally want `apply_patch` to write/delete outside the workspace directory.
-- `*** Add File:` and a non-self `*** Move to:` require the destination path to be absent. To intentionally replace a path, delete it earlier in the same patch before adding or moving the replacement.
-- Use `*** Move to:` within an `*** Update File:` hunk to rename files.
-- `*** End of File` marks an EOF-only insert when needed.
-- Enabled by default for every model. Set `tools.exec.applyPatch.enabled: false`
-  to disable it, or restrict it to specific models with
-  `tools.exec.applyPatch.allowModels` (accepts raw ids like `gpt-5.4` or full
-  ids like `openai/gpt-5.4`).
-- Config lives under `tools.exec.applyPatch.*`.
+- Paths can be relative to the workspace or absolute. `~/file` is in your home directory; use `./~/file` for a directory named `~`.
+- `*** Add File:` and `*** Move to:` fail if the destination exists. To replace a file, delete it earlier in the same patch.
+- Deleting a symlink removes the link, not its target. Inside a restricted workspace, you cannot add or move files through a symlinked directory.
+- The tool is not available in memory-flush runs or in `read-only` sessions.
+
+### Settings
+
+| Key                                   | Default | Effect                                                                       |
+| ------------------------------------- | ------- | ---------------------------------------------------------------------------- |
+| `tools.exec.applyPatch.enabled`       | `true`  | Turns the tool on or off.                                                    |
+| `tools.exec.applyPatch.allowModels`   | Unset   | Limits the tool to these models, for example `gpt-5.4` or `openai/gpt-5.4`.  |
+| `tools.exec.applyPatch.workspaceOnly` | `false` | Restricts patches to the workspace.                                          |
+| `tools.fs.workspaceOnly`              | `false` | Also restricts `apply_patch`. Clear both settings to remove the restriction. |
+
+- `tools.exec.mode: "full"` does not lift these limits.
+- A session permission mode overrides both `workspaceOnly` settings: `full` removes the limit; `guarded` and `workspace` apply it.
+- Required workspace roots and sandbox limits always apply, also in `full`.
+- If a patch is rejected, the Gateway log names the setting or root that blocked it.
 
 ## Example
 

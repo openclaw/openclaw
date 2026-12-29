@@ -9,7 +9,18 @@ title: "Manage automations"
 sidebarTitle: "Manage jobs"
 ---
 
-Day-to-day operation of stored jobs: copy-ready CLI examples, the management commands, run history semantics, and the `cron.*` configuration keys. Part of the [Automations](/automation/cron-jobs) guide.
+CLI examples, management commands, run history, and the `cron.*` configuration keys. Part of the [Automations](/automation/cron-jobs) guide.
+
+<a id="control-ui-automations-page" />
+
+In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**; **Not delivered** marks a finished run whose result failed to send. **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
+
+- **Owner left.** A job whose owner was deleted does not run. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The new owner selects **Accept and use my account**. The job keeps its ID and next run, and a paused job stays paused. A personal model pin does not transfer. Verify with `openclaw automations run <jobId> --wait`.
+- **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs. Doctor backs up the store first. If it cannot prove who created a job, an administrator must recover it.
+- **Chat cards.** When an agent or Template creates an automation in chat, a card shows a link and an on/off switch if you may edit the job.
+- **Deleted conversations.** Deleting a conversation does not remove its automations; command automations keep running. Disable or remove them separately.
+- **Copied chat text.** A reminder created by an agent can contain excerpts of recent chat. Deleting the conversation or running `memory forget` does not remove them. In **Automations**, edit the reminder to remove the excerpts, or delete it. Neither action erases earlier deliveries.
+- **Run links.** Links in automation messages open the exact run. **Show all activity** returns to the full history.
 
 ## CLI examples
 
@@ -20,8 +31,7 @@ Day-to-day operation of stored jobs: copy-ready CLI examples, the management com
       --name "Calendar check" \
       --at "20m" \
       --session main \
-      --system-event "Next heartbeat: check calendar." \
-      --wake now
+      --system-event "Check the calendar for upcoming events."
     ```
   </Tab>
   <Tab title="Recurring isolated job">
@@ -60,7 +70,7 @@ Day-to-day operation of stored jobs: copy-ready CLI examples, the management com
   <Tab title="Command output">
     ```bash
     openclaw automations create "*/15 * * * *" \
-      --name "Queue depth probe" \
+      --name "Queue depth check" \
       --command "scripts/check-queue.sh" \
       --command-cwd "/srv/app" \
       --announce \
@@ -72,24 +82,40 @@ Day-to-day operation of stored jobs: copy-ready CLI examples, the management com
 
 ## Managing jobs
 
+In the Automations editor, **Prompt preview** renders the draft's Markdown. New automations start active. Under **Advanced**, turn off **Turn on after creating** to save a paused draft, or **Delete after it runs** to keep a one-time automation after it succeeds.
+
 ### Conversational management
 
-In the authenticated Control UI, an administrator with `operator.admin` can ask the agent to list, inspect, update, run, or remove any existing automation on that Gateway, regardless of its creator or channel. For example, ask it to disable a reminder created in Telegram. This matches the administrator's authority on the **Automations** page. Create command payloads through the operator CLI or Gateway API.
+Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on who is asking:
 
-The Gateway grants this authority from the authenticated Control UI turn's admission facts. Each operation uses a one-use grant that expires after 60 seconds and remains bound to that exact active run. Channel turns and Control UI turns without `operator.admin` receive no such grant; matching sender IDs, account IDs, or session routes never establish it. If access is denied or a grant expires, retry from a fresh authenticated Control UI administrator turn, or use the **Automations** page.
+| You are                                                       | You can                                                                                             |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                |
+| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                |
+| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own from any chat |
+| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                              |
+| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                        |
 
-Each admin management request records its method, run, operational instance, and success or failure in the Gateway's `cron: admin management` log, alongside the ordinary tool audit record. Management authority does not transfer creator attribution or replace the job's scheduled execution policy.
+- When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
+- Create command jobs through the CLI or Gateway API, not in chat.
+- An agent-turn job needs `operator.write` authority to run. If missing, the owner saves or enables it with that scope.
+- Only a personal automation's owner and administrators can change it. An administrator who changes what it does on **Automations** becomes its owner when allowed. If an older one still runs as someone else, its owner saves it again.
+- Owner status is checked before each change. If access is denied, ask as an owner or administrator, or use **Automations**.
+
+### When plans change
+
+- **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Your private chats see that text. It does not end the automation: to make one end by itself, say when in its message, and keep `automations` allowed if you limit its tools.
+- **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and OpenClaw posts a note in that chat naming the automation that changed, turned off or was deleted.
+- **Shared chats.** Group chats never get this list. A private chat stops getting it for good once a second person has written in it. A side question from someone else is answered without it. By default all direct messages share one chat, so set [`session.dmScope`](/concepts/session) if several people message your bot.
+- **Several people on one OpenClaw.** Each person's private chats know only the automations that belong to them. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
+- **The goal is met.** The automation turns itself off after that run and tells you. Its last run in **Automations** says why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
+- **Turn it back on.** Ask the agent, or use **Automations**.
+
+The list is part of the chat's instructions. After sending it once, OpenClaw sends only the automations that changed. It sends the whole list again after a compaction or a model change. Chats that run on Codex, Claude CLI, Copilot, or Gemini CLI do not get the list. Chats with a restricted tool list do not get it either.
 
 ### CLI management
 
-For older automations missing creator account metadata, run `openclaw doctor --fix`.
-Doctor reconciles the account only when the stored creator identity proves it,
-and reports the repair. The matching creator session can then update an agent
-prompt without supplying a new tool cap. Existing tool permissions and creator
-attribution stay intact; capless jobs retain their legacy execution policy.
-An explicit permission edit still requires matching owner authority. Jobs whose
-stored identity cannot prove an account need authenticated administrator recovery;
-Doctor does not infer ownership from delivery settings or the current caller.
+An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
 
 ```bash
 # List enabled jobs
@@ -134,37 +160,71 @@ openclaw automations create "0 6 * * *" "Check ops queue" --name "Ops sweep" --s
 openclaw automations edit <jobId> --clear-agent
 ```
 
-Archiving a session (Control UI, or `sessions.patch { key, archived: true, expectedSessionId }` using the durable ID from `sessions.list`) disables every enabled automation job bound to that session: its isolated `cron:<jobId>` session, a `session:<key>` target, or a delivery/wake `sessionKey` lane. Restoring the session requires the same observed identity and does not re-enable those jobs; use `openclaw automations enable <jobId>`. Sessions with an enabled bound job show a clock badge in the Control UI sidebar.
+- `openclaw automations create` is an alias for `add`. Pass a positional schedule (`"0 9 * * 1"`, `"every 1h"`, `"20m"`, or an ISO timestamp) and then a positional agent prompt.
+- `--webhook <url>` on `add|create|edit` POSTs the finished run payload. It cannot combine with `--announce`, `--channel`, `--to`, `--thread-id`, or `--account`. The URL follows the [strict outbound policy](/automation/cron-jobs/delivery#delivery-and-output); configure `cron.webhookSsrfPolicy` for a private receiver.
+- On `edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset one routing field each (not alongside the matching set flag). `--no-deliver` only disables runner fallback delivery.
+- `automations run <jobId>` returns once the run is queued. `--wait` polls the `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`.
+- The agent tool's `run` action defaults to `runMode: "due"`; pass `runMode: "force"` to run now. It returns the finished run when it ends within `timeoutMs` (default 60 seconds, max 10 minutes), else its `runId` for the `runs` action. Jobs in the main or calling session return at once, since they start after the turn ends.
+- `cron.run` with `mode: "if-enabled"` never overrides a disabled job. Use it for event sources.
+- Clearing **Timeout (seconds)** in the Control UI restores the [default time limit](/automation/cron-jobs/how-it-works). In `cron.update`, a number sets it, `timeoutSeconds: null` clears it, and omission keeps it.
 
-`openclaw automations run <jobId>` returns after enqueueing the manual run. Use `--wait` for shutdown hooks, maintenance scripts, or other automation that must block until the queued run finishes; it polls the returned `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`. Failed or unknown completion and wait timeouts exit non-zero.
+An automation created from a conversation cannot run in another conversation's workspace or worktree. If its named destination gains one, switch the destination back to the creating conversation or to **Its own session** (`openclaw automations edit <jobId> --session isolated`). To use the other workspace, create the automation there.
 
-Run-now delivery measures lateness from when the manual request was accepted. An old pending scheduled slot does not make its fresh output stale; automatic and `--due` runs keep the original scheduled time for that check. A manual run still preserves the job's recurring cadence or future one-shot occurrence.
+Archiving a session (Control UI, or `sessions.patch { key, archived: true, expectedSessionId }` with the ID from `sessions.list`) disables every enabled job bound to it. Restoring does not re-enable them; use `openclaw automations enable <jobId>`. Sessions with a bound job show a clock badge, and the Control UI names the linked jobs before you archive or delete. An agent's main session cannot be archived.
 
-Run history keeps payload execution in `status` (`ok`, `error`, or `skipped`) and whole-run completion in `completionStatus` (`succeeded`, `failed`, or `unknown`). Requested delivery is required unless the admitted job explicitly sets `delivery.bestEffort: true`; delivery-only failure leaves execution `status: "ok"`, does not increment execution error counters or enter retry backoff, and records `completionStatus: "failed"`. An adapter send without a delivery identity stays `unknown`, without an automatic resend that could duplicate the message.
+### Run timing and one-shots
 
-Intentional silence (`NO_REPLY`), intentionally empty output, heartbeat acknowledgments, and channel reply transforms record `deliverySuppressionReason` without claiming delivery or triggering delivery-failure alerts. These successful non-outcomes and successful executions with explicit `delivery.bestEffort: true` delete one-shots normally. A transport hook veto instead records a delivery error without an intentional-suppression reason. Active descendants without a final reply, stale interim output, and output emptied by TTS instead record a delivery error. Retained one-shot jobs do not automatically rerun; inspect their history and delivery outcome before retrying or removing them.
+- One-time (`at`) answers are not suppressed just because the run starts more than three hours late, including after downtime. Scheduled runs still respect active hours.
+- Recurring announcements normally use a three-hour late-start limit, counted from the scheduled time or retry deadline. **Run now** counts from your request. Restart catch-up can still deliver recurring reports missed more than three hours ago. Set `cron.skipMissedJobs: true` to skip recurring slots missed while offline instead.
+- A manual run does not change the job's schedule. Running a paused future one-shot leaves it paused.
+- After a timed one-shot fails with no retries left, fix the cause and run `openclaw automations enable <jobId>` for one fresh attempt. If only delivery failed, enabling runs the job again. Enabling a completed one-shot does not rerun it; use **Run now** or set a new time.
+- Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients using a `declarationKey` can do the same with explicit `enabled: true`.
 
-Direct Gateway event sources can use `cron.run` with `mode: "if-enabled"` to run immediately without overriding an operator-disabled or auto-disabled job. Explicit operator run-now commands continue to use `force`.
+### Run history
 
-The agent `automations` tool returns compact job summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`) from `automations(action: "list")`. `effectiveAgentId` identifies the resolved execution owner, or is `null` when ownership is unresolved. Run dates are exact ISO timestamps, or `null` when absent; the millisecond fields remain available for programmatic callers. Time-based jobs also include their exact `schedule` (`at`, `every`, or `cron`), including disabled jobs with no next run. Event-driven schedules, payloads, and delivery definitions remain omitted; use `automations(action: "get", jobId: "...")` for one full job definition. Direct Gateway callers can pass `compact: true` to `cron.list`; omitting it preserves the full response with delivery previews. `cron.add` includes the same dry-run preview on the created job so create-time output names a resolved route or fail-closed outcome.
+Each run records two results:
 
-`openclaw automations create` is an alias for `openclaw automations add`. New jobs can use a positional schedule (`"0 9 * * 1"`, `"every 1h"`, `"20m"`, or an ISO timestamp) followed by a positional agent prompt. Use `--webhook <url>` on `automations add|create` or `automations edit` to POST the finished run payload to an HTTP endpoint; webhook delivery cannot combine with chat delivery flags (`--announce`, `--channel`, `--to`, `--thread-id`, `--account`). On `automations edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset those routing fields individually (each rejected alongside its matching set flag) — distinct from `--no-deliver`, which only disables runner fallback delivery.
+| Field              | Values                           | Meaning                                                                       |
+| ------------------ | -------------------------------- | ----------------------------------------------------------------------------- |
+| `status`           | `ok`, `error`, `skipped`         | Whether the job itself ran                                                    |
+| `completionStatus` | `succeeded`, `failed`, `unknown` | Whether the whole run succeeded, including delivery you requested as required |
 
-The webhook URL remains subject to the [strict outbound policy](/automation/cron-jobs/delivery#delivery-and-output); configure `cron.webhookSsrfPolicy` for an intentional local or private receiver.
+Requested delivery is required unless the job sets `delivery.bestEffort: true`. A delivery-only failure keeps `status: "ok"` and does not trigger backoff. The Control UI shows `OK · Error` or `OK · Unknown` for these; its filter uses `status`. When delivery is unknown, check the destination before running again.
+
+Intentional silence (`NO_REPLY`) records `deliverySuppressionReason` and sends no alert. An empty model reply is not silence and records a failed run.
+
+Search matches summaries, task names, and errors. **Retry** on a failed history page reloads it without running the job.
+
+A scheduled run can read its own history with the automations tool: `action: "runs"`, its own `jobId`, and optional `limit`, `offset`, or `runId`. Results include `deliveryStatus`, the channel and target, and `delivery.receipts` message IDs. The current run's own delivery is visible only to later runs.
+
+Gateway clients read a run's conversation with `cron.history`, a job `id`, and an exact `runId` or `runAtMs`; the response has `messages`, optional `activity`, and `nextCursor`. Isolated runs have their own conversation; custom sessions share history across runs.
+
+The agent `automations` tool's `list` returns compact summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`), plus `schedule` for time-based jobs. Use `automations(action: "get", jobId: "...")` for a full definition. Direct callers can pass `compact: true` to `cron.list`. `cron.add` returns a delivery preview with the resolved route or rejection reason.
 
 <Note>
-Model override note:
+Model overrides:
 
-- `openclaw automations add|edit --model ...` changes the job's selected model.
-- If the model is allowed, that exact provider/model reaches the isolated agent run.
-- If it is not allowed or cannot be resolved, the scheduler fails the run with an explicit validation error.
-- API `cron.update` payload patches can set `model: null` to clear a stored job model override.
-- `openclaw automations edit <job-id> --clear-model` clears that override from the CLI (same effect as the `model: null` patch) and cannot combine with `--model`.
-- Configured fallback chains still apply because the automation `--model` is a job primary, not a session `/model` override.
-- `openclaw automations add|edit --fallbacks ...` sets payload `fallbacks`, replacing configured fallbacks for that job; `--fallbacks ""` disables fallback and makes the run strict. `openclaw automations edit <job-id> --clear-fallbacks` clears the per-job override.
-- A plain `--model` with no explicit or configured fallback list does not fall through to the agent primary as a silent extra retry target.
+- `openclaw automations add|edit --model ...` sets the job's model. An allowed model reaches the run as-is; a disallowed or unresolvable one fails the run with a validation error.
+- `openclaw automations edit <job-id> --clear-model` (or `model: null` in `cron.update`) clears it; it cannot combine with `--model`.
+- Configured fallbacks still apply. Without a fallback list, the run does not fall back to the agent's primary model.
+- `--fallbacks ...` replaces fallbacks for the job; `--fallbacks ""` makes the run strict. `--clear-fallbacks` removes the override.
 
 </Note>
+
+### Automation reviews
+
+Once a day per agent, OpenClaw can review one recurring agent-turn automation in the background and offer a better version. It picks an enabled `every` or `cron` automation that just ran successfully, has at least five runs since its last review, and has no pending offer.
+
+The review is an extra model run on the agent's default model. It gets read-only tools, plus `exec` when the automation's tools allow it. It cannot send messages or change the automation.
+
+It can make one of two offers:
+
+- **Run this automation as a script?** The work is the same mechanical steps every run. The offer is a [script payload](/automation/cron-jobs/payloads#script-payloads) that calls only `exec`, and shows the average tokens a run uses today.
+- **Improve this automation's instructions?** The runs show the instructions cause misses, wasted work or noise. The offer is a complete replacement.
+
+An offer appears on the automation's page and once in the Control UI Inbox under System. **Switch to script** replaces the payload; schedule and delivery stay as they were. **Use new instructions** replaces only the message. Any change to the automation, including pausing it, drops a pending offer.
+
+Gateway clients read the result in the job's `state.review`: `reviewedAtMs`, `configRevision`, and an optional `offer` (`{ kind: "script", script, reason, tokensPerRun? }` or `{ kind: "prompt", message, reason }`).
 
 ## Configuration
 
@@ -184,30 +244,40 @@ Model override note:
 }
 ```
 
-`webhookToken` is sent as `Authorization: Bearer <token>` on automation webhook POSTs.
-Webhook URLs must not include embedded username/password credentials; use
-`webhookToken` when the receiver supports bearer authentication.
-`webhookSsrfPolicy` applies to every outbound automation webhook and is strict
-when omitted. Prefer narrow `allowedHostnames` entries over the broad
-`dangerouslyAllowPrivateNetwork` opt-in.
+| Key                      | Type              | Default | Description                                                                                                              |
+| ------------------------ | ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `cron.enabled`           | boolean           | `true`  | `false` disables automatic runs; manual runs still work. `OPENCLAW_SKIP_CRON=1` does the same.                           |
+| `cron.triggers.enabled`  | boolean           | `true`  | `false` disables condition triggers, script payloads, stream schedules, and event-source admission                       |
+| `cron.webhookToken`      | string            | unset   | Sent as `Authorization: Bearer <token>` on automation webhook POSTs. Webhook URLs must not embed credentials.            |
+| `cron.webhookSsrfPolicy` | object            | strict  | Outbound policy for every automation webhook. Prefer `allowedHostnames` over `dangerouslyAllowPrivateNetwork`.           |
+| `cron.sessionRetention`  | duration or false | `24h`   | Prunes isolated run sessions; `false` or `"0h"` disables                                                                 |
+| `cron.skipMissedJobs`    | boolean           | `false` | Skip recurring (`cron`, `every`) slots missed while offline instead of catching up. One-shot (`at`) jobs still catch up. |
+| `cron.defaultTools`      | string[]          | unset   | Tools added to a nonempty `payload.toolsAllow` the agent creates or revises                                              |
 
-Automation jobs, run history, and quarantined malformed jobs live in the shared SQLite state database. Use the CLI or Gateway API to change jobs; `cron.store` is retired.
+Full reference: [Automation configuration](/gateway/config-automation).
 
-Set `cron.skipMissedJobs: true` to skip recurring (`cron` and `every`) slots missed while the Gateway was offline. At startup, those jobs advance to their next future occurrence instead of catching up, avoiding stale reminders and unnecessary model calls at the cost of dropping missed work. The default is `false` (catch up); one-shot (`at`) jobs retain their normal catch-up behavior either way.
+Jobs and run history live in the shared SQLite state database. Change them through the CLI or Gateway API, not by editing files.
 
-Disable automations: `cron.enabled: false` or `OPENCLAW_SKIP_CRON=1`.
+`cron.defaultTools` example: `["read"]` turns `["execute_code"]` into `["execute_code", "read"]`. It grants no unavailable tools and does not affect existing jobs, tool-less jobs (`payload.toolsAllow: []`), or CLI and direct Gateway writes. To keep an agent's list as given, pass `toolsAllowMode: "exact"` beside `action` and `job`.
+
+A caller who can define a host-executed automation can make the Gateway start a process with its host privileges, including access to credentials and config files the Gateway can read or write. Direct file writes bypass Gateway API restrictions such as `OPENCLAW_CONFIG_READONLY`.
+
+To block this, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST_EXECUTION=1`. It refuses command and script payloads, condition triggers, `on-exit` schedules, and Gateway-hosted `stream` sources, including stored and manually requested jobs. Agent turns and authorized sandbox-backed stream sources still run, and blocked jobs can still be disabled or removed. Only the launch environment controls this; restart the Gateway after changing it. It does not restrict agent-turn tools or isolate the filesystem.
 
 <AccordionGroup>
   <Accordion title="Retry behavior">
-    **One-shot retry**: transient errors (rate limit, overload, network, timeout, server error) use a built-in retry schedule. Permanent errors disable the job immediately.
+    **One-shot retry**: rate limits, overload, network errors, timeouts and server errors retry after 30 seconds, 60 seconds and 5 minutes. A provider's reset time can delay a retry. Cancellation, revoked sign-in, invalid configuration and missing targets do not retry. When retries run out, the job ends and its owner is notified. For restarts, see [restart recovery](/automation/cron-jobs/how-it-works#task-reconciliation).
 
-    **Recurring retry**: consecutive execution errors back off on an extended schedule (30s, 60s, 5m, 15m, 60m). Backoff resets after the next successful run.
+    A run that may have made changes before it failed is not retried. Check what changed before **Run now**.
+
+    **Recurring retry**: consecutive execution errors back off (30s, 60s, 5m, 15m, 60m) until the next success. A successful forced run, re-enabling, or a schedule edit restores the normal schedule.
 
   </Accordion>
   <Accordion title="Maintenance">
-    `cron.sessionRetention` (default `24h`, `false` or `"0h"` disables) prunes isolated run-session entries. Terminal run history is retained for 7 days (`lost` rows for 24 hours), with the newest 2000 rows per job and history class enforced as an additional ceiling.
+    `cron.sessionRetention` (default `24h`, `false` or `"0h"` disables) removes old isolated run sessions, even when scheduled execution is disabled. A run session stays while a session it spawned is still open. Run history is kept for 7 days, up to the newest 2000 rows per job.
+
   </Accordion>
   <Accordion title="Legacy store migration">
-    `openclaw doctor --fix` imports any `~/.openclaw/cron/jobs.json`, `jobs-state.json`, `jobs-quarantine.json`, and `runs/*.jsonl` files into SQLite and archives the originals with a `.migrated` suffix. Malformed job rows remain recoverable in SQLite while valid jobs keep running.
+    `openclaw doctor --fix` imports old `jobs.json`, `jobs-state.json`, and `jobs-quarantine.json` files into SQLite and archives `runs/*.jsonl` history.
   </Accordion>
 </AccordionGroup>

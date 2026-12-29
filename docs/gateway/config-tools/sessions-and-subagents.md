@@ -3,11 +3,12 @@ summary: "tools.agentToAgent, tools.sessions visibility, sessions_spawn attachme
 read_when:
   - Restricting which agents may reach each other
   - Narrowing which sessions the session tools can see
+  - Allowing one agent to message another without reading its history
   - Setting subagent concurrency, timeouts, or attachment limits
 title: "Configuration — cross-agent, session, and subagent tools"
 ---
 
-How far the session and subagent tools reach: which agents may call each other, which sessions they can target, and the defaults applied to spawned sub-agents.
+Which agents can message each other, which sessions they can see, and the defaults for sub-agents.
 
 ## `tools.agentToAgent`
 
@@ -21,21 +22,98 @@ How far the session and subagent tools reach: which agents may call each other, 
 }
 ```
 
-Cross-agent access is on by default. `enabled` (default `true`) gates cross-agent session tool calls: `sessions_send` to another agent, and cross-agent `sessions_list`, `sessions_history`, `sessions_search`, and status reads under the default `tools.sessions.visibility: "all"`. Set `enabled: false` to turn cross-agent access off. Same-agent access never consults this policy. Requester-owned native subagent and ACP child sessions are the one exception: under `tree` or `all` visibility they stay reachable across agent boundaries before this policy is consulted, including with `enabled: false`.
+| Key       | Default    | Description                                                                                         |
+| --------- | ---------- | --------------------------------------------------------------------------------------------------- |
+| `enabled` | `true`     | `false` stops agents from listing, reading, or messaging other agents' sessions.                    |
+| `allow`   | all agents | Agent ids or `*` patterns. Both the sender and the target must match. Exact ids are case-sensitive. |
 
-`allow` lists the agent ids or `*` patterns that may take part in a cross-agent call. Both the requesting agent and the target agent must match an entry. Exact ids are case-sensitive; wildcard patterns are case-insensitive.
+Agents can always reach their own sub-agents and ACP children under `tree` or `all` visibility, even with `enabled: false`.
 
-<Note>
-An omitted or empty `allow` counts as unset: with agent-to-agent access enabled by default, every agent can reach every other agent. List every participating agent, requester and target alike, to restrict cross-agent access, as in the example above. A list containing only blank entries denies all cross-agent calls. Deleting an agent (`openclaw agents delete`) prunes its id from `allow`; if that empties the list, the policy falls back to allow-all, so re-check `allow` after removing agents.
-</Note>
+<Warning>
+An empty `allow` list allows every agent. When you delete an agent, its id is removed from the list. If that empties the list, all agents can reach each other, so check `allow` afterward.
+</Warning>
+
+### Per-agent send-only access
+
+`agents.entries.<agentId>.tools.agentToAgent.send` lets one agent message chosen
+agents without reading their history. Keep `tools.sessions.visibility` below `all`,
+because `send` does not remove read access. Here, `specialist` can ask `ops` for help:
+
+```json5
+{
+  tools: {
+    agentToAgent: { enabled: true, allow: ["specialist", "ops"] },
+    sessions: { visibility: "agent" },
+  },
+  agents: {
+    ownership: "explicit",
+    entries: {
+      specialist: {
+        tools: { agentToAgent: { send: ["ops"] } },
+      },
+      ops: {
+        tools: { agentToAgent: { send: [] } },
+      },
+    },
+  },
+}
+```
+
+`ops` can reply to `specialist`, but cannot start a conversation with it. The agent
+calls `sessions_send` with:
+
+```json
+{ "agentId": "ops", "message": "Please check the service status." }
+```
+
+| `send` value              | Effect                                                      |
+| ------------------------- | ----------------------------------------------------------- |
+| Omitted                   | The global `agentToAgent` and `visibility` settings decide. |
+| `[]`                      | This agent cannot message other agents.                     |
+| Agent ids or `*` patterns | This agent can message only these agents.                   |
+
+- `sessions_send` must also be allowed by the agent's tool policy.
+- The global `enabled` and `allow` settings still apply.
+- Incognito and sandbox limits still apply. A sandboxed session cannot use `send` to get around them.
+- The reply must arrive within `timeoutSeconds`. A later reply is not delivered.
+- Changes apply to messages not yet accepted.
+
+<Warning>
+The target can still reveal data in its reply or act on a bad request. Limit its tools
+and instructions to match. For strong isolation, use separate Gateways. See
+[Security trust model](/gateway/security/trust-model).
+</Warning>
+
+### Requests from a narrower session
+
+When a session in **Read only**, **Guarded**, or **Workspace** mode messages a session
+with more access, the target answers with the sender's limits:
+
+- **Guarded** and **Workspace**: it can edit files in the workspace, and asks before it runs commands.
+- **Read only**: it can only read workspace files, search the web, and read memory, sessions, and skills.
+- If the target uses an agent plugin, CLI backend, or ACP, every request from a narrower session gets the **Read only** tools. A CLI backend that cannot limit its tools refuses the request. An ACP agent's own native tools follow that agent's settings.
+
+The agent named in [`--dangerously-allow-worker-messages-as-user`](/concepts/session-tool#let-one-agent-start-sessions-as-you)
+is exempt. It keeps its own tools when another agent messages it.
+
+The request runs as a separate turn, even with `mode: "steer"`. Other messages wait for
+it and then run with their own permissions. With `mode: "notify"`, the target sees the
+message on its next turn, without these limits.
+
+Your own messages, messages from sessions with Full access or no mode, messages a session
+sends to its own children, and the results those children report back are not affected. See [Permission modes](/gateway/permission-modes) and
+[Session tools](/concepts/session-tool).
 
 ## `tools.sessions`
 
-Controls which sessions can be targeted by the session tools (`sessions_list`, `sessions_history`, `sessions_search`, `sessions_send`, `session_status`).
+Sets which sessions the session tools can reach: `sessions_list`, `sessions_history`,
+`sessions_search`, `sessions_send`, and `session_status`.
 
-Default: `all` (every session on the Gateway, including other agents' and other
-users' transcripts). Cross-agent access is governed by `tools.agentToAgent` and
-is on by default. Use `agent`, `tree`, or `self` to narrow visibility.
+<Warning>
+The default is `all`: an agent can read every session on the Gateway, including those of
+other agents and other users. A per-person `session.dmScope` does not change this. Set
+`agent`, `tree`, or `self` for less access.
+</Warning>
 
 ```json5
 {
@@ -43,34 +121,25 @@ is on by default. Use `agent`, `tree`, or `self` to narrow visibility.
     sessions: {
       // "self" | "tree" | "agent" | "all"
       visibility: "all",
+      // Opt in to sessions_send targets in threads/topics (default false)
+      allowThreadTargets: false,
     },
   },
 }
 ```
 
-<AccordionGroup>
-  <Accordion title="Visibility scopes">
-    - `self`: only the current session key.
-    - `tree`: current session + sessions spawned by the current session (subagents). When the caller is the canonical main session, it includes every same-agent session for list, history, search, send, and status.
-    - `agent`: any session belonging to the current agent id (can include other users if you run per-sender sessions under the same agent id).
-    - `all`: any session. Cross-agent targeting is governed by `tools.agentToAgent`, which is on by default.
-    - `self` remains strict for main. Incognito denial remains absolute. Narrowing visibility to `agent`, `tree`, or `self` blocks ordinary cross-agent access; `tree` also permits owned native/ACP children across agent boundaries. `agent` does not include that exception, so keep explicit `tree` if your workflow relies on it.
-    - Sandbox clamp: when the current session is sandboxed and `agents.defaults.sandbox.sessionToolsVisibility="spawned"` (the default), access stays limited to spawned sessions even if the caller is main or `tools.sessions.visibility="all"`.
-    - When not `all`, `sessions_list` includes a compact `visibility` field
-      describing the effective mode and a warning that some sessions may be
-      omitted outside the current scope.
+<a id="visibility-scopes" />
 
-  </Accordion>
-</AccordionGroup>
+| `visibility` | What the agent can reach                                                                                                                      |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self`       | The current session.                                                                                                                          |
+| `tree`       | The current session and those it started, including sub-agents that run as another agent. From the main session, all of the agent's sessions. |
+| `agent`      | All of the agent's sessions, including those with other users.                                                                                |
+| `all`        | Every session. `tools.agentToAgent` controls other agents' sessions.                                                                          |
 
-Ambient group watches still queue activity notices and tell the main session
-where something happened. They do not grant access. The default `all` scope
-already covers sessions across agents, including conversations with other users.
-A per-peer `session.dmScope` separates DM context but does not restrict session
-tools. For narrower access, explicitly choose `agent`, `tree`, or `self`, or
-restrict agent pairs with `tools.agentToAgent.allow`. Set
-`tools.agentToAgent.enabled: false` to block ordinary cross-agent access; requester-owned native subagent and ACP child sessions stay reachable under `tree` or `all`. `tree` retains the
-canonical main-session exception; `self` restricts even main to its current session.
+- A sandboxed session reaches only sessions it started, whatever you set here. This comes from `agents.defaults.sandbox.sessionToolsVisibility: "spawned"`, the default.
+- Incognito sessions are never included.
+- When the setting is not `all`, `sessions_list` says that some sessions may be missing.
 
 ## `tools.sessions_spawn`
 
@@ -92,18 +161,12 @@ Controls inline attachment support for `sessions_spawn`.
 }
 ```
 
-<AccordionGroup>
-  <Accordion title="Attachment notes">
-    - Attachments require `enabled: true`.
-    - Subagent attachments are materialized into the child workspace at `.openclaw/attachments/<uuid>/` with a `.manifest.json`.
-    - ACP attachments are image-only and forwarded inline to the ACP runtime after the same file count, per-file byte, and total byte limits pass.
-    - Attachment content is automatically redacted from transcript persistence.
-    - Base64 inputs are validated with strict alphabet/padding checks and a pre-decode size guard.
-    - Subagent attachment file permissions are `0700` for directories and `0600` for files.
-    - Subagent cleanup follows the `cleanup` policy: `delete` always removes attachments; `keep` retains them only when `retainOnSessionKeep: true`.
+<a id="attachment-notes" />
 
-  </Accordion>
-</AccordionGroup>
+- Sub-agents get files read-only. In a sandbox, they appear under `/openclaw/attachments/<uuid>/`. `scope: "shared"` sandboxes, and backends that cannot mount files read-only, reject attachments.
+- ACP agents accept images only.
+- `cleanup: "delete"` always removes the files. `cleanup: "keep"` keeps them only with `retainOnSessionKeep: true`.
+- Older versions stored attachments in the child's workspace under `.openclaw/attachments/<uuid>/`. You can delete those.
 
 ## `agents.defaults.subagents`
 
@@ -113,7 +176,7 @@ Controls inline attachment support for `sessions_spawn`.
     defaults: {
       subagents: {
         allowAgents: ["research"],
-        model: "minimax/MiniMax-M2.7",
+        model: "minimax/MiniMax-M3",
         maxConcurrent: 8,
         runTimeoutSeconds: 900,
         announceTimeoutMs: 120000,
@@ -124,10 +187,38 @@ Controls inline attachment support for `sessions_spawn`.
 }
 ```
 
-- `model`: default model for spawned sub-agents. If omitted, sub-agents inherit the caller's model.
-- `allowAgents`: default allowlist of configured target agent ids for `sessions_spawn` when the requester agent does not set its own `subagents.allowAgents` (`["*"]` = any configured target; default: same agent only). Stale entries whose agent config was deleted are rejected by `sessions_spawn` and omitted from `agents_list`; run `openclaw doctor --fix` to clean them up.
-- `maxConcurrent`: max concurrent sub-agent runs. Default: `8`.
-- `runTimeoutSeconds`: timeout (seconds) for `sessions_spawn` when the caller does not pass its own override. Default: `0` (no timeout); the `900` shown above is a common opt-in value, not the built-in default.
-- `announceTimeoutMs`: per-call timeout (milliseconds) for gateway `agent` announce delivery attempts. Default: `120000`. Transient retries can make the total announce wait longer than one configured timeout.
-- `archiveAfterMinutes`: minutes after a sub-agent session completes before it is auto-archived. Default: `60`; `0` disables auto-archive.
-- Per-subagent tool policy: `tools.subagents.tools.allow` / `tools.subagents.tools.deny`.
+| Key                   | Default            | Description                                                                                                                                                                  |
+| --------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`               | the caller's model | Model for sub-agents.                                                                                                                                                        |
+| `allowAgents`         | same agent only    | Agents that `sessions_spawn` can use. `["*"]` allows all. `openclaw doctor --fix` removes deleted agents.                                                                    |
+| `maxConcurrent`       | `8`                | Sub-agents running at once, per session that starts them.                                                                                                                    |
+| `maxChildrenPerAgent` | `5`                | Active children per session, from 1 to 100. Also applies to ACP.                                                                                                             |
+| `runTimeoutSeconds`   | `0` (none)         | Time limit for a sub-agent.                                                                                                                                                  |
+| `announceTimeoutMs`   | `120000`           | Time limit for each attempt to deliver the result.                                                                                                                           |
+| `archiveAfterMinutes` | `60`               | How long to keep finished swarm results and one-shot runs with `cleanup: "delete"`. `0` keeps them. See [Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive). |
+
+Set sub-agent tools with `tools.subagents.tools.allow` and `tools.subagents.tools.deny`. Codex sub-agents use Codex's own limits.
+
+## `tools.swarm`
+
+Limits for [Swarm](/tools/swarm), which is on by default:
+
+```json5
+{
+  tools: {
+    swarm: {
+      maxConcurrent: 32,
+      maxChildrenPerGroup: 50,
+      maxTotalPerGroup: 200,
+    },
+  },
+}
+```
+
+| Key                   | Default | Description                                                                        |
+| --------------------- | ------- | ---------------------------------------------------------------------------------- |
+| `maxConcurrent`       | `32`    | Children running at once per group, from 1 to 1,000. Each one uses a model stream. |
+| `maxChildrenPerGroup` | `50`    | Live children per group.                                                           |
+| `maxTotalPerGroup`    | `200`   | Total children a group can start.                                                  |
+
+See [Swarm configuration](/tools/swarm#enable-swarm) for all settings.

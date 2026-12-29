@@ -12,7 +12,6 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.SystemClock
-import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CancellationException
@@ -27,11 +26,11 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,11 +38,10 @@ import kotlinx.coroutines.yield
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.ceil
 import kotlin.math.sqrt
+
+internal enum class WearTalkAudioFailure { AUDIO, INTERRUPTED }
 
 internal class WearRealtimeTalkClient(
   context: Context,
@@ -55,19 +53,24 @@ internal class WearRealtimeTalkClient(
   private val channelLock = Mutex()
   private val audioLock = Any()
   private val audioFocus =
-    WearAudioFocusController(context) {
-      activeAttempt?.let { attempt -> scope.launch { clearOutput(attempt, resumeCapture = true) } }
-    }
+    WearAudioFocusController(
+      context,
+      onFocusLost = {
+        activeAttempt?.let { attempt ->
+          attempt.interrupted = true
+          scope.launch { handleChannelFailure(attempt) }
+        }
+      },
+      onPlaybackGainChanged = ::onPlaybackGainChanged,
+    )
   private val _isCapturing = MutableStateFlow(false)
   val isCapturing: StateFlow<Boolean> = _isCapturing
   private val _isPlaying = MutableStateFlow(false)
   val isPlaying: StateFlow<Boolean> = _isPlaying
   private val _mouthLevel = MutableStateFlow(0f)
   val mouthLevel: StateFlow<Float> = _mouthLevel
-  private val _channelFailed = MutableStateFlow(false)
-  val channelFailed: StateFlow<Boolean> = _channelFailed
-
-  private val attemptGeneration = AtomicLong()
+  private val _channelFailure = MutableStateFlow<WearTalkAudioFailure?>(null)
+  val channelFailure: StateFlow<WearTalkAudioFailure?> = _channelFailure
 
   @Volatile private var activeAttempt: ActiveAttempt? = null
 
@@ -90,9 +93,10 @@ internal class WearRealtimeTalkClient(
   internal data class ActiveAttempt(
     val nodeId: String,
     val attemptId: String,
-    val generation: Long,
     val resources: ChannelResources,
-  )
+  ) {
+    @Volatile var interrupted = false
+  }
 
   suspend fun start(
     session: WearSession,
@@ -103,11 +107,9 @@ internal class WearRealtimeTalkClient(
       val nodeId = session.phoneNodeId
       val attemptScopedAudio = WearProxyCapability.AttemptScopedRealtimeAudio in capabilities
       var resources: ChannelResources? = null
-      var channelOpened = false
       var activatedAttempt: ActiveAttempt? = null
       try {
         resources = openChannel(nodeId, attemptId, attemptScopedAudio)
-        channelOpened = true
         val language =
           Locale
             .getDefault()
@@ -126,9 +128,10 @@ internal class WearRealtimeTalkClient(
           ActiveAttempt(
             nodeId = nodeId,
             attemptId = attemptId,
-            generation = attemptGeneration.incrementAndGet(),
             resources = checkNotNull(resources),
           )
+        // A completed startup callback is not authority to capture after cancellation.
+        currentCoroutineContext().ensureActive()
         activate(attempt)
         activatedAttempt = attempt
         resources = null
@@ -137,8 +140,10 @@ internal class WearRealtimeTalkClient(
         snapshot
       } catch (err: Throwable) {
         closeChannel(resources)
-        activatedAttempt?.let(::closeLocal)
-        if (channelOpened) {
+        // A failed start owes Voice the same audio error a failed restart publishes.
+        // Cancellation cannot reach here: nothing suspends between activate and return.
+        activatedAttempt?.let { closeLocal(it, failure = WearTalkAudioFailure.AUDIO) }
+        if (resources != null || activatedAttempt != null) {
           // Finish ambiguous-start cleanup before another attempt can acquire
           // the lifecycle lock and create a replacement relay for this Watch.
           withContext(NonCancellable) { runCatching { repository.stopRealtimeTalk(nodeId, attemptId) } }
@@ -150,14 +155,12 @@ internal class WearRealtimeTalkClient(
   suspend fun stop(): WearRealtimeTalkSnapshot =
     lifecycleLock.withLock {
       val attempt = activeAttempt
-      try {
-        if (attempt == null) {
-          WearRealtimeTalkSnapshot()
-        } else {
-          repository.stopRealtimeTalk(attempt.nodeId, attempt.attemptId)
-        }
-      } finally {
-        closeLocal(attempt)
+      // Stop Watch-owned audio before waiting for the phone. A slow or lost
+      // Stop response must never keep the microphone or speaker alive.
+      if (attempt == null || !closeLocal(attempt)) {
+        WearRealtimeTalkSnapshot()
+      } else {
+        repository.stopRealtimeTalk(attempt.nodeId, attempt.attemptId)
       }
     }
 
@@ -184,15 +187,15 @@ internal class WearRealtimeTalkClient(
         opened =
           channelClient
             .openChannel(nodeId, wearRealtimeAudioChannelPath(attemptId, attemptScopedAudio))
-            .awaitRealtimeTask()
-        input = channelClient.getInputStream(opened).awaitRealtimeTask()
-        output = channelClient.getOutputStream(opened).awaitRealtimeTask()
+            .awaitWearTask()
+        input = channelClient.getInputStream(opened).awaitWearTask()
+        output = channelClient.getOutputStream(opened).awaitWearTask()
         return ChannelResources(opened, input, output)
       } catch (err: Throwable) {
         withContext(NonCancellable) {
           input.closeQuietly()
           output.closeQuietly()
-          opened?.let { channel -> runCatching { channelClient.close(channel).awaitRealtimeTask() } }
+          opened?.let { channel -> runCatching { channelClient.close(channel).awaitWearTask() } }
         }
         if (err is CancellationException) throw err
         lastError = err
@@ -211,14 +214,13 @@ internal class WearRealtimeTalkClient(
             if (!isCurrent(attempt)) break
             when (frame.type) {
               WearRealtimeAudioFrameType.OUTPUT_PCM -> writeOutput(attempt, frame.payload)
-              WearRealtimeAudioFrameType.CLEAR_OUTPUT -> clearOutput(attempt, resumeCapture = true)
+              WearRealtimeAudioFrameType.CLEAR_OUTPUT -> clearOutput(attempt)
               WearRealtimeAudioFrameType.INPUT_PCM -> error("Phone sent an invalid Watch audio frame")
             }
           }
           handleChannelFailure(attempt)
-        } catch (err: CancellationException) {
-          throw err
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+          if (err is CancellationException) throw err
           handleChannelFailure(attempt)
         }
       }
@@ -257,18 +259,14 @@ internal class WearRealtimeTalkClient(
       AudioRecord
         .Builder()
         .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-        .setAudioFormat(
-          AudioFormat
-            .Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-            .build(),
-        ).setBufferSizeInBytes(maxOf(minimumBuffer * 2, frameBytes * 4))
+        .setAudioFormat(audioFormat(AudioFormat.CHANNEL_IN_MONO))
+        .setBufferSizeInBytes(maxOf(minimumBuffer * 2, frameBytes * 4))
         .build()
-    check(recorder.state == AudioRecord.STATE_INITIALIZED)
     audioRecord = recorder
+    check(recorder.state == AudioRecord.STATE_INITIALIZED)
     recorder.startRecording()
+    // Native start failure can return normally while the recorder remains stopped.
+    check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
     _isCapturing.value = true
     captureJob =
       scope.launch {
@@ -288,30 +286,29 @@ internal class WearRealtimeTalkClient(
               yield()
               continue
             }
-            sendInputFrame(attempt, buffer.copyOf(evenBytes))
+            val payload = buffer.copyOf(evenBytes)
+            channelLock.withLock {
+              if (isCurrent(attempt)) {
+                withContext(Dispatchers.IO) {
+                  WearRealtimeAudioFraming.write(attempt.resources.output, WearRealtimeAudioFrameType.INPUT_PCM, payload)
+                }
+              }
+            }
           }
-        } catch (err: CancellationException) {
-          throw err
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+          if (err is CancellationException) throw err
           handleChannelFailure(attempt)
         } finally {
-          runCatching { recorder.stop() }
-          runCatching { recorder.release() }
-          if (audioRecord === recorder) audioRecord = null
+          synchronized(audioLock) {
+            // pauseCaptureLocked may already have taken and released this recorder.
+            if (audioRecord === recorder) {
+              audioRecord = null
+              runCatching { recorder.stop() }
+              runCatching { recorder.release() }
+            }
+          }
         }
       }
-  }
-
-  private suspend fun sendInputFrame(
-    attempt: ActiveAttempt,
-    payload: ByteArray,
-  ) {
-    channelLock.withLock {
-      if (!isCurrent(attempt)) return
-      withContext(Dispatchers.IO) {
-        WearRealtimeAudioFraming.write(attempt.resources.output, WearRealtimeAudioFrameType.INPUT_PCM, payload)
-      }
-    }
   }
 
   private fun writeOutput(
@@ -325,7 +322,11 @@ internal class WearRealtimeTalkClient(
         check(audioFocus.request())
       }
       val mouthLevels = mouthLevelAccumulator.append(bytes)
-      val track = audioTrack ?: createAudioTrack(bytes.size).also { audioTrack = it }
+      val track =
+        audioTrack ?: createAudioTrack(bytes.size).also {
+          audioTrack = it
+          audioFocus.setPlaybackTrack(it)
+        }
       var written = 0
       while (written < bytes.size) {
         val count = track.write(bytes, written, bytes.size - written)
@@ -360,11 +361,15 @@ internal class WearRealtimeTalkClient(
       scope.launch {
         try {
           for (level in frames) {
-            _mouthLevel.value = level
+            synchronized(audioLock) {
+              if (mouthFrames === frames) _mouthLevel.value = level
+            }
             delay(MOUTH_FRAME_MILLIS.toLong())
           }
         } finally {
-          if (mouthFrames === frames) _mouthLevel.value = 0f
+          synchronized(audioLock) {
+            if (mouthFrames === frames) _mouthLevel.value = 0f
+          }
         }
       }
     return frames
@@ -381,18 +386,31 @@ internal class WearRealtimeTalkClient(
     return AudioTrack
       .Builder()
       .setAudioAttributes(wearSpeechAudioAttributes)
-      .setAudioFormat(
-        AudioFormat
-          .Builder()
-          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-          .setSampleRate(WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ)
-          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-          .build(),
-      ).setTransferMode(AudioTrack.MODE_STREAM)
+      .setAudioFormat(audioFormat(AudioFormat.CHANNEL_OUT_MONO))
+      .setTransferMode(AudioTrack.MODE_STREAM)
       .setBufferSizeInBytes(maxOf(minimumBuffer * 2, frameBytes * 4))
       .build()
       .also { check(it.state == AudioTrack.STATE_INITIALIZED) }
   }
+
+  private fun onPlaybackGainChanged() {
+    if (audioFocus.playbackGain != 1f) return
+    scope.launch { synchronized(audioLock) { finishDrainedPlaybackLocked() } }
+  }
+
+  private fun finishDrainedPlaybackLocked() {
+    if (_isPlaying.value && playbackIdleJob == null && audioFocus.playbackGain == 1f) {
+      clearOutputLocked(activeAttempt)
+    }
+  }
+
+  private fun audioFormat(channelMask: Int): AudioFormat =
+    AudioFormat
+      .Builder()
+      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+      .setSampleRate(WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ)
+      .setChannelMask(channelMask)
+      .build()
 
   private fun schedulePlaybackIdle(attempt: ActiveAttempt) {
     playbackIdleJob?.cancel()
@@ -419,25 +437,20 @@ internal class WearRealtimeTalkClient(
             playbackEndsAtMillis == scheduledPlaybackEndMillis &&
             SystemClock.elapsedRealtime() >= scheduledPlaybackEndMillis
           ) {
-            clearOutputLocked(attempt, resumeCapture = true)
+            playbackIdleJob = null
+            finishDrainedPlaybackLocked()
           }
         }
       }
   }
 
-  private fun clearOutput(
-    attempt: ActiveAttempt,
-    resumeCapture: Boolean,
-  ) {
+  private fun clearOutput(attempt: ActiveAttempt) {
     synchronized(audioLock) {
-      if (isCurrent(attempt)) clearOutputLocked(attempt, resumeCapture)
+      if (isCurrent(attempt)) clearOutputLocked(attempt)
     }
   }
 
-  private fun clearOutputLocked(
-    attempt: ActiveAttempt?,
-    resumeCapture: Boolean,
-  ) {
+  private fun clearOutputLocked(attempt: ActiveAttempt?) {
     playbackIdleJob?.cancel()
     playbackIdleJob = null
     playbackEndsAtMillis = 0L
@@ -448,17 +461,18 @@ internal class WearRealtimeTalkClient(
     mouthJob = null
     mouthLevelAccumulator.reset()
     _mouthLevel.value = 0f
-    runCatching {
-      audioTrack?.pause()
-      audioTrack?.flush()
-      audioTrack?.stop()
-      audioTrack?.release()
-    }
+    val track = audioTrack
+    audioFocus.setPlaybackTrack(null)
     audioTrack = null
+    runCatching { track?.pause() }
+    runCatching { track?.flush() }
+    runCatching { track?.stop() }
+    runCatching { track?.release() }
     _isPlaying.value = false
     audioFocus.abandon()
-    if (resumeCapture && attempt != null && isCurrent(attempt)) {
+    if (attempt != null && isCurrent(attempt)) {
       runCatching { startCaptureLocked(attempt) }
+        .onFailure { handleChannelFailure(attempt) }
     }
   }
 
@@ -473,46 +487,49 @@ internal class WearRealtimeTalkClient(
   }
 
   private fun handleChannelFailure(attempt: ActiveAttempt) {
-    if (!closeLocal(attempt, failed = true)) return
+    val failure = if (attempt.interrupted) WearTalkAudioFailure.INTERRUPTED else WearTalkAudioFailure.AUDIO
+    if (!closeLocal(attempt, failure)) return
     scope.launch { runCatching { repository.stopRealtimeTalk(attempt.nodeId, attempt.attemptId) } }
   }
 
   private fun activate(attempt: ActiveAttempt) {
     synchronized(audioLock) {
       check(activeAttempt == null)
-      _channelFailed.value = false
+      _channelFailure.value = null
       activeAttempt = attempt
     }
   }
 
   private fun closeLocal(
     expected: ActiveAttempt? = activeAttempt,
-    failed: Boolean = false,
-  ): Boolean {
-    val attempt =
-      synchronized(audioLock) {
-        val current = activeAttempt ?: return false
-        if (expected != null && current.generation != expected.generation) return false
-        activeAttempt = null
-        if (failed) _channelFailed.value = true
-        readJob?.cancel()
-        readJob = null
-        pauseCaptureLocked()
-        clearOutputLocked(attempt = null, resumeCapture = false)
-        current
-      }
-    scope.launch { closeChannel(attempt.resources) }
-    return true
-  }
+    failure: WearTalkAudioFailure? = null,
+  ): Boolean =
+    synchronized(audioLock) {
+      val current = activeAttempt ?: return false
+      if (expected != null && current !== expected) return false
+      activeAttempt = null
+      if (failure != null) _channelFailure.value = failure
+      readJob?.cancel()
+      readJob = null
+      pauseCaptureLocked()
+      clearOutputLocked(attempt = null)
+      // Keep teardown serialized: a concurrent shutdown must not return and
+      // cancel scope while another closeLocal still owns open streams.
+      closeChannel(current.resources)
+      true
+    }
 
-  private suspend fun closeChannel(resources: ChannelResources?) {
+  private fun closeChannel(resources: ChannelResources?) {
     if (resources == null) return
+    // Closing streams unblocks the reader; dispatching this into scope loses
+    // cleanup when shutdown immediately cancels that scope. The Play services
+    // Task owns the channel-close acknowledgment, not our canceled coroutine.
     resources.input.closeQuietly()
     resources.output.closeQuietly()
-    runCatching { channelClient.close(resources.channel).awaitRealtimeTask() }
+    runCatching { channelClient.close(resources.channel) }
   }
 
-  private fun isCurrent(attempt: ActiveAttempt): Boolean = activeAttempt?.generation == attempt.generation
+  private fun isCurrent(attempt: ActiveAttempt): Boolean = activeAttempt === attempt && !attempt.interrupted
 
   private companion object {
     const val CHANNEL_OPEN_ATTEMPTS = 2
@@ -535,40 +552,21 @@ internal fun wearRealtimeAudioChannelPath(
     WearProtocol.LEGACY_REALTIME_AUDIO_CHANNEL_PATH
   }
 
-internal fun pcm16LeMouthLevels(
-  pcm: ByteArray,
-  sampleRateHz: Int = WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ,
-  frameMillis: Int = MOUTH_FRAME_MILLIS,
-): List<Float> =
-  Pcm16MouthLevelAccumulator(sampleRateHz, frameMillis).run {
-    append(pcm) + flush()
-  }
-
-internal class Pcm16MouthLevelAccumulator(
-  private val sampleRateHz: Int = WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ,
-  frameMillis: Int = MOUTH_FRAME_MILLIS,
-) {
-  private val samplesPerFrame: Int
+internal class Pcm16MouthLevelAccumulator {
+  private val samplesPerFrame = WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ * MOUTH_FRAME_MILLIS / 1_000
   private var squareSum = 0.0
   private var sampleCount = 0
-
-  init {
-    require(sampleRateHz > 0 && frameMillis > 0)
-    samplesPerFrame = (sampleRateHz * frameMillis / 1_000).coerceAtLeast(1)
-  }
 
   fun append(pcm: ByteArray): List<Float> {
     require(pcm.size % PCM_BYTES_PER_SAMPLE == 0)
     return buildList {
-      var byteIndex = 0
-      while (byteIndex < pcm.size) {
+      for (byteIndex in pcm.indices step PCM_BYTES_PER_SAMPLE) {
         val low = pcm[byteIndex].toInt() and 0xff
         val high = pcm[byteIndex + 1].toInt()
         val sample = ((high shl 8) or low).toShort().toInt()
         val normalized = sample / 32_768.0
         squareSum += normalized * normalized
         sampleCount += 1
-        byteIndex += PCM_BYTES_PER_SAMPLE
         if (sampleCount == samplesPerFrame) add(finishFrame())
       }
     }
@@ -581,12 +579,7 @@ internal class Pcm16MouthLevelAccumulator(
     sampleCount = 0
   }
 
-  fun pendingFrameDurationMillis(): Long =
-    if (sampleCount == 0) {
-      0L
-    } else {
-      ceil(sampleCount * 1_000.0 / sampleRateHz).toLong()
-    }
+  fun pendingFrameDurationMillis(): Long = ceil(sampleCount * 1_000.0 / WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ).toLong()
 
   private fun finishFrame(): Float {
     val rms = sqrt(squareSum / sampleCount)
@@ -604,10 +597,3 @@ private const val RMS_SPEECH_RANGE = 0.2
 private fun java.io.Closeable?.closeQuietly() {
   runCatching { this?.close() }
 }
-
-private suspend fun <T> Task<T>.awaitRealtimeTask(): T =
-  suspendCancellableCoroutine { continuation ->
-    addOnSuccessListener { value -> if (continuation.isActive) continuation.resume(value) }
-    addOnFailureListener { error -> if (continuation.isActive) continuation.resumeWithException(error) }
-    addOnCanceledListener { continuation.cancel() }
-  }

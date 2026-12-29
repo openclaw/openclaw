@@ -1,4 +1,3 @@
-// Control UI tests cover the cursor policy's source-level shape.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +18,6 @@ function collectStyleSources(directory: string): string[] {
   });
 }
 
-/** Walks back from a declaration line to the selector list that owns it. */
 function selectorFor(lines: readonly string[], declarationIndex: number): string {
   const parts: string[] = [];
   for (let index = declarationIndex - 1; index >= 0; index -= 1) {
@@ -61,8 +59,8 @@ const ANCHOR_SELECTOR = /(^|[\s,(>~+])a([.#:[]|\b)/u;
 const NEW_TAB_ACTION_SELECTOR = /\[data-new-tab-action\]/u;
 
 describe("Control UI cursor policy", () => {
-  it("keeps the unconditional pointer on links and explicit new-tab controls only", () => {
-    const offenders = collectStyleSources(path.join(stylesDir, ".."))
+  it("keeps the unconditional pointer on links, new-tab controls, and composer suggestions", () => {
+    const actionPointers = collectStyleSources(path.join(stylesDir, ".."))
       .flatMap((filePath) => {
         const lines = fs.readFileSync(filePath, "utf8").split("\n");
         return lines.flatMap((line, index) =>
@@ -78,8 +76,8 @@ describe("Control UI cursor policy", () => {
         (hit) => !ANCHOR_SELECTOR.test(hit.selector) && !NEW_TAB_ACTION_SELECTOR.test(hit.selector),
       );
 
-    // State controls consume var(--cursor-action); only links and the explicit
-    // browser-tab/window hook may own an unconditional hand.
-    expect(offenders).toEqual([]);
+    expect(actionPointers).toEqual([
+      { file: "chat/composer.css", selector: '.slash-menu-item[role="option"]' },
+    ]);
   });
 });

@@ -1,0 +1,37 @@
+import fs from "node:fs";
+import { samplePageCacheResidency } from "@openclaw/proc-safe/diagnostics";
+
+export type SqlitePageCacheResidency = {
+  scope: "file-sample";
+  sampledPages: number;
+  residentRatio: number;
+  pageSize: number;
+  sizeBytes: number;
+};
+
+export function readSqlitePageCacheResidency(
+  pathname: string,
+): SqlitePageCacheResidency | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  const fd = fs.openSync(pathname, "r");
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error("SQLite page-cache residency requires a regular file");
+    }
+    const { sampledPages, residentPages, pageSize } = samplePageCacheResidency(fd, {
+      maxPages: 256,
+    });
+    return {
+      scope: "file-sample",
+      sampledPages,
+      residentRatio: sampledPages === 0 ? 1 : residentPages / sampledPages,
+      pageSize,
+      sizeBytes: stat.size,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}

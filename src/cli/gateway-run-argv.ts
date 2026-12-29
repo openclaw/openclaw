@@ -1,96 +1,65 @@
-// Fast-path argv parser for `openclaw gateway ...` without full Commander registration.
-import { WINDOWS_TASK_SUPERVISOR_FLAG } from "../daemon/windows-task-supervisor-contract.js";
 import {
+  GATEWAY_RUN_BOOLEAN_FLAGS,
+  GATEWAY_RUN_VALUE_FLAGS,
+  isForegroundGatewayRunArgv,
+} from "../../gateway-run-argv.mjs";
+import {
+  WINDOWS_TASK_SUPERVISOR_CHILD_FLAG,
+  WINDOWS_TASK_SUPERVISOR_FLAG,
+} from "../daemon/windows-task-supervisor-contract.js";
+import {
+  FLAG_TERMINATOR,
+  consumeKnownOptionToken,
   consumeRootCommandOptionToken,
   getCommandArgsWithRootOptions,
   getCommandPositionalsWithRootOptions,
   isValueToken,
 } from "../infra/cli-root-options.js";
 
-const GATEWAY_RUN_VALUE_FLAGS = new Set([
-  "--port",
-  "--bind",
-  "--token",
-  "--token-file",
-  "--auth",
-  "--password",
-  "--password-file",
-  "--tailscale",
-  "--ws-log",
-  "--raw-stream-path",
-]);
+export { isForegroundGatewayRunArgv };
 
-const GATEWAY_RUN_BOOLEAN_FLAGS = new Set([
-  "--tailscale-reset-on-exit",
-  "--allow-unconfigured",
-  "--dev",
-  "--ambient-channels",
-  "--dev-ambient-channels",
-  "--reset",
-  "--force",
-  "--verbose",
-  "--cli-backend-logs",
-  "--claude-cli-logs",
-  "--compact",
-  "--raw-stream",
-]);
-
-export function isForegroundGatewayRunArgv(argv: string[]): boolean {
-  const positionals = getCommandPositionalsWithRootOptions(argv, {
-    commandPath: ["gateway"],
-    booleanFlags: [...GATEWAY_RUN_BOOLEAN_FLAGS],
-    valueFlags: [...GATEWAY_RUN_VALUE_FLAGS],
-    mode: "command-path",
-  });
-  if (!positionals) {
-    return false;
-  }
-  // Foreground gateway owns the terminal/process environment itself; respawning would
-  // add an extra parent process around the long-lived server.
-  return positionals.length === 0 || (positionals.length === 1 && positionals[0] === "run");
+export function shouldPreserveGatewayProcessArgv(
+  argv: string[],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return (
+    (platform === "linux" || platform === "darwin") &&
+    isForegroundGatewayRunArgv(argv) &&
+    !argv.slice(2).some((arg) => /^--(?:token|password)(?:=|$)/u.test(arg))
+  );
 }
 
-/** Return how many argv tokens a gateway-run option consumes, or 0 when not recognized. */
 export function consumeGatewayRunOptionToken(args: ReadonlyArray<string>, index: number): number {
-  const arg = args[index];
-  if (!arg || arg === "--" || !arg.startsWith("-")) {
-    return 0;
-  }
-  const equalsIndex = arg.indexOf("=");
-  const flag = equalsIndex === -1 ? arg : arg.slice(0, equalsIndex);
-  if (GATEWAY_RUN_BOOLEAN_FLAGS.has(flag)) {
-    return equalsIndex === -1 ? 1 : 0;
-  }
-  if (!GATEWAY_RUN_VALUE_FLAGS.has(flag)) {
-    return 0;
-  }
-  if (equalsIndex !== -1) {
-    return arg.slice(equalsIndex + 1).trim() ? 1 : 0;
-  }
-  return isValueToken(args[index + 1]) ? 2 : 0;
+  return consumeKnownOptionToken(args, index, GATEWAY_RUN_BOOLEAN_FLAGS, GATEWAY_RUN_VALUE_FLAGS);
 }
 
-function consumeGatewayRunPreBootstrapOptionToken(
-  args: ReadonlyArray<string>,
-  index: number,
-): number {
-  const rootConsumed = consumeRootCommandOptionToken(args, index);
-  if (rootConsumed > 0) {
-    return rootConsumed;
+export function withoutGatewayRunReset(args: ReadonlyArray<string>): string[] {
+  const kept: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === FLAG_TERMINATOR) {
+      kept.push(...args.slice(index));
+      break;
+    }
+    if (arg === "--reset") {
+      continue;
+    }
+    const consumed =
+      consumeRootCommandOptionToken(args, index) ||
+      consumeKnownOptionToken(
+        args,
+        index,
+        GATEWAY_RUN_BOOLEAN_FLAGS,
+        GATEWAY_RUN_VALUE_FLAGS,
+        "command-path",
+      ) ||
+      1;
+    kept.push(...args.slice(index, index + consumed));
+    index += consumed - 1;
   }
-  const consumed = consumeGatewayRunOptionToken(args, index);
-  if (consumed > 0) {
-    return consumed;
-  }
-  const arg = args[index];
-  if (arg && GATEWAY_RUN_VALUE_FLAGS.has(arg) && args[index + 1] !== undefined) {
-    // Required values can look like flags; consume them before considering destructive options.
-    return 2;
-  }
-  return 0;
+  return kept;
 }
 
-/** Return how many root fast-path tokens are consumed before the `gateway` command. */
 export function consumeGatewayFastPathRootOptionToken(
   args: ReadonlyArray<string>,
   index: number,
@@ -111,28 +80,28 @@ export function consumeGatewayFastPathRootOptionToken(
   return 0;
 }
 
-/** Resolve the gateway command path from raw argv without full Commander registration. */
 export function resolveGatewayCommandPath(argv: string[], depth = 2): string[] | null {
   const positionals = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
-    // Supervisor commands use full parsing but still need Gateway startup selection.
     booleanFlags: [...GATEWAY_RUN_BOOLEAN_FLAGS, WINDOWS_TASK_SUPERVISOR_FLAG],
-    valueFlags: [...GATEWAY_RUN_VALUE_FLAGS],
+    valueFlags: [...GATEWAY_RUN_VALUE_FLAGS, WINDOWS_TASK_SUPERVISOR_CHILD_FLAG],
     maxPositionals: depth - 1,
     mode: "command-path",
   });
   return positionals ? ["gateway", ...positionals] : null;
 }
 
-/** Resolve the gateway command path used by catalog and startup-policy lookups. */
-export function resolveGatewayCatalogCommandPath(argv: string[]): string[] | null {
-  return resolveGatewayCommandPath(argv, 2);
+export function isGatewayRunInvocationArgv(argv: string[]): boolean {
+  const commandPath = resolveGatewayCommandPath(argv);
+  return (
+    commandPath?.length === 1 ||
+    (commandPath?.length === 2 && commandPath[0] === "gateway" && commandPath[1] === "run")
+  );
 }
 
-/** Resolve destructive gateway-run flags before Commander registration. */
 export function resolveGatewayRunPreBootstrapOptions(
   argv: string[],
-): { force: boolean; reset: boolean } | null {
+): { force: boolean; reset: boolean; taskSupervisor?: true } | null {
   const args = getCommandArgsWithRootOptions(argv, {
     commandPath: ["gateway"],
     mode: "command-path",
@@ -142,6 +111,7 @@ export function resolveGatewayRunPreBootstrapOptions(
   }
   let force = false;
   let reset = false;
+  let taskSupervisor = false;
   let sawRun = false;
 
   for (let index = 0; index < args.length; index += 1) {
@@ -153,7 +123,10 @@ export function resolveGatewayRunPreBootstrapOptions(
       sawRun = true;
       continue;
     }
-    const consumed = consumeGatewayRunPreBootstrapOptionToken(args, index);
+    const consumed =
+      consumeRootCommandOptionToken(args, index) ||
+      consumeGatewayRunOptionToken(args, index) ||
+      (arg && GATEWAY_RUN_VALUE_FLAGS.has(arg) && args[index + 1] !== undefined ? 2 : 0);
     if (consumed > 0) {
       if (arg === "--force") {
         force = true;
@@ -163,10 +136,14 @@ export function resolveGatewayRunPreBootstrapOptions(
       index += consumed - 1;
       continue;
     }
+    if (arg === WINDOWS_TASK_SUPERVISOR_FLAG) {
+      taskSupervisor = true;
+      continue;
+    }
     if (!arg.startsWith("-")) {
       return null;
     }
   }
 
-  return { force, reset };
+  return taskSupervisor ? { force, reset, taskSupervisor: true } : { force, reset };
 }

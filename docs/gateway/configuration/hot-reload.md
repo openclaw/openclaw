@@ -1,5 +1,5 @@
 ---
-summary: "How the Gateway watches openclaw.json, which changes hot-apply, and which need a restart"
+summary: "How the Gateway applies config snapshots, which changes hot-apply, and which need a restart"
 title: "Config hot reload"
 sidebarTitle: "Config hot reload"
 read_when:
@@ -10,34 +10,18 @@ read_when:
 
 ## Config hot reload
 
-The Gateway watches `~/.openclaw/openclaw.json` and applies changes automatically - no manual restart needed for most settings.
+The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and automatically applies valid changes.
 
-Direct file edits are treated as untrusted until they validate. The watcher waits
-for editor temp-write/rename churn to settle, reads the final file, and rejects
-invalid external edits without rewriting `openclaw.json`. OpenClaw-owned config
-writes use the same schema gate before writing (see [Strict validation](/gateway/configuration#strict-validation)
-for the clobber/rollback rules that apply to every write).
-
-If you see `config reload skipped (invalid config)` or startup reports `Invalid
-config`, inspect the config, run `openclaw config validate`, then run `openclaw
-doctor --fix` for repair. See [Gateway troubleshooting](/gateway/troubleshooting#gateway-rejected-invalid-config)
-for the checklist.
-
-A live change that selects a workspace with retired setup state is also rejected,
-with an `openclaw doctor --fix` hint. The Gateway keeps its last-good runtime.
-Gateway-managed writes, including `config.set`, reject the candidate before
-persistence; hand edits and writes from a separate CLI process can remain on disk
-even though the watcher refuses to activate them. Stop the Gateway and, if the
-write was rejected before persistence, save the intended workspace path while
-it is stopped. Then run [`openclaw doctor --fix`](/cli/doctor) and restart.
-Reload never migrates workspace state.
+- An invalid edit is skipped. The running config stays in use.
+- Running work finishes with the config it started with. The next turn uses the new config.
+- Deleting an agent ends its running work right away. Reducing someone's access here does not; [lowering their role](/concepts/multi-user#lowering-someones-role) does.
 
 ### Reload modes
 
-| Mode                   | Behavior                                                                                      |
-| ---------------------- | --------------------------------------------------------------------------------------------- |
-| **`hybrid`** (default) | Applies hot-reloadable settings. Automatically restarts when required.                        |
-| **`off`**              | Keeps watching and validating config. Runtime changes take effect on the next manual restart. |
+| Mode                   | Behavior                                                                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **`hybrid`** (default) | Applies hot-reloadable settings. Automatically restarts when required.                                                           |
+| **`off`**              | Validates config but waits for a manual restart to apply it. Plugin install, update, enable, disable, and uninstall still apply. |
 
 ```json5
 {
@@ -47,198 +31,116 @@ Reload never migrates workspace state.
 }
 ```
 
-The earlier `hot` and `restart` modes are retired; [`openclaw doctor --fix`](/cli/doctor) maps both to `hybrid`. Reload debounce is no longer configurable and runs behind a built-in default.
+[`openclaw doctor --fix`](/cli/doctor) maps the retired `hot` and `restart` modes to `hybrid`.
+
+### When a change does not apply
+
+| What you see                                                                                                               | What to do                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config reload skipped (invalid config)` or `Invalid config`                                                               | Run `openclaw config validate`, then `openclaw doctor --fix`. See [Gateway troubleshooting](/gateway/troubleshooting#gateway-rejected-invalid-config).                                             |
+| A config, `agents.create`, `agents.update`, or `agents.delete` request returns `UNAVAILABLE`                               | The change was saved but could not be applied, including when reload is `off`. Run `config.get` before retrying. If a file edit left the config missing or invalid, repair the file, then reapply. |
+| A waiting write reports `superseded`                                                                                       | A file edit overwrote its values. Run `config.get` before reapplying.                                                                                                                              |
+| `config.get` reports an `appliedConfigHash` that differs from the saved revision, or the Control UI shows unapplied config | A reload is waiting for running plugin work and retries when it finishes. Run `openclaw plugins reload <id> --wait` to watch it, or restart the Gateway to apply everything.                       |
+| A restart failed to start                                                                                                  | It stays pending without an automatic retry. Correct the logged problem, then reapply the config or restart manually.                                                                              |
+| The new workspace is rejected with an `openclaw doctor --fix` hint                                                         | It has retired setup state. Stop the Gateway, save the intended workspace path if the write was rejected, run [`openclaw doctor --fix`](/cli/doctor), and restart.                                 |
+| A warning names a plugin service that did not stop                                                                         | The Gateway keeps serving. Once cleanup settles, run `openclaw plugins reload <id>`.                                                                                                               |
+| [`/ready`](/gateway/health#http-probes) reports `plugin-reload`                                                            | Plugin recovery failed. Retry `openclaw plugins reload <id>` when outstanding work settles, or restart the Gateway.                                                                                |
+| Messages were dead-lettered during a failed reload                                                                         | Resubmit them through [Channels](/cli/channels#inbound-dead-letters).                                                                                                                              |
 
 ### What hot-applies vs what needs a restart
 
-Reload planning classifies each changed path as one of three outcomes:
+Changes to `timeouts` require a Gateway restart.
 
-- **Gateway restart (`restart`)**: restart the Gateway process.
-- **Hot reload (`hot`)**: apply the change while keeping the Gateway process
-  running. This can include restarting the owning subsystem, such as a channel,
-  cron, or heartbeat.
-- **No reload action (`none`)**: update the runtime config snapshot without
-  scheduling a reload action for that path. Consumers that read the current
-  config can observe the new value on a later read.
+In `hybrid` mode, the Gateway restarts itself when one of these settings changes:
 
-In `hybrid` mode, Gateway restarts happen automatically when required. The longest
-matching config prefix determines the outcome. Rules supplied by a plugin apply
-only while that plugin is loaded; a path that matches no rule defaults to a
-Gateway restart.
+| Category            | Settings that restart the Gateway                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gateway server      | `gateway.*` settings not listed below, such as port, bind, auth mode, Tailscale, TLS, and `gateway.portals`                                                             |
+| Environment         | `env.shellEnv`, `OPENCLAW_*`, `OTEL_*`, `TELNYX_*`, `PLIVO_*`, `NGROK_*`, `TWILIO_*`, and process variables such as `HOME` and `XDG_CONFIG_HOME`                        |
+| Channel credentials | Credentials in `env.vars.*` or `env.<KEY>` for a channel that is not loaded. A loaded channel restarts by itself.                                                       |
+| Other               | `secrets.egressProxy`, `tools.gatewayPolicy`, `database`, MCP Apps listener settings, `discovery` and `browser` settings not listed below, and any key not listed below |
 
-By default, changing `agents.defaults.mediaMaxMb` restarts channel runtimes so their inherited
-attachment limits take effect together. Automatic reloads preserve manually
-stopped accounts; use an explicit channel start to resume those accounts.
+These settings apply without a Gateway restart:
 
-Model runtime selection keeps your authored settings separate from catalog defaults.
-Hot reload and secrets reload preserve that distinction: catalog compatibility
-metadata does not become a custom request override that switches a native runtime
-back to OpenClaw.
+| Category            | Settings that apply live                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Channels            | `channels.*`, `web` (WhatsApp), `commands`, `accessGroups`. Some settings restart that channel.                                                                                                                                                                                                                                                                                                   |
+| Agents and models   | `agents`, `models`, `auth.order`, `auth.profiles`, `broadcast`, `bindings`, `identity`, `acp`, `worktreeRoot`, `worktreeMaxCount`, `worktreeAcceleration`                                                                                                                                                                                                                                         |
+| Environment         | Other `env.vars.*` and `env.<KEY>` settings                                                                                                                                                                                                                                                                                                                                                       |
+| Automation          | `hooks`, `cron`                                                                                                                                                                                                                                                                                                                                                                                   |
+| Sessions and tools  | `session`, `messages`, `tools` (except `tools.gatewayPolicy`), `skills`, `mcp` (except Apps listener settings), `audio`, `talk`, `tts`, `memory.citations`, `memory.search`, `attachments.ttlHours`, `transcripts.enabled`, `transcripts.autoStart`                                                                                                                                               |
+| Plugins             | `plugins.entries.*`, `plugins.allow`, `plugins.deny`, `plugins.enabled`, `plugins.slots`, `plugins.load`, `plugins.installs`                                                                                                                                                                                                                                                                      |
+| Secrets, approvals  | `secrets` (except `secrets.egressProxy`), `approvals.exec`, `approvals.plugin`, `security.installPolicy`, `security.audit.suppressions`                                                                                                                                                                                                                                                           |
+| UI and logs         | `ui`, `surfaces`, `logging`, `diagnostics.enabled`, `diagnostics.flags`, `diagnostics.cacheTrace.enabled`, `diagnostics.otel` when its plugin is loaded                                                                                                                                                                                                                                           |
+| Updates             | `update.checkOnStart`, `update.channel`, `update.auto.enabled`, `update.auto.schedule`, `telemetry.enabled`, `telemetry.consentedAt`                                                                                                                                                                                                                                                              |
+| Gateway access      | `gateway.roles`, `gateway.trustedProxies`, `gateway.allowRealIpFallback`, `gateway.auth.allowTailscale`, `gateway.auth.identityScopes`, `gateway.auth.trustedProxy`, `gateway.auth.rateLimit`, `gateway.auth.token` and `gateway.auth.password` when the auth mode stays the same                                                                                                                 |
+| Gateway features    | `gateway.http.endpoints`, `gateway.http.securityHeaders.strictTransportSecurity`, `gateway.tools`, `gateway.uploads`, `gateway.sessionControl`, `gateway.cliAgents`, `gateway.openclawId`, `gateway.push.apns.relay`, `gateway.terminal`, `gateway.reload`, `gateway.remote`, `gateway.publicOrigin`, `mcp.apps.sandboxOrigin`, and some [`gateway.controlUi` settings](#control-ui-and-terminal) |
+| Nodes and discovery | `gateway.nodes.browser`, `gateway.nodes.pairing`, `gateway.nodes.commands`, `gateway.nodes.ssh`, `gateway.nodes.pluginTools.enabled`, `gateway.nodes.allowSkills`, `discovery.mdns.mode`                                                                                                                                                                                                          |
+| Browser             | `browser.enabled`, `browser.evaluateEnabled`, `browser.ssrfPolicy`, `browser.extensionRelay.allowLegacyAuth`, `browser.profiles`, `browser.defaultProfile`, `browser.headless`, `browser.executablePath`, `browser.attachOnly`, `browser.cdpUrl`, `browser.noSandbox`, `browser.extraArgs`, `browser.snapshotDefaults`, `browser.tabCleanup`, `browser.allowSystemProfileImport`                  |
+| Desktop and workers | `desktop.host`, `cloudWorkers`                                                                                                                                                                                                                                                                                                                                                                    |
 
-| Category                  | Fields                                                                                                                                                                                                                                                             | Gateway restart needed?                |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
-| Channels                  | `channels.*`, `web` (WhatsApp)                                                                                                                                                                                                                                     | Depends on setting and loaded plugin   |
-| Agent & models            | `agents`, `models`, `auth.order`, `auth.profiles`, `broadcast`, `worktreeRoot`, `cloudWorkers.projectProfiles`                                                                                                                                                     | No                                     |
-| Automation                | `hooks`, `cron`, `agents.defaults.heartbeat`                                                                                                                                                                                                                       | No (reloads the owning subsystem)      |
-| Sessions & messages       | `session`, `messages`                                                                                                                                                                                                                                              | No                                     |
-| Tools & media             | `tools`, `skills`, `mcp` except Apps listener settings, `audio`, `talk`, `tts`, `memory.citations`, `attachments.ttlHours`                                                                                                                                         | No                                     |
-| Plugin config             | `plugins.entries.*`, `plugins.allow`, `plugins.deny`, `plugins.enabled`                                                                                                                                                                                            | No (reloads plugin runtime)            |
-| UI & misc                 | `ui`, `logging`, `identity`, `bindings`, `surfaces`                                                                                                                                                                                                                | No                                     |
-| Approval & install policy | `approvals.exec`, `approvals.plugin`, `security.installPolicy`, `security.audit.suppressions`                                                                                                                                                                      | No (subsequent operations)             |
-| Diagnostics & ACP         | `diagnostics.flags`, `diagnostics.cacheTrace.enabled`, `acp.stream`, `acp.runtime.installCommand`                                                                                                                                                                  | No (subsequent operations)             |
-| Updates & telemetry       | `update.checkOnStart`, `update.channel`, `update.auto.enabled`, `telemetry.enabled`, `telemetry.consentedAt`                                                                                                                                                       | No (next check)                        |
-| Hosted URLs               | `gateway.publicOrigin`, `mcp.apps.sandboxOrigin`                                                                                                                                                                                                                   | No (new URLs and hosted apps)          |
-| Gateway HTTP APIs         | `gateway.http.endpoints`, `gateway.http.securityHeaders.strictTransportSecurity`                                                                                                                                                                                   | No (next request)                      |
-| Gateway tools & nodes     | `gateway.tools`, `gateway.nodes.browser`, `gateway.nodes.pairing`, `gateway.nodes.commands`, `gateway.nodes.pluginTools.enabled`, `gateway.nodes.allowSkills`                                                                                                      | No                                     |
-| Gateway client features   | `gateway.cliAgents`, selected `gateway.controlUi` settings below                                                                                                                                                                                                   | No                                     |
-| Gateway push              | `gateway.push.apns.relay`                                                                                                                                                                                                                                          | No (next push)                         |
-| Gateway terminal          | `gateway.terminal`                                                                                                                                                                                                                                                 | No                                     |
-| Gateway credentials       | `gateway.auth.token`, `gateway.auth.password`, with the same effective auth mode                                                                                                                                                                                   | No (old shared-auth clients reconnect) |
-| Gateway auth limits       | `gateway.auth.rateLimit`                                                                                                                                                                                                                                           | No (retains limiter state)             |
-| Discovery visibility      | `discovery.mdns.mode`                                                                                                                                                                                                                                              | No (replaces discovery advertisements) |
-| Browser defaults          | `browser.profiles`, `browser.defaultProfile`, `browser.headless`, `browser.executablePath`, `browser.attachOnly`, `browser.cdpUrl`, `browser.noSandbox`, `browser.extraArgs`, `browser.snapshotDefaults`, `browser.tabCleanup`, `browser.allowSystemProfileImport` | No                                     |
-| Browser control policy    | `browser.enabled`, `browser.evaluateEnabled`, `browser.ssrfPolicy`                                                                                                                                                                                                 | No (replaces Browser control service)  |
-| Gateway server            | Other `gateway.*` settings (port, bind, auth mode, roles, tailscale, TLS)                                                                                                                                                                                          | **Yes**                                |
-| Infrastructure            | Other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`, `plugins.load`, `plugins.installs`                                                                                                                                    | **Yes**                                |
+An explicit `--port` or `OPENCLAW_GATEWAY_PORT` takes precedence over a changed `gateway.port`.
 
-Channel plugins declare which settings restart their channel
-(`reload.configPrefixes`) and which need no reload action (`reload.noopPrefixes`).
-For example, with WhatsApp loaded, `channels.whatsapp.enabled` restarts the
-WhatsApp channel, while `channels.whatsapp.replyToMode` matches its broader
-no-action prefix.
+In a `config.patch` or `config.apply` response, `sentinel.payload.stats.requiresRestart: true` means a restart is needed, not complete. In `hybrid` mode the Gateway restarts by itself, so do not restart it again. Reconnect and check that `hello-ok.server.bootId` changed.
 
-Changes to `channels.defaults`, `channels.modelByChannel`, `commands`,
-`accessGroups`, `tts`, `surfaces`, `acp.stream`, and `diagnostics.flags` refresh
-loaded channel runtimes that capture those policies. Manually stopped accounts
-stay stopped, and the Gateway keeps running.
+### Channels and messages
 
-[Inbound debounce settings](/concepts/messages#inbound-debouncing) apply at the
-next inbound admission without reconnecting supported channels.
-`messages.ackReactionScope` applies to subsequent turns without reconnecting
-Discord, Matrix, Signal, Slack, Telegram, or WhatsApp. Other channel plugins
-refresh unless they declare that they read the policy live. Per-channel and
-per-account overrides still take precedence; admitted turns retain their policy.
+- [Inbound debounce settings](/concepts/messages#inbound-debouncing) apply to the next inbound message.
+- Manually stopped accounts stay stopped until you start them.
+- For channels that support account-scoped reloads, removing a named account stops only that account and clears its runtime state without waiting for unrelated Gateway requests; sibling accounts stay connected. Changes to shared settings or `accounts.default` still reload the whole channel.
+- While a channel or plugin reloads, its webhook routes return `503` with `Retry-After: 1`. Senders must retry.
 
-`diagnostics.enabled` updates diagnostic dispatch and heartbeat ownership live.
-With `diagnostics-otel` loaded, `diagnostics.otel` restarts only its exporter service,
-flushing the old generation before starting the new one. Externally preloaded
-OpenTelemetry providers retain their transport and shutdown ownership.
+### Models, agents, and sessions
 
-Operation settings apply at their next use; they do not restart in-flight runs
-or recreate provisioned workers. Approval expiry changes affect newly issued
-grants. Attachment retention changes apply on the next cleanup sweep, including
-files already older than the new limit.
+- `agents.defaults.models`, agent model selection and fallbacks, and `models.providers` apply to the next turn.
+- Changing `agents.defaults.workspace` applies to new runs. An agent's own `workspace` takes precedence.
+- Changing `session.store` does not migrate conversations. Queued notifications for the old store are dropped.
 
-Update and telemetry settings apply at the next scheduled check. A pending
-automatic-update countdown rechecks enablement and channel selection before
-starting; an update already applying keeps its admitted target. Changing these
-settings does not force an update. Telemetry consent is read again before the
-next update-check request.
+### Plugins
 
-Internal-hook changes prepare a complete replacement before publishing it. A
-load failure keeps the previous handlers; events already running finish with
-their original handlers. Workspace changes reload directory hooks from the
-newly selected workspace. Reload does not replay `gateway:startup`.
+- Edits under `plugins.entries.<id>` reload that plugin. Some plugins need a Gateway restart instead.
+- Install, update, enable, disable, and uninstall apply without a Gateway restart, even when reload is `off`.
+- Source or manifest edits need `openclaw plugins reload <id>`. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+- Waiting requests continue after a reload. Do not resend them. If the reload fails, the Gateway goes back to the previous version.
+- If a hook change fails to load, the previous handlers stay active.
 
-Under `gateway.controlUi`, the `enabled`, `environment`, `github`,
-`sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, and
-`automaticallyFetchFavicons` settings hot-apply. Reload open Control UI pages to
-pick up the environment label, CLI agent picker, embed preferences, and favicon
-display preference; the Gateway process keeps running. `allowedOrigins` and
-`dangerouslyAllowHostHeaderOriginFallback` also hot-apply: pending handshakes
-recheck the new policy, and browser connections it no longer allows close.
-Disabling the Control UI stops serving dashboard pages and assets and cancels
-pending asset preparation. Existing Gateway connections and agent runs continue.
-Re-enabling prepares missing dashboard assets in the background; requests return
-`503` until they are ready. Control UI serving paths still require a Gateway restart.
+### Control UI and terminal
 
-Node command policy updates connected nodes immediately. Disabling node-published
-tools or skills withdraws them; re-enabling restores the last publication within
-the node's existing pairing approval. Reload never grants an unapproved command.
-Revoking a command cancels its active invocations and rejects later input and
-results. Revoking desktop streaming also closes its observer transports. Browser
-node routing applies to subsequent operations. Node pairing policy
-(`gateway.nodes.pairing`) also hot-applies: pending automatic approvals recheck
-the current policy before granting access, including after SSH probes. Existing
-paired devices remain paired. Terminal shell changes apply to newly opened
-terminals; active terminals keep their original shell. Detached-session timeout
-changes recalculate deadlines from each terminal's original disconnect time.
-Already-expired sessions close immediately; attached terminals keep running.
-Terminal enablement also hot-applies. Disabling terminals closes attached,
-detached, and conversation-owned sessions and cancels pending opens. Re-enabling
-allows fresh sessions; closed sessions do not return. Reload open Control UI
-pages to pick up the terminal's content security policy.
-An unrelated deferred restart does not delay a committed terminal enable or shell
-change. A pending restart can still keep earlier terminal or sandbox restrictions
-in force until that restart completes or its rejected changes are reverted.
+- These `gateway.controlUi` settings apply live: `enabled`, `environment`, `communityInvite`, `newSessionModelDefaults`, `github`, `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`, `experimental.templates`, `experimental.chatBubbles`, `experimental.audioRecordings`, `experimental.composerPredictions`, `automaticallyFetchFavicons`, `allowedOrigins`, and `dangerouslyAllowHostHeaderOriginFallback`. Serving paths still need a restart.
+- Reload open pages to pick up display settings, or to clear JavaScript from a disabled custom plugin.
+- Browser connections from an origin you remove are closed. Their accepted runs and delegated work continue.
+- Disabling the Control UI stops serving its pages; Gateway connections and runs continue.
+- Disabling terminals closes all sessions. A new shell applies to new terminals only.
 
-Browser default-profile changes apply on the next request. Launch-setting
-changes replace affected managed browser processes when next used; externally
-attached browsers stay running. Browser enablement, evaluation, and SSRF policy
-changes replace only the Browser control service: pending operations cancel and
-owned Chrome processes close before the new policy applies. Attached and remote
-browser processes stay open while OpenClaw disconnects its control sessions.
-When enabled, Browser control starts again on demand; managed tabs from the
-retired process are not kept. Extension relay settings still require a Gateway
-restart. Snapshot defaults apply to the next snapshot, and tab-cleanup settings
-apply on the next sweep.
+### Browser, desktop, and cloud workers
 
-Authentication rate-limit changes retain recorded failures, earned lockout
-deadlines, and pending loopback delays. New limits and loopback exemptions apply
-to subsequent attempts; tightening the attempt limit can lock a client based on
-its retained failures. Removing `gateway.auth.rateLimit` restores the defaults.
-Browser-origin and node-reapproval budgets remain nonexempt.
+- The browser default profile applies to the next request. New launch settings restart managed browsers at their next use. Browsers you attached yourself stay running.
+- Changing browser enablement, evaluation, or SSRF policy cancels pending operations and closes browsers that OpenClaw started. Their managed tabs are not kept.
+- Disabling a desktop source closes its views. Existing VNC services and cloud workers keep running.
+- Cloud worker profile changes, including `settings.desktop`, apply to newly provisioned workers.
 
-Discovery mode changes replace the current advertisements without interrupting
-Gateway connections. Switching from `full` to `minimal` removes extra TXT hints
-from LAN advertisements and any configured wide-area DNS-SD zone. `off` stops
-LAN advertisements while configured wide-area discovery remains enabled. The
-Bonjour plugin must already be enabled, and environment overrides still apply.
+### Gateway access and credentials
 
-The Gateway accepts its configured secret whether the client sends it as a token or a password; `gateway.auth.mode` still decides which config value is the secret.
+- After a role, proxy, identity scope, or Tailscale change, clients may have to reconnect. Their running work continues.
+- Narrowing a role or identity grant disconnects the affected people and applies from their next message or run. Removing an identity from the proxy allowlist or disabling its sign-in method does the same.
+- Rotating `gateway.auth.token` or `gateway.auth.password` applies live only when the auth mode stays the same. For SecretRef credentials, set `gateway.auth.mode` explicitly. Clients that used the old secret must reconnect, but their running work continues. If the secret leaked, [stop running work](/gateway/security/network-exposure#stop-running-work) you don't recognize. Browser device tokens created with the old secret are revoked. Independently paired devices stay connected.
+- Rate-limit changes keep recorded failures, so a lower limit can lock a client out at once. Removing `gateway.auth.rateLimit` restores the defaults.
+- Replaced TLS certificate files are picked up without a restart. Changed TLS settings and paths need one. See [Gateway TLS](/gateway/config-gateway#gateway-tls).
 
-Local onboarding generates a Gateway secret by default (`gateway.auth.mode: "token"`)
-without asking you to choose an auth mechanism. Existing password-mode configs
-are preserved. To choose your own password explicitly, use
-`openclaw onboard --gateway-password <value>` or `--gateway-auth password`.
-Remote onboarding asks for one Gateway secret and stores it as `gateway.remote.token`.
-See [Onboard](/cli/onboard) for storage choices and connecting without a shared secret.
+### Nodes and discovery
 
-Token and password rotation hot-applies only when the effective auth mode stays
-the same. Existing clients using the old shared credential must reconnect with
-the new credential; independently paired device-token clients remain connected.
-Browser device tokens derived from the old shared credential are revoked too.
-For SecretRef credentials, set `gateway.auth.mode` explicitly to make rotation
-eligible for hot reload. Auth-mode changes still restart the Gateway.
+- Node command policy applies immediately. Revoking a command cancels its running calls, and revoking desktop streaming closes its viewers.
+- Changes to `gateway.nodes.pairing` also apply to pending automatic approvals. Paired devices remain paired.
+- Changing `discovery.mdns.mode` to `off` stops LAN advertisements but keeps configured wide-area discovery. The Bonjour plugin must already be enabled.
 
-<Note>
-Changing `gateway.reload` or `gateway.remote` also does **not** trigger a restart.
-</Note>
+### Diagnostics, updates, and other settings
 
-Canvas enablement uses plugin hot reload. Current-protocol nodes whose hosted
-capabilities change reconnect to receive fresh capability URLs; other current-protocol
-nodes and operator connections stay open. Legacy nodes reconnect when hosted surface
-descriptors change so their protocol limits are recalculated. Pending node handshakes
-also recheck those capabilities before admission.
-
-Plugin hot reload uses the package metadata discovered at Gateway startup.
-Enablement, plugin config, and account changes do not rescan plugin files.
-Install, update, uninstall, and explicit plugin metadata refresh require a
-Gateway restart; `hybrid` schedules that restart, while `off` leaves it to you.
-Changing an agent's workspace also does not discover plugins in the new
-directory until restart. See [Plugin metadata snapshots](/plugins/architecture#plugin-metadata-snapshot-and-lookup-table).
-
-During channel or plugin hot reload, Gateway-hosted channel webhook routes return
-`503` with `Retry-After: 1` until replacement ingress registers. Senders must honor
-retry responses; this does not acknowledge delivery. Disabled or removed accounts,
-manual stops, and cancelled replacement lifetimes release those temporary routes.
-When replacement ingress reports ready, old paths it did not reclaim are removed.
+- `diagnostics.otel` restarts only the exporter when the `diagnostics-otel` plugin is loaded.
+- Audit settings (`logging.audit.enabled`, `messages`, and `executionIdentity`) apply to later events.
+- Update and telemetry settings apply at the next scheduled check.
+- Attachment retention applies at the next cleanup, including to files already older than the new limit.
+- Disabling meeting transcripts stops capture without ending the meetings.
 
 ### Reload planning
 
-When you edit a source file that is referenced through `$include`, OpenClaw plans
-the reload from the source-authored layout, not the flattened in-memory view.
-That keeps hot-reload decisions (hot-apply vs restart) predictable even when a
-single top-level section lives in its own included file such as
-`plugins: { $include: "./plugins.json5" }`. Reload planning fails closed if the
-source layout is ambiguous.
+Edits to `$include` files follow the same rules as edits to `openclaw.json`. Where OpenClaw polls for file changes, `CHOKIDAR_INTERVAL` sets the interval.

@@ -1,20 +1,20 @@
-import fs from "node:fs/promises";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClient } from "openclaw/plugin-sdk/gateway-runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../../../src/infra/kysely-sync.js";
-import {
-  NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
-  NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
-} from "../../../../src/infra/node-commands.js";
+import { NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND } from "../../../../src/infra/node-commands.js";
 import { withOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db-readonly.js";
 import type { DB as StateDatabase } from "../../../../src/state/openclaw-state-db.generated.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
-import { PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
+import { BASELINE_REPLY, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
 import { startPairedNodeWorkerLifecycleProvider } from "./paired-node-worker-lifecycle-provider.js";
 import {
   bundleInstallFrames,
@@ -22,6 +22,7 @@ import {
   connectWireClient,
   createPairedNodeWorkerHost,
   createPublishedWireWorkspace,
+  createWireWorkspaceSettlementWaiter,
   startPairedNodeWorkerGateway,
   type PairedNodeWorkerHost,
   type PublishedWireWorkspace,
@@ -32,8 +33,6 @@ import {
 
 const TEST_TIMEOUT_MS = PROOF_TIMEOUT_MS + 180_000;
 const SESSION_PREFIX = "agent:qa:paired-node-worker-lifecycle";
-const HOLD_A = "WIRE-HOLD-A";
-const HOLD_B = "WIRE-HOLD-B";
 
 type TurnResult = { runId?: string; status?: string; summary?: string };
 type Placement = {
@@ -47,52 +46,47 @@ type Placement = {
 type EnvironmentRead = {
   id: string;
   type: string;
-  workerBundle?: WireNodeRead["workerBundle"];
   worker?: { state?: string; attachedSessionIds?: string[]; tunnelStatus?: string };
 };
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-async function createSession(params: {
-  operator: GatewayClient;
-  published: PublishedWireWorkspace;
-  suffix: string;
-}): Promise<string> {
-  const key = `${SESSION_PREFIX}:${params.suffix}`;
-  await params.operator.request("sessions.create", {
+async function createSession(
+  operator: GatewayClient,
+  published: PublishedWireWorkspace,
+  suffix: string,
+): Promise<string> {
+  const key = `${SESSION_PREFIX}:${suffix}`;
+  await operator.request("sessions.create", {
     key,
     agentId: "qa",
     worktree: true,
-    worktreeName: `paired-node-${params.suffix}`,
+    worktreeName: `paired-node-${suffix}`,
     worktreeBaseRef: "main",
-    cwd: params.published.source,
+    cwd: published.source,
   });
   return key;
 }
 
-async function dispatchNodeSession(params: {
-  gateway: WireGateway;
-  key: string;
-  nodeId: string;
-}): Promise<Placement> {
-  const result = (await params.gateway.call(
+async function dispatchNodeSession(
+  gateway: WireGateway,
+  key: string,
+  nodeId: string,
+): Promise<Placement> {
+  const result = (await gateway.call(
     "sessions.dispatch",
-    { key: params.key, deviceId: params.nodeId },
+    { key, deviceId: nodeId },
     { timeoutMs: PROOF_TIMEOUT_MS },
   )) as { placement?: Placement };
   expect(result.placement).toMatchObject({ state: "active" });
   return result.placement!;
 }
 
-async function startTurn(params: {
-  operator: GatewayClient;
-  key: string;
-  marker: string;
-}): Promise<string> {
-  const runId = `${params.marker.toLowerCase()}-${Date.now()}`;
-  const started = await params.operator.request<TurnResult>("chat.send", {
-    sessionKey: params.key,
-    message: `Reply exactly: ${params.marker}`,
+async function startTurn(operator: GatewayClient, key: string, marker: string): Promise<string> {
+  const runId = `${marker.toLowerCase()}-${Date.now()}`;
+  const started = await operator.request<TurnResult>("chat.send", {
+    sessionKey: key,
+    message: `Reply exactly: ${marker}`,
     deliver: false,
     idempotencyKey: runId,
   });
@@ -108,26 +102,33 @@ async function waitForTurn(operator: GatewayClient, runId: string): Promise<Turn
   );
 }
 
-async function expectSuccessfulTurn(params: {
-  operator: GatewayClient;
-  key: string;
-  marker: string;
-}): Promise<void> {
-  const runId = await startTurn(params);
-  await expect(waitForTurn(params.operator, runId)).resolves.toMatchObject({ status: "ok" });
+function hasMessage(messages: unknown[] | undefined, role: string, marker: string) {
+  return (
+    messages?.some(
+      (message) =>
+        (message as { role?: unknown }).role === role && wireMessageText(message).includes(marker),
+    ) ?? false
+  );
+}
+
+async function expectSuccessfulTurn(
+  operator: GatewayClient,
+  key: string,
+  marker: string,
+): Promise<void> {
+  const runId = await startTurn(operator, key, marker);
+  const completed = await waitForTurn(operator, runId);
+  expect(
+    completed,
+    `turn ${marker}: ${redactSensitiveText(JSON.stringify(completed)).slice(0, 8_000)}`,
+  ).toMatchObject({ status: "ok" });
   await vi.waitFor(
     async () => {
-      const history = await params.operator.request<{ messages?: unknown[] }>("chat.history", {
-        sessionKey: params.key,
+      const history = await operator.request<{ messages?: unknown[] }>("chat.history", {
+        sessionKey: key,
         limit: 100,
       });
-      expect(
-        history.messages?.some(
-          (message) =>
-            (message as { role?: unknown }).role === "assistant" &&
-            wireMessageText(message).includes(params.marker),
-        ),
-      ).toBe(true);
+      expect(hasMessage(history.messages, "assistant", marker)).toBe(true);
     },
     { timeout: 30_000, interval: 100 },
   );
@@ -140,12 +141,45 @@ async function describePlacement(gateway: WireGateway, key: string): Promise<Pla
   return described.session?.placement ?? {};
 }
 
+function readPlacementOwner(gateway: WireGateway, key: string) {
+  return withOpenClawStateDatabaseReadOnly(
+    ({ db }) =>
+      executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StateDatabase>(db)
+          .selectFrom("worker_session_placements as placement")
+          .leftJoin(
+            "worker_workspace_pending_results as pending",
+            "pending.session_id",
+            "placement.session_id",
+          )
+          .select([
+            "placement.state",
+            "placement.turn_claim_owner",
+            "placement.turn_claim_id",
+            "placement.turn_claim_run_id",
+            "pending.claim_id as pending_claim_id",
+            "pending.run_id as pending_run_id",
+          ])
+          .where("placement.session_key", "=", key),
+      ),
+    { env: gateway.runtimeEnv },
+  );
+}
+
 async function readNode(
   operator: GatewayClient,
   nodeId: string,
 ): Promise<WireNodeRead | undefined> {
   const result = await operator.request<{ nodes?: WireNodeRead[] }>("node.list", {});
   return result.nodes?.find((node) => node.nodeId === nodeId);
+}
+
+async function waitForNodeDisconnected(operator: GatewayClient, nodeId: string): Promise<void> {
+  await vi.waitFor(
+    async () => expect(await readNode(operator, nodeId)).toMatchObject({ connected: false }),
+    { timeout: 30_000, interval: 100 },
+  );
 }
 
 async function readEnvironments(operator: GatewayClient): Promise<EnvironmentRead[]> {
@@ -156,78 +190,185 @@ async function readEnvironments(operator: GatewayClient): Promise<EnvironmentRea
   return result.environments ?? [];
 }
 
-async function expectPublicBundleStatus(params: {
-  operator: GatewayClient;
-  nodeId: string;
-  status: "installed" | "missing";
-}): Promise<void> {
-  await vi.waitFor(
-    async () => {
-      const node = await readNode(params.operator, params.nodeId);
-      const environment = (await readEnvironments(params.operator)).find(
-        (entry) => entry.id === `node:${params.nodeId}`,
-      );
-      expect(node?.workerBundle?.status).toBe(params.status);
-      expect(environment?.workerBundle?.status).toBe(params.status);
-      for (const projection of [node?.workerBundle, environment?.workerBundle]) {
-        expect(Object.keys(projection ?? {}).toSorted()).toEqual(
-          params.status === "installed" ? ["status", "version"] : ["status"],
-        );
-        expect(projection).not.toHaveProperty("bundleHash");
-        expect(projection).not.toHaveProperty("path");
-      }
-    },
-    { timeout: 30_000, interval: 100 },
-  );
-}
-
 describe("paired node worker lifecycle wire", () => {
+  const gatewayOwner = createQaGatewayChild();
+  const settlement = createWireWorkspaceSettlementWaiter();
+  let provider: Awaited<ReturnType<typeof startPairedNodeWorkerLifecycleProvider>>;
+  let gateway: WireGateway;
+  let operator: GatewayClient;
+
+  beforeAll(async () => {
+    provider = await startPairedNodeWorkerLifecycleProvider([]);
+    gateway = await startPairedNodeWorkerGateway({
+      owner: gatewayOwner,
+      providerBaseUrl: provider.baseUrl,
+      useRepoCli: false,
+    });
+    operator = await connectWireClient({
+      gateway,
+      role: "operator",
+      identity: null,
+      onEvent: settlement.onEvent,
+    });
+    await operator.request("sessions.subscribe", {});
+  });
+
+  afterAll(async () => {
+    provider?.releaseAll();
+    const cleanup = await Promise.allSettled([
+      operator?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
+      stopQaGatewayFixture(gatewayOwner),
+      provider?.stop() ?? Promise.resolve(),
+    ]);
+    const failures = cleanup.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length) {
+      throw new AggregateError(failures, "paired node lifecycle Gateway cleanup failed");
+    }
+  });
+
   it(
-    "keeps local control usable across bundle loss, disconnect, capacity, and role removal",
+    "runs Gateway-owned turns on a node without the worker environment session across reconnect",
     { timeout: TEST_TIMEOUT_MS },
-    async () => {
+    async (context) => {
+      let published: PublishedWireWorkspace | undefined;
+      let caseOperator: GatewayClient | undefined;
+      let modernNode: PairedNodeWorkerHost | undefined;
+      let legacyNode: PairedNodeWorkerHost | undefined;
+      await runQaGatewayTestFixture(
+        context,
+        async ({ createTempDir, signal }) => {
+          const root = createTempDir("openclaw-paired-node-worker-legacy-capability-");
+          const caseSettlement = createWireWorkspaceSettlementWaiter();
+          try {
+            published = await createPublishedWireWorkspace(root);
+            caseOperator = await connectWireClient({
+              gateway,
+              role: "operator",
+              identity: null,
+              onEvent: (event) => {
+                if (event.event === "sessions.changed" && isRecord(event.payload)) {
+                  caseSettlement.onEvent({
+                    event: event.event,
+                    payload: { sessionKey: event.payload.sessionKey },
+                  });
+                }
+              },
+            });
+            await caseOperator.request("sessions.subscribe", {});
+            modernNode = await createPairedNodeWorkerHost({
+              gateway,
+              operator: caseOperator,
+              root,
+              label: "capability-modern",
+              bundlePrewarm: true,
+            });
+            legacyNode = await createPairedNodeWorkerHost({
+              gateway,
+              operator: caseOperator,
+              root,
+              label: "capability-legacy",
+              environmentSession: false,
+            });
+            const legacyDeviceId = legacyNode.identity.deviceId;
+            expect(legacyDeviceId).not.toBe(modernNode.identity.deviceId);
+            const attemptId = sha256HexPrefixCore(root, 16);
+            const key = await createSession(
+              caseOperator,
+              published,
+              `legacy-capability-${attemptId}`,
+            );
+            await dispatchNodeSession(gateway, key, legacyDeviceId);
+            const legacyRunId = await startTurn(caseOperator, key, BASELINE_REPLY);
+            await expect(waitForTurn(caseOperator, legacyRunId)).resolves.toMatchObject({
+              status: "ok",
+            });
+            await legacyNode.waitForInvokes();
+            expect(legacyNode.commands).not.toContain(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
+            await expect(gateway.call("sessions.describe", { key })).resolves.toMatchObject({
+              session: { placement: { state: "active" } },
+            });
+
+            await legacyNode.disconnect();
+            await legacyNode.connect({ environmentSession: true });
+            expect(legacyNode.identity.deviceId).toBe(legacyDeviceId);
+            const supportedRunId = await startTurn(caseOperator, key, BASELINE_REPLY);
+            await expect(waitForTurn(caseOperator, supportedRunId)).resolves.toMatchObject({
+              status: "ok",
+            });
+            await legacyNode.waitForInvokes();
+            expect(legacyNode.invokeErrors).toEqual([]);
+            expect(legacyNode.commands).not.toContain(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
+            expect(bundleInstallFrames(legacyNode)).toEqual([]);
+            const history = await caseOperator.request<{ messages?: unknown[] }>("chat.history", {
+              sessionKey: key,
+              limit: 20,
+            });
+            expect(
+              history.messages?.filter(
+                (message) =>
+                  isRecord(message) &&
+                  message.role === "assistant" &&
+                  wireMessageText(message).includes(BASELINE_REPLY),
+              ),
+            ).toHaveLength(2);
+            await caseSettlement.wait(caseOperator, key, signal);
+          } catch (error) {
+            process.stderr.write(
+              `Paired node legacy capability failed; Gateway log tail:\n${redactSensitiveText(gateway.logs().slice(-8_000))}\n`,
+            );
+            throw error;
+          }
+        },
+        async () => {
+          const cleanup = await Promise.allSettled([
+            legacyNode?.stop() ?? Promise.resolve(),
+            modernNode?.stop() ?? Promise.resolve(),
+            caseOperator?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
+            published ? closeWireServer(published.server) : Promise.resolve(),
+          ]);
+          const failures = cleanup.flatMap((result) =>
+            result.status === "rejected" ? [result.reason] : [],
+          );
+          if (failures.length === 1) {
+            throw failures[0];
+          }
+          if (failures.length > 1) {
+            throw new AggregateError(failures, "paired node legacy capability cleanup failed");
+          }
+        },
+      );
+    },
+  );
+  it(
+    "keeps local control usable across disconnect and role removal without sending a build",
+    { timeout: TEST_TIMEOUT_MS },
+    async ({ signal }) => {
       const root = tempDirs.make("openclaw-paired-node-worker-lifecycle-");
-      const provider = await startPairedNodeWorkerLifecycleProvider([HOLD_A, HOLD_B]);
       const published = await createPublishedWireWorkspace(root);
-      const gatewayOwner = createQaGatewayChild();
-      let gateway: WireGateway | undefined;
-      let operator: GatewayClient | undefined;
       let workerNode: PairedNodeWorkerHost | undefined;
       let testFailure: { error: unknown } | undefined;
       let cleanupFailures: unknown[];
       try {
-        gateway = await startPairedNodeWorkerGateway({
-          owner: gatewayOwner,
-          providerBaseUrl: provider.baseUrl,
-        });
-        operator = await connectWireClient({ gateway, role: "operator", identity: null });
         workerNode = await createPairedNodeWorkerHost({
           gateway,
           operator,
           root,
-          capacity: 2,
-          capacityWaitMs: 750,
           bundlePrewarm: true,
           bundleRetention: true,
           bundleStatus: true,
         });
         const nodeId = workerNode.identity.deviceId;
-        const localKey = await createSession({ operator, published, suffix: "local-control" });
-        const retainedKey = await createSession({ operator, published, suffix: "retention" });
-        const retainedPlacement = await dispatchNodeSession({
-          gateway,
-          key: retainedKey,
-          nodeId,
-        });
-        const bundleHash = retainedPlacement.workerBundleHash;
-        expect(bundleHash).toMatch(/^[a-f0-9]{64}$/u);
+        const localKey = await createSession(operator, published, "local-control");
+        const retainedKey = await createSession(operator, published, "retention");
+        const retainedPlacement = await dispatchNodeSession(gateway, retainedKey, nodeId);
+        expect(retainedPlacement.workerBundleHash).toMatch(/^[a-f0-9]{64}$/u);
 
-        // Local and node-placed sessions share the Gateway without sharing failure state.
-        await expectSuccessfulTurn({ operator, key: retainedKey, marker: "WIRE-NODE-BASELINE" });
-        await expectSuccessfulTurn({ operator, key: localKey, marker: "WIRE-LOCAL-BASELINE" });
+        await expectSuccessfulTurn(operator, retainedKey, "WIRE-NODE-BASELINE");
+        await settlement.wait(operator, retainedKey, signal);
+        await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-BASELINE");
 
-        // Stop-and-continue moves reconcile the source before returning local, never pass through
-        // reclaimed, and the same session can dispatch back to its paired node afterward.
         const sourcePlacement = await describePlacement(gateway, retainedKey);
         expect(sourcePlacement).toMatchObject({
           state: "active",
@@ -256,136 +397,36 @@ describe("paired node worker lifecycle wire", () => {
           { timeoutMs: PROOF_TIMEOUT_MS },
         )) as { placement?: Placement };
         expect(movedLocal.placement).toMatchObject({ state: "local" });
-        expect(await describePlacement(gateway, retainedKey)).toMatchObject({ state: "local" });
+        expect(readPlacementOwner(gateway, retainedKey)).toMatchObject({
+          state: "local",
+          turn_claim_owner: null,
+          turn_claim_run_id: null,
+        });
         await workerNode.waitForInvokes();
-        expect(
-          workerNode.frames
-            .filter((frame) => frame.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND)
-            .map((frame) => JSON.parse(frame.paramsJSON!)),
-        ).toContainEqual(
-          expect.objectContaining({
-            environmentId: sourcePlacement.environmentId,
-            ownerEpoch: sourcePlacement.activeOwnerEpoch,
-          }),
-        );
-        await expectSuccessfulTurn({ operator, key: retainedKey, marker: "WIRE-MOVED-LOCAL" });
-        await dispatchNodeSession({ gateway, key: retainedKey, nodeId });
-        await expectSuccessfulTurn({ operator, key: retainedKey, marker: "WIRE-MOVED-BACK" });
+        expect(workerNode.commands).not.toContain(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND);
+        await expectSuccessfulTurn(operator, retainedKey, "WIRE-MOVED-LOCAL");
+        await dispatchNodeSession(gateway, retainedKey, nodeId);
+        await expectSuccessfulTurn(operator, retainedKey, "WIRE-MOVED-BACK");
+        await settlement.wait(operator, retainedKey, signal);
 
-        // Bundle maintenance reports only the public status/version projection and repairs loss.
-        await expectPublicBundleStatus({ operator, nodeId, status: "installed" });
-        const installedBundle = await workerNode.installedBundleDirectory(bundleHash!);
-        const installCountBeforeLoss = bundleInstallFrames(workerNode).length;
-        await fs.rm(installedBundle, { recursive: true, force: true });
+        const offlineKey = await createSession(operator, published, "offline");
+        await dispatchNodeSession(gateway, offlineKey, nodeId);
         await workerNode.disconnect();
-        await workerNode.connect();
-        await expectPublicBundleStatus({ operator, nodeId, status: "missing" });
-        expect(
-          workerNode.commands.filter((command) => command === NODE_WORKER_WORKSPACE_RETAIN_COMMAND)
-            .length,
-        ).toBeGreaterThan(0);
-        await expectSuccessfulTurn({ operator, key: localKey, marker: "WIRE-LOCAL-AFTER-LOSS" });
-
-        const repairedKey = await createSession({ operator, published, suffix: "reinstalled" });
-        await dispatchNodeSession({ gateway, key: repairedKey, nodeId });
-        await vi.waitFor(
-          () => expect(bundleInstallFrames(workerNode!).length).toBe(installCountBeforeLoss + 1),
-          { timeout: 30_000, interval: 100 },
-        );
-        await expectPublicBundleStatus({ operator, nodeId, status: "installed" });
-
-        // An offline runner fails before handoff, leaves the active placement retryable, and
-        // does not terminalize the independent local session.
-        await workerNode.disconnect();
-        // Client socket closure precedes the Gateway's lifecycle-dispatch drain.
-        // Admit the offline turn only after the server has retired this connection.
-        const offlineOperator = operator;
-        await vi.waitFor(
-          async () =>
-            expect(await readNode(offlineOperator, nodeId)).toMatchObject({ connected: false }),
-          { timeout: 30_000, interval: 100 },
-        );
-        const offlineRunId = await startTurn({
-          operator,
-          key: repairedKey,
-          marker: "WIRE-OFFLINE-ATTEMPT",
-        });
+        await waitForNodeDisconnected(operator, nodeId);
+        const offlineRunId = await startTurn(operator, offlineKey, "WIRE-OFFLINE-ATTEMPT");
         const offline = await waitForTurn(operator, offlineRunId);
-        expect(offline.status).not.toBe("ok");
-        expect(`${offline.summary ?? ""} ${JSON.stringify(offline)}`).toMatch(
-          /runner-offline|runner is offline|reconnect/iu,
-        );
-        expect(await describePlacement(gateway, repairedKey)).toMatchObject({ state: "active" });
-        await expectSuccessfulTurn({ operator, key: localKey, marker: "WIRE-LOCAL-AFTER-OFFLINE" });
+        expect(offline).toMatchObject({
+          status: "error",
+          error:
+            "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
+        });
+        expect(await describePlacement(gateway, offlineKey)).toMatchObject({ state: "active" });
+        await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-AFTER-OFFLINE");
         await workerNode.connect();
-        await expectSuccessfulTurn({ operator, key: repairedKey, marker: "WIRE-OFFLINE-RETRY" });
-        await workerNode.waitForWorkersIdle();
-
-        // Two nonterminal real worker children consume both physical slots. The third turn
-        // records a bounded capacity failure at the public RPC/history/placement boundaries.
-        const holdAKey = await createSession({ operator, published, suffix: "capacity-a" });
-        const holdBKey = await createSession({ operator, published, suffix: "capacity-b" });
-        const capacityKey = await createSession({ operator, published, suffix: "capacity-c" });
-        await dispatchNodeSession({ gateway, key: holdAKey, nodeId });
-        await dispatchNodeSession({ gateway, key: holdBKey, nodeId });
-        await dispatchNodeSession({ gateway, key: capacityKey, nodeId });
-        const holdARunId = await startTurn({ operator, key: holdAKey, marker: HOLD_A });
-        const holdBRunId = await startTurn({ operator, key: holdBKey, marker: HOLD_B });
-        await vi.waitFor(
-          () => {
-            expect(provider.hasHeld(HOLD_A)).toBe(true);
-            expect(provider.hasHeld(HOLD_B)).toBe(true);
-          },
-          { timeout: 30_000, interval: 100 },
-        );
-        const capacityRunId = await startTurn({
-          operator,
-          key: capacityKey,
-          marker: "WIRE-CAPACITY-ATTEMPT",
-        });
-        const capacity = await waitForTurn(operator, capacityRunId);
-        expect(capacity.status).not.toBe("ok");
-        expect(`${capacity.summary ?? ""} ${JSON.stringify(capacity)}`).toMatch(/capacity/iu);
-        expect(await describePlacement(gateway, capacityKey)).toMatchObject({ state: "active" });
-        await vi.waitFor(
-          async () => {
-            const history = await operator!.request<{ messages?: unknown[] }>("chat.history", {
-              sessionKey: capacityKey,
-              limit: 100,
-            });
-            const messages = history.messages ?? [];
-            expect(
-              messages.some(
-                (message) =>
-                  (message as { role?: unknown }).role === "user" &&
-                  wireMessageText(message).includes("WIRE-CAPACITY-ATTEMPT"),
-              ),
-            ).toBe(true);
-            expect(
-              messages.some(
-                (message) =>
-                  (message as { role?: unknown }).role === "assistant" &&
-                  wireMessageText(message).includes("WIRE-CAPACITY-ATTEMPT"),
-              ),
-            ).toBe(false);
-          },
-          { timeout: 30_000, interval: 100 },
-        );
-        await expectSuccessfulTurn({ operator, key: localKey, marker: "WIRE-LOCAL-AT-CAPACITY" });
-        provider.release(HOLD_A);
-        await expect(waitForTurn(operator, holdARunId)).resolves.toMatchObject({ status: "ok" });
-        await expectSuccessfulTurn({
-          operator,
-          key: capacityKey,
-          marker: "WIRE-CAPACITY-RETRY",
-        });
-        provider.release(HOLD_B);
-        await expect(waitForTurn(operator, holdBRunId)).resolves.toMatchObject({ status: "ok" });
-
-        // Revocation fences placement before responding but cannot prove remote extinction.
-        // Keep the exact attachment pending cleanup rather than invent a terminal environment.
-        const removalKey = await createSession({ operator, published, suffix: "role-removal" });
-        const removalPlacement = await dispatchNodeSession({ gateway, key: removalKey, nodeId });
+        await expectSuccessfulTurn(operator, offlineKey, "WIRE-OFFLINE-RETRY");
+        await settlement.wait(operator, offlineKey, signal);
+        const removalKey = await createSession(operator, published, "role-removal");
+        const removalPlacement = await dispatchNodeSession(gateway, removalKey, nodeId);
         const removalEnvironment = (await readEnvironments(operator)).find(
           (entry) => entry.id === removalPlacement.environmentId,
         );
@@ -448,7 +489,7 @@ describe("paired node worker lifecycle wire", () => {
         );
         expect(await describePlacement(gateway, removalKey)).toMatchObject({
           state: "failed",
-          recoveryError: expect.stringContaining("not connected"),
+          recoveryError: expect.stringContaining("Worker provider no longer recognizes the lease"),
         });
         await expect(workerNode.publishInventory()).rejects.toBeTruthy();
         await vi.waitFor(
@@ -458,18 +499,19 @@ describe("paired node worker lifecycle wire", () => {
           },
           { timeout: 30_000, interval: 100 },
         );
-        await expectSuccessfulTurn({ operator, key: localKey, marker: "WIRE-LOCAL-AFTER-REMOVAL" });
+        await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-AFTER-REMOVAL");
         await workerNode.waitForInvokes();
         expect(workerNode.invokeErrors).toEqual([]);
+        expect(bundleInstallFrames(workerNode)).toEqual([]);
       } catch (error) {
         testFailure = { error };
+        process.stderr.write(
+          `Paired node worker lifecycle failed; Gateway log tail:\n${redactSensitiveText(gateway?.logs().slice(-8_000) ?? "Gateway did not start")}\n`,
+        );
       } finally {
         provider.releaseAll();
         const cleanup = await Promise.allSettled([
           workerNode?.stop() ?? Promise.resolve(),
-          operator?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
-          stopQaGatewayFixture(gatewayOwner),
-          provider.stop(),
           closeWireServer(published.server),
         ]);
         cleanupFailures = cleanup.flatMap((result) =>

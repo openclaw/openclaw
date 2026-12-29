@@ -1,4 +1,3 @@
-// Shared record helpers for legacy config migration modules.
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 import { isRecord } from "../../../utils.js";
 type JsonRecord = Record<string, unknown>;
@@ -6,7 +5,17 @@ type JsonRecord = Record<string, unknown>;
 export type { JsonRecord };
 export { isRecord };
 
-/** Visit mutable agent entries before or after read-time roster normalization. */
+export function someAgentEntry(
+  value: unknown,
+  predicate: (agent: Record<string, unknown>) => boolean,
+): boolean {
+  let matched = false;
+  visitAgentEntries({ agents: value }, (agent) => {
+    matched ||= predicate(agent);
+  });
+  return matched;
+}
+
 export function visitAgentEntries(
   raw: JsonRecord,
   visitor: (entry: JsonRecord, path: string) => void,
@@ -18,7 +27,6 @@ export function visitAgentEntries(
         visitor(entry, `agents.entries.${agentId}`);
       }
     }
-    // Roster conversion discards a residual list; its settings must not affect other owners.
     return;
   }
   if (Array.isArray(agents?.list)) {
@@ -30,7 +38,6 @@ export function visitAgentEntries(
   }
 }
 
-/** Visit agent defaults and authored entries without copying their mutable fields. */
 export function visitAgentConfigScopes(
   raw: JsonRecord,
   visitor: (scope: JsonRecord, path: string) => void,
@@ -42,41 +49,33 @@ export function visitAgentConfigScopes(
   visitAgentEntries(raw, visitor);
 }
 
-/** Clone a record-like config section, treating undefined as an empty object. */
-export function cloneRecord<T extends JsonRecord>(value: T | undefined): T {
-  return { ...value } as T;
-}
-
-/** Own-property guard used by migrations that must preserve falsy values. */
-export function hasOwnKey(target: JsonRecord, key: string): boolean {
-  return Object.hasOwn(target, key);
-}
-
-/** Delete a nested retired config path, with `*` matching record entries. */
-export function deleteRetiredPath(owner: unknown, path: readonly string[], index = 0): boolean {
-  if (!isRecord(owner)) {
-    return false;
-  }
-  const key = path[index];
-  if (!key) {
+export function deleteRetiredPath(
+  owner: unknown,
+  path: readonly string[],
+  removed?: string[],
+  prefix = "",
+): boolean {
+  const [key, ...rest] = path;
+  if (!isRecord(owner) || !key) {
     return false;
   }
   if (key === "*") {
     let changed = false;
-    for (const value of Object.values(owner)) {
-      changed = deleteRetiredPath(value, path, index + 1) || changed;
+    for (const [entry, value] of Object.entries(owner)) {
+      changed = deleteRetiredPath(value, rest, removed, `${prefix}${entry}.`) || changed;
     }
     return changed;
   }
-  if (index === path.length - 1) {
+  if (rest.length === 0) {
     if (!Object.hasOwn(owner, key)) {
       return false;
     }
     delete owner[key];
+    removed?.push(`${prefix}${key}`);
     return true;
   }
   const child = owner[key];
-  if (!isRecord(child) || !deleteRetiredPath(child, path, index + 1)) {
+  if (!isRecord(child) || !deleteRetiredPath(child, rest, removed, `${prefix}${key}.`)) {
     return false;
   }
   if (Object.keys(child).length === 0) {
@@ -85,7 +84,6 @@ export function deleteRetiredPath(owner: unknown, path: readonly string[], index
   return true;
 }
 
-/** Visit a channel root followed by its object-shaped accounts in config order. */
 export function visitChannelEntries(
   raw: JsonRecord,
   channelId: string,
@@ -108,4 +106,23 @@ export function visitChannelEntries(
       visitor(account, `channels.${channelId}.accounts.${accountId}`);
     }
   }
+}
+
+export function moveLegacyConfigKey(
+  owner: JsonRecord | null | undefined,
+  legacyKey: string,
+  canonicalKey: string,
+  path: string,
+  changes: string[],
+): void {
+  if (!owner || !Object.hasOwn(owner, legacyKey)) {
+    return;
+  }
+  if (owner[canonicalKey] === undefined) {
+    owner[canonicalKey] = owner[legacyKey];
+    changes.push(`Moved ${path}.${legacyKey} → ${path}.${canonicalKey}.`);
+  } else {
+    changes.push(`Removed ${path}.${legacyKey} (${path}.${canonicalKey} already set).`);
+  }
+  delete owner[legacyKey];
 }

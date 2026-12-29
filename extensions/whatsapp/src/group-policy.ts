@@ -1,4 +1,3 @@
-// Whatsapp plugin module implements group policy behavior.
 import {
   buildChannelGroupsScopeTree,
   resolveScopeRequireMention,
@@ -13,6 +12,7 @@ type WhatsAppGroupContext = {
   groupId?: string | null;
   senderPolicyMode?: "always" | "never";
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;

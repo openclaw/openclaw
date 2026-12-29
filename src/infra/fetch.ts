@@ -1,6 +1,6 @@
-// Centralizes fetch access, timeout relay, and response parsing helpers.
 import { bindAbortRelay } from "../utils/fetch-timeout.js";
 import { normalizeRequestInitHeadersForFetch } from "./fetch-headers.js";
+import { responseWithAbortSignal } from "./net/guarded-body-stream.js";
 
 type FetchWithPreconnect = typeof fetch & {
   preconnect: (url: string, init?: { credentials?: RequestCredentials }) => void;
@@ -8,8 +8,6 @@ type FetchWithPreconnect = typeof fetch & {
 
 type RequestInitWithDuplex = RequestInit & { duplex?: "half" };
 
-// Mark wrapped fetch functions so repeated resolver calls preserve identity and
-// avoid stacking abort relays around the same implementation.
 const wrapFetchWithAbortSignalMarker = Symbol.for("openclaw.fetch.abort-signal-wrapped");
 
 type FetchWithAbortSignalMarker = typeof fetch & {
@@ -19,7 +17,7 @@ type FetchWithAbortSignalMarker = typeof fetch & {
 function withDuplex(
   init: RequestInit | undefined,
   input: RequestInfo | URL,
-): RequestInit | undefined {
+): RequestInitWithDuplex | undefined {
   const hasInitBody = init?.body != null;
   const hasRequestBody =
     !hasInitBody &&
@@ -32,16 +30,9 @@ function withDuplex(
   if (init && "duplex" in (init as Record<string, unknown>)) {
     return init;
   }
-  // Node requires `duplex: "half"` for streaming request bodies; browsers ignore it.
-  return init
-    ? ({ ...init, duplex: "half" as const } as RequestInitWithDuplex)
-    : ({ duplex: "half" as const } as RequestInitWithDuplex);
+  return { ...init, duplex: "half" };
 }
 
-/**
- * Wraps fetch so Node-compatible duplex bodies, normalized headers, and foreign
- * AbortSignal implementations work against runtimes expecting native signals.
- */
 export function wrapFetchWithAbortSignal(fetchImpl: typeof fetch): typeof fetch {
   if ((fetchImpl as FetchWithAbortSignalMarker)[wrapFetchWithAbortSignalMarker]) {
     return fetchImpl;
@@ -50,16 +41,12 @@ export function wrapFetchWithAbortSignal(fetchImpl: typeof fetch): typeof fetch 
   const wrapped = ((input: RequestInfo | URL, init?: RequestInit) => {
     const patchedInit = normalizeRequestInitHeadersForFetch(withDuplex(init, input));
     const signal = patchedInit?.signal;
-    if (!signal) {
-      return fetchImpl(input, patchedInit);
-    }
-    if (typeof AbortSignal !== "undefined" && signal instanceof AbortSignal) {
-      return fetchImpl(input, patchedInit);
-    }
-    if (typeof AbortController === "undefined") {
-      return fetchImpl(input, patchedInit);
-    }
-    if (typeof signal.addEventListener !== "function") {
+    if (
+      !signal ||
+      (typeof AbortSignal !== "undefined" && signal instanceof AbortSignal) ||
+      typeof AbortController === "undefined" ||
+      typeof signal.addEventListener !== "function"
+    ) {
       return fetchImpl(input, patchedInit);
     }
     const controller = new AbortController();
@@ -78,14 +65,16 @@ export function wrapFetchWithAbortSignal(fetchImpl: typeof fetch): typeof fetch 
       listenerAttached = false;
       try {
         signal.removeEventListener("abort", onAbort);
-      } catch {
-        // Foreign/custom AbortSignal implementations may throw here.
-        // Never let cleanup mask the original fetch result/error.
-      }
+      } catch {}
     };
     try {
       const response = fetchImpl(input, { ...patchedInit, signal: controller.signal });
-      return response.finally(cleanup);
+      return response
+        .then((value) => responseWithAbortSignal(value, controller.signal, cleanup))
+        .catch((error: unknown) => {
+          cleanup();
+          throw error;
+        });
     } catch (error) {
       cleanup();
       throw error;
@@ -109,7 +98,6 @@ export function wrapFetchWithAbortSignal(fetchImpl: typeof fetch): typeof fetch 
   return wrappedFetch;
 }
 
-/** Resolves an optional fetch implementation, wrapping it when fetch is available. */
 export function resolveFetch(fetchImpl?: typeof fetch): typeof fetch | undefined {
   const resolved = fetchImpl ?? globalThis.fetch;
   if (!resolved) {

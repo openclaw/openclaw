@@ -1,9 +1,9 @@
 ---
-summary: "How OpenClaw resolves provider/model refs, config keys, and the `/model` chat command"
+summary: "Choose, switch, restrict, and refresh models with config, `/model`, and the `openclaw models` CLI"
 read_when:
-  - Changing model fallback behavior or selection UX
-  - Debugging "model is not allowed" or a stale default provider fallback
-  - Working on models.json merge/secret behavior
+  - You want to choose or switch a model
+  - A model is "not allowed", missing from the picker, or not configured
+  - You want to add custom models or refresh the model list
 title: "Models CLI"
 sidebarTitle: "Models CLI"
 ---
@@ -23,103 +23,87 @@ sidebarTitle: "Models CLI"
   </Card>
 </CardGroup>
 
-A model ref (`provider/model`) chooses a provider and model, not the low-level
-agent runtime. With runtime policy unset or `auto`, OpenAI's provider-owned
-route policy may select Codex only for an exact official HTTPS Platform
-Responses or ChatGPT Responses route with no authored request override. The
-`openai/*` prefix alone never selects Codex. Completions adapters, custom
-endpoints, and authored request behavior stay on OpenClaw. Plaintext official
-HTTP endpoints are rejected. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
-
-Subscription Copilot refs (`github-copilot/*`) can be opted into the external
-GitHub Copilot agent runtime plugin, but that path is always explicit (never
-selected by `auto`). Runtime overrides belong on provider/model policy, not on
-the whole agent or session. Runtime selection does not determine billing:
-OpenAI API-key and ChatGPT/Codex subscription credentials remain distinct. See
-[Agent runtimes](/concepts/agent-runtimes) and
-[GitHub Copilot agent runtime](/plugins/copilot).
+A model ref (`provider/model`) chooses a provider and model, not the agent runtime. To choose the runtime, see [Agent runtimes](/concepts/agent-runtimes), [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime), and [GitHub Copilot agent runtime](/plugins/copilot). Changing the runtime does not change how you are billed.
 
 ## Selection order
 
-<Steps>
-  <Step title="Primary model">
-    `agents.defaults.model.primary` (or `agents.defaults.model` as a plain string).
-  </Step>
-  <Step title="Fallbacks">
-    `agents.defaults.model.fallbacks`, tried in order.
-  </Step>
-  <Step title="Auth failover">
-    Auth-profile rotation happens inside a provider before OpenClaw moves to the next fallback model.
-  </Step>
-</Steps>
+1. **Primary model**: `agents.defaults.model.primary` (or `agents.defaults.model` as a plain string).
+2. **Fallbacks**: `agents.defaults.model.fallbacks`, tried in order.
+3. **Auth failover**: auth profiles rotate inside a provider before OpenClaw moves to the next fallback model.
 
-Related model-config surfaces:
+Per-agent `agents.entries.*.model` (plus bindings) overrides `agents.defaults.model`. See [Multi-agent routing](/concepts/multi-agent).
 
-- `agents.defaults.models` stores aliases and per-model settings. After legacy-policy migration, adding an entry does not restrict model overrides.
-- `agents.defaults.modelSelectionScope` chooses the scope of chat commands and Gateway session model updates without an explicit scope. The default is the current session. See [Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
-- `agents.defaults.modelPolicy.allow` is the optional override allowlist. Use exact refs or trailing prefix wildcards such as `provider/*` and `provider/namespace/*`. Omit it or set `[]` to allow any model. Per-agent `agents.entries.*.modelPolicy.allow` replaces the default policy for that agent.
-- `agents.defaults.utilityModel` is an optional lower-cost model for short internal tasks. Those tasks include generated dashboard session titles, supported channel thread or topic titles, and progress narration. Per-agent `agents.entries.*.utilityModel` overrides it. When unset, OpenClaw uses the primary provider's declared small-model default when one exists (OpenAI → `gpt-5.6-luna`, Anthropic → `claude-haiku-4-5`), otherwise the agent's primary model. Set it to an empty string to disable utility routing. Generated titles retry once with the primary model when a distinct utility model fails. For dashboard titles, automatic utility derivation and the regular fallback follow the effective session provider and auth profile. An explicit utility model keeps its configured provider and auth. An empty utility model skips only the alternate small-model route, not dashboard title generation. Utility tasks are separate model calls and may send bounded task content to the selected model provider.
-- `agents.defaults.imageModel` is used only when the primary model cannot accept images.
-- `agents.defaults.pdfModel` is used by the `pdf` tool. If unset, the tool falls back to `imageModel`, then the resolved session/default model.
-- `agents.defaults.mediaModels.{image,music,video}` backs the shared media-generation tools. If unset, each tool infers an auth-backed provider default: current default provider first, then the remaining registered providers for that capability in provider-id order. Cross-provider fallback is the fixed default behavior.
-- Per-agent `agents.entries.*.model` (plus bindings) overrides `agents.defaults.model` — see [Multi-agent routing](/concepts/multi-agent).
+### No model configured
+
+Without a primary model or any configured provider model, agent turns stop and reply with how to choose one: **Settings → Models**, `/model <provider/model>` in chat, or `openclaw models set <provider/model>`. `/help`, `/status`, `/models`, `/model`, and `/new` still work.
+
+Signing in to a provider during onboarding sets its default model as the primary.
+
+Releases through 2026.11.6 picked a model by themselves. When you update from one of those, `openclaw doctor --fix` saves the model you were using as `agents.defaults.model.primary`. It saves the OpenAI model only when you have OpenAI credentials.
+
+### Related model settings
+
+| Key                                               | Purpose                                                                                                                                                                     |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents.defaults.models`                          | Aliases and per-model settings. Adding an entry does not restrict choices.                                                                                                  |
+| `agents.defaults.modelPolicy.allow`               | Optional allowlist. Unset or `[]` allows any model. See [allowlist](#model-is-not-allowed-and-why-replies-stop).                                                            |
+| `agents.defaults.modelSelectionScope`             | What `/model` changes without a flag. Default: the current session. See [Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).           |
+| `agents.defaults.utilityModel`                    | Lower-cost model for short internal tasks. See [Utility model](#utility-model).                                                                                             |
+| `agents.defaults.decisionModel`                   | A plugin's decision model as `provider/model`. Off when unset or empty. See [Decision models](/concepts/decision-models).                                                   |
+| `agents.defaults.imageModel`                      | Reads images when the primary model cannot. When unset, `view_image` uses the default model if it accepts images (except MiniMax), then the provider's default image model. |
+| `agents.defaults.pdfModel`                        | Used by the `pdf` tool. Falls back to `imageModel`, then the session or default model.                                                                                      |
+| `agents.defaults.mediaModels.{image,music,video}` | Media generation. When unset, each tool uses a provider that you are signed in to, starting with the default provider.                                                      |
+
+`agents.entries.*.modelPolicy.allow` replaces the default policy for one agent. `agents.entries.*.utilityModel` and `agents.entries.*.decisionModel` use the default when unset, and turn the feature off when empty.
 
 Full key reference, defaults, and JSON5 examples: [Configuration reference](/gateway/config-agents#agent-defaults).
 
-Explicit `modelPolicy.allow` restrictions were introduced in v2026.8.1. For directly authored legacy model maps, `openclaw doctor --fix` copies the complete restriction into `modelPolicy.allow` when every ref is valid. If any ref needs provider qualification, Doctor preserves the entire legacy restriction and reports how to set an explicit policy. Until then, model-map edits still change the legacy restriction. No keys are silently dropped, and no empty policy is substituted. Include-owned migrations retain the existing edit-owning-file requirement.
+### Utility model
+
+The utility model writes session and thread titles, progress narration, [Activity recaps](/web/control-ui/settings#activity-tab), [Detailed notification](/web/notifications#choose-what-reaches-each-device) summaries, and transcript summaries. These are extra model calls, and they can send parts of your conversation to that provider.
+
+`utilityModel` accepts a `provider/model` string, an alias, or `{ primary, fallbacks }`:
+
+| Setting                                                  | Result                                                                                                  |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Unset                                                    | Uses the primary provider's small model, then the configured utility fallbacks, then the primary model. |
+| Only `fallbacks`                                         | Keeps the inherited primary.                                                                            |
+| Explicit primary without `fallbacks`, or `fallbacks: []` | Uses no fallbacks.                                                                                      |
+| Empty string                                             | Turns the small model off. Dashboard titles are still written.                                          |
+
+- If every utility model fails, titles use the primary model once. Activity recaps pause and keep their last text.
+- If an operator's role allows none of the utility models, that person's recaps pause. `openclaw status`, `openclaw config validate`, and Doctor name the role.
+- If titles fail, the log names the provider and model. Fix its setup or choose another `utilityModel`.
 
 <a id="selection-source-and-fallback-behavior" />
 
 ## Selection source and fallback strictness
 
-The same `provider/model` behaves differently depending on where it came from:
+For which fallbacks apply to each kind of selection, see [Selection source policy](/concepts/model-failover#selection-source-policy).
 
-| Source                                                                  | Behavior                                                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Configured default (`agents.defaults.model.primary`, per-agent primary) | Normal starting point; uses `agents.defaults.model.fallbacks`.                                                                                                                                                                                                 |
-| Auto fallback                                                           | Temporary recovery state, stored as `modelOverrideSource: "auto"`. OpenClaw periodically reprobes the original primary, clears the auto selection on recovery, and announces fallback/recovery transitions once per state change.                              |
-| User session selection                                                  | Exact and strict. `/model`, the model picker, `session_status(model=...)`, and `sessions.patch` store `modelOverrideSource: "user"`. If that provider/model becomes unreachable, the run fails visibly instead of falling through to another configured model. |
-| Cron `--model` / payload `model`                                        | Per-job primary. Still uses configured fallbacks unless the job supplies its own payload `fallbacks` (`fallbacks: []` forces a strict run).                                                                                                                    |
+A model you choose in a session stays until you clear it, even when the default changes. Status then reports `This session is pinned to X; config primary Y will apply to new/unpinned sessions.` To follow the default again, run `/model default`, or choose the default model in the picker.
 
-Other selection rules:
+If the allowlist excludes the default model and the agent has no fallbacks, the run fails and names the setting to fix. With fallbacks, OpenClaw uses the first allowed model and logs a warning.
 
-- Changing `agents.defaults.model.primary` does not rewrite existing session pins. If status reports `This session is pinned to X; config primary Y will apply to new/unpinned sessions.`, run `/model default` to clear the pin.
-- CLI default-model and allowlist pickers respect `models.mode: "replace"` by listing only `models.providers.*.models` instead of the full built-in catalog.
-- The Control UI starts from the Gateway's prepared configured model view, so opening chat does not start provider discovery. Opening the chat model picker reads published rows, including rows matched by a trailing `provider/*` policy entry. Use its explicit Refresh action to discover provider models. Default and configured picker views hide catalog rows marked `deprecated` or `disabled`. There is one exception: a row stays visible when that exact model is configured as a primary, fallback, utility or tool model, alias or settings key, or exact policy entry. Hidden rows remain selectable by exact `provider/model` ref. The full built-in catalog, including hidden rows, is reserved for explicit browse views (`models.list` with `view: "all"`, or `openclaw models list --all`).
-- Provider inventory UIs use `models.list` with `view: "provider-config"` to show source-authored `models.providers.*.models` rows without applying picker allowlists.
+### What model pickers show
 
-The Gateway prepares one model catalog for the CLI, `/models`, the Control UI,
-and native apps. Ordinary browsing and opening or reopening a model picker read
-the published catalog without starting provider discovery.
+- Your primary, fallback, utility, and tool models always appear. They show as unavailable when their sign-in or key is missing. Entries under `agents.defaults.models` do not add a model.
+- Deprecated, disabled, and unlikely-chat models are hidden. You can still select them by exact ref. To see them, run `openclaw models list --all`, or call `models.list` with `view: "all"`.
+- `models.list` with `view: "provider-config"` returns the `models.providers.*.models` rows without the allowlist.
+- With `models.mode: "replace"`, only `models.providers.*.models` appear.
+- The default, current, and [recommended models](/concepts/recommended-models) come first. **All models (N)** shows the rest.
+- If a chat has messages, the Control UI asks before it switches to a hosted model. **Don't ask again** applies to this Gateway in this browser.
+- On shared Gateways, you see only the models that your [role](/gateway/operator-scopes#named-operator-roles) allows.
 
-After sign-in, starter models are available immediately. The provider shows
-“checking models…” while the Gateway discovers account models, then updates the
-open picker when discovery completes. Gateway startup and credential changes
-also refresh the affected catalog. Use **Refresh** in Models or
-`openclaw models list --refresh` to request another refresh, including newly
-released models. **Retry** requests discovery again after a failure.
+### Catalog refresh
 
-For models configured to use a CLI runtime, channel picker availability follows that
-runtime's prepared authentication. A provider API key does not substitute for its
-native login.
+Model lists refresh in the background: at startup, after a configuration, credential, or plugin change, and when you open a picker with a list older than 15 minutes.
 
-If discovery fails, OpenClaw reports the failure and keeps the last compatible
-model list. Without one, it shows prepared starter models with the failure.
-Other providers can still update. A successful empty response clears that
-provider's discovered models; it does not restore old choices. Explicitly
-configured models and independent native runtime catalogs remain.
-
-Changes to aliases or model restrictions reuse compatible inventory. Changes to
-the provider, plugin, credentials, environment, or workspace can invalidate it.
-
-Automations and command-palette model search show a warning when a provider refresh
-fails, while keeping the models returned by the Gateway. Open Models to retry the
-refresh. A successful empty result clears the discovered choices and warning.
-
-A successful provider result takes precedence over retained rows, even when
-another credential reports failure.
-
-Full mechanics: [Model failover](/concepts/model-failover).
+- To refresh now, use **Settings → Models → Providers → Refresh** or `openclaw models list --refresh`.
+- In chat apps, `/models` shows `checking models…` while a provider loads. Open the menu again to see new models.
+- If a refresh fails, OpenClaw keeps the last list, shows the error in **Settings > Models** and `openclaw models list` (`refreshFailed` in `models.list`), and tries again.
+- Models that run through a local CLI need that CLI's own login. For Claude Code, run `claude auth login`.
+- With many agents, the Gateway can start before all of them are ready. `openclaw health --json` reports `modelRuntime.degraded` and `modelRuntime.pendingAgents`. A pending agent cannot answer yet.
 
 ## Quick model policy
 
@@ -133,56 +117,24 @@ Full mechanics: [Model failover](/concepts/model-failover).
 openclaw onboard
 ```
 
-Sets up model and auth for common providers without hand-editing config, including OpenAI Codex subscription OAuth and Anthropic (API key or Claude CLI reuse).
+Sets up model and auth for common providers, including OpenAI Codex subscription OAuth and Anthropic (API key or Claude CLI reuse).
 
-With no primary model configured, fresh OpenAI API-key and ChatGPT/Codex OAuth
-setup select the exact `openai/gpt-6-astra` catalog ref. The bare direct-API
-`openai/gpt-5.6` alias remains supported and resolves to the Sol tier.
-Reauthentication preserves an existing explicit primary model, including
-`openai/gpt-5.5`. If GPT-5.6 is unavailable to the account, select
-`openai/gpt-5.5` explicitly. OpenClaw does not silently downgrade it.
+Without a primary model, OpenAI setup selects `openai/gpt-6-astra`. Signing in again keeps your current primary. If your account does not have the model, choose `openai/gpt-5.5` yourself. OpenClaw does not switch to an older model without telling you.
 
 ## "Model is not allowed" (and why replies stop)
 
-When `modelPolicy.allow` is omitted or empty, you can select an explicit
-`provider/model` even when it is absent from the finite `/model` picker catalog.
-The catalog supplies browse choices and model metadata. It is not an implicit
-allowlist. Provider availability, runtime compatibility, and authentication are
-checked independently. An unrestricted policy does not make an unknown
-provider or an unsupported runtime usable. If the policy is omitted, unmigrated
-legacy model-map restrictions described above still apply.
+When `modelPolicy.allow` is omitted or empty, you can select any `provider/model`, even one that is not in the picker.
 
-The same policy applies to explicit `provider/model` and configured-alias hints
-after `/new` or `/reset`. Unrecognized leading text stays in the prompt.
-
-If `agents.defaults.modelPolicy.allow` is non-empty, it becomes the allowlist for `/model`, session overrides, and `--model`. Selecting a model outside that allowlist returns before any normal reply is generated. A per-agent `agents.entries.*.modelPolicy.allow` replaces the default policy for that agent.
+A non-empty `agents.defaults.modelPolicy.allow` limits `/model`, session choices, `--model`, and model hints after `/new` or `/reset`. Your default and fallback models are not added to it. If you select a model outside the list, you see this instead of a reply:
 
 ```text
 Model override "provider/model" is not allowed by agents.defaults.modelPolicy.allow.
 Add "provider/model", "provider/*", or a narrower "provider/namespace/*" prefix to agents.defaults.modelPolicy.allow, or remove/empty the list to allow any model.
 ```
 
-Fix it by adding the model or a provider wildcard to the named `modelPolicy.allow` key, removing/emptying that list, or picking a model from `/model list`. If the rejected command included a runtime override such as `/model openai/gpt-5.5 --runtime codex`, fix the allowlist first, then retry the same command.
+Add the model to that key, empty the list, or pick a model from `/model list`. For local models, use the full ref, for example `ollama/gemma4:26b` or `lmstudio/Gemma4-26b-a4-it-gguf`. `openclaw models list --provider <provider>` shows the exact name.
 
-For local/GGUF models, the allowlist needs the full provider-prefixed ref, for example `ollama/gemma4:26b` or `lmstudio/Gemma4-26b-a4-it-gguf` — check `openclaw models list --provider <provider>` for the exact string. Bare filenames or display names are not enough once the allowlist is active.
-
-To limit providers without listing every model, use trailing prefix wildcard entries. A provider-wide `provider/*` matches every model under that provider. A narrower prefix such as `clawrouter/anthropic/*` matches only that namespace:
-
-```json5
-{
-  agents: {
-    defaults: {
-      modelPolicy: {
-        allow: ["openai/*", "vllm/*"],
-      },
-    },
-  },
-}
-```
-
-`/model`, `/models`, and model pickers then show the discovered catalog for those providers only, and new models can appear without editing the allowlist. Mix exact `provider/model` entries with `provider/*` entries to pull in one specific model from another provider.
-
-Example allowlist with aliases and per-model settings:
+Entries are exact refs or prefixes that end in `*`. `provider/*` allows every model of a provider, `clawrouter/anthropic/*` one namespace, and `openai/gpt-*` model IDs that start with `gpt-`. New models that match are allowed automatically.
 
 ```json5
 {
@@ -190,7 +142,7 @@ Example allowlist with aliases and per-model settings:
     defaults: {
       model: { primary: "anthropic/claude-sonnet-4-6" },
       modelPolicy: {
-        allow: ["anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-6"],
+        allow: ["anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-6", "vllm/*"],
       },
       models: {
         "anthropic/claude-sonnet-4-6": { alias: "Sonnet" },
@@ -201,75 +153,51 @@ Example allowlist with aliases and per-model settings:
 }
 ```
 
-<Accordion title="Edit the allowlist explicitly">
-Set the complete list directly:
+To set the complete list from the CLI:
 
 ```bash
 openclaw config set agents.defaults.modelPolicy.allow '["openai/gpt-5.4","anthropic/*"]' --strict-json
 ```
 
-`openclaw models set`, provider setup, and `openclaw models aliases add` can add entries under `agents.defaults.models`, but they never change `modelPolicy.allow`. This keeps model metadata and aliases independent from override policy.
-</Accordion>
+`openclaw models set`, provider setup, and `openclaw models aliases add` never change `modelPolicy.allow`.
+
+**Configs from before v2026.8.1** can hold an older restriction in `agents.defaults.models`. `openclaw doctor --fix` copies it into `modelPolicy.allow`. If Doctor cannot do this safely, it keeps the restriction and reports what to set.
+
+### Choose the same model with different runtimes
+
+Set `pickerRuntimes` on a model to offer more runtimes in the Control UI. `agentRuntime` stays the default:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "openai/gpt-5.6-sol": {
+          agentRuntime: { id: "openclaw" },
+          pickerRuntimes: ["codex"],
+        },
+      },
+    },
+  },
+}
+```
+
+- A runtime chosen in **Settings → Models** becomes the default for that model. Agent settings still win. One chosen in chat applies only to that session.
+- The choice does not change your credentials. ACP sessions cannot use it.
+- `agents.entries.<id>.models["provider/model"].pickerRuntimes` replaces the list for one agent. An empty array removes the extra choices.
+- You can list up to eight runtime IDs. Wildcard model keys and the IDs `auto` and `default` do not work.
 
 ## Choose a model for a session
 
-In the Control UI chat model menu, search by model or provider name. Use the
-arrow keys to move through results and Enter to select one. Escape clears the
-search. Typing alone does not change the selected model.
+Choose the model when you create a session if you can. Switching later keeps the conversation, but the reply can be slower and cost more, because the provider's prompt cache is lost. Changing the thinking level can do this too, notably on OpenAI.
 
-Gateway `sessions.create` and `sessions.patch` resolve model aliases and
-`modelPolicy.allow` in the target session's agent scope. An explicit per-agent
-allowlist replaces the shared default, including `[]` to allow any model.
-Policy permission does not supply provider credentials or guarantee that the
-selected model is available to its runtime.
+On Claude models, switching can also lose earlier reasoning. See [Anthropic](/providers/anthropic#tool-calls-and-retained-thinking).
 
-Before saving a model selection, these Gateway methods check that any required
-embedded harness has an installed, activatable plugin. A missing or disabled
-plugin rejects the change and preserves the previous session selection and
-configured default. Install and enable the named harness plugin, restart the
-Gateway, then select the model again. This check does not start the runtime or
-verify provider credentials.
-
-If an existing session's harness becomes unavailable, the failed turn reports
-the owner plugin when known and its activation or loading blocker. Follow the error's
-`openclaw doctor --fix` or `openclaw plugins inspect <id> --runtime --json`
-guidance, fix the plugin, and restart the Gateway before retrying. Gateway
-health probes remain independent of model execution. Use [Models status](/cli/models)
-and [Doctor](/gateway/doctor) to diagnose the configured route.
-
-Choose the model when you create a session whenever possible. The Control UI's
-**New Chat** composer includes the model picker for this reason: a fresh session
-gives the selected model a clean conversation boundary.
-
-Changing the model for an established session is an advanced operation. The
-session transcript remains available, but the next model may have a different
-context window, prompt and tool behavior, or prompt-cache implementation. A
-mid-session switch can therefore reduce continuity, require earlier compaction,
-or lose prompt-cache reuse and increase latency or cost. For a planned model
-change, prefer a new session. Use `/model` or the active-session model picker
-when you intentionally want the existing transcript to continue with another
-model.
-
-Keep the thinking or reasoning level stable for the session when cache reuse
-matters. On OpenAI, changing the reasoning effort changes the reusable request
-state and can force the next turn to process the full conversation again. Other
-providers may also include thinking configuration in their cache identity, so
-changing only the thinking level can increase latency and input-token cost even
-when the model itself stays the same.
-
-Retained reasoning is model-bound on current Claude models. Moving a session
-off Claude Fable 5.1 continues without Fable's earlier thinking, moving onto it
-keeps the thinking of Opus 5, Sonnet 5, Opus 4.8, and Fable 5, and switching
-away and back or changing `/think` invalidates the pre-switch Fable reasoning.
-See [Anthropic](/providers/anthropic#tool-calls-and-retained-thinking).
+If a model needs a plugin that is missing or disabled, OpenClaw rejects the choice and keeps the previous model. Install and enable the plugin, restart the Gateway, and select the model again. If this happens in an existing session, the failed turn names the problem. Follow its `openclaw doctor --fix` or `openclaw plugins inspect <id> --runtime --json` instructions, then restart the Gateway.
 
 <a id="model-in-chat" />
 
 ## `/model` in chat
-
-`/model <model>` changes the current session. Use `-s` for only this session, `-a` to also update the agent's default, or `-g` to also update the shared global default. The long forms are `--session`, `--agent`, and `--global`. Configured-default writes require owner or admin authority.
-
-Without a scope flag, selections change only the current session. `agents.defaults.modelSelectionScope` can explicitly opt into `"agent"` or `"global"` scope. Owner/admin authority alone never broadens an unscoped selection. Without owner/admin authority, bare commands remain session-only and explicit `-a` or `-g` requests are rejected.
 
 ```text
 /model
@@ -284,22 +212,34 @@ Without a scope flag, selections change only the current session. `agents.defaul
 /model status
 ```
 
-- In text chat, `/model` shows the current selection. `/model list` (or `/models`) browses providers. `/models <provider>` lists model refs.
-- Select with `/model <provider/model>` or `/model <alias>` (for example, `/model Opus` with the alias configured above). Numeric selections such as `/model 3` are not supported.
-- On Discord, native `/model` and `/models` without arguments open an interactive picker. Choose a provider and model, then press **Submit**. Discord pickers follow the direct command behavior, including `modelSelectionScope`.
-- On Telegram, `/model` offers a **Browse providers** button. `/model list` and `/models` open the provider menu directly. Tap a provider, then a model. Telegram callback selections always stay session-only.
-- `/models add` is deprecated and returns a message instead of registering models from chat.
-- **Current session:** `/model <model> -s` (or `--session`) changes only this session, regardless of `modelSelectionScope`. Neither configured default changes.
-- **Agent default:** Owner/admin `/model <model> -a` (or `--agent`) selects the model for this session and requests an update for `agents.entries.<agent>.model`. It creates an explicit primary for that configured agent when needed and never falls through to the shared global default.
-- **Global default:** Owner/admin `/model <model> -g` (or `--global`) changes this session and requests an update for the shared `agents.defaults.model` fallback. It does not overwrite other agents' explicit primaries or other sessions' model pins. New and existing unpinned sessions, and cron jobs that inherit this default, can use the changed model on their next run.
-- Immutable configuration stays unchanged. Asynchronous write errors are logged without reverting the session selection. Explicit model and auth-profile pins survive `/new`, `/reset`, session rollover, compaction, and cooldown windows while valid.
-- **Use the configured default:** `/model default -s` clears the current session model selection without writing configured defaults. A compatible auth-profile pin remains. An incompatible pin is cleared. Selecting the effective configured default by name also clears the session model pin, but agent/global scope still requests a write to that configured target. This does not restore an older configured default changed by a previous selection.
-- If the agent is idle, a model change applies to the next run immediately. If a run is already active, the switch is queued for the next clean retry point. It can be queued for a later point, if tool activity or reply output already started.
-- A user-selected `/model` ref is strict for that session: if it becomes unreachable, the reply fails visibly instead of silently falling back through `agents.defaults.model.fallbacks`. Configured defaults and cron job primaries still use fallback chains.
-- `/model status` is the detailed view: auth candidates per provider, and (when configured) the provider endpoint `baseUrl` plus `api` mode.
-- Model refs are parsed by splitting on the first `/`. Type `provider/model`. If the model ID itself contains `/` (OpenRouter-style), include the provider prefix, for example `/model openrouter/moonshotai/kimi-k2`. If you omit the provider, OpenClaw tries an alias match first. It then tries a unique configured-provider match for that exact unprefixed model id. It then tries the configured default provider, which is a deprecated fallback. If that provider no longer exposes the configured default model, OpenClaw uses the first configured provider and model instead. This avoids surfacing a stale removed-provider default.
-- When inferring a provider, exact model ID case takes precedence over case-insensitive matches within the same configuration scope. A case-insensitive match is used only when it identifies one provider. Per-agent model entries take precedence over global entries and configured provider catalogs.
-- Provider IDs are normalized to lowercase. Model IDs follow the provider's normalization rules. Use the spelling advertised by the plugin.
+| Flag              | Effect                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-s`, `--session` | Changes only this session.                                                                                                                              |
+| `-a`, `--agent`   | Also updates `agents.entries.<agent>.model`. Requires owner or admin authority.                                                                         |
+| `-g`, `--global`  | Also updates `agents.defaults.model`. Requires owner or admin authority. Agents with their own primary and sessions with their own model do not change. |
+
+Without a flag, only the current session changes, unless `agents.defaults.modelSelectionScope` is `"agent"` or `"global"`. Without owner or admin authority, `-a` and `-g` are rejected.
+
+**Browsing**
+
+- `/model` shows the current model. `/model list` (or `/models`) lists providers, and `/models <provider>` lists model refs. Numbers such as `/model 3` do not work.
+- On Discord, choose a model and press **Submit**. Model buttons on Telegram change only the session.
+- `/model status` shows the accounts for each provider. `/status` shows the active model and account.
+
+**Switching**
+
+- A new model applies to the next run. During an active run, it applies at the next safe point.
+- `/model default -s` clears the session's model. A compatible account choice stays.
+- Your model and account choices survive `/new`, `/reset`, compaction, and cooldowns.
+- If the model fails, OpenClaw can use a [fallback model](/concepts/model-failover), even from another provider.
+- To switch runtimes, use `/model <provider/model> --runtime <runtime> -s`, or `--runtime default` to follow your config. Switching to another provider clears the session's runtime.
+
+**How refs are parsed**
+
+- The provider is the text before the first `/`. If the model ID contains `/`, include the provider, for example `/model openrouter/moonshotai/kimi-k2`.
+- Without a provider, OpenClaw tries an alias, then a configured provider that has that model ID, then the default provider (deprecated).
+- A configured primary can also be `provider/alias`, with an optional account such as `@work`.
+- Provider IDs are not case-sensitive. If two model IDs differ only by case, the exact match wins.
 
 Full command behavior and config: [Slash commands](/tools/slash-commands).
 
@@ -317,120 +257,55 @@ openclaw models image-fallbacks list|add|remove|clear
 openclaw models auth list|add|login|paste-api-key|paste-token|setup-token|order
 ```
 
-`openclaw models` with no subcommand is a shortcut for `models status`, which also surfaces OAuth expiry for auth-store profiles (warns within 24h by default). Full flags, JSON shapes, and auth-profile subcommands: [Models CLI reference](/cli/models).
+`openclaw models` without a subcommand runs `models status`. It warns within 24 hours before a sign-in ends. Sign in again by that date, or when you see `refresh_failed`. For all flags, see the [Models CLI reference](/cli/models).
 
-<AccordionGroup>
-  <Accordion title="Scanning (OpenRouter free models)">
-    `openclaw models scan` inspects OpenRouter's public free-model catalog and can probe candidates for tool and image support live. The catalog itself is public, so metadata-only scans (`--no-probe`) need no key. Live probing and `--set-default`/`--set-image` require an OpenRouter API key (auth profile or `OPENROUTER_API_KEY`). Without one they fail closed to metadata-only output.
+### Scanning (OpenRouter free models)
 
-    Results rank by: image support, then tool latency, then context size, then parameter count. In a TTY, probed results prompt an interactive fallback selection. Non-interactive mode needs `--yes` to accept defaults.
+`openclaw models scan` lists OpenRouter's free models and can test them for tool and image support. `--no-probe` needs no key. Tests and `--set-default` or `--set-image` need an OpenRouter API key (auth profile or `OPENROUTER_API_KEY`). In non-interactive mode, add `--yes`.
 
-  </Accordion>
-</AccordionGroup>
+<Warning>
+A scan with tests replaces `agents.defaults.model.fallbacks` even without `--set-default`, which also sets the primary. Use `--no-probe` to look without changing config.
+</Warning>
 
 ## Models registry (`models.json`)
 
+OpenClaw writes the custom providers from `models.providers` to `models.json` in the agent directory (default `~/.openclaw/agents/<agentId>/agent/models.json`).
+
+| `models.mode`       | Result                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `"merge"` (default) | Your models plus those found from providers. To restrict choices, use `modelPolicy.allow`. |
+| `"replace"`         | Only the providers you configured.                                                         |
+
+In merge mode, a `baseUrl` already in `models.json` wins over config. So does an `apiKey`, unless a SecretRef manages it. Secrets from a SecretRef are never written to the file. It holds a marker instead: the variable name, `secretref-managed`, or `secretref-env:ENV_VAR_NAME` for headers.
+
+If something is wrong:
+
+- **A provider is missing:** check the log for the missing field, usually `models.providers.<id>.api`. A broken provider that you added only to `models.json` blocks the whole file until you fix it.
+- **A model is skipped for a bad `cost`:** `openclaw doctor --fix` fills in missing rates in generated lists. Correct other values yourself.
+- **New prices do not appear:** restart the Gateway after you edit `models.json`.
+
 ### Hosted catalog updates
 
-OpenClaw can refresh the model metadata shipped by installed provider plugins
-without waiting for a new OpenClaw release. The Gateway makes one background
-JSON `GET` at startup and then checks at most every six hours. The request sends
-no prompts, credentials, model usage, or configuration payload beyond the
-normal HTTP user agent and conditional cache headers.
+The Gateway downloads new models and prices for your installed provider plugins from the public [`openclaw/catalog`](https://github.com/openclaw/catalog) repository. It checks at startup and at most every six hours. The request sends no prompts, credentials, usage, or configuration.
 
-The downloaded bundle is stored in the shared SQLite state database and becomes
-visible after the next Gateway restart. Remote data can update or add models
-only for providers declared by installed plugin manifests. It cannot supply API
-base URLs or request headers, and a catalog older than the installed release's
-build stamp is ignored.
+| Key                             | Effect                                                                 |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| `models.catalogRefresh.enabled` | `false` turns this off. Prices stay at built-in and configured values. |
+| `models.catalogRefresh.url`     | Your own HTTPS mirror (or localhost HTTP for testing).                 |
 
-The Gateway reports when a checked catalog needs a restart to become active,
-including a bundle downloaded by another process. Repeated checks of the same
-source and generation do not repeat the notice. Checking for an update does not
-activate the downloaded rows or prices.
+- To refresh now, stop the Gateway, run `openclaw models refresh`, then start it again.
+- If a refresh fails, the Gateway keeps its current list and tries again later. Checks also wait while memory is low.
+- If a request returns `UNAVAILABLE` during an update, send it again.
+- Downloaded data cannot change API base URLs or request headers. Costs that you set always win.
+- A model without a published price still works, without a cost estimate. See [DeepInfra price estimates](/providers/deepinfra#price-estimates).
+- When some providers drop a model, it disappears from pickers, but an exact ref in your config still works.
 
-The hosted file is published from the public
-[`openclaw/catalog`](https://github.com/openclaw/catalog) GitHub repository.
-At publish time, it also hydrates model ids and metadata from models.dev for
-providers whose owning plugin explicitly opts in with
-[`modelCatalog.modelsDev`](/plugins/manifest/models#modelcatalog-reference). Each mapping
-names the upstream provider once, rather than mapping individual models. There
-is no central provider fallback. Manifest values remain authoritative, so
-hydration only fills undefined metadata and never supplies transport settings
-or prices. Costs still come from each provider's pricing policy. Only rows with
-tool calling and text output are imported, and rows models.dev marks deprecated
-or retired are skipped. Hydration errors fail publication and preserve the last
-published artifact instead of publishing an incomplete replacement. This is a
-publication-time contract: it adds no Gateway fetches or hot reload, and updated
-metadata still becomes visible after a Gateway restart.
-Its scheduled workflow checks OpenClaw's default-branch plugin manifests and
-public pricing sources every four hours. Every catalog content change is
-preserved as a public commit. Provider-owned policies select complete price
-schedules, including context tiers, without mixing rates from different sources.
-Declared native sources read the public Cerebras, Chutes, DeepInfra, OpenCode, and Venice
-catalogs, so connected installations can receive advertised price changes without
-a new OpenClaw release. When a valid native feed no longer supplies a model's
-price, publication preserves the model metadata without an estimate. It does not
-infer retirement or substitute another source's rate. Explicit user costs still
-win. DeepInfra uses its agent projection for model metadata and its native
-`/models/list` feed for prices, including numeric discounts. Qualified schedules
-that cannot be represented as unconditional token costs stay unknown. Models
-remain available. See [DeepInfra price estimates](/providers/deepinfra#price-estimates).
-
-Run `openclaw models refresh` for an immediate metadata and pricing check, or
-disable every hosted catalog request with `models.catalogRefresh.enabled:
-false`. When disabled, pricing stays at bundled and explicitly configured
-values. A self-hosted mirror can be selected with an HTTPS
-`models.catalogRefresh.url` (or localhost HTTP for testing). See
-[configuration reference](/gateway/config-runtime#models).
-
-Custom providers configured under `models.providers` are written into `models.json` under the agent directory (default `~/.openclaw/agents/<agentId>/agent/models.json`). Provider-plugin catalogs are stored separately as generated plugin-owned catalog shards and load automatically. This file is merged with config by default. Set `models.mode: "replace"` to use only your configured providers.
-
-Generated plugin catalogs supply model inventory, not request credentials. Their
-cached API keys, authentication modes, and request headers do not authorize model
-requests. Use a current auth profile or authored request configuration instead.
-Without a current configuration snapshot, the session SDK preserves authored
-`models.json` keys and headers while merging generated metadata below authored rows.
-With a current snapshot, the provider's current declaration owns request settings;
-keys and headers left only in an older file do not regain authority.
-
-Prepared catalogs compose static, generated, authored-file, and current configured
-rows before resolving models. Explicit model routes win over captured routes, which
-win over provider defaults. In replace mode, only current declarations enter the
-catalog; manifest inventory and runtime fallback rows cannot add other models.
-
-Provider aliases in `models.providers.*.models` resolve once before discovery.
-If an alias and its exact destination are both configured, the destination row
-owns the model fields; omitted fields are not copied from the alias row.
-Catalog IDs from `models.json` and plugin discovery stay literal during refresh,
-apart from built-in corrections for retired Google and Together model names.
-
-<AccordionGroup>
-  <Accordion title="models.json publication merge precedence">
-    The file publication step uses these rules for matching provider IDs. They do
-    not override current-configuration request authority in a prepared runtime:
-
-    - A non-empty `baseUrl` already present in the agent `models.json` wins.
-    - A non-empty `apiKey` in `models.json` wins only when that provider is not SecretRef-managed in the current config/auth-profile context.
-    - SecretRef-managed `apiKey` values refresh from source markers instead of persisting resolved secrets: the env variable name for env refs, `secretref-managed` for file/exec/store refs.
-    - SecretRef-managed header values refresh the same way, using `secretref-env:ENV_VAR_NAME` for env refs.
-    - Empty or missing `apiKey`/`baseUrl` in `models.json` fall back to config `models.providers`.
-    - Explicit model lists control membership. For matching rows, an explicit `input` wins. When the source row omits `input`, plugin discovery can fill that capability metadata.
-    - Other provider fields refresh from config and normalized catalog data.
-
-  </Accordion>
-</AccordionGroup>
-
-Marker persistence is source-authoritative. OpenClaw writes markers from the active source config snapshot (pre-resolution), not from resolved runtime secret values. It does this whenever it regenerates `models.json`, including command-driven paths like `openclaw agent`.
+See the [configuration reference](/gateway/config-runtime#models).
 
 ## Related
 
-- [Agent runtimes](/concepts/agent-runtimes) — OpenClaw, Codex, and other agent loop runtimes
-- [Configuration reference](/gateway/config-agents#agent-defaults) — model config keys
 - [Image generation](/tools/image-generation) — image model configuration
-- [Model failover](/concepts/model-failover) — fallback chains
-- [Model providers](/concepts/model-providers) — provider routing and auth
-- [Models CLI reference](/cli/models) — full command and flag reference
 - [Music generation](/tools/music-generation) — music model configuration
+- [Recommended models](/concepts/recommended-models) — curated list rules and publication
 - [Video generation](/tools/video-generation) — video model configuration
-- [`openclaw infer`](/cli/infer) — infer-first CLI for provider-backed model, media, and embedding workflows
+- [`openclaw infer`](/cli/infer) — CLI for provider-backed model, media, and embedding workflows

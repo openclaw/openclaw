@@ -1,64 +1,97 @@
-// Telegram plugin module implements command ui behavior.
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { fitsTelegramCallbackData } from "./approval-callback-data.js";
+import { isTelegramInlineButtonsAvailableInChat } from "./inline-buttons.js";
 import {
   buildBrowseProvidersButton,
   buildModelsKeyboard,
+  buildPaginationRow,
   buildProviderKeyboard,
   type ProviderInfo,
+  type ModelsKeyboardParams,
 } from "./model-buttons.js";
 import { buildTelegramNativeCommandCallbackData } from "./native-command-callback-data.js";
+
+function withTelegramButtons(
+  buttons: ReturnType<typeof buildModelsKeyboard>,
+): ReplyPayload["channelData"] {
+  return { telegram: { buttons } };
+}
+
+type TelegramListChat = {
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+  isGroup: boolean;
+};
 
 export function buildCommandsPaginationKeyboard(
   currentPage: number,
   totalPages: number,
   agentId?: string,
+  list: "commands" | "skills" = "commands",
 ): Array<Array<{ text: string; callback_data: string }>> {
-  const buttons: Array<{ text: string; callback_data: string }> = [];
-  const suffix = agentId ? `:${agentId}` : "";
-
-  if (currentPage > 1) {
-    buttons.push({
-      text: "◀ Prev",
-      callback_data: `commands_page_${currentPage - 1}${suffix}`,
-    });
-  }
-
-  buttons.push({
-    text: `${currentPage}/${totalPages}`,
-    callback_data: `commands_page_noop${suffix}`,
-  });
-
-  if (currentPage < totalPages) {
-    buttons.push({
-      text: "Next ▶",
-      callback_data: `commands_page_${currentPage + 1}${suffix}`,
-    });
-  }
-
-  return [buttons];
+  return [
+    buildPaginationRow(currentPage, totalPages, (page) => {
+      const data = `${list}_page_${page ?? "noop"}`;
+      const withAgent = `${data}:${agentId}`;
+      return agentId && fitsTelegramCallbackData(withAgent) ? withAgent : data;
+    }),
+  ];
 }
 
-export function buildTelegramModelsMenuButtons(params: { providers: ProviderInfo[] }) {
-  return buildProviderKeyboard(params.providers);
-}
-
-export function buildTelegramCommandsListChannelData(params: {
-  currentPage: number;
-  totalPages: number;
-  agentId?: string;
-}): ReplyPayload["channelData"] | null {
-  if (params.totalPages <= 1) {
+export function buildTelegramCommandsListChannelData(
+  params: TelegramListChat & {
+    currentPage: number;
+    totalPages: number;
+    agentId?: string;
+  },
+): ReplyPayload["channelData"] | null {
+  if (params.totalPages <= 1 || !isTelegramInlineButtonsAvailableInChat(params)) {
     return null;
   }
-  return {
-    telegram: {
-      buttons: buildCommandsPaginationKeyboard(
+  return withTelegramButtons(
+    buildCommandsPaginationKeyboard(params.currentPage, params.totalPages, params.agentId),
+  );
+}
+
+type TelegramSkillsListParams = {
+  skills: ReadonlyArray<{ name: string; label: string }>;
+  currentPage: number;
+  totalPages: number;
+};
+
+export function buildSkillsKeyboard(params: TelegramSkillsListParams) {
+  const buttons = params.skills
+    .map(({ name, label }) => ({
+      text: label,
+      callback_data: buildTelegramNativeCommandCallbackData(`/skill ${name}`),
+    }))
+    .filter(({ callback_data }) => fitsTelegramCallbackData(callback_data));
+  const rows: Array<typeof buttons> = [];
+  for (let index = 0; index < buttons.length; index += 2) {
+    rows.push(buttons.slice(index, index + 2));
+  }
+  if (params.totalPages > 1) {
+    rows.push(
+      ...buildCommandsPaginationKeyboard(
         params.currentPage,
         params.totalPages,
-        params.agentId,
+        undefined,
+        "skills",
       ),
-    },
-  };
+    );
+  }
+  return rows;
+}
+
+export function buildTelegramSkillsListChannelData(
+  params: TelegramListChat & TelegramSkillsListParams,
+): ReplyPayload["channelData"] | null {
+  if (!isTelegramInlineButtonsAvailableInChat(params)) {
+    return null;
+  }
+  const buttons = buildSkillsKeyboard(params);
+  return buttons.length > 0 ? withTelegramButtons(buttons) : null;
 }
 
 export function buildTelegramModelsProviderChannelData(params: {
@@ -67,11 +100,7 @@ export function buildTelegramModelsProviderChannelData(params: {
   if (params.providers.length === 0) {
     return null;
   }
-  return {
-    telegram: {
-      buttons: buildProviderKeyboard(params.providers),
-    },
-  };
+  return withTelegramButtons(buildProviderKeyboard(params.providers));
 }
 
 export function buildTelegramModelsAddProviderChannelData(params: {
@@ -86,33 +115,15 @@ export function buildTelegramModelsAddProviderChannelData(params: {
       callback_data: buildTelegramNativeCommandCallbackData(`/models add ${provider.id}`),
     },
   ]);
-  return {
-    telegram: {
-      buttons,
-    },
-  };
+  return withTelegramButtons(buttons);
 }
 
-export function buildTelegramModelsListChannelData(params: {
-  provider: string;
-  models: readonly string[];
-  currentModel?: string;
-  currentPage: number;
-  totalPages: number;
-  pageSize?: number;
-  modelNames?: ReadonlyMap<string, string>;
-}): ReplyPayload["channelData"] | null {
-  return {
-    telegram: {
-      buttons: buildModelsKeyboard(params),
-    },
-  };
+export function buildTelegramModelsListChannelData(
+  params: ModelsKeyboardParams,
+): ReplyPayload["channelData"] | null {
+  return withTelegramButtons(buildModelsKeyboard(params));
 }
 
 export function buildTelegramModelBrowseChannelData(): ReplyPayload["channelData"] {
-  return {
-    telegram: {
-      buttons: buildBrowseProvidersButton(),
-    },
-  };
+  return withTelegramButtons(buildBrowseProvidersButton());
 }

@@ -7,6 +7,8 @@ import {
   BACKUP_MODEL,
   BACKUP_RESPONSES_PATH,
   MARKER,
+  ORDINARY_RATE_LIMIT_RETRY_AFTER_MS,
+  UTILITY_MODEL,
   UTILITY_MODEL_ID,
   createQuotaResetFixture,
   installQuotaStateWriteFault,
@@ -14,57 +16,15 @@ import {
 } from "./quota-reset.test-support.js";
 
 describe.each([
-  {
-    source: "wham",
-    expiresDuringBlock: false,
-    scopedCooldown: false,
-    availableProbeCooldown: false,
-    staleUsageAfterSuccess: false,
-  },
-  {
-    source: "codex_rate_limits",
-    expiresDuringBlock: false,
-    scopedCooldown: false,
-    availableProbeCooldown: false,
-    staleUsageAfterSuccess: false,
-  },
-  {
-    source: "wham",
-    expiresDuringBlock: true,
-    scopedCooldown: false,
-    availableProbeCooldown: false,
-    staleUsageAfterSuccess: false,
-  },
-  {
-    source: "codex_rate_limits",
-    expiresDuringBlock: false,
-    scopedCooldown: true,
-    availableProbeCooldown: false,
-    staleUsageAfterSuccess: false,
-  },
-  {
-    source: "codex_rate_limits",
-    expiresDuringBlock: false,
-    scopedCooldown: true,
-    availableProbeCooldown: true,
-    staleUsageAfterSuccess: false,
-  },
-  {
-    source: "codex_rate_limits",
-    expiresDuringBlock: false,
-    scopedCooldown: true,
-    availableProbeCooldown: false,
-    staleUsageAfterSuccess: true,
-  },
+  ["wham", false, false, false, false],
+  ["codex_rate_limits", false, false, false, false],
+  ["wham", true, false, false, false],
+  ["codex_rate_limits", false, true, false, false],
+  ["codex_rate_limits", false, true, true, false],
+  ["codex_rate_limits", false, true, false, true],
 ] as const)(
-  "Gateway quota reset ($source, expired=$expiresDuringBlock, scoped=$scopedCooldown, available=$availableProbeCooldown, stale-success=$staleUsageAfterSuccess)",
-  ({
-    source,
-    expiresDuringBlock,
-    scopedCooldown,
-    availableProbeCooldown,
-    staleUsageAfterSuccess,
-  }) => {
+  "Gateway quota reset (%s, expired=%s, scoped=%s, available=%s, stale-success=%s)",
+  (source, expiresDuringBlock, scopedCooldown, availableProbeCooldown, staleUsageAfterSuccess) => {
     it(
       "recovers the next chat after upstream capacity returns without admitting exhausted or revoked auth",
       { timeout: 600_000 },
@@ -86,19 +46,15 @@ describe.each([
           scopedCooldown,
         });
         expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
+        const utilitySessionKey = `agent:main:quota-utility-${randomUUID()}`;
+        if (scopedCooldown) {
+          await client.request("sessions.patch", { key: utilitySessionKey, model: UTILITY_MODEL });
+        }
         if (staleUsageAfterSuccess) {
-          const companionSessionKey = `agent:main:quota-companion-${randomUUID()}`;
-          expect(await turn(companionSessionKey), evidence()).toEqual({
+          expect(await turn(utilitySessionKey), evidence()).toEqual({
             status: "ok",
             output: [MARKER],
           });
-          const warmCompanion = await client.request<{ answer: string }>(
-            "sessions.companion.ask",
-            { sessionKey: companionSessionKey, question: `Return ${MARKER}.` },
-            { timeoutMs: 100_000 },
-          );
-          turns.push({ warmCompanion });
-          expect(warmCompanion.answer, evidence()).toBe(MARKER);
           const beforeOverlap = stats();
           turns.push({ beforeOverlap });
           expect(beforeOverlap?.blockedUntil, evidence()).toBeUndefined();
@@ -106,16 +62,7 @@ describe.each([
 
           provider.setPhase("ordinary-rate-limit-with-exhausted-usage");
           const hold = provider.holdNextUsage();
-          const olderCompanion = client
-            .request(
-              "sessions.companion.ask",
-              { sessionKey: companionSessionKey, question: "Return the older request's answer." },
-              { timeoutMs: 100_000 },
-            )
-            .then(
-              (result) => ({ status: "ok", result }),
-              (error: unknown) => ({ status: "error", error: String(error) }),
-            );
+          const olderUtilityTurn = turn(utilitySessionKey, "Return the older request's answer.");
           try {
             await expect
               .poll(() => provider.heldUsageResponses.length, { timeout: 2800, interval: 10 })
@@ -139,7 +86,7 @@ describe.each([
             expect(beforeRelease?.blockedUntil, evidence()).toBeUndefined();
             expect(newerSuccessCompletedAt, evidence()).toBeGreaterThanOrEqual(captured.capturedAt);
             hold.release();
-            const olderResult = await olderCompanion;
+            const olderResult = await olderUtilityTurn;
             const afterRelease = stats();
             turns.push({ olderResult, afterRelease });
             expect(olderResult.status, evidence()).toBe("error");
@@ -156,7 +103,7 @@ describe.each([
             expect(provider.errors, evidence()).toEqual([]);
           } finally {
             hold.release();
-            await olderCompanion;
+            await olderUtilityTurn;
           }
           return;
         }
@@ -185,14 +132,7 @@ describe.each([
           });
           await advanceClock();
           provider.setPhase("ordinary-rate-limit-with-capacity");
-          await expect(
-            client.request(
-              "sessions.companion.ask",
-              { sessionKey, question: `Return ${MARKER}.` },
-              { timeoutMs: 100_000 },
-            ),
-            evidence(),
-          ).rejects.toThrow();
+          expect((await turn(utilitySessionKey)).status, evidence()).toBe("error");
           const afterUtilityFailure = stats();
           turns.push({ afterUtilityFailure });
           expect(afterUtilityFailure, evidence()).toMatchObject({
@@ -202,6 +142,9 @@ describe.each([
           const ordinaryCooldown = afterUtilityFailure?.cooldownUntil;
           expect(ordinaryCooldown, evidence()).toBeGreaterThan(Date.now() + clock.offset);
           expect(provider.responses, evidence()).toContainEqual({
+            atMs: expect.any(Number),
+            status: 200,
+            transport: "http",
             phase: "ordinary-rate-limit-with-capacity",
             path: "/core-wham/usage",
             value: expect.objectContaining({
@@ -215,10 +158,13 @@ describe.each([
             headers: {},
           });
           let beforeRecoveryReply: ReturnType<typeof stats>;
-          provider.observeNextSuccess(() => {
-            beforeRecoveryReply = stats();
-            turns.push({ beforeRecoveryReply });
-          });
+          provider.observeNextSuccess(
+            () => {
+              beforeRecoveryReply = stats();
+              turns.push({ beforeRecoveryReply });
+            },
+            { model: "gpt-5.5", path: "/v1/responses" },
+          );
           provider.setPhase("restored");
           expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
           expect(beforeRecoveryReply?.blockedUntil, evidence()).toBeUndefined();
@@ -234,17 +180,7 @@ describe.each([
         if (scopedCooldown) {
           provider.setPhase("ordinary-rate-limit");
           for (let attempt = 0; attempt < 4; attempt++) {
-            await expect(
-              client.request(
-                "sessions.companion.ask",
-                {
-                  sessionKey,
-                  question: `Return ${MARKER}.`,
-                },
-                { timeoutMs: 100_000 },
-              ),
-              evidence(),
-            ).rejects.toThrow();
+            expect((await turn(utilitySessionKey)).status, evidence()).toBe("error");
             expect(stats(), evidence()).toMatchObject({
               blockedModel: "gpt-5.5",
               blockedScope: "model",
@@ -255,14 +191,19 @@ describe.each([
               const cooldownUntil = stats()?.cooldownUntil;
               expect(cooldownUntil, evidence()).toEqual(expect.any(Number));
               if (cooldownUntil === undefined) {
-                throw new Error("Companion failure did not persist its retry deadline");
+                throw new Error("Utility failure did not persist its retry deadline");
               }
+              expect(cooldownUntil - Date.now() - clock.offset, evidence()).toBeLessThanOrEqual(
+                ORDINARY_RATE_LIMIT_RETRY_AFTER_MS,
+              );
               await advanceClock(Math.max(1, cooldownUntil - Date.now() - clock.offset + 1));
             }
           }
           provider.setPhase("restored");
           await advanceClock();
-          expect(stats()?.cooldownUntil, evidence()).toBeGreaterThan(Date.now() + clock.offset);
+          expect(stats()?.cooldownUntil ?? 0, evidence()).toBeLessThanOrEqual(
+            Date.now() + clock.offset,
+          );
           expect(await turn(), evidence()).toEqual({ status: "ok", output: [MARKER] });
           expect(stats()?.blockedUntil, evidence()).toBeUndefined();
           expect(provider.errors, evidence()).toEqual([]);
@@ -272,7 +213,7 @@ describe.each([
         if (source === "codex_rate_limits") {
           const originalGeneration = stats();
           expect(originalGeneration?.lastFailureAt, evidence()).toEqual(expect.any(Number));
-          expect(originalGeneration?.failureCounts?.rate_limit, evidence()).toBeGreaterThan(0);
+          expect(originalGeneration?.lastRateLimitAt, evidence()).toEqual(expect.any(Number));
           for (const phase of [
             "additional-exhaustion",
             "workspace-exhaustion",
@@ -288,7 +229,7 @@ describe.each([
             expect(retained?.blockedReason, evidence()).toBe("subscription_limit");
             expect(retained?.blockedUntil, evidence()).toBeGreaterThan(Date.now() + clock.offset);
             expect(retained?.lastFailureAt, evidence()).toBe(originalGeneration?.lastFailureAt);
-            expect(retained?.failureCounts, evidence()).toEqual(originalGeneration?.failureCounts);
+            expect(retained?.lastRateLimitAt, evidence()).toBe(originalGeneration?.lastRateLimitAt);
             const additionalLimitRequests = provider.requests.filter(
               (request) => request.phase === phase,
             );
@@ -296,7 +237,6 @@ describe.each([
               additionalLimitRequests.filter((request) => request.path === "/core-wham/usage"),
               evidence(),
             ).not.toHaveLength(0);
-            // A fresh exhausted bucket must not become another failed inference attempt.
             expect(
               additionalLimitRequests.filter(
                 (request) =>
@@ -362,7 +302,6 @@ describe.each([
         )) {
           const refreshed =
             expiresDuringBlock && (request.phase === "restored" || request.phase === "revoked");
-          // The native process retains its real clock and may reuse the bound session's token.
           if (refreshed && request.path.endsWith("/responses")) {
             expect([`Bearer ${access}`, `Bearer ${syntheticAccessToken()}`], evidence()).toContain(
               request.authorization,
@@ -430,8 +369,6 @@ describe.each([
         ).toEqual({ status: "ok", output: [BACKUP_MARKER] });
         const beforeFault = provider.requests.length;
         const prompt = `Ordinary chat during the quota ${write} write ${failure} failure.`;
-        // A new ordinary session uses configured primary/fallback order instead
-        // of a previous turn's automatic model preference.
         const fallback = await turn(`agent:main:quota-storage-fallback-${randomUUID()}`, prompt);
         const backupAfterFault = await turn(
           directBackupSession,

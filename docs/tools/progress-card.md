@@ -1,115 +1,140 @@
 ---
-summary: "Maintain one durable plan and status card for a session"
+summary: "Show one plan and status card for a session"
 title: "Progress card"
 sidebarTitle: "Progress card"
 read_when:
   - You want an agent to publish durable at-a-glance progress for its current session
-  - You need the progress_card input, limits, rendering, or clearing contract
+  - You need the progress_card input, limits, display settings, or how to clear a card
 ---
 
-`progress_card` is the single agent status tool for a session. It stores an ordered step plan, a compact Markdown note, or both. Each call replaces the whole card, so the latest write is the source of truth for someone following the work without reading the transcript.
+`progress_card` keeps one status card per session, with a step plan, a short Markdown note, or both. The card is saved with the session.
 
-The card belongs to the parent session the user is talking to and its agent. Spawned sub-agents never receive `progress_card` or its prompt reminder, including visible dashboard children and resumed children. Their results return to the parent, which owns progress updates. The tool binds the session and agent from the running session; the model only supplies `markdown` and `plan`.
+The card belongs to the conversation you are in. Sub-agents cannot update it.
 
-The card is durable session state. A reconnect or page reload reads the latest card from the Gateway instead of reconstructing it from tool events or transcript history. The transcript keeps only a short update receipt, not another full copy of the card.
+<a id="adoption" />
 
-## Adoption
+The agent creates a card only for work with at least two meaningful steps. In sessions other than the main session, OpenClaw reminds it to do so when a web, iOS, Android, or macOS client is paired with the Gateway.
 
-Create a card only for substantial work with at least two meaningful sequential steps. Skip greetings, quick questions, and single-step requests; do not invent steps to justify a card. The checklist remains optional: eligible work can use Markdown, a plan, or both. Existing cards can still be updated when progress meaningfully changes or cleared when requested.
-
-OpenClaw adds a short progress-card reminder only for non-main, non-sub-agent sessions when a web, iOS, Android, or macOS card renderer is paired with the Gateway and the run is not using the agent's utility model. Channel-only deployments such as a WhatsApp-only Gateway do not receive the reminder.
-
-The reminder says:
-
-> Create a card with progress_card only for substantial work with at least two meaningful sequential steps, never for greetings, quick questions, or single-step requests. Update or clear existing cards as needed.
-
-The reminder does not override tool policy. `tools.updatePlan: false` or a matching `tools.deny` entry still removes `progress_card` from the run entirely.
+To remove the tool, set `tools.updatePlan: false` or add `progress_card` to `tools.deny`.
 
 ## Update a card
 
-Both input fields are optional:
+Each call replaces the whole card. Both fields are optional, and an omitted field is removed:
 
-- `plan`: up to 50 ordered steps. Each step has non-empty `step` text and a `status` of `pending`, `in_progress`, or `completed`. At most one step may be `in_progress`.
-- `markdown`: a compact narrative about what happened, what is blocked, or what comes next. Use it when a glanceable note says more than the step list; do not repeat the plan in Markdown.
-
-For example:
+- `plan`: ordered steps, each with `step` text and a `status` of `pending`, `in_progress`, or `completed`. Several steps can be `in_progress`.
+- `markdown`: a short note about what happened, what is blocked, or what comes next.
 
 ```json
 {
+  "markdown": "<progress aria-label=\"PRs reviewed · 12/30\" value=\"12\" max=\"30\"></progress>\n\nTwo obsolete PRs closed.",
   "plan": [
-    { "step": "Inspect the failing route", "status": "completed" },
-    { "step": "Repair the session owner", "status": "in_progress" },
-    { "step": "Run focused verification", "status": "pending" }
-  ],
-  "markdown": "The failure is isolated to session ownership. No blocker."
+    { "step": "Review the remaining PRs", "status": "in_progress" },
+    { "step": "Verify the fixes", "status": "pending" }
+  ]
 }
 ```
 
-Every call is a replacement, not a patch. Omitting `markdown` removes the previous note; omitting `plan` removes the previous checklist.
+## After an answer with unfinished steps
 
-The tool returns a short receipt such as `Progress card updated (rev 4, 1/3 done)` or `Progress card updated (rev 4)` when there is no plan. Its structured result contains the revision and completed/total step counts, or `null` without a plan. Successful writes also update channel previews from the complete plan state. Failed or blocked writes leave the previous plan in place. Active channel previews retain a safe failure notice.
+When a chat turn ends with unfinished steps, OpenClaw's built-in agent queues one follow-up turn. The agent continues work you already authorized, updates the steps, or explains why it cannot continue. This can use one extra model turn.
+
+There is no follow-up when:
+
+- you send a new message, stop the session, or reset it;
+- the session has an active Goal or is waiting for a sub-agent or command;
+- the card is completed, cleared, or has only a note;
+- the run is a scheduled turn, `openclaw agent`, a session fork, Talk, or a subagent.
+
+## Pause without marking work complete
+
+If no step can proceed, the agent replaces the plan with a note that says what is unfinished, what blocks it, and when to resume. A card with only a note does not cause a follow-up turn.
+
+```json
+{
+  "markdown": "Update paused. Waiting for the source owner to publish the reviewed repair."
+}
+```
 
 ## Format the note
 
-For eligible multi-step work, choose the representation that makes the current state easiest to scan: use a table for comparisons or metrics, a progress bar for one long operation, and a checklist only when the work is genuinely sequential. Omit the checklist when a table, bar, or sentence says it better, and do not repeat the same facts across the plan and Markdown. Markdown accepts ordinary formatting, links, and optional progress bars:
+When the total is known, put one progress bar first, with an `aria-label` that says what is counted. Use real counts, not estimated percentages.
 
 ```md
-<progress aria-label="Tests · 3/7" value="3" max="7"></progress>
+<progress aria-label="Checks finished · 3/7" value="3" max="7"></progress>
 
 Tests are running.
 
-| check      | state   |
-| ---------- | ------- |
-| unit tests | passed  |
-| live flow  | running |
+- Unit tests: passed.
+- Live flow: running.
 ```
 
-Put one progress bar first and give it a short `aria-label` with its purpose and current/total values. In the session hovercard, the Agent Notepad pins the bar above the note and shows that label. Other raw HTML is stripped by the Markdown sanitizer.
+Markdown accepts ordinary formatting, links, and progress bars. Other raw HTML is removed.
 
 ## Limits
 
 - Markdown: at most 8,192 UTF-8 bytes.
 - Plan: at most 50 steps.
-- Step text: non-empty and at most 512 UTF-8 bytes per step.
-- Active work: at most one `in_progress` step.
-
-The Gateway removes invisible Unicode and bidirectional control characters from Markdown and step text before storing the card.
+- Step text: at most 512 UTF-8 bytes per step.
 
 ## Clear a card
 
-Call `progress_card` with both parts absent or empty to remove the current card:
+| Action                                                                                                                          | Who sees the change                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **Dismiss progress card** (×)                                                                                                   | Only that chat pane. Reloading the page or changing Gateway connections brings it back. |
+| **Clear saved progress for everyone** in the task progress options menu in Details, or the trash action in an embedded composer | Everyone. Needs write access.                                                           |
+| Agent calls `progress_card` with `{}` or empty fields                                                                           | Everyone. Returns `Progress card cleared`.                                              |
+| Full conversation reset (`/reset` without `soft`, or `sessions.reset`)                                                          | Everyone. Transcript history and dashboard layout are kept.                             |
 
-```json
-{}
-```
-
-An empty plan plus empty or whitespace-only Markdown also clears it. A successful clear returns `Progress card cleared`. Channel previews remove the checklist and its status, keep other activity, and delete an otherwise empty draft. A later card update can create a new draft.
-
-A full in-place conversation reset (`/reset` without `soft`, or `sessions.reset`) also clears the previous task’s card. The clear commits with the reset boundary and refreshes subscribed clients; a fresh page load also sees no old card. Writes admitted before that reset cannot restore it. Reset preserves transcript history and dashboard layout. Automatic continuity resets that preserve prior context do not clear the card.
+Automatic resets that keep prior context do not clear the card.
 
 ## Where the card appears
 
-Channels with progress drafts show the latest checklist in active `partial`, `block`, and `progress` previews, subject to their preview settings and line limits. Card updates supply a completion count, or `Progress updated` for a note without steps; they do not copy the note's Markdown or HTML into tool summaries. Telegram uses native checkboxes with `channels.telegram.richMessages: true` and readable HTML checklists otherwise. See [Streaming and chunking](/concepts/streaming#progress-draft-rendering).
+- **Control UI chat and Details:** open **Details** from the desktop header, or tap the conversation title on mobile.
+- **Android chat:** if the chat is idle and no helper is active, an in-progress step shows a paused marker. Pending steps keep their dots. The saved checklist stays unchanged.
+- **Dashboard widget and session hovercard:** read-only. Hover a session row or link to see the current step and the note.
+- **Channels:** live previews show the plan or note, subject to preview settings. Telegram uses native checkboxes with `channels.telegram.richMessages: true`. See [Streaming and chunking](/concepts/streaming#progress-draft-rendering).
 
-The current chat keeps exactly one live card, in the collapsible surface inside the composer, at every width. Opening a side panel does not move it out of the conversation. The dashboard widget and the session hovercard are separate read-only placements: hover a session row in the sidebar or a session-reference link in chat to see the same card for that session. All card placements read the same Gateway-backed state and refresh after `progressCard.changed` notifications. A notification is a refresh hint, including a null revision; clients confirm a removal with a read or clear response for that session and agent.
+In the Control UI, an `in_progress` step stays active while the conversation's agent or a helper is working. A queued conversation without helper activity shows **Queued** without spinning until its run starts. When no work remains, it appears paused without changing its saved status. Later work in the same conversation can make it active again. Pending steps stay pending.
 
-Transient refresh failures retain the last loaded card. The dashboard widget shows a retry notice until a refresh succeeds. If the Gateway reports that the connection no longer participates in the session, clients hide the card until access is restored and a refresh succeeds.
+Helper activity includes queued helpers, so a conversation waiting only on a queued helper may still show an active step.
 
-The composer and dashboard placements show the local time of the last progress update. The hovercard instead shows the current-or-next plan step and its completed/total count, followed by Markdown in a separate Agent Notepad when a note is present.
+Each browser stores its own display preferences:
 
-Without a matching terminal outcome, unfinished steps appear paused when the Gateway reports no active run or the card predates a later run. The last-update time shows when the agent last revised the card; elapsed time alone does not expire a card belonging to an active run.
+| Setting                                                     | Effect                                                                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Settings → Appearance → Chat → Show task progress cards** | Shows the chat card. On by default. On desktop, **Don’t show task progress again** in the card’s **Task progress options** menu turns it off; **Undo** reverses it. |
+| **Collapse task progress by default on desktop**            | Starts new cards collapsed on desktop.                                                                                                                              |
+| **Details → Task progress → ⋯ → Show in chat** (mobile)     | Same preference as Show task progress cards.                                                                                                                        |
+
+Hiding the card does not stop agent work or clear saved progress. The card stays available in Details.
+
+<a id="embedded-composer-placements" />
+
+On mobile, the card starts collapsed. To open or close it, click the header, or focus it and press Enter or Space. Drag the header to set its height. Dragging also pauses the transcript, so select **Latest** to follow it again.
+
+## Refresh current work status
+
+In the Control UI composer, select **Refresh task progress** beside the card’s timestamp to ask the agent to update the card. This needs write access and does not post a chat message.
+
+A refresh does not interrupt running work or resume stopped work. If it fails or times out, use the retry action.
 
 ## Gateway requests
 
-`progressCard.get` and `progressCard.put` accept a required `sessionKey` and optional `agentId`. Pass both when selecting an agent explicitly, for example `{ "sessionKey": "global", "agentId": "research" }`. Omitting `agentId` retains the Gateway's existing session-owner resolution. An unknown agent or an agent that conflicts with the session owner is rejected.
+`progressCard.get`, `progressCard.put`, and `progressCard.refresh` need the operator read or write scope and access to the session.
 
-Keep the original session and agent together for subsequent reads and clears. The returned card and change event use an agent-qualified display key; that key alone cannot distinguish a retained `global` session from an ordinary session whose key is `agent:<agentId>:global`. Both methods use the selected session’s normal access checks, in addition to their operator read or write scope.
+| Parameter        | Methods              | Notes                                                                                                              |
+| ---------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `sessionKey`     | All (required)       | Session to read or change.                                                                                         |
+| `agentId`        | All (optional)       | Agent that owns the session. Use it with shared keys such as `global`. Unknown or conflicting agents are rejected. |
+| `idempotencyKey` | `refresh` (required) | Makes retries safe.                                                                                                |
 
-The Control UI ships with its Gateway and follows the captured session owner without version negotiation: ordinary agent-qualified keys omit redundant `agentId`, while raw targets retain their explicit owner. Gateways also advertise `progress-card-agent-scope-v1` in `hello.features.capabilities` for independently upgraded clients, such as native apps. Those clients check the capability before sending `agentId`: ordinary agent-qualified keys can omit the field, while a canonical `global` target with an explicit owner requires it. If that capability is missing, the independently upgraded client reports that a Gateway update is needed.
+- `progressCard.refresh` needs an existing card. Its `{ runId, status: "accepted", revision }` response means that the request was accepted, not that the card changed.
+- After a `progressCard.changed` notification, read the card to get the change.
+- Before a client sends `agentId`, it must check for `progress-card-agent-scope-v1` in `hello.features.capabilities`.
 
 ## Pin the card to the dashboard
 
-Use the `dashboard` tool to keep the live card on the current session's dashboard:
+Use the `dashboard` tool to keep the live card on the session's dashboard:
 
 ```json
 {
@@ -121,7 +146,7 @@ Use the `dashboard` tool to keep the live card on the current session's dashboar
 }
 ```
 
-Omit `props.sessionKey` to follow the dashboard's session. To show another session's card, add `"props": { "sessionKey": "agent:main:release" }`. The current connection must participate in that session; otherwise select an accessible session or change its sharing.
+Omit `props.sessionKey` to follow the dashboard's session. To show another session that you can access, add `"props": { "sessionKey": "agent:main:release" }`.
 
 ## Related
 

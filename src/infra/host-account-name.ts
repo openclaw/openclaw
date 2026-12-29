@@ -3,7 +3,6 @@ import os from "node:os";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { runExec } from "../process/exec.js";
 
-// Account metadata is process-stable. Cache failures too so reconnects never repeat OS lookups.
 let cachedName: Promise<string | null> | undefined;
 
 async function readAccountCommand(command: string, args: string[]): Promise<string | null> {
@@ -26,7 +25,6 @@ async function readHostAccountName(): Promise<string | null> {
   const { username } = os.userInfo();
   const normalizeName = (value: string | null | undefined) => {
     const name = value?.trim();
-    // Service accounts often repeat the login in their full-name field.
     return name && name.toLowerCase() !== username.toLowerCase()
       ? truncateUtf16Safe(name, 256)
       : null;
@@ -54,8 +52,6 @@ async function readHostAccountName(): Promise<string | null> {
   return normalizeName(fields?.[4]?.split(",", 1)[0]);
 }
 
-/** Best-effort human name for the gateway host account; never seeds a login name. */
 export function resolveHostAccountName(): Promise<string | null> {
-  cachedName ??= readHostAccountName().catch(() => null);
-  return cachedName;
+  return (cachedName ??= readHostAccountName().catch(() => null));
 }

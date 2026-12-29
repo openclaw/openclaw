@@ -1,273 +1,262 @@
-import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
+import { findTranscriptEvent } from "../../config/sessions/session-transcript-match.js";
+import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { captureExecRequestCustody } from "../../infra/exec-request-context.js";
 import {
   getInstallationTarget,
-  installationTargetEnv,
   withInstallationTarget,
 } from "../../infra/installation-target-context.js";
 import { registerMcpToolApprovalBinding } from "../../infra/mcp-tool-approval-binding.js";
 import { prepareSystemRunMutableFileApproval } from "../../infra/system-run-approval-binding.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-state.js";
+import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import {
+  exactToolGrant,
+  isExactToolGrant,
+  projectToolGrant,
+  readToolGrant,
+} from "../../shared/tool-grant.js";
+import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
+import {
+  prepareSkillReadIndex,
+  prepareSkillReadResources,
+} from "../../skills/runtime/skill-read-index.js";
+import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  prepareSystemAgentRunAdmission,
+  readAdmittedRunOperatorAuthority,
   retainAdmittedRunBeforeToolCallRecovery,
 } from "../admitted-run-context.js";
-import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
-import { bindAgentToolSourceExecutionGuard } from "../agent-tool-source-execution-guard.js";
-import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
+import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
 import {
-  rewrapToolWithBeforeToolCallHook,
-  runBeforeToolCallHook,
-} from "../agent-tools.before-tool-call.js";
-import { createOpenClawCodingTools } from "../agent-tools.js";
+  findSkillReadMatch,
+  recordSkillUsed,
+} from "../agent-tools.before-tool-call.diagnostics.js";
+import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
+import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { log } from "../embedded-agent-runner/logger.js";
-import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
+import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
-import { prepareGitHubToolEnvironment } from "../github-tool-identity.js";
-import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import {
-  attachInternalToolExecutionPreparer,
-  getInternalToolExecutionPreparer,
-} from "../runtime/internal-hooks.js";
-import { resolveToolLoopDetectionConfig } from "../tool-loop-detection-config.js";
-import { registerTrustedToolNoStartError } from "../tool-result-error.js";
+  ConversationScribeWork,
+  createConversationScribeToolBindings,
+} from "../knowledge-conversation-scribe.js";
+import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
+import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
+import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
+import { createRuntimeToolMatcher } from "../tool-policy-match.js";
+import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
+import { canReadInstalledSkills, copyToolGrant } from "../tool-policy-shared.js";
+import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
-  withGatewayToolApprovalOwner,
   withGatewayToolCallerIdentity,
-  wrapToolWithGatewayCallerIdentity,
 } from "../tools/gateway-caller-context.js";
-import { callGatewayTool } from "../tools/gateway.js";
 import {
   getCoreTtsToolResultMediaUrls,
   transferCoreTtsToolResultProvenance,
 } from "../tools/tts-tool-result-provenance.js";
-import { bindHarnessContextMedia } from "./context-media.js";
-import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
+import { createGatewayApprovalBroker } from "./gateway-approval-broker.js";
+import { bindHostToolSurface } from "./host-bound-tool.js";
+import type { AgentHarnessHostCapabilityParams } from "./host-capability-internal.types.js";
+import type {
+  AgentHarnessHostCapabilities,
+  HostToolSurfaceOptions,
+} from "./host-capability-types.js";
+import {
+  bindHostContinuationRetryCount,
+  captureRequiredWorkspaceToolFloor,
+  captureHostToolPolicyConfigReader,
+  prepareHostWorkspaceReadiness,
+} from "./host-capability-workspace.js";
+import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
+import { bindHarnessMedia } from "./host-media.js";
 import {
   registerAgentHarnessBeforeToolCallRetention,
   registerAgentHarnessScheduledToolProjectionCapability,
+  createHarnessRecordingReader,
   registerAgentHarnessTtsProvenanceTransferCapability,
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
 } from "./host-private-capabilities.js";
+import {
+  buildHarnessHostRequester,
+  captureHarnessToolConstructionFacts,
+} from "./host-requester.js";
+import { bindBoundedSeed } from "./host-seed.js";
+import { bindHostSkillCatalog, prepareHostSkillLibraryResources } from "./host-skills.js";
+import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
+import {
+  bindHarnessHostSourceAuthority,
+  createHarnessHostLifetime,
+  bindHarnessModelExecution,
+  bindHarnessNativeSpawnAuthority,
+  retainHarnessSource,
+} from "./host-source-authority.js";
+import { openHarnessToolLoopback } from "./host-tool-loopback.js";
+import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
+import { runWithPromptToolNarrowingSettlement } from "./prompt-tool-narrowing.js";
 
-type AgentHarnessHostAttempt = Partial<EmbeddedRunAttemptParams> &
-  Pick<EmbeddedRunAttemptParams, "admittedRunContext" | "runId">;
-type AgentHarnessHostApprovalResult = NonNullable<
-  Awaited<ReturnType<AgentHarnessHostCapabilities["waitForApproval"]>>
->;
-
-const MAX_NATIVE_OPERATION_CWD_BYTES = 4096;
-
-function normalizeNativeOperationCwd(value: unknown, attemptCwd: string | undefined): string {
-  if (typeof value !== "string") {
-    throw new Error("native operation cwd must be a string");
-  }
-  const normalized = value.trim();
-  if (!normalized) {
-    throw new Error("native operation cwd must not be empty");
-  }
-  if (Buffer.byteLength(normalized, "utf8") > MAX_NATIVE_OPERATION_CWD_BYTES) {
-    throw new Error(`native operation cwd must not exceed ${MAX_NATIVE_OPERATION_CWD_BYTES} bytes`);
-  }
-  for (let index = 0; index < normalized.length; index += 1) {
-    const code = normalized.charCodeAt(index);
-    if (code < 32 || code === 127) {
-      throw new Error("native operation cwd must not contain control characters");
-    }
-  }
-  return path.resolve(attemptCwd ?? process.cwd(), normalized);
-}
-
-function freezeSnapshot<T>(value: T, seen = new WeakSet<object>()): T {
-  if (!value || typeof value !== "object" || seen.has(value as object)) {
-    return value;
-  }
-  seen.add(value as object);
-  for (const nested of Object.values(value as Record<string, unknown>)) {
-    freezeSnapshot(nested, seen);
-  }
-  return Object.freeze(value);
-}
-
-function cloneSnapshot<T>(value: T): T {
-  return freezeSnapshot(structuredClone(value));
-}
-
-function gateBoundTool(
-  tool: AnyAgentTool,
-  assertActive: () => void,
-  observeResult: (result: unknown) => void,
-): AnyAgentTool {
-  const execute = tool.execute;
-  const sourcePreparer = getInternalToolExecutionPreparer(tool);
-  if (!execute && !sourcePreparer) {
-    return tool;
-  }
-  const gated: AnyAgentTool = {
-    ...tool,
-    ...(execute
-      ? {
-          execute: async (...args: Parameters<NonNullable<AnyAgentTool["execute"]>>) => {
-            try {
-              assertActive();
-            } catch (error) {
-              // This gate precedes dispatch; a revoked owner must not look like
-              // a tool that started and failed in downstream terminal evidence.
-              throw registerTrustedToolNoStartError(error);
-            }
-            const result = await execute(...args);
-            assertActive();
-            observeResult(result);
-            return result;
-          },
-        }
-      : {}),
-  };
-  copyAgentToolMetadata(tool, gated);
-  if (sourcePreparer) {
-    attachInternalToolExecutionPreparer(gated, async (preparationParams) => {
-      assertActive();
-      const prepared = await sourcePreparer(preparationParams);
-      try {
-        assertActive();
-      } catch (error) {
-        prepared.dispose();
-        throw error;
-      }
-      if (prepared.kind === "immediate") {
-        if (prepared.outcome.kind === "result") {
-          observeResult(prepared.outcome.result);
-        }
-        return prepared;
-      }
-      return {
-        ...prepared,
-        execute: async (onImplementationStart) => {
-          assertActive();
-          const result = await prepared.execute(onImplementationStart);
-          assertActive();
-          observeResult(result);
-          return result;
-        },
-      };
-    });
-  }
-  return gated;
-}
-
-/** Creates a closure-bound capability before plugin invocation. */
-export function createAgentHarnessHostCapabilities(params: {
-  attempt: AgentHarnessHostAttempt;
-  pluginId: string;
-  requiredNodeCommands?: readonly string[];
-}): {
-  capabilities: AgentHarnessHostCapabilities;
-  close: () => void;
-  runWithScope: <T>(run: () => Promise<T>) => Promise<T>;
-} {
+export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapabilityParams) {
   const attempt = params.attempt;
+  const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
+  let toolPolicyScope: "conversation" | "turn" | undefined;
+  let childToolPolicyScope: "conversation" | "restricted-conversation" | undefined;
+  const sessionEventSteerEligibility = { eligible: false, narrowed: false };
+  const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
+  const requestCustody = captureExecRequestCustody(attempt);
+  const runtimePluginToolGrant = attempt.runtimePluginToolGrant
+    ? Object.freeze({
+        pluginId: attempt.runtimePluginToolGrant.pluginId,
+        toolNames: Object.freeze([...attempt.runtimePluginToolGrant.toolNames]),
+      })
+    : undefined;
+  const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
+  const { sessionId: attemptSessionId, fullAccessConsentSessionId } = attempt;
+  const nativeTools = params.nativeTools && Object.freeze([...params.nativeTools]);
+  const runGrant = copyToolGrant(readToolGrant(attempt));
+  const loopbackAttempt = Object.freeze({ ...attempt, ...projectToolGrant(runGrant) });
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
-  const localProcessEnv = installationTargetEnv(installationTarget);
   const { sessionKey, onAgentEvent } = attempt;
-  // Capture the selected harness declaration before plugin code can mutate it.
-  // Full must not cover other commands merely because the same plugin owns them.
   const requiredNodeCommands = new Set(params.requiredNodeCommands);
+  const nativeModelPolicySupported = params.nativeModelPolicySupport === "exact";
+  const denyToolCalls = params.toolCalls === "deny";
   const operationalRunInstance = attempt.admittedRunContext.operationalRunInstance;
   const delegatedAuthority = getAdmittedRunDelegatedAuthority(attempt.admittedRunContext);
+  const requesterProfileId = readAdmittedRunOperatorAuthority(
+    attempt.admittedRunContext,
+  )?.profileId;
   if (!delegatedAuthority) {
     throw new Error("agent harness host capability requires active admitted run authority");
   }
   const { lifecycleGeneration } = delegatedAuthority;
   const { runId } = delegatedAuthority.operationalRunInstance;
   const coreTtsToolResults = new WeakSet<object>();
-  let active = true;
-  // Lexical closure must also fence work already past its entry guard. The
-  // result guards below cover exact authority loss that does not use close().
-  const capabilityAbortController = new AbortController();
+  const lifetime = createHarnessHostLifetime(
+    !attempt.sessionManager && attempt.sessionPersistence !== "detached"
+      ? operationalRunInstance
+      : undefined,
+  );
   const inheritedCaller = getGatewayToolCallerIdentity();
   const sourceCaller =
     inheritedCaller?.operationalRunInstance === operationalRunInstance
       ? inheritedCaller
       : undefined;
-  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
-    admittedRunContext: attempt.admittedRunContext,
-    receiptAuthority: assertActive,
-    approvalSignals: [capabilityAbortController.signal, ...(attemptSignal ? [attemptSignal] : [])],
-    agentId: attempt.agentId,
-    sessionKey: attempt.sessionKey,
-    turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
-    turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
-    turnSourceAccountId: attempt.agentAccountId,
-    turnSourceThreadId: attempt.currentThreadTs,
-  });
+  let personalToolParticipants = sourceCaller?.personalToolParticipants;
   const inactiveError = (message: string) => {
-    // Gateway closure can precede the run's abort marker. Keep its captured
-    // reason without replacing an earlier user cancellation or deadline.
     throwAgentRunRestartAbortReason(
       attemptSignal?.aborted ? attemptSignal.reason : workSignal?.reason,
     );
     return new Error(message);
   };
-  function assertActive() {
-    if (
-      !active ||
-      attempt.admittedRunContext.operationalRunInstance !== operationalRunInstance ||
-      getAdmittedRunDelegatedAuthority(attempt.admittedRunContext) !== delegatedAuthority ||
-      (callerIdentity?.gatewayContextResolver !== undefined &&
-        callerIdentity.gatewayContextResolver() === undefined)
-    ) {
-      throw inactiveError("agent harness host capability is no longer active");
+  const boundGatewayContext = getGatewayContextResolver(attempt.admittedRunContext);
+  const assertActive = bindHarnessHostSourceAuthority({
+    attempt,
+    sourceCaller,
+    isActive: () => !lifetime.signal.aborted,
+    isGatewayCurrent: () =>
+      !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
+    inactiveError,
+  });
+  const userTurnEntryId = () =>
+    !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
+      ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
+      : undefined;
+  const getCurrentUserMessages = () => {
+    if (loopbackAttempt.skipPreparedUserTurnMessage || loopbackAttempt.trigger === "memory") {
+      return [];
     }
-    // The captured worker/source claim owns every host capability use, including
-    // native configuration writes that do not pass through prompt annotation.
-    if (
-      (sourceCaller &&
-        (sourceCaller.agentId !== attempt.agentId ||
-          sourceCaller.sessionKey !== attempt.sessionKey)) ||
-      (sourceCaller?.workerTurnClaim &&
-        (sourceCaller.workerTurnClaim.sessionId !== attempt.sessionId ||
-          sourceCaller.workerTurnClaim.runId !== attempt.runId)) ||
-      (sourceCaller?.workerTurnClaim && !sourceCaller.receiptAuthority) ||
-      sourceCaller?.receiptAuthority?.() === false
-    ) {
-      throw new Error("agent harness host capability lost its source execution claim");
-    }
-  }
+    const opener = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return [
+      ...(opener ? [opener] : []),
+      ...readCommittedSteeredInputs(loopbackAttempt.replyOperation),
+    ];
+  };
+  const callerSource = {
+    agentId: attempt.agentId,
+    sessionKey: attempt.sessionKey,
+    userTurnEntryId: userTurnEntryId(),
+    runtimePolicySessionKey: attempt.sandboxSessionKey,
+    turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
+    turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
+    turnSourceAccountId: attempt.agentAccountId,
+    turnSourceThreadId: attempt.currentThreadTs,
+  };
+  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
+    ...callerSource,
+    admittedRunContext: attempt.admittedRunContext,
+    receiptAuthority: assertActive,
+    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
+  });
+  const workspaceReadiness = prepareHostWorkspaceReadiness(sessionKey, assertActive);
   const observeCoreTtsToolResult = (result: unknown) => {
     if (typeof result === "object" && result !== null && getCoreTtsToolResultMediaUrls(result)) {
       coreTtsToolResults.add(result);
     }
   };
-  const requester = {
-    ...((attempt.messageChannel ?? attempt.messageProvider)
-      ? { channel: attempt.messageChannel ?? attempt.messageProvider ?? undefined }
-      : {}),
-    ...(attempt.agentAccountId ? { accountId: attempt.agentAccountId } : {}),
-    ...(attempt.senderId ? { senderId: attempt.senderId } : {}),
-    ...(attempt.senderIsOwner !== undefined ? { senderIsOwner: attempt.senderIsOwner } : {}),
-    ...(attempt.memberRoleIds?.length
-      ? { roleIds: Object.freeze([...attempt.memberRoleIds]) }
-      : {}),
-  };
-  const config = attempt.config ? cloneSnapshot(attempt.config) : undefined;
-  const prepareContextMedia = bindHarnessContextMedia({ attempt, config, assertActive });
+  const requester = buildHarnessHostRequester(attempt);
+  const config =
+    attempt.config &&
+    !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
+      ? cloneSnapshot(attempt.config)
+      : attempt.config;
+  const conversationScribe =
+    attempt.toolBindings?.knowledge_scribe === "conversations"
+      ? (attempt.completionCheck?.conversationScribe ??
+        (sessionKey && attempt.prompt
+          ? ConversationScribeWork.fromPrompt(
+              sessionKey,
+              attempt.prompt,
+              config?.agents?.defaults?.userTimezone,
+              undefined,
+              typeof attempt.toolBindings?.knowledge_scribe_started_at === "number"
+                ? attempt.toolBindings.knowledge_scribe_started_at
+                : undefined,
+            )
+          : undefined))
+      : undefined;
+  if (conversationScribe && attempt.completionCheck) {
+    attempt.completionCheck.conversationScribe ??= conversationScribe;
+  }
+  const conversationScribeToolBindings = conversationScribe
+    ? createConversationScribeToolBindings(() => conversationScribe)
+    : undefined;
+  const hostSandboxEnabled = attempt.sandbox?.enabled === true;
+  const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
+  const capturedWorkspaceOptions = requiredWorkspace?.apply();
+  const media = bindHarnessMedia({
+    attempt,
+    inputAudio: params.inputAudio,
+    config,
+    assertActive,
+    signal: lifetime.signal,
+  });
   const recorder = attempt.userTurnTranscriptRecorder;
   const sessionTarget = attempt.sessionTarget ? cloneSnapshot(attempt.sessionTarget) : undefined;
   const annotateCurrentUserTurn =
@@ -290,9 +279,7 @@ export function createAgentHarnessHostCapabilities(params: {
           },
           runId: attempt.runId,
           config,
-          abortSignal: attempt.abortSignal
-            ? AbortSignal.any([attempt.abortSignal, capabilityAbortController.signal])
-            : capabilityAbortController.signal,
+          abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
           assertCurrent: () => {
             assertActive();
             if (
@@ -310,10 +297,30 @@ export function createAgentHarnessHostCapabilities(params: {
         })
       : undefined;
   const skillsSnapshot = attempt.skillsSnapshot ? cloneSnapshot(attempt.skillsSnapshot) : undefined;
-  const preparedRunEnvironment = prepareGitHubToolEnvironment({
-    config: config ?? {},
-    sourceConfig: getActiveSecretsRuntimeConfigSnapshot()?.sourceConfig,
-    agentId: attempt.agentId ?? "main",
+  if (skillsSnapshot) {
+    prepareSkillReadIndex(skillsSnapshot);
+  }
+  const getInstalledSkills = bindHostSkillCatalog({
+    snapshot: skillsSnapshot,
+    workspaceDir:
+      capturedWorkspaceOptions?.workspaceDir ??
+      attempt.bootstrapWorkspaceDir ??
+      attempt.workspaceDir ??
+      attempt.cwd ??
+      process.cwd(),
+    sandbox: requiredWorkspace ? capturedWorkspaceOptions?.sandbox : attempt.sandbox,
+    requiredRoot: requiredWorkspace?.root,
+    readable:
+      attempt.operation !== "settled-tool-finalization" &&
+      canReadInstalledSkills(attempt.toolExecutionAllow),
+    assertCurrent: assertActive,
+  });
+  const preparedRunEnvironment = prepareAgentHarnessEnvironment({
+    config,
+    agentId: attempt.agentId,
+    sessionKey: attempt.sessionKey,
+    sandboxAgentId: attempt.sandboxAgentId,
+    installationTarget,
   });
   const skillUsagePaths = attempt.sandbox?.skillUsagePaths
     ? cloneSnapshot(attempt.sandbox.skillUsagePaths)
@@ -345,12 +352,6 @@ export function createAgentHarnessHostCapabilities(params: {
           }),
         }
       : {}),
-    loopDetection: cloneSnapshot(
-      resolveToolLoopDetectionConfig({
-        cfg: config,
-        agentId: attempt.agentId,
-      }),
-    ),
     trigger: attempt.trigger,
     approvalReviewerDeviceId: attempt.approvalReviewerDeviceId,
     turnSourceChannel: attempt.messageChannel ?? attempt.messageProvider,
@@ -368,6 +369,18 @@ export function createAgentHarnessHostCapabilities(params: {
         : callerIdentity,
       run,
     );
+  const approvalBroker = createGatewayApprovalBroker({
+    pluginId: params.pluginId,
+    assertActive,
+    withCaller,
+  });
+  const hookContextForOperation = (operation?: Readonly<{ cwd?: string }>) => {
+    const cwd =
+      operation?.cwd !== undefined
+        ? normalizeNativeOperationCwd(operation.cwd, hookContext.cwd)
+        : undefined;
+    return cwd ? Object.freeze({ ...hookContext, cwd }) : hookContext;
+  };
   const runBeforeToolCallWithAssertion = async (
     assertCurrent: () => void,
     {
@@ -377,14 +390,18 @@ export function createAgentHarnessHostCapabilities(params: {
     }: Parameters<AgentHarnessHostCapabilities["runBeforeToolCall"]>[0],
   ) => {
     assertCurrent();
+    if (denyToolCalls) {
+      return {
+        blocked: true as const,
+        kind: "veto" as const,
+        reason: "Tool calls are denied for this side question.",
+      };
+    }
+    if (workspaceReadiness.beforeToolCall) {
+      await workspaceReadiness.beforeToolCall(request, assertCurrent);
+    }
     const hostApprovalMode = approvalMode === "defer" ? "defer" : "request";
-    const actionCwd =
-      nativeOperation?.cwd !== undefined
-        ? normalizeNativeOperationCwd(nativeOperation.cwd, hookContext.cwd)
-        : undefined;
-    const actionHookContext = actionCwd
-      ? Object.freeze({ ...hookContext, cwd: actionCwd })
-      : hookContext;
+    const actionHookContext = hookContextForOperation(nativeOperation);
     const result = await runBeforeToolCallHook({
       ...request,
       approvalMode: hostApprovalMode,
@@ -407,22 +424,62 @@ export function createAgentHarnessHostCapabilities(params: {
       if (
         attempt.abortSignal?.aborted ||
         attempt.admittedRunContext.operationalRunInstance !== operationalRunInstance ||
-        (callerIdentity?.gatewayContextResolver !== undefined &&
-          callerIdentity.gatewayContextResolver() === undefined)
+        (boundGatewayContext && callerIdentity?.gatewayContextResolver?.() === undefined)
       ) {
         throw inactiveError("agent harness retained host policy is no longer active");
       }
       recovery.assertActive();
     };
-    return Object.freeze({
+    return {
       assertActive: assertRecoveryActive,
       release: recovery.release,
       runBeforeToolCall: async (request) =>
         await runBeforeToolCallWithAssertion(assertRecoveryActive, request),
-    });
+      withApproval: async (signal, run) => {
+        if (!callerIdentity || sourceCaller?.workerTurnClaim || denyToolCalls) {
+          return undefined;
+        }
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          assertRecoveryActive();
+        };
+        assertCurrent();
+        const admission = prepareSystemAgentRunAdmission(
+          config ?? {},
+          `native-approval:${randomUUID()}`,
+          callerIdentity.agentId,
+          "native-child-approval",
+          assertCurrent,
+          callerIdentity.operatorAuthority,
+        );
+        try {
+          const admittedRunContext = await admission.admit("plugin-harness");
+          bindGatewayContextResolver(admittedRunContext, callerIdentity.gatewayContextResolver);
+          const caller = createAdmittedGatewayToolCallerIdentity({
+            ...callerSource,
+            admittedRunContext,
+            approvalSignals: [signal],
+          });
+          return await withGatewayToolCallerIdentity(caller, () =>
+            run({
+              ...createGatewayApprovalBroker({
+                pluginId: params.pluginId,
+                assertActive: admission.assertCurrent,
+                withCaller: (operation) => operation(),
+              }),
+              assertActive: admission.assertCurrent,
+              prepareMutableFileApproval: prepareSystemRunMutableFileApproval,
+              runBeforeToolCall: (request) =>
+                runBeforeToolCallWithAssertion(admission.assertCurrent, request),
+            }),
+          );
+        } finally {
+          admission.close();
+        }
+      },
+    };
   });
 
-  const trajectoryRecorder = attempt.trajectoryRecorder;
   const scheduledToolSources = new WeakMap<
     AnyAgentTool,
     Readonly<{ targetTool: "exec" | "process"; execute: AnyAgentTool["execute"] }>
@@ -430,41 +487,164 @@ export function createAgentHarnessHostCapabilities(params: {
   const bindTools = (
     tools: AnyAgentTool[],
     options: Readonly<{ cwd?: string }> | undefined,
-    observeResult: (result: unknown) => void,
+    observeResult: (result: unknown, toolName: string) => void,
+  ) =>
+    bindHostToolSurface(tools, {
+      assertActive,
+      observeResult,
+      callerIdentity,
+      hookContext: hookContextForOperation(options),
+      toolMetadata: lifetime.toolMetadata,
+      abortSignal: lifetime.bindAbortSignal(attempt.abortSignal),
+      workspaceReadiness: workspaceReadiness.readiness,
+    });
+  const bindModelExecution: AgentHarnessHostCapabilities["bindModelExecution"] =
+    nativeModelPolicySupported
+      ? (model) => bindHarnessModelExecution(attempt.admittedRunContext, model, assertActive)
+      : undefined;
+  const skillResourceSnapshot = (options: HostToolSurfaceOptions) =>
+    !requiredWorkspace &&
+    !hostSandboxEnabled &&
+    !options?.sandbox?.enabled &&
+    options?.includeCoreTools !== false &&
+    options?.toolConstructionPlan?.includeBaseCodingTools !== false
+      ? skillsSnapshot
+      : undefined;
+  const recordingReader =
+    params.readAudio && params.pluginId === "codex"
+      ? createHarnessRecordingReader(assertActive)
+      : undefined;
+  const toolConstructionInputs = (
+    options: HostToolSurfaceOptions,
+    libraryEntries: readonly SkillEntry[],
+    nativeLocalExecution?: true,
+    assertCurrent: () => void = assertActive,
+    readDelegationConfig = readToolPolicyConfig(options),
   ) => {
-    assertActive();
-    const boundAbortSignal = attempt.abortSignal
-      ? AbortSignal.any([attempt.abortSignal, capabilityAbortController.signal])
-      : capabilityAbortController.signal;
-    const bindingCwd =
-      options?.cwd !== undefined
-        ? normalizeNativeOperationCwd(options.cwd, hookContext.cwd)
-        : undefined;
-    const bindingHookContext = bindingCwd
-      ? Object.freeze({ ...hookContext, cwd: bindingCwd })
-      : hookContext;
-    return tools
-      .map((tool) => bindAgentToolSourceExecutionGuard(tool, assertActive))
-      .map((tool) => rewrapToolWithBeforeToolCallHook(tool, bindingHookContext))
-      .map((tool) =>
-        callerIdentity ? wrapToolWithGatewayCallerIdentity(tool, callerIdentity) : tool,
-      )
-      .map((tool) => wrapToolWithAbortSignal(tool, boundAbortSignal))
-      .map((tool) => gateBoundTool(tool, assertActive, observeResult));
+    assertCurrent();
+    const effectiveOptions = { ...options, ...requiredWorkspace?.apply(options) };
+    const policy = effectiveOptions.sessionPermissionPolicy;
+    const resourceSnapshot = skillResourceSnapshot(options);
+    const exact = isExactToolGrant(runGrant)
+      ? exactToolGrant(
+          runGrant.allow.filter(createRuntimeToolMatcher(effectiveOptions.runtimeToolAllowlist)),
+        )
+      : undefined;
+    return {
+      options: {
+        ...effectiveOptions,
+        onReadAudio: recordingReader?.capture,
+        ...(exact && { runtimeToolAllowlist: exact.allow, exactToolGrant: exact }),
+        readDelegationConfig,
+        ...toolConstructionFacts,
+        sessionSendPermissionPolicy: policy && {
+          ...policy,
+          fullAccessConsentSessionId: resolveSessionFullAccessConsent({
+            sessionId: attemptSessionId,
+            permissionMode: policy.mode,
+            fullAccessConsentSessionId,
+          }),
+        },
+        githubPublicationConfigurationAware: undefined,
+        exec: { ...effectiveOptions.exec, preparedRunEnvironment },
+        ...(conversationScribeToolBindings
+          ? {
+              toolBindings: {
+                ...effectiveOptions.toolBindings,
+                knowledge_scribe: "conversations",
+                ...conversationScribeToolBindings,
+              },
+            }
+          : {}),
+        runtimePluginToolGrant,
+        toolPolicyScope,
+        childToolPolicyScope: () => childToolPolicyScope,
+        sessionEventSteerEligible: sessionEventSteerEligibility.eligible
+          ? () => sessionEventSteerEligibility.eligible
+          : undefined,
+        sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
+        skillsSnapshot: options?.skillsSnapshot ?? skillsSnapshot,
+        installedSkills: getInstalledSkills(
+          effectiveOptions.sandbox,
+          effectiveOptions.sessionPermissionPolicy?.root,
+        ),
+        skillUsagePaths: options?.skillUsagePaths ?? skillUsagePaths,
+        operationalRunInstance,
+        pluginExecutionAuthority: callerIdentity?.operatorAuthority,
+        pluginExecutionSkillsSnapshot: skillsSnapshot,
+        assertInvocationCurrent: assertCurrent,
+        prepareHostFileMutation: assertActive.prepareSessionSourceStorageEffect,
+        nativeHarnessExecution: !denyToolCalls ? nativeLocalExecution : undefined,
+        unverifiedExecutionPolicy: true as const,
+      },
+      skillReadResources: prepareSkillReadResources(resourceSnapshot, libraryEntries),
+    };
   };
-  const bindToolSurface: AgentHarnessHostCapabilities["bindToolSurface"] = (tools, options) =>
-    bindTools(tools, options, () => {});
+  const bindCreatedTools = (
+    sourceTools: AnyAgentTool[],
+    bindingOptions: Readonly<{ cwd?: string }> | undefined,
+    selection: ReturnType<typeof exactToolGrant> | undefined,
+  ) => {
+    const tools = bindTools(
+      applyEmbeddedToolGrant(sourceTools, selection),
+      bindingOptions,
+      (result, toolName) => {
+        observeCoreTtsToolResult(result);
+        conversationScribe?.observe(
+          toolName,
+          result,
+          readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
+        );
+      },
+    );
+    for (const tool of tools) {
+      if (tool.name === "exec" || tool.name === "process") {
+        scheduledToolSources.set(tool, { targetTool: tool.name, execute: tool.execute });
+      }
+    }
+    registerTurnObject("prepared_tools", tools);
+    return tools;
+  };
+  const withToolConstructionScope = <T>(run: () => T): T =>
+    withAgentQuestionAnswerAuthority(resolveAgentQuestionAnswerAuthority(capabilities), () =>
+      withInstallationTarget(installationTarget, run),
+    );
   const capabilities: AgentHarnessHostCapabilities = Object.freeze({
     kind: "agent-harness-host-capability" as const,
     version: 1 as const,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: attempt.permissionMode
+        ? { mode: attempt.permissionMode }
+        : undefined,
+      participationCeiling: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)
+        ?.participationCeiling,
+    }),
     assertActive,
-    reportOutputTokens: (outputTokens) => {
+    ...bindHostContinuationRetryCount(prepareContinuationRetryCount, assertActive),
+    captureRequestCustody: () => {
       assertActive();
+      return requestCustody;
+    },
+    ...(workspaceReadiness.capability ? { workspaceReadiness: workspaceReadiness.capability } : {}),
+    get assertNativeSubagentSpawnAllowed() {
+      return bindHarnessNativeSpawnAuthority(personalToolParticipants, assertActive);
+    },
+    ...(bindModelExecution ? { bindModelExecution } : {}),
+    cyberAccessPrograms: Object.freeze(
+      resolvePermittedOperatorCyberAccessPrograms(
+        readAdmittedRunOperatorAuthority(attempt.admittedRunContext),
+      ),
+    ),
+    retainSourceAuthority: () =>
+      retainHarnessSource(attempt.admittedRunContext, assertActive, nativeModelPolicySupported),
+    reportOutputTokens: (outputTokens, totalTokens) => {
+      assertActive.assertScopeCurrent();
       const data = emitAgentRunOutputTokens({
         runId,
         lifecycleGeneration,
         sessionKey,
         outputTokens,
+        totalTokens,
       });
       if (data && onAgentEvent) {
         runBestEffortCallback({
@@ -475,54 +655,110 @@ export function createAgentHarnessHostCapabilities(params: {
       }
     },
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
-    ...(prepareContextMedia ? { prepareContextMedia } : {}),
-    ...(trajectoryRecorder
-      ? {
-          trajectory: Object.freeze({
-            recordEvent: (type: string, data?: Record<string, unknown>) => {
-              assertActive();
-              trajectoryRecorder.recordEvent(type, data);
-            },
-            flush: async () => {
-              assertActive();
-              await trajectoryRecorder.flush();
-              assertActive();
-            },
-          }),
-        }
-      : {}),
-    preparedEnvironment: () => {
+    ...media.capabilities,
+    ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
+    findAcpRequest: async (requestId?: string, signal?: AbortSignal) => {
       assertActive();
-      return Object.freeze({
-        credentialScrubEnv: Object.freeze({ ...preparedRunEnvironment.credentialScrubEnv }),
-        localIdentityEnv: Object.freeze({ ...preparedRunEnvironment.localIdentityEnv }),
-        managedLocalIdentity: preparedRunEnvironment.managedLocalIdentity,
-        ...(localProcessEnv ? { localProcessEnv } : {}),
-      });
+      const { agentId, sessionId } = attempt;
+      if (!sessionId) {
+        throw new Error("ACP request lookup requires a session");
+      }
+      const storePath = resolveSessionStorePathCore(config?.session?.store, { agentId });
+      const scope = { agentId, sessionId, sessionKey: attempt.sessionKey, storePath };
+      const match = { kind: "acp-request", requestId } as const;
+      return (await findTranscriptEvent(scope, match, signal))?.event;
     },
-    bindToolSurface,
-    createToolSurface: (options, bindingOptions) => {
+    ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
+    preparedEnvironment: () => {
+      assertActive.assertScopeCurrent();
+      return preparedRunEnvironment;
+    },
+    prepareLocalExecScratch: ({ cwd }) => {
       assertActive();
-      // Only host-created core tools can seed TTS provenance. Plugin-bound tools
-      // must not replay a retained core result into this attempt's authority set.
-      const tools = bindTools(
-        withAgentQuestionAnswerAuthority(resolveAgentQuestionAnswerAuthority(capabilities), () =>
-          withInstallationTarget(installationTarget, () =>
-            createOpenClawCodingTools({ ...options, operationalRunInstance }),
-          ),
+      return prepareAgentExecScratch(cwd);
+    },
+    activeComputerContext: () => {
+      assertActive();
+      return buildActiveNodeContextText(requesterProfileId);
+    },
+    bindToolSurface: (tools, options) => bindTools(tools, options, () => {}),
+    /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+    createToolSurface: (options, bindingOptions) => {
+      warnPluginSdkDeprecation({
+        family: "agent-harness-host",
+        method: "createToolSurface",
+        replacement: "createToolSurfaceAsync",
+        compatibility: "Synchronous tool construction retains its pinned skill resources.",
+      });
+      const inputs = toolConstructionInputs(
+        options,
+        loadSkillLibrarySelection(skillResourceSnapshot(options)?.librarySelections ?? []),
+        bindingOptions?.nativeLocalExecution,
+      );
+      return bindCreatedTools(
+        withToolConstructionScope(() =>
+          createOpenClawCodingToolsInternal(inputs.options, inputs.skillReadResources),
         ),
         bindingOptions,
-        observeCoreTtsToolResult,
+        inputs.options.exactToolGrant,
       );
-      for (const tool of tools) {
-        if (tool.name === "exec" || tool.name === "process") {
-          scheduledToolSources.set(
-            tool,
-            Object.freeze({ targetTool: tool.name, execute: tool.execute }),
-          );
-        }
+    },
+    createToolSurfaceAsync: async (options, bindingOptions) => {
+      const readDelegationConfig = readToolPolicyConfig(options);
+      const librarySelections = skillResourceSnapshot(options)?.librarySelections ?? [];
+      const library = librarySelections.length
+        ? await prepareHostSkillLibraryResources(librarySelections, assertActive)
+        : undefined;
+      const inputs = toolConstructionInputs(
+        options,
+        library?.entries ?? [],
+        bindingOptions?.nativeLocalExecution,
+        library?.assertCurrent,
+        readDelegationConfig,
+      );
+      const sourceTools = await withToolConstructionScope(() =>
+        createOpenClawCodingToolsInternalAsync(
+          inputs.options,
+          inputs.skillReadResources,
+          undefined,
+          undefined,
+          {
+            assertCurrent: library?.assertCurrent ?? assertActive,
+            signal: lifetime.bindAbortSignal(attemptSignal),
+          },
+        ),
+      );
+      return bindCreatedTools(sourceTools, bindingOptions, inputs.options.exactToolGrant);
+    },
+    openToolLoopback: async (requested) => {
+      assertActive();
+      const { hostOwnedTools, excludedTools } = requested ?? {};
+      const options = {
+        hostOwnedTools: hostOwnedTools && [...hostOwnedTools],
+        excludedTools: excludedTools && [...excludedTools],
+      };
+      if (denyToolCalls || requiredWorkspace) {
+        return undefined;
       }
-      return tools;
+      await workspaceReadiness.capability?.waitUntilReady();
+      const loopback = await withCaller(() =>
+        openHarnessToolLoopback({
+          attempt: loopbackAttempt,
+          config,
+          assertActive,
+          signal: lifetime.bindAbortSignal(attemptSignal),
+          questionAnswerAuthority: resolveAgentQuestionAnswerAuthority(capabilities),
+          skillsSnapshot,
+          userTurnEntryId: userTurnEntryId(),
+          getCurrentUserMessages,
+          nativeTools,
+          options,
+        }),
+      );
+      if (loopback && conversationScribe) {
+        conversationScribe.explicitPages = true;
+      }
+      return loopback;
     },
     prepareMutableFileApproval: async (request) => {
       assertActive();
@@ -543,6 +779,21 @@ export function createAgentHarnessHostCapabilities(params: {
       });
     },
     runBeforeToolCall,
+    recordNativeSkillUse: (use) => {
+      if (lifetime.signal.aborted) {
+        return;
+      }
+      const ctx = hookContextForOperation(use.cwd === undefined ? undefined : { cwd: use.cwd });
+      const match = findSkillReadMatch(use.path, ctx);
+      if (match) {
+        recordSkillUsed({
+          ctx,
+          match: { ...match, activation: use.activation },
+          toolName: use.toolName,
+          toolCallId: use.toolCallId,
+        });
+      }
+    },
     requestApproval: async (request) => {
       assertActive();
       request.signal?.throwIfAborted();
@@ -560,64 +811,12 @@ export function createAgentHarnessHostCapabilities(params: {
             })
           : undefined;
       try {
-        const result = await withCaller(
-          async () =>
-            await withGatewayToolApprovalOwner(
-              params.pluginId,
-              async () =>
-                await callGatewayTool(
-                  "plugin.approval.request",
-                  { timeoutMs: request.transportTimeoutMs ?? request.timeoutMs },
-                  {
-                    title: request.title,
-                    description: request.description,
-                    severity: request.severity,
-                    toolName: request.toolName,
-                    toolCallId: request.toolCallId,
-                    ...(request.mcpTool ? { mcpTool: request.mcpTool } : {}),
-                    timeoutMs: request.timeoutMs,
-                    twoPhase: true,
-                    ...(request.allowedDecisions
-                      ? { allowedDecisions: request.allowedDecisions }
-                      : {}),
-                  },
-                  { expectFinal: false, requireAgentRuntimeIdentity: true, signal: request.signal },
-                ),
-            ),
-          request.signal,
-        );
-        // Gateway approval calls may outlive their owning attempt. A late
-        // request result must not escape after exact authority has closed.
-        assertActive();
-        request.signal?.throwIfAborted();
-        return result;
+        return await approvalBroker.requestApproval(request);
       } finally {
         releaseMcpBinding?.();
       }
     },
-    waitForApproval: async (request) => {
-      assertActive();
-      const result = await withCaller(
-        async () =>
-          await callGatewayTool<{ id?: string } & Partial<AgentHarnessHostApprovalResult>>(
-            "plugin.approval.waitDecision",
-            { timeoutMs: request.transportTimeoutMs ?? request.timeoutMs },
-            { id: request.approvalId },
-            { signal: request.signal },
-          ),
-        request.signal,
-      );
-      // An allowed decision is useful only while this exact admitted owner is
-      // still live; fail closed if closure raced the awaited Gateway result.
-      assertActive();
-      if (result?.id !== request.approvalId) {
-        return undefined;
-      }
-      return {
-        decision: result.decision,
-        terminalReason: result.terminalReason,
-      };
-    },
+    waitForApproval: approvalBroker.waitForApproval,
   });
   registerAgentHarnessScheduledToolProjectionCapability({
     hostCapabilities: capabilities,
@@ -640,6 +839,7 @@ export function createAgentHarnessHostCapabilities(params: {
       );
     },
   });
+  recordingReader?.bind(capabilities);
   registerAgentHarnessTtsProvenanceTransferCapability({
     hostCapabilities: capabilities,
     ownerPluginId: params.pluginId,
@@ -662,31 +862,52 @@ export function createAgentHarnessHostCapabilities(params: {
   });
   return {
     capabilities,
-    runWithScope: (run) => {
-      const nodeAuthorities = createSessionNodeAuthorities(
+    setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
+    setToolPolicyScope: (
+      scope: "conversation" | "turn" | undefined,
+      steerEligible?: boolean,
+      childScope?: "conversation" | "restricted-conversation",
+    ) => {
+      toolPolicyScope = scope;
+      childToolPolicyScope = scope === "conversation" ? childScope : undefined;
+      sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
+      sessionEventSteerEligibility.narrowed = false;
+    },
+    runWithScope: async <T>(run: () => Promise<T>) => {
+      const preparedCaller = getGatewayToolCallerIdentity();
+      if (preparedCaller?.operationalRunInstance === operationalRunInstance) {
+        personalToolParticipants ??= preparedCaller.personalToolParticipants;
+        if (callerIdentity && personalToolParticipants) {
+          callerIdentity.personalToolParticipants = personalToolParticipants;
+        }
+      }
+      const { release, ...nodeAuthorities } = await createSessionNodeAuthorities(
         attempt,
         params.pluginId,
         requiredNodeCommands,
         assertActive,
-        attempt.abortSignal
-          ? AbortSignal.any([attempt.abortSignal, capabilityAbortController.signal])
-          : capabilityAbortController.signal,
+        lifetime.bindAbortSignal(attempt.abortSignal),
       );
-      return withPluginRuntimeGatewayRequestScope(
-        {
-          isWebchatConnect: () => false,
-          ...getPluginRuntimeGatewayRequestScope(),
-          ...nodeAuthorities,
-        },
-        run,
-      );
-    },
-    close: () => {
-      if (!active) {
-        return;
+      try {
+        return await withPluginRuntimeGatewayRequestScope(
+          {
+            isWebchatConnect: () => false,
+            ...getPluginRuntimeGatewayRequestScope(),
+            ...nodeAuthorities,
+          },
+          () =>
+            runWithPromptToolNarrowingSettlement((promptToolsAllow) => {
+              if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
+                sessionEventSteerEligibility.eligible = false;
+                sessionEventSteerEligibility.narrowed = true;
+                childToolPolicyScope = undefined;
+              }
+            }, run),
+        );
+      } finally {
+        release?.();
       }
-      active = false;
-      capabilityAbortController.abort();
     },
+    close: lifetime.bindCapabilities(capabilities),
   };
 }

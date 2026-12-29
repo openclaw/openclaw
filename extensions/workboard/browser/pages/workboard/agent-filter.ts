@@ -1,7 +1,10 @@
+/// <reference lib="es2024.collection" />
+import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
-import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/index.ts";
+import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/types.ts";
 
 export type WorkboardAgentsList = Pick<AgentsListResult, "defaultId" | "agents">;
 type WorkboardAgentRow = AgentsListResult["agents"][number];
@@ -11,6 +14,13 @@ type WorkboardAgentFilterOption = {
   label: string;
   description?: string;
 };
+
+export function workboardAgentsList(
+  agents: Pick<ControlUiHost["agents"], "defaultId" | "rows">,
+): WorkboardAgentsList | null {
+  const defaultId = agents.defaultId;
+  return defaultId === null ? null : { defaultId, agents: [...agents.rows] };
+}
 
 export function agentDisplayName(agent: WorkboardAgentRow | undefined, fallback: string): string {
   return agent?.name ?? agent?.identity?.name ?? agent?.id ?? fallback;
@@ -35,7 +45,6 @@ export function cardAgentLabel(
 
 export function matchesAgentFilter(
   card: WorkboardCard,
-  agentsList: WorkboardAgentsList | null,
   filter: WorkboardUiState["agentFilter"],
 ): boolean {
   if (filter === "all") {
@@ -45,7 +54,6 @@ export function matchesAgentFilter(
   if (filter === "default") {
     return !explicitAgentId;
   }
-  void agentsList;
   return explicitAgentId === filter;
 }
 
@@ -61,18 +69,14 @@ export function matchesAgentScope(
   return explicitAgentId === agentId || (!explicitAgentId && defaultAgentId === agentId);
 }
 
-function normalizeAgentOptionId(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function buildConfiguredAgentOptions(
   agentsList: WorkboardAgentsList | null,
 ): WorkboardConfiguredAgentOption[] {
   const seen = new Set<string>();
-  const defaultAgentId = normalizeAgentOptionId(agentsList?.defaultId);
+  const defaultAgentId = normalizeOptionalString(agentsList?.defaultId) ?? "";
   const options: WorkboardConfiguredAgentOption[] = [];
   for (const agent of agentsList?.agents ?? []) {
-    const id = normalizeAgentOptionId(agent.id);
+    const id = normalizeOptionalString(agent.id) ?? "";
     if (!id || seen.has(id)) {
       continue;
     }
@@ -90,16 +94,28 @@ function defaultAgentFilterLabel(configuredAgents: readonly WorkboardConfiguredA
   return configuredAgents.find((agent) => agent.isDefault)?.label ?? t("workboard.defaultAgent");
 }
 
+export function buildAgentScopeOptions(agents: readonly WorkboardAgentRow[]) {
+  return buildAssignableAgentPickerOptions({ agents: [...agents], defaultId: "" }, "").filter(
+    (option) => option.value,
+  );
+}
+
 export function buildAgentFilterOptions(
   agentsList: WorkboardAgentsList | null,
   cards: readonly WorkboardCard[],
 ) {
   const configuredAgents = buildConfiguredAgentOptions(agentsList);
+  const labels = new Map(
+    buildAgentScopeOptions(agentsList?.agents ?? []).map(({ value, label }) => [value, label]),
+  );
+  for (const agent of configuredAgents) {
+    agent.label = labels.get(agent.id) ?? agent.label;
+  }
   const configuredIds = new Set(configuredAgents.map((agent) => agent.id));
   const cardAgentIds = [
     ...new Set(
       cards
-        .map((card) => normalizeAgentOptionId(card.agentId))
+        .map((card) => normalizeOptionalString(card.agentId) ?? "")
         .filter((id) => id && !configuredIds.has(id)),
     ),
   ].toSorted((left, right) => left.localeCompare(right));
@@ -128,22 +144,30 @@ export function buildAgentFilterOptions(
   return options;
 }
 
-export function buildAssignableAgentOptions(
+export function buildAssignableAgentPickerOptions(
   agentsList: WorkboardAgentsList | null,
   currentAgentId: string,
+  defaultAgentId = agentsList?.defaultId ?? "",
 ) {
   const selectableList = agentsList
     ? { ...agentsList, agents: listSelectableAgents(agentsList.agents) }
     : null;
   const configuredAgents = buildConfiguredAgentOptions(selectableList);
-  const currentId = normalizeAgentOptionId(currentAgentId);
+  const currentId = normalizeOptionalString(currentAgentId) ?? "";
   const currentIsSystem = agentsList?.agents.some(
     (agent) => agent.id === currentId && agent.kind === "system",
   );
   const hasCurrent = currentId
     ? configuredAgents.some((agent) => agent.id === currentId) || currentIsSystem
     : true;
-  return [
+  const agentsById = new Map<string, WorkboardAgentRow>();
+  for (const agent of agentsList?.agents ?? []) {
+    const id = agent.id;
+    if (!agentsById.has(id)) {
+      agentsById.set(id, agent);
+    }
+  }
+  const options = [
     {
       id: "",
       label: t("workboard.agentFilterUnassigned", {
@@ -158,8 +182,44 @@ export function buildAssignableAgentOptions(
     })),
     ...(hasCurrent
       ? []
-      : [{ id: currentId, label: t("workboard.agentCurrentUnconfigured", { agent: currentId }) }]),
-  ];
+      : [
+          {
+            id: currentId,
+            label: agentsList
+              ? t("workboard.agentCurrentUnconfigured", { agent: currentId })
+              : currentId,
+          },
+        ]),
+  ].map((option) => {
+    const effectiveId = option.id || defaultAgentId;
+    const agent = agentsById.get(effectiveId);
+    return {
+      value: option.id,
+      label: agentDisplayName(agent, option.id ? option.label : defaultAgentId || option.label),
+      badge: !option.id && defaultAgentId ? t("workboard.defaultAgentBadge") : undefined,
+      agent: effectiveId ? (agent ?? { id: effectiveId }) : undefined,
+      icon: effectiveId ? undefined : ("bot" as const),
+    };
+  });
+  const byName = Map.groupBy(options, (option) => option.label);
+  const ambiguous = new Set<string>();
+  for (const [name, choices] of byName) {
+    if (choices.filter((choice) => choice.value).length > 1) {
+      ambiguous.add(name);
+    }
+  }
+  for (const name of ambiguous) {
+    for (const choice of byName.get(name) ?? []) {
+      const id = choice.value || defaultAgentId;
+      if (id && name !== id) {
+        choice.label = `${name} (${id})`;
+        if (byName.has(choice.label)) {
+          ambiguous.add(choice.label);
+        }
+      }
+    }
+  }
+  return options;
 }
 
 export function normalizeActiveAgentFilter(

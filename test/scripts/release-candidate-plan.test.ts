@@ -23,7 +23,7 @@ type Plan = ReturnType<typeof resolveDockerE2ePlan>["plan"];
 
 function runPlanningStep(
   releaseProfile: "beta" | "stable" | "full",
-  mode: "prepare" | "release" | "targeted",
+  mode: "prepare" | "release" | "targeted" | "build-only",
   upgradeSurvivorScenarios = mode === "targeted" ? "" : "reported-issues",
 ) {
   const root = tempDirs.make("openclaw-candidate-plan-");
@@ -40,7 +40,9 @@ function runPlanningStep(
       INCLUDE_OPENWEBUI: "false",
       INCLUDE_RELEASE_PATH_SUITES: String(mode === "release"),
       LANES: mode === "targeted" ? "npm-onboard-channel-agent" : "",
-      PREPARE_ONLY: String(mode === "prepare"),
+      PREPARE_ONLY: String(mode === "prepare" || mode === "build-only"),
+      PACKAGE_ONLY: String(mode === "build-only"),
+      BIND_PREPARED_PACKAGE: String(mode === "build-only"),
       RELEASE_TEST_PROFILE: releaseProfile,
       OPENCLAW_DOCKER_ALL_TIMINGS: "0",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "",
@@ -55,7 +57,15 @@ function runPlanningStep(
 }
 
 describe("shared release candidate preparation", () => {
-  it.each(["beta", "stable", "full"] as const)(
+  it("plans only the prepared package for build-only", () => {
+    const { plan, output } = runPlanningStep("stable", "build-only");
+    expect(plan.needs).toEqual({ package: true });
+    expect(output).toContain("needs_package=1");
+    expect(output).not.toMatch(/needs_.*(?:image|registry)=1/u);
+    expect(output).toContain("required_prepublish_plugin_packages=[]");
+  });
+
+  it.each(["beta", "stable"] as const)(
     "prepares every plugin child's package under the %s profile",
     (releaseProfile) => {
       const { plan, output } = runPlanningStep(releaseProfile, "prepare");
@@ -63,7 +73,6 @@ describe("shared release candidate preparation", () => {
       const child = resolveDockerE2ePlan({
         includeOpenWebUI: false,
         liveMode: "all",
-        liveRetries: 1,
         orderLanes: (lanes) => lanes,
         planReleaseAll: false,
         profile: "all",

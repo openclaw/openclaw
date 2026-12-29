@@ -1,14 +1,17 @@
-import { resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
+import { logInboundDrop, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { isMatrixMediaSizeLimitError } from "../media-errors.js";
-import { isLikelyBareFilename } from "../media-text.js";
+import { formatMatrixMessageText, resolveMatrixMessageAttachment } from "../media-text.js";
 import { fetchMatrixPollSnapshot, type MatrixPollSnapshot } from "../poll-summary.js";
+import { resolveMatrixThreadRootId } from "../relations.js";
 import { resolveMatrixMonitorCommandAccess } from "./access-state.js";
+import type { createMatrixEventContextResolver } from "./event-context.js";
 import {
   isMatrixAudioMediaEnabled,
-  resolveMatrixInboundBodyText,
   resolveMatrixInboundMediaContent,
   resolveMatrixMentionPrecheckText,
   resolveMatrixPendingHistoryText,
@@ -21,14 +24,10 @@ import { loadAcpBindingRuntime, loadSessionBindingRuntime } from "./handler-runt
 import type { MatrixHandlerRuntimeConfig } from "./handler-types.js";
 import { downloadMatrixMedia } from "./media.js";
 import { resolveMentions, stripMatrixMentionPrefix } from "./mentions.js";
-import {
-  isMatrixAudioContent,
-  resolveMatrixPreflightAudioTranscript,
-  sendMatrixPreflightAudioTranscriptEcho,
-} from "./preflight-audio.js";
+import { isMatrixAudioContent, matrixPreflightAudio } from "./preflight-audio.js";
 import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
-import { resolveMatrixInboundRoute } from "./route.js";
-import { logInboundDrop } from "./runtime-api.js";
+import { resolveMatrixInboundRouteAsync } from "./route.js";
+import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent } from "./types.js";
 
 export async function resolveMatrixIngressContent(config: {
@@ -42,7 +41,7 @@ export async function resolveMatrixIngressContent(config: {
   eventTs?: number;
   senderId: string;
   roomHistoryTracker: ReturnType<typeof createRoomHistoryTracker>;
-  commitInboundEventIfClaimed: () => Promise<void>;
+  resolveThreadContext: ReturnType<typeof createMatrixEventContextResolver>;
 }) {
   const {
     handler,
@@ -55,7 +54,7 @@ export async function resolveMatrixIngressContent(config: {
     eventTs,
     senderId,
     roomHistoryTracker,
-    commitInboundEventIfClaimed,
+    resolveThreadContext,
   } = config;
   const {
     client,
@@ -72,7 +71,6 @@ export async function resolveMatrixIngressContent(config: {
 
   const {
     cfg,
-    liveDmAllowFrom,
     content: accessContent,
     messageId,
     audioPreflightMode,
@@ -80,38 +78,40 @@ export async function resolveMatrixIngressContent(config: {
     isRoom,
     locationPayload,
     reservedHistorySlot,
-    threadRootId,
-    thread,
-    historyThreadId,
     discardReservedHistorySlot,
     markReservedHistorySlotConsumed,
-    commitInboundEventIfClaimedAndDiscardReserved,
     roomConfig,
     allowBotsMode,
     isConfiguredBotSender,
     selfUserId,
-    botLoopProtection,
     roomMatchMeta,
     getSenderName,
     accessState,
-    effectiveGroupAllowFrom,
-    effectiveRoomUsers,
   } = access;
-  const { messageIngress, resolveMessageIngress } = accessState;
+  const { resolveMessageIngress } = accessState;
   let content = accessContent;
-  let pollSnapshotPromise: Promise<MatrixPollSnapshot | null> | null = null;
-  const getPollSnapshot = async (): Promise<MatrixPollSnapshot | null> => {
-    if (!isPollEvent) {
-      return null;
-    }
-    pollSnapshotPromise ??= fetchMatrixPollSnapshot(client, roomId, event).catch((err: unknown) => {
+  let pollSnapshot: MatrixPollSnapshot | null = null;
+  if (isPollEvent) {
+    pollSnapshot = await fetchMatrixPollSnapshot(client, roomId, event).catch((err: unknown) => {
       logVerboseMessage(
         `matrix: failed resolving poll snapshot room=${roomId} id=${event.event_id ?? "unknown"}: ${String(err)}`,
       );
       return null;
     });
-    return await pollSnapshotPromise;
-  };
+    if (!pollSnapshot) {
+      discardReservedHistorySlot();
+      return undefined;
+    }
+  }
+  const threadRootId = resolveMatrixThreadRootId(pollSnapshot?.rootEvent.content ?? content);
+  const thread = resolveMatrixThreadRouting({
+    isDirectMessage,
+    threadReplies: handler.threadReplies,
+    dmThreadReplies: handler.dmThreadReplies,
+    messageId: pollSnapshot?.pollEventId ?? messageId,
+    threadRootId,
+  });
+  const historyThreadId = threadRootId ? thread.threadId : undefined;
 
   const mentionPrecheckText = resolveMatrixMentionPrecheckText({
     eventType,
@@ -125,10 +125,8 @@ export async function resolveMatrixIngressContent(config: {
     content,
     mediaUrl,
   });
-  const pendingHistoryPollText =
-    !pendingHistoryText && isPollEvent && historyLimit > 0 ? (await getPollSnapshot())?.text : "";
   if (!mentionPrecheckText && !mediaUrl && !isPollEvent) {
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
 
@@ -173,7 +171,7 @@ export async function resolveMatrixIngressContent(config: {
     route: _route,
     configuredBinding: _configuredBinding,
     runtimeBindingId: _runtimeBindingId,
-  } = resolveMatrixInboundRoute({
+  } = await resolveMatrixInboundRouteAsync({
     cfg,
     accountId,
     roomId,
@@ -214,22 +212,28 @@ export async function resolveMatrixIngressContent(config: {
       deferredPrefix: {
         ...paramsLocal,
         audioPreflightMode: "run" as const,
-        reservedHistorySlot: reserved,
+        reservedHistorySlot: { ...reserved, threadId: historyThreadId },
       },
     } as const;
   }
   if (shouldRunMatrixAudioPreflight) {
     preflightMedia = await downloadMedia(preflightAudioMediaUrl);
     if (preflightMedia) {
-      preflightAudioTranscript = await resolveMatrixPreflightAudioTranscript({
-        mediaPath: preflightMedia.path,
-        mediaContentType: preflightMedia.contentType,
-        cfg,
-        accountId,
-        chatType: isDirectMessage ? "direct" : "channel",
-        originatingTo: `room:${roomId}`,
-        messageThreadId: thread.threadId,
-        sessionKey: _route.sessionKey,
+      preflightAudioTranscript = await matrixPreflightAudio.resolve({
+        request: {
+          ctx: {
+            media: [{ path: preflightMedia.path, contentType: preflightMedia.contentType }],
+            Provider: "matrix",
+            Surface: "matrix",
+            OriginatingChannel: "matrix",
+            OriginatingTo: `room:${roomId}`,
+            AccountId: accountId,
+            MessageThreadId: thread.threadId,
+            ChatType: isDirectMessage ? "direct" : "channel",
+            SessionKey: _route.sessionKey,
+          },
+          cfg,
+        },
       });
     }
   }
@@ -255,16 +259,13 @@ export async function resolveMatrixIngressContent(config: {
     logVerboseMessage(
       `matrix: drop configured bot sender=${senderId} (allowBots=mentions, missing mention, ${roomMatchMeta})`,
     );
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
   const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
     cfg,
     surface: "matrix",
   });
-  const useAccessGroups = true;
-  // Keep mention stripping on the command-only path so history and agent
-  // prompt text continue to see the original Matrix message.
   const commandCheckText = stripMatrixMentionPrefix({
     text: mentionPrecheckText,
     userId: selfUserId,
@@ -273,7 +274,6 @@ export async function resolveMatrixIngressContent(config: {
   });
   const hasControlCommandInMessage = core.channel.text.hasControlCommand(commandCheckText, cfg);
   const commandAccess = await resolveMatrixMonitorCommandAccess(accessState, {
-    useAccessGroups,
     allowTextCommands,
     hasControlCommand: hasControlCommandInMessage,
   });
@@ -285,10 +285,10 @@ export async function resolveMatrixIngressContent(config: {
       reason: "control command (unauthorized)",
       target: senderId,
     });
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
-  const shouldRequireMention = isRoom
+  const configuredRequireMention = isRoom
     ? roomConfig?.autoReply === true
       ? false
       : roomConfig?.autoReply === false
@@ -297,10 +297,19 @@ export async function resolveMatrixIngressContent(config: {
           ? roomConfig?.requireMention
           : true
     : false;
+  const requireMentionInBotThreads =
+    roomConfig?.requireMentionInBotThreads ?? accountConfig?.requireMentionInBotThreads;
+  const threadContext =
+    isRoom && threadRootId && requireMentionInBotThreads !== undefined
+      ? await resolveThreadContext({ roomId, eventId: threadRootId })
+      : undefined;
+  const { requireMention: shouldRequireMention } = resolveBotThreadMentionPolicy({
+    isBotOwnedThread: threadContext?.senderId === selfUserId,
+    requireMentionInBotThreads,
+    requireMention: configuredRequireMention,
+  });
   const mentionDecision = resolveInboundMentionDecision({
     facts: {
-      // Matrix native mention metadata lets us reliably decide absence even
-      // when no custom mention regex is configured.
       canDetectMention: true,
       wasMentioned,
       hasAnyMention: hasExplicitMention,
@@ -318,7 +327,7 @@ export async function resolveMatrixIngressContent(config: {
   if (mentionDecision.shouldSkip) {
     const pendingHistoryBody = preflightAudioTranscript
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
-      : pendingHistoryText || pendingHistoryPollText;
+      : pendingHistoryText || pollSnapshot?.text;
     if (historyLimit > 0 && pendingHistoryBody) {
       const pendingEntry: HistoryEntry = {
         sender: senderId,
@@ -338,12 +347,11 @@ export async function resolveMatrixIngressContent(config: {
         roomHistoryTracker.recordPending(roomId, pendingEntry, historyThreadId);
       }
     }
-    logger.info("skipping room message", { roomId, reason: "no-mention" });
-    await commitInboundEventIfClaimed();
+    logger.info("skipping room message", { roomId, eventId: messageId, reason: "no-mention" });
     return undefined;
   }
   if (preflightAudioTranscript) {
-    await sendMatrixPreflightAudioTranscriptEcho({
+    await matrixPreflightAudio.send({
       transcript: preflightAudioTranscript,
       cfg,
       accountId,
@@ -352,12 +360,7 @@ export async function resolveMatrixIngressContent(config: {
     });
   }
 
-  if (isPollEvent) {
-    const pollSnapshot = await getPollSnapshot();
-    if (!pollSnapshot) {
-      discardReservedHistorySlot();
-      return undefined;
-    }
+  if (pollSnapshot) {
     content = {
       msgtype: "m.text",
       body: pollSnapshot.text,
@@ -372,33 +375,42 @@ export async function resolveMatrixIngressContent(config: {
   }
 
   const rawBody = locationPayload?.text ?? mediaContent.body;
-  let bodyText = resolveMatrixInboundBodyText({
-    rawBody,
-    filename: typeof content.filename === "string" ? content.filename : undefined,
-    mediaPlaceholder: media?.placeholder,
-    msgtype: content.msgtype,
-    hadMediaUrl: Boolean(finalMediaUrl),
-    mediaDownloadFailed,
-    mediaSizeLimitExceeded,
-  });
-  if (
-    preflightMedia &&
-    bodyText &&
-    bodyText !== preflightMedia.placeholder &&
-    isLikelyBareFilename(bodyText)
-  ) {
-    // Matrix voice clients commonly set body to the attachment filename.
-    bodyText = preflightMedia.placeholder;
+  const filename = typeof content.filename === "string" ? content.filename : undefined;
+  let audioCaption: string | undefined;
+  let bodyText = rawBody;
+  if (media) {
+    const attachment = resolveMatrixMessageAttachment({
+      body: rawBody,
+      filename,
+      msgtype: content.msgtype,
+    });
+    const mimetype =
+      !media.contentType || media.contentType === "application/octet-stream"
+        ? mimeTypeFromFilePath(media.path)
+        : media.contentType;
+    if (preflightMedia || isMatrixAudioContent({ msgtype: content.msgtype, mimetype })) {
+      audioCaption = attachment?.caption ?? "";
+    }
+    bodyText =
+      (attachment && (filename?.trim() || preflightMedia) ? attachment.caption : rawBody) ||
+      media.placeholder;
+  } else if (mediaDownloadFailed && Boolean(finalMediaUrl)) {
+    bodyText =
+      formatMatrixMessageText({
+        body: rawBody,
+        filename,
+        msgtype: content.msgtype,
+        tooLarge: mediaSizeLimitExceeded,
+        unavailable: true,
+      }) ?? "";
   }
   if (preflightAudioTranscript) {
-    const transcriptBody = formatAudioTranscriptForAgent(preflightAudioTranscript);
-    bodyText =
-      !bodyText || bodyText === media?.placeholder
-        ? transcriptBody
-        : `${bodyText}\n${transcriptBody}`;
+    bodyText = [audioCaption, formatAudioTranscriptForAgent(preflightAudioTranscript)]
+      .filter(Boolean)
+      .join("\n");
   }
   if (!bodyText) {
-    await commitInboundEventIfClaimedAndDiscardReserved();
+    discardReservedHistorySlot();
     return undefined;
   }
   const commandBodyText = hasControlCommandInMessage ? commandCheckText : bodyText;
@@ -410,51 +422,32 @@ export async function resolveMatrixIngressContent(config: {
       configuredBinding: _configuredBinding,
     });
     if (!ensured.ok) {
-      logInboundDrop({
-        log: logVerboseMessage,
-        channel: "matrix",
-        reason: "configured ACP binding unavailable",
-        target: _configuredBinding.spec.conversationId,
-      });
       discardReservedHistorySlot();
-      return undefined;
+      throw new Error(`Matrix configured ACP binding is unavailable: ${ensured.error}`);
     }
   }
   if (_runtimeBindingId) {
     const { getSessionBindingService } = await loadSessionBindingRuntime();
-    getSessionBindingService().touch(_runtimeBindingId, eventTs ?? undefined, {
+    await getSessionBindingService().touchAsync(_runtimeBindingId, eventTs ?? undefined, {
       channel: "matrix",
       accountId,
     });
   }
   const preparedTrigger =
     isRoom && historyLimit > 0
-      ? reservedHistorySlot
-        ? roomHistoryTracker.prepareReservedTrigger(
-            _route.agentId,
-            roomId,
-            historyLimit,
-            reservedHistorySlot,
-            {
-              sender: senderName,
-              body: bodyText,
-              timestamp: eventTs ?? undefined,
-              messageId,
-            },
-            historyThreadId,
-          )
-        : roomHistoryTracker.prepareTrigger(
-            _route.agentId,
-            roomId,
-            historyLimit,
-            {
-              sender: senderName,
-              body: bodyText,
-              timestamp: eventTs ?? undefined,
-              messageId,
-            },
-            historyThreadId,
-          )
+      ? roomHistoryTracker.prepareTrigger(
+          _route.agentId,
+          roomId,
+          historyLimit,
+          {
+            sender: senderName,
+            body: bodyText,
+            timestamp: eventTs ?? undefined,
+            messageId,
+          },
+          historyThreadId,
+          reservedHistorySlot,
+        )
       : undefined;
   if (reservedHistorySlot && preparedTrigger) {
     markReservedHistorySlotConsumed();
@@ -465,38 +458,30 @@ export async function resolveMatrixIngressContent(config: {
         limit: historyLimit,
       })
     : undefined;
-  const triggerSnapshot = preparedTrigger;
 
   return {
-    cfg,
-    liveDmAllowFrom,
-    messageIngress,
+    ...access,
+    threadRootId,
+    thread,
     resolveMessageIngress,
     route: _route,
     hasExplicitSessionBinding,
-    roomConfig,
-    isDirectMessage,
-    isRoom,
     shouldRequireMention,
     wasMentioned,
     effectiveWasMentioned,
     shouldBypassMention,
     canDetectMention,
     commandAuthorized,
+    isControlCommand: allowTextCommands && hasControlCommandInMessage,
     inboundHistory,
     senderName,
     bodyText,
+    rawBody: audioCaption ?? bodyText,
     commandBodyText,
     media,
     preflightAudioTranscript,
-    locationPayload,
-    messageId,
-    triggerSnapshot,
-    threadRootId,
-    thread,
-    botLoopProtection,
-    effectiveGroupAllowFrom,
-    effectiveRoomUsers,
+    triggerSnapshot: preparedTrigger,
+    threadContext,
   };
 }
 

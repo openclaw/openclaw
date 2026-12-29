@@ -1,40 +1,44 @@
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
-import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { AsyncWorkScope, isAsyncWorkScopeActiveHere } from "../shared/async-work-scope.js";
 
 type ReleasableResource = { release: () => Promise<void> };
 type RegistryAcquisition = ReleasableResource & { registry: PluginRegistry };
 
-/** The executable owns installed command callbacks until their actual work and cleanup settle. */
 export class CliPluginInvocationResources {
   private readonly work = new AsyncWorkScope();
+  private readonly cleanupWork = new AsyncWorkScope();
   private readonly resources = new Set<ReleasableResource>();
   private readonly registrations = new Set<Promise<void>>();
   private readonly registrationErrors: unknown[] = [];
-  private closing = false;
+  private phase: "open" | "cleanup" | "disposing" | "closed" = "open";
   private released?: Promise<void>;
 
   run<T>(run: () => T | Promise<T>): Promise<T> {
-    if (this.closing) {
+    if (this.phase !== "open") {
       return Promise.reject(new Error("Plugin CLI invocation is closed"));
     }
     return this.work.track(run);
   }
 
   adopt(resource: ReleasableResource): void {
-    if (this.closing) {
+    if (this.phase !== "open") {
       throw new Error("Plugin CLI invocation is closed");
     }
     this.resources.add(resource);
   }
 
   acquire(load: () => Promise<RegistryAcquisition>): Promise<PluginRegistry> {
-    return this.run(async () => {
+    if (
+      this.phase !== "open" &&
+      !(this.phase === "cleanup" && isAsyncWorkScopeActiveHere(this.work))
+    ) {
+      return Promise.reject(new Error("Plugin CLI invocation is closed"));
+    }
+    const work = this.phase === "cleanup" ? this.cleanupWork : this.work;
+    return work.track(async () => {
       const acquisition = await load();
-      // Release owns late acquisitions too, even when admission closed during the load.
       this.resources.add(acquisition);
-      if (this.closing) {
-        throw new Error("Plugin CLI invocation closed during registry acquisition");
-      }
       return acquisition.registry;
     });
   }
@@ -60,34 +64,53 @@ export class CliPluginInvocationResources {
     }
   }
 
-  /** Invoke cleanup in this owner so cooperating descendants join its physical lifetime. */
-  runCleanup = <T>(run: () => T | Promise<T>): Promise<T> => this.work.track(run);
+  runCleanup = <T>(run: () => T | Promise<T>): Promise<T> =>
+    this.work.track(() => this.cleanupWork.track(run));
+
+  beginClose(reason?: unknown): void {
+    if (this.phase === "open") {
+      this.phase = "cleanup";
+    }
+    this.work.beginClose(reason);
+  }
+
+  async settleWork(): Promise<void> {
+    this.beginClose();
+    await AsyncWorkScope.runWhenAllIdle(
+      () => [this.work, this.cleanupWork],
+      () => {},
+    );
+  }
 
   release(): Promise<void> {
     if (!this.released) {
-      this.closing = true;
-      // Publish the result before drain delivers synchronous abort callbacks.
+      if (this.phase === "open") {
+        this.phase = "cleanup";
+      }
       this.released = Promise.resolve().then(() => this.releaseResources());
     }
     return this.released;
   }
 
   private async releaseResources(): Promise<void> {
-    // Registration disposers can capture this context; terminal closure must follow them.
-    this.work.beginClose();
-    const results = await this.work.runWhenIdle(() =>
-      Promise.allSettled(
-        [...this.resources].map((acquisition) => this.work.track(() => acquisition.release())),
-      ),
+    this.beginClose();
+    const results = await AsyncWorkScope.runWhenAllIdle(
+      () => [this.work, this.cleanupWork],
+      () =>
+        this.runCleanup(() => {
+          this.phase = "disposing";
+          return Promise.allSettled(
+            [...this.resources].map((acquisition) =>
+              this.cleanupWork.track(() => acquisition.release()),
+            ),
+          );
+        }),
     );
+    await this.cleanupWork.runWhenIdle(() => {});
+    await this.cleanupWork.drain();
     await this.work.drain();
+    this.phase = "closed";
     this.resources.clear();
-    const failures = results.filter((result) => result.status === "rejected");
-    if (failures.length > 0) {
-      throw new AggregateError(
-        failures.map((failure) => failure.reason),
-        "Plugin CLI registration resources could not all be disposed",
-      );
-    }
+    throwSettledAggregate(results, "Plugin CLI registration resources could not all be disposed");
   }
 }

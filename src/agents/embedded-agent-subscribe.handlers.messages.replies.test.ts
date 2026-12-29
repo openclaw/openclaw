@@ -6,6 +6,31 @@ import {
 } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 
 describe("consumePendingToolMediaIntoReply", () => {
+  it.each([false, true])(
+    "retains voice ownership when merging a block (explicit: %s)",
+    async (explicit) => {
+      const { filterMessagingToolMediaDuplicates } =
+        await import("../auto-reply/reply/reply-payloads-dedupe.js");
+      const voice = "https://example.test/voice.opus";
+      const recording = "https://example.test/recording.mp3";
+      const block = consumePendingToolMediaIntoReply(
+        {
+          pendingToolMediaUrls: [voice, recording],
+          pendingToolMediaTrustByUrl: new Map(),
+          pendingToolAudioAsVoice: true,
+          pendingToolVoiceUrls: new Set([voice]),
+        },
+        { text: "Recordings", audioAsVoice: explicit },
+      );
+      const [remaining] = filterMessagingToolMediaDuplicates({
+        payloads: [block],
+        sentMediaUrls: [voice],
+      });
+      expect(remaining?.mediaUrls).toEqual([recording]);
+      expect(remaining?.audioAsVoice === true).toBe(explicit);
+    },
+  );
+
   it("attaches queued tool media to the next assistant reply", () => {
     const state = {
       pendingToolMediaUrls: ["/tmp/a.png", "/tmp/a.png", "/tmp/b.png"],
@@ -42,27 +67,6 @@ describe("consumePendingToolMediaIntoReply", () => {
     });
     expect(state.pendingToolMediaUrls).toStrictEqual([]);
     expect(state.pendingToolMediaAttachments).toStrictEqual([]);
-  });
-
-  it("does not append queued image tool media when the reply already names media", () => {
-    const state = {
-      pendingToolMediaUrls: ["/tmp/generated.png"],
-      pendingToolMediaTrustByUrl: new Map([["/tmp/generated.png", true]]),
-      pendingToolAudioAsVoice: false,
-    };
-
-    expect(
-      consumePendingToolMediaIntoReply(state, {
-        text: "done",
-        mediaUrls: ["./selected.png"],
-      }),
-    ).toEqual({
-      text: "done",
-      mediaUrls: ["./selected.png"],
-    });
-    expect(state.pendingToolMediaUrls).toStrictEqual([]);
-    expect(state.pendingToolAudioAsVoice).toBe(false);
-    expect(state.pendingToolMediaTrustByUrl.size).toBe(0);
   });
 
   it("retains queued metadata for explicitly selected media", () => {

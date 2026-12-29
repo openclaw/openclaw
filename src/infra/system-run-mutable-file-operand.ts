@@ -1,12 +1,17 @@
-/** Detects mutable file operands in approved commands. */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
-import { splitShellArgs } from "../utils/shell-argv.js";
-import { detectPolicyInlineEval } from "./command-analysis/policy.js";
+import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
+import { resolveProgramFile } from "./command-analysis/inline-eval.js";
+import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import { explainShellCommand } from "./command-explainer/extract.js";
+import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
+import { hasBlockingRisk } from "./exec-authorization-risks.js";
+import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -15,6 +20,7 @@ import {
   unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
+import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   normalizePackageManagerExecToken,
@@ -22,6 +28,7 @@ import {
   PNPM_DLX_OPTIONS_WITH_VALUE,
   PNPM_FLAG_OPTIONS,
   PNPM_OPTIONS_WITH_VALUE,
+  resolveKnownPackageManagerExecInvocation,
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
 import {
@@ -29,32 +36,37 @@ import {
   BUN_SUBCOMMANDS,
   DENO_RUN_OPTIONS_WITH_VALUE,
   NODE_OPTIONS_WITH_FILE_VALUE,
-  PERL_UNSAFE_APPROVAL_FLAGS,
-  RUBY_UNSAFE_APPROVAL_FLAGS,
 } from "./system-run-mutable-file-options.js";
 import {
-  isLikelyScriptLikePathSync,
+  isLikelyScriptLikePath,
   looksLikeExplicitPathToken,
   looksLikePathToken,
-  pathLooksMutableForShellPayloadSync,
-  resolvesToExistingFileSync,
+  pathLooksMutableForShellPayload,
+  resolvesToExistingFile,
 } from "./system-run-mutable-file-policy.js";
-import { hasUnbindableRuntimeApprovalOption } from "./system-run-runtime-file-options.js";
+import {
+  hasPerlUnsafeApprovalFlag,
+  hasUnbindableRuntimeApprovalOption,
+} from "./system-run-runtime-file-options.js";
 import {
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
-  resolvePosixShellScriptOperandIndex,
+  isAmbiguousShellScriptPath,
+  isLookupPreservingAssignment,
+  resolvePosixShellOperand,
+  resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 
-const POSIX_SHELL_WRAPPER_SET: ReadonlySet<string> = POSIX_SHELL_WRAPPERS;
-const POSIX_PARSEABLE_SHELL_WRAPPER_SET: ReadonlySet<string> = POSIX_PARSEABLE_SHELL_WRAPPERS;
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
+
+const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
+const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
   /^perl$/,
   /^php$/,
-  /^python(?:\d+(?:\.\d+)*)?$/,
+  PYTHON_EXECUTABLE,
   /^ruby$/,
 ] as const;
 
@@ -68,106 +80,119 @@ const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
 ]);
 
 const OPAQUE_MUTABLE_SCRIPT_RUNNERS = new Set(["busybox", "toybox"]);
+export const APPROVAL_UNBOUND_LAUNCHER_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.";
 
 function readTrimmedArgToken(argv: readonly string[], index: number): string {
   return normalizeNullableString(argv[index]) ?? "";
 }
 
-type FileOperandCollection = {
-  hits: number[];
-  sawOptionValueFile: boolean;
-};
-
-function unwrapArgvForMutableOperand(argv: string[]): {
+export function unwrapArgvForMutableOperand(argv: string[]): {
   argv: string[];
   baseIndex: number;
   opaqueMultiplexerSeen: boolean;
+  uncertainCwd: boolean;
+  unboundLauncher: boolean;
+  launchers: string[];
 } {
   let current = argv;
   let baseIndex = 0;
   let opaqueMultiplexerSeen = false;
-  while (true) {
-    const dispatchUnwrap = unwrapKnownDispatchWrapperInvocation(current);
-    if (dispatchUnwrap.kind === "unwrapped") {
-      baseIndex += current.length - dispatchUnwrap.argv.length;
-      current = dispatchUnwrap.argv;
-      continue;
-    }
-    const shellMultiplexerUnwrap = unwrapKnownShellMultiplexerInvocation(current);
-    if (shellMultiplexerUnwrap.kind === "unwrapped") {
-      if (OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(shellMultiplexerUnwrap.wrapper)) {
-        opaqueMultiplexerSeen = true;
+  let uncertainCwd = false;
+  let unboundLauncher = false;
+  let ambiguousUtility = false;
+  const launchers: string[] = [];
+  for (let depth = 0; ; depth++) {
+    let next: string[] | null;
+    if (normalizeExecutableToken(current[0] ?? "") === "env") {
+      const invocation = inspectEnvInvocation(current);
+      uncertainCwd ||= invocation.uncertainCwd;
+      const { prelude } = invocation;
+      if (!prelude) {
+        break;
       }
-      baseIndex += current.length - shellMultiplexerUnwrap.argv.length;
-      current = shellMultiplexerUnwrap.argv;
-      continue;
+      next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
+      if (prelude.usesModifiers) {
+        unboundLauncher ||=
+          prelude.splitArgv !== undefined ||
+          !current
+            .slice(current[1] === "--" ? 2 : 1, prelude.commandIndex)
+            .every(isLookupPreservingAssignment);
+        unboundLauncher ||=
+          !isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain;
+      }
+    } else {
+      const dispatch = unwrapKnownDispatchWrapperInvocation(current);
+      if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
+        ambiguousUtility = true;
+        break;
+      }
+      const wrapper =
+        dispatch.kind === "unwrapped" ? dispatch : unwrapKnownShellMultiplexerInvocation(current);
+      if (wrapper.kind === "unwrapped") {
+        opaqueMultiplexerSeen ||= OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(wrapper.wrapper);
+        next = wrapper.argv;
+      } else {
+        next = unwrapKnownPackageManagerExecInvocation(current);
+      }
     }
-    const packageManagerUnwrap = unwrapKnownPackageManagerExecInvocation(current);
-    if (packageManagerUnwrap) {
-      baseIndex += current.length - packageManagerUnwrap.length;
-      current = packageManagerUnwrap;
-      continue;
+    if (!next) {
+      break;
     }
-    return { argv: current, baseIndex, opaqueMultiplexerSeen };
+    launchers.push(current[0] ?? "");
+    unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
+    baseIndex += current.length - next.length;
+    current = next;
   }
+  return {
+    argv: current,
+    baseIndex,
+    opaqueMultiplexerSeen,
+    uncertainCwd,
+    unboundLauncher: ambiguousUtility || (unboundLauncher && isPosixScriptShell(current[0] ?? "")),
+    launchers,
+  };
 }
 
-function hasDispatchCwdOption(argv: string[]): boolean {
-  if (normalizeExecutableToken(argv[0] ?? "") !== "env") {
+function isCommandLookup(argv: string[]): boolean {
+  if (argv[0] !== "command") {
     return false;
   }
-  for (const token of argv.slice(1)) {
-    const normalized = token.trim().toLowerCase();
-    if (
-      normalized === "-c" ||
-      normalized.startsWith("-c=") ||
-      normalized === "--chdir" ||
-      normalized.startsWith("--chdir=")
-    ) {
-      return true;
+  let lookup = false;
+  for (const option of argv.slice(1)) {
+    if (option === "--" || !option.startsWith("-")) {
+      break;
     }
-    if (!normalized.startsWith("-") && !normalized.includes("=")) {
+    if (!/^-[pvV]+$/u.test(option)) {
       return false;
     }
+    lookup ||= /[vV]/u.test(option);
   }
-  return false;
+  return lookup;
 }
 
-export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] {
-  return unwrapArgvForMutableOperand(argv).argv;
+export function resolveMutableShellStep(command: string[]) {
+  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command);
+  let blockedCommand: "lookup" | "unbound" | undefined;
+  if (blockedWrapper === "command") {
+    blockedCommand = isCommandLookup(command) ? "lookup" : "unbound";
+  }
+  const target = unwrapArgvForMutableOperand(policyArgv);
+  const executable = normalizeExecutableToken(target.argv[0] ?? "");
+  return { ...target, executable, policyArgv, blockedCommand };
 }
 
-function resolveOptionFilteredFileOperandIndex(params: {
+async function resolveOptionFilteredFileOperandIndex(params: {
   argv: string[];
   startIndex: number;
   cwd: string | undefined;
   optionsWithValue?: ReadonlySet<string>;
-}): number | null {
-  let afterDoubleDash = false;
-  for (let i = params.startIndex; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
-    }
-    if (afterDoubleDash) {
-      return resolvesToExistingFileSync(token, params.cwd) ? i : null;
-    }
-    if (token === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (token === "-") {
-      return null;
-    }
-    if (token.startsWith("-")) {
-      if (!token.includes("=") && params.optionsWithValue?.has(token)) {
-        i += 1;
-      }
-      continue;
-    }
-    return resolvesToExistingFileSync(token, params.cwd) ? i : null;
-  }
-  return null;
+}): Promise<number | null> {
+  const index = resolveOptionFilteredPositionalIndex(params);
+  return index !== null &&
+    (await resolvesToExistingFile(readTrimmedArgToken(params.argv, index), params.cwd))
+    ? index
+    : null;
 }
 
 function resolveOptionFilteredPositionalIndex(params: {
@@ -177,11 +202,8 @@ function resolveOptionFilteredPositionalIndex(params: {
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
-    }
-    if (afterDoubleDash) {
+    const token = params.argv[i] ?? "";
+    if (afterDoubleDash || !token || token !== token.trim()) {
       return i;
     }
     if (token === "--") {
@@ -202,77 +224,63 @@ function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
-function collectExistingFileOperandIndexes(params: {
+async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
-  startIndex: number;
   cwd: string | undefined;
+  optionsWithValue?: ReadonlySet<string>;
   optionsWithFileValue?: ReadonlySet<string>;
-}): FileOperandCollection {
+}): Promise<number | null> {
   let afterDoubleDash = false;
   const hits: number[] = [];
-  for (let i = params.startIndex; i < params.argv.length; i += 1) {
-    const token = readTrimmedArgToken(params.argv, i);
-    if (!token) {
-      continue;
-    }
-    if (afterDoubleDash) {
-      if (resolvesToExistingFileSync(token, params.cwd)) {
-        hits.push(i);
+  for (let i = 1; i < params.argv.length; i += 1) {
+    const token = params.argv[i] ?? "";
+    if (!hits.length && (!token || token !== token.trim())) {
+      if (
+        !afterDoubleDash &&
+        detectInlineEvalArgv(params.argv.slice(0, i)) &&
+        !(await resolvesToExistingFile(token, params.cwd))
+      ) {
+        continue;
       }
-      continue;
+      return i;
     }
-    if (token === "--") {
+    if (!afterDoubleDash && token === "--") {
       afterDoubleDash = true;
       continue;
     }
-    if (token === "-") {
-      return { hits: [], sawOptionValueFile: false };
+    if (!afterDoubleDash && token === "-") {
+      return null;
     }
-    if (token.startsWith("-")) {
+    if (!afterDoubleDash && token.startsWith("-")) {
+      if (params.optionsWithValue?.has(token)) {
+        i += 1;
+        continue;
+      }
       const option = parseInlineOptionToken(token);
       const flag = option.name;
       const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
       if (params.optionsWithFileValue?.has(normalizeLowercaseStringOrEmpty(flag))) {
-        if (inlineValue && resolvesToExistingFileSync(inlineValue, params.cwd)) {
-          hits.push(i);
-          return { hits, sawOptionValueFile: true };
+        if (inlineValue && (await resolvesToExistingFile(inlineValue, params.cwd))) {
+          return null;
         }
         const nextToken = readTrimmedArgToken(params.argv, i + 1);
-        if (!inlineValue && nextToken && resolvesToExistingFileSync(nextToken, params.cwd)) {
-          hits.push(i + 1);
-          return { hits, sawOptionValueFile: true };
+        if (!inlineValue && nextToken && (await resolvesToExistingFile(nextToken, params.cwd))) {
+          return null;
         }
       }
       continue;
     }
-    if (resolvesToExistingFileSync(token, params.cwd)) {
+    if (await resolvesToExistingFile(token, params.cwd)) {
       hits.push(i);
     }
   }
-  return { hits, sawOptionValueFile: false };
+  return hits.length === 1 ? expectDefined(hits[0], "hits entry at 0") : null;
 }
 
-function resolveGenericInterpreterScriptOperandIndex(params: {
+async function resolveBunScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
-  optionsWithFileValue?: ReadonlySet<string>;
-}): number | null {
-  const collection = collectExistingFileOperandIndexes({
-    argv: params.argv,
-    startIndex: 1,
-    cwd: params.cwd,
-    optionsWithFileValue: params.optionsWithFileValue,
-  });
-  if (collection.sawOptionValueFile) {
-    return null;
-  }
-  return collection.hits.length === 1 ? expectDefined(collection.hits[0], "hits entry at 0") : null;
-}
-
-function resolveBunScriptOperandIndex(params: {
-  argv: string[];
-  cwd: string | undefined;
-}): number | null {
+}): Promise<number | null> {
   const directIndex = resolveOptionFilteredPositionalIndex({
     argv: params.argv,
     startIndex: 1,
@@ -283,7 +291,7 @@ function resolveBunScriptOperandIndex(params: {
   }
   const directToken = readTrimmedArgToken(params.argv, directIndex);
   if (directToken === "run") {
-    return resolveOptionFilteredFileOperandIndex({
+    return await resolveOptionFilteredFileOperandIndex({
       argv: params.argv,
       startIndex: directIndex + 1,
       cwd: params.cwd,
@@ -299,14 +307,14 @@ function resolveBunScriptOperandIndex(params: {
   return directIndex;
 }
 
-function resolveDenoRunScriptOperandIndex(params: {
+async function resolveDenoRunScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
-}): number | null {
+}): Promise<number | null> {
   if (readTrimmedArgToken(params.argv, 1) !== "run") {
     return null;
   }
-  return resolveOptionFilteredFileOperandIndex({
+  return await resolveOptionFilteredFileOperandIndex({
     argv: params.argv,
     startIndex: 2,
     cwd: params.cwd,
@@ -315,65 +323,24 @@ function resolveDenoRunScriptOperandIndex(params: {
 }
 
 function hasRubyUnsafeApprovalFlag(argv: string[]): boolean {
-  let afterDoubleDash = false;
   for (let i = 1; i < argv.length; i += 1) {
     const token = readTrimmedArgToken(argv, i);
     if (!token) {
       continue;
     }
-    if (afterDoubleDash) {
+    if (token === "--") {
       return false;
     }
-    if (token === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
     if (
-      token === "-C" ||
-      token === "-I" ||
-      token === "-r" ||
       token === "-S" ||
-      token === "--chdir"
-    ) {
-      return true;
-    }
-    if (
+      token === "--chdir" ||
       token.startsWith("-C") ||
       token.startsWith("-I") ||
       token.startsWith("-r") ||
       token.startsWith("--chdir=") ||
-      token.startsWith("--require=")
+      token.startsWith("--require=") ||
+      ["-r", "--require"].includes(normalizeLowercaseStringOrEmpty(token))
     ) {
-      return true;
-    }
-    if (RUBY_UNSAFE_APPROVAL_FLAGS.has(normalizeLowercaseStringOrEmpty(token))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {
-  let afterDoubleDash = false;
-  for (let i = 1; i < argv.length; i += 1) {
-    const token = readTrimmedArgToken(argv, i);
-    if (!token) {
-      continue;
-    }
-    if (afterDoubleDash) {
-      return false;
-    }
-    if (token === "--") {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (token === "-I" || token === "-M" || token === "-m" || token === "-S") {
-      return true;
-    }
-    if (token.startsWith("-I") || token.startsWith("-M") || token.startsWith("-m")) {
-      return true;
-    }
-    if (PERL_UNSAFE_APPROVAL_FLAGS.has(token)) {
       return true;
     }
   }
@@ -383,7 +350,7 @@ function hasPerlUnsafeApprovalFlag(argv: string[]): boolean {
 function hasNodeFileLoadingOption(argv: string[]): boolean {
   return argv.slice(1).some((token) => {
     const normalized = token.trim().toLowerCase();
-    if (normalized === "-r" || normalized.startsWith("-r")) {
+    if (normalized.startsWith("-r")) {
       return true;
     }
     return [...NODE_OPTIONS_WITH_FILE_VALUE].some(
@@ -395,7 +362,7 @@ function hasNodeFileLoadingOption(argv: string[]): boolean {
 export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[]): boolean {
   const unwrapped = unwrapArgvForMutableOperand(argv);
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
-  if (POSIX_SHELL_WRAPPER_SET.has(executable)) {
+  if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
   if (
@@ -410,15 +377,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   ) {
     return false;
   }
-  if (
-    detectPolicyInlineEval([
-      {
-        raw: unwrapped.argv.join(" "),
-        argv: unwrapped.argv,
-        resolution: null,
-      },
-    ])
-  ) {
+  if (detectInlineEvalArgv(unwrapped.argv)) {
     return true;
   }
   return (
@@ -435,25 +394,27 @@ function isMutableScriptRunner(executable: string): boolean {
   );
 }
 
-function resolveDirectScriptExecutableIndex(params: {
-  argv: string[];
-  cwd: string | undefined;
-}): number | null {
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
+async function resolveDirectScriptExecutableIndex(
+  unwrapped: { argv: string[]; baseIndex: number },
+  cwd: string | undefined,
+): Promise<number | null> {
   const executable = readTrimmedArgToken(unwrapped.argv, 0);
   if (
     PACKAGE_MANAGER_EXECUTABLES.has(normalizeExecutableToken(executable)) ||
     !looksLikeExplicitPathToken(executable) ||
-    !resolvesToExistingFileSync(executable, params.cwd)
+    !(await resolvesToExistingFile(executable, cwd))
   ) {
     return null;
   }
-  const resolvedPath = path.resolve(params.cwd ?? process.cwd(), executable);
-  return pathLooksMutableForShellPayloadSync(resolvedPath) ? unwrapped.baseIndex : null;
+  const resolvedPath = path.resolve(cwd ?? process.cwd(), executable);
+  return (await pathLooksMutableForShellPayload(resolvedPath)) ? unwrapped.baseIndex : null;
 }
 
-function resolveMutableFileOperandIndex(argv: string[], cwd: string | undefined): number | null {
-  const unwrapped = unwrapArgvForMutableOperand(argv);
+async function resolveMutableFileOperandIndex(
+  argv: string[],
+  cwd: string | undefined,
+  unwrapped = unwrapArgvForMutableOperand(argv),
+): Promise<number | null> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -461,21 +422,21 @@ function resolveMutableFileOperandIndex(argv: string[], cwd: string | undefined)
   if (unwrapped.opaqueMultiplexerSeen || OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable)) {
     return null;
   }
-  if (POSIX_SHELL_WRAPPER_SET.has(executable)) {
-    if (!POSIX_PARSEABLE_SHELL_WRAPPER_SET.has(executable)) {
+  if (POSIX_SHELL_WRAPPERS.has(executable)) {
+    if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable)) {
       return null;
     }
-    const shellIndex = resolvePosixShellScriptOperandIndex(unwrapped.argv, executable);
-    return shellIndex === null ? null : unwrapped.baseIndex + shellIndex;
+    const operand = resolvePosixShellScriptOperand(unwrapped.argv, executable);
+    return operand === null ? null : unwrapped.baseIndex + operand.index;
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
-    const operand = readTrimmedArgToken(unwrapped.argv, 1);
-    if (operand && operand !== "-" && !operand.startsWith("-")) {
+    const operand = unwrapped.argv[1];
+    if (operand !== undefined && !operand.startsWith("-")) {
       return unwrapped.baseIndex + 1;
     }
   }
   if (executable === "bun") {
-    const bunIndex = resolveBunScriptOperandIndex({
+    const bunIndex = await resolveBunScriptOperandIndex({
       argv: unwrapped.argv,
       cwd,
     });
@@ -484,7 +445,7 @@ function resolveMutableFileOperandIndex(argv: string[], cwd: string | undefined)
     }
   }
   if (executable === "deno") {
-    const denoIndex = resolveDenoRunScriptOperandIndex({
+    const denoIndex = await resolveDenoRunScriptOperandIndex({
       argv: unwrapped.argv,
       cwd,
     });
@@ -499,88 +460,174 @@ function resolveMutableFileOperandIndex(argv: string[], cwd: string | undefined)
     return null;
   }
   if (!isMutableScriptRunner(executable)) {
-    return resolveDirectScriptExecutableIndex({ argv, cwd });
+    return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
   }
-  const genericIndex = resolveGenericInterpreterScriptOperandIndex({
+  const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
     cwd,
+    optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
     optionsWithFileValue:
       executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
   });
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }
 
-function shellPayloadNeedsStableBinding(shellCommand: string, cwd: string | undefined): boolean {
-  if (/[;&|<>]/u.test(shellCommand)) {
+async function hasUnboundShellScript(command: string, cwd: string | undefined): Promise<boolean> {
+  const parsed = await explainShellCommand(command).catch(() => null);
+  if (!parsed?.ok || parsed.risks.some((risk) => risk.kind === "dynamic-executable")) {
     return true;
   }
-  const argv = splitShellArgs(shellCommand);
-  if (!argv || argv.length === 0) {
+  const parsedWrappers = new Set(
+    parsed.nestedCommands
+      .filter((step) => step.context === "wrapper-payload")
+      .map((step) => step.parentCommandId),
+  );
+  const blocked = hasBlockingRisk(parsed);
+  for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
+    const target = resolveMutableShellStep(step.argv);
+    if (target.blockedCommand === "unbound" || target.unboundLauncher) {
+      return true;
+    }
+    if (!isPosixScriptShell(target.executable)) {
+      if (await shellStepNeedsStableBinding(target.policyArgv, cwd, target)) {
+        return true;
+      }
+      continue;
+    }
+    const operand = resolvePosixShellOperand(target.argv, target.executable);
+    if (operand && (!operand.inline || blocked || !parsedWrappers.has(step.id))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function shellPayloadNeedsStableBinding(
+  shellCommand: string,
+  cwd: string | undefined,
+  shellExecutable: string,
+): Promise<boolean> {
+  const needsLiteralCheck =
+    /[;&|<>]/u.test(shellCommand) ||
+    (/[\r\n]/u.test(shellCommand) && hasTopLevelShellControlOperator(shellCommand));
+  if (needsLiteralCheck && shellExecutable !== "sh") {
+    return true;
+  }
+  if (isPosixScriptShell(shellExecutable) && (await hasUnboundShellScript(shellCommand, cwd))) {
+    return true;
+  }
+  const globIndexes: number[] = [];
+  let argv = splitShellArgs(shellCommand, {
+    rejectShellSyntax: needsLiteralCheck,
+    onUnquotedGlob: (index) => globIndexes.push(index),
+  });
+  if (!argv) {
+    return needsLiteralCheck;
+  }
+  if (argv.length === 0) {
     return false;
   }
+  if (needsLiteralCheck) {
+    const plan = resolveExecWrapperTrustPlan(argv);
+    const executableIndex = argv.length - plan.argv.length;
+    const firstToken = readTrimmedArgToken(plan.argv, 0);
+    if (
+      plan.policyBlocked ||
+      plan.shellWrapperExecutable ||
+      PACKAGE_MANAGER_EXECUTABLES.has(normalizePackageManagerExecToken(firstToken)) ||
+      resolveKnownPackageManagerExecInvocation(plan.argv).kind !== "not-package-manager" ||
+      globIndexes.some((index) => index <= executableIndex) ||
+      isEnvAssignmentToken(firstToken) ||
+      (firstToken === "printf" &&
+        (plan.argv[1]?.startsWith("-v") || globIndexes.includes(executableIndex + 1))) ||
+      (["test", "["].includes(firstToken) &&
+        (plan.argv.includes("-v") || globIndexes.length > 0)) ||
+      [
+        "eval",
+        "trap",
+        "enable",
+        "let",
+        "declare",
+        "typeset",
+        "export",
+        "readonly",
+        "local",
+        "!",
+        "coproc",
+      ].includes(firstToken)
+    ) {
+      return true;
+    }
+    argv = plan.argv;
+  }
+  return await shellStepNeedsStableBinding(argv, cwd);
+}
+
+async function shellStepNeedsStableBinding(
+  argv: string[],
+  cwd: string | undefined,
+  unwrapped = unwrapArgvForMutableOperand(argv),
+): Promise<boolean> {
+  const firstToken = readTrimmedArgToken(argv, 0);
+  const raw = unwrapped.argv[0] ?? "";
   if (
-    resolveMutableFileOperandIndex(argv, cwd) !== null ||
-    requiresStableInterpreterApprovalBindingWithShellCommand({
-      argv,
-      cwd,
-      shellCommand: null,
-    })
+    firstToken === "." ||
+    firstToken === "source" ||
+    (looksLikeExplicitPathToken(raw) && (await isAmbiguousShellScriptPath(raw, cwd))) ||
+    (await requiresStableInterpreterBinding(argv, cwd, unwrapped)) ||
+    (await resolveMutableFileOperandIndex(argv, cwd, unwrapped)) !== null
   ) {
     return true;
   }
-  const firstToken = readTrimmedArgToken(argv, 0);
-  if (firstToken === "." || firstToken === "source") {
-    return true;
-  }
-  if (!resolvesToExistingFileSync(firstToken, cwd)) {
+  if (!(await resolvesToExistingFile(firstToken, cwd))) {
     return false;
   }
   if (!path.isAbsolute(firstToken)) {
     return true;
   }
   const resolvedPath = path.resolve(cwd ?? process.cwd(), firstToken);
-  if (pathLooksMutableForShellPayloadSync(resolvedPath)) {
+  if (await pathLooksMutableForShellPayload(resolvedPath)) {
     return true;
   }
-  return isLikelyScriptLikePathSync(resolvedPath);
+  return await isLikelyScriptLikePath(resolvedPath);
 }
 
-function requiresStableInterpreterApprovalBindingWithShellCommand(params: {
-  argv: string[];
-  shellCommand: string | null;
-  cwd: string | undefined;
-}): boolean {
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
-  if (unwrapped.opaqueMultiplexerSeen) {
-    return true;
-  }
-  if (params.shellCommand !== null) {
-    return shellPayloadNeedsStableBinding(params.shellCommand, params.cwd);
-  }
-  if (pnpmDlxInvocationNeedsFailClosedBinding(params.argv, params.cwd)) {
+async function requiresStableInterpreterBinding(
+  argv: string[],
+  cwd: string | undefined,
+  unwrapped: ReturnType<typeof unwrapArgvForMutableOperand>,
+): Promise<boolean> {
+  if (
+    unwrapped.opaqueMultiplexerSeen ||
+    (await pnpmDlxInvocationNeedsFailClosedBinding(argv, cwd))
+  ) {
     return true;
   }
   const directExecutable = readTrimmedArgToken(unwrapped.argv, 0);
   if (
     looksLikeExplicitPathToken(directExecutable) &&
-    !resolvesToExistingFileSync(directExecutable, params.cwd)
+    !(await resolvesToExistingFile(directExecutable, cwd))
   ) {
     return true;
   }
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   return (
     Boolean(executable) &&
-    !POSIX_SHELL_WRAPPER_SET.has(executable) &&
+    !POSIX_SHELL_WRAPPERS.has(executable) &&
     isMutableScriptRunner(executable)
   );
 }
 
-function pnpmDlxInvocationNeedsFailClosedBinding(argv: string[], cwd: string | undefined): boolean {
+async function pnpmDlxInvocationNeedsFailClosedBinding(
+  argv: string[],
+  cwd: string | undefined,
+): Promise<boolean> {
   if (normalizePackageManagerExecToken(argv[0] ?? "") !== "pnpm") {
     return false;
   }
 
   let idx = 1;
+  let afterDlx = false;
   while (idx < argv.length) {
     const token = readTrimmedArgToken(argv, idx);
     if (!token) {
@@ -588,59 +635,33 @@ function pnpmDlxInvocationNeedsFailClosedBinding(argv: string[], cwd: string | u
       continue;
     }
     if (token === "--") {
+      if (afterDlx) {
+        return (await resolveMutableFileOperandIndex(argv.slice(idx + 1), cwd)) !== null;
+      }
       idx += 1;
       continue;
     }
     if (!token.startsWith("-")) {
+      if (afterDlx) {
+        return (await resolveMutableFileOperandIndex(argv.slice(idx), cwd)) !== null;
+      }
       if (token !== "dlx") {
         return false;
       }
-      return pnpmDlxTailNeedsFailClosedBinding(argv.slice(idx + 1), cwd);
-    }
-    const parsedOption = parseInlineOptionToken(token);
-    const flag = normalizeLowercaseStringOrEmpty(parsedOption.name);
-    if (PNPM_OPTIONS_WITH_VALUE.has(flag) || PNPM_DLX_OPTIONS_WITH_VALUE.has(flag)) {
-      idx += token.includes("=") ? 1 : 2;
-      continue;
-    }
-    if (PNPM_CASE_SENSITIVE_OPTIONS_WITH_VALUE.has(parsedOption.name)) {
-      idx += token.includes("=") ? 1 : 2;
-      continue;
-    }
-    if (PNPM_FLAG_OPTIONS.has(flag)) {
+      afterDlx = true;
       idx += 1;
       continue;
     }
-    return true;
-  }
-
-  return false;
-}
-
-function pnpmDlxTailNeedsFailClosedBinding(argv: string[], cwd: string | undefined): boolean {
-  let idx = 0;
-  while (idx < argv.length) {
-    const token = readTrimmedArgToken(argv, idx);
-    if (!token) {
-      idx += 1;
-      continue;
-    }
-    if (token === "--") {
-      return pnpmDlxTailMayNeedStableBinding(argv.slice(idx + 1), cwd);
-    }
-    if (!token.startsWith("-")) {
-      return pnpmDlxTailMayNeedStableBinding(argv.slice(idx), cwd);
-    }
     const parsedOption = parseInlineOptionToken(token);
     const flag = normalizeLowercaseStringOrEmpty(parsedOption.name);
-    if (flag === "-c" || flag === "--shell-mode") {
+    if (afterDlx && (flag === "-c" || flag === "--shell-mode")) {
       return false;
     }
-    if (PNPM_OPTIONS_WITH_VALUE.has(flag) || PNPM_DLX_OPTIONS_WITH_VALUE.has(flag)) {
-      idx += token.includes("=") ? 1 : 2;
-      continue;
-    }
-    if (PNPM_CASE_SENSITIVE_OPTIONS_WITH_VALUE.has(parsedOption.name)) {
+    if (
+      PNPM_OPTIONS_WITH_VALUE.has(flag) ||
+      PNPM_DLX_OPTIONS_WITH_VALUE.has(flag) ||
+      PNPM_CASE_SENSITIVE_OPTIONS_WITH_VALUE.has(parsedOption.name)
+    ) {
       idx += token.includes("=") ? 1 : 2;
       continue;
     }
@@ -651,31 +672,47 @@ function pnpmDlxTailNeedsFailClosedBinding(argv: string[], cwd: string | undefin
     return true;
   }
 
-  return true;
+  return afterDlx;
 }
 
-function pnpmDlxTailMayNeedStableBinding(argv: string[], cwd: string | undefined): boolean {
-  return resolveMutableFileOperandIndex(argv, cwd) !== null;
-}
+export type SystemRunBindingFailure = {
+  ok: false;
+  message: string;
+  reason?: "unsupported-command-shape";
+};
 
-export function resolveSystemRunMutableFileOperandTarget(params: {
+export const UNBOUND_INTERPRETER = {
+  ok: false,
+  reason: "unsupported-command-shape",
+  message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+} as const;
+
+export const PROGRAM_SEARCH_DENIED = {
+  ok: false,
+  message:
+    "SYSTEM_RUN_DENIED: approval cannot verify AWKPATH. Use an explicit path such as -f ./rules.awk.",
+} as const;
+
+export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
+  env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
-}): { ok: true; argvIndex: number | null } | { ok: false; message: string } {
-  if (hasDispatchCwdOption(params.argv)) {
+  parsedPayload?: boolean;
+  expansions?: ReadonlySet<number>;
+}): Promise<
+  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+> {
+  const unwrapped = unwrapArgvForMutableOperand(params.argv);
+  if (unwrapped.uncertainCwd) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options",
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
     };
   }
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
-  if (
-    hasPosixShellCodeLoadingOption(
-      unwrapped.argv,
-      normalizeExecutableToken(unwrapped.argv[0] ?? ""),
-    )
-  ) {
+  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup files",
@@ -684,8 +721,9 @@ export function resolveSystemRunMutableFileOperandTarget(params: {
   if (
     hasPosixShellStartupEnvironment({
       argv: params.argv,
-      executable: normalizeExecutableToken(unwrapped.argv[0] ?? ""),
+      executable,
       env: process.env,
+      parsedPayload: params.parsedPayload,
     })
   ) {
     return {
@@ -696,7 +734,7 @@ export function resolveSystemRunMutableFileOperandTarget(params: {
   if (
     hasUnbindableRuntimeApprovalOption({
       argv: unwrapped.argv,
-      executable: normalizeExecutableToken(unwrapped.argv[0] ?? ""),
+      executable,
     })
   ) {
     return {
@@ -704,24 +742,66 @@ export function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
     };
   }
-  const argvIndex = resolveMutableFileOperandIndex(params.argv, params.cwd);
-  if (argvIndex === null) {
-    if (
-      requiresStableInterpreterApprovalBindingWithShellCommand({
-        argv: params.argv,
-        shellCommand: params.shellCommand,
-        cwd: params.cwd,
-      })
-    ) {
+  if (unwrapped.unboundLauncher) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const mawk =
+    executable === "mawk"
+      ? await resolveCommandResolutionFromArgv(
+          params.argv,
+          params.cwd,
+          params.env,
+          process.platform,
+          {
+            useCache: false,
+            literalArgv: true,
+          },
+        )
+      : null;
+  const program = resolveProgramFile(unwrapped.argv, executable, {
+    resolvedExecutable:
+      mawk && !mawk.policyBlocked
+        ? path.basename(mawk.execution.resolvedRealPath ?? "")
+        : undefined,
+    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+    sourceArgv: params.argv,
+    env: params.env,
+  });
+  if (program !== null) {
+    if (program === "search") {
+      return PROGRAM_SEARCH_DENIED;
+    }
+    if (typeof program === "string" || unwrapped.opaqueMultiplexerSeen) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+        message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
+      };
+    }
+    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
+  }
+  const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
+  if (argvIndex === null) {
+    const unbound =
+      params.shellCommand === null
+        ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
+        : unwrapped.opaqueMultiplexerSeen ||
+          (await shellPayloadNeedsStableBinding(params.shellCommand, params.cwd, executable));
+    if (unbound) {
+      return {
+        ok: false,
+        reason: "unsupported-command-shape",
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.",
       };
     }
     return { ok: true, argvIndex: null };
   }
   const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
-  if (!rawOperand) {
+  if (
+    !rawOperand ||
+    (POSIX_SHELL_WRAPPERS.has(executable) &&
+      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
+  ) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",

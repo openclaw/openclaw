@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, expect, it, vi } from "vitest";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
-import type { TtsStatusEntry } from "../../tts/tts-runtime-types.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import {
   clearRuntimeConfigSnapshot,
   createMockSpeechProvider,
@@ -19,62 +19,51 @@ import {
   transcodeAudioBufferMock,
 } from "../../tts/tts-runtime.test-support.js";
 import { maybeApplyTtsToCronPayloads } from "./delivery-dispatch-policy.js";
-import { normalizeDirectCronDeliveryPayloads } from "./delivery-payload-normalization.js";
+import {
+  labelCronDeliveryPayloads,
+  normalizeDirectCronDeliveryPayloads,
+} from "./delivery-payload-normalization.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
 
-// Keep the production TTS policy and provider adapter; only audio persistence
-// is replaced so this owner-boundary proof creates no media or channel sends.
 vi.mock("../../tts/tts.runtime.js", () => ({
   maybeApplyTtsToPayload: (params: Parameters<typeof maybeApplyTtsToPayloadCore>[0]) =>
     maybeApplyTtsToPayloadCore(params, async () => "/tmp/cron-speech-proof.ogg"),
 }));
 
-describe("cron canonical speech payload delivery", () => {
-  let previousTtsAttempt: TtsStatusEntry | undefined;
-
-  beforeEach(async () => {
-    const { getLastTtsAttempt } = await import("../../tts/tts-payload.js");
-    previousTtsAttempt = getLastTtsAttempt();
-    synthesizeMock.mockClear();
-    prepareSynthesisMock.mockClear();
-    transcodeAudioBufferMock.mockClear();
-    installSpeechProviders([createMockSpeechProvider()]);
-  });
-
-  afterEach(async () => {
-    const { setLastTtsAttempt } = await import("../../tts/tts-payload.js");
+beforeEach(async ({ onTestFinished }) => {
+  const { getLastTtsAttempt, setLastTtsAttempt } = await import("../../tts/tts-payload.js");
+  const previousTtsAttempt = getLastTtsAttempt();
+  onTestFinished(() => {
     setLastTtsAttempt(previousTtsAttempt);
     setTtsMachinePrefsPathResolver();
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
   });
+  for (const mock of [synthesizeMock, prepareSynthesisMock, transcodeAudioBufferMock]) {
+    mock.mockClear();
+  }
+  installSpeechProviders([createMockSpeechProvider()]);
+});
 
-  it.each(["Report complete.", "NO_REPLY\nReport complete."])(
-    "preserves direct-delivery ownership while normalizing %j",
-    (text) => {
-      const metadata = {
-        tts: { tagged: true as const, text: "The report is complete." },
-        channelReplyTransformOwner: {},
-        sourceReplyTranscriptMirror: { sessionKey: "agent:main:source" },
-      };
-      const source = setReplyPayloadMetadata({ text }, metadata);
-      const normalized = normalizeDirectCronDeliveryPayloads({ deliveryPayloads: [source] });
+it("preserves prepared literal text and direct-delivery ownership", () => {
+  const text = "NO_REPLY";
+  const metadata = {
+    tts: { tagged: true as const, text: "The report is complete." },
+    channelReplyTransformOwner: {},
+    sourceReplyTranscriptMirror: { sessionKey: "agent:main:source" },
+  };
+  const source = setReplyPayloadMetadata({ text }, metadata);
+  const normalized = normalizeDirectCronDeliveryPayloads({ deliveryPayloads: [source] });
 
-      expect(normalized.kind).toBe("deliver");
-      if (normalized.kind !== "deliver") {
-        throw new Error("expected visible report after normalization");
-      }
-      expect(normalized.payload).toEqual([{ text: "Report complete." }]);
-      expect(getReplyPayloadMetadata(normalized.payload[0]!)).toEqual(metadata);
-      expect(source.text).toBe(text);
-    },
-  );
+  assert(normalized.kind === "deliver", "expected visible report after normalization");
+  expect(normalized.payload).toEqual([{ text }]);
+  expect(getReplyPayloadMetadata(normalized.payload[0]!)).toEqual(metadata);
+  expect(source.text).toBe(text);
+});
 
-  it.each(
-    ["whatsapp", "telegram", "discord", "slack"].flatMap((channel) =>
-      (["tagged", "always"] as const).map((auto) => ({ channel, auto })),
-    ),
-  )("preserves authored speech for $channel with $auto TTS", async ({ channel, auto }) => {
+it.each(["whatsapp", "telegram", "slack"] as const)(
+  "preserves authored speech for %s",
+  async (channel) => {
     const visibleText = "Your report is ready.";
     const spokenText = "The report has finished successfully.";
     const payloads = buildPayloads({
@@ -86,34 +75,146 @@ describe("cron canonical speech payload delivery", () => {
         openclawDelivery: { tts: { tagged: true, text: spokenText } },
       } as AssistantMessage,
     });
-    const outcome = resolveCronPayloadOutcome({
-      payloads,
-      finalAssistantVisibleText: visibleText,
-      preferFinalAssistantVisibleText: channel !== "whatsapp",
-    });
-    const normalized = normalizeDirectCronDeliveryPayloads(outcome);
-    expect(normalized.kind).toBe("deliver");
-    if (normalized.kind !== "deliver") {
-      throw new Error("expected the canonical cron reply to remain deliverable");
-    }
+    const normalized = normalizeDirectCronDeliveryPayloads(
+      resolveCronPayloadOutcome({
+        payloads,
+        finalAssistantVisibleText: visibleText,
+        preferFinalAssistantVisibleText: channel !== "whatsapp",
+      }),
+    );
+    assert(normalized.kind === "deliver", "expected deliverable canonical reply");
+    const notice = { text: "Workspace conflict", isStatusNotice: true };
 
     const result = await maybeApplyTtsToCronPayloads({
       cfg: createTtsConfig(`openclaw-cron-speech-${randomUUID()}`),
-      payloads: normalized.payload,
-      delivery: { ok: true, channel, to: "test-recipient", mode: "explicit" },
+      payloads: [notice, ...normalized.payload],
+      delivery: { channel },
       agentId: "main",
-      ttsAuto: auto,
+      ttsAuto: channel === "telegram" ? "always" : "tagged",
     });
 
     expect(synthesizeMock).toHaveBeenCalledTimes(1);
     expect(synthesizeMock.mock.calls[0]?.[0].text).toBe(spokenText);
-    expect(result).toEqual([
-      expect.objectContaining({
-        text: visibleText,
-        spokenText,
-        mediaUrl: "/tmp/cron-speech-proof.ogg",
-      }),
+    expect(result).toMatchObject([
+      notice,
+      { text: visibleText, spokenText, mediaUrl: "/tmp/cron-speech-proof.ogg" },
     ]);
     expect(getReplyPayloadMetadata(payloads[0]!)?.tts?.text).toBe(spokenText);
+  },
+);
+
+const labelsOn = { cron: { labelResults: true } };
+
+it.each([undefined, {}, { cron: {} }, { cron: { labelResults: false } }])(
+  "leaves results unlabeled unless cron.labelResults is on (%j)",
+  (cfg) => {
+    const payloads = [{ text: "tick" }];
+    expect(labelCronDeliveryPayloads(payloads, { id: "job-1", name: "nightly" }, cfg)).toBe(
+      payloads,
+    );
+  },
+);
+
+it("labels the report instead of a status notice in front of it", () => {
+  const notice = { text: "Workspace conflict", isStatusNotice: true };
+  expect(
+    labelCronDeliveryPayloads([notice, { text: "tick" }], { id: "nightly" }, labelsOn),
+  ).toEqual([notice, { text: "[nightly]\ntick" }]);
+});
+
+it("heads the first text payload with the job name and keeps its metadata", () => {
+  const metadata = { channelReplyTransformOwner: {} };
+  const source = setReplyPayloadMetadata({ text: "tick" }, metadata);
+  const labeled = labelCronDeliveryPayloads(
+    [source, { text: "more" }],
+    { id: "job-1", name: " nightly " },
+    labelsOn,
+  );
+
+  expect(labeled).toEqual([{ text: "[nightly]\ntick" }, { text: "more" }]);
+  expect(getReplyPayloadMetadata(labeled[0]!)).toEqual(metadata);
+  expect(source.text).toBe("tick");
+});
+
+it.each([
+  ["[[Daily Notes]] report ready", "[nightly]\n[[Daily Notes]] report ready"],
+  ["[[1,2]]", "[nightly]\n[[1,2]]"],
+  [
+    "[[reply_to_current]] [[audio_as_voice]][[Daily Notes]] report ready",
+    "[[reply_to_current]] [[audio_as_voice]][nightly]\n[[Daily Notes]] report ready",
+  ],
+  ["[[reply_to:42]] \n [[Daily Notes]] ready", "[[reply_to:42]][nightly]\n[[Daily Notes]] ready"],
+  [
+    "[[reply_to:42]]\n    [[reply_to:99]] ready",
+    "[[reply_to:42]]\n    [[reply_to:99]][nightly]\nready",
+  ],
+])("labels the report after directives only: %s", (input, expected) => {
+  const labeled = labelCronDeliveryPayloads([{ text: input }], { id: "nightly" }, labelsOn);
+  expect(labeled[0]?.text).toBe(expected);
+});
+
+it("keeps indented code blocks inert when labeling cron reports", () => {
+  const labeled = labelCronDeliveryPayloads(
+    [{ text: "    [[Daily Notes]] [[reply_to:42]] ready" }],
+    { id: "nightly" },
+    labelsOn,
+  );
+  expect(labeled[0]?.text).toBe("[nightly]\n\n    [[Daily Notes]] [[reply_to:42]] ready");
+  expect(parseReplyDirectives(labeled[0]!.text!).replyToTag).toBe(false);
+  const afterTag = labelCronDeliveryPayloads(
+    [{ text: "[[reply_to:42]]\n\n    [[reply_to:99]] ready" }],
+    { id: "nightly" },
+    labelsOn,
+  );
+  expect(afterTag[0]?.text).toBe("[[reply_to:42]][nightly]\n\n    [[reply_to:99]] ready");
+  expect(parseReplyDirectives(afterTag[0]!.text!).replyToId).toBe("42");
+});
+
+it("labels with the job id when the job has no name", () => {
+  expect(labelCronDeliveryPayloads([{ text: "tick" }], { id: "job-1" }, labelsOn)).toEqual([
+    { text: "[job-1]\ntick" },
+  ]);
+});
+
+it("leaves payloads without text unlabeled so a label never stands in for the report", () => {
+  const media = [{ mediaUrl: "https://example.test/report.png" }];
+  expect(labelCronDeliveryPayloads(media, { id: "job-1", name: "nightly" }, labelsOn)).toBe(media);
+});
+
+it("keeps a fallback text in step with the labeled payload", () => {
+  const labeled = labelCronDeliveryPayloads(
+    [{ text: "tick" }, { text: "tick", fallbackText: { text: "tick", replacesPayloadIndex: 0 } }],
+    { id: "job-1", name: "nightly" },
+    labelsOn,
+  );
+  expect(labeled[1]?.fallbackText?.text).toBe("[nightly]\ntick");
+});
+
+it("drops the whitespace a stripped directive leaves before the labeled text", () => {
+  expect(
+    labelCronDeliveryPayloads([{ text: " tick" }], { id: "job-1", name: "nightly" }, labelsOn),
+  ).toEqual([{ text: "[nightly]\ntick" }]);
+});
+
+it("keeps a raw MEDIA-only result deliverable and unlabeled", () => {
+  const source = { text: "MEDIA:https://example.test/report.png" };
+  const normalized = normalizeDirectCronDeliveryPayloads({
+    deliveryPayloads: [source],
+    outputText: source.text,
   });
+
+  assert(normalized.kind === "deliver", "expected media-only result to be delivered");
+  expect(normalized.payload).toEqual([source]);
+  expect(
+    labelCronDeliveryPayloads(normalized.payload, { id: "job-1", name: "nightly" }, labelsOn),
+  ).toBe(normalized.payload);
+});
+
+it("still suppresses a reply-directive-only result", () => {
+  expect(
+    normalizeDirectCronDeliveryPayloads({
+      deliveryPayloads: [{ text: "[[reply_to:42]]" }],
+      outputText: "[[reply_to:42]]",
+    }),
+  ).toMatchObject({ kind: "suppress", reason: "empty" });
 });

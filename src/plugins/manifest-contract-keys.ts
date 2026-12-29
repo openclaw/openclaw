@@ -1,36 +1,10 @@
-import type { PluginManifestContracts } from "./manifest-types.js";
+export { PLUGIN_MANIFEST_CONTRACT_KEYS } from "../../packages/plugin-package-contract/src/capabilities.js";
 
-const MANIFEST_CONTRACT_KEYS = [
-  "embeddedExtensionFactories",
-  "agentToolResultMiddleware",
-  "trustedToolPolicies",
-  "externalAuthProviders",
-  "embeddingProviders",
-  "speechProviders",
-  "realtimeTranscriptionProviders",
-  "realtimeVoiceProviders",
-  "mediaUnderstandingProviders",
-  "transcriptSourceProviders",
-  "documentExtractors",
-  "imageGenerationProviders",
-  "videoGenerationProviders",
-  "musicGenerationProviders",
-  "webContentExtractors",
-  "webFetchProviders",
-  "webSearchProviders",
-  "workerProviders",
-  "usageProviders",
-  "migrationProviders",
-  "gatewayMethodDispatch",
-  "tools",
-] as const satisfies readonly (keyof PluginManifestContracts)[];
+export const CONVERSATION_ACCESS_SURFACE_ENTRY = "conversationAccess: read";
 
-type MissingManifestContractKeys = Exclude<
-  keyof PluginManifestContracts,
-  (typeof MANIFEST_CONTRACT_KEYS)[number]
->;
-
-// Parsing, catalog overlays, and capability consent must account for the same families.
-export const PLUGIN_MANIFEST_CONTRACT_KEYS: MissingManifestContractKeys extends never
-  ? typeof MANIFEST_CONTRACT_KEYS
-  : never = MANIFEST_CONTRACT_KEYS;
+export const TRANSCRIPT_SOURCE_LOCATOR_FIELDS = [
+  "accountId",
+  "guildId",
+  "channelId",
+  "meetingUrl",
+] as const;

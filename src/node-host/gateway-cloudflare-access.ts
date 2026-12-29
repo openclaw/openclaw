@@ -3,6 +3,7 @@ import type { CloudflareAccessCredentials } from "../../packages/gateway-client/
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   coerceSecretRef,
+  normalizeRequiredSecretInput,
   normalizeSecretInputString,
   type SecretInput,
 } from "../config/types.secrets.js";
@@ -16,18 +17,6 @@ export type NodeHostCloudflareAccessConfig = {
   clientId: SecretInput;
   clientSecret: SecretInput;
 };
-
-function normalizeCloudflareAccessSecretInput(value: unknown, path: string): SecretInput {
-  const ref = coerceSecretRef(value);
-  if (ref) {
-    return ref;
-  }
-  const literal = normalizeSecretInputString(value);
-  if (literal) {
-    return literal;
-  }
-  throw new Error(`invalid node-host ${path}: expected a non-empty SecretInput`);
-}
 
 export function normalizeNodeHostCloudflareAccessConfig(
   value: unknown,
@@ -46,18 +35,17 @@ export function normalizeNodeHostCloudflareAccessConfig(
     );
   }
   return {
-    clientId: normalizeCloudflareAccessSecretInput(
+    clientId: normalizeRequiredSecretInput(
       value.clientId,
-      "gateway.cloudflareAccess.clientId",
+      "node-host gateway.cloudflareAccess.clientId",
     ),
-    clientSecret: normalizeCloudflareAccessSecretInput(
+    clientSecret: normalizeRequiredSecretInput(
       value.clientSecret,
-      "gateway.cloudflareAccess.clientSecret",
+      "node-host gateway.cloudflareAccess.clientSecret",
     ),
   };
 }
 
-/** Persist conventional environment fallback as refs, never as copied plaintext. */
 export function nodeHostCloudflareAccessConfigFromEnv(
   env: NodeJS.ProcessEnv,
 ): NodeHostCloudflareAccessConfig | undefined {
@@ -77,6 +65,31 @@ export function nodeHostCloudflareAccessConfigFromEnv(
   };
 }
 
+export function retainNodeHostCloudflareAccessEnv(params: {
+  value: NodeHostCloudflareAccessConfig;
+  gateway: { host: string; port: number };
+  environment: Record<string, string | undefined>;
+  installed: { programArguments: string[]; environment?: Record<string, string | undefined> };
+}): void {
+  const args = params.installed.programArguments;
+  const endpoint = ["--host", params.gateway.host, "--port", String(params.gateway.port), "--tls"];
+  const start = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run") + 2;
+  if (!endpoint.every((arg, index) => args[start + index] === arg)) {
+    return;
+  }
+  for (const input of [params.value.clientId, params.value.clientSecret]) {
+    const ref = coerceSecretRef(input);
+    if (
+      ref?.source === "env" &&
+      (ref.id === CF_ACCESS_CLIENT_ID_ENV || ref.id === CF_ACCESS_CLIENT_SECRET_ENV)
+    ) {
+      params.environment[ref.id] ??= normalizeSecretInputString(
+        params.installed.environment?.[ref.id],
+      );
+    }
+  }
+}
+
 export async function resolveNodeHostCloudflareAccess(params: {
   value?: NodeHostCloudflareAccessConfig;
   config: OpenClawConfig;
@@ -85,18 +98,11 @@ export async function resolveNodeHostCloudflareAccess(params: {
   if (!params.value) {
     return undefined;
   }
-  const [clientId, clientSecret] = await Promise.all([
-    materializeSecretInput({
-      config: params.config,
-      value: params.value.clientId,
-      env: params.env,
-    }),
-    materializeSecretInput({
-      config: params.config,
-      value: params.value.clientSecret,
-      env: params.env,
-    }),
-  ]);
+  const [clientId, clientSecret] = await Promise.all(
+    [params.value.clientId, params.value.clientSecret].map((value) =>
+      materializeSecretInput({ config: params.config, value, env: params.env }),
+    ),
+  );
   if (!clientId || !clientSecret) {
     throw new Error("node-host Cloudflare Access credentials resolved empty");
   }
@@ -105,16 +111,20 @@ export async function resolveNodeHostCloudflareAccess(params: {
   return { clientId, clientSecret };
 }
 
-export function nodeHostGatewayMatchesUrl(
-  gateway: { host?: string; port?: number; tls?: boolean },
-  target: URL,
-): boolean {
+function nodeHostGatewayOrigin(gateway: { host?: string; port?: number; tls?: boolean }): URL {
   const host = gateway.host ?? "127.0.0.1";
   const urlHost =
     host.includes(":") && !(host.startsWith("[") && host.endsWith("]")) ? `[${host}]` : host;
   const protocol = gateway.tls ? "https:" : "http:";
   const port = gateway.port ?? (gateway.tls ? 443 : 80);
-  const configured = new URL(`${protocol}//${urlHost}:${port}`);
+  return new URL(`${protocol}//${urlHost}:${port}`);
+}
+
+export function nodeHostGatewayMatchesUrl(
+  gateway: { host?: string; port?: number; tls?: boolean },
+  target: URL,
+): boolean {
+  const configured = nodeHostGatewayOrigin(gateway);
   return configured.protocol === target.protocol && configured.host === target.host;
 }
 
@@ -122,10 +132,5 @@ export function nodeHostGatewaysShareOrigin(
   left: { host?: string; port?: number; tls?: boolean },
   right: { host?: string; port?: number; tls?: boolean },
 ): boolean {
-  const host = right.host ?? "127.0.0.1";
-  const urlHost =
-    host.includes(":") && !(host.startsWith("[") && host.endsWith("]")) ? `[${host}]` : host;
-  const protocol = right.tls ? "https:" : "http:";
-  const port = right.port ?? (right.tls ? 443 : 80);
-  return nodeHostGatewayMatchesUrl(left, new URL(`${protocol}//${urlHost}:${port}`));
+  return nodeHostGatewayMatchesUrl(left, nodeHostGatewayOrigin(right));
 }

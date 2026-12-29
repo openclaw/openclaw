@@ -1,5 +1,12 @@
 {
   "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".."
+  },
+  "files": [
+    "../src/config/sessions/session-entry.test-compat.d.ts",
+    "../test/types/vitest-codex-attempt-runtime.d.ts"
+  ],
   "include": [
     "../src/**/*.d.ts",
     "../ui/**/*.d.ts",

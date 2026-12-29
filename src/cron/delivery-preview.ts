@@ -1,60 +1,75 @@
-/** Builds dry-run cron delivery labels for CLI/UI list surfaces. */
+import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { getRuntimeVisibleChannelPlugin } from "../infra/outbound/runtime-visible-channels.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import {
   CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
   tryResolveCronJobEffectiveAgentId,
 } from "./agent-id.js";
-import { hasExplicitCronDeliveryTarget, resolveCronDeliveryPlan } from "./delivery-plan.js";
+import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
+import { resolveCronDeliveryPlan } from "./delivery-plan.js";
+import {
+  cronChatTarget,
+  type CronDeliveryChannelRead,
+  hasExplicitCronDeliveryTarget,
+} from "./delivery-target-validation.js";
 import type { CronDeliveryTargetContext } from "./isolated-agent/delivery-target-context.js";
 import {
   prepareCronDeliveryTargetContexts,
+  prepareCronDeliverySourceGenerations,
   resolveDeliveryTarget,
   requiresExternalCronDelivery,
+  type DeliveryTargetResolution,
+  type CronDeliverySourceGeneration,
 } from "./isolated-agent/delivery-target.js";
-import { resolveCronDeliverySessionKey } from "./session-target.js";
-import type { CronDeliveryPreview, CronJob } from "./types.js";
+import {
+  CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
+  hasCanonicalCronDeliveryMode,
+} from "./store/delivery-codec.js";
+import type { CronDeliveryPreview, CronStoredJob } from "./types.js";
 
-type CronDeliveryPreviewJob = Pick<CronJob, "delivery" | "payload" | "sessionTarget"> &
-  Partial<Pick<CronJob, "agentId" | "sessionKey">>;
+type CronDeliveryPreviewJob = Pick<CronStoredJob, "delivery" | "payload" | "sessionTarget"> &
+  Partial<Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation" | "createdActor">>;
 
-function formatTarget(channel?: string, to?: string | null): string {
+function formatTarget(channel?: string, to?: string | null, threadId?: string | number): string {
   if (!channel) {
     return "last";
   }
   if (to) {
-    return `${channel}:${to}`;
+    const display =
+      threadId === undefined
+        ? undefined
+        : getRuntimeVisibleChannelPlugin(channel)?.messaging?.formatTargetDisplay?.({
+            target: to,
+            threadId,
+          });
+    return `${channel}:${display ?? to}`;
   }
   return channel;
 }
 
-function formatDeliveryDetail(params: {
-  requestedChannel?: string;
-  resolved: boolean;
-  sessionKey?: string;
-  error?: string;
-}): string {
-  if (params.requestedChannel === "last" || !params.requestedChannel) {
-    if (!params.resolved) {
-      return params.error
-        ? `last -> no route, will fail-closed: ${params.error}`
-        : "last -> no route, will fail-closed";
-    }
-    return params.sessionKey
-      ? `resolved from last, session ${params.sessionKey}`
-      : "resolved from last, main session";
-  }
-  return params.resolved ? "explicit" : (params.error ?? "unresolved");
-}
+type CronDeliveryPreviewResolution = CronDeliveryPreview & { failed?: true };
 
 type CronDeliveryPreviewParams = {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
   job: CronDeliveryPreviewJob;
+  onChannelResolved?: (read: CronDeliveryChannelRead) => void;
 };
 
 function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
+  if (!hasCanonicalCronDeliveryMode(params.job.delivery)) {
+    return {
+      preview: {
+        label: "delivery requires review",
+        detail: CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
+        failed: true as const,
+      },
+    };
+  }
   const agentId = tryResolveCronJobEffectiveAgentId(
     params.job,
     params.defaultAgentId ?? tryResolveAmbientOwnerAgentId(params.cfg),
@@ -65,17 +80,26 @@ function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
       preview: {
         label: `agent ${agentId} unavailable`,
         detail: `${refusal.reason}\n${refusal.repairHint}`,
+        failed: true as const,
       },
     };
   }
-  const plan = resolveCronDeliveryPlan(params.job);
+  const plan = resolveCronDeliveryPlan(
+    params.job,
+    resolveCronDeliveryDefaultsScope(params.cfg.cron, params.job, agentId),
+  );
   if (plan.mode === "none" && !hasExplicitCronDeliveryTarget(plan)) {
     return { preview: { label: "not requested", detail: "not requested" } };
   }
   if (plan.mode === "webhook") {
-    // Webhook previews do not resolve channel targets; runtime only needs the configured URL.
     const target = plan.to ? `webhook:${plan.to}` : "webhook";
-    return { preview: { label: target, detail: plan.to ? "webhook" : "webhook target missing" } };
+    return {
+      preview: {
+        label: target,
+        detail: plan.to ? "webhook" : "webhook target missing",
+        ...(!plan.to ? { failed: true as const } : {}),
+      },
+    };
   }
 
   const requestedChannel = plan.channel ?? "last";
@@ -84,104 +108,163 @@ function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
       preview: {
         label: `${plan.mode} -> unresolved owner`,
         detail: CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
+        failed: true as const,
       },
     };
   }
-  const sessionTarget =
-    params.job.payload.kind === "agentTurn" ? params.job.sessionTarget : undefined;
-  const deliverySessionKey = resolveCronDeliverySessionKey(params.job);
-  return { plan, requestedChannel, agentId, sessionTarget, deliverySessionKey };
+  const route = cronChatTarget(params.job, plan);
+  if (params.job.sourceConversation) {
+    route.sessionTarget = params.job.sessionTarget;
+  }
+  return { route, requestedChannel, agentId, onChannelResolved: params.onChannelResolved };
 }
 
 async function resolvePreparedCronDeliveryPreview(
   cfg: OpenClawConfig,
   prepared: ReturnType<typeof prepareCronDeliveryPreview>,
-  sessionContext?: CronDeliveryTargetContext,
-): Promise<CronDeliveryPreview> {
+  sessionContext?: Result<CronDeliveryTargetContext, unknown>,
+  sourceGeneration?: CronDeliverySourceGeneration,
+): Promise<CronDeliveryPreviewResolution> {
   if (prepared.preview) {
     return prepared.preview;
   }
-  const { plan, requestedChannel, agentId, sessionTarget, deliverySessionKey } = prepared;
-  const resolved = await resolveDeliveryTarget(
-    cfg,
-    agentId,
-    {
-      ...plan,
-      sessionTarget,
-      sessionKey: deliverySessionKey,
-    },
-    { dryRun: true, ...(sessionContext ? { sessionContext } : {}) },
-  );
+  const { route: plan, requestedChannel, agentId } = prepared;
+  const { sessionTarget, sessionKey: deliverySessionKey, sourceConversation } = plan;
+  let resolved: DeliveryTargetResolution;
+  try {
+    if (sessionContext && !sessionContext.ok) {
+      throw sessionContext.error;
+    }
+    resolved = await resolveDeliveryTarget(cfg, agentId, plan, {
+      dryRun: true,
+      sourceGeneration,
+      ...(sessionContext ? { sessionContext: sessionContext.value } : {}),
+    });
+  } catch (error) {
+    if (!(error instanceof SessionMetadataUnavailableError)) {
+      throw error;
+    }
+    prepared.onChannelResolved?.({ target: { agentId, route: plan } });
+    return {
+      label: `${plan.mode} -> ${formatTarget(requestedChannel, plan.to ?? null)}`,
+      detail: `delivery preview unavailable: ${formatErrorMessage(error)}`,
+    };
+  }
+  prepared.onChannelResolved?.({
+    target: { agentId, route: plan },
+    resolution: { ok: resolved.ok, channel: resolved.channel },
+  });
   if (!resolved.ok) {
     if (
-      sessionTarget === "current" &&
+      (sessionTarget === "current" || sourceConversation !== undefined) &&
       plan.mode === "announce" &&
+      !resolved.sourceConversationUnavailable &&
       !requiresExternalCronDelivery(plan, resolved)
     ) {
-      // Mirrors runtime: a current-target completion with no external channel
-      // route commits durably to its own conversation instead of failing.
       return {
-        label: "announce -> current session",
+        label: `announce -> ${sessionTarget === "current" ? "current session" : "creating conversation"}`,
         detail: "commits to this conversation (no external channel route)",
       };
     }
-    // Preview mirrors runtime fail-closed behavior for "last" delivery so the
-    // UI can show unresolved routes before the cron job actually runs.
+    const detail =
+      plan.mode === "none"
+        ? `message tool target unresolved: ${resolved.error.message}`
+        : `${plan.target === "owner" ? "owner has no route: " : requestedChannel === "last" ? "last -> no route, will be blocked: " : ""}${resolved.error.message}`;
     return {
       label: `${plan.mode} -> ${formatTarget(requestedChannel, plan.to ?? null)}`,
       detail:
         plan.mode === "none"
-          ? `message tool target unresolved: ${resolved.error.message}`
-          : formatDeliveryDetail({
-              requestedChannel,
-              resolved: false,
-              sessionKey: deliverySessionKey,
-              error: resolved.error.message,
-            }),
+          ? detail
+          : `${detail} Configure a channel and delivery target, or use delivery:{mode:"none"} for no automatic delivery.`,
+      ...(plan.mode !== "none" ? { failed: true } : {}),
     };
   }
   return {
-    label: `${plan.mode} -> ${formatTarget(resolved.channel, resolved.to)}`,
-    detail: formatDeliveryDetail({
-      requestedChannel,
-      resolved: true,
-      sessionKey: deliverySessionKey,
-    }),
+    label: `${plan.mode} -> ${formatTarget(resolved.channel, resolved.to, resolved.threadId)}`,
+    detail:
+      plan.mode === "announce"
+        ? "commits to the destination conversation; sends one external notification"
+        : plan.target === "owner"
+          ? "resolved from configured owner"
+          : requestedChannel !== "last"
+            ? "explicit"
+            : deliverySessionKey
+              ? `resolved from last, session ${deliverySessionKey}`
+              : "resolved from last, main session",
   };
 }
 
-/** Builds the user-visible cron delivery preview for one job without sending anything. */
 export async function resolveCronDeliveryPreview(
   params: CronDeliveryPreviewParams,
 ): Promise<CronDeliveryPreview> {
-  return resolvePreparedCronDeliveryPreview(params.cfg, prepareCronDeliveryPreview(params));
+  const { failed: _failed, ...preview } = await resolvePreparedCronDeliveryPreview(
+    params.cfg,
+    prepareCronDeliveryPreview(params),
+  );
+  return preview;
 }
 
-/** Builds cron delivery previews keyed by job id. */
+export async function resolveCronDeliveryFailurePreview(
+  params: CronDeliveryPreviewParams,
+): Promise<CronDeliveryPreview | undefined> {
+  const { failed, ...preview } = await resolvePreparedCronDeliveryPreview(
+    params.cfg,
+    prepareCronDeliveryPreview(params),
+  );
+  return failed ? preview : undefined;
+}
+
 export async function resolveCronDeliveryPreviews(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
-  jobs: CronJob[];
+  jobs: CronStoredJob[];
 }): Promise<Record<string, CronDeliveryPreview>> {
   const prepared = params.jobs.map((job) => prepareCronDeliveryPreview({ ...params, job }));
   const targets = prepared.flatMap((preview, index) =>
     preview.preview
       ? []
-      : [{ index, agentId: preview.agentId, sessionKey: preview.deliverySessionKey }],
+      : [{ index, agentId: preview.agentId, sessionKey: preview.route.sessionKey }],
   );
   const contexts = await prepareCronDeliveryTargetContexts(params.cfg, targets);
   const contextByIndex = new Map(targets.map((target, index) => [target.index, contexts[index]!]));
-  const entries = await Promise.all(
-    params.jobs.map(async (job, index) => {
-      const context = contextByIndex.get(index);
-      if (context && !context.ok) {
-        throw context.error;
-      }
-      return [
-        job.id,
-        await resolvePreparedCronDeliveryPreview(params.cfg, prepared[index]!, context?.value),
-      ] as const;
-    }),
+  const sources = prepared.flatMap((preview, index) =>
+    !preview.preview &&
+    preview.route.sourceConversation &&
+    !hasExplicitCronDeliveryTarget(preview.route) &&
+    contextByIndex.get(index)?.ok
+      ? [{ index, agentId: preview.agentId, sourceConversation: preview.route.sourceConversation }]
+      : [],
   );
-  return Object.fromEntries(entries);
+  const generations = await prepareCronDeliverySourceGenerations(params.cfg, sources);
+  const generationByIndex = new Map(
+    sources.map((source, index) => [source.index, generations[index]!]),
+  );
+  try {
+    const entries = await Promise.allSettled(
+      params.jobs.map(async (job, index) => {
+        const context = contextByIndex.get(index);
+        const { failed: _failed, ...preview } = await resolvePreparedCronDeliveryPreview(
+          params.cfg,
+          prepared[index]!,
+          context,
+          generationByIndex.get(index),
+        );
+        return [job.id, preview] as const;
+      }),
+    );
+    return Object.fromEntries(
+      entries.map((entry) => {
+        if (entry.status === "rejected") {
+          throw entry.reason;
+        }
+        return entry.value;
+      }),
+    );
+  } finally {
+    for (const generation of generations) {
+      if (generation.ok) {
+        generation.value.release();
+      }
+    }
+  }
 }

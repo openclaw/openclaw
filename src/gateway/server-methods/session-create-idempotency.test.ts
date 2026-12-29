@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { SESSION_CREATE_IDEMPOTENCY_RETENTION_MS } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { DEDUPE_MAX } from "../server-constants.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { idempotentSessionCreate } from "./session-create-idempotency.js";
 import type {
   GatewayRequestContext,
@@ -10,19 +11,20 @@ import type {
   RespondFn,
 } from "./types.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
+const hello = { agentId: "main", idempotencyKey: "create-once", message: "hello" };
 
-function createFixture(handler?: GatewayRequestHandler) {
+function createFixture(
+  handler?: GatewayRequestHandler,
+  replay?: Parameters<typeof idempotentSessionCreate>[1],
+) {
   const context = { dedupe: new Map() } as GatewayRequestContext;
   const execute = vi.fn<GatewayRequestHandler>(
     handler ??
-      ((request) => {
-        request.respond(true, { key: `agent:main:${String(request.params.idempotencyKey)}` });
-      }),
+      ((request) =>
+        request.respond(true, { key: `agent:main:${String(request.params.idempotencyKey)}` })),
   );
-  const wrapped = idempotentSessionCreate(execute);
+  const wrapped = idempotentSessionCreate(execute, replay);
   const client = {
     authenticatedUserId: "owner",
     connect: {
@@ -57,215 +59,258 @@ function createFixture(handler?: GatewayRequestHandler) {
     return { done: Promise.resolve(wrapped(request)), respond };
   }
 
-  return { client, context, execute, invoke };
+  async function call(...args: Parameters<typeof invoke>) {
+    const { done, respond } = invoke(...args);
+    await done;
+    return respond;
+  }
+  const connection = (overrides: Partial<typeof client.connect>) => ({
+    ...client,
+    connect: { ...client.connect, ...overrides },
+  });
+  return { client, connection, context, execute, invoke, call };
 }
 
-describe("sessions.create process-lifetime idempotency", () => {
-  it("replays reordered requests and added authorization without accepting downgraded scopes", async () => {
-    const { client, context, execute, invoke } = createFixture();
-    const first = invoke({ agentId: "main", idempotencyKey: "create-once", message: "hello" });
-    await first.done;
-    context.dedupe.clear();
+function expectCached(respond: RespondFn, key: string) {
+  expect(respond).toHaveBeenCalledWith(true, { key }, undefined, { cached: true });
+}
 
-    const added = invoke(
-      { message: "hello", idempotencyKey: "create-once", agentId: "main" },
-      {
-        ...client,
-        connect: {
-          ...client.connect,
-          scopes: ["operator.write", "operator.read", "operator.admin"],
-        },
-      },
-    );
-    await added.done;
-    expect(execute).toHaveBeenCalledOnce();
-    expect(added.respond).toHaveBeenCalledWith(true, { key: "agent:main:create-once" }, undefined, {
-      cached: true,
-    });
+function expectRejected(respond: RespondFn, code: string, message?: unknown) {
+  expectRpcError(respond, { code, ...(message ? { message } : {}) });
+}
 
-    const downgraded = invoke(
-      { agentId: "main", idempotencyKey: "create-once", message: "hello" },
-      { ...client, connect: { ...client.connect, scopes: ["operator.write"] } },
-    );
-    await downgraded.done;
-    expect(downgraded.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.admin" }),
-    );
-    expect(execute).toHaveBeenCalledOnce();
+it("replays reordered requests and added authorization without accepting downgraded scopes", async () => {
+  const { client, connection, context, execute, call } = createFixture();
+  await call(hello);
+  context.dedupe.clear();
 
-    const changedRole = invoke(
-      { agentId: "main", idempotencyKey: "create-once", message: "hello" },
-      { ...client, connect: { ...client.connect, role: "node" } },
-    );
-    await changedRole.done;
-    expect(changedRole.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "FORBIDDEN" }),
-    );
-    expect(execute).toHaveBeenCalledOnce();
+  const added = await call(
+    { message: "hello", idempotencyKey: "create-once", agentId: "main" },
+    connection({ scopes: ["operator.write", "operator.read", "operator.admin"] }),
+  );
+  expect(execute).toHaveBeenCalledOnce();
+  expectCached(added, "agent:main:create-once");
 
-    const conflict = invoke({
-      agentId: "main",
-      idempotencyKey: "create-once",
-      message: "different",
-    });
-    await conflict.done;
-    expect(conflict.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
-    expect(execute).toHaveBeenCalledOnce();
+  const downgraded = await call(hello, connection({ scopes: ["operator.write"] }));
+  expectRejected(downgraded, "FORBIDDEN", "missing scope: operator.admin");
+  expect(execute).toHaveBeenCalledOnce();
 
-    const differentDevice = invoke(
-      { agentId: "main", idempotencyKey: "create-once", message: "hello" },
-      {
-        ...client,
-        connect: {
-          ...client.connect,
-          device: { ...client.connect.device, id: "other-device" },
-        },
-      },
-    );
-    await differentDevice.done;
-    expect(differentDevice.respond).toHaveBeenCalledWith(
-      true,
-      { key: "agent:main:create-once" },
-      undefined,
-      { cached: true },
-    );
-    expect(execute).toHaveBeenCalledOnce();
+  const changedRole = await call(hello, connection({ role: "node" }));
+  expectRejected(changedRole, "FORBIDDEN");
+  expect(execute).toHaveBeenCalledOnce();
+
+  const conflict = await call({ ...hello, message: "different" });
+
+  expectRejected(conflict, "INVALID_REQUEST");
+  expect(execute).toHaveBeenCalledOnce();
+
+  const differentDevice = await call(
+    hello,
+    connection({ device: { ...client.connect.device, id: "other-device" } }),
+  );
+  expectCached(differentDevice, "agent:main:create-once");
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it("rejects idempotent creation without a principal or device namespace", async () => {
+  const { execute, call } = createFixture();
+  const anonymous = await call({ agentId: "main", idempotencyKey: "create-once" }, null as never);
+
+  expectRejected(anonymous, "INVALID_REQUEST", expect.stringContaining("identity"));
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("pins in-flight request identity beyond retention and independent of global dedupe pruning", async () => {
+  let now = 1_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const release = createDeferredCore();
+  const { context, execute, invoke } = createFixture(async (request) => {
+    await release.promise;
+    request.respond(true, { key: "agent:main:finished" });
   });
+  const original = invoke({ ...hello, idempotencyKey: "long-create" });
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+  now += SESSION_CREATE_IDEMPOTENCY_RETENTION_MS + 1;
+  context.dedupe.clear();
 
-  it("rejects idempotent creation without a principal or device namespace", async () => {
-    const { execute, invoke } = createFixture();
-    const anonymous = invoke({ agentId: "main", idempotencyKey: "create-once" }, null as never);
+  const conflicting = invoke({ ...hello, idempotencyKey: "long-create", message: "different" });
+  await conflicting.done;
+  expectRejected(conflicting.respond, "INVALID_REQUEST");
 
-    await anonymous.done;
+  const joined = invoke({ ...hello, idempotencyKey: "long-create" });
+  release.resolve();
+  await Promise.all([original.done, joined.done]);
+  expect(execute).toHaveBeenCalledOnce();
+  expectCached(joined.respond, "agent:main:finished");
+});
 
-    expect(anonymous.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("identity"),
-      }),
-    );
-    expect(execute).not.toHaveBeenCalled();
+it("expires only settled successful results and immediately releases failed creates", async () => {
+  let now = 1_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const { execute, invoke } = createFixture();
+  await invoke().done;
+  now += SESSION_CREATE_IDEMPOTENCY_RETENTION_MS - 1;
+  await invoke().done;
+  expect(execute).toHaveBeenCalledOnce();
+  now += 1;
+  await invoke().done;
+  expect(execute).toHaveBeenCalledTimes(2);
+
+  let fail = true;
+  const failed = createFixture((request) => {
+    request.respond(!fail, fail ? undefined : { key: "recovered" });
+    fail = false;
   });
+  await failed.invoke().done;
+  await failed.invoke().done;
+  expect(failed.execute).toHaveBeenCalledTimes(2);
+});
 
-  it("pins in-flight request identity beyond retention and independent of global dedupe pruning", async () => {
-    let now = 1_000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
+it.each(["responds", "throws"] as const)(
+  "lets an authorized retry take over once when the ended source %s",
+  async (failure) => {
     const release = createDeferredCore();
-    const { context, execute, invoke } = createFixture(async (request) => {
+    const { client, connection, execute, invoke } = createFixture(async (request) => {
+      if (request.client?.connectionSignal?.aborted === undefined) {
+        request.respond(true, { key: "agent:main:recovered" });
+        return;
+      }
       await release.promise;
-      request.respond(true, { key: "agent:main:finished" });
+      if (failure === "throws") {
+        throw new Error("source ended");
+      }
+      request.respond(false, undefined, { code: "FORBIDDEN", message: "source ended" });
     });
-    const original = invoke({ agentId: "main", idempotencyKey: "long-create", message: "hello" });
+    const source = new AbortController();
+    const sourceClient = { ...client, connectionSignal: source.signal };
+    const closedClient = { ...client, connectionSignal: AbortSignal.abort() };
+    const original = invoke(hello, sourceClient);
+    const originalSettled = original.done.catch(() => undefined);
     await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
-    now += SESSION_CREATE_IDEMPOTENCY_RETENTION_MS + 1;
-    context.dedupe.clear();
 
-    const conflicting = invoke({
-      agentId: "main",
-      idempotencyKey: "long-create",
-      message: "different",
-    });
-    await conflicting.done;
-    expect(conflicting.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "INVALID_REQUEST" }),
-    );
-
-    const joined = invoke({ agentId: "main", idempotencyKey: "long-create", message: "hello" });
+    const closed = invoke(hello, closedClient);
+    const closedSettled = closed.done.catch(() => undefined);
+    const retries = [invoke(hello), invoke(hello)];
+    const downgraded = invoke(hello, connection({ scopes: ["operator.write"] }));
+    const changedRole = invoke(hello, connection({ role: "node" }));
+    source.abort();
     release.resolve();
-    await Promise.all([original.done, joined.done]);
-    expect(execute).toHaveBeenCalledOnce();
-    expect(joined.respond).toHaveBeenCalledWith(true, { key: "agent:main:finished" }, undefined, {
-      cached: true,
-    });
-  });
+    await Promise.all([
+      originalSettled,
+      closedSettled,
+      ...retries.map((retry) => retry.done),
+      downgraded.done,
+      changedRole.done,
+    ]);
 
-  it("expires only settled successful results and immediately releases failed creates", async () => {
-    let now = 1_000;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const { execute, invoke } = createFixture();
-    await invoke().done;
-    now += SESSION_CREATE_IDEMPOTENCY_RETENTION_MS - 1;
-    await invoke().done;
-    expect(execute).toHaveBeenCalledOnce();
-    now += 1;
-    await invoke().done;
     expect(execute).toHaveBeenCalledTimes(2);
-
-    let fail = true;
-    const failed = createFixture((request) => {
-      request.respond(!fail, fail ? undefined : { key: "recovered" });
-      fail = false;
-    });
-    await failed.invoke().done;
-    await failed.invoke().done;
-    expect(failed.execute).toHaveBeenCalledTimes(2);
-  });
-
-  it("enforces capacity per owner without evicting retained successful creations", async () => {
-    const { client, execute, invoke } = createFixture();
-    for (let index = 0; index < DEDUPE_MAX; index += 1) {
-      await invoke({ agentId: "main", idempotencyKey: `create-${index}` }).done;
-    }
-    const overflow = invoke({ agentId: "main", idempotencyKey: "overflow" });
-    await overflow.done;
-    expect(overflow.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "UNAVAILABLE", message: expect.stringContaining("retry") }),
-    );
-    expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX);
-
-    const retained = invoke({ agentId: "main", idempotencyKey: "create-0" });
-    await retained.done;
-    expect(retained.respond).toHaveBeenCalledWith(true, { key: "agent:main:create-0" }, undefined, {
-      cached: true,
-    });
-    expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX);
-
-    const otherOwner = { ...client, authenticatedUserId: "other-owner" };
-    const otherCreation = invoke({ agentId: "main", idempotencyKey: "create-0" }, otherOwner);
-    await otherCreation.done;
-    expect(otherCreation.respond).toHaveBeenCalledWith(
+    expect(retries[0]?.respond).toHaveBeenCalledWith(
       true,
-      { key: "agent:main:create-0" },
+      { key: "agent:main:recovered" },
       undefined,
       undefined,
     );
-    expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX + 1);
-
-    const otherReplay = invoke({ agentId: "main", idempotencyKey: "create-0" }, otherOwner);
-    await otherReplay.done;
-    expect(otherReplay.respond).toHaveBeenCalledWith(
-      true,
-      { key: "agent:main:create-0" },
-      undefined,
-      { cached: true },
-    );
-    expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX + 1);
-
-    for (let index = 1; index < DEDUPE_MAX; index += 1) {
-      await invoke({ agentId: "main", idempotencyKey: `create-${index}` }, otherOwner).done;
+    expectCached(retries[1]!.respond, "agent:main:recovered");
+    expectRejected(downgraded.respond, "FORBIDDEN", "missing scope: operator.admin");
+    expectRejected(changedRole.respond, "FORBIDDEN");
+    for (const { respond } of [original, closed]) {
+      expect(respond.mock.calls.map(([ok]) => ok)).toEqual(failure === "throws" ? [] : [false]);
     }
-    const thirdOwner = { ...client, authenticatedUserId: "third-owner" };
-    const processOverflow = invoke({ agentId: "main", idempotencyKey: "create-0" }, thirdOwner);
-    await processOverflow.done;
-    expect(processOverflow.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "UNAVAILABLE" }),
-    );
-    expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX * 2);
-  });
+  },
+);
+
+it.each(["source is connected", "create has started effects"] as const)(
+  "shares a failure without repeating the create when its %s",
+  async (reason) => {
+    const release = createDeferredCore();
+    const { client, execute, invoke } = createFixture(async (request) => {
+      if (reason === "create has started effects") {
+        request.markSessionCreateEffects?.();
+      }
+      await release.promise;
+      request.respond(false, undefined, { code: "FORBIDDEN", message: "not allowed" });
+    });
+    const source = new AbortController();
+    const sourceClient = { ...client, connectionSignal: source.signal };
+    const requests = [invoke(hello, sourceClient), invoke(hello)];
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+    if (reason === "create has started effects") {
+      source.abort();
+    }
+    release.resolve();
+    await Promise.all(requests.map((request) => request.done));
+
+    expect(execute).toHaveBeenCalledOnce();
+    for (const { respond } of requests) {
+      expect(respond.mock.calls).toHaveLength(1);
+      expect(respond.mock.calls[0]?.[0]).toBe(false);
+      expect(respond.mock.calls[0]?.[2]).toMatchObject({
+        code: "FORBIDDEN",
+        message: "not allowed",
+      });
+    }
+
+    const late = invoke(hello);
+    await late.done;
+    expect(late.respond.mock.calls).toHaveLength(1);
+    expect(late.respond.mock.calls[0]?.[0]).toBe(false);
+    expect(late.respond.mock.calls[0]?.[2]).toMatchObject({
+      code: "FORBIDDEN",
+      message: "not allowed",
+    });
+    expect(execute).toHaveBeenCalledTimes(reason === "create has started effects" ? 1 : 2);
+  },
+);
+
+it("replays a saved create after its ended source throws", async () => {
+  const saved = { ok: true, payload: { key: "agent:main:saved" } };
+  const replay = vi.fn(async () => saved);
+  const { client, execute, invoke } = createFixture((request) => {
+    request.markSessionCreateEffects?.();
+    throw new Error("source ended after commit");
+  }, replay);
+  const closedClient = { ...client, connectionSignal: AbortSignal.abort() };
+  const original = invoke(hello, closedClient);
+  await expect(original.done).rejects.toThrow("source ended after commit");
+
+  const retry = invoke(hello);
+  await retry.done;
+  expectCached(retry.respond, "agent:main:saved");
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it("enforces capacity per owner without evicting retained successful creations", async () => {
+  const { client, execute, invoke, call } = createFixture();
+  for (let index = 0; index < DEDUPE_MAX; index += 1) {
+    await invoke({ agentId: "main", idempotencyKey: `create-${index}` }).done;
+  }
+  const overflow = await call({ agentId: "main", idempotencyKey: "overflow" });
+  expectRejected(overflow, "UNAVAILABLE", expect.stringContaining("retry"));
+  expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX);
+
+  const retained = await call({ agentId: "main", idempotencyKey: "create-0" });
+  expectCached(retained, "agent:main:create-0");
+  expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX);
+
+  const otherOwner = { ...client, authenticatedUserId: "other-owner" };
+  const otherCreation = await call({ agentId: "main", idempotencyKey: "create-0" }, otherOwner);
+  expect(otherCreation).toHaveBeenCalledWith(
+    true,
+    { key: "agent:main:create-0" },
+    undefined,
+    undefined,
+  );
+  expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX + 1);
+
+  const otherReplay = await call({ agentId: "main", idempotencyKey: "create-0" }, otherOwner);
+  expectCached(otherReplay, "agent:main:create-0");
+  expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX + 1);
+
+  for (let index = 1; index < DEDUPE_MAX; index += 1) {
+    await invoke({ agentId: "main", idempotencyKey: `create-${index}` }, otherOwner).done;
+  }
+  const thirdOwner = { ...client, authenticatedUserId: "third-owner" };
+  const processOverflow = await call({ agentId: "main", idempotencyKey: "create-0" }, thirdOwner);
+  expectRejected(processOverflow, "UNAVAILABLE");
+  expect(execute).toHaveBeenCalledTimes(DEDUPE_MAX * 2);
 });

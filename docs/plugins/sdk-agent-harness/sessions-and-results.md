@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "Native session bindings, the OpenClaw transcript mirror, tool and media result delivery, terminal tool outcomes, and settled-turn finalization"
 read_when:
   - You are storing a native session, thread, or resume token
@@ -8,218 +9,147 @@ title: "Agent harness sessions and results"
 sidebarTitle: "Sessions and results"
 ---
 
-How a native session binds to an OpenClaw session and mirrors into its transcript, and how tool, media, terminal-outcome, and settled-turn results come back through the attempt result. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
+How to bind a native session to an OpenClaw session, mirror its transcript, and return tool, media, and final results. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
 
 ## Native sessions and transcript mirror
 
-A harness may keep a native session id, thread id, or daemon-side resume
-token. Keep that binding explicitly associated with the OpenClaw session, and
-keep mirroring user-visible assistant/tool output into the OpenClaw
-transcript.
+A harness can keep a native session id, thread id, or resume token. Store that binding in plugin state, associated with the OpenClaw session, and keep mirroring user-visible assistant and tool output into the OpenClaw transcript. The transcript serves channel-visible history, search and indexing, switching back to the built-in harness, and `/new`, `/reset`, and session deletion.
 
-The OpenClaw transcript remains the compatibility layer for:
+To check for active execution, call `resolveActiveEmbeddedRunSessionId(sessionKey, target?, { executionStartedOnly: true })` from `openclaw/plugin-sdk/agent-harness-runtime`. Without the option, it also counts queued work.
 
-- channel-visible session history
-- transcript search and indexing
-- switching back to the built-in OpenClaw harness on a later turn
-- generic `/new`, `/reset`, and session deletion behavior
+### Mirror user messages
 
-For user-message mirrors, use
-`restorePreparedUserTurnOperationalMetaForRuntime({ runtimeMessage, preparedMessage })`
-from `openclaw/plugin-sdk/agent-harness-runtime`. Pass an independent, trusted
-snapshot of the host-prepared input as `preparedMessage`. Clone `content` and
-selected-mention metadata before hooks that can mutate them in place, and keep
-that snapshot unchanged.
+Use `restorePreparedUserTurnOperationalMetaForRuntime({ runtimeMessage, preparedMessage })` from `openclaw/plugin-sdk/agent-harness-runtime`. It restores operational metadata on user messages and leaves native or hook-rewritten content and non-user messages unchanged.
 
-The helper restores operational metadata on user messages without replacing
-native or hook-rewritten content. Non-user runtime messages are returned unchanged.
-Human mentions survive only when the entire `content` value exactly matches the
-prepared snapshot; changed text must not inherit the old selections.
+- Pass a separate, trusted copy of the host-prepared input as `preparedMessage`. Clone `content` and mention metadata before hooks that can change them.
+- Human mentions survive only when the whole `content` value exactly matches the copy.
+- After the append, pass the committed message, anchor, and actual `{ appended }` result to `userTurnTranscriptRecorder.markRuntimePersisted(...)`. Report `false` for a duplicate history match.
 
-Restored metadata neither authorizes actions nor proves a fresh transcript append.
-After the canonical append, pass its committed message, anchor, and actual
-`{ appended }` result to `userTurnTranscriptRecorder.markRuntimePersisted(...)`.
-Only `appended: true` can trigger an original-input commit notification; an
-idempotent history match must report `false`.
+### Reset and deletion hooks
 
-Store native bindings in plugin state. Implement `reset(...)` for an in-place
-session reset and `withSessionDeletion(params, run)` for removal of a session
-key, including expiry and maintenance. A physical session ID changing at the
-same key is a transfer, not deletion; preserve any compaction adoption path.
+| Hook                                   | Use                                                                                                                                                                                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reset(...)`                           | In-place session reset. Failures are logged once per harness ID per process.                                                                                                                                                     |
+| `withSessionDeletion(params, run)`     | Removal of a session key, including expiry and maintenance. Take your lock on the native session, then call `run`. A new session ID at the same key is a transfer, not a deletion.                                               |
+| `withSessionContextReset(params, run)` | Optional. Invalidates a binding after a same-key rewind or branch switch, keeping the key and history. `previousSessionId` is the earlier session, so you can retire a binding not yet transferred. Compaction does not call it. |
 
-`withSessionDeletion` acquires the native owner's lease before calling
-`run({ commit, rollback })`. Core invokes the synchronous `commit()` at the
-session row deletion boundary and `rollback()` if the transaction fails.
-Rollback must also tolerate a failed or unapplied commit. Keep asynchronous
-subscription cleanup after `run` so it does not hold the SQLite writer queue;
-do not restore bindings for errors after the session transaction committed.
+Opaque `run({ commit, rollback })` callbacks are deprecated; see [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
 
-Recheck `params.assertCurrent()` after awaited work and immediately before
-mutating native state. The callback belongs to one registered harness lifetime;
-retaining it after the operation closes does not retain authority. Post-delete
-hooks are notifications, not the owner of durable binding removal.
+- Recheck `params.assertCurrent()` after awaited work and immediately before you change native state.
+- Cleanup must tolerate an absent session and be safe to retry after a process exit.
+- Release subscriptions after `run`. Do not restore bindings after the session transaction committed.
+- Post-delete hooks are notifications. Do not use them to remove durable bindings.
 
-## Subagent task history
+### ACPX state directory
 
-Native subagents can expose the shared task transcript view through the optional
-`taskHistory` harness capability. Declare the owned `taskKinds` and implement
-`read({ task, cfg, cursor, limit, assertCurrent })`. Return chronological chat
-`messages` with a stable `messageId` (or canonical `__openclaw.id`) and an optional
-`nextCursor` for older history. Internal runtime-only IDs are insufficient: the
-shared viewer must recognize the identity across pages and refreshes. Rows that
-share a transcript entry ID remain one display group.
-Preserve typed thinking, tool-call, and tool-result content so the normal chat
-renderer can display it. Bound native reads and response sizes.
+ACPX moves sessions from its old `<workspace>/state` default to `<OPENCLAW_STATE_DIR>/acpx` when the new directory is empty and the old one contains only ACPX session records. Mixed directories stay in place. If the move fails, ACPX warns and keeps the old location. Set `plugins.entries.acpx.config.stateDir` to keep a different location; explicit values are never relocated.
 
-The Gateway's `tasks.history` method authorizes the task's requester session and
-routes history to its existing OpenClaw child session or the owning harness.
-It accepts a task ID, an optional opaque cursor, and a limit from 1 to 200
-(default 100). The harness must verify native parent/child lineage and the
-bound connection, and call `assertCurrent()` after awaited work. The Gateway
-rechecks access before returning a page and caps the response at 4 MiB.
+### Native child observations
 
-Record immutable native history routing facts in task detail when creating the
-task. A later parent turn can replace its current native thread without changing
-the child's source. Preserve the original parent and connection identity across
-progress, completion, and recovery; never reconstruct them from a replacement
-binding. Preserve authorized compaction transfers within the same session
-lifecycle, while rejecting resets and account or connection changes.
-Runtime task detail participates in the Gateway's cursor and
-after-await identity checks.
+Implement optional `readNativeSubagents(params)` to show native children in the Control UI Subagents panel. A `sessions.describe` read opts in with `includeNativeSubagents: true`.
 
-Keep `childSessionKey` absent for native children: it describes an OpenClaw
-session and also determines lifecycle ownership. Reading history must not adopt
-the child, create another transcript store, or change cancellation and recovery.
-`TaskSummary.hasTranscript` advertises readable history to the shared viewer.
+Return `coverage: "live"`, at most 128 children (`id`, `label`, and observed `status`), and `truncated`, or `undefined` when you cannot observe them. Recheck `params.assertCurrent()` after awaited work. Never start, adopt, or resume execution just to inspect it. Native IDs are for display; they are not session keys or cancellation handles.
+
+### Fresh native thread seeds
+
+`hostCapabilities.prepareBoundedSeed({ assertCurrent, signal, tokenBudget })` is optional and returns a readonly `AgentMessage[]`. Call it after native reuse fails and before you inject history. It can attempt one compaction for omitted history.
+
+`hostCapabilities.findAcpRequest(requestId, signal)` is optional. It finds an earlier ACP request on the current branch, also when a compaction dropped it from the history you read: the saved reply, or the prompt if there is no reply. Without `requestId` it finds the newest entry an ACP turn saved, which can be a tool call or result. It returns `undefined` when nothing matches and rejects while the transcript index is not current. Read the full history then.
+
+- Pass the history allowance as `tokenBudget`. Smaller valid values narrow the budget; larger, invalid, or non-finite values cannot widen it. Restored text and images count.
+- Active requests are never trimmed. Preparation rejects if they alone exceed the allowance.
+- Pass the binding's current-authority assertion and cancellation signal. Reuse the returned message instances with `prepareContextMedia`.
+
+Bundled Codex and ACPX do not call it on a model switch or eligible fallback; they use the [history after a switch](/concepts/model-failover#history-after-a-switch).
+
+<a id="shared-native-binding-lifecycle" />
+
+### Deprecated binding helpers
+
+`createNativeSessionBindingLifecycle` and its synchronous store view are deprecated through 2026-12-31 and removed in the first January 2027 stable release. Use `createNativeSessionBindingLifecycleV2`. For the older generation helpers and `resolveNativeSessionBindingWithAuthority`, see the [generation authority migration](/plugins/sdk-migration/compatibility-policy#native-session-generation-authority).
 
 ## Tool and media results
 
-Core constructs the OpenClaw tool list and passes it into the prepared
-attempt. When a harness executes a dynamic tool call, return the tool result
-back through the harness result shape instead of sending channel media
-yourself.
+Core builds the OpenClaw tool list and passes it into the attempt. When a harness executes a dynamic tool call, return the result through the harness result shape instead of sending channel media yourself.
 
-This keeps text, image, video, music, TTS, approval, and messaging-tool
-outputs on the same delivery path as OpenClaw-backed runs.
+### Same-turn retry context
 
-Set `AgentHarnessAttemptResult.hostOwnedToolMediaUrls` only for native artifacts
-that the trusted harness runtime created and persisted itself. Every entry must
-also appear in `toolMediaUrls`. Never include model-selected dynamic-tool or
-OpenClaw-tool media. On `message_tool_only` routes, this narrow provenance lets
-native runtime artifacts survive source-reply suppression; normal send policy
-and ambient-room admission still apply.
+Optional `params.continuation` carries recovery context when a transient failure retries the same task. `prompt` is the original request, and `messages` holds the completed attempts in order, including tool calls and results. Do not run those tools again, and do not save the continuation as another user turn. Harnesses that ignore the field recover from the transcript.
+
+### Result helpers
+
+From `openclaw/plugin-sdk/agent-harness-runtime` unless noted:
+
+| Helper                                        | Use                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readEmbeddedMessageDeliveryFact`             | Read the original result's `details.messageDelivery`. Only settled delivery counts as sent. Dry runs and suppressed sends must not suppress a later reply. Keep partial delivery evidence when the tool also reports an error.                                                                                                                    |
+| `isDeliveredMessagingToolResult`              | Messaging tool results without a delivery fact. For core conversation tools, `details.status` `sent` confirms delivery, as do `replied` and `timeout` for `conversations_turn`. `queued`, `suppressed`, and `unknown` do not, even with a message ID. Pass `requirePluginDeliveryId: true` when legacy plugin results need a concrete message ID. |
+| `projectPluginMessageDeliveryFact`            | Read legacy result envelopes into the shared delivery shape.                                                                                                                                                                                                                                                                                      |
+| `extractMessagingToolSourceReplyPayload`      | Keep attachment metadata and the transcript owner's confirmation.                                                                                                                                                                                                                                                                                 |
+| `sanitizeToolResult`                          | Present results with the shared size and image rules. It does not mask secrets, and `logging.redactPatterns` does not apply to tool or transcript content.                                                                                                                                                                                        |
+| `inferToolMetaFromArgs`                       | Compact, lossy display metadata, or `undefined`. Array values deeper than 64 levels are omitted. Keep the original arguments for validation and execution.                                                                                                                                                                                        |
+| `isDeliveredMessagingToolSendToCurrentSource` | Compare source routes.                                                                                                                                                                                                                                                                                                                            |
+
+If your runtime calls `sessions_spawn`, return each accepted result in `acceptedSessionSpawns`, so recovery does not start the child session again.
+
+Pass tool arguments unchanged to execution and event consumers. `sanitizeToolArgs` has been removed.
+
+Set `AgentHarnessAttemptResult.hostOwnedToolMediaUrls` only for native artifacts that the trusted harness runtime created and persisted itself. Every entry must also appear in `toolMediaUrls`. Never include model-selected dynamic-tool or OpenClaw-tool media. On `message_tool_only` routes, these artifacts survive source-reply suppression; send policy and ambient-room admission still apply.
+
+## Harness delivery defaults
+
+Set `deliveryDefaults.visibleReplies` to `"automatic"` or `"message_tool"` when a harness needs a default visible-reply policy. Explicit message config takes precedence.
+
+The deprecated `sourceVisibleReplies` field still works for published harness plugins, including July 2026 versions of `@openclaw/codex`. `visibleReplies` wins when both are present. Migrate to it.
 
 ## Terminal tool outcomes
 
-`AgentHarnessAttemptParams.observeToolTerminal` is the host-owned terminal
-outcome accumulator. A harness that executes OpenClaw dynamic tools or native
-tools must call it when each tool reaches one terminal outcome, before the
-attempt result is finalized. Harnesses that do not execute tools do not need to
-call it.
+A harness that runs tools must call `AgentHarnessAttemptParams.observeToolTerminal` when each tool finishes, before the attempt result is finalized. The type marks it optional, but without these reports OpenClaw can miss a failed change.
 
-Report facts from the execution boundary:
+- Pass the protocol call id when one exists, the standard tool name, and the arguments that reached the tool after preparation or hook rewrites.
+- Pass the original host tool result or thrown error as `result`.
+- Set `executionStarted: false` when validation, approval, or another guard stopped the call. If dispatch may have happened, report `true`.
+- Report `outcome: "success"` or `outcome: "failure"` with the structured failure fields from the runtime. Do not infer failure from display text.
+- Use `nativeMutation` only for native tools without an OpenClaw tool definition, with protocol-owned mutation and replay facts.
 
-- Pass the protocol call id when one exists, the canonical tool name, and the
-  arguments that actually reached the tool after preparation or hook rewrites.
-- Pass the original host tool result or thrown error as `result`. Core reads
-  private effect provenance from that object; serialized fields cannot provide
-  this proof. Preserve internal result state when projecting a host result.
-- Set `executionStarted: false` when validation, approval, or another guard
-  stopped the call before the tool implementation began. Once dispatch may
-  have happened, report `true` conservatively.
-- Report `outcome: "success"` or `outcome: "failure"`. Include the structured
-  failure fields available from the runtime instead of inferring failure from
-  display text.
-- Use `nativeMutation` only for native tools that do not use an OpenClaw tool
-  definition. Supply protocol-owned mutation and replay facts there; do not
-  copy OpenClaw's mutation classifier into the harness.
-
-The callback returns the canonical resolution for that call. Carry its
-`lastToolError` into `AgentHarnessAttemptResult` and use its execution,
-arguments, and side-effect facts in the harness projection instead of deriving
-parallel state. The host keeps an unresolved mutating failure across unrelated
-successful tools and clears it only after the matching action succeeds.
-
-The callback remains optional for source compatibility with older experimental
-harnesses. Optional does not mean ignorable for a harness that executes tools:
-without terminal reports, OpenClaw cannot preserve mutating-tool failure truth
-across later tool calls, including quiet heartbeat completion.
+The callback returns the recorded resolution. Carry its `lastToolError` into `AgentHarnessAttemptResult` and use its execution, arguments, and side-effect facts instead of deriving your own. An unresolved mutating failure clears only after the matching action succeeds.
 
 ## Settled tool finalization
 
-OpenClaw may need one final visible answer after a harness has completed every
-tool call but its native turn ended without assistant text. A harness can opt
-into that recovery by implementing `finalizeSettledTurn({ attempt,
-settledAttempt })`.
+OpenClaw may need one final visible answer when every tool call completed but the native turn ended without assistant text. Opt in with `finalizeSettledTurn({ attempt, settledAttempt })`. Without it, OpenClaw reports the incomplete-turn error.
 
-The callback is a separate capability, not another ordinary attempt. It must:
+The callback must:
 
 - use either the exact restricted native transcript or a complete application
   transcript frozen through the settled tool-result boundary;
 - expose no tools, permission-grant or user-input capabilities, native execution
   hooks, agents, skills, memory, scheduling, extensions, or remote control;
 - send only the host-provided finalization prompt; and
-- fail closed if its selected transcript/isolation strategy cannot enforce
+- refuse to run if its selected transcript/isolation strategy cannot enforce
   those restrictions.
 
-OpenClaw invokes the callback once as a terminal sub-operation, outside the
-ordinary attempt and retry loop. A failure ends the run with the
-side-effect-aware incomplete-turn warning; it cannot enter ordinary
-auth/profile rotation, model fallback, context recovery, compaction
-continuation, or hook-requested revision paths. Finalization also skips plugin
-prompt mutation, `before_agent_run`, LLM input/output, terminal revision, and
-`agent_end` hooks. Core diagnostics still record the operation and its failure.
+Do not implement it by calling `runAttempt` with a best-effort `disableTools` hint.
 
-The callback returns `AgentHarnessSettledTurnFinalizationResult`, not an
-ordinary attempt result. Its public fields are limited to the completed
-assistant message, finalization-call usage, transcript-ownership metadata, and
-diagnostic trace. Tool, delivery, media, spawn, lifecycle, replay, session, and
-fallback state cannot cross this result boundary. Unknown fields and assistant
-tool calls fail closed.
+Return `AgentHarnessSettledTurnFinalizationResult`: the completed assistant message, finalization-call usage, transcript-ownership metadata, and diagnostic trace. Unknown fields and assistant tool calls are rejected. If you reuse your full attempt engine, call `projectSettledTurnFinalizationAttemptResult(...)` before returning; you must still remove the native capabilities yourself.
 
-A harness that internally reuses its full attempt engine can call
-`projectSettledTurnFinalizationAttemptResult(...)` before returning. The helper
-rejects canonical failure, tool, delivery, replay, and lifecycle evidence, then
-projects only the narrow result. It is defense in depth after native isolation,
-not a substitute for removing the native capability surface.
+OpenClaw calls it once. A failure ends the run with the incomplete-turn warning, without model fallback or compaction. Prompt, LLM, and `agent_end` plugin hooks do not run for this call.
 
-A projection-backed harness must capture the active branch after the settled
-turn is mirrored and prove that the current prompt and every current tool
-call/result are present through that boundary. Put the frozen evidence on
-`settledAttempt.settledTurnFinalizationContext` as one of:
+After a `length` stop, the prompt asks the model to say what it did not finish, and OpenClaw warns the user. The run is still recorded as an `incomplete_turn` failure, so CLI exits, HTTP/ACP results, and scheduled tasks show it.
 
-- `source: "openclaw-transcript"` with `messages`: the complete application
-  transcript through the boundary.
-- `source: "harness"` with `data`: an immutable, bounded projection interpreted
-  only by the owning harness. Core passes this opaque value through; the
-  finalizer must verify its own context type before using it.
-- `source: "unavailable"`: the harness permits finalization for this settled
-  turn, but safe replay evidence could not be captured. The finalizer must
-  reject this state before provider or native I/O; core can still use its
-  existing host-owned fallback without repeating tools.
+### Projection-backed harnesses
 
-The unavailable state records eligibility, not validated history. Eligible
-capture failures, including missing, drifting, or oversized evidence, can reach
-that no-model fallback. Do not emit it for failures the harness excludes from
-finalization, such as authentication or usage-limit errors. Command-only
-harnesses must retain the attributed assistant tool-call entry in
-`messagesSnapshot`; the host fallback can use that settled-batch identity when
-visible-assistant fields are absent.
+If your harness does not resume one restricted native session, capture the active branch after the turn is mirrored. Confirm that the current prompt and every current tool call and result are present. A turn with `suppressNextUserMessagePersistence` and no `userTurnTranscriptRecorder` has no prompt row; its evidence starts at the first mirrored row.
 
-Enforce projection limits while acquiring messages, rather than cloning the
-whole transcript before checking its size. Successful capture must finish all
-identity and source-evidence checks before returning the attempt. Do not retain
-an open transcript reader in `data`. The finalizer must reject a missing,
-unsupported, ambiguous, or oversized context. It must not truncate messages,
-drop earlier history, or describe an application projection as exact native
-history. Harnesses that resume one restricted native session do not need this
-projection field.
+Put the frozen evidence on `settledAttempt.settledTurnFinalizationContext`:
 
-Do not implement this callback by calling `runAttempt` with a best-effort
-`disableTools` hint. The harness owner must enforce the complete native
-capability boundary. OpenClaw does not provide a generic fallback because it
-cannot attest that an arbitrary native runtime honored those restrictions.
+| Value                                           | Meaning                                                                                                                                                      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `source: "openclaw-transcript"` with `messages` | The complete application transcript through the boundary.                                                                                                    |
+| `source: "harness"` with `data`                 | An immutable, bounded projection that only the owning harness interprets. The finalizer must verify its own context type.                                    |
+| `source: "unavailable"`                         | Safe evidence could not be captured. The finalizer must reject it before any provider or native I/O. Do not use it for authentication or usage-limit errors. |
 
-The callback remains optional for experimental third-party harness
-compatibility. When the selected harness omits it, OpenClaw preserves the
-existing incomplete-turn error instead of risking repeated side effects.
+- Enforce size limits while you acquire messages. Do not keep an open transcript reader in `data`.
+- Reject missing, unsupported, ambiguous, or oversized context. Do not truncate messages or drop earlier history.
+- Command-only harnesses must keep the attributed assistant tool-call entry in `messagesSnapshot`.
+
+To delay capture, await the optional `attempt.onSettledTurn(settledAttempt, captureContext)` after mirroring and before you release the attempt's binding. Core calls `captureContext` only when it needs the evidence. `captureContext` returns the same context union and must check that the attempt is still active. Do not keep it after the callback.

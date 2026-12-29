@@ -1,6 +1,3 @@
-/**
- * Shared Chrome module mocks for Browser server-context tests.
- */
 import { vi } from "vitest";
 import { installChromeUserDataDirHooks } from "./chrome-user-data-dir.test-harness.js";
 
@@ -42,6 +39,8 @@ vi.mock("./chrome.js", () => ({
     throw new Error("unexpected launch");
   }),
   resolveOpenClawUserDataDir: vi.fn(() => chromeUserDataDir.dir),
-  stopOwnedOpenClawChrome: vi.fn(async () => false),
+  stopOwnedOpenClawChrome: vi.fn<typeof import("./chrome.js").stopOwnedOpenClawChrome>(
+    async () => ({ status: "not-running" }),
+  ),
   stopOpenClawChrome: vi.fn(async () => {}),
 }));

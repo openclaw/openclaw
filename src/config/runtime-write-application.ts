@@ -1,19 +1,36 @@
 import { createDeferredCore } from "../shared/deferred.js";
+import type { ConfigWriteOptions } from "./io.types.js";
+import { createMergePatch, mergePatchConflicts } from "./merge-patch.js";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshotMetadata,
+  hashRuntimeConfigValue,
+  notifyRuntimeConfigWriteListeners,
+  type ConfigWriteAfterWrite,
+  type RuntimeConfigWritePreparedCandidate,
+  type RuntimeConfigSnapshotRefreshOptions,
+} from "./runtime-snapshot.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
+
+type DeferredApplication = { status: "deferred"; reason: string; appliesWhen: string };
 
 export type RuntimeConfigWriteApplicationStatus =
   | "applied"
   | "applied-restart-required"
-  // Restart admission accepted the saved config; the current runtime is not updated.
   | "restart-pending"
   | "superseded"
   | "failed"
   | "stopped"
-  | "unclaimed";
+  | "unclaimed"
+  | DeferredApplication;
 
 export type RuntimeConfigWriteApplicationClaim = {
+  verifiedSshDestinations?: RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"];
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
-  // Re-enter only the originating request root so channel drain excludes the RPC awaiting
-  // this receipt; unrelated watcher reloads retain their independent transaction root.
+  acknowledgeDeferred?: (status: DeferredApplication) => void;
+  isCarriedBy?: (config: OpenClawConfig) => boolean;
+  prepare?: (assertCurrent: () => void) => Promise<void>;
+  requireImmediateApplication?: boolean;
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
@@ -21,40 +38,58 @@ type RuntimeConfigWriteApplication = {
   result: Promise<RuntimeConfigWriteApplicationStatus>;
   readonly claimed: boolean;
   claim: () => RuntimeConfigWriteApplicationClaim | null;
+  recordConfigChange: (previous: OpenClawConfig, written: OpenClawConfig) => void;
 };
 
 const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApplication>();
 
-/** Creates a single-owner receipt for one persisted config write. */
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
+  options: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
+    allowDeferredAcknowledgement?: boolean;
+  } = {},
 ): RuntimeConfigWriteApplication {
+  const { allowDeferredAcknowledgement, ...activation } = options;
   let claimed = false;
+  let settled = false;
+  let isCarriedBy: RuntimeConfigWriteApplicationClaim["isCarriedBy"];
   const result = createDeferredCore<RuntimeConfigWriteApplicationStatus>();
   return {
     result: result.promise,
     get claimed() {
       return claimed;
     },
+    recordConfigChange: (previous, written) => {
+      if (!activation.prepare && !activation.requireImmediateApplication) {
+        const patch = createMergePatch(previous, written);
+        isCarriedBy = (config) => !settled && !mergePatchConflicts(written, config, patch);
+      }
+    },
     claim: () => {
       if (claimed) {
         return null;
       }
       claimed = true;
+      const acknowledge = (status: RuntimeConfigWriteApplicationStatus) => {
+        delete claim.runTransaction;
+        delete claim.acknowledgeDeferred;
+        result.resolve(status);
+      };
       const claim: RuntimeConfigWriteApplicationClaim = {
+        ...(allowDeferredAcknowledgement ? { acknowledgeDeferred: acknowledge } : {}),
         settle: (status) => {
-          // Reply settlement releases the RPC root; retained watcher intent must reacquire admission.
-          delete claim.runTransaction;
-          result.resolve(status);
+          settled = true;
+          acknowledge(status);
         },
         ...(runTransaction ? { runTransaction } : {}),
+        ...activation,
+        ...(isCarriedBy ? { isCarriedBy } : {}),
       };
       return claim;
     },
   };
 }
 
-/** Attaches a private application receipt without changing the config notification contract. */
 export function attachRuntimeConfigWriteApplication<T extends object>(
   target: T,
   application: RuntimeConfigWriteApplication | undefined,
@@ -65,7 +100,6 @@ export function attachRuntimeConfigWriteApplication<T extends object>(
   return target;
 }
 
-/** Copies a private application receipt when rebuilding an internal write carrier. */
 export function copyRuntimeConfigWriteApplication<T extends object>(
   source: object | undefined,
   target: T,
@@ -76,9 +110,78 @@ export function copyRuntimeConfigWriteApplication<T extends object>(
   );
 }
 
-/** Returns the private application receipt attached to a write or notification. */
 export function getRuntimeConfigWriteApplication(
   target: object,
 ): RuntimeConfigWriteApplication | undefined {
   return runtimeConfigWriteApplications.get(target);
+}
+
+export function publishRuntimeConfigWrite(params: {
+  configPath: string;
+  snapshot: ConfigFileSnapshot;
+  sourceConfig: OpenClawConfig;
+  previousSourceConfig: OpenClawConfig;
+  writtenSourceConfig: OpenClawConfig;
+  runtimeConfig: OpenClawConfig;
+  persistedHash: string;
+  deferRuntimeActivation: boolean;
+  preparedCandidates: ReadonlyMap<symbol, RuntimeConfigWritePreparedCandidate>;
+  writeOptions?: ConfigWriteOptions;
+  afterWrite?: ConfigWriteAfterWrite;
+}): void {
+  const runtimeConfig = params.deferRuntimeActivation
+    ? params.runtimeConfig
+    : getRuntimeConfigSnapshot();
+  if (!runtimeConfig) {
+    return;
+  }
+  const application = params.writeOptions && getRuntimeConfigWriteApplication(params.writeOptions);
+  const afterWrite = params.afterWrite ?? params.writeOptions?.afterWrite;
+  const refresh = params.writeOptions?.runtimeRefresh;
+  if (
+    (!afterWrite || afterWrite.mode === "auto") &&
+    !refresh?.includeAuthStoreRefs &&
+    !refresh?.requireImmediateApplication
+  ) {
+    application?.recordConfigChange(params.previousSourceConfig, params.writtenSourceConfig);
+  }
+  const preparedCandidatesByOwner = new Map(
+    [...params.preparedCandidates].map(([ownerId, candidate]) => [
+      ownerId,
+      {
+        ...candidate,
+        runtimeConfig:
+          candidate.reapplyRuntimeOverlays?.(params.runtimeConfig) ?? candidate.runtimeConfig,
+        compareConfig:
+          candidate.reapplyCompareOverlays?.(params.sourceConfig) ?? candidate.compareConfig,
+      },
+    ]),
+  );
+  const publishedMetadata = getRuntimeConfigSnapshotMetadata();
+  const metadata =
+    runtimeConfig === getRuntimeConfigSnapshot() && publishedMetadata
+      ? publishedMetadata
+      : {
+          revision: publishedMetadata?.revision ?? 0,
+          fingerprint: hashRuntimeConfigValue(runtimeConfig),
+          sourceFingerprint: hashRuntimeConfigValue(params.sourceConfig),
+        };
+  const runtimeRefresh = { ...params.writeOptions?.runtimeRefresh };
+  delete runtimeRefresh.assertPreflightCurrent;
+  delete runtimeRefresh.prepareSecrets;
+  notifyRuntimeConfigWriteListeners(
+    copyRuntimeConfigWriteApplication(params.writeOptions, {
+      configPath: params.configPath,
+      snapshot: params.snapshot,
+      sourceConfig: params.sourceConfig,
+      runtimeConfig,
+      persistedHash: params.persistedHash,
+      revision: metadata.revision,
+      fingerprint: metadata.fingerprint,
+      sourceFingerprint: metadata.sourceFingerprint,
+      afterWrite: params.afterWrite ?? params.writeOptions?.afterWrite,
+      ...(params.writeOptions?.runtimeRefresh ? { runtimeRefresh } : {}),
+      ...(preparedCandidatesByOwner.size > 0 ? { preparedCandidatesByOwner } : {}),
+    }),
+  );
 }

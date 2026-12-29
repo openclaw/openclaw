@@ -9,7 +9,7 @@ export function primaryLogin(person: Person): string {
   if (!login) {
     throw new Error("A report identity requires at least one GitHub login");
   }
-  return login.toLowerCase();
+  return login;
 }
 
 export function buildRoster(people: Person[], githubPeople: Person[] = []): Roster {
@@ -32,7 +32,6 @@ export function buildRoster(people: Person[], githubPeople: Person[] = []): Rost
         if (configured || overlaps.size > 1) {
           throw new Error(`Conflicting report identity: ${github.join(", ")}`);
         }
-        // The explicit identity map owns aliases, status, and Discord attribution.
         continue;
       }
       if (github.every(isBotLogin)) {
@@ -41,8 +40,6 @@ export function buildRoster(people: Person[], githubPeople: Person[] = []): Rost
       const person: Person = {
         ...entry,
         github,
-        ...(entry.access ? { access: [...entry.access] } : {}),
-        ...(entry.areas ? { areas: [...entry.areas] } : {}),
       };
       all.push(person);
       for (const login of github) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-// Checks pairing config logic for account-scoped allowlist handling.
-import ts from "typescript";
+import { readFileSync } from "node:fs";
+import * as ts from "typescript/ast";
 import { createPairingGuardContext } from "./lib/pairing-guard-context.mts";
 import {
   collectFileViolations,
@@ -11,6 +11,11 @@ import {
 } from "./lib/ts-guard-utils.mts";
 
 const { repoRoot, sourceRoots } = createPairingGuardContext(import.meta.url);
+
+const pairingCalls = {
+  read: "readChannelAllowFromStore",
+  upsert: "upsertChannelPairingRequest",
+} as const;
 
 function isUndefinedLikeExpression(node: ts.Node) {
   if (ts.isIdentifier(node) && node.text === "undefined") {
@@ -24,7 +29,11 @@ function hasRequiredAccountIdProperty(node: ts.Node) {
     return false;
   }
   for (const property of node.properties) {
-    if (ts.isShorthandPropertyAssignment(property) && property.name.text === "accountId") {
+    if (
+      ts.isShorthandPropertyAssignment(property) &&
+      ts.isIdentifier(property.name) &&
+      property.name.text === "accountId"
+    ) {
       return true;
     }
     if (!ts.isPropertyAssignment(property)) {
@@ -41,14 +50,13 @@ function hasRequiredAccountIdProperty(node: ts.Node) {
   return false;
 }
 
-function findViolations(content: string, filePath: string) {
-  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
+function findViolations(_content: string, _filePath: string, sourceFile: ts.SourceFile) {
   const violations: { line: number; reason: string }[] = [];
 
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const callName = node.expression.text;
-      if (callName === "readChannelAllowFromStore") {
+      if (callName === pairingCalls.read) {
         const accountIdArgument = node.arguments[2];
         if (!accountIdArgument || isUndefinedLikeExpression(accountIdArgument)) {
           violations.push({
@@ -56,7 +64,7 @@ function findViolations(content: string, filePath: string) {
             reason: "readChannelAllowFromStore call must pass explicit accountId as 3rd arg",
           });
         }
-      } else if (callName === "upsertChannelPairingRequest") {
+      } else if (callName === pairingCalls.upsert) {
         const firstArg = node.arguments[0];
         if (!firstArg || !hasRequiredAccountIdProperty(firstArg)) {
           violations.push({
@@ -66,7 +74,7 @@ function findViolations(content: string, filePath: string) {
         }
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
 
   visit(sourceFile);
@@ -77,6 +85,14 @@ async function main() {
   const violations = await collectFileViolations({
     sourceRoots,
     repoRoot,
+    skipFile: (filePath) => {
+      const content = readFileSync(filePath, "utf8");
+      return (
+        !content.includes(pairingCalls.read) &&
+        !content.includes(pairingCalls.upsert) &&
+        !content.includes("\\u")
+      );
+    },
     findViolations,
   });
 

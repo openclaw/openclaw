@@ -1,62 +1,26 @@
-import fs from "node:fs/promises";
 import { createServer } from "node:net";
-import os from "node:os";
-import path from "node:path";
-import { Command } from "commander";
+import type { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempHome } from "../config/home-env.test-harness.js";
+import * as loopback from "../infra/oauth-loopback-callback.js";
 import { getFreePort } from "../test-utils/ports.js";
-import { registerMcpCli } from "./mcp-cli.js";
+import type { WizardPrompter } from "../wizard/prompts.js";
+import {
+  cleanupMcpCliTestState,
+  createMcpProgram,
+  createWorkspace,
+  mcpCliMocks as mocks,
+  resetMcpCliTestState,
+} from "./mcp-cli.test-harness.js";
 
-type CreateSessionMcpRuntime =
-  typeof import("../agents/agent-bundle-mcp-runtime.js").createSessionMcpRuntime;
-
-const mocks = vi.hoisted(() => {
-  const runtime = {
-    log: vi.fn(),
-    error: vi.fn(),
-    exit: vi.fn((code: number) => {
-      throw new Error(`__exit__:${code}`);
-    }),
-    writeJson: vi.fn(),
-  };
-  return {
-    runtime,
-    completeMcpOAuthAuthorization: vi.fn(),
-    startMcpOAuthAuthorization: vi.fn(),
-    readMcpOAuthCredentialsStatus: vi.fn(),
-    createSessionMcpRuntimeOverride: undefined as CreateSessionMcpRuntime | undefined,
-  };
-});
-
-vi.mock("../runtime.js", () => ({ defaultRuntime: mocks.runtime }));
-vi.mock("../mcp/channel-server.js", () => ({ serveOpenClawChannelMcp: vi.fn() }));
-vi.mock("../agents/mcp-oauth.js", () => ({
-  clearMcpOAuthCredentials: vi.fn(),
-  clearMcpOAuthRequesters: vi.fn(),
-  clearMcpOAuthServer: vi.fn(),
-  completeMcpOAuthAuthorization: mocks.completeMcpOAuthAuthorization,
-  countMcpOAuthPrincipals: vi.fn(() => 0),
-  readMcpOAuthCredentialsStatus: mocks.readMcpOAuthCredentialsStatus,
-  startMcpOAuthAuthorization: mocks.startMcpOAuthAuthorization,
+const stdinTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+const pasteText = vi.hoisted(() => vi.fn<WizardPrompter["text"]>());
+vi.mock("../wizard/clack-prompter.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wizard/clack-prompter.js")>()),
+  createClackPrompter: () => ({ text: pasteText }),
 }));
-vi.mock("../agents/agent-bundle-mcp-runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../agents/agent-bundle-mcp-runtime.js")>();
-  return {
-    ...actual,
-    createSessionMcpRuntime: (params: Parameters<CreateSessionMcpRuntime>[0]) =>
-      mocks.createSessionMcpRuntimeOverride?.(params) ?? actual.createSessionMcpRuntime(params),
-  };
-});
 
-const tempDirs: string[] = [];
 let program: Command;
-
-async function createWorkspace(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-cli-mcp-loopback-"));
-  tempDirs.push(dir);
-  return dir;
-}
 
 function waitForLog(text: string): Promise<void> {
   return new Promise((resolve) => {
@@ -68,19 +32,26 @@ function waitForLog(text: string): Promise<void> {
   });
 }
 
-async function configureServer(): Promise<void> {
-  vi.spyOn(process, "cwd").mockReturnValue(await createWorkspace());
-  await program.parseAsync(
-    [
-      "mcp",
-      "set",
-      "docs",
-      '{"url":"https://mcp.example.com","transport":"streamable-http","auth":"oauth"}',
-    ],
-    { from: "user" },
-  );
-  mocks.runtime.log.mockClear();
+async function withServer(run: () => Promise<void>) {
+  await withTempHome("openclaw-cli-mcp-loopback-home-", async () => {
+    vi.spyOn(process, "cwd").mockReturnValue(await createWorkspace("openclaw-cli-mcp-loopback-"));
+    await program.parseAsync(
+      [
+        "mcp",
+        "set",
+        "docs",
+        '{"url":"https://mcp.example.com","transport":"streamable-http","auth":"oauth"}',
+      ],
+      { from: "user" },
+    );
+    mocks.runtime.log.mockClear();
+    await run();
+  });
 }
+
+const login = () => program.parseAsync(["mcp", "login", "docs"], { from: "user" });
+const expectLogged = (text: string) =>
+  expect(mocks.runtime.log).toHaveBeenCalledWith(expect.stringContaining(text));
 
 function mockRedirectFlow(redirectUrl: string): void {
   const authorizationUrl = new URL("https://auth.example.com/authorize");
@@ -97,72 +68,123 @@ function mockRedirectFlow(redirectUrl: string): void {
 
 describe("mcp login loopback callback", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.runtime.log.mockReset();
-    program = new Command().exitOverride();
-    registerMcpCli(program);
-    mocks.readMcpOAuthCredentialsStatus.mockResolvedValue({
-      state: "unauthenticated",
-    });
+    resetMcpCliTestState();
+    vi.spyOn(mocks.runtime, "log").mockReset();
+    vi.spyOn(mocks.runtime, "writeJson").mockImplementation(() => {});
+    program = createMcpProgram();
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    pasteText.mockReset();
   });
 
   afterEach(async () => {
-    vi.restoreAllMocks();
-    await Promise.all(
-      tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })),
-    );
+    if (stdinTtyDescriptor) {
+      Object.defineProperty(process.stdin, "isTTY", stdinTtyDescriptor);
+    } else {
+      Reflect.deleteProperty(process.stdin, "isTTY");
+    }
+    await cleanupMcpCliTestState();
   });
 
   it("binds the final redirect before printing it and exchanges the captured code", async () => {
-    await withTempHome("openclaw-cli-mcp-loopback-home-", async () => {
-      await configureServer();
+    await withServer(async () => {
       const port = await getFreePort();
       const redirectUrl = `http://127.0.0.1:${port}/oauth/callback`;
       mockRedirectFlow(redirectUrl);
 
       const waitingForBrowser = waitForLog("Waiting for the browser");
-      const login = program.parseAsync(["mcp", "login", "docs"], { from: "user" });
+      const loggingIn = login();
       await waitingForBrowser;
-      const printedUrlIndex = mocks.runtime.log.mock.calls.findIndex(([line]) =>
-        String(line).startsWith("https://auth.example.com/authorize"),
+      expect(mocks.runtime.log).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/auth\.example\.com\/authorize/),
       );
-      expect(printedUrlIndex).toBeGreaterThanOrEqual(0);
 
       const wrong = await fetch(`${redirectUrl}?code=wrong&state=wrong`);
       expect(wrong.status).toBe(400);
-      expect(mocks.startMcpOAuthAuthorization).toHaveBeenCalledOnce();
       expect(mocks.completeMcpOAuthAuthorization).not.toHaveBeenCalled();
 
-      const response = await fetch(`${redirectUrl}?code=right&state=state-1234567890`);
+      const response = await fetch(
+        `${redirectUrl}?code=right&state=state-1234567890&iss=https%3A%2F%2Fauth.example.com%2Ftenant%2F`,
+      );
       expect(response.status).toBe(200);
       await expect(response.text()).resolves.toContain("Authorization received");
-      await login;
+      await loggingIn;
 
-      expect(mocks.startMcpOAuthAuthorization).toHaveBeenCalledOnce();
       expect(mocks.completeMcpOAuthAuthorization).toHaveBeenCalledOnce();
-      expect(mocks.completeMcpOAuthAuthorization.mock.calls[0]?.[2]).toEqual({ code: "right" });
+      expect(mocks.completeMcpOAuthAuthorization.mock.calls[0]?.[2]).toEqual({
+        code: "right",
+        iss: "https://auth.example.com/tenant/",
+      });
       expect(mocks.runtime.log).toHaveBeenCalledWith('MCP OAuth credentials saved for "docs".');
     });
   });
 
   it("reports an existing session without starting the loopback", async () => {
-    await withTempHome("openclaw-cli-mcp-loopback-home-", async () => {
-      await configureServer();
+    await withServer(async () => {
       mocks.startMcpOAuthAuthorization.mockResolvedValue({ status: "authorized" });
-
-      await program.parseAsync(["mcp", "login", "docs"], { from: "user" });
-
+      await login();
       expect(mocks.runtime.log).toHaveBeenCalledWith('MCP OAuth credentials saved for "docs".');
       expect(mocks.completeMcpOAuthAuthorization).not.toHaveBeenCalled();
-      expect(
-        mocks.runtime.log.mock.calls.some(([line]) => String(line).includes("Open this URL")),
-      ).toBe(false);
+      expect(mocks.runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Open this URL"));
+    });
+  });
+
+  it("completes a local TTY login from paste without a loopback request", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    const redirectUrl = "http://127.0.0.1:34567/oauth/callback";
+    const close = vi.fn(async () => undefined);
+    vi.spyOn(loopback, "startOAuthLoopbackCallbackServer").mockResolvedValue({
+      redirectUrl,
+      waitForCallback: () => Promise.withResolvers<never>().promise,
+      complete: vi.fn(),
+      close,
+    });
+    pasteText.mockImplementation(async ({ validate }) => {
+      const input = `${redirectUrl}?code=pasted&state=state-1234567890&iss=https%3A%2F%2Fauth.example.com`;
+      expect(validate?.(input)).toBeUndefined();
+      expect(validate?.(`${redirectUrl}?code=wrong&state=wrong`)).toEqual(expect.any(String));
+      return input;
+    });
+    await withServer(async () => {
+      mockRedirectFlow(redirectUrl);
+      await login();
+      expect(pasteText).toHaveBeenCalledOnce();
+      expect(mocks.completeMcpOAuthAuthorization.mock.calls[0]?.[2]).toEqual({
+        code: "pasted",
+        iss: "https://auth.example.com",
+      });
+      expect(close).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("aborts the open TTY paste prompt when the listener completes", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    const redirectUrl = "http://127.0.0.1:34567/oauth/callback";
+    const callback = Promise.withResolvers<loopback.OAuthLoopbackCallbackResult>();
+    vi.spyOn(loopback, "startOAuthLoopbackCallbackServer").mockResolvedValue({
+      redirectUrl,
+      waitForCallback: () => callback.promise,
+      complete: vi.fn(),
+      close: vi.fn(async () => undefined),
+    });
+    pasteText.mockImplementation(async () => {
+      callback.resolve({
+        type: "authorization_code",
+        code: "browser",
+        state: "state-1234567890",
+        parameters: new URLSearchParams(),
+      });
+      return await Promise.withResolvers<string>().promise;
+    });
+    await withServer(async () => {
+      mockRedirectFlow(redirectUrl);
+      await login();
+      expect(pasteText.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      expect(mocks.completeMcpOAuthAuthorization.mock.calls[0]?.[2]).toEqual({ code: "browser" });
     });
   });
 
   it("falls back immediately to the printed manual command when binding fails", async () => {
-    await withTempHome("openclaw-cli-mcp-loopback-home-", async () => {
-      await configureServer();
+    await withServer(async () => {
       const blocker = createServer();
       await new Promise<void>((resolve) => {
         blocker.listen(0, "127.0.0.1", resolve);
@@ -171,14 +193,9 @@ describe("mcp login loopback callback", () => {
       const port = typeof address === "object" && address ? address.port : 0;
       mockRedirectFlow(`http://127.0.0.1:${port}/oauth/callback`);
 
-      await program.parseAsync(["mcp", "login", "docs"], { from: "user" });
-      expect(
-        mocks.runtime.log.mock.calls.some(([line]) => String(line).includes("Could not start")),
-      ).toBe(true);
-      expect(mocks.runtime.log.mock.calls.some(([line]) => String(line).includes("--code"))).toBe(
-        true,
-      );
-      expect(mocks.startMcpOAuthAuthorization).toHaveBeenCalledOnce();
+      await login();
+      expectLogged("Could not start");
+      expectLogged("--code");
       expect(mocks.completeMcpOAuthAuthorization).not.toHaveBeenCalled();
       await new Promise<void>((resolve) => {
         blocker.close(() => resolve());

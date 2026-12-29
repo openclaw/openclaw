@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/channel-setup";
 import { normalizeSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
-// Slack plugin module implements setup core behavior.
 import {
   createAccountScopedAllowFromSection,
   createAccountScopedGroupAccessSection,
@@ -14,7 +13,6 @@ import {
   createStandardChannelSetupStatus,
   DEFAULT_ACCOUNT_ID,
   defineTokenCredential,
-  parseMentionOrPrefixedId,
   patchChannelConfigForAccount,
   setSetupChannelEnabled,
   createSetupTranslator,
@@ -28,6 +26,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { inspectSlackAccount } from "./account-inspect.js";
 import {
   buildSlackManifest,
+  buildSlackAllowFromPrompt,
   buildSlackSetupLines,
   SLACK_CHANNEL as channel,
   setSlackChannelAllowlist,
@@ -89,8 +88,6 @@ function setSlackSetupIdentity(params: {
   }
   const nextAccount = { ...account };
   if (slack.postAs === "user") {
-    // Named accounts inherit the root identity, so an explicit bot value is
-    // required only when overriding a user-identity channel default.
     nextAccount.postAs = "bot";
   } else {
     delete nextAccount.postAs;
@@ -153,17 +150,6 @@ function createSlackTokenCredential(params: {
   });
 }
 
-function hasSlackSetupCredentials(params: {
-  input: SlackSetupInput;
-  identity: "bot" | "user";
-  mode: "socket" | "http" | "relay";
-}): boolean {
-  const identityToken = params.identity === "user" ? params.input.userToken : params.input.botToken;
-  const transportCredential =
-    params.mode === "http" ? params.input.signingSecret : params.input.appToken;
-  return Boolean(identityToken && transportCredential);
-}
-
 const slackSetupAdapterBase = createPatchedAccountSetupAdapter({
   channelKey: channel,
   validateInput: ({ cfg, accountId, input }) => {
@@ -197,7 +183,9 @@ const slackSetupAdapterBase = createPatchedAccountSetupAdapter({
       }
       return null;
     }
-    if (hasSlackSetupCredentials({ input: setupInput, identity, mode })) {
+    const identityToken = identity === "user" ? setupInput.userToken : setupInput.botToken;
+    const transportCredential = mode === "http" ? setupInput.signingSecret : setupInput.appToken;
+    if (identityToken && transportCredential) {
       return null;
     }
     if (identity === "user") {
@@ -315,8 +303,6 @@ export function createSlackSetupWizardBase(handlers: {
     }),
     prepare: async ({ cfg, accountId, prompter }) => {
       const currentAccount = inspectSlackAccount({ cfg, accountId });
-      // Configured implicit-bot accounts historically skip this step. An
-      // explicit user identity still needs the selector to return to bot.
       if (currentAccount.configured && currentAccount.config.postAs !== "user") {
         return { cfg };
       }
@@ -430,51 +416,25 @@ export function createSlackSetupWizardBase(handlers: {
     dmPolicy: slackDmPolicy,
     allowFrom: createAccountScopedAllowFromSection({
       channel,
-      helpTitle: t("wizard.slack.allowlistTitle"),
-      helpLines: [
-        t("wizard.slack.allowlistIntro"),
-        t("wizard.slack.examples"),
-        "- U12345678",
-        "- @alice",
-        t("wizard.slack.multipleEntries"),
-        t("wizard.channels.docs", { link: formatDocsLink("/slack", "slack") }),
-      ],
-      message: t("wizard.slack.allowFromPrompt"),
-      placeholder: "@alice, U12345678",
-      invalidWithoutCredentialNote: t("wizard.slack.allowFromInvalidWithoutToken"),
-      parseId: (value: string) =>
-        parseMentionOrPrefixedId({
-          value,
-          mentionPattern: /^<@([A-Z0-9]+)>$/i,
-          prefixPattern: /^(slack:|user:)/i,
-          idPattern: /^[A-Z][A-Z0-9]+$/i,
-          normalizeId: (id) => id.toUpperCase(),
-        }),
+      ...buildSlackAllowFromPrompt(),
       resolveEntries: handlers.resolveAllowFromEntries,
     }),
     groupAccess: createAccountScopedGroupAccessSection({
       channel,
       label: t("wizard.slack.channelsLabel"),
       placeholder: "#general, #private, C123",
-      currentPolicy: ({ cfg, accountId }: { cfg: OpenClawConfig; accountId: string }) =>
+      currentPolicy: ({ cfg, accountId }) =>
         inspectSlackAccount({ cfg, accountId }).config.groupPolicy ?? "allowlist",
-      currentEntries: ({ cfg, accountId }: { cfg: OpenClawConfig; accountId: string }) =>
+      currentEntries: ({ cfg, accountId }) =>
         Object.entries(inspectSlackAccount({ cfg, accountId }).config.channels ?? {})
           .filter(([, value]) => value?.enabled !== false)
           .map(([key]) => key),
-      updatePrompt: ({ cfg, accountId }: { cfg: OpenClawConfig; accountId: string }) =>
+      updatePrompt: ({ cfg, accountId }) =>
         Boolean(inspectSlackAccount({ cfg, accountId }).config.channels),
       resolveAllowlist: handlers.resolveGroupAllowlist,
       fallbackResolved: (entries) => entries,
-      applyAllowlist: ({
-        cfg,
-        accountId,
-        resolved,
-      }: {
-        cfg: OpenClawConfig;
-        accountId: string;
-        resolved: unknown;
-      }) => setSlackChannelAllowlist(cfg, accountId, resolved as string[]),
+      applyAllowlist: ({ cfg, accountId, resolved }) =>
+        setSlackChannelAllowlist(cfg, accountId, resolved),
     }),
     disable: (cfg: OpenClawConfig) => setSetupChannelEnabled(cfg, channel, false),
   } satisfies ChannelSetupWizard;

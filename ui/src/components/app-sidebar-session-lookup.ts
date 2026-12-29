@@ -1,20 +1,21 @@
 import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
-import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { uiConversationMatches } from "../lib/sessions/session-key.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
+import { createUiConversationMatcher } from "../lib/sessions/session-key.ts";
 import { findCatalogSessionHovercardRow } from "./app-sidebar-session-catalogs.ts";
 import {
   findProjectedSidebarSession,
+  findSidebarSessionInTree,
   type SidebarSessionNavigationState,
 } from "./app-sidebar-session-navigation-logic.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionHovercardRow,
 } from "./app-sidebar-session-types.ts";
-import type { SessionDataController } from "./session-data-controller.ts";
-import { sessionLineageIdentityHost } from "./session-lineage-controller.ts";
+import type { SessionDataOwner } from "./session-data.ts";
+import { sessionLineageIdentityHost } from "./session-lineage.ts";
 
 type SidebarSessionLookupData = Pick<
-  SessionDataController,
+  SessionDataOwner,
   | "context"
   | "activeSessionLineageRoot"
   | "activeSessionLineageSelectedRow"
@@ -22,72 +23,63 @@ type SidebarSessionLookupData = Pick<
   | "sessionResultsByAgent"
 >;
 
-type SidebarSessionLookupSource = {
-  readonly sessionData: SidebarSessionLookupData;
-  getSessionNavigationState(): SidebarSessionNavigationState;
-  visibleSessionCatalogs(): readonly SessionCatalog[];
-};
-
 export function findActiveSidebarLineageRow(
   sessionData: SidebarSessionLookupData,
   sessionKey: string,
 ): GatewaySessionRow | undefined {
-  return [
+  let matches: ReturnType<typeof createUiConversationMatcher> | undefined;
+  const matchesRow = (row: GatewaySessionRow | null): row is GatewaySessionRow => {
+    if (!row) {
+      return false;
+    }
+    // Resolve the selected identity once per lookup, and only when there are rows.
+    matches ??= createUiConversationMatcher(
+      sessionLineageIdentityHost(sessionData.context),
+      sessionKey,
+    );
+    return matches(row.key, row.agentId);
+  };
+  const direct = [
     sessionData.activeSessionLineageSelectedRow,
     sessionData.activeSessionLineageRoot,
-    ...Object.values(sessionData.childSessionRowsByParent).flat(),
-  ].find(
-    (row): row is GatewaySessionRow =>
-      row != null &&
-      uiConversationMatches(
-        sessionLineageIdentityHost(sessionData.context),
-        sessionKey,
-        row.key,
-        row.agentId,
-      ),
-  );
+  ].find(matchesRow);
+  if (direct) {
+    return direct;
+  }
+  for (const rows of Object.values(sessionData.childSessionRowsByParent)) {
+    const child = rows.find(matchesRow);
+    if (child) {
+      return child;
+    }
+  }
+  return undefined;
 }
 
 export function findSidebarHovercardRow(
-  source: SidebarSessionLookupSource,
+  source: {
+    readonly sessionData: SidebarSessionLookupData;
+    getSessionNavigationState(): SidebarSessionNavigationState;
+    visibleSessionCatalogs(): readonly SessionCatalog[];
+  },
   sessionKey: string,
+  projectedRows: readonly SidebarRecentSession[],
 ): SidebarSessionHovercardRow | undefined {
-  const navigationState = source.getSessionNavigationState();
-  const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);
-  const liveRow =
-    findProjectedSidebarSession({
+  let liveRow = findSidebarSessionInTree(projectedRows, (row) => row.key === sessionKey);
+  if (!liveRow) {
+    const navigationState = source.getSessionNavigationState();
+    liveRow = findProjectedSidebarSession({
       sessionKey,
       navigationState,
       sessionResultsByAgent: source.sessionData.sessionResultsByAgent,
-    }) ?? (child ? navigationState.toSidebarSession(child, true) : undefined);
+    });
+    if (!liveRow) {
+      const child = findActiveSidebarLineageRow(source.sessionData, sessionKey);
+      liveRow = child ? navigationState.toSidebarSession(child, true) : undefined;
+    }
+  }
   return findCatalogSessionHovercardRow({
     catalogs: source.visibleSessionCatalogs(),
     sessionKey,
     liveRow,
   });
-}
-
-/** Merge adopted catalog sessions into the visible PR-indicator rows so an
-    adopted session hidden from the regular list still surfaces its PR state. */
-export function mergeAdoptedSessionPullRequestRows(input: {
-  rows: SidebarRecentSession[];
-  adopted: ReadonlySet<string>;
-  sessionsResult: SessionsListResult | null;
-  sessionResultsByAgent: Record<string, SessionsListResult>;
-  navigationState: SidebarSessionNavigationState;
-}): SidebarRecentSession[] {
-  if (input.adopted.size === 0) {
-    return input.rows;
-  }
-  const byKey = new Map(input.rows.map((row) => [row.key, row]));
-  const liveRows = [
-    ...(input.sessionsResult?.sessions ?? []),
-    ...Object.values(input.sessionResultsByAgent).flatMap((result) => result.sessions),
-  ];
-  for (const row of liveRows) {
-    if (input.adopted.has(row.key) && !byKey.has(row.key)) {
-      byKey.set(row.key, input.navigationState.toSidebarSession(row));
-    }
-  }
-  return [...byKey.values()];
 }

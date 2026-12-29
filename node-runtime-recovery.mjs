@@ -3,46 +3,30 @@ import { spawn, spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveOpenClawCliRespawn } from "./cli-invocation.mjs";
 import {
-  detectCurrentSqliteCapabilities,
-  nodeRuntimeFailure,
-  SQLITE_CAPABILITY_PROBE,
-} from "./node-sqlite.mjs";
+  consumeRootOptionToken as consumeLauncherRootOptionToken,
+  isUpdateCommandArgv,
+} from "./cli-root-options.mjs";
+import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
+import {
+  RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
+  resolveLauncherStopTimeoutMs,
+} from "./gateway-shutdown-budget.mjs";
+import {
+  nodeRuntimePathEntries,
+  resolveSystemdUserUnitDir,
+  withNodeRuntimePath,
+} from "./node-runtime-env.mjs";
+import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
+import { formatNodeSecurityWarning } from "./node-version.mjs";
+import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
 
-const LAUNCHER_ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
-const LAUNCHER_ROOT_VALUE_FLAGS = new Set(["--profile", "--log-level", "--container"]);
+export { consumeLauncherRootOptionToken };
+
+export { watchCliRespawnParent } from "./cli-parent-lifetime.mjs";
 export const isNativeHookRelayInvocation = (argv) => argv[2] === "hooks" && argv[3] === "relay";
-
-const isLauncherRootOptionValueToken = (arg) => {
-  if (!arg || arg === "--") {
-    return false;
-  }
-  if (!arg.startsWith("-")) {
-    return true;
-  }
-  return /^-\d+(?:\.\d+)?$/.test(arg);
-};
-
-export const consumeLauncherRootOptionToken = (args, index) => {
-  const arg = args[index];
-  if (!arg) {
-    return 0;
-  }
-  if (LAUNCHER_ROOT_BOOLEAN_FLAGS.has(arg)) {
-    return 1;
-  }
-  if (
-    arg.startsWith("--profile=") ||
-    arg.startsWith("--log-level=") ||
-    arg.startsWith("--container=")
-  ) {
-    return 1;
-  }
-  if (LAUNCHER_ROOT_VALUE_FLAGS.has(arg)) {
-    return isLauncherRootOptionValueToken(args[index + 1]) ? 2 : 1;
-  }
-  return 0;
-};
 
 // Mirror the entry's foreground Gmail policy: a wrapper would kill that run before descendant cleanup finishes.
 export const isForegroundGmailRunInvocation = (argv) => {
@@ -65,27 +49,64 @@ const respawnSignals =
   process.platform === "win32"
     ? ["SIGTERM", "SIGINT", "SIGBREAK"]
     : ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"];
-const respawnSignalExitGraceMs = 1_000;
-const respawnSignalForceKillGraceMs = 1_000;
-const respawnSignalHardExitGraceMs = 1_000;
+const respawnSignalForceKillGraceMs = RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
 
-export const runRespawnedChild = (command, args, env) => {
-  const child = spawn(command, args, {
-    stdio: "inherit",
-    env,
+/**
+ * Startup-only bootstrap cannot depend on dist or installed packages, so this
+ * mirrors formatErrorStackWithMessage
+ * (packages/normalization-core/src/error-coercion.ts): Bun can materialize
+ * `stack` during garbage collection with a bare header that drops the message.
+ */
+function formatRespawnErrorDetail(error) {
+  const name = typeof error.name === "string" && error.name ? error.name : "Error";
+  const message = typeof error.message === "string" ? error.message : "";
+  const stack = typeof error.stack === "string" ? error.stack : "";
+  if (!stack || !message || stack.includes(message)) {
+    return stack || message || name;
+  }
+  const header = `${name}: ${message}`;
+  const lineEnd = stack.indexOf("\n");
+  const firstLine = lineEnd < 0 ? stack : stack.slice(0, lineEnd);
+  return firstLine === name ? header + stack.slice(firstLine.length) : `${header}\n${stack}`;
+}
+
+/** Resolve true only after the replacement and its stdio close; the caller must return. */
+export const runRespawnedChild = ({ command, args, env }) => {
+  // The serving Gateway owns drain and cleanup. Reap a stuck child only in the
+  // supervisor's exit margin, after that owner has had its full shutdown budget.
+  // An already-running older macOS launcher can still enforce its shorter timer;
+  // the serving Gateway retains that cap until it can identify the parent version.
+  const launcherStopTimeoutMs = resolveLauncherStopTimeoutMs({
+    platform: process.platform,
+    foreground: isForegroundGatewayRunArgv(process.argv),
+    update: isUpdateCommandArgv(process.argv),
   });
+  const signalExitGraceMs = launcherStopTimeoutMs - respawnSignalForceKillGraceMs;
+  const stdioIsTerminal = process.stdin.isTTY || process.stdout.isTTY;
+  const child = spawn(command, args, {
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    env,
+    windowsHide: !stdioIsTerminal,
+  });
+  const sendToChild = (message) => child.connected && child.send(message, () => {});
+  const answerForLostParent = () => sendToChild({ type: "openclaw.trial", trial: null });
+  if (process.send) {
+    process.on("message", sendToChild).once("disconnect", answerForLostParent);
+    child.on("message", (message) =>
+      process.connected ? process.send(message, () => {}) : answerForLostParent(),
+    );
+  }
   const listeners = new Map();
-  // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts.
+  // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts,
+  // which drives src/process/respawn-child-runner.ts. That runner shares this escalation
+  // policy but never wraps a foreground Unix Gateway, so only this launcher's deadline
+  // is the one the serving Gateway derives.
   let signalExitTimer = null;
   let signalForceKillTimer = null;
-  let signalHardExitTimer = null;
   let firstForwardedSignal = null;
   let hardKillBackstopStarted = false;
-  const detach = () => {
-    for (const [signal, listener] of listeners) {
-      process.off(signal, listener);
-    }
-    listeners.clear();
+  let childExited = false;
+  const clearEscalation = () => {
     if (signalExitTimer) {
       clearTimeout(signalExitTimer);
       signalExitTimer = null;
@@ -94,10 +115,14 @@ export const runRespawnedChild = (command, args, env) => {
       clearTimeout(signalForceKillTimer);
       signalForceKillTimer = null;
     }
-    if (signalHardExitTimer) {
-      clearTimeout(signalHardExitTimer);
-      signalHardExitTimer = null;
+  };
+  const detach = () => {
+    clearEscalation();
+    process.off("message", sendToChild).off("disconnect", answerForLostParent);
+    for (const [signal, listener] of listeners) {
+      process.off(signal, listener);
     }
+    listeners.clear();
   };
   const forceKillChild = () => {
     try {
@@ -115,10 +140,7 @@ export const runRespawnedChild = (command, args, env) => {
     signalForceKillTimer = setTimeout(() => {
       hardKillBackstopStarted = true;
       forceKillChild();
-      signalHardExitTimer = setTimeout(() => {
-        process.exit(1);
-      }, respawnSignalHardExitGraceMs);
-      signalHardExitTimer.unref?.();
+      // Completion still belongs to close, after the owned child has been reaped.
     }, respawnSignalForceKillGraceMs);
     signalForceKillTimer.unref?.();
   };
@@ -129,11 +151,14 @@ export const runRespawnedChild = (command, args, env) => {
     }
     signalExitTimer = setTimeout(() => {
       requestChildTermination();
-    }, respawnSignalExitGraceMs);
+    }, signalExitGraceMs);
     signalExitTimer.unref?.();
   };
   for (const signal of respawnSignals) {
     const listener = () => {
+      if (childExited) {
+        return;
+      }
       try {
         child.kill(signal);
       } catch {
@@ -148,13 +173,24 @@ export const runRespawnedChild = (command, args, env) => {
       // Unsupported signal on this platform.
     }
   }
-  child.once("exit", (code, signal) => {
-    detach();
-    if (signal) {
-      if (process.platform !== "win32") {
-        process.kill(process.pid, signal);
-        return;
-      }
+  return new Promise((resolve) => {
+    let failed = false;
+    child.once("error", (error) => {
+      failed = true;
+      process.stderr.write(
+        `[openclaw] Failed to respawn launcher: ${error instanceof Error ? formatRespawnErrorDetail(error) : String(error)}\n`,
+      );
+    });
+    child.once("exit", () => {
+      childExited = true;
+      // The process is gone, but its pipes may still be draining. Keep the
+      // launcher alive and signal handlers installed until close, without
+      // escalating against an exited child or changing its recorded outcome.
+      clearEscalation();
+    });
+    child.once("close", (code, signal) => {
+      detach();
+      const signalCode = signal && os.constants.signals[signal];
       const forwardedSignalExitCode =
         !hardKillBackstopStarted && signal === firstForwardedSignal
           ? signal === "SIGINT"
@@ -163,24 +199,26 @@ export const runRespawnedChild = (command, args, env) => {
               ? 143
               : undefined
           : undefined;
-      process.exit(forwardedSignalExitCode ?? 1);
-    }
-    process.exit(code ?? 1);
+      process.exitCode = failed
+        ? 1
+        : signal
+          ? process.platform === "win32"
+            ? (forwardedSignalExitCode ?? 1)
+            : signalCode
+              ? 128 + signalCode
+              : 1
+          : (code ?? 1);
+      // Preserve the Unix supervisor contract, but only after child and stdio settlement.
+      if (!failed && signal && process.platform !== "win32") {
+        process.kill(process.pid, signal);
+      }
+      resolve(true);
+    });
   });
-  child.once("error", (error) => {
-    detach();
-    process.stderr.write(
-      `[openclaw] Failed to respawn launcher: ${
-        error instanceof Error ? (error.stack ?? error.message) : String(error)
-      }\n`,
-    );
-    process.exit(1);
-  });
-  return true;
 };
 
-function readSmallFile(filename, encoding = "utf8") {
-  const resolved = resolveRecoveryPath(filename);
+function readSmallFile(filename, { encoding = "utf8", trustedRoot } = {}) {
+  const resolved = resolveRecoveryPath(filename, undefined, { trustedRoot });
   if (!resolved) {
     return null;
   }
@@ -246,7 +284,7 @@ const WINDOWS_SERVICE_CODEPAGE_LABELS = {
 };
 
 function readWindowsServiceScript(filename) {
-  let buffer = readSmallFile(filename, null);
+  let buffer = readSmallFile(filename, { encoding: null });
   if (!buffer) {
     return null;
   }
@@ -327,15 +365,17 @@ export function resolveRecoveryPath(
   const paths = /^(?:[a-zA-Z]:[\\/]|\\\\)/.test(expanded) ? path.win32 : path;
   const absolute = paths.resolve(expanded);
   const cwd = realNodePath(process.cwd()) ?? process.cwd();
+  // POSIX / is a service startup directory, not a workspace; Windows roots can be mapped checkouts.
+  const guardCwd = !allowCwd && cwd !== "/";
   // Trust only the private recovery root when launching from HOME; reject other cwd symlinks.
   const trusted =
     trustedRoot && path.isAbsolute(trustedRoot) && isPathWithin(absolute, trustedRoot);
   const excluded = (filename) =>
-    !allowCwd && isPathWithin(filename, cwd) && !(trusted && isPathWithin(filename, trustedRoot));
+    guardCwd && isPathWithin(filename, cwd) && !(trusted && isPathWithin(filename, trustedRoot));
   if (excluded(absolute)) {
     return null;
   }
-  if (!allowCwd) {
+  if (guardCwd) {
     // A final symlink can hide a workspace-owned intermediate directory.
     for (let prefix = paths.dirname(absolute); ;) {
       if (trusted && !isPathWithin(prefix, trustedRoot)) {
@@ -382,7 +422,10 @@ export function resolveRecoveryPath(
 }
 
 // Do not pass preload hooks, native-library overrides, or application secrets to probes.
-export function isUsableNode(nodePath, { allowCwd = false, trustedRoot, env = process.env } = {}) {
+export function isUsableNode(
+  nodePath,
+  { allowCwd = false, trustedRoot, env = process.env, acceptVersion } = {},
+) {
   const resolved = resolveRecoveryPath(nodePath, undefined, { allowCwd, trustedRoot });
   if (!resolved || !/^node(?:\.exe)?$/i.test(path.basename(resolved))) {
     return false;
@@ -393,13 +436,10 @@ export function isUsableNode(nodePath, { allowCwd = false, trustedRoot, env = pr
       probeEnv[key] = value;
     }
   }
-  const result = spawnSync(
-    resolved,
-    [
-      "-e",
-      `const probe = ${SQLITE_CAPABILITY_PROBE}; process.stdout.write(JSON.stringify({ version: process.versions.node, probe }));`,
-    ],
-    {
+  let script;
+  try {
+    script = createRuntimeProcessScriptFile("daemonRuntimeProbe");
+    const result = spawnSync(resolved, [fileURLToPath(script.url), "node"], {
       encoding: "utf8",
       env: probeEnv,
       timeout: 5_000,
@@ -407,13 +447,18 @@ export function isUsableNode(nodePath, { allowCwd = false, trustedRoot, env = pr
       maxBuffer: 65_536,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  try {
+    });
     const details = JSON.parse(result.stdout);
-    return result.status === 0 && !nodeRuntimeFailure(details.version, details.probe);
+    return (
+      result.status === 0 &&
+      !details.bunVersion &&
+      !nodeRuntimeFailure(details.nodeVersion, details.sqliteProbe) &&
+      (!acceptVersion || acceptVersion(details.nodeVersion))
+    );
   } catch {
     return false;
+  } finally {
+    script?.dispose();
   }
 }
 
@@ -499,7 +544,9 @@ function managedServiceNode(homeDir, env) {
       return null;
     }
     const filename = name.endsWith(".service") ? name : `${name}.service`;
-    const text = readSmallFile(path.join(homeDir, ".config", "systemd", "user", filename));
+    const text = readSmallFile(
+      path.join(resolveSystemdUserUnitDir(homeDir, env.XDG_CONFIG_HOME), filename),
+    );
     const service = text?.split(/^\s*\[Service\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
     const executable = service?.match(/^\s*ExecStart=\s*(?:"((?:[^"\\]|\\.)*)"|(\S+))/m);
     command = (executable?.[1] ?? executable?.[2])?.replace(/\\(.)/g, "$1");
@@ -532,7 +579,8 @@ function directoryNames(directory) {
     return [];
   }
   try {
-    return readdirSync(resolved).toSorted().slice(0, 256);
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort a fresh directory listing before Node admission.
+    return readdirSync(resolved).sort().slice(0, 256);
   } catch {
     return [];
   }
@@ -551,14 +599,16 @@ function resolveNvmDefault(root) {
             name === `v${prefix}` ||
             name.startsWith(`v${prefix}.`),
         )
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh candidates before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
       return version ? path.join(root, "versions", "node", version, "bin", "node") : null;
     }
     if (alias === "lts/*") {
       const versions = directoryNames(path.join(root, "alias", "lts"))
         .map((name) => readSmallFile(path.join(root, "alias", "lts", name))?.trim())
         .filter((value) => value && /^v?\d+\.\d+\.\d+$/.test(value))
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }));
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh aliases before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
       alias = versions[0];
     } else if (/^(?:lts\/)?[A-Za-z0-9_-]+$/.test(alias)) {
       alias = readSmallFile(path.join(root, "alias", alias))?.trim();
@@ -577,7 +627,7 @@ function* availableNodeCandidates(homeDir, env) {
       ? Object.keys(env).find((key) => key.toUpperCase() === "PATH") || "PATH"
       : "PATH";
   const binary = process.platform === "win32" ? "node.exe" : "node";
-  for (const directory of (env[pathKey] || "").split(path.delimiter)) {
+  for (const directory of nodeRuntimePathEntries(env[pathKey])) {
     if (path.isAbsolute(directory)) {
       yield [path.join(directory, binary), "PATH"];
     }
@@ -645,22 +695,15 @@ function* availableNodeCandidates(homeDir, env) {
   }
 }
 
-/** Recover only at CLI startup, before reading config or state. */
-export async function recoverNodeRuntime({
+/** Select a verified runtime without respawning; callers own target admission and activation. */
+export async function findUsableNodeRuntime({
   homeDir,
   allowInstall = false,
   env = process.env,
+  acceptVersion,
+  nodeVersion,
+  installCommand,
 } = {}) {
-  if (
-    process.versions.bun ||
-    env.OPENCLAW_NODE_UPDATE_RESPAWNED === "1" ||
-    !process.argv[1] ||
-    isForegroundGmailRunInvocation(process.argv) ||
-    (process.platform !== "win32" && isNativeHookRelayInvocation(process.argv)) ||
-    !nodeRuntimeFailure(process.versions.node, detectCurrentSqliteCapabilities())
-  ) {
-    return false;
-  }
   // userInfo reads the account home without consulting the mutable process environment.
   const inheritedHome = env.HOME?.trim() || env.USERPROFILE?.trim();
   let accountHome;
@@ -689,7 +732,12 @@ export async function recoverNodeRuntime({
     });
   const { resolveUpdatedNodeRuntime } = await import("./node-runtime-update.mjs");
   let nodePath = recoveryRoot
-    ? await resolveUpdatedNodeRuntime(recoveryRoot, { allowInstall: false, env })
+    ? await resolveUpdatedNodeRuntime(recoveryRoot, {
+        allowInstall: false,
+        env,
+        acceptVersion,
+        installCommand,
+      })
     : null;
   let reason = "cached OpenClaw runtime";
   const currentNode = realNodePath(process.execPath);
@@ -706,7 +754,7 @@ export async function recoverNodeRuntime({
         continue;
       }
       seen.add(realPath);
-      if (isUsableNode(realPath, { allowCwd, env })) {
+      if (isUsableNode(realPath, { allowCwd, env, acceptVersion })) {
         nodePath = realPath;
         reason = source;
         break;
@@ -714,19 +762,86 @@ export async function recoverNodeRuntime({
     }
   }
   if (!nodePath && allowInstall && recoveryRoot) {
-    nodePath = await resolveUpdatedNodeRuntime(recoveryRoot, { env });
+    nodePath = await resolveUpdatedNodeRuntime(recoveryRoot, {
+      env,
+      acceptVersion,
+      nodeVersion,
+      installCommand,
+    });
     reason = "private OpenClaw runtime";
   }
+  return nodePath ? { nodePath, reason } : null;
+}
+
+// A converted npm shim forwards before its own runtime check. Only claim the
+// adjacent Windows npm prefix when that package selected this resident launcher.
+export async function recoverWindowsNpmLauncherRuntime(env) {
+  const launcher = globalThis[Symbol.for("openclaw.gitReleaseLauncher")];
+  if (
+    typeof launcher !== "string" ||
+    process.versions.bun ||
+    !formatNodeSecurityWarning(process.versions.node)
+  ) {
+    return false;
+  }
+  const prefix = path.dirname(process.execPath);
+  const root = path.join(prefix, "node_modules", "openclaw");
+  const marker = readSmallFile(path.join(root, ".openclaw-launcher"), {
+    trustedRoot: root,
+  })?.trim();
+  const forwarded = marker && path.isAbsolute(marker) && realNodePath(marker);
+  if (!forwarded || forwarded !== realNodePath(launcher)) {
+    return false;
+  }
+  const hasPrefix = Object.keys(env).some((key) => key.toUpperCase() === "NPM_CONFIG_PREFIX");
+  return recoverNodeRuntime({ env: hasPrefix ? env : { ...env, NPM_CONFIG_PREFIX: prefix } });
+}
+
+/**
+ * Recover only at CLI startup, before reading config or state. A true result
+ * means the replacement completed and exitCode is recorded: do not resume startup.
+ */
+export async function recoverNodeRuntime({
+  homeDir,
+  allowInstall = false,
+  env = process.env,
+} = {}) {
+  if (
+    process.versions.bun ||
+    env.OPENCLAW_NODE_UPDATE_RESPAWNED === "1" ||
+    !process.argv[1] ||
+    isForegroundGmailRunInvocation(process.argv) ||
+    (process.platform !== "win32" && isNativeHookRelayInvocation(process.argv))
+  ) {
+    return false;
+  }
+  const failure = nodeRuntimeFailure(
+    process.versions.node,
+    await detectCurrentSqliteCapabilities(),
+  );
+  const securityWarning = formatNodeSecurityWarning(process.versions.node);
+  if (!failure && !securityWarning) {
+    return false;
+  }
+  // Certificate-only recovery may reuse a patched runtime, never download one.
+  const selected = await findUsableNodeRuntime({
+    homeDir,
+    allowInstall: Boolean(failure) && allowInstall,
+    env,
+    acceptVersion: failure ? undefined : (version) => !formatNodeSecurityWarning(version),
+  });
+  const nodePath = selected?.nodePath;
+  const reason = selected?.reason;
   if (!nodePath) {
     return false;
   }
   process.stderr.write(
-    `openclaw: Retrying with ${JSON.stringify(nodePath)} (${reason}; current Node failed runtime admission).\n`,
+    `openclaw: Retrying with ${JSON.stringify(nodePath)} (${reason}; ${failure ? "current Node failed runtime admission" : "recommended security patch"}).\n`,
   );
-  runRespawnedChild(nodePath, [...process.execArgv, process.argv[1], ...process.argv.slice(2)], {
-    ...env,
-    OPENCLAW_NODE_UPDATE_RESPAWNED: "1",
-  });
-  // The original CLI must not continue while the replacement owns the invocation.
-  return await new Promise(() => {});
+  return await runRespawnedChild(
+    resolveOpenClawCliRespawn({
+      execPath: nodePath,
+      env: { ...withNodeRuntimePath(env, nodePath), OPENCLAW_NODE_UPDATE_RESPAWNED: "1" },
+    }),
+  );
 }

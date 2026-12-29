@@ -1,6 +1,35 @@
+import { z } from "zod";
+import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type { MeetingAudioBackend } from "./audio-backend.js";
+import type { MeetingOutputLoopbackHealth } from "./output-loopback-verifier.js";
 
-/** Generic lifecycle state shared by browser and dial-in meeting sessions. */
+const boundedText = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((value) => value.trim().length > 0);
+const observerSchema = boundedText(128);
+const identitySchema = boundedText(512);
+const speakerSchema = boundedText(512);
+const observedAtSchema = z.iso.datetime({ offset: true }).max(64);
+export const meetingObservationProvenanceSchema = z.object({
+  observer: observerSchema,
+  observationId: boundedText(1_024).optional(),
+  sessionId: identitySchema.optional(),
+  epoch: identitySchema.optional(),
+  observedAt: observedAtSchema.optional(),
+  speaker: speakerSchema.optional(),
+  self: z.enum(["self", "other", "unknown"]),
+});
+export const meetingCaptionSourceSchema = z.object({
+  id: z.string().min(1).max(512),
+  epoch: z.string().min(1).max(512),
+  revision: z.string().min(1).max(128),
+  finalized: z.boolean(),
+  ownEcho: z.boolean().optional(),
+});
+
 export type MeetingSessionState = "active" | "ended";
 
 export type MeetingResolvedJoin<TTransport extends string, TMode extends string> = {
@@ -10,16 +39,23 @@ export type MeetingResolvedJoin<TTransport extends string, TMode extends string>
   agentId: string;
 };
 
+export type MeetingObservationProvenance = SchemaContract<
+  z.infer<typeof meetingObservationProvenanceSchema>
+>;
+
 export type MeetingTranscriptLine = {
   at?: string;
   speaker?: string;
   text: string;
+  provenance?: MeetingObservationProvenance;
+  source?: SchemaContract<z.infer<typeof meetingCaptionSourceSchema>>;
 };
 
 export type MeetingTranscriptSnapshot = {
   droppedLines: number;
   epoch?: string;
   lines: MeetingTranscriptLine[];
+  pendingLines?: MeetingTranscriptLine[];
 };
 
 export type MeetingBrowserTab = {
@@ -36,21 +72,13 @@ export type MeetingBrowserCandidateTab = {
 export type MeetingBrowserHealth<
   TManualReason extends string = string,
   TSpeechBlockedReason extends string = string,
-> = {
+> = Partial<MeetingOutputLoopbackHealth> & {
   inCall?: boolean;
   micMuted?: boolean;
   manualAction?: { reason: TManualReason; message: string };
   speechReady?: boolean;
   speechBlockedReason?: TSpeechBlockedReason;
   speechBlockedMessage?: string;
-  /** Non-silent sink audio observed again on the meeting microphone capture path. */
-  outputLoopbackSignalBytes?: number;
-  lastOutputLoopbackAt?: string;
-  lastOutputLoopbackCorrelation?: number;
-  lastOutputLoopbackRms?: number;
-  lastOutputLoopbackPeak?: number;
-  outputGeneration?: number;
-  verifiedOutputGeneration?: number;
 };
 
 export type MeetingPluginProbeHealth = MeetingBrowserHealth & {
@@ -61,7 +89,7 @@ export type MeetingPluginProbeHealth = MeetingBrowserHealth & {
   lastCaptionSpeaker?: string;
   lastCaptionText?: string;
   lastOutputBytes?: number;
-  recentTranscript?: Array<{ at?: string; speaker?: string; text: string }>;
+  recentTranscript?: MeetingTranscriptLine[];
   transcriptLines?: number;
 };
 
@@ -74,10 +102,6 @@ export type MeetingRealtimeSessionBlock = {
   toolPolicy: string;
 };
 
-/**
- * Stable shared wire fields. Platform adapters add thin browser and dial-in blocks
- * under their existing public field names so migrations do not reshape JSON.
- */
 export type MeetingSessionRecord<
   TTransport extends string = string,
   TMode extends string = string,

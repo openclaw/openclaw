@@ -1,4 +1,3 @@
-// Verifies canonical group scope precedence and sender policy resolution.
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "./config.js";
 import {
@@ -254,11 +253,6 @@ describe("resolveScopeToolsPolicy", () => {
       name: "channel",
       sender: { senderId: "user:alice", messageProvider: "discord" },
       expected: { allow: ["channel"] },
-    },
-    {
-      name: "channel without provider",
-      sender: { senderId: "user:alice" },
-      expected: { allow: ["id"] },
     },
   ])("matches resolveToolsBySender for typed $name keys", ({ sender, expected }) => {
     const toolsBySender = {

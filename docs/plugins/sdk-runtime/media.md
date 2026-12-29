@@ -10,6 +10,12 @@ sidebarTitle: "Media helpers"
 
 Speech, media understanding, generation, web search, and the low-level media utilities. Part of the [Plugin runtime helpers](/plugins/sdk-runtime) reference.
 
+## FFmpeg command discovery
+
+Use `resolveFfmpegBin` from `openclaw/plugin-sdk/media-runtime` to find FFmpeg.
+It checks trusted system paths and throws an installation hint when FFmpeg is
+unavailable.
+
 ## Media and generation namespaces
 
 <AccordionGroup>
@@ -36,7 +42,9 @@ Speech, media understanding, generation, web search, and the low-level media uti
     });
     ```
 
-    Uses core `tts` configuration and provider selection. Returns PCM audio buffer + sample rate. `textToSpeechStream` is also available for streaming synthesis.
+    Uses core `tts` configuration and provider selection. Returns a PCM audio buffer and sample rate. `textToSpeechStream` is also available for streaming synthesis.
+
+    `buildSystemPromptHintAsync(config, agentId?, options?)` returns the TTS prompt hint as `Promise<string | undefined>`. Older hosts may lack it; require an upgrade when it is absent. See the [async prompt preparation recipe](/plugins/sdk-migration/async-transcript-and-tts#tts-prompts).
 
   </Accordion>
   <Accordion title="api.runtime.mediaUnderstanding">
@@ -106,6 +114,11 @@ Speech, media understanding, generation, web search, and the low-level media uti
     });
     ```
 
+    For a long-lived audio receiver, load `createAudioInputBudgetReader` from
+    `openclaw/plugin-sdk/media-understanding-runtime` during setup and pass the
+    runtime config reader. Call the returned function synchronously for each new stream and keep
+    its result for that stream; a config reload applies to the next stream.
+
     Returns `{ text: undefined }` when no output is produced (e.g. skipped input).
 
     `describeImageFileWithModel(...)` describes an already-known image through a specific provider/model, bypassing the default active-model resolution that `describeImageFile(...)` uses.
@@ -162,27 +175,45 @@ Speech, media understanding, generation, web search, and the low-level media uti
     });
     ```
 
+    Callers may pass a synchronous `assertCurrent` callback with `signal`. A
+    search provider that does not use guarded HTTP requests must call the execution
+    context's `assertCurrent` before each external side effect. Providers must not
+    replace the callback or treat its absence as permission.
+
+    Host callers can also pass `modelSelection: { provider, model, authProfileId? }`.
+    A model-backed search provider for the same provider uses that model and
+    profile; other search providers keep their configured selection. An explicit
+    matching credential prevents fallback to another search provider.
+
   </Accordion>
   <Accordion title="api.runtime.media">
     Low-level media utilities.
 
     ```typescript
+    const webMedia = await api.runtime.media.loadWebMedia(url);
+    const mime = await api.runtime.media.detectMime({ buffer });
+    const kind = api.runtime.media.mediaKindFromMime("image/jpeg"); // "image"
+    const isVoice = api.runtime.media.isVoiceCompatibleAudio({ fileName: filePath });
+    const metadata = await api.runtime.media.getImageMetadata(buffer);
+    const resized = await api.runtime.media.resizeToJpeg({ buffer, maxSide: 800, quality: 85 });
+    ```
+
+    For a local `.diff` or `.patch` file whose bytes are all UTF-8 text, `loadWebMedia` reports `contentType: "text/x-diff"`. `detectMime` does not map these extensions.
+
+    QR helpers are exported by `openclaw/plugin-sdk/media-runtime`:
+
+    ```typescript
     import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 
-    const webMedia = await api.runtime.media.loadWebMedia(url);
-    const mime = await api.runtime.media.detectMime(buffer);
-    const kind = api.runtime.media.mediaKindFromMime("image/jpeg"); // "image"
-    const isVoice = api.runtime.media.isVoiceCompatibleAudio(filePath);
-    const metadata = await api.runtime.media.getImageMetadata(filePath);
-    const resized = await api.runtime.media.resizeToJpeg(buffer, { maxWidth: 800 });
-    const terminalQr = await api.runtime.media.renderQrTerminal("https://openclaw.ai");
-    const pngQr = await api.runtime.media.renderQrPngBase64("https://openclaw.ai", {
+    const qr = await import("openclaw/plugin-sdk/media-runtime");
+    const terminalQr = await qr.renderQrTerminal("https://openclaw.ai");
+    const pngQr = await qr.renderQrPngBase64("https://openclaw.ai", {
       scale: 6, // 1-12
       marginModules: 4, // 0-16
     });
-    const pngQrDataUrl = await api.runtime.media.renderQrPngDataUrl("https://openclaw.ai");
+    const pngQrDataUrl = await qr.renderQrPngDataUrl("https://openclaw.ai");
     const tmpRoot = resolvePreferredOpenClawTmpDir();
-    const pngQrFile = await api.runtime.media.writeQrPngTempFile("https://openclaw.ai", {
+    const pngQrFile = await qr.writeQrPngTempFile("https://openclaw.ai", {
       tmpRoot,
       dirPrefix: "my-plugin-qr-",
       fileName: "qr.png",

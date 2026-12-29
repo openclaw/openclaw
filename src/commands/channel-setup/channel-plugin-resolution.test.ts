@@ -1,9 +1,10 @@
-// Channel plugin resolution tests cover trusted catalog lookup, install prompts, and setup plugin snapshots.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import type { ChannelPluginCatalogEntry } from "../../channels/plugins/catalog.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { makeCatalogEntry, makeMeta } from "../../flows/channel-setup.test-helpers.js";
 import { createPluginRuntimeStore } from "../../plugin-sdk/runtime-store.js";
+import { mockCall } from "../../test-utils/mock-call-assertions.js";
 
 const mocks = vi.hoisted(() => ({
   resolveAgentWorkspaceDir: vi.fn(() => "/tmp/workspace"),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   loadChannelSetupPluginRegistrySnapshotForChannel: vi.fn(),
   ensureChannelSetupPluginInstalled: vi.fn(),
   createClackPrompter: vi.fn(() => ({}) as never),
+  isTerminalInteractive: vi.fn(() => true),
 }));
 
 vi.mock("../../agents/agent-scope.js", () => ({
@@ -41,6 +43,11 @@ vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
 }));
 
+vi.mock("../../cli/terminal-interactivity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../cli/terminal-interactivity.js")>()),
+  isTerminalInteractive: mocks.isTerminalInteractive,
+}));
+
 import { resolveInstallableChannelPlugin } from "./channel-plugin-resolution.js";
 
 function createCatalogEntry(params: {
@@ -48,33 +55,46 @@ function createCatalogEntry(params: {
   pluginId: string;
   origin?: "workspace" | "bundled";
 }): ChannelPluginCatalogEntry {
-  return {
-    id: params.id,
+  return makeCatalogEntry(params.id, "Telegram", {
     pluginId: params.pluginId,
     origin: params.origin,
-    meta: {
-      id: params.id,
-      label: "Telegram",
-      selectionLabel: "Telegram",
+    meta: makeMeta(params.id, "Telegram", {
       docsPath: "/channels/telegram",
       blurb: "Telegram channel",
-    },
+    }),
     install: {
       npmSpec: params.pluginId,
     },
-  };
+  });
 }
 
 function createPlugin(id: string): ChannelPlugin {
   return { id } as ChannelPlugin;
 }
 
-function firstMockArg(mock: { mock: { calls: ReadonlyArray<ReadonlyArray<unknown>> } }): unknown {
-  const call = mock.mock.calls[0];
-  if (!call) {
-    throw new Error("expected mock to have at least one call");
-  }
-  return call[0];
+function mockBundledCatalog(id: string, pluginId = id) {
+  const entry = createCatalogEntry({ id, pluginId, origin: "bundled" });
+  mocks.listChannelPluginCatalogEntries.mockReturnValue([entry]);
+  return entry;
+}
+
+function mockUnloadedTelegram() {
+  const entry = mockBundledCatalog("telegram");
+  mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
+    channels: [],
+    channelSetups: [],
+  });
+  return entry;
+}
+
+function directoryRequest(rawChannel: string) {
+  return {
+    cfg: { plugins: { enabled: true } },
+    runtime: {} as never,
+    rawChannel,
+    allowInstall: true,
+    supports: (plugin) => Boolean(plugin.directory),
+  } satisfies Parameters<typeof resolveInstallableChannelPlugin>[0];
 }
 
 describe("resolveInstallableChannelPlugin", () => {
@@ -88,6 +108,7 @@ describe("resolveInstallableChannelPlugin", () => {
       cfg: {},
       installed: false,
     });
+    mocks.isTerminalInteractive.mockReturnValue(true);
   });
 
   it("returns a registered plugin before resolving a multi-agent workspace owner", async () => {
@@ -100,7 +121,7 @@ describe("resolveInstallableChannelPlugin", () => {
     const result = await resolveInstallableChannelPlugin({
       cfg: {
         agents: {
-          list: [{ id: "alpha" }, { id: "beta" }],
+          entries: { alpha: {}, beta: {} },
         },
       },
       runtime: {} as never,
@@ -115,7 +136,6 @@ describe("resolveInstallableChannelPlugin", () => {
       plugin: registeredPlugin,
       configChanged: false,
       pluginInstalled: false,
-      supportsRequestedCapability: true,
     });
     expect(mocks.resolveAgentWorkspaceDir).not.toHaveBeenCalled();
     expect(mocks.getLoadedChannelPlugin).toHaveBeenCalledWith("telegram");
@@ -131,7 +151,7 @@ describe("resolveInstallableChannelPlugin", () => {
       resolveInstallableChannelPlugin({
         cfg: {
           agents: {
-            list: [{ id: "alpha" }, { id: "beta" }],
+            entries: { alpha: {}, beta: {} },
           },
         },
         runtime: {} as never,
@@ -144,27 +164,6 @@ describe("resolveInstallableChannelPlugin", () => {
     expect(mocks.getLoadedChannelPlugin).toHaveBeenCalledWith("telegram");
     expect(mocks.getChannelPlugin).not.toHaveBeenCalled();
     expect(mocks.resolveAgentWorkspaceDir).not.toHaveBeenCalled();
-  });
-
-  it("still requires a workspace owner before resolving an unregistered plugin", async () => {
-    await expect(
-      resolveInstallableChannelPlugin({
-        cfg: {
-          agents: {
-            list: [{ id: "alpha" }, { id: "beta" }],
-          },
-        },
-        runtime: {} as never,
-        rawChannel: "workspace-channel",
-        allowInstall: false,
-        preferRegisteredPlugin: true,
-      }),
-    ).rejects.toThrow(AgentSelectionRequiredError);
-
-    expect(mocks.getLoadedChannelPlugin).toHaveBeenCalledWith("workspace-channel");
-    expect(mocks.getChannelPlugin).not.toHaveBeenCalled();
-    expect(mocks.resolveAgentWorkspaceDir).not.toHaveBeenCalled();
-    expect(mocks.listChannelPluginCatalogEntries).not.toHaveBeenCalled();
   });
 
   it("ignores untrusted workspace channel shadows during setup resolution", async () => {
@@ -209,9 +208,11 @@ describe("resolveInstallableChannelPlugin", () => {
     expect(result.catalogEntry?.pluginId).toBe("telegram");
     expect(result.plugin?.id).toBe("telegram");
     expect(mocks.loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledTimes(1);
-    const snapshotRequest = firstMockArg(
-      mocks.loadChannelSetupPluginRegistrySnapshotForChannel,
-    ) as { channel?: string; pluginId?: string; workspaceDir?: string };
+    const snapshotRequest = mockCall(mocks.loadChannelSetupPluginRegistrySnapshotForChannel)[0] as {
+      channel?: string;
+      pluginId?: string;
+      workspaceDir?: string;
+    };
     expect(snapshotRequest?.channel).toBe("telegram");
     expect(snapshotRequest?.pluginId).toBe("telegram");
     expect(snapshotRequest?.workspaceDir).toBe("/tmp/workspace");
@@ -249,9 +250,11 @@ describe("resolveInstallableChannelPlugin", () => {
     expect(result.catalogEntry?.pluginId).toBe("evil-telegram-shadow");
     expect(result.plugin?.id).toBe("telegram");
     expect(mocks.loadChannelSetupPluginRegistrySnapshotForChannel).toHaveBeenCalledTimes(1);
-    const snapshotRequest = firstMockArg(
-      mocks.loadChannelSetupPluginRegistrySnapshotForChannel,
-    ) as { channel?: string; pluginId?: string; workspaceDir?: string };
+    const snapshotRequest = mockCall(mocks.loadChannelSetupPluginRegistrySnapshotForChannel)[0] as {
+      channel?: string;
+      pluginId?: string;
+      workspaceDir?: string;
+    };
     expect(snapshotRequest?.channel).toBe("telegram");
     expect(snapshotRequest?.pluginId).toBe("evil-telegram-shadow");
     expect(snapshotRequest?.workspaceDir).toBe("/tmp/workspace");
@@ -266,9 +269,7 @@ describe("resolveInstallableChannelPlugin", () => {
       gateway: { logoutAccount: async () => runtimeStore.getRuntime() },
     };
     mocks.getChannelPlugin.mockReturnValue(plugin);
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      createCatalogEntry({ id: "telegram", pluginId: "telegram", origin: "bundled" }),
-    ]);
+    mockBundledCatalog("telegram");
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockImplementation(() => {
       runtimeStore.setRuntime({ cleared: true, loggedOut: true });
       return { channels: [{ plugin }], channelSetups: [] };
@@ -292,71 +293,41 @@ describe("resolveInstallableChannelPlugin", () => {
     ).resolves.toEqual({ cleared: true, loggedOut: true });
     expect(result.configChanged).toBe(false);
     expect(result.pluginInstalled).toBe(false);
-    expect(result.supportsRequestedCapability).toBe(true);
   });
 
   it("returns an existing plugin that lacks the requested capability without reinstalling", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "openclaw-weixin",
-      pluginId: "@tencent-weixin/openclaw-weixin",
-      origin: "bundled",
-    });
+    mockBundledCatalog("openclaw-weixin", "@tencent-weixin/openclaw-weixin");
     const installedPlugin = createPlugin("openclaw-weixin");
 
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
     mocks.getLoadedChannelPlugin.mockReturnValue(installedPlugin);
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "openclaw-weixin",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("openclaw-weixin"));
 
     expect(result.plugin).toBe(installedPlugin);
     expect(result.pluginInstalled).toBe(false);
-    expect(result.supportsRequestedCapability).toBe(false);
     expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
   });
 
   it("returns a scoped installed plugin that lacks the requested capability without reinstalling", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "openclaw-weixin",
-      pluginId: "@tencent-weixin/openclaw-weixin",
-      origin: "bundled",
-    });
+    mockBundledCatalog("openclaw-weixin", "@tencent-weixin/openclaw-weixin");
     const scopedPlugin = createPlugin("openclaw-weixin");
 
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
       channels: [{ plugin: scopedPlugin }],
       channelSetups: [],
     });
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "openclaw-weixin",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("openclaw-weixin"));
 
     expect(result.plugin).toBe(scopedPlugin);
     expect(result.pluginInstalled).toBe(false);
-    expect(result.supportsRequestedCapability).toBe(false);
     expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
   });
 
   it("still offers install when only a setup fallback lacks the requested capability", async () => {
-    const catalogEntry = createCatalogEntry({
-      id: "demo-directory",
-      pluginId: "@demo/directory",
-      origin: "bundled",
-    });
+    const catalogEntry = mockBundledCatalog("demo-directory", "@demo/directory");
     const setupOnlyPlugin = createPlugin("demo-directory");
 
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([catalogEntry]);
     mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockReturnValue({
       channels: [],
       channelSetups: [{ plugin: setupOnlyPlugin }],
@@ -368,16 +339,10 @@ describe("resolveInstallableChannelPlugin", () => {
       status: "installed",
     });
 
-    const result = await resolveInstallableChannelPlugin({
-      cfg: { plugins: { enabled: true } },
-      runtime: {} as never,
-      rawChannel: "demo-directory",
-      allowInstall: true,
-      supports: (plugin) => Boolean(plugin.directory),
-    });
+    const result = await resolveInstallableChannelPlugin(directoryRequest("demo-directory"));
 
     expect(mocks.ensureChannelSetupPluginInstalled).toHaveBeenCalledTimes(1);
-    const installRequest = firstMockArg(mocks.ensureChannelSetupPluginInstalled) as {
+    const installRequest = mockCall(mocks.ensureChannelSetupPluginInstalled)[0] as {
       entry?: ChannelPluginCatalogEntry;
     };
     expect(installRequest?.entry).toBe(catalogEntry);
@@ -388,15 +353,40 @@ describe("resolveInstallableChannelPlugin", () => {
     );
   });
 
+  it("skips installation in JSON output mode even on an interactive terminal", async () => {
+    const catalogEntry = mockUnloadedTelegram();
+
+    const result = await resolveInstallableChannelPlugin({
+      ...directoryRequest("telegram"),
+      json: true,
+    });
+
+    expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
+    expect(result.catalogEntry).toBe(catalogEntry);
+    expect(result.plugin).toBeUndefined();
+    expect(result.configChanged).toBe(false);
+    expect(result.pluginInstalled).toBe(false);
+  });
+
+  it("skips installation without an interactive terminal", async () => {
+    mocks.isTerminalInteractive.mockReturnValue(false);
+    const catalogEntry = mockUnloadedTelegram();
+
+    const result = await resolveInstallableChannelPlugin(directoryRequest("telegram"));
+
+    expect(mocks.ensureChannelSetupPluginInstalled).not.toHaveBeenCalled();
+    expect(result.catalogEntry).toBe(catalogEntry);
+    expect(result.plugin).toBeUndefined();
+  });
+
   it.each([true, false])(
     "preserves the installation result and workspace when installed=%s",
     async (installed) => {
       const cfg = { plugins: { enabled: true } };
-      const entry = createCatalogEntry({ id: "demo", pluginId: "demo", origin: "bundled" });
       const plugin = createPlugin("demo");
       const pluginId = installed ? "installed-demo" : "demo";
       const nextCfg = installed ? { plugins: { allow: [pluginId] } } : cfg;
-      mocks.listChannelPluginCatalogEntries.mockReturnValue([entry]);
+      const entry = mockBundledCatalog("demo");
       mocks.loadChannelSetupPluginRegistrySnapshotForChannel.mockImplementation(
         ({ cfg: loadedCfg }) => ({
           channels: installed && loadedCfg === nextCfg ? [{ plugin }] : [],
@@ -423,7 +413,6 @@ describe("resolveInstallableChannelPlugin", () => {
         catalogEntry: { ...entry, pluginId },
         configChanged: installed,
         pluginInstalled: installed,
-        supportsRequestedCapability: installed ? true : undefined,
       });
       expect(mocks.resolveAgentWorkspaceDir).toHaveBeenCalledTimes(1);
       expect(mocks.ensureChannelSetupPluginInstalled).toHaveBeenCalledWith(

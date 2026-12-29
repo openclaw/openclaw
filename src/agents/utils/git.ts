@@ -1,23 +1,13 @@
-/**
- * Git source parsing helpers.
- *
- * Normalizes git-style package references into host/path identity.
- */
 import hostedGitInfo from "hosted-git-info";
 
-/** Parsed git URL information. */
 export type GitSource = {
-  /** Always "git" for git sources */
   type: "git";
-  /** Git host domain (e.g., "github.com") */
   host: string;
-  /** Repository path (e.g., "user/repo") */
   path: string;
 };
 
 function stripRef(url: string): string {
   const protocolIndex = url.indexOf("://");
-  // Package refs use @ only after the repository path starts; credential @ signs stay intact.
   const pathStart = url.startsWith("git@")
     ? url.indexOf(":") + 1
     : url.indexOf("/", protocolIndex < 0 ? 0 : protocolIndex + 3) + 1;
@@ -52,13 +42,12 @@ function parseGenericGitUrl(url: string): GitSource | null {
     host = scpLikeMatch[1] ?? "";
     path = scpLikeMatch[2] ?? "";
   } else if (/^(?:https?|ssh|git):\/\//.test(url)) {
-    try {
-      const parsed = new URL(url);
-      host = parsed.hostname;
-      path = parsed.pathname.replace(/^\/+/, "");
-    } catch {
+    const parsed = URL.parse(url);
+    if (!parsed) {
       return null;
     }
+    host = parsed.hostname;
+    path = parsed.pathname.replace(/^\/+/, "");
   } else {
     const slashIndex = url.indexOf("/");
     if (slashIndex < 0) {
@@ -71,16 +60,12 @@ function parseGenericGitUrl(url: string): GitSource | null {
     }
   }
 
-  const normalizedPath = normalizeGitPath(path);
-  if (!isSafeGitHost(host) || !normalizedPath) {
-    return null;
-  }
+  return normalizeGitSource(host, path);
+}
 
-  return {
-    type: "git",
-    host,
-    path: normalizedPath,
-  };
+function normalizeGitSource(host: string, path: string): GitSource | null {
+  const normalizedPath = normalizeGitPath(path);
+  return isSafeGitHost(host) && normalizedPath ? { type: "git", host, path: normalizedPath } : null;
 }
 
 function isSafeGitHost(host: string): boolean {
@@ -116,22 +101,14 @@ function parseHostedGitUrl(url: string): GitSource | null {
     if (!info) {
       continue;
     }
-    const host = info.domain || "";
-    const path = normalizeGitPath(`${info.user}/${info.project}`);
-    if (isSafeGitHost(host) && path) {
-      return { type: "git", host, path };
+    const source = normalizeGitSource(info.domain || "", `${info.user}/${info.project}`);
+    if (source) {
+      return source;
     }
   }
   return null;
 }
 
-/**
- * Parse git source into a GitSource.
- *
- * Rules:
- * - With git: prefix, accept all historical shorthand forms.
- * - Without git: prefix, only accept explicit protocol URLs.
- */
 export function parseGitUrl(source: string): GitSource | null {
   const trimmed = source.trim();
   const hasGitPrefix = trimmed.startsWith("git:");

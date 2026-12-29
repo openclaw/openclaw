@@ -1,16 +1,43 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { fstatSync, lstatSync, opendirSync, realpathSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { isMainThread, Worker } from "node:worker_threads";
+import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
+import { sha256File } from "../../infra/directory-durability.js";
 import {
-  isPathInside,
+  FsSafeError,
   resolveOpenedFileRealPathForHandle,
   root as fsRoot,
 } from "../../infra/fs-safe.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import {
+  resolveRuntimeWorkerThreadExecArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
+import { acquireWorkerComputeSlots } from "../../infra/worker-task-capacity.js";
 import { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
-import { activeWorkspaceHashContext, workspaceStatIdentity } from "./workspace-hash-memo.js";
+import {
+  finalizeWorkspaceFileSnapshot,
+  resolveWorkspaceFileReadPlan,
+  WORKSPACE_FILE_OPEN_FLAGS,
+  WORKSPACE_HASH_ABORT_BYTE_LIMIT,
+  WORKSPACE_HASH_ABORT_STOP,
+  type WorkspaceFileHashWorkerInput,
+  type WorkspaceFileHashWorkerResult,
+  type WorkspaceFileSnapshot,
+} from "./workspace-file-read-policy.js";
+import {
+  activeWorkspaceHashContext,
+  withWorkspaceHashMemo,
+  workspaceCtimeIsReusable,
+  workspaceStatIdentity,
+  type WorkspaceHashMetrics,
+} from "./workspace-hash-memo.js";
 import {
   MAX_WORKSPACE_INVENTORY_ENTRIES,
   MAX_WORKSPACE_INVENTORY_PATH_BYTES,
@@ -22,15 +49,26 @@ import {
   type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
-import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
+import {
+  isDerivedWorkspacePath,
+  isIgnoredWorkspaceBuildOutput,
+  isWorkspaceBuildOutput,
+  buildCacheInputPaths,
+  type LegacyDerivedEligibilitySubset,
+} from "./workspace-path-exclusions.js";
 
-type WorkspaceFileSnapshot =
-  | { type: "file"; mode: number; size: number; sha256: string }
+type WorkspaceFileContents =
+  | (Extract<WorkspaceFileSnapshot, { type: "file" }> & { content: Buffer })
   | { type: "unsupported" };
 
-function localPath(root: string, relative: string): string {
-  return path.join(root, ...relative.split("/"));
-}
+type WorkspaceFileRead = {
+  expectedPath: string;
+  maxBytes: number | ((openedSize: number) => number);
+  root?: string;
+  signal?: AbortSignal;
+  onIdentity?: (identity: string, reusable: boolean) => void;
+  startedAtMs?: number;
+};
 
 export function isPortableRootContainedSymlink(
   root: string,
@@ -45,8 +83,15 @@ export function isPortableRootContainedSymlink(
   ) {
     return false;
   }
-  const resolved = path.resolve(path.dirname(localPath(root, entryPath)), target);
+  const resolved = path.resolve(path.dirname(path.join(root, entryPath)), target);
   return resolved === root || resolved.startsWith(`${root}${path.sep}`);
+}
+
+function recordContentHash(metrics: WorkspaceHashMetrics | undefined, size: number): void {
+  void size;
+  if (metrics) {
+    metrics.contentHashCount += 1;
+  }
 }
 
 export async function readWorkspaceFileSnapshotWithLimit(
@@ -54,83 +99,264 @@ export async function readWorkspaceFileSnapshotWithLimit(
   maxBytes: number | ((openedSize: number) => number),
   root?: string,
   signal?: AbortSignal,
+  onIdentity?: (identity: string, reusable: boolean) => void,
+  startedAtMs?: number,
 ): Promise<WorkspaceFileSnapshot> {
-  signal?.throwIfAborted();
-  const handle = await fs.open(
+  return await readWorkspaceFile({
     expectedPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+    maxBytes,
+    root,
+    signal,
+    contents: false,
+    onIdentity,
+    startedAtMs,
+  });
+}
+
+export async function readWorkspaceFileContentsWithLimit(
+  expectedPath: string,
+  maxBytes: number,
+): Promise<WorkspaceFileContents> {
+  return await readWorkspaceFile({ expectedPath, maxBytes, contents: true });
+}
+
+function readWorkspaceFile(
+  params: WorkspaceFileRead & { contents: true },
+): Promise<WorkspaceFileContents>;
+function readWorkspaceFile(
+  params: WorkspaceFileRead & { contents: false },
+): Promise<WorkspaceFileSnapshot>;
+async function readWorkspaceFile(
+  params: WorkspaceFileRead & { contents: boolean },
+): Promise<WorkspaceFileSnapshot | WorkspaceFileContents> {
+  const { expectedPath, maxBytes, root, signal } = params;
+  const startedAtMs = params.startedAtMs ?? Date.now();
+  signal?.throwIfAborted();
+  const handle = await fs.open(expectedPath, WORKSPACE_FILE_OPEN_FLAGS);
+  let buffer: Buffer | undefined;
   try {
     signal?.throwIfAborted();
     const { memo: hashMemo, metrics, owner = "gateway" } = activeWorkspaceHashContext() ?? {};
-    const before = await handle.stat({ bigint: true });
+    const before = isMainThread
+      ? await handle.stat({ bigint: true })
+      : fstatSync(handle.fd, { bigint: true });
     const realPath = await resolveOpenedFileRealPathForHandle(handle, expectedPath);
-    if (!before.isFile() || (root && !isPathInside(root, realPath))) {
-      throw new Error("Gateway workspace file changed while it was being read");
+    const plan = resolveWorkspaceFileReadPlan({
+      before,
+      realPath,
+      root,
+      maxBytes,
+      owner,
+      startedAtMs,
+      hashMemo,
+      metrics,
+      needContents: params.contents,
+    });
+    if (plan.type === "unsupported") {
+      return plan;
     }
-    // Reserve from the opened descriptor: path metadata can race replacement,
-    // and concurrent memo hits must consume the same aggregate byte budget.
-    const byteLimit = typeof maxBytes === "number" ? maxBytes : maxBytes(Number(before.size));
-    if (before.size > BigInt(byteLimit)) {
-      return { type: "unsupported" };
-    }
-    const identity = workspaceStatIdentity(owner, before);
-    let sha256 = hashMemo?.get(identity);
+    let sha256 = plan.cachedSha256;
     let size = Number(before.size);
-    if (sha256) {
-      if (metrics) {
-        metrics.memoHitCount += 1;
-      }
-    } else {
-      const hashStartedAt = performance.now();
-      const hash = createHash("sha256");
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      size = 0;
-      for (;;) {
-        signal?.throwIfAborted();
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, size);
-        if (bytesRead === 0) {
-          break;
+    if (!sha256) {
+      if (params.contents) {
+        buffer = Buffer.allocUnsafe(Number(before.size) + 1);
+        size = await readFileWindowFully(handle, buffer, 0, { signal });
+        if (size > plan.byteLimit) {
+          return { type: "unsupported" };
         }
-        size += bytesRead;
-        if (size > byteLimit) {
+        sha256 = createHash("sha256").update(buffer.subarray(0, size)).digest("hex");
+      } else {
+        try {
+          ({ bytes: size, digest: sha256 } = await sha256File(handle, {
+            maxBytes: plan.byteLimit,
+            signal,
+          }));
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (!(error instanceof FsSafeError) || error.code !== "too-large") {
+            throw error;
+          }
           if (typeof maxBytes !== "number") {
-            throw new Error("Gateway workspace file changed while it was being read");
+            throw new Error("Gateway workspace file changed while it was being read", {
+              cause: error,
+            });
           }
           return { type: "unsupported" };
         }
-        hash.update(buffer.subarray(0, bytesRead));
       }
-      sha256 = hash.digest("hex");
-      if (metrics) {
-        metrics.contentHashCount += 1;
-        metrics.contentHashDurationMs += performance.now() - hashStartedAt;
-      }
+      recordContentHash(metrics, size);
     }
-    const after = await handle.stat({ bigint: true });
+    const after = isMainThread
+      ? await handle.stat({ bigint: true })
+      : fstatSync(handle.fd, { bigint: true });
     signal?.throwIfAborted();
-    if (after.size !== BigInt(size) || workspaceStatIdentity(owner, after) !== identity) {
-      throw new Error("Gateway workspace file changed while it was being read");
-    }
-    hashMemo?.set(identity, sha256);
-    return {
-      type: "file",
-      mode: gitFileMode(Number(after.mode & 0o777n)),
+    const snapshot = finalizeWorkspaceFileSnapshot({
+      owner,
       size,
+      after,
+      identity: plan.identity,
+      reusable: plan.reusable,
       sha256,
-    };
+      hashMemo,
+      onIdentity: params.onIdentity,
+    });
+    return params.contents && buffer
+      ? { ...snapshot, content: buffer.subarray(0, size) }
+      : snapshot;
   } finally {
     await handle.close();
   }
 }
 
-export async function readActualWorkspaceManifestImpl(params: {
+type ActualWorkspaceManifestOptions = {
   root: string;
   baseCommit: string | null;
   preserveDirectories?: ReadonlySet<string>;
   includePaths?: ReadonlySet<string>;
+  buildCacheInputs?: ReadonlySet<string>;
+  gitIgnore?: { paths: ReadonlySet<string>; retainedPaths: ReadonlySet<string> };
+  skipFile?: (relative: string) => boolean | Promise<boolean>;
+  checkDiscoveredCount?: (count: number) => void;
   signal?: AbortSignal;
-}): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string }> {
+};
+
+type ActualWorkspaceNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
+
+export class WorkspaceInventoryByteLimitError extends Error {
+  constructor() {
+    super("Gateway workspace manifest exceeds its eligible byte limit");
+  }
+}
+
+const PARALLEL_HASH_MIN_FILES = 256;
+const MAX_PARALLEL_HASH_WORKERS = 6;
+
+async function hashWorkspaceFilesInParallel(params: {
+  root: string;
+  rootPrefix: string;
+  filePaths: readonly string[];
+  owner: "gateway" | "worker";
+  initialTotalBytes: number;
+  signal: AbortSignal;
+}): Promise<WorkspaceFileHashWorkerResult[][] | undefined> {
+  const desiredWorkers = Math.min(
+    MAX_PARALLEL_HASH_WORKERS,
+    os.availableParallelism(),
+    Math.max(2, Math.ceil(params.filePaths.length / 128)),
+  );
+  const computeSlots = await acquireWorkerComputeSlots(desiredWorkers);
+  const workerCount = computeSlots.parentPermitCount + computeSlots.granted;
+  if (workerCount < 2) {
+    await computeSlots.release();
+    return undefined;
+  }
+  const workerUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workspaceFileHash);
+  const execArgv = resolveRuntimeWorkerThreadExecArgv(workerUrl);
+  const abortFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const sharedTotalBytes = new BigInt64Array(
+    new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT),
+  );
+  Atomics.store(sharedTotalBytes, 0, BigInt(params.initialTotalBytes));
+  const startedAtMs = Date.now();
+  const chunkSize = Math.ceil(params.filePaths.length / workerCount);
+  const workers: Worker[] = [];
+  const terminateAll = () => {
+    Atomics.compareExchange(abortFlag, 0, 0, WORKSPACE_HASH_ABORT_STOP);
+    for (const worker of workers) {
+      void worker.terminate();
+    }
+  };
+  let firstError: Error | undefined;
+  const recordFailure = (error: unknown) => {
+    firstError ??= error instanceof Error ? error : new Error(String(error));
+    terminateAll();
+  };
+  const onAbort = () => {
+    terminateAll();
+  };
+  params.signal.addEventListener("abort", onAbort, { once: true });
+  const promises: Array<Promise<WorkspaceFileHashWorkerResult[]>> = [];
+  try {
+    params.signal.throwIfAborted();
+    for (let shardIndex = 0; shardIndex < workerCount; shardIndex++) {
+      const slice = params.filePaths.slice(shardIndex * chunkSize, (shardIndex + 1) * chunkSize);
+      let worker: Worker;
+      try {
+        const workerData: WorkspaceFileHashWorkerInput = {
+          root: params.root,
+          rootPrefix: params.rootPrefix,
+          files: slice,
+          owner: params.owner,
+          startedAtMs,
+          maxTotalBytes: BigInt(MAX_WORKSPACE_INVENTORY_TOTAL_BYTES),
+          abortFlag,
+          sharedTotalBytes,
+        };
+        worker = new Worker(workerUrl, {
+          execArgv,
+          resourceLimits: { maxOldGenerationSizeMb: 128 },
+          workerData,
+        });
+      } catch (error) {
+        recordFailure(error);
+        break;
+      }
+      workers.push(worker);
+      promises.push(
+        new Promise<WorkspaceFileHashWorkerResult[]>((resolve) => {
+          let received: WorkspaceFileHashWorkerResult[] | undefined;
+          let errored = false;
+          worker.on("message", (value: WorkspaceFileHashWorkerResult[]) => {
+            received = value;
+          });
+          worker.on("error", (error: unknown) => {
+            errored = true;
+            recordFailure(error);
+          });
+          worker.on("exit", (code) => {
+            if (!errored && received !== undefined && code === 0) {
+              resolve(received);
+              return;
+            }
+            if (!errored && !params.signal.aborted && firstError === undefined) {
+              recordFailure(new Error(`Workspace hash worker exited unexpectedly (code ${code})`));
+            }
+            resolve([]);
+          });
+        }),
+      );
+    }
+    const results = await Promise.all(promises);
+    params.signal.throwIfAborted();
+    if (Atomics.load(abortFlag, 0) === WORKSPACE_HASH_ABORT_BYTE_LIMIT) {
+      return [[{ kind: "byteLimit" }]];
+    }
+    if (firstError !== undefined) {
+      throw firstError;
+    }
+    return results;
+  } finally {
+    params.signal.removeEventListener("abort", onAbort);
+    terminateAll();
+    await computeSlots.release();
+  }
+}
+
+export async function scanActualWorkspaceManifest(
+  params: ActualWorkspaceManifestOptions & {
+    onEntry: (entry: ActualWorkspaceNode, identity?: string, reusable?: boolean) => void;
+    legacyDerivedEligibilitySubset?: LegacyDerivedEligibilitySubset;
+    unchangedProbe?: boolean;
+    disableParallelHash?: boolean;
+    btrfsSnapshot?: boolean;
+    loadGitIgnore?: () => Promise<NonNullable<ActualWorkspaceManifestOptions["gitIgnore"]>>;
+    reuseFile?: (
+      entryPath: string,
+      stats: BigIntStats,
+    ) => Extract<WorkerWorkspaceManifestEntry, { type: "file" }> | "omit" | undefined;
+  },
+): Promise<void> {
+  const startedAtMs = Date.now();
   params.signal?.throwIfAborted();
   let root: string;
   let isStagedInput: ReturnType<typeof createStagedInputPathMatcher>;
@@ -141,9 +367,38 @@ export async function readActualWorkspaceManifestImpl(params: {
     params.signal?.throwIfAborted();
     throw error;
   }
-  const rawEntries: Array<
-    WorkerWorkspaceManifestEntry | { path: string; type: "directory"; mode: number }
-  > = [];
+  const retained = buildCacheInputPaths(params.buildCacheInputs);
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+  const absolutePath = (relative: string) =>
+    path.sep === "/" ? rootPrefix + relative : path.join(root, relative);
+  let pendingGitIgnore: ReturnType<NonNullable<typeof params.loadGitIgnore>> | undefined;
+  const isExcluded = async (relative: string): Promise<boolean> => {
+    const retainedInput = retained.has(relative) || (await isStagedInput(relative));
+    if (
+      isDerivedWorkspacePath(
+        relative,
+        retainedInput,
+        params.buildCacheInputs !== undefined,
+        params.legacyDerivedEligibilitySubset,
+      )
+    ) {
+      return true;
+    }
+    if (retainedInput) {
+      return false;
+    }
+    const gitIgnore =
+      params.gitIgnore ??
+      (params.loadGitIgnore && isWorkspaceBuildOutput(relative)
+        ? await (pendingGitIgnore ??= params.loadGitIgnore())
+        : undefined);
+    return Boolean(
+      gitIgnore?.paths.size &&
+      !gitIgnore.retainedPaths.has(relative) &&
+      isIgnoredWorkspaceBuildOutput(relative, gitIgnore.paths),
+    );
+  };
+  let entryCount = 0;
   let totalBytes = 0;
   let manifestPathBytes = 0;
   let traversedEntries = 0;
@@ -151,19 +406,25 @@ export async function readActualWorkspaceManifestImpl(params: {
   const addBytes = (bytes: number): void => {
     totalBytes += bytes;
     if (totalBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-      throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+      throw new WorkspaceInventoryByteLimitError();
     }
   };
-  const addEntry = (entry: (typeof rawEntries)[number], bytes = 0): void => {
+  const addEntry = (
+    entry: ActualWorkspaceNode,
+    bytes = 0,
+    identity?: string,
+    reusable?: boolean,
+  ): void => {
     addBytes(bytes);
     manifestPathBytes += Buffer.byteLength(entry.path);
     if (manifestPathBytes > MAX_WORKSPACE_INVENTORY_PATH_BYTES) {
       throw new Error("Gateway workspace manifest paths exceed their byte limit");
     }
-    rawEntries.push(entry);
-    if (rawEntries.length > MAX_WORKSPACE_INVENTORY_ENTRIES) {
+    entryCount += 1;
+    if (entryCount > MAX_WORKSPACE_INVENTORY_ENTRIES) {
       throw new Error("Gateway workspace manifest has too many entries");
     }
+    params.onEntry(entry, identity, reusable);
   };
   const scanController = new AbortController();
   const scanSignal = params.signal
@@ -181,25 +442,44 @@ export async function readActualWorkspaceManifestImpl(params: {
     }
   };
   const filePaths: string[] = [];
+  const duplicateIdentityPaths: string[] = [];
+  const seenPendingIdentities = new Set<string>();
+  const hashContext = activeWorkspaceHashContext();
+  const scanConcurrency = 4;
+  const discoveryBatchSize = 32;
+  let metadataReads = 0;
+  let metadataYield: Promise<void> | undefined;
+  const readMetadata = !isMainThread
+    ? async (absolute: string): Promise<BigIntStats> => {
+        if (metadataYield) {
+          await metadataYield;
+        }
+        scanSignal.throwIfAborted();
+        const stats = lstatSync(absolute, { bigint: true });
+        if (++metadataReads % discoveryBatchSize === 0) {
+          metadataYield = setImmediate().then(() => {
+            metadataYield = undefined;
+          });
+        }
+        return stats;
+      }
+    : (absolute: string) => fs.lstat(absolute, { bigint: true });
+  let taskFailureWasFirst = false;
   const runScans = async (
     start: number,
     end: number,
     scan: (index: number) => Promise<void>,
   ): Promise<void> => {
     let next = start;
-    let taskFailureWasFirst = false;
     const result = await runTasksWithConcurrency({
-      // Keep the queued graph bounded too: each worker claims an index before
-      // awaiting I/O, rather than retaining one task per inventory entry.
-      tasks: Array.from({ length: Math.min(4, end - start) }, () => async () => {
+      tasks: Array.from({ length: Math.min(scanConcurrency, end - start) }, () => async () => {
         while (next < end && !scanSignal.aborted) {
           await scan(next++);
         }
       }),
-      limit: 4,
+      limit: scanConcurrency,
       errorMode: "stop",
       onTaskError: (error) => {
-        // Composite signals can resolve reasons lazily; record ordering at the owner.
         if (!scanController.signal.aborted) {
           taskFailureWasFirst = !params.signal?.aborted;
         }
@@ -215,38 +495,103 @@ export async function readActualWorkspaceManifestImpl(params: {
     scanSignal.throwIfAborted();
   };
   const addFile = async (relative: string): Promise<void> => {
+    let identity: string | undefined;
+    let reusable: boolean | undefined;
     const snapshot = await readWorkspaceFileSnapshotWithLimit(
-      localPath(root, relative),
+      absolutePath(relative),
       (size) => {
         addBytes(size);
         return size;
       },
       root,
       scanSignal,
+      (value, canReuse) => {
+        identity = value;
+        reusable = canReuse;
+      },
     );
     if (snapshot.type === "file") {
-      addEntry({
-        path: relative,
-        type: "file",
-        mode: snapshot.mode,
-        size: snapshot.size,
-        sha256: snapshot.sha256,
-      });
+      addEntry({ path: relative, ...snapshot }, 0, identity, reusable);
       return;
     }
-    throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+    throw new WorkspaceInventoryByteLimitError();
+  };
+  const addLeaf = async (
+    relative: string,
+    absolute: string,
+    stats: BigIntStats,
+  ): Promise<boolean> => {
+    if (stats.isSymbolicLink()) {
+      const target = await fs.readlink(absolute);
+      if (!isPortableRootContainedSymlink(root, relative, target)) {
+        return false;
+      }
+      addEntry({ path: relative, type: "symlink", mode: 0o777, target }, Buffer.byteLength(target));
+    } else if (stats.isFile()) {
+      const reusable = params.reuseFile?.(relative, stats);
+      if (reusable === "omit") {
+        if (realpathSync.native(absolute) !== absolute) {
+          throw new Error("Gateway workspace file changed while it was being read");
+        }
+        addBytes(Number(stats.size));
+        return true;
+      }
+      const identity = reusable
+        ? undefined
+        : workspaceStatIdentity(hashContext?.owner ?? "gateway", stats);
+      const sha256 =
+        reusable?.sha256 ??
+        (identity !== undefined && workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs)
+          ? hashContext?.memo.get(identity)
+          : undefined);
+      if (sha256) {
+        if (!reusable && realpathSync.native(absolute) !== absolute) {
+          throw new Error("Gateway workspace file changed while it was being read");
+        }
+        addEntry(
+          reusable ?? {
+            path: relative,
+            type: "file",
+            mode: gitFileMode(Number(stats.mode & 0o777n)),
+            size: Number(stats.size),
+            sha256,
+          },
+          Number(stats.size),
+          identity,
+        );
+        if (hashContext?.metrics) {
+          hashContext.metrics.memoHitCount += 1;
+        }
+      } else if (params.unchangedProbe) {
+        await addFile(relative);
+      } else if (
+        identity !== undefined &&
+        workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs) &&
+        seenPendingIdentities.has(identity)
+      ) {
+        duplicateIdentityPaths.push(relative);
+      } else {
+        if (identity !== undefined && workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs)) {
+          seenPendingIdentities.add(identity);
+        }
+        filePaths.push(relative);
+      }
+    } else {
+      return false;
+    }
+    return true;
   };
   const addIncludedPath = async (
     relative: string,
-    includedNodes: ReadonlySet<string>,
+    includedParents: ReadonlySet<string>,
     derivedOnlyDirectories: ReadonlySet<string>,
   ): Promise<"included" | "derived-only" | "absent"> => {
-    if (isDerivedWorkspacePath(relative, await isStagedInput(relative))) {
+    if (await isExcluded(relative)) {
       return "derived-only";
     }
     checkTraversal(relative);
-    const absolute = localPath(root, relative);
-    const stats = await fs.lstat(absolute).catch((error: unknown) => {
+    const absolute = absolutePath(relative);
+    const stats = await readMetadata(absolute).catch((error: unknown) => {
       if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
         return undefined;
       }
@@ -256,159 +601,248 @@ export async function readActualWorkspaceManifestImpl(params: {
       return "absent";
     }
     if (stats.isDirectory() && !stats.isSymbolicLink()) {
-      if (params.preserveDirectories?.has(relative)) {
-        addEntry({ path: relative, type: "directory", mode: stats.mode & 0o777 });
+      if (params.btrfsSnapshot && stats.ino === 2n) {
+        throw Object.assign(new Error("Btrfs snapshot omitted a nested subvolume"), {
+          code: "WORKSPACE_SNAPSHOT_INCOMPLETE",
+        });
+      }
+      if (params.preserveDirectories?.has(relative) || includedParents.has(relative)) {
+        addEntry({ path: relative, type: "directory" });
         return "included";
       }
-      let hasDerivedEntry = false;
-      let hasIncludedEntry = false;
       for await (const entry of await fs.opendir(absolute)) {
         scanSignal.throwIfAborted();
         const child = `${relative}/${entry.name}`;
-        if (
-          isDerivedWorkspacePath(child, await isStagedInput(child)) ||
-          derivedOnlyDirectories.has(child)
-        ) {
-          hasDerivedEntry = true;
-        } else if (includedNodes.has(child)) {
-          hasIncludedEntry = true;
+        if ((await isExcluded(child)) || derivedOnlyDirectories.has(child)) {
+          return "derived-only";
         }
       }
-      if (hasIncludedEntry || !hasDerivedEntry) {
-        addEntry({ path: relative, type: "directory", mode: stats.mode & 0o777 });
-        return "included";
-      }
-      return "derived-only";
-    }
-    if (stats.isSymbolicLink()) {
-      const target = await fs.readlink(absolute);
-      if (isPortableRootContainedSymlink(root, relative, target)) {
-        addEntry(
-          { path: relative, type: "symlink", mode: 0o777, target },
-          Buffer.byteLength(target),
-        );
-        return "included";
-      }
-      return "absent";
-    }
-    if (stats.isFile()) {
-      filePaths.push(relative);
+      addEntry({ path: relative, type: "directory" });
       return "included";
     }
-    return "absent";
+    return (await addLeaf(relative, absolute, stats)) ? "included" : "absent";
   };
   const walk = async (
     relativeDirectory: string,
   ): Promise<{ hasDerivedEntry: boolean; included: boolean }> => {
-    const absoluteDirectory = relativeDirectory ? localPath(root, relativeDirectory) : root;
+    const absoluteDirectory = relativeDirectory ? absolutePath(relativeDirectory) : root;
     let hasDerivedEntry = false;
     let hasNonDerivedEntry = false;
-    for await (const directoryEntry of await fs.opendir(absoluteDirectory)) {
-      const name = directoryEntry.name;
-      const relative = relativeDirectory ? `${relativeDirectory}/${name}` : name;
-      checkTraversal(relative);
-      if (!relativeDirectory && name === ".git") {
-        continue;
-      }
-      if (isDerivedWorkspacePath(relative, await isStagedInput(relative))) {
-        hasDerivedEntry = true;
-        continue;
-      }
-      const absolute = localPath(root, relative);
-      const stats = await fs.lstat(absolute);
-      if (stats.isDirectory() && !stats.isSymbolicLink()) {
+    const batch: string[] = [];
+    const scanBatch = async () => {
+      const directories: Array<string | undefined> = [];
+      await runScans(0, batch.length, async (index) => {
+        const relative = batch[index]!;
+        if (await isExcluded(relative)) {
+          hasDerivedEntry = true;
+          return;
+        }
+        const absolute = absolutePath(relative);
+        const stats = await readMetadata(absolute);
+        if (stats.isDirectory() && !stats.isSymbolicLink()) {
+          if (params.btrfsSnapshot && stats.ino === 2n) {
+            throw Object.assign(new Error("Btrfs snapshot omitted a nested subvolume"), {
+              code: "WORKSPACE_SNAPSHOT_INCOMPLETE",
+            });
+          }
+          directories[index] = relative;
+        } else if (stats.isFile() && (await params.skipFile?.(relative))) {
+          hasDerivedEntry = true;
+        } else {
+          hasNonDerivedEntry = true;
+          await addLeaf(relative, absolute, stats);
+        }
+      });
+      for (const relative of directories) {
+        if (relative === undefined) {
+          continue;
+        }
         const child = await walk(relative);
         if (child.included || params.preserveDirectories?.has(relative)) {
-          addEntry({ path: relative, type: "directory", mode: stats.mode & 0o777 });
+          addEntry({ path: relative, type: "directory" });
           hasNonDerivedEntry = true;
         } else {
           hasDerivedEntry ||= child.hasDerivedEntry;
         }
-      } else if (stats.isSymbolicLink()) {
-        hasNonDerivedEntry = true;
-        const target = await fs.readlink(absolute);
-        if (!isPortableRootContainedSymlink(root, relative, target)) {
-          // Like other unsupported local nodes, an escaping symlink is retained
-          // as a conflict but omitted from the canonical cloud manifest.
+      }
+      batch.length = 0;
+    };
+    const directory = isMainThread
+      ? await fs.opendir(absoluteDirectory)
+      : opendirSync(absoluteDirectory);
+    try {
+      for (;;) {
+        const entry = isMainThread ? await directory.read() : directory.readSync();
+        if (!entry) {
+          break;
+        }
+        const name = entry.name;
+        const relative = relativeDirectory ? `${relativeDirectory}/${name}` : name;
+        checkTraversal(relative);
+        if (!relativeDirectory && name === ".git") {
           continue;
         }
-        addEntry(
-          {
-            path: relative,
-            type: "symlink",
-            mode: 0o777,
-            target,
-          },
-          Buffer.byteLength(target),
-        );
-      } else if (stats.isFile()) {
-        hasNonDerivedEntry = true;
-        filePaths.push(relative);
-      } else {
-        hasNonDerivedEntry = true;
-        // Special local nodes cannot be represented in a cloud manifest. They
-        // remain in place and are surfaced as conflicts when the worker changed
-        // the same path; omitting them lets that conflicted turn still finish.
-        continue;
+        batch.push(relative);
+        if (batch.length === discoveryBatchSize) {
+          await scanBatch();
+        }
       }
+    } finally {
+      if (isMainThread) {
+        await directory.close();
+      } else {
+        directory.closeSync();
+      }
+    }
+    if (batch.length) {
+      await scanBatch();
     }
     return {
       hasDerivedEntry,
-      // Preserve real empty directories, but omit a directory whose only
-      // physical contents are excluded derived paths.
       included: hasNonDerivedEntry || !hasDerivedEntry,
     };
   };
   if (params.includePaths) {
-    const includedNodes = new Set<string>();
+    const includedParents = new Set<string>();
     const derivedOnlyDirectories = new Set<string>();
-    const paths = [...params.includePaths]
-      .map((relative) => ({ relative, depth: relative.split("/").length }))
-      .toSorted(
-        (left, right) => right.depth - left.depth || left.relative.localeCompare(right.relative),
-      );
-    // Siblings are independent, but parent classification needs every deeper
-    // membership result. Join each depth before admitting the next one.
-    for (let start = 0; start < paths.length;) {
-      let end = start + 1;
-      while (end < paths.length && paths[end]!.depth === paths[start]!.depth) {
-        end++;
+    const depths: string[][] = [];
+    for (const relative of params.includePaths) {
+      let depth = 0;
+      for (
+        let index = relative.indexOf("/");
+        index !== -1;
+        index = relative.indexOf("/", index + 1)
+      ) {
+        depth++;
       }
-      await runScans(start, end, async (index) => {
-        const { relative } = paths[index]!;
-        const state = await addIncludedPath(relative, includedNodes, derivedOnlyDirectories);
+      (depths[depth] ??= []).push(relative);
+    }
+    for (let depth = depths.length - 1; depth >= 0; depth--) {
+      const paths = depths[depth];
+      if (!paths) {
+        continue;
+      }
+      await runScans(0, paths.length, async (index) => {
+        const relative = paths[index]!;
+        const state = await addIncludedPath(relative, includedParents, derivedOnlyDirectories);
         if (state === "included") {
-          includedNodes.add(relative);
+          includedParents.add(path.posix.dirname(relative));
         } else if (state === "derived-only") {
           derivedOnlyDirectories.add(relative);
         }
       });
-      start = end;
     }
   } else {
     await runScans(0, 1, async () => {
       await walk("");
     });
   }
-  // No file readers overlap metadata selection; failures stop new admission
-  // and join all opened handles before any manifest can be returned.
-  await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+  // Directory entries, links and memoized files are already counted. Each
+  // pending file can contribute at most one more entry to the final manifest.
+  params.checkDiscoveredCount?.(entryCount + filePaths.length + duplicateIdentityPaths.length);
+  const scanMemo = hashContext?.memo ?? new Map<string, string>();
+  await withWorkspaceHashMemo(scanMemo, async () => {
+    if (
+      !params.disableParallelHash &&
+      process.platform !== "win32" &&
+      filePaths.length >= PARALLEL_HASH_MIN_FILES &&
+      os.availableParallelism() >= 2
+    ) {
+      const shards = await hashWorkspaceFilesInParallel({
+        root,
+        rootPrefix,
+        filePaths,
+        owner: hashContext?.owner ?? "gateway",
+        initialTotalBytes: totalBytes,
+        signal: scanSignal,
+      });
+      scanSignal.throwIfAborted();
+      if (shards === undefined) {
+        await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+      } else {
+        for (const shard of shards) {
+          for (const item of shard) {
+            if (item.kind === "byteLimit") {
+              throw new WorkspaceInventoryByteLimitError();
+            }
+            if (item.reusable) {
+              scanMemo.set(item.identity, item.sha256);
+            }
+            if (item.memoHit) {
+              if (hashContext?.metrics) {
+                hashContext.metrics.memoHitCount += 1;
+              }
+            } else {
+              recordContentHash(hashContext?.metrics, item.size);
+            }
+            addEntry(
+              {
+                path: item.path,
+                type: "file",
+                mode: item.mode,
+                size: item.size,
+                sha256: item.sha256,
+              },
+              item.size,
+              item.identity,
+              item.reusable,
+            );
+          }
+        }
+      }
+    } else {
+      await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+    }
+    if (duplicateIdentityPaths.length > 0) {
+      await runScans(0, duplicateIdentityPaths.length, (index) =>
+        addFile(duplicateIdentityPaths[index]!),
+      );
+    }
+  });
   scanSignal.throwIfAborted();
-  const directories = rawEntries
-    .filter((entry) => entry.type === "directory")
-    .toSorted((left, right) => left.path.localeCompare(right.path));
+}
+
+export async function readActualWorkspaceManifestImpl(
+  params: ActualWorkspaceManifestOptions & {
+    checkFileDigest?: (path: string, sha256: string) => void;
+  },
+  reuseFile?: Parameters<typeof scanActualWorkspaceManifest>[0]["reuseFile"],
+  observeFile?: (path: string, identity: string, reusable?: boolean) => void,
+): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string; rawManifest: string }> {
+  const entries: WorkerWorkspaceManifestEntry[] = [];
+  const directories: string[] = [];
+  await scanActualWorkspaceManifest({
+    ...params,
+    disableParallelHash: Boolean(params.checkFileDigest),
+    reuseFile,
+    onEntry(entry, identity, reusable) {
+      if (entry.type === "directory") {
+        directories.push(entry.path);
+      } else {
+        if (entry.type === "file") {
+          params.checkFileDigest?.(entry.path, entry.sha256);
+        }
+        entries.push(entry);
+      }
+      if (identity !== undefined) {
+        observeFile?.(entry.path, identity, reusable);
+      }
+    },
+  });
   const manifest: WorkerWorkspaceManifest = {
     version: 1,
     baseCommit: params.baseCommit,
-    entries: rawEntries
-      .filter((entry): entry is WorkerWorkspaceManifestEntry => entry.type !== "directory")
-      .toSorted((left, right) => left.path.localeCompare(right.path)),
-    directories: directories.map((entry) => entry.path),
+    ...(params.buildCacheInputs !== undefined
+      ? { buildCacheInputs: [...buildCacheInputPaths(params.buildCacheInputs)] }
+      : {}),
+    entries: entries.toSorted((left, right) => left.path.localeCompare(right.path)),
+    directories: directories.toSorted((left, right) => left.localeCompare(right)),
   };
   const raw = serializeWorkerWorkspaceManifest(manifest);
   const manifestRef = `sha256:${createHash("sha256").update(raw).digest("hex")}`;
   return {
     manifestRef,
     manifest,
+    rawManifest: raw,
   };
 }

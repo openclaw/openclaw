@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type {
   WorkerDesktopEndpoint,
@@ -11,30 +15,36 @@ import type {
   WorkerSshEndpoint,
 } from "../../plugins/types.js";
 import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
   type OpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
-import type { WorkerConnectionIdentity } from "./connection-identity.js";
+import type { WorkerConnectionIdentity, WorkerInferenceExecutor } from "./connection-identity.js";
+import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import { hashWorkerCredential } from "./credential.js";
 import { createWorkerInferenceStore } from "./inference-store.js";
+import * as inferenceManager from "./inference.js";
 import { createWorkerEnvironmentService, type WorkerEnvironmentService } from "./service.js";
 import {
   createWorkerEnvironmentStore,
+  type WorkerEnvironmentRecord,
   type WorkerEnvironmentStore,
   type WorkerEnvironmentTransitionPatch,
 } from "./store.js";
 
-export function waitForFast<T>(
-  callback: () => T | Promise<T>,
-  options: { timeout?: number; interval?: number } = {},
-) {
-  return vi.waitFor(callback, { interval: 1, ...options });
-}
+export { waitForFast } from "../../../test/helpers/vitest-wait.js";
 
 const HOST_KEY = [["ssh", "ed25519"].join("-"), "AAAA"].join(" ");
-export type WorkerEnvironmentServiceOptions = Parameters<typeof createWorkerEnvironmentService>[0];
+export type WorkerEnvironmentServiceOptions = Parameters<
+  typeof createWorkerEnvironmentService
+>[0] & {
+  executeInference: WorkerInferenceExecutor;
+};
 export type WorkerEnvironmentServiceError = Error & { code: string };
 export const SSH_ENDPOINT: WorkerSshEndpoint = {
   host: "worker.example.test",
@@ -57,6 +67,11 @@ export const DESKTOP: WorkerDesktopEndpoint = {
   ],
 };
 export const BUNDLE_HASH = "a".repeat(64);
+export const BOOTSTRAP_RECEIPT = {
+  bundleHash: BUNDLE_HASH,
+  openclawVersion: "2026.7.2",
+  protocolFeatures: [],
+};
 export const NODE_BOOTSTRAP: WorkerNodeEnrollment["nodeBootstrap"] = {
   url: `https://gateway.example.test/__openclaw__/worker-bootstrap/artifacts/${"b".repeat(64)}`,
   token: "t".repeat(43),
@@ -66,36 +81,22 @@ export const NODE_BOOTSTRAP: WorkerNodeEnrollment["nodeBootstrap"] = {
   enabledPluginIds: ["runtime-plugin"],
 };
 export const BUNDLE_ARTIFACT: Extract<WorkerInstallationArtifact, { install: "bundle" }> = {
-  install: "bundle",
-  bundleHash: BUNDLE_HASH,
-  openclawVersion: "2026.7.2",
+  ...BOOTSTRAP_RECEIPT,
   protocolFeatures: [],
+  install: "bundle",
   tarballBytes: 1,
   tarballSha256: "b".repeat(64),
   tarballPath: "/gateway/cache/worker-bundle.tgz",
 };
 export const NPM_ARTIFACT: WorkerInstallationArtifact = {
+  ...BOOTSTRAP_RECEIPT,
+  protocolFeatures: [],
   install: "npm",
-  bundleHash: BUNDLE_HASH,
-  openclawVersion: "2026.7.2",
   packageIntegrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
-  protocolFeatures: [],
   packageSpec: "openclaw@2026.7.2",
-};
-export const BOOTSTRAP_RECEIPT = {
-  bundleHash: BUNDLE_HASH,
-  openclawVersion: "2026.7.2",
-  protocolFeatures: [],
 };
 export const CREDENTIAL = ["worker", "credential", "fixture"].join("-");
 const LIVE_EVENT_ACK = { ok: true as const, result: { ackedSeq: 1 } };
-export const LIVE_EVENT = {
-  runEpoch: 1,
-  lastAckedSeq: 0,
-  seq: 1,
-  runId: "run-1",
-  event: { kind: "assistant" as const, payload: { text: "hi", delta: "hi" } },
-};
 
 export type WorkerLifecycleLease = Parameters<WorkerProvider["inspect"]>[0];
 type TranscriptRequest = Parameters<WorkerEnvironmentService["commitTranscript"]>[1];
@@ -111,35 +112,41 @@ export const testState = {} as {
   config: OpenClawConfig;
   nowMs: number;
   providersEnabled: boolean;
+  releaseTurnOwners: Array<() => void | Promise<void>>;
   prepareInstallation: WorkerEnvironmentServiceOptions["prepareInstallation"];
   bootstrapWorker: WorkerEnvironmentServiceOptions["bootstrapWorker"];
 };
 
-export function setupWorkerEnvironmentServiceSuite() {
+async function openWorkerEnvironmentStore() {
+  testState.stateDb = openOpenClawStateDatabase({
+    env: { OPENCLAW_STATE_DIR: testState.root },
+  });
+  testState.store = await createWorkerEnvironmentStore({
+    database: testState.stateDb,
+    now: () => testState.nowMs,
+  });
+}
+
+export function setupWorkerEnvironmentServiceSuite(
+  configureConfig?: (config: OpenClawConfig, root: string) => void,
+) {
   beforeEach(async () => {
+    testState.releaseTurnOwners = [];
     testState.root = await fs.mkdtemp(
       path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-service-"),
     );
-    testState.stateDb = openOpenClawStateDatabase({
-      env: { OPENCLAW_STATE_DIR: testState.root },
-    });
     testState.nowMs = 1_000;
     testState.providersEnabled = true;
-    testState.store = createWorkerEnvironmentStore({
-      database: testState.stateDb,
-      now: () => testState.nowMs,
-    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", testState.root);
+    await openWorkerEnvironmentStore();
     testState.config = {
       cloudWorkers: {
         desktop: true,
-        profiles: {
-          development: {
-            provider: "fake",
-            settings: { region: "test" },
-          },
-        },
+        profiles: { development: { provider: "fake", settings: { region: "test" } } },
       },
     };
+    configureConfig?.(testState.config, testState.root);
+    setRuntimeConfigSnapshot(testState.config);
     testState.prepareInstallation = vi.fn(async (install) =>
       install === "bundle" ? BUNDLE_ARTIFACT : NPM_ARTIFACT,
     );
@@ -151,11 +158,23 @@ export function setupWorkerEnvironmentServiceSuite() {
   });
 
   afterEach(async () => {
-    // Shutdown may schedule cleanup after a test leaves fake timers installed.
     vi.useRealTimers();
-    await testState.service?.stop();
+    try {
+      await testState.service?.stop();
+    } finally {
+      for (const release of testState.releaseTurnOwners) {
+        await release();
+      }
+      clearRuntimeConfigSnapshot();
+    }
+    await cleanupSessionStateForTest({ stateDir: testState.root });
     closeOpenClawStateDatabaseForTest();
     await fs.rm(testState.root, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
   });
 }
 
@@ -169,54 +188,22 @@ export function getDevelopmentProfile() {
 export async function reopenWorkerEnvironmentStore() {
   await testState.service?.stop();
   testState.service = undefined;
+  await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
   closeOpenClawStateDatabaseForTest();
-  testState.stateDb = openOpenClawStateDatabase({
-    env: { OPENCLAW_STATE_DIR: testState.root },
-  });
-  testState.store = createWorkerEnvironmentStore({
-    database: testState.stateDb,
-    now: () => testState.nowMs,
-  });
+  await openWorkerEnvironmentStore();
 }
 
 export function createService(
   provider: WorkerProvider,
-  serviceOptions: Partial<
-    Pick<
-      WorkerEnvironmentServiceOptions,
-      | "applyTranscriptCommit"
-      | "bootstrapCallTimeoutMs"
-      | "executeInference"
-      | "executeSessionTool"
-      | "executeComputer"
-      | "providerCallTimeoutMs"
-      | "projectNamespace"
-      | "resolveSshIdentity"
-      | "ensureNodeWorkerBundle"
-      | "registerPreparedWorkspace"
-      | "prepareNodeBootstrap"
-      | "prepareNodeArtifacts"
-      | "prepareNodeRuntime"
-      | "closeNodeRuntime"
-      | "prepareNodeEnrollment"
-      | "closeNodeEnrollment"
-      | "retireNodeEnrollment"
-      | "stopNodeEnrollmentWaits"
-      | "tunnelManager"
-      | "generateWorkerCredential"
-      | "liveEvents"
-      | "maintainProviders"
-      | "logger"
-      | "now"
-      | "nodeTunnelManager"
-      | "nodeDesktopCarrier"
-      | "nodePortalCarrier"
-      | "placementStore"
-      | "workerCredentialTtlMs"
-    >
-  > = {},
+  serviceOptions: Partial<WorkerEnvironmentServiceOptions> = {},
 ) {
+  const { executeInference, ...options } = serviceOptions;
+  vi.spyOn(inferenceManager, "executeWorkerInference").mockImplementation(
+    executeInference ??
+      (async () => ({ type: "error", reason: "cancelled", message: "Inference cancelled" })),
+  );
   testState.service = createWorkerEnvironmentService({
+    scheduler: createTestGatewayScheduler(),
     store: testState.store,
     getConfig: () => testState.config,
     resolveProvider: (providerId) =>
@@ -228,18 +215,13 @@ export function createService(
     bootstrapWorker: testState.bootstrapWorker,
     resolveSshIdentity: async () => ({ kind: "path", path: "/keys/worker" }),
     generateWorkerCredential: () => CREDENTIAL,
-    executeInference: async () => ({
-      type: "error",
-      reason: "cancelled",
-      message: "Inference cancelled",
-    }),
     inferenceStore: createWorkerInferenceStore({
-      database: testState.stateDb,
+      path: testState.stateDb.path,
       now: () => testState.nowMs,
     }),
     now: () => testState.nowMs,
     reconcileIntervalMs: 25,
-    ...serviceOptions,
+    ...options,
   });
   return testState.service;
 }
@@ -258,113 +240,94 @@ export function createProvider(overrides: Partial<WorkerProvider> = {}): WorkerP
 
 export function createLiveEvents(overrides: Record<string, unknown> = {}) {
   return {
-    apply: vi.fn(() => LIVE_EVENT_ACK),
-    bindSession: vi.fn(() => true),
+    apply: vi.fn(async () => LIVE_EVENT_ACK),
     clear: vi.fn(),
     clearEnvironment: vi.fn(),
     rotateCredential: vi.fn(() => true),
-    start: vi.fn(),
     ...overrides,
   };
 }
 
-export function seedBootstrapping(
+export async function seedBootstrapping(
   environmentId: string,
   install?: WorkerInstallationArtifact["install"],
   sharedHost = false,
 ) {
-  const intent = testState.store.createIntent({
-    environmentId,
-    providerId: "fake",
-    profileId: "development",
-    profileSnapshot: { ...(install ? { install } : {}), settings: { region: "test" } },
-    provisionOperationId: `provision:${environmentId}`,
+  const provisioning = await seedProvisioning(environmentId, {
+    ...(install ? { install } : {}),
+    settings: { region: "test" },
   });
-  const provisioning = testState.store.transition({
-    environmentId,
-    from: intent.state,
-    to: "provisioning",
-  });
-  return testState.store.transition({
-    environmentId,
-    from: provisioning.state,
-    to: "bootstrapping",
-    patch: { leaseId: `lease:${environmentId}`, sshEndpoint: SSH_ENDPOINT, sharedHost },
+  return advance(provisioning, "bootstrapping", {
+    leaseId: `lease:${environmentId}`,
+    sshEndpoint: SSH_ENDPOINT,
+    sharedHost,
   });
 }
 
-export function seedReady(
+function advance(
+  record: Pick<WorkerEnvironmentRecord, "environmentId" | "state">,
+  to: Parameters<WorkerEnvironmentStore["transition"]>[0]["to"],
+  patch?: WorkerEnvironmentTransitionPatch,
+) {
+  return testState.store.transition({
+    environmentId: record.environmentId,
+    from: record.state,
+    to,
+    patch,
+  });
+}
+
+async function seedProvisioning(
+  environmentId: string,
+  profileSnapshot: Parameters<WorkerEnvironmentStore["createIntent"]>[0]["profileSnapshot"],
+) {
+  const intent = await testState.store.createIntent({
+    environmentId,
+    providerId: "fake",
+    profileId: "development",
+    profileSnapshot,
+    provisionOperationId: `provision:${environmentId}`,
+  });
+  return advance(intent, "provisioning");
+}
+
+export async function seedReady(
   environmentId: string,
   install?: WorkerInstallationArtifact["install"],
   sharedHost = false,
 ) {
-  const bootstrapping = seedBootstrapping(environmentId, install, sharedHost);
-  return testState.store.transition({
-    environmentId,
-    from: bootstrapping.state,
-    to: "ready",
-    patch: readyPatch(environmentId),
-  });
+  const bootstrapping = await seedBootstrapping(environmentId, install, sharedHost);
+  return advance(bootstrapping, "ready", readyPatch(environmentId));
 }
 
-export function seedReadyDesktop(environmentId: string, desktop: WorkerDesktopEndpoint = DESKTOP) {
-  const intent = testState.store.createIntent({
-    environmentId,
-    providerId: "fake",
-    profileId: "development",
-    profileSnapshot: { settings: { region: "test", desktop: true } },
-    provisionOperationId: `provision:${environmentId}`,
-  });
-  const provisioning = testState.store.transition({
-    environmentId,
-    from: intent.state,
-    to: "provisioning",
-  });
-  const bootstrapping = testState.store.transition({
-    environmentId,
-    from: provisioning.state,
-    to: "bootstrapping",
-    patch: {
-      leaseId: `lease:${environmentId}`,
-      sshEndpoint: SSH_ENDPOINT,
-      desktop,
-    },
-  });
-  return testState.store.transition({
-    environmentId,
-    from: bootstrapping.state,
-    to: "ready",
-    patch: readyPatch(environmentId),
-  });
-}
-
-export function seedReadyNodeDesktop(
+export async function seedReadyDesktop(
   environmentId: string,
   desktop: WorkerDesktopEndpoint = DESKTOP,
 ) {
-  const intent = testState.store.createIntent({
-    environmentId,
-    providerId: "fake",
-    profileId: "development",
-    profileSnapshot: { settings: { region: "test", desktop: true } },
-    provisionOperationId: `provision:${environmentId}`,
+  const provisioning = await seedProvisioning(environmentId, {
+    settings: { region: "test", desktop: true },
   });
-  const provisioning = testState.store.transition({
-    environmentId,
-    from: intent.state,
-    to: "provisioning",
+  const bootstrapping = await advance(provisioning, "bootstrapping", {
+    leaseId: `lease:${environmentId}`,
+    sshEndpoint: SSH_ENDPOINT,
+    desktop,
   });
-  return testState.store.transition({
-    environmentId,
-    from: provisioning.state,
-    to: "ready",
-    patch: {
-      leaseId: `lease:${environmentId}`,
-      nodeDeviceId: `node:${environmentId}`,
-      sshEndpoint: null,
-      desktop,
-      ...readyPatch(environmentId),
-    },
+  return advance(bootstrapping, "ready", readyPatch(environmentId));
+}
+
+export async function seedReadyNodeDesktop(
+  environmentId: string,
+  desktop: WorkerDesktopEndpoint = DESKTOP,
+) {
+  const provisioning = await seedProvisioning(environmentId, {
+    settings: { region: "test", desktop: true },
+  });
+  return advance(provisioning, "ready", {
+    leaseId: `lease:${environmentId}`,
+    nodeDeviceId: `node:${environmentId}`,
+    sshEndpoint: null,
+    desktop,
+    ...readyPatch(environmentId),
   });
 }
 
@@ -407,39 +370,30 @@ export function admissionFor(environmentId: string) {
   };
 }
 
-export function seedAttachedIdentity(
+export async function seedAttachedIdentity(
   environmentId: string,
   sessionId: string,
-): WorkerConnectionIdentity {
-  const ready = seedReady(environmentId);
-  const attached = testState.store.transition({
-    environmentId,
-    from: ready.state,
-    to: "attached",
-    patch: attachedPatch(environmentId, sessionId),
-  });
+): Promise<WorkerConnectionIdentity> {
+  const ready = await seedReady(environmentId);
+  const attached = await advance(ready, "attached", attachedPatch(environmentId, sessionId));
   const credential = testState.store.getCredential(environmentId);
   if (!credential || !attached.bootstrapReceipt) {
     throw new Error("attached worker fixture is incomplete");
   }
-  return {
-    environmentId,
+  const turnClaim: NonNullable<WorkerConnectionIdentity["turnClaim"]> = {
+    sessionId,
+    claimId: "claim-run-1",
+    runId: "run-1",
+    placementGeneration: 1,
+    owner: { kind: "worker", environmentId, ownerEpoch: attached.ownerEpoch },
+  };
+  return createWorkerConnectionIdentity(turnClaim, {
     credentialHash: credential.credentialHash,
     bundleHash: credential.bundleHash,
-    sessionId,
-    runId: "run-1",
-    turnClaim: {
-      sessionId,
-      claimId: "claim-run-1",
-      runId: "run-1",
-      placementGeneration: 1,
-      owner: { kind: "worker", environmentId, ownerEpoch: attached.ownerEpoch },
-    },
-    ownerEpoch: attached.ownerEpoch,
     rpcSetVersion: credential.rpcSetVersion,
     protocolFeatures: [...attached.bootstrapReceipt.protocolFeatures],
     credentialExpiresAtMs: credential.expiresAtMs,
-  };
+  });
 }
 
 export function inferenceRequest(
@@ -465,13 +419,7 @@ export function transcriptRequest(
     runEpoch: identity.ownerEpoch,
     seq: 1,
     baseLeafId: null,
-    messages: [
-      {
-        role: "user",
-        content: [{ type: "text", text }],
-        timestamp: 1,
-      },
-    ],
+    messages: [{ role: "user", content: [{ type: "text", text }], timestamp: 1 }],
     ...overrides,
   };
 }
@@ -505,52 +453,4 @@ export function terminalEvent(identity: WorkerConnectionIdentity, overrides: Liv
     { kind: "lifecycle", payload: { phase: "end", endedAt: 2 } },
     overrides,
   );
-}
-
-export function successfulTranscriptCommit(entryId: string, beforeCommit?: () => Promise<unknown>) {
-  return vi.fn(async () => {
-    await beforeCommit?.();
-    return { ok: true as const, result: { entryIds: [entryId], newLeafId: entryId } };
-  });
-}
-
-export function sequencedLiveEvents(ackedSeq = (seq: number) => seq) {
-  const apply = vi.fn(({ request }: { request: LiveEventRequest }) => ({
-    ok: true as const,
-    result: { ackedSeq: ackedSeq(request.seq) },
-  }));
-  return { apply, liveEvents: createLiveEvents({ apply }) };
-}
-
-export function placementHarness(
-  environmentId: string,
-  sessionId: string,
-  serviceOptions: Parameters<typeof createService>[1] = {},
-) {
-  const identity = seedAttachedIdentity(environmentId, sessionId);
-  const claim = identity.turnClaim!;
-  const credentialHash = hashWorkerCredential(
-    [CREDENTIAL, environmentId, sessionId].join("-"),
-    claim,
-  );
-  testState.stateDb.db
-    .prepare(
-      "UPDATE worker_environment_credentials SET credential_hash = ? WHERE environment_id = ?",
-    )
-    .run(credentialHash, environmentId);
-  identity.credentialHash = credentialHash;
-  const placementStore = {
-    assertWorkerRuntimeRefresh: vi.fn(() => {
-      throw new Error("Cannot refresh a worker runtime while its turn is active");
-    }),
-    readWorkerTurnClaim: vi.fn(() => claim),
-    readWorkerTurnLiveAckCursor: vi.fn(() => 0),
-    validateWorkerTurn: vi.fn(() => true),
-    isWorkerTurnToolAuthorized: vi.fn(() => true),
-    updateAckCursors: vi.fn(),
-    prepareWorkspaceResultOwnerRevocation: vi.fn(),
-    registerTurnClaimClosedHandler: vi.fn(() => () => {}),
-  };
-  const workerService = createService(createProvider(), { ...serviceOptions, placementStore });
-  return { identity, placementStore, workerService };
 }

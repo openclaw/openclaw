@@ -1,4 +1,3 @@
-// Owns block-streaming policy and buffered delivery state for reply runs.
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { resolveChannelStreamingBlockCoalesce } from "../../channels/streaming.js";
 import type { BlockStreamingCoalesceConfig } from "../../config/types.js";
@@ -30,49 +29,11 @@ function resolveProviderChunkContext(
   return { providerKey, providerId, textLimit };
 }
 
-type ProviderBlockStreamingConfig = {
-  streaming?: unknown;
-  accounts?: Record<string, { streaming?: unknown }>;
-};
-
-function resolveScopedBlockStreamingCoalesce(
-  config: ProviderBlockStreamingConfig | undefined,
-): BlockStreamingCoalesceConfig | undefined {
-  return config ? resolveChannelStreamingBlockCoalesce(config) : undefined;
-}
-
-function resolveProviderBlockStreamingCoalesce(params: {
-  cfg: OpenClawConfig | undefined;
-  providerKey?: TextChunkProvider;
-  accountId?: string | null;
-}): BlockStreamingCoalesceConfig | undefined {
-  const { cfg, providerKey, accountId } = params;
-  if (!cfg || !providerKey) {
-    return undefined;
-  }
-  const channelsConfig = cfg.channels as Record<string, unknown> | undefined;
-  const providerCfg = channelsConfig?.[providerKey];
-  if (!providerCfg || typeof providerCfg !== "object") {
-    return undefined;
-  }
-  const normalizedAccountId = normalizeAccountId(accountId);
-  const typed = providerCfg as ProviderBlockStreamingConfig;
-  const accountCfg = resolveChannelAccountEntry(typed.accounts, normalizedAccountId, providerKey);
-  const channelCoalesce = resolveScopedBlockStreamingCoalesce(typed);
-  const accountCoalesce = resolveScopedBlockStreamingCoalesce(accountCfg);
-  if (channelCoalesce || accountCoalesce) {
-    return { ...channelCoalesce, ...accountCoalesce };
-  }
-  return undefined;
-}
-
 export type BlockStreamingCoalescing = {
   minChars: number;
   maxChars: number;
   idleMs: number;
   joiner: string;
-  /** Internal escape hatch for transports that truly need per-enqueue flushing. */
-  flushOnEnqueue?: boolean;
 };
 
 type BlockStreamingChunking = {
@@ -91,13 +52,7 @@ function clampPositiveInteger(
     return fallback;
   }
   const rounded = Math.round(value);
-  if (rounded < bounds.min) {
-    return bounds.min;
-  }
-  if (rounded > bounds.max) {
-    return bounds.max;
-  }
-  return rounded;
+  return rounded < bounds.min ? bounds.min : Math.min(rounded, bounds.max);
 }
 
 export function resolveEffectiveBlockStreamingConfig(params: {
@@ -105,122 +60,59 @@ export function resolveEffectiveBlockStreamingConfig(params: {
   provider?: string;
   accountId?: string | null;
   chunking?: BlockStreamingChunking;
-  /** Optional upper bound for chunking/coalescing max chars. */
   maxChunkChars?: number;
-  /** Optional coalescer idle flush override in milliseconds. */
   coalesceIdleMs?: number;
-}): {
-  chunking: BlockStreamingChunking;
-  coalescing: BlockStreamingCoalescing;
-} {
-  const { textLimit } = resolveProviderChunkContext(params.cfg, params.provider, params.accountId);
+}) {
+  const providerContext = resolveProviderChunkContext(
+    params.cfg,
+    params.provider,
+    params.accountId,
+  );
   const chunkingDefaults =
     params.chunking ?? resolveBlockStreamingChunking(params.cfg, params.provider, params.accountId);
   const chunkingMax = clampPositiveInteger(params.maxChunkChars, chunkingDefaults.maxChars, {
     min: 1,
-    max: Math.max(1, textLimit),
+    max: Math.max(1, providerContext.textLimit),
   });
   const chunking: BlockStreamingChunking = {
     ...chunkingDefaults,
     minChars: Math.min(chunkingDefaults.minChars, chunkingMax),
     maxChars: chunkingMax,
   };
-  const coalescingDefaults = resolveBlockStreamingCoalescing(
-    params.cfg,
-    params.provider,
-    params.accountId,
-    chunking,
-  );
-  const coalescingMax = Math.max(
-    1,
-    Math.min(coalescingDefaults?.maxChars ?? chunking.maxChars, chunking.maxChars),
-  );
-  const coalescingMin = Math.min(coalescingDefaults?.minChars ?? chunking.minChars, coalescingMax);
-  const coalescingIdleMs = clampPositiveInteger(
-    params.coalesceIdleMs,
-    coalescingDefaults?.idleMs ?? DEFAULT_BLOCK_STREAM_COALESCE_IDLE_MS,
-    { min: 0, max: 5_000 },
-  );
-  const coalescing: BlockStreamingCoalescing = {
-    minChars: coalescingMin,
-    maxChars: coalescingMax,
-    idleMs: coalescingIdleMs,
-    joiner:
-      coalescingDefaults?.joiner ??
-      (chunking.breakPreference === "sentence"
-        ? " "
-        : chunking.breakPreference === "newline"
-          ? "\n"
-          : "\n\n"),
-    ...(coalescingDefaults?.flushOnEnqueue === true ? { flushOnEnqueue: true } : {}),
-  };
-
-  return { chunking, coalescing };
-}
-
-export function resolveBlockStreamingChunking(
-  cfg: OpenClawConfig | undefined,
-  provider?: string,
-  accountId?: string | null,
-): BlockStreamingChunking {
-  const { providerKey, textLimit } = resolveProviderChunkContext(cfg, provider, accountId);
-  const chunkCfg = cfg?.agents?.defaults?.blockStreamingChunk;
-
-  // When chunkMode="newline", outbound delivery prefers paragraph boundaries.
-  // Keep the chunker paragraph-aware during streaming, but still let minChars
-  // control when a buffered paragraph is ready to flush.
-  const chunkMode = resolveChunkMode(cfg, providerKey, accountId);
-
-  const maxRequested = Math.max(1, Math.floor(chunkCfg?.maxChars ?? DEFAULT_BLOCK_STREAM_MAX));
-  const maxChars = Math.max(1, Math.min(maxRequested, textLimit));
-  const minFallback = DEFAULT_BLOCK_STREAM_MIN;
-  const minRequested = Math.max(1, Math.floor(chunkCfg?.minChars ?? minFallback));
-  const minChars = Math.min(minRequested, maxChars);
-  const breakPreference =
-    chunkCfg?.breakPreference === "newline" || chunkCfg?.breakPreference === "sentence"
-      ? chunkCfg.breakPreference
-      : "paragraph";
-  return {
-    minChars,
-    maxChars,
-    breakPreference,
-    flushOnParagraph: chunkMode === "newline",
-  };
-}
-
-function resolveBlockStreamingCoalescing(
-  cfg: OpenClawConfig | undefined,
-  provider?: string,
-  accountId?: string | null,
-  chunking?: {
-    minChars: number;
-    maxChars: number;
-    breakPreference: "paragraph" | "newline" | "sentence";
-  },
-): BlockStreamingCoalescing | undefined {
-  const { providerKey, providerId, textLimit } = resolveProviderChunkContext(
-    cfg,
-    provider,
-    accountId,
-  );
-
+  const cfg = params.cfg;
+  const accountId = params.accountId;
+  const { providerKey, providerId, textLimit } = providerContext;
   const providerDefaults = providerId
     ? getChannelPlugin(providerId)?.streaming?.blockStreamingCoalesceDefaults
     : undefined;
-  const providerCfg = resolveProviderBlockStreamingCoalesce({
-    cfg,
-    providerKey,
-    accountId,
-  });
+  let providerCfg: BlockStreamingCoalesceConfig | undefined;
+  if (cfg && providerKey) {
+    const channelsConfig = cfg.channels as Record<string, unknown> | undefined;
+    const channelCfg = channelsConfig?.[providerKey];
+    if (channelCfg && typeof channelCfg === "object") {
+      const normalizedAccountId = normalizeAccountId(accountId);
+      const typed = channelCfg as {
+        streaming?: unknown;
+        accounts?: Record<string, { streaming?: unknown }>;
+      };
+      const accountCfg = resolveChannelAccountEntry(
+        typed.accounts,
+        normalizedAccountId,
+        providerKey,
+      );
+      const channelCoalesce = resolveChannelStreamingBlockCoalesce(typed);
+      const accountCoalesce = accountCfg
+        ? resolveChannelStreamingBlockCoalesce(accountCfg)
+        : undefined;
+      if (channelCoalesce || accountCoalesce) {
+        providerCfg = { ...channelCoalesce, ...accountCoalesce };
+      }
+    }
+  }
   const coalesceCfg = providerCfg ?? cfg?.agents?.defaults?.blockStreamingCoalesce;
   const minRequested = Math.max(
     1,
-    Math.floor(
-      coalesceCfg?.minChars ??
-        providerDefaults?.minChars ??
-        chunking?.minChars ??
-        DEFAULT_BLOCK_STREAM_MIN,
-    ),
+    Math.floor(coalesceCfg?.minChars ?? providerDefaults?.minChars ?? chunking.minChars),
   );
   const maxRequested = Math.max(1, Math.floor(coalesceCfg?.maxChars ?? textLimit));
   const maxChars = Math.max(1, Math.min(maxRequested, textLimit));
@@ -231,12 +123,45 @@ function resolveBlockStreamingCoalescing(
       coalesceCfg?.idleMs ?? providerDefaults?.idleMs ?? DEFAULT_BLOCK_STREAM_COALESCE_IDLE_MS,
     ),
   );
-  const preference = chunking?.breakPreference ?? "paragraph";
+  const preference = chunking.breakPreference;
   const joiner = preference === "sentence" ? " " : preference === "newline" ? "\n" : "\n\n";
+  const coalescingMax = Math.max(1, Math.min(maxChars, chunking.maxChars));
+  return {
+    chunking,
+    coalescing: {
+      minChars: Math.min(minChars, coalescingMax),
+      maxChars: coalescingMax,
+      idleMs: clampPositiveInteger(params.coalesceIdleMs, idleMs, {
+        min: 0,
+        max: 5_000,
+      }),
+      joiner,
+    },
+  };
+}
+
+export function resolveBlockStreamingChunking(
+  cfg: OpenClawConfig | undefined,
+  provider?: string,
+  accountId?: string | null,
+): BlockStreamingChunking {
+  const { providerKey, textLimit } = resolveProviderChunkContext(cfg, provider, accountId);
+  const chunkCfg = cfg?.agents?.defaults?.blockStreamingChunk;
+
+  const chunkMode = resolveChunkMode(cfg, providerKey, accountId);
+
+  const maxRequested = Math.max(1, Math.floor(chunkCfg?.maxChars ?? DEFAULT_BLOCK_STREAM_MAX));
+  const maxChars = Math.max(1, Math.min(maxRequested, textLimit));
+  const minRequested = Math.max(1, Math.floor(chunkCfg?.minChars ?? DEFAULT_BLOCK_STREAM_MIN));
+  const minChars = Math.min(minRequested, maxChars);
+  const breakPreference =
+    chunkCfg?.breakPreference === "newline" || chunkCfg?.breakPreference === "sentence"
+      ? chunkCfg.breakPreference
+      : "paragraph";
   return {
     minChars,
     maxChars,
-    idleMs,
-    joiner,
+    breakPreference,
+    flushOnParagraph: chunkMode === "newline",
   };
 }

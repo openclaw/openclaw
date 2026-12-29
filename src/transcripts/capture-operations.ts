@@ -1,28 +1,19 @@
-import path from "node:path";
+import { activeSessions, revokeTranscriptStartRetries } from "./capture-startup.js";
 import { persistTranscriptSummary } from "./capture-summary.js";
 import {
-  activeSessions,
   finalizeTranscriptCapture,
   isTranscriptSelectionCurrent,
   isTranscriptSelectionOwned,
   isTranscriptSessionStarting,
-  revokeTranscriptStartRetries,
   stopTranscriptProviderCapture,
   type TranscriptCaptureSelection,
   type TranscriptsRuntimeContext,
 } from "./capture.js";
 import { resolveTranscriptsConfig } from "./config.js";
-import type { TranscriptSessionDescriptor } from "./provider-types.js";
-import { TranscriptsStore, TranscriptsSummaryChangedError } from "./store.js";
+import { TranscriptsSummaryChangedError } from "./store-errors.js";
+import type { TranscriptsStore } from "./store.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
-export function createTranscriptsStore(ctx: TranscriptsRuntimeContext): TranscriptsStore {
-  return new TranscriptsStore(path.join(ctx.stateDir, "transcripts"), {
-    env: { ...process.env, OPENCLAW_STATE_DIR: ctx.stateDir },
-  });
-}
-
-// Tool stop/import/summarize actions explicitly materialize artifacts, but a
-// divergent export must not turn a successful canonical summary write into failure.
 export async function exportTranscriptSummary(
   store: TranscriptsStore,
   session: TranscriptSessionDescriptor,
@@ -50,7 +41,6 @@ export async function stopTranscriptCapture(params: {
     sessionId,
     selector,
   });
-  // Authorization may await native policy while the provider retires this owner.
   const current = await isTranscriptSelectionCurrent(selection, params.store);
   params.ctx.assertCallerActive?.();
   if (!current || !isTranscriptSelectionOwned(selection)) {
@@ -62,7 +52,7 @@ export async function stopTranscriptCapture(params: {
   if (selectedActive?.stopping) {
     return skip("stopping");
   }
-  revokeTranscriptStartRetries(params.ctx, session);
+  revokeTranscriptStartRetries(params.ctx.stateDir, session);
   if (selectedActive) {
     selectedActive.stopping = true;
   }
@@ -114,6 +104,7 @@ export async function stopTranscriptCapture(params: {
       persisted = await persistTranscriptSummary({
         config: resolveTranscriptsConfig(params.ctx.config?.transcripts),
         cfg: params.ctx.config,
+        stateDir: params.ctx.stateDir,
         store: params.store,
         session: stoppedSession,
         expectedInputRevision: session.stoppedAt ? selection.historicalRevision : undefined,

@@ -1,9 +1,11 @@
 import type { PairingChannel } from "../../pairing/pairing-store.types.js";
+import type { ResolveChannelMessageIngressParams } from "./runtime-types.js";
 
-/**
- * Read pairing-store allowlist entries when a direct-message policy permits
- * store fallback.
- */
+async function readDefaultStore(provider: PairingChannel, accountId: string) {
+  const { readChannelAllowFromStore } = await import("../../pairing/pairing-store.read.js");
+  return readChannelAllowFromStore(provider, process.env, accountId);
+}
+
 export async function readChannelIngressStoreAllowFromForDmPolicy(params: {
   provider: PairingChannel;
   accountId: string;
@@ -18,13 +20,27 @@ export async function readChannelIngressStoreAllowFromForDmPolicy(params: {
   ) {
     return [];
   }
-  const readStore =
-    params.readStore ??
-    (async (provider: PairingChannel, accountId: string) => {
-      // Pairing store loads channel adapters for legacy normalization; keep that
-      // registry edge lazy so pure ingress policy imports stay acyclic.
-      const { readChannelAllowFromStore } = await import("../../pairing/pairing-store.js");
-      return await readChannelAllowFromStore(provider, process.env, accountId);
-    });
+  const readStore = params.readStore ?? readDefaultStore;
   return await readStore(params.provider, params.accountId).catch(() => []);
+}
+
+export async function readChannelIngressStoreAllowFrom(
+  params: ResolveChannelMessageIngressParams,
+): Promise<readonly (string | number)[]> {
+  if (
+    params.conversation.kind !== "direct" ||
+    params.policy.dmPolicy === "allowlist" ||
+    params.policy.dmPolicy === "open"
+  ) {
+    return [];
+  }
+  if (params.readStoreAllowFrom) {
+    const entries = await params.readStoreAllowFrom({
+      channelId: params.channelId,
+      accountId: params.accountId,
+      dmPolicy: params.policy.dmPolicy,
+    });
+    return entries ?? [];
+  }
+  return params.useDefaultPairingStore ? readDefaultStore(params.channelId, params.accountId) : [];
 }

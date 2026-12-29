@@ -1,9 +1,8 @@
 import type { FsListDirResult } from "../../../../packages/gateway-protocol/src/index.js";
-import { GatewayRequestError } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 
-/** fs.listDir uses INVALID_REQUEST for host filesystem errors; only stable errno markers prove stale input. */
-function isMissingRestoredFolderError(error: unknown): boolean {
+export function isMissingFolderError(error: unknown): boolean {
   return (
     error instanceof GatewayRequestError &&
     error.gatewayCode === "INVALID_REQUEST" &&
@@ -11,10 +10,10 @@ function isMissingRestoredFolderError(error: unknown): boolean {
   );
 }
 
-/** Owns only validation; the draft decides which folder replaces an unavailable preference. */
 export class DraftRestoredFolderValidation {
   private state: "none" | "checking" | "failed" = "none";
   private requestToken = 0;
+  private approvedRoots: string[] = [];
 
   constructor(
     private readonly read: () => {
@@ -24,12 +23,36 @@ export class DraftRestoredFolderValidation {
       isAdmin: boolean;
     },
     private readonly callbacks: {
-      onApprovedListing: (listing: FsListDirResult) => void;
+      onApprovedRootsChange: () => void;
       onVerified: () => void;
       onMissing: () => void;
       onFailed: () => void;
     },
   ) {}
+
+  knownWorkspaceRoots(workspace: string): string[] {
+    return workspace ? [workspace, ...this.approvedRoots] : this.approvedRoots;
+  }
+
+  recordApprovedListing(listing: FsListDirResult) {
+    if (this.read().isAdmin) {
+      return;
+    }
+    const roots = new Set(this.approvedRoots);
+    roots.add(listing.path);
+    if (listing.parent) {
+      roots.add(listing.parent);
+    }
+    if (roots.size !== this.approvedRoots.length) {
+      this.approvedRoots = [...roots];
+      this.callbacks.onApprovedRootsChange();
+    }
+  }
+
+  reset() {
+    this.cancel();
+    this.approvedRoots = [];
+  }
 
   get blocked(): boolean {
     return this.state !== "none";
@@ -66,7 +89,7 @@ export class DraftRestoredFolderValidation {
         if (!isCurrent()) {
           return;
         }
-        this.callbacks.onApprovedListing(result);
+        this.recordApprovedListing(result);
         this.state = "none";
         this.callbacks.onVerified();
       })
@@ -74,7 +97,7 @@ export class DraftRestoredFolderValidation {
         if (!isCurrent()) {
           return;
         }
-        if (!this.read().isAdmin || isMissingRestoredFolderError(error)) {
+        if (!this.read().isAdmin || isMissingFolderError(error)) {
           this.restore();
           return;
         }

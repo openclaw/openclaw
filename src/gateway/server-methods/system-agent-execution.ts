@@ -1,54 +1,49 @@
+import { createAsyncLock } from "@openclaw/fs-safe/advanced";
 import {
   getRuntimeConfigAppliedHash,
   hashRuntimeConfigValue,
 } from "../../config/runtime-snapshot.js";
-import type {
-  createRuntimeConfigWriteApplication,
-  RuntimeConfigWriteApplicationStatus,
-} from "../../config/runtime-write-application.js";
-import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
-import type { RuntimeEnv } from "../../runtime.js";
+import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import type {
   ActivateSetupInferenceParams,
   ActivateSetupInferenceResult,
   VerifySetupInferenceResult,
 } from "../../system-agent/setup-inference.js";
+import { sleep } from "../../utils/sleep.js";
+import type { WizardProgress } from "../../wizard/prompts.js";
 import type { GatewayRequestContext } from "./types.js";
 
-const SYSTEM_AGENT_GATEWAY_EXECUTION_KEY = "gateway";
-const systemAgentGatewayExecutionQueue = new KeyedAsyncQueue();
-
-export async function runSystemAgentGatewayTask<T>(task: () => Promise<T>): Promise<T> {
-  // Track every accepted RPC as active, never queued: restart draining snapshots
-  // active ids, so a queued OpenClaw request could otherwise outlive its socket.
-  setCommandLaneConcurrency(CommandLane.SystemAgent, Number.MAX_SAFE_INTEGER);
-  return await enqueueCommandInLane(CommandLane.SystemAgent, () =>
-    // Bound expensive detection, activation, and agent turns without hiding
-    // accepted work from restart draining. This also makes session eviction and
-    // setup writes atomic with respect to other OpenClaw gateway requests.
-    systemAgentGatewayExecutionQueue.enqueue(SYSTEM_AGENT_GATEWAY_EXECUTION_KEY, task),
-  );
+export function createSystemAgentGatewayRuntime(): RuntimeEnv {
+  return {
+    ...defaultRuntime,
+    exit: (code: number | undefined): never => {
+      throw new Error(`setup step exited with code ${String(code)}`);
+    },
+  };
 }
 
-export async function verifyGatewaySetupInference(params: {
-  agentId?: string;
-  runtime: RuntimeEnv;
-  context: Pick<GatewayRequestContext, "getRuntimeConfig" | "isConfigReloadSettled">;
-}): Promise<VerifySetupInferenceResult> {
-  const [{ readConfigFileSnapshot }, { verifySetupInference }] = await Promise.all([
-    import("../../config/config.js"),
-    import("../../system-agent/setup-inference.js"),
-  ]);
-  const runtimeConfig = params.context.getRuntimeConfig();
+const withSystemAgentExecution = createAsyncLock();
+
+export async function runSystemAgentGatewayTask<T>(task: () => Promise<T>): Promise<T> {
+  setCommandLaneConcurrency(CommandLane.SystemAgent, Number.MAX_SAFE_INTEGER);
+  return await enqueueCommandInLane(CommandLane.SystemAgent, () => withSystemAgentExecution(task));
+}
+
+const SAVED_SETTINGS_WAIT_TIMEOUT_MS = 30_000;
+type SettingsContext = Pick<GatewayRequestContext, "getRuntimeConfig" | "isConfigReloadSettled">;
+
+async function createSavedSettingsCheck(context: SettingsContext) {
+  const { readConfigFileSnapshot } = await import("../../config/config.js");
+  const runtimeConfig = context.getRuntimeConfig();
   const appliedHash = getRuntimeConfigAppliedHash();
   const isCurrent = () =>
     appliedHash !== null &&
-    params.context.isConfigReloadSettled() &&
-    params.context.getRuntimeConfig() === runtimeConfig &&
+    context.isConfigReloadSettled() &&
+    context.getRuntimeConfig() === runtimeConfig &&
     getRuntimeConfigAppliedHash() === appliedHash;
-  const isApplied = async () => {
+  return async () => {
     if (!isCurrent()) {
       return false;
     }
@@ -60,65 +55,78 @@ export async function verifyGatewaySetupInference(params: {
       isCurrent()
     );
   };
+}
+
+export async function waitForSavedSettings(context: SettingsContext, signal: AbortSignal) {
+  const deadline = performance.now() + SAVED_SETTINGS_WAIT_TIMEOUT_MS;
+  while (
+    getRuntimeConfigAppliedHash() !== null &&
+    !signal.aborted &&
+    performance.now() < deadline &&
+    !(await (
+      await createSavedSettingsCheck(context)
+    )())
+  ) {
+    await sleep(250);
+  }
+}
+
+export async function verifyGatewaySetupInference(params: {
+  agentId?: string;
+  modelTarget?: "primary" | "utility";
+  runtime: RuntimeEnv;
+  context: SettingsContext;
+}): Promise<VerifySetupInferenceResult> {
+  const { verifySetupInference } = await import("../../system-agent/setup-inference.js");
+  const isApplied = await createSavedSettingsCheck(params.context);
   const unavailable: VerifySetupInferenceResult = {
     ok: false,
     status: "unavailable",
     error:
       "Gateway settings are saved but not active yet. Wait for application or restart to finish, then retry verification.",
   };
-  // The standalone verifier tests saved settings. Gateway readiness additionally
-  // requires the same applied runtime before and after that asynchronous probe.
   if (!(await isApplied())) {
     return unavailable;
   }
   const verification = await verifySetupInference({
     runtime: params.runtime,
+    ...(params.modelTarget ? { modelTarget: params.modelTarget } : {}),
     ...(params.agentId ? { agentId: params.agentId } : {}),
   });
   return (await isApplied()) ? verification : unavailable;
 }
 
 export async function activateGatewaySetupInference(
-  params: Omit<ActivateSetupInferenceParams, "onRuntimeApplication">,
+  params: Omit<ActivateSetupInferenceParams, "onActivationCompletion" | "onActivationStarted">,
 ): Promise<ActivateSetupInferenceResult> {
-  let application: ReturnType<typeof createRuntimeConfigWriteApplication> | undefined;
-  let applied: RuntimeConfigWriteApplicationStatus | undefined;
-  let activateCredential: (() => Promise<void>) | undefined;
+  let complete: (() => Promise<boolean>) | undefined;
+  let restartRequired: boolean | undefined;
+  let activationProgress: WizardProgress | undefined;
   let result: ActivateSetupInferenceResult;
   try {
     result = await runSystemAgentGatewayTask(async () => {
       const { activateSetupInference } = await import("../../system-agent/setup-inference.js");
       return activateSetupInference({
         ...params,
-        onRuntimeApplication: (receipt) => {
-          application = receipt;
+        onActivationStarted: () => {
+          const message = "Turning on your AI connection…";
+          if (activationProgress) {
+            activationProgress.update(message);
+          } else {
+            activationProgress = params.prompter?.progress(message);
+          }
         },
-        onCredentialActivation: (activate) => {
-          activateCredential = activate;
+        onActivationCompletion: (completion) => {
+          complete = completion;
         },
       });
     });
   } finally {
-    // Release setup's queue and command lane before waiting: reload drains those lanes.
-    // The admitted RPC (or retained wizard) keeps its root alive through publication.
-    if (application) {
-      applied = application.claimed ? await application.result : "unclaimed";
+    try {
+      restartRequired = await complete?.();
+    } finally {
+      activationProgress?.stop();
     }
   }
-  if (!result.ok || applied === undefined || applied === "applied") {
-    if (result.ok) {
-      await activateCredential?.();
-    }
-    return result;
-  }
-  if (applied === "applied-restart-required" || applied === "restart-pending") {
-    return { ...result, gatewayRestartRequired: true };
-  }
-  const error =
-    applied === "superseded"
-      ? "AI access was saved, but newer settings replaced it before activation finished. Review Model Setup and try again."
-      : "AI access was saved, but the Gateway could not apply it. Restart the Gateway before chatting.";
-  // Structured probe rejections permit automatic setup to try another candidate.
-  // A saved choice must stop that fallback when its application is incomplete.
-  throw new Error(error);
+  return result.ok && restartRequired ? { ...result, gatewayRestartRequired: true } : result;
 }

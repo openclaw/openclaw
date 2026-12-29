@@ -1,0 +1,122 @@
+import "../test-utils/prepare-compiled-subprocesses.js";
+import fs from "node:fs";
+import { expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { setRuntimeConfigSnapshot } from "../config/config.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
+import { hasOpenClawAgentDatabaseAsyncResources } from "../state/openclaw-agent-db-resources.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync as closeDatabase,
+  openOpenClawAgentDatabase as openDatabase,
+} from "../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
+import { retainGatewaySessionEntryReadOnly as retainRead } from "./session-utils-read-lifetime.js";
+
+it.each(["alias replacement", "cold-store close", "same-file reopen"] as const)(
+  "rejects a retained metadata read after %s",
+  async (change) => {
+    await withOpenClawTestState({ label: "metadata-read-owner" }, async (state) => {
+      const originalDirectory = state.statePath("original");
+      const replacementDirectory = state.statePath("replacement");
+      const aliasDirectory = state.statePath("selected");
+      const original = state.statePath("original", "catalog.sqlite");
+      const replacement = state.statePath("replacement", "catalog.sqlite");
+      const alias = state.statePath("selected", "catalog.sqlite");
+      const sessionKey = "agent:main:saved";
+      const entry = { sessionId: "same", lifecycleRevision: "same", updatedAt: 1 };
+      for (const storePath of [original, replacement]) {
+        await upsertSessionEntryCore({ agentId: "main", storePath, sessionKey }, entry);
+        await closeDatabase(storePath);
+        openDatabase({ agentId: "main", path: storePath });
+      }
+      fs.symlinkSync(originalDirectory, aliasDirectory, "junction");
+      const config = {
+        agents: { entries: { main: { workspace: state.workspaceDir } } },
+        session: { store: alias },
+      };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+      if (change === "cold-store close") {
+        await closeDatabase(original);
+      } else if (change === "same-file reopen") {
+        openDatabase({ agentId: "main", path: alias });
+      }
+      const read = await retainRead(sessionKey, "main");
+      try {
+        expect(read.entry?.sessionId).toBe("same");
+        expect(read.isCurrentAtResponse()).toBe(true);
+        if (change === "alias replacement") {
+          fs.rmSync(aliasDirectory, { recursive: true });
+          fs.symlinkSync(replacementDirectory, aliasDirectory, "junction");
+        } else {
+          await closeDatabase(read.readSource!.path);
+          if (change === "same-file reopen") {
+            const successor = await retainRead(sessionKey, "main");
+            expect(successor.isCurrentAtResponse()).toBe(true);
+            successor.release();
+          }
+        }
+        expect(read.isCurrentAtResponse()).toBe(false);
+      } finally {
+        read.release();
+      }
+      expect(read.isCurrent()).toBe(false);
+      await closeDatabase(read.readSource!.path);
+      expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);
+    });
+  },
+);
+
+it.for([
+  {
+    reader: "retained session entry",
+    read: async (key: string) => {
+      const selected = await retainRead(key, "main");
+      selected.release();
+      return selected.entry?.sessionId;
+    },
+  },
+  {
+    reader: "GitHub publication session",
+    read: async (key: string) => {
+      using selected = await prepareGitHubPublicationSession(key, { agentId: "main" });
+      return selected.readCurrent().entry?.sessionId;
+    },
+  },
+])(
+  "finishes a $reader read while bulk reads fill the session store pool",
+  async ({ read }, { signal }) => {
+    await withOpenClawTestState({ label: "point-read-under-load" }, async (state) => {
+      const storePath = state.statePath("sessions", "catalog.sqlite");
+      const sessionKey = "agent:main:under-load";
+      await upsertSessionEntryCore(
+        { agentId: "main", storePath, sessionKey },
+        { sessionId: "under-load", updatedAt: 1 },
+      );
+      await closeDatabase(storePath);
+      const config = {
+        agents: { entries: { main: { workspace: state.workspaceDir } } },
+        session: { store: storePath },
+      };
+      await state.writeConfig(config);
+      setRuntimeConfigSnapshot(config);
+      const held = createDeferred<never>();
+      const bulk = Array.from({ length: DEFAULT_WORKER_PENDING_TASKS }, () =>
+        sessionStoreLane.pool.run(() => held.promise, { diagnosticOperation: "synthetic-bulk" }),
+      );
+      const run = vi.spyOn(sessionStoreLane.pool, "run");
+      try {
+        await expect(withinTest(read(sessionKey), signal)).resolves.toBe("under-load");
+        expect(run).toHaveBeenCalled();
+        expect(run.mock.calls.filter(([, options]) => !options.pointRead)).toEqual([]);
+      } finally {
+        run.mockRestore();
+        held.reject(new Error("synthetic bulk released"));
+        await Promise.allSettled(bulk);
+      }
+    });
+  },
+);

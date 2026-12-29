@@ -1,93 +1,88 @@
-import {
-  clearSidebarAttentionDismissal,
-  resolveScopeUpgradeDismissal,
-  type SidebarAttentionDismissal,
-} from "../components/sidebar-attention-dismissals.ts";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
+import type { SidebarAttentionDismissal } from "../components/sidebar-attention-dismissals.ts";
 import type { SidebarInboxEntry } from "../components/sidebar-attention-entries.ts";
 import type { AgentCapability } from "../lib/agents/index.ts";
+import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
+import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
-import type { ScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import type { MentionsCapability } from "./mentions.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 
 export type SidebarAttentionStoreSources = {
   gateway: ApplicationGateway;
+  acquireChannels?: (create: typeof createChannelCapability) => ChannelCapability;
+  config: Pick<ApplicationConfigCapability, "current" | "subscribe">;
   agentSelection: AgentSelectionCapability;
   agents: AgentCapability;
   overlays: ApplicationOverlays;
-  scopeUpgrade: ScopeUpgradeCapability;
   connectionBootstrap?: ConnectionBootstrapCoordinator;
 };
 
-export type SidebarAttentionStoreController = {
+export type SidebarAttentionStoreOwner = {
   readonly entries: readonly SidebarInboxEntry[];
+  readonly seen: ReadonlySet<string> | null | undefined;
+  markSeen(): void;
+  readonly reefReviews: ChannelCapability["state"]["reefReviews"];
+  readonly hasFailedAutomation: boolean;
   readonly mentions: MentionsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
+  isAutomationResultRead(jobId: string, atMs: number): boolean;
+  markAutomationResultRead(jobId: string, atMs: number): void;
   syncDismissals(): void;
+  refreshOpenClawId(): void;
   dispose(): void;
 };
 
-type SidebarAttentionStoreControllerConstructor = new (
+type SidebarAttentionStoreOwnerConstructor = new (
   sources: SidebarAttentionStoreSources,
   onChange: () => void,
-) => SidebarAttentionStoreController;
+) => SidebarAttentionStoreOwner;
 
-export type SidebarAttentionStore = {
-  readonly entries: readonly SidebarInboxEntry[];
-  activate(Controller: SidebarAttentionStoreControllerConstructor): MentionsCapability;
-  dismiss(dismissal: SidebarAttentionDismissal): void;
-  subscribe(listener: () => void): () => void;
-  dispose(): void;
-};
+export type SidebarAttentionStore = ReturnType<typeof createSidebarAttentionStore>;
 
-export function createSidebarAttentionStore(
-  sources: SidebarAttentionStoreSources,
-): SidebarAttentionStore {
-  const listeners = new Set<() => void>();
-  let controller: SidebarAttentionStoreController | null = null;
-  const publish = () => {
-    for (const listener of listeners) {
-      listener();
-    }
-  };
-  // Settings intentionally mounts no Inbox, so dismissal retirement belongs to this eager facade.
-  const synchronizeScopeUpgradeDismissal = () => {
-    const snapshot = sources.gateway.snapshot;
-    const scopes = snapshot.hello?.auth?.scopes;
-    if (
-      snapshot.phase === "connected" &&
-      scopes &&
-      !resolveScopeUpgradeDismissal({ scopes, state: sources.scopeUpgrade.state })
-    ) {
-      clearSidebarAttentionDismissal(sources.gateway.connection.gatewayUrl, "scopeUpgrade");
-    }
-    controller?.syncDismissals();
-  };
-  const stopGateway = sources.gateway.subscribe(synchronizeScopeUpgradeDismissal);
-  const stopScopeUpgrade = sources.scopeUpgrade.subscribe(synchronizeScopeUpgradeDismissal);
-  synchronizeScopeUpgradeDismissal();
+export function createSidebarAttentionStore(sources: SidebarAttentionStoreSources) {
+  const listeners = createChangeListeners();
+  let owner: SidebarAttentionStoreOwner | null = null;
+  const stopGateway = sources.gateway.subscribe(() => owner?.syncDismissals());
   return {
     get entries() {
-      return controller?.entries ?? [];
+      return owner?.entries ?? [];
     },
-    activate(Controller) {
-      controller ??= new Controller(sources, publish);
-      return controller.mentions;
+    get seen() {
+      return owner?.seen;
     },
-    dismiss(dismissal) {
-      controller?.dismiss(dismissal);
+    markSeen() {
+      owner?.markSeen();
     },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
+    get reefReviews() {
+      return owner?.reefReviews;
     },
+    get hasFailedAutomation() {
+      return owner?.hasFailedAutomation ?? false;
+    },
+    activate(Owner: SidebarAttentionStoreOwnerConstructor) {
+      owner ??= new Owner(sources, listeners.publish);
+      return owner.mentions;
+    },
+    refreshOpenClawId() {
+      owner?.refreshOpenClawId();
+    },
+    dismiss(dismissal: SidebarAttentionDismissal) {
+      owner?.dismiss(dismissal);
+    },
+    isAutomationResultRead(jobId: string, atMs: number) {
+      return owner?.isAutomationResultRead(jobId, atMs) ?? true;
+    },
+    markAutomationResultRead(jobId: string, atMs: number) {
+      owner?.markAutomationResultRead(jobId, atMs);
+    },
+    subscribe: listeners.subscribe,
     dispose() {
       stopGateway();
-      stopScopeUpgrade();
-      controller?.dispose();
-      controller = null;
+      owner?.dispose();
+      owner = null;
       listeners.clear();
     },
   };

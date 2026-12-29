@@ -1,4 +1,3 @@
-// Control UI response helpers own bounded browser body consumption.
 import { consumeResponseBytes } from "@openclaw/normalization-core";
 
 type ResponseTextLimitOptions = {
@@ -9,10 +8,7 @@ type ResponseTextLimitOptions = {
 
 function parseContentLength(headers: Headers): number | null {
   const raw = headers.get("content-length");
-  if (!raw) {
-    return null;
-  }
-  if (!/^\d+$/u.test(raw)) {
+  if (!raw || !/^\d+$/u.test(raw)) {
     return null;
   }
   const parsed = Number(raw);

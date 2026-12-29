@@ -124,6 +124,25 @@ class ChatSwarmProgressTest {
   }
 
   @Test
+  fun phasesUseTheLowestObservedRankAndPreserveWorkerOrderWithinEachPhase() {
+    val groupId = "swarm:agent:main:parent:phases"
+    val rows =
+      listOf(
+        session("first-build", "running", groupId).copy(swarmPhase = "Build", swarmPhaseRank = 4),
+        session("research", "done", groupId).copy(swarmPhase = "Research", swarmPhaseRank = 2),
+        session("second-build", "queued", groupId).copy(swarmPhase = "Build", swarmPhaseRank = 1),
+        session("review", "queued", groupId).copy(swarmPhase = "Review", swarmPhaseRank = 2),
+        session("unassigned", "queued", groupId),
+      )
+
+    val phases = buildChatSwarmGroups(rows) { it == "agent:main:parent" }.single().phases
+
+    assertEquals(listOf("Build", "Research", "Review", null), phases.map(ChatSwarmPhase::title))
+    assertEquals(listOf("Build", "Research", "Review", ""), phases.map(ChatSwarmPhase::key))
+    assertEquals(listOf("first-build", "second-build"), phases.first().dots.map(ChatSwarmDot::key))
+  }
+
+  @Test
   fun childPagerRepeatsFromZeroWhenRowsMoveAcrossOffsets() =
     kotlinx.coroutines.test.runTest {
       val groupId = "swarm:agent:main:parent:paged"
@@ -212,6 +231,24 @@ class ChatSwarmProgressTest {
 
     assertTrue(chatSwarmEventBelongsToParent(ownChild) { it == current })
     assertTrue(!chatSwarmEventBelongsToParent(otherPhase) { it == current })
+  }
+
+  @Test
+  fun groupLabelNeverShowsGeneratedId() {
+    val generated = "swarm:agent:main:parent:0BDABDC3-590B-4ACC-B756-E6C6BA3D21D3"
+
+    fun label(
+      groupId: String,
+      vararg workers: String,
+    ): String {
+      val rows = workers.mapIndexed { index, name -> session("agent:main:subagent:$index", "running", groupId).copy(displayName = name) }
+      return buildChatSwarmGroups(rows) { it == "agent:main:parent" }.single().label
+    }
+
+    assertEquals("research", label("research", "Ticket prices", "Opening hours"))
+    assertEquals("Ticket prices", label(generated, "Ticket prices"))
+    assertEquals("Parallel tasks", label(generated, "Ticket prices", "Opening hours"))
+    assertEquals("Swarm", label(generated, ""))
   }
 
   @Test

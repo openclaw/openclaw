@@ -1,0 +1,226 @@
+import { lazyModule } from "solid-js";
+import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
+import type { ApplicationContext } from "../app/context.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
+import type { AgentCapability } from "../lib/agents/index.ts";
+import { formatUiError } from "../lib/format-error.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { listen } from "../lib/reactive/listener.ts";
+import { CATALOG_SESSION_CONTINUED_EVENT } from "../lib/sessions/catalog-key.ts";
+import type {
+  SessionCapability,
+  SessionListOptions,
+  SessionListSnapshot,
+} from "../lib/sessions/index.ts";
+import { normalizeAgentId } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
+import type {
+  SidebarSessionOwnerFilter,
+  SidebarSessionStatusFilter,
+  SidebarSessionMutationScope,
+} from "./app-sidebar-session-types.ts";
+
+export type SidebarContinuation = {
+  readonly pendingLineage: ReadonlySet<string>;
+  scope: SessionListOptions;
+  error: string | null;
+  synchronize(snoozeExpired?: boolean): void;
+  publish(): void;
+  project(base: SessionListSnapshot): SessionListSnapshot;
+  loadMore(disclose: boolean): Promise<boolean | undefined>;
+  dispose(): void;
+};
+
+export const loadSidebarPagination = lazyModule(() =>
+  retryControlUiImport(() => import("./app-sidebar-session-paging.ts")),
+);
+
+export function subscribeSessionCatalogBrowserEvents(
+  onContinued: EventListener,
+  onPageActivation: EventListener,
+): () => void {
+  const stopContinued = listen(document, CATALOG_SESSION_CONTINUED_EVENT, onContinued);
+  const stopActivation = listen(document, "visibilitychange", onPageActivation);
+  return () => {
+    stopContinued();
+    stopActivation();
+  };
+}
+
+type SidebarSessionListOwner = {
+  readonly context: ApplicationContext | undefined;
+  sessionResultsByAgent: Record<string, NonNullable<SessionListSnapshot["result"]>>;
+  sessionsResult: SessionListSnapshot["result"];
+  readonly sidebarContinuation?: SidebarContinuation;
+  sessionsAgentId: SessionListSnapshot["agentId"];
+  sessionsLoading: boolean;
+  sessionsStartupPending?: boolean;
+  sessionMutationError: string | null;
+  requestSessionDataUpdate(): void;
+};
+
+export function publishScopedSessionError(
+  owner: SidebarSessionListOwner & {
+    isSessionMutationScopeCurrent(scope: SidebarSessionMutationScope): boolean;
+  },
+  scope: SidebarSessionMutationScope,
+  error: unknown,
+): void {
+  if (owner.isSessionMutationScopeCurrent(scope)) {
+    owner.sessionMutationError = formatUiError(error);
+    showToast({ severity: "error", placement: "top-right", message: owner.sessionMutationError });
+  }
+}
+
+export function subscribeSidebarAgentSessionCaches(
+  agents: AgentCapability,
+  owner: SidebarSessionListOwner,
+  notify: () => void,
+): () => void {
+  const synchronize = () => {
+    const roster = agents.state.agentsList;
+    if (roster) {
+      const agentIds = roster.agents.map((agent) => agent.id);
+      const retainedAgentIds = new Set(agentIds.map(normalizeAgentId));
+      const entries = Object.entries(owner.sessionResultsByAgent);
+      const retained = entries.filter(([agentId]) => retainedAgentIds.has(agentId));
+      if (retained.length !== entries.length) {
+        owner.sessionResultsByAgent = Object.fromEntries(retained);
+      }
+      if (owner.sessionsAgentId && !retainedAgentIds.has(normalizeAgentId(owner.sessionsAgentId))) {
+        owner.sessionsResult = null;
+        owner.sessionsAgentId = null;
+      }
+    }
+  };
+  synchronize();
+  return agents.subscribe(() => {
+    synchronize();
+    notify();
+  });
+}
+
+type SidebarSessionQueryOwner = {
+  sidebarSessionOwnerFilter(): SidebarSessionOwnerFilter;
+  sidebarSessionStatusFilter(): SidebarSessionStatusFilter;
+};
+
+export function hasSidebarListFilter(owner: SidebarSessionQueryOwner): boolean {
+  const { ownerId, involvingMe } = owner.sidebarSessionOwnerFilter();
+  return owner.sidebarSessionStatusFilter() !== "active" || Boolean(ownerId || involvingMe);
+}
+
+export function sidebarSessionListQuery(owner: SidebarSessionQueryOwner, agentId: string) {
+  const { ownerId, involvingMe } = owner.sidebarSessionOwnerFilter();
+  return {
+    source: "sidebar",
+    excludeDock: true,
+    ownerId: involvingMe ? undefined : ownerId || undefined,
+    involvingMe: involvingMe || undefined,
+    agentId,
+    archivedFilter: owner.sidebarSessionStatusFilter(),
+    limit: SIDEBAR_SESSION_ROSTER_LIMIT,
+    rowMode: "sidebar",
+    includeDerivedTitles: true,
+    includeLastMessage: true,
+  } as const;
+}
+
+export function publishSidebarSessionList(
+  owner: SidebarSessionListOwner,
+  base: SessionListSnapshot,
+): void {
+  const snapshot = owner.sidebarContinuation?.project(base) ?? base;
+  owner.sessionsResult = snapshot.result;
+  owner.sessionsAgentId = snapshot.agentId;
+  owner.sessionsLoading = snapshot.loading;
+  owner.sessionsStartupPending = snapshot.startupPending === true;
+  if (snapshot.result && snapshot.agentId) {
+    const agentId = normalizeAgentId(snapshot.agentId);
+    if (owner.sessionResultsByAgent[agentId] !== snapshot.result) {
+      owner.sessionResultsByAgent = { ...owner.sessionResultsByAgent, [agentId]: snapshot.result };
+    }
+  }
+}
+
+export function subscribeFilteredSidebarSessions(
+  owner: SidebarSessionListOwner & { primarySessionListError: string | null },
+  sessions: SessionCapability,
+  scope: SessionListOptions,
+  isCurrent: () => boolean,
+): () => void {
+  const bootstrap = owner.context?.connectionBootstrap;
+  let previousError: string | null | undefined;
+  const apply = (snapshot: SessionListSnapshot) => {
+    if (!isCurrent()) {
+      return;
+    }
+    if (owner.context?.gateway.snapshot.phase !== "connected" && !snapshot.result) {
+      return;
+    }
+    publishSidebarSessionList(owner, snapshot);
+    if (snapshot.error !== previousError) {
+      previousError = snapshot.error;
+      owner.primarySessionListError = snapshot.error;
+    }
+    owner.requestSessionDataUpdate();
+  };
+  const unsubscribe = sessions.subscribeList(scope, apply);
+  apply(sessions.listSnapshot(scope));
+  const stop = () => {
+    bootstrap?.cancelQueued(stop);
+    unsubscribe();
+    owner.sessionsStartupPending = false;
+    owner.primarySessionListError = null;
+  };
+  return stop;
+}
+
+export function scheduleFilteredSidebarSessions(
+  owner: Pick<SidebarSessionListOwner, "context"> & {
+    readonly isSessionDataHostConnected: boolean;
+    refreshSidebarSessions(): Promise<void>;
+  },
+  readSubscription: () => (() => void) | null,
+): Promise<void> {
+  const context = owner.context;
+  const subscription = readSubscription();
+  if (!context || !subscription) {
+    return Promise.resolve();
+  }
+  return context.connectionBootstrap.run(
+    subscription,
+    async () => {
+      if (
+        owner.context === context &&
+        readSubscription() === subscription &&
+        owner.isSessionDataHostConnected
+      ) {
+        await owner.refreshSidebarSessions();
+      }
+    },
+    { background: true },
+  );
+}
+
+type SessionGatewayEventOwner = {
+  publishPresence(payload: unknown): void;
+  handleSessionCatalogHostEvent(payload: unknown): void;
+};
+
+export function subscribeSessionDataGatewayEvents(
+  gateway: ApplicationContext["gateway"],
+  owner: SessionGatewayEventOwner,
+): () => void {
+  return gateway.subscribeEvents((event) => {
+    if (event.event === "sessions.catalog.host") {
+      if (canCallGatewayMethod(gateway.snapshot, "sessions.catalog.list", "operator.read")) {
+        owner.handleSessionCatalogHostEvent(event.payload);
+      }
+      return;
+    }
+    if (event.event === "presence") {
+      owner.publishPresence(event.payload);
+    }
+  });
+}

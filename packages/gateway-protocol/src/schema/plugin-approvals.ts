@@ -1,25 +1,15 @@
 import type { Static, TSchema } from "typebox";
-// Gateway Protocol schema module defines protocol validation shapes.
 import { Type } from "typebox";
 import { ApprovalChannelReviewerSchema, ApprovalScopeSchema } from "./approvals.js";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/**
- * Plugin approval schemas.
- *
- * These payloads cross from plugin/tool execution into reviewer-facing UI, so
- * title, description, decision set, and timeout limits are part of the public
- * gateway contract.
- */
 const MAX_PLUGIN_APPROVAL_TIMEOUT_MS = 600_000;
 const PLUGIN_APPROVAL_TITLE_MAX_LENGTH = 80;
 const PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH = 512;
 
 type SingleTypeSchema = TSchema & { type: string; enum?: readonly (string | null)[] };
 
-// A JSON Schema type array preserves concrete generated client types while
-// accepting explicit null as the same optional-metadata state as omission.
 function nullableMetadata<T extends SingleTypeSchema>(schema: T) {
   return Type.Unsafe<Static<T> | null>({
     ...schema,
@@ -28,11 +18,16 @@ function nullableMetadata<T extends SingleTypeSchema>(schema: T) {
   });
 }
 
-/** Approval request raised by a plugin before a sensitive tool action proceeds. */
 export const PluginApprovalRequestParamsSchema = closedObject({
   pluginId: Type.Optional(nullableMetadata(NonEmptyString)),
   title: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_TITLE_MAX_LENGTH }),
   description: Type.String({ minLength: 1, maxLength: PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH }),
+  reviewEvidence: Type.Optional(
+    Type.String({
+      description:
+        "Complete live-request evidence, available only through authenticated exact-ID review. Not included in approval events, lists, history, channels, or push notifications.",
+    }),
+  ),
   detail: Type.Optional(
     nullableMetadata(
       Type.String({
@@ -53,6 +48,12 @@ export const PluginApprovalRequestParamsSchema = closedObject({
   ),
   toolName: Type.Optional(nullableMetadata(Type.String())),
   toolCallId: Type.Optional(nullableMetadata(Type.String())),
+  policySubject: Type.Optional(
+    closedObject({
+      pluginKey: NonEmptyString,
+      tool: Type.Optional(NonEmptyString),
+    }),
+  ),
   mcpTool: Type.Optional(
     closedObject({
       server: Type.String({ minLength: 1, pattern: "\\S" }),
@@ -73,7 +74,7 @@ export const PluginApprovalRequestParamsSchema = closedObject({
     nullableMetadata(
       Type.Array(NonEmptyString, {
         description:
-          "Trusted approval-runtime metadata naming operator devices that may review this approval; ordinary Gateway clients may send the field, but the Gateway only binds it for internal approval-runtime requests.",
+          "Trusted runtime metadata naming operator devices that may review this approval; ordinary Gateway clients may send the field, but the Gateway only binds it for host-authorized requests.",
       }),
     ),
   ),
@@ -85,14 +86,11 @@ export const PluginApprovalRequestParamsSchema = closedObject({
   twoPhase: Type.Optional(Type.Boolean()),
 });
 
-/** Reviewer decision payload resolving one pending plugin approval request. */
 export const PluginApprovalResolveParamsSchema = closedObject({
   id: NonEmptyString,
   decision: NonEmptyString,
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
 });
 
-// Owner-local wire types derived directly from local schema consts so the
-// public plugin-sdk declaration graph never pulls in the ProtocolSchemas registry.
 export type PluginApprovalRequestParams = Static<typeof PluginApprovalRequestParamsSchema>;
 export type PluginApprovalResolveParams = Static<typeof PluginApprovalResolveParamsSchema>;

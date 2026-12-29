@@ -1,59 +1,61 @@
-// Keep IndexedDB outside the startup graph; composers and session deletion load it on demand.
+import { listen } from "../reactive/listener.ts";
+import { attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
-  DurableComposerDraftAttachment,
-  HumanMention,
+  ChatReplyTarget,
+  DurableChatDraftPresence,
+  DurableComposerDraft,
+  DurableComposerDraftScope,
 } from "./chat-types.ts";
+import { notifyDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 import {
+  DRAFT_EXPIRY_MS,
+  isActiveDraft,
+  parseStoredDraft,
+  storedDraftResult,
+  type StoredDurableComposerDraft,
+} from "./composer-draft-store-codec.ts";
+import {
+  draftRecordKey as recordKey,
   openControlUiDatabase,
   requestResult,
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
-import { readHumanMentions } from "./human-mentions.ts";
+import { restoreGoalDraft, storeGoalDraft } from "./goal-draft.ts";
 import { parseStoredChatOutboxScope, storedChatOutboxScopeKey } from "./outbox-store.ts";
+
+export type {
+  DurableChatDraftPresence,
+  DurableComposerDraft,
+  DurableComposerDraftScope,
+  DurableDraftModelSelection,
+  DurableQuestionDraft,
+} from "./chat-types.ts";
+
+export { subscribeDurableComposerDraftChanges } from "./composer-draft-changes.ts";
 
 const STORE_NAME = "composerDrafts";
 const OWNER_INDEX = "ownerKey";
 const CHAT_SCOPE_PREFIX = "chat:v3:";
-const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
 const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-export type DurableComposerDraftScope = {
-  gatewayOwner: string;
-  recoveryScope: string;
-  scopeKey: string;
-};
-
-type DurableComposerDraft = {
-  revision: number;
-  text: string;
-  mentions?: readonly HumanMention[];
-  goalMode?: ChatGoalDraftMode;
-  attachments: DurableComposerDraftAttachment[];
-};
-
 type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
 
-type StoredDurableComposerDraft = DurableComposerDraft & {
-  key: string;
-  ownerKey: string;
-  gatewayOwner: string;
-  recoveryScope: string;
-  scopeKey: string;
-  updatedAt: number;
-  writeId: string;
-};
-
 type DurableComposerDraftReadResult =
-  | { status: "found"; draft: ReadDurableComposerDraft }
-  | { status: "not-found"; revision?: number; writeId?: string }
+  | { status: "found"; draft: ReadDurableComposerDraft; pendingDictationIds?: readonly string[] }
+  | {
+      status: "not-found";
+      revision?: number;
+      writeId?: string;
+      pendingDictationIds?: readonly string[];
+    }
   | { status: "storage-failed" };
 
 type DurableComposerDraftWriteResult =
   | { status: "persisted"; revision?: number; writeId?: string }
   | { status: "conflict" }
+  | { status: "dictation-missing" }
   | { status: "payload-too-large"; revision?: number; writeId?: string }
   | { status: "storage-failed" };
 
@@ -64,66 +66,40 @@ async function openDraftDatabase(): Promise<IDBDatabase> {
   const database = await openControlUiDatabase();
   if (sweptDatabase !== database) {
     sweptDatabase = database;
-    // Draft expiry never visits outbox payloads: live queues have no age limit.
     globalThis.setTimeout(() => void sweepExpiredRecords(database).catch(() => undefined), 0);
   }
   return database;
 }
 
-function ownerKey(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope]);
+async function withDraftStore<const Result extends { status: string }>(
+  operation: (store: IDBObjectStore) => Promise<Result>,
+  abortOnError = false,
+): Promise<Result | { status: "storage-failed" }> {
+  let transaction: IDBTransaction | undefined;
+  try {
+    const database = await openDraftDatabase();
+    transaction = database.transaction(STORE_NAME, "readwrite");
+    return await operation(transaction.objectStore(STORE_NAME));
+  } catch {
+    if (abortOnError) {
+      try {
+        transaction?.abort();
+      } catch {}
+    }
+    return { status: "storage-failed" };
+  }
 }
 
-function recordKey(scope: DurableComposerDraftScope): string {
-  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
+function ownerKey(
+  scope: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
+): string {
+  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope]);
 }
 
 function nextFenceRevision(baseline: number): number {
   const revision = Math.max(Date.now(), baseline + 1, lastFenceRevision + 1);
   lastFenceRevision = revision;
   return revision;
-}
-
-function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  // SAFETY: IDB data is untrusted; every consumed field is validated below.
-  const attachment = value as Partial<DurableComposerDraftAttachment>;
-  return attachment.blob instanceof Blob && typeof attachment.mimeType === "string";
-}
-
-function parseStoredDraft(value: unknown): StoredDurableComposerDraft | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  // SAFETY: IDB data is untrusted; every required record field is validated below.
-  const record = value as Partial<StoredDurableComposerDraft>;
-  if (
-    typeof record.key !== "string" ||
-    typeof record.ownerKey !== "string" ||
-    typeof record.gatewayOwner !== "string" ||
-    typeof record.recoveryScope !== "string" ||
-    typeof record.scopeKey !== "string" ||
-    typeof record.updatedAt !== "number" ||
-    typeof record.writeId !== "string" ||
-    typeof record.text !== "string" ||
-    (record.goalMode !== undefined && !isChatGoalDraftMode(record.goalMode)) ||
-    typeof record.revision !== "number" ||
-    !Number.isSafeInteger(record.revision) ||
-    record.revision <= 0 ||
-    !Array.isArray(record.attachments) ||
-    !record.attachments.every(isStoredAttachment)
-  ) {
-    return null;
-  }
-  record.mentions = readHumanMentions(record.text, record.mentions);
-  // SAFETY: the complete stored shape and every attachment payload were validated above.
-  return record as StoredDurableComposerDraft;
-}
-
-function isActiveDraft(record: StoredDurableComposerDraft): boolean {
-  return Boolean(record.text || record.goalMode || record.attachments.length > 0);
 }
 
 function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurableComposerDraft {
@@ -134,9 +110,16 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     text: "",
     mentions: undefined,
     goalMode: undefined,
+    previousInput: undefined,
+    goalAttachments: undefined,
+    replyTarget: undefined,
+    modelSelection: undefined,
+    permissionMode: undefined,
     attachments: [],
+    questionDrafts: undefined,
     updatedAt: now,
     writeId: `fence:${revision}`,
+    selectionAnnotations: undefined,
   };
 }
 
@@ -144,38 +127,118 @@ function expiredRecord(
   record: StoredDurableComposerDraft,
   now: number,
 ): StoredDurableComposerDraft | null | undefined {
-  // Old chat identities may have collapsed main into global. Keep these bounded
-  // drafts (including blobs) until migration or explicit destination confirmation.
   if (isLegacyChatDraft(record) || record.updatedAt > now - DRAFT_EXPIRY_MS) {
     return undefined;
   }
-  return isActiveDraft(record) ? tombstone(record, now) : null;
+  return isActiveDraft(record)
+    ? { ...tombstone(record, now), pendingDictationIds: undefined }
+    : null;
+}
+
+function visitStoredDrafts(
+  request: IDBRequest<IDBCursorWithValue | null>,
+  transaction: IDBTransaction,
+  visit: (record: StoredDurableComposerDraft, cursor: IDBCursorWithValue) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const fail = (error: unknown) => {
+      stopAbort();
+      // A caller may already have written a draft before starting its pruning scan.
+      // Rejecting alone would let that write and partial pruning commit.
+      try {
+        transaction.abort();
+      } catch {}
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    const stopAbort = listen(
+      transaction,
+      "abort",
+      () => reject(transaction.error ?? new Error("Draft scan aborted")),
+      { once: true },
+    );
+    listen(request, "error", () => fail(request.error ?? new Error("Draft scan failed")), {
+      once: true,
+    });
+    listen(request, "success", () => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          stopAbort();
+          resolve();
+          return;
+        }
+        const record = parseStoredDraft(cursor.value);
+        if (record) {
+          visit(record, cursor);
+        }
+        cursor.continue();
+      } catch (error) {
+        fail(error);
+      }
+    });
+  });
+}
+
+export async function listDurableChatDraftPresence(
+  owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
+): Promise<
+  | { status: "ready"; presence: ReadonlyMap<string, DurableChatDraftPresence> }
+  | { status: "storage-failed" }
+> {
+  try {
+    const database = await openControlUiDatabase();
+    const transaction = database.transaction(STORE_NAME, "readonly");
+    const store = transaction.objectStore(STORE_NAME);
+    const presence = new Map<string, DurableChatDraftPresence>();
+    await Promise.all([
+      transactionComplete(transaction),
+      visitStoredDrafts(
+        store.index(OWNER_INDEX).openCursor(ownerKey(owner)),
+        transaction,
+        (record) => {
+          if (
+            record.gatewayOwner !== owner.gatewayOwner ||
+            record.recoveryScope !== owner.recoveryScope ||
+            !record.scopeKey.startsWith(CHAT_SCOPE_PREFIX)
+          ) {
+            return;
+          }
+          presence.set(
+            record.scopeKey.slice(CHAT_SCOPE_PREFIX.length),
+            record.updatedAt > Date.now() - DRAFT_EXPIRY_MS
+              ? { revision: record.revision, active: isActiveDraft(record) }
+              : { revision: Number.MAX_SAFE_INTEGER, active: false },
+          );
+        },
+      ),
+    ]);
+    return { status: "ready", presence };
+  } catch {
+    return { status: "storage-failed" };
+  }
 }
 
 async function sweepExpiredRecords(database: IDBDatabase): Promise<void> {
   const transaction = database.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
   const now = Date.now();
-  const request = store.openCursor();
-  request.addEventListener("success", () => {
-    try {
-      const cursor = request.result;
-      if (!cursor) {
-        return;
-      }
-      const record = parseStoredDraft(cursor.value);
-      const expired = record ? expiredRecord(record, now) : undefined;
+  let changed = false;
+  await Promise.all([
+    transactionComplete(transaction),
+    visitStoredDrafts(store.openCursor(), transaction, (record, cursor) => {
+      const expired = expiredRecord(record, now);
       if (expired === null) {
         cursor.delete();
+        changed = true;
       } else if (expired) {
         cursor.update(expired);
+        changed = true;
       }
-      cursor.continue();
-    } catch {
-      transaction.abort();
-    }
-  });
-  await transactionComplete(transaction);
+    }),
+  ]);
+  if (changed) {
+    notifyDurableComposerDraftChanges();
+  }
 }
 
 async function pruneOwnerRecords(
@@ -183,28 +246,28 @@ async function pruneOwnerRecords(
   currentOwnerKey: string,
   now: number,
 ): Promise<void> {
-  const values: unknown[] = await requestResult(store.index(OWNER_INDEX).getAll(currentOwnerKey));
-  const records = values.flatMap((value) => {
-    const record = parseStoredDraft(value);
-    return record ? [record] : [];
-  });
-  const active: StoredDurableComposerDraft[] = [];
-  for (const record of records) {
-    const expired = expiredRecord(record, now);
-    if (expired === null) {
-      store.delete(record.key);
-      continue;
-    }
-    if (expired) {
-      store.put(expired);
-      continue;
-    }
-    if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
-      active.push(record);
-    }
-  }
+  const active: Pick<StoredDurableComposerDraft, "key" | "updatedAt">[] = [];
+  await visitStoredDrafts(
+    store.index(OWNER_INDEX).openCursor(currentOwnerKey),
+    store.transaction,
+    (record, cursor) => {
+      const expired = expiredRecord(record, now);
+      if (expired === null) {
+        cursor.delete();
+      } else if (expired) {
+        cursor.update(expired);
+      } else if (isActiveDraft(record) && !isLegacyChatDraft(record)) {
+        active.push({ key: record.key, updatedAt: record.updatedAt });
+      }
+    },
+  );
   active.sort((left, right) => right.updatedAt - left.updatedAt);
-  for (const record of active.slice(MAX_ACTIVE_DRAFTS_PER_OWNER)) {
+  for (const { key } of active.slice(MAX_ACTIVE_DRAFTS_PER_OWNER)) {
+    const record = parseStoredDraft(await requestResult(store.get(key)));
+    if (!record) {
+      store.transaction.abort();
+      throw new Error("Draft disappeared during pruning");
+    }
     store.put(tombstone(record, now));
   }
 }
@@ -212,41 +275,52 @@ async function pruneOwnerRecords(
 function isLegacyChatDraft(record: StoredDurableComposerDraft): boolean {
   return (
     !record.scopeKey.startsWith(CHAT_SCOPE_PREFIX) &&
+    !record.scopeKey.startsWith("questions:v1:") &&
+    !record.scopeKey.startsWith("comments:v1:") &&
     record.scopeKey.includes("\u0000agent:") &&
     isActiveDraft(record)
   );
 }
 
 export type DurableComposerRecoveryEntry = {
+  owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">;
   scopeKey: string;
   revision: number;
   writeId: string;
+  updatedAt: number;
   text: string;
+  goalMode?: ChatGoalDraftMode;
+  replyTarget?: ChatReplyTarget;
   attachmentNames: string[];
 };
 
-/** One transaction moves identifiable legacy rows; collisions and global stay unsent. */
 export async function prepareDurableComposerRecovery(
   owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
 ): Promise<
   { status: "ready"; entries: DurableComposerRecoveryEntry[] } | { status: "storage-failed" }
 > {
-  let transaction: IDBTransaction | undefined;
-  try {
-    const database = await openDraftDatabase();
-    transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
-    const values: unknown[] = await requestResult(
-      store.index(OWNER_INDEX).getAll(ownerKey({ ...owner, scopeKey: "" })),
+  return withDraftStore(async (store) => {
+    const sources: string[] = [];
+    let activeCount = 0;
+    // Legacy keys can sort before active destinations. Count the whole owner
+    // before migrating anything so recovery cannot exceed the active draft limit.
+    await visitStoredDrafts(
+      store.index(OWNER_INDEX).openCursor(ownerKey(owner)),
+      store.transaction,
+      (record) => {
+        if (isLegacyChatDraft(record)) {
+          sources.push(record.key);
+        } else if (isActiveDraft(record)) {
+          activeCount++;
+        }
+      },
     );
-    const records = values.map(parseStoredDraft).filter((record) => record !== null);
     const entries: DurableComposerRecoveryEntry[] = [];
-    let activeCount = records.filter(
-      (record) => isActiveDraft(record) && !isLegacyChatDraft(record),
-    ).length;
-    for (const record of records) {
-      if (!isLegacyChatDraft(record)) {
-        continue;
+    let changed = false;
+    for (const key of sources) {
+      const record = parseStoredDraft(await requestResult(store.get(key)));
+      if (!record) {
+        throw new Error("Recovery draft disappeared during migration");
       }
       if (
         record.gatewayOwner !== owner.gatewayOwner ||
@@ -264,8 +338,6 @@ export async function prepareDurableComposerRecovery(
         ? await requestResult(store.get(recordKey(scope)))
         : undefined;
       const retired = parseStoredDraft(destination);
-      // Only an exact known target can retire its older draft. Today's config
-      // cannot identify an old global bucket or retarget a qualified main key.
       if (
         identifiable &&
         retired &&
@@ -273,6 +345,7 @@ export async function prepareDurableComposerRecovery(
         retired.revision > record.revision
       ) {
         store.put(tombstone(record, Date.now()));
+        changed = true;
       } else if (
         identifiable &&
         activeCount < MAX_ACTIVE_DRAFTS_PER_OWNER &&
@@ -286,28 +359,68 @@ export async function prepareDurableComposerRecovery(
         });
         activeCount++;
         store.put(tombstone(record, Date.now()));
+        changed = true;
       } else {
         entries.push({
+          owner: { gatewayOwner: record.gatewayOwner, recoveryScope: record.recoveryScope },
           scopeKey: record.scopeKey,
           revision: record.revision,
           writeId: record.writeId,
+          updatedAt: record.updatedAt,
           text: record.text,
+          ...(record.goalMode ? { goalMode: restoreGoalDraft(record) } : {}),
+          ...(record.replyTarget ? { replyTarget: record.replyTarget } : {}),
           attachmentNames: record.attachments.map((a) => a.fileName ?? a.mimeType),
         });
       }
     }
-    await transactionComplete(transaction);
-    return { status: "ready", entries };
-  } catch {
-    // A synchronous clone/validation error does not abort IndexedDB by itself.
-    // Never commit only one side of a recovery transfer.
-    try {
-      transaction?.abort();
-    } catch {
-      /* The transaction already settled. */
+    await transactionComplete(store.transaction);
+    if (changed) {
+      notifyDurableComposerDraftChanges();
     }
+    return { status: "ready", entries };
+  }, true);
+}
+
+export async function discardDurableComposerRecovery(
+  owner: Pick<DurableComposerDraftScope, "gatewayOwner" | "recoveryScope">,
+  source: DurableComposerRecoveryEntry,
+  isCurrent: () => boolean,
+): Promise<{ status: "discarded" | "conflict" | "storage-failed" }> {
+  try {
+    if (
+      !isCurrent() ||
+      source.owner.gatewayOwner !== owner.gatewayOwner ||
+      source.owner.recoveryScope !== owner.recoveryScope
+    ) {
+      return { status: "conflict" };
+    }
+  } catch {
     return { status: "storage-failed" };
   }
+  return withDraftStore(async (store) => {
+    const scope = { ...owner, scopeKey: source.scopeKey };
+    const original = parseStoredDraft(await requestResult(store.get(recordKey(scope))));
+    if (
+      !original ||
+      !isLegacyChatDraft(original) ||
+      original.gatewayOwner !== owner.gatewayOwner ||
+      original.recoveryScope !== owner.recoveryScope ||
+      original.scopeKey !== source.scopeKey ||
+      original.key !== recordKey(scope) ||
+      original.ownerKey !== ownerKey(owner) ||
+      original.revision !== source.revision ||
+      original.writeId !== source.writeId ||
+      !isCurrent()
+    ) {
+      store.transaction.abort();
+      return { status: "conflict" };
+    }
+    store.put(tombstone(original, Date.now()));
+    await transactionComplete(store.transaction);
+    notifyDurableComposerDraftChanges();
+    return { status: "discarded" };
+  }, true);
 }
 
 export async function restoreDurableComposerRecovery(
@@ -318,11 +431,7 @@ export async function restoreDurableComposerRecovery(
   isCurrent: () => boolean,
   minimumRevision: number,
 ): Promise<DurableComposerDraftWriteResult> {
-  let transaction: IDBTransaction | undefined;
-  try {
-    const database = await openDraftDatabase();
-    transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+  return withDraftStore(async (store) => {
     const original = parseStoredDraft(
       await requestResult(store.get(recordKey({ ...destination, scopeKey: source.scopeKey }))),
     );
@@ -339,7 +448,7 @@ export async function restoreDurableComposerRecovery(
       current?.writeId !== expectedDestinationWriteId ||
       (current && isActiveDraft(current))
     ) {
-      transaction.abort();
+      store.transaction.abort();
       return { status: "conflict" };
     }
     const revision = nextFenceRevision(
@@ -349,94 +458,112 @@ export async function restoreDurableComposerRecovery(
       ...original,
       key: recordKey(destination),
       scopeKey: destination.scopeKey,
+      pendingDictationIds: current?.pendingDictationIds,
       revision,
       writeId: `recovered:${revision}`,
       updatedAt: Date.now(),
     });
     store.put(tombstone(original, Date.now()));
-    await transactionComplete(transaction);
+    await transactionComplete(store.transaction);
+    notifyDurableComposerDraftChanges();
     return { status: "persisted", revision };
-  } catch {
-    // A synchronous clone/validation error does not abort IndexedDB by itself.
-    // Never commit only one side of a recovery transfer.
-    try {
-      transaction?.abort();
-    } catch {
-      /* The transaction already settled. */
-    }
-    return { status: "storage-failed" };
-  }
+  }, true);
 }
 
 export async function readDurableComposerDraft(
   scope: DurableComposerDraftScope,
 ): Promise<DurableComposerDraftReadResult> {
-  try {
-    const database = await openDraftDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
-    const value = await requestResult(store.get(recordKey(scope)));
+  return withDraftStore(async (store) => {
+    const key = recordKey(scope);
+    const value = await requestResult(store.get(key));
     const record = parseStoredDraft(value);
     const now = Date.now();
-    if (!record) {
-      if (value !== undefined) {
-        store.delete(recordKey(scope));
-      }
-      await transactionComplete(transaction);
-      return { status: "not-found" };
-    }
-    if (
-      record.gatewayOwner !== scope.gatewayOwner ||
-      record.recoveryScope !== scope.recoveryScope ||
-      record.scopeKey !== scope.scopeKey
-    ) {
-      transaction.abort();
+    if (record && recordKey(record) !== key) {
+      store.transaction.abort();
       return { status: "storage-failed" };
     }
-    const expired = expiredRecord(record, now);
-    if (expired === null) {
-      store.delete(record.key);
-      await transactionComplete(transaction);
-      return { status: "not-found" };
-    }
-    if (expired) {
+    const expired = record ? expiredRecord(record, now) : undefined;
+    const current = expired === undefined ? record : expired;
+    if (expired === null || (!record && value !== undefined)) {
+      store.delete(key);
+    } else if (expired) {
       store.put(expired);
-      await transactionComplete(transaction);
-      return { status: "not-found", revision: expired.revision, writeId: expired.writeId };
     }
-    await transactionComplete(transaction);
-    if (!isActiveDraft(record)) {
-      return { status: "not-found", revision: record.revision, writeId: record.writeId };
+    await transactionComplete(store.transaction);
+    if (expired !== undefined) {
+      notifyDurableComposerDraftChanges();
     }
-    return {
-      status: "found",
-      draft: {
-        revision: record.revision,
-        writeId: record.writeId,
-        text: record.text,
-        ...(record.mentions?.length ? { mentions: record.mentions } : {}),
-        ...(record.goalMode ? { goalMode: record.goalMode } : {}),
-        attachments: record.attachments,
-      },
-    };
-  } catch {
-    return { status: "storage-failed" };
-  }
+    return storedDraftResult(current);
+  });
+}
+
+export async function updatePendingComposerDictation(
+  scope: DurableComposerDraftScope,
+  change: { add: string; isCurrent: () => boolean } | { remove: string },
+) {
+  return withDraftStore(async (store) => {
+    const key = recordKey(scope);
+    const record = parseStoredDraft(await requestResult(store.get(key)));
+    const now = Date.now();
+    const expired = record ? expiredRecord(record, now) : undefined;
+    const current = expired === undefined ? record : expired;
+    const pending = current?.pendingDictationIds ?? [];
+    if ("add" in change && !change.isCurrent()) {
+      store.transaction.abort();
+      return { status: "conflict" };
+    }
+    const ids =
+      "add" in change
+        ? pending.includes(change.add)
+          ? pending
+          : [...pending, change.add]
+        : pending.filter((id) => id !== change.remove);
+    if ("add" in change || ids.length !== pending.length) {
+      if (!ids.length && current?.revision === 0) {
+        store.delete(key);
+      } else {
+        store.put({
+          ...(current ?? {
+            ...scope,
+            key,
+            ownerKey: ownerKey(scope),
+            revision: 0,
+            writeId: "pending-dictation",
+            text: "",
+            attachments: [],
+            updatedAt: now,
+          }),
+          ...("add" in change ? { updatedAt: now } : {}),
+          pendingDictationIds: ids.length ? ids : undefined,
+        } satisfies StoredDurableComposerDraft);
+      }
+    }
+    await transactionComplete(store.transaction);
+    return { status: "persisted" };
+  }, true);
 }
 
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
-  draft: DurableComposerDraft,
+  draft: Omit<DurableComposerDraft, "attachments" | "goalAttachments"> & {
+    attachments: StoredAttachment[];
+    goalAttachments?: StoredAttachment[];
+  },
   options: {
     expectedRevision: number;
     expectedWriteId?: string;
     expectedWriteIds?: readonly string[];
     writeId: string;
+    consumeDictation?: { recordingId: string; isCurrent: () => boolean };
   },
 ): Promise<DurableComposerDraftWriteResult> {
-  const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachment.blob.size;
-  }, 0);
+  const payloads = new Set(
+    [...draft.attachments, ...(draft.goalAttachments ?? [])].map(({ blob }) => blob),
+  );
+  const payloadBytes = [...payloads].reduce((total, blob) => total + attachmentSize({ blob }), 0);
+  if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES && draft.goalAttachments) {
+    return writeDurableComposerDraft(scope, { ...draft, goalAttachments: undefined }, options);
+  }
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const fallbackResult = await writeDurableComposerDraft(
       scope,
@@ -451,14 +578,17 @@ export async function writeDurableComposerDraft(
         }
       : fallbackResult;
   }
-  try {
-    const database = await openDraftDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+  return withDraftStore(async (store) => {
     const key = recordKey(scope);
     const current = parseStoredDraft(await requestResult(store.get(key)));
+    const consumption = options.consumeDictation;
+    const pending = current?.pendingDictationIds ?? [];
+    if (consumption && !pending.includes(consumption.recordingId)) {
+      store.transaction.abort();
+      return { status: "dictation-missing" };
+    }
     if (current?.revision === draft.revision) {
-      transaction.abort();
+      store.transaction.abort();
       return current.writeId === options.writeId
         ? { status: "persisted", revision: current.revision, writeId: current.writeId }
         : { status: "conflict" };
@@ -468,11 +598,18 @@ export async function writeDurableComposerDraft(
           (options.expectedWriteId === undefined || current.writeId === options.expectedWriteId)) ||
         options.expectedWriteIds?.includes(current.writeId) === true
       : options.expectedRevision === 0 && options.expectedWriteId === undefined;
-    if (!expectedCurrent || (current?.revision ?? 0) > draft.revision) {
-      transaction.abort();
+    if (
+      !expectedCurrent ||
+      (current?.revision ?? 0) > draft.revision ||
+      (consumption && !consumption.isCurrent())
+    ) {
+      store.transaction.abort();
       return { status: "conflict" };
     }
     const now = Date.now();
+    const remaining = consumption
+      ? pending.filter((id) => id !== consumption.recordingId)
+      : pending;
     const record: StoredDurableComposerDraft = {
       key,
       ownerKey: ownerKey(scope),
@@ -480,22 +617,31 @@ export async function writeDurableComposerDraft(
       recoveryScope: scope.recoveryScope,
       scopeKey: scope.scopeKey,
       revision: draft.revision,
-      text: draft.text,
-      ...(draft.mentions?.length
-        ? { mentions: draft.mentions.map((mention) => ({ ...mention })) }
+      ...(draft.attachmentVersion !== undefined
+        ? { attachmentVersion: draft.attachmentVersion }
         : {}),
-      ...(draft.goalMode ? { goalMode: draft.goalMode } : {}),
+      text: draft.text,
+      ...(draft.mentions?.length ? { mentions: draft.mentions } : {}),
+      ...storeGoalDraft(draft.goalMode),
+      ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
+      ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
+      ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
       attachments: draft.attachments,
+      goalAttachments: draft.goalAttachments,
+      ...(remaining.length ? { pendingDictationIds: remaining } : {}),
+      ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),
+      ...(draft.selectionAnnotations?.length
+        ? { selectionAnnotations: draft.selectionAnnotations }
+        : {}),
       updatedAt: now,
       writeId: options.writeId,
     };
     store.put(record);
     await pruneOwnerRecords(store, record.ownerKey, now);
-    await transactionComplete(transaction);
+    await transactionComplete(store.transaction);
+    notifyDurableComposerDraftChanges();
     return { status: "persisted", revision: draft.revision, writeId: options.writeId };
-  } catch {
-    return { status: "storage-failed" };
-  }
+  });
 }
 
 export async function retireDurableComposerDraft(
@@ -503,10 +649,7 @@ export async function retireDurableComposerDraft(
   minimumRevision = 0,
   retireBeforeRevision?: number,
 ): Promise<DurableComposerDraftWriteResult> {
-  try {
-    const database = await openDraftDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+  return withDraftStore(async (store) => {
     const now = Date.now();
     const result = await retireDurableDraftInStore(
       store,
@@ -516,15 +659,14 @@ export async function retireDurableComposerDraft(
       now,
     );
     if (result.status === "conflict") {
-      transaction.abort();
+      store.transaction.abort();
       return result;
     }
     await pruneOwnerRecords(store, ownerKey(scope), now);
-    await transactionComplete(transaction);
+    await transactionComplete(store.transaction);
+    notifyDurableComposerDraftChanges();
     return result;
-  } catch {
-    return { status: "storage-failed" };
-  }
+  });
 }
 
 async function retireDurableDraftInStore(
@@ -534,6 +676,22 @@ async function retireDurableDraftInStore(
   retireBeforeRevision: number | undefined,
   now: number,
 ): Promise<DurableComposerDraftWriteResult> {
+  if (scope.scopeKey.startsWith(CHAT_SCOPE_PREFIX)) {
+    await retireDurableDraftInStore(
+      store,
+      { ...scope, scopeKey: `questions:v1:${scope.scopeKey}` },
+      minimumRevision,
+      retireBeforeRevision,
+      now,
+    );
+    await retireDurableDraftInStore(
+      store,
+      { ...scope, scopeKey: `comments:v1:${scope.scopeKey}` },
+      minimumRevision,
+      retireBeforeRevision,
+      now,
+    );
+  }
   const key = recordKey(scope);
   const current = parseStoredDraft(await requestResult(store.get(key)));
   if (retireBeforeRevision !== undefined && (current?.revision ?? 0) >= retireBeforeRevision) {
@@ -550,6 +708,7 @@ async function retireDurableDraftInStore(
     revision,
     text: "",
     attachments: [],
+    questionDrafts: undefined,
     updatedAt: now,
     writeId,
   } satisfies StoredDurableComposerDraft);
@@ -564,10 +723,7 @@ export async function retireDurableComposerDrafts(
     retireBeforeRevision: number;
   }[],
 ): Promise<"completed" | "storage-failed"> {
-  try {
-    const database = await openDraftDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+  const result = await withDraftStore(async (store) => {
     const now = Date.now();
     for (const retirement of retirements) {
       await retireDurableDraftInStore(
@@ -578,10 +734,10 @@ export async function retireDurableComposerDrafts(
         now,
       );
     }
-    await pruneOwnerRecords(store, ownerKey({ ...owner, scopeKey: "" }), now);
-    await transactionComplete(transaction);
-    return "completed";
-  } catch {
-    return "storage-failed";
-  }
+    await pruneOwnerRecords(store, ownerKey(owner), now);
+    await transactionComplete(store.transaction);
+    notifyDurableComposerDraftChanges();
+    return { status: "completed" };
+  });
+  return result.status;
 }

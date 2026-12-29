@@ -2,7 +2,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
-import type { CronTriggerEvaluationResult, CronTriggerFailureCode } from "./types.js";
+import { isAutomationChecks, parseAutomationResult } from "./automation-result.js";
+import type {
+  CronRunOutcome,
+  CronScriptFailure,
+  CronTriggerEvaluationResult,
+  CronTriggerFailureCode,
+} from "./types.js";
 
 const MAX_TRIGGER_STATE_BYTES = 16 * 1024;
 
@@ -25,7 +31,7 @@ function scriptResultCandidate(
 export function scriptFailure(
   error: string,
   code: CronTriggerFailureCode = "internal_error",
-): Extract<CronTriggerEvaluationResult, { kind: "error" }> {
+): CronScriptFailure {
   return { kind: "error", code, error };
 }
 
@@ -46,6 +52,7 @@ export function parseTriggerResult(
   return {
     kind: "evaluated",
     fire: candidate.fire,
+    ...(state.checks ? { checks: state.checks } : {}),
     ...(typeof candidate.message === "string" ? { message: candidate.message } : {}),
     ...(state.stateChanged ? { state: state.state } : {}),
   };
@@ -54,17 +61,28 @@ export function parseTriggerResult(
 export type CronScriptPayloadExecutionResult =
   | {
       kind: "completed";
+      sessionKey: string;
       notify?: string;
+      result?: CronRunOutcome["result"];
+      checks?: CronRunOutcome["checks"];
       wake?: "now" | "next-heartbeat";
       stateChanged: boolean;
       state?: unknown;
       nextCheck?: { delayMs: number };
     }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | CronScriptFailure;
 
 function validateCronState(candidate: Record<string, unknown>, label: string) {
+  const { checks } = candidate;
+  if (checks !== undefined && !isAutomationChecks(checks)) {
+    return {
+      ok: false as const,
+      code: "invalid_input" as const,
+      error: `${label} checks require unique ids and either requestRepair or verified`,
+    };
+  }
   if (!Object.hasOwn(candidate, "state")) {
-    return { ok: true as const, stateChanged: false as const };
+    return { ok: true as const, checks, stateChanged: false as const };
   }
   let serialized: string | undefined;
   try {
@@ -92,6 +110,7 @@ function validateCronState(candidate: Record<string, unknown>, label: string) {
   }
   return {
     ok: true as const,
+    checks,
     stateChanged: true as const,
     state: JSON.parse(serialized) as unknown,
   };
@@ -99,10 +118,18 @@ function validateCronState(candidate: Record<string, unknown>, label: string) {
 
 export function parseScriptPayloadResult(
   result: Extract<CodeModeHeadlessResult, { status: "completed" }>,
+  sessionKey: string,
 ): CronScriptPayloadExecutionResult {
   const candidate = scriptResultCandidate(result);
   if (!isRecord(candidate)) {
     return scriptFailure("cron script payload must return an object");
+  }
+  const recorded = parseAutomationResult(candidate.result);
+  if (candidate.result !== undefined && !recorded) {
+    return scriptFailure(
+      "cron script payload result must be a valid automation result",
+      "invalid_input",
+    );
   }
   if (candidate.notify !== undefined && typeof candidate.notify !== "string") {
     return scriptFailure("cron script payload notify must be a string");
@@ -135,8 +162,11 @@ export function parseScriptPayloadResult(
   }
   return {
     kind: "completed",
+    sessionKey,
+    ...(recorded ? { result: recorded } : {}),
     ...(candidate.notify !== undefined ? { notify: candidate.notify } : {}),
     ...(candidate.wake !== undefined ? { wake: candidate.wake } : {}),
+    ...(state.checks ? { checks: state.checks } : {}),
     stateChanged: state.stateChanged,
     ...(state.stateChanged ? { state: state.state } : {}),
     ...(nextCheck ? { nextCheck } : {}),

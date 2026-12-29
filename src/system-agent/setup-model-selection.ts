@@ -1,150 +1,259 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderKey,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { toAgentEntriesRecord } from "../agents/agent-scope-config.js";
+import { getScopedAuthProfileEnv } from "../agents/auth-profiles/runtime-scope.js";
+import { isSharedAuthProfileWrite } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
+import { applyMergePatch } from "../config/merge-patch.js";
 import { mergeAgentModelEntryForConfig } from "../config/model-input.js";
 import { materializeModelPolicyAllowlist } from "../config/model-policy-allowlist-migration.js";
-import type { AgentModelEntryConfig } from "../config/types.agent-defaults.js";
+import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { parseSecretRef } from "../config/types.secrets.js";
+import { materializeUtilityModelSeparation } from "../config/utility-model-separation-migration.js";
 import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 
 type SystemAgentModelSelectionParams = {
   config: OpenClawConfig;
+  previousConfig?: OpenClawConfig | null;
   model: string;
-  /** Write the model onto this configured agent instead of the default route. */
+  modelTarget?: "utility";
   targetAgentId?: string;
   agentRuntimeId?: string;
-  /** First-run runtime metadata must not claim the pending agent roster. */
   runtimeInDefaults?: boolean;
-  /** Pin the selected model to the exact credential that passed inference. */
   authProfileId?: string;
 };
 
-type SystemAgentModelSelectionModules = {
-  agentScope: typeof import("../agents/agent-scope.js");
-  modelConfig: typeof import("../commands/models/shared.js");
-  runtimePolicy: typeof import("../agents/model-runtime-policy.js");
-};
-
-function applySystemAgentModelSelectionWithModules(
-  params: SystemAgentModelSelectionParams,
-  modules: SystemAgentModelSelectionModules,
-): OpenClawConfig {
-  const { agentScope, modelConfig, runtimePolicy } = modules;
-  let nextConfig = structuredClone(params.config);
-  const normalizedTarget =
-    params.targetAgentId === undefined ? null : normalizeAgentIdStrict(params.targetAgentId);
-  if (normalizedTarget && !normalizedTarget.ok) {
-    throw new Error(`Could not resolve configured agent "${params.targetAgentId}".`);
-  }
-  const targetAgentId = normalizedTarget?.value;
-  const agentId = agentScope.resolveAmbientOwnerAgentId(nextConfig, targetAgentId);
-  const roster = agentScope.listAgentEntries(nextConfig);
-  if (targetAgentId && !roster.some((entry) => normalizeAgentId(entry.id) === targetAgentId)) {
-    throw new Error(`Could not resolve configured agent "${targetAgentId}".`);
-  }
-  // A targeted selection always lands on the agent entry; the default-route
-  // selection only writes the agent when it already carries an explicit model.
-  const writesAgent = Boolean(
-    targetAgentId || agentScope.resolveAgentExplicitModelPrimary(nextConfig, agentId),
-  );
-  const target = modelConfig.resolveModelTarget({ raw: params.model, cfg: nextConfig });
-  const key = modelConfig.upsertCanonicalModelConfigEntry({}, target);
-
-  const configuredVisibleModels = nextConfig.agents?.defaults?.models;
-  if (configuredVisibleModels && Object.keys(configuredVisibleModels).length > 0) {
-    modelConfig.upsertCanonicalModelConfigEntry(configuredVisibleModels, target);
-  }
-  if (params.runtimeInDefaults) {
-    // Include the approved model in legacy restrictions before adding runtime-only metadata.
-    nextConfig = materializeModelPolicyAllowlist(nextConfig).config;
-  }
-  nextConfig.agents ??= {};
-  nextConfig.agents.defaults ??= {};
-  const agentDefaults = nextConfig.agents.defaults;
-
-  const agentEntries = toAgentEntriesRecord(roster);
-  if (writesAgent || (params.agentRuntimeId && !params.runtimeInDefaults)) {
-    const { list: _legacyList, ...agentConfig } = nextConfig.agents;
-    nextConfig.agents = { ...agentConfig, entries: agentEntries };
-  }
-  const agentEntryKey =
-    roster.find((entry) => normalizeAgentId(entry.id) === agentId)?.id ?? agentId;
-  const agent = agentEntries[agentEntryKey];
-  if (writesAgent) {
-    if (!agent) {
-      throw new Error(`Could not resolve configured default agent "${agentId}".`);
-    }
-    const agentModels = { ...agent.models };
-    agent.models = agentModels;
-    modelConfig.upsertCanonicalModelConfigEntry(agentModels, target);
-  }
-
-  if (params.agentRuntimeId) {
-    const runtimeTarget = params.runtimeInDefaults
-      ? agentDefaults
-      : (agentEntries[agentEntryKey] ??= { default: true });
-    const agentModels = { ...runtimeTarget.models };
-    const agentKey = modelConfig.upsertCanonicalModelConfigEntry(agentModels, target);
-    agentModels[agentKey] = {
-      ...agentModels[agentKey],
-      agentRuntime: { id: params.agentRuntimeId },
-    };
-    runtimeTarget.models = agentModels;
-  } else {
-    const clearRuntimePin = (
-      models: Record<string, AgentModelEntryConfig>,
-    ): Record<string, AgentModelEntryConfig> => {
-      const nextModels = { ...models };
-      const modelKey = modelConfig.upsertCanonicalModelConfigEntry(nextModels, target);
-      const entry = { ...nextModels[modelKey] };
-      delete entry.agentRuntime;
-      nextModels[modelKey] = entry;
-      return nextModels;
-    };
-    const defaultModels = agentDefaults.models;
-    if (defaultModels && Object.keys(defaultModels).length > 0) {
-      agentDefaults.models = clearRuntimePin(defaultModels);
-    }
-    if (agent?.models && Object.keys(agent.models).length > 0) {
-      agent.models = clearRuntimePin(agent.models);
-    }
-  }
-  const selectedModel = params.authProfileId ? `${key}@${params.authProfileId}` : key;
-  agentScope.setAgentEffectiveModelPrimary(nextConfig, agentId, selectedModel, {
-    forceAgent: Boolean(targetAgentId),
-  });
-  if (params.agentRuntimeId) {
-    const effectiveRuntime = runtimePolicy.resolveModelRuntimePolicy({
-      config: nextConfig,
-      provider: target.provider,
-      modelId: target.model,
-      agentId,
-    }).policy?.id;
-    if (effectiveRuntime !== params.agentRuntimeId) {
-      throw new Error(`Could not pin ${key} to the ${params.agentRuntimeId} runtime.`);
-    }
-  }
-  return nextConfig;
-}
-
 export async function createSystemAgentModelSelectionUpdater(
-  params: Omit<SystemAgentModelSelectionParams, "config">,
-): Promise<(config: OpenClawConfig) => OpenClawConfig> {
+  params: Omit<SystemAgentModelSelectionParams, "config" | "previousConfig">,
+): Promise<(config: OpenClawConfig, previousConfig?: OpenClawConfig | null) => OpenClawConfig> {
   const [agentScope, modelConfig, runtimePolicy] = await Promise.all([
     import("../agents/agent-scope.js"),
     import("../commands/models/shared.js"),
     import("../agents/model-runtime-policy.js"),
   ]);
-  const modules = { agentScope, modelConfig, runtimePolicy };
-  return (config) => applySystemAgentModelSelectionWithModules({ ...params, config }, modules);
+  return (config, previousConfig = config) => {
+    const selection = { ...params };
+    let nextConfig = structuredClone(
+      selection.modelTarget === "utility"
+        ? materializeUtilityModelSeparation(config, previousConfig).config
+        : config,
+    );
+    const normalizedTarget =
+      selection.targetAgentId === undefined
+        ? null
+        : normalizeAgentIdStrict(selection.targetAgentId);
+    if (normalizedTarget && !normalizedTarget.ok) {
+      throw new Error(`Could not resolve configured agent "${selection.targetAgentId}".`);
+    }
+    const targetAgentId = normalizedTarget?.value;
+    const agentId = agentScope.resolveAmbientOwnerAgentId(nextConfig, targetAgentId);
+    const roster = agentScope.listAgentEntries(nextConfig);
+    if (targetAgentId && !roster.some((entry) => normalizeAgentId(entry.id) === targetAgentId)) {
+      throw new Error(`Could not resolve configured agent "${targetAgentId}".`);
+    }
+    const writesAgent = Boolean(
+      targetAgentId ||
+      (selection.modelTarget === "utility"
+        ? nextConfig.agents?.ownership === "explicit" ||
+          agentScope.resolveAgentConfig(nextConfig, agentId)?.utilityModel !== undefined
+        : agentScope.resolveAgentExplicitModelPrimary(nextConfig, agentId)),
+    );
+    const target = modelConfig.resolveModelTarget({ raw: selection.model, cfg: nextConfig });
+    const key = modelConfig.upsertCanonicalModelConfigEntry({}, target);
+
+    const configuredVisibleModels = nextConfig.agents?.defaults?.models;
+    if (configuredVisibleModels && Object.keys(configuredVisibleModels).length > 0) {
+      modelConfig.upsertCanonicalModelConfigEntry(configuredVisibleModels, target);
+    }
+    if (selection.runtimeInDefaults) {
+      const policySource = structuredClone(previousConfig);
+      const previousModels = policySource?.agents?.defaults?.models;
+      if (previousModels && Object.keys(previousModels).length > 0) {
+        modelConfig.upsertCanonicalModelConfigEntry(previousModels, target);
+      }
+      nextConfig = materializeModelPolicyAllowlist(nextConfig, policySource).config;
+    }
+    nextConfig.agents ??= {};
+    nextConfig.agents.defaults ??= {};
+    const agentDefaults = nextConfig.agents.defaults;
+
+    const agentEntries = toAgentEntriesRecord(roster);
+    if (writesAgent || (selection.agentRuntimeId && !selection.runtimeInDefaults)) {
+      nextConfig.agents = { ...nextConfig.agents, entries: agentEntries };
+    }
+    const agentEntryKey =
+      roster.find((entry) => normalizeAgentId(entry.id) === agentId)?.id ?? agentId;
+    const agent = agentEntries[agentEntryKey];
+    if (writesAgent) {
+      if (!agent) {
+        throw new Error(`Could not resolve configured default agent "${agentId}".`);
+      }
+      const agentModels = { ...agent.models };
+      agent.models = agentModels;
+      modelConfig.upsertCanonicalModelConfigEntry(agentModels, target);
+    }
+
+    if (selection.agentRuntimeId) {
+      const runtimeTarget = selection.runtimeInDefaults
+        ? agentDefaults
+        : (agentEntries[agentEntryKey] ??= {});
+      const agentModels = { ...runtimeTarget.models };
+      const agentKey = modelConfig.upsertCanonicalModelConfigEntry(agentModels, target);
+      agentModels[agentKey] = {
+        ...agentModels[agentKey],
+        agentRuntime: { id: selection.agentRuntimeId },
+      };
+      runtimeTarget.models = agentModels;
+    } else if (selection.modelTarget !== "utility") {
+      for (const owner of [agentDefaults, agent]) {
+        if (owner?.models && Object.keys(owner.models).length > 0) {
+          const models = { ...owner.models };
+          const modelKey = modelConfig.upsertCanonicalModelConfigEntry(models, target);
+          const entry = { ...models[modelKey] };
+          delete entry.agentRuntime;
+          models[modelKey] = entry;
+          owner.models = models;
+        }
+      }
+    }
+    const selectedModel = selection.authProfileId ? `${key}@${selection.authProfileId}` : key;
+    if (selection.modelTarget === "utility") {
+      const owner = writesAgent && agent ? agent : agentDefaults;
+      const existing = owner.utilityModel;
+      owner.utilityModel =
+        typeof existing === "object" ? { ...existing, primary: selectedModel } : selectedModel;
+    } else {
+      agentScope.setAgentEffectiveModelPrimary(nextConfig, agentId, selectedModel, {
+        forceAgent: Boolean(targetAgentId),
+      });
+    }
+    if (selection.agentRuntimeId) {
+      const effectiveRuntime = runtimePolicy.resolveModelRuntimePolicy({
+        config: nextConfig,
+        provider: target.provider,
+        modelId: target.model,
+        agentId,
+      }).policy?.id;
+      if (effectiveRuntime !== selection.agentRuntimeId) {
+        throw new Error(`Could not pin ${key} to the ${selection.agentRuntimeId} runtime.`);
+      }
+    }
+    return nextConfig;
+  };
 }
 
 export async function applySystemAgentModelSelection(
   params: SystemAgentModelSelectionParams,
 ): Promise<OpenClawConfig> {
   const update = await createSystemAgentModelSelectionUpdater(params);
-  return update(params.config);
+  return update(params.config, params.previousConfig);
+}
+
+export function withCodexHomeScope(
+  config: OpenClawConfig,
+  homeScope: "agent" | "user",
+): OpenClawConfig {
+  const entry = config.plugins?.entries?.codex;
+  const pluginConfig = entry?.config ?? {};
+  return {
+    ...config,
+    plugins: {
+      ...config.plugins,
+      entries: {
+        ...config.plugins?.entries,
+        codex: {
+          ...entry,
+          config: {
+            ...pluginConfig,
+            appServer: {
+              ...(isRecord(pluginConfig.appServer) ? pluginConfig.appServer : {}),
+              homeScope,
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+export function prepareSetupModelRuntime(params: {
+  config: OpenClawConfig;
+  modelRef: string;
+  agentId: string;
+  agentRuntimeId?: string;
+}): { config: OpenClawConfig; agentRuntimeId?: string } {
+  const agentRuntimeId =
+    params.agentRuntimeId ??
+    resolveModelRuntimePolicy({
+      config: params.config,
+      modelId: params.modelRef,
+      agentId: params.agentId,
+    }).policy?.id;
+  if (!params.agentRuntimeId) {
+    return { config: params.config, agentRuntimeId };
+  }
+  const agents = params.config.agents;
+  const agent = agents?.entries?.[params.agentId];
+  return {
+    agentRuntimeId,
+    config: {
+      ...params.config,
+      agents: {
+        ...agents,
+        entries: {
+          ...agents?.entries,
+          [params.agentId]: {
+            ...agent,
+            models: {
+              ...agent?.models,
+              [params.modelRef]: {
+                ...agent?.models?.[params.modelRef],
+                agentRuntime: { id: params.agentRuntimeId },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
+export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unknown): unknown {
+  const savedProviders =
+    isRecord(saved) && isRecord(saved.models) ? saved.models.providers : undefined;
+  if (!isRecord(savedProviders)) {
+    return applyMergePatch(base, saved);
+  }
+  const providers = { ...base.models?.providers };
+  for (const [provider, config] of Object.entries(savedProviders)) {
+    const currentKey = findNormalizedProviderKey(providers, provider);
+    if (currentKey) {
+      delete providers[currentKey];
+    }
+    if (!isRecord(config) || !Array.isArray(config.models)) {
+      continue;
+    }
+    for (const model of config.models) {
+      if (!isRecord(model)) {
+        continue;
+      }
+      if (Array.isArray(model.input) && model.input.includes("document")) {
+        model.input = model.input.filter((item) => item !== "document");
+      }
+      if (isRecord(model.compat)) {
+        delete model.compat.supportsTopP;
+        delete model.compat.supportedServiceTiers;
+      }
+    }
+  }
+  return applyMergePatch({ ...base, models: { ...base.models, providers } }, saved);
 }
 
 export function projectSetupInferenceConfig(params: {
@@ -153,9 +262,12 @@ export function projectSetupInferenceConfig(params: {
   modelRef: string;
   sourceModelRef?: string;
   agentId: string;
+  agentDir?: string;
   profileId?: string;
   credential?: AuthProfileCredential;
   pluginId?: string;
+  agentRuntimeId?: string;
+  keepProviderKey?: boolean;
 }): OpenClawConfig {
   const config = structuredClone(params.base);
   if (params.profileId) {
@@ -168,12 +280,41 @@ export function projectSetupInferenceConfig(params: {
     }
   }
   const provider = parseProviderModelRef(params.modelRef)?.provider ?? "";
-  const providerKey = findNormalizedProviderKey(params.prepared.models?.providers, provider);
-  const providerConfig = providerKey ? params.prepared.models?.providers?.[providerKey] : undefined;
-  if (providerKey && providerConfig) {
+  const providerEntry = resolveMergedModelProviderEntry(params.prepared, provider);
+  if (providerEntry) {
+    const { providerKey, providerConfig } = providerEntry;
     const selectedProvider = structuredClone(providerConfig);
-    if (params.profileId) {
-      delete selectedProvider.apiKey;
+    const ownKey = params.keepProviderKey
+      ? resolveMergedModelProviderEntry(params.base, provider)?.providerConfig.apiKey
+      : undefined;
+    if (ownKey) {
+      // The selected model names its own profile, so other uses of this provider keep their key.
+      selectedProvider.apiKey = structuredClone(ownKey);
+    } else if (params.profileId) {
+      if (params.credential?.type === "api_key" || params.credential?.type === "token") {
+        if (!parseSecretRef(selectedProvider.apiKey, params.prepared.secrets?.defaults)) {
+          const key =
+            params.credential.type === "api_key" ? params.credential.key : params.credential.token;
+          if (key && isNonSecretApiKeyMarker(key, { includeEnvVarName: false })) {
+            selectedProvider.apiKey = key.trim();
+          } else if (
+            params.credential.type === "api_key" &&
+            params.credential.setup &&
+            !resolveMergedModelProviderEntry(params.base, provider)?.providerConfig.apiKey &&
+            !isSharedAuthProfileWrite({
+              agentDir: params.agentDir,
+              allowExplicitMain: true,
+              env: getScopedAuthProfileEnv() ?? process.env,
+            })
+          ) {
+            delete selectedProvider.apiKey;
+          } else {
+            selectedProvider.apiKey = params.profileId;
+          }
+        }
+      } else {
+        delete selectedProvider.apiKey;
+      }
     }
     if (
       selectedProvider.headers?.["api-key"] &&
@@ -184,15 +325,36 @@ export function projectSetupInferenceConfig(params: {
     }
     config.models = {
       ...config.models,
-      providers: { ...config.models?.providers, [providerKey]: selectedProvider },
+      providers: {
+        ...Object.fromEntries(
+          Object.entries(config.models?.providers ?? {}).filter(
+            ([key]) => normalizeProviderId(key) !== normalizeProviderId(providerKey),
+          ),
+        ),
+        [providerKey]: selectedProvider,
+      },
     };
   }
-  const plugin = params.pluginId ? params.prepared.plugins?.entries?.[params.pluginId] : undefined;
-  if (params.pluginId && plugin) {
-    config.plugins = {
-      ...config.plugins,
-      entries: { ...config.plugins?.entries, [params.pluginId]: structuredClone(plugin) },
+  for (const pluginId of new Set([params.pluginId, params.agentRuntimeId])) {
+    const plugin = pluginId ? params.prepared.plugins?.entries?.[pluginId] : undefined;
+    if (pluginId && plugin) {
+      config.plugins = {
+        ...config.plugins,
+        entries: { ...config.plugins?.entries, [pluginId]: structuredClone(plugin) },
+      };
+    }
+  }
+  if (params.prepared.memory?.search) {
+    config.memory = {
+      ...config.memory,
+      search: structuredClone(params.prepared.memory.search),
     };
+  }
+  for (const [id, agent] of Object.entries(config.agents?.entries ?? {})) {
+    const search = params.prepared.agents?.entries?.[id]?.memory?.search;
+    if (search) {
+      agent.memory = { ...agent.memory, search: structuredClone(search) };
+    }
   }
   const modelKey = params.sourceModelRef ?? params.modelRef;
   const defaultModel = params.prepared.agents?.defaults?.models?.[modelKey];

@@ -1,10 +1,10 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
-// Googlechat plugin module implements setup core behavior.
 import type { ChannelSetupInput } from "openclaw/plugin-sdk/channel-setup";
 import {
   createPatchedAccountSetupAdapter,
   createSetupInputPresenceValidator,
 } from "openclaw/plugin-sdk/setup-runtime";
+import { validateServiceAccountJson } from "./accounts.js";
 
 const channel = "googlechat" as const;
 
@@ -15,7 +15,7 @@ type GoogleChatSetupInput = ChannelSetupInput & {
   webhookUrl?: string;
 };
 
-export const googlechatSetupAdapter = createPatchedAccountSetupAdapter({
+export const googlechatSetupAdapter = createPatchedAccountSetupAdapter<GoogleChatSetupInput>({
   channelKey: channel,
   validateInput: createSetupInputPresenceValidator({
     defaultAccountOnlyEnvError:
@@ -23,12 +23,14 @@ export const googlechatSetupAdapter = createPatchedAccountSetupAdapter({
     whenNotUseEnv: [
       {
         someOf: ["token", "tokenFile"],
-        message: "Google Chat requires --token (service account JSON) or --token-file.",
+        message:
+          "Google Chat requires a service account. Pass its JSON with --token, or the path to its JSON file with --token-file.",
       },
     ],
+    validate: ({ input }) =>
+      input.useEnv || input.tokenFile ? null : validateServiceAccountJson(input.token),
   }),
-  buildPatch: (input) => {
-    const setupInput = input as GoogleChatSetupInput;
+  buildPatch: (setupInput) => {
     const patch = setupInput.useEnv
       ? {}
       : setupInput.tokenFile

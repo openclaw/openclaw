@@ -7,12 +7,9 @@ read_when:
   - Reviewing what diagnostics data is recorded or redacted
 ---
 
-OpenClaw can build a local diagnostics `.zip` for bug reports: sanitized Gateway
-status, health, logs, config shape, and recent payload-free stability events.
+Create a `.zip` for a bug report. It contains Gateway status, health, logs, and the shape of your config, with secrets and message text removed.
 
-Treat diagnostics bundles like secrets until reviewed. Payloads and credentials
-are redacted by design, but the bundle still summarizes local Gateway logs and
-host-level runtime state.
+Review the file before you share it. It still describes your Gateway and the machine it runs on.
 
 ## Quick start
 
@@ -20,198 +17,36 @@ host-level runtime state.
 openclaw gateway diagnostics export
 ```
 
-Prints the written zip path. Choose an output path:
-
-```bash
-openclaw gateway diagnostics export --output openclaw-diagnostics.zip
-```
-
-For automation:
-
-```bash
-openclaw gateway diagnostics export --json
-```
+The command prints the path of the zip. Add `--output openclaw-diagnostics.zip` to choose the path, or `--json` for scripts.
 
 ## Chat command
 
-Owners can run `/diagnostics [note]` in any conversation to request a local
-Gateway export as one copy-pasteable support report:
+Owners can send `/diagnostics [note]` in any conversation, for example `/diagnostics bad tool choice`. OpenClaw asks for one approval, then replies with the path of the zip and the session IDs. Approve each request by itself; do not use an allow-all rule.
 
-1. Send `/diagnostics`, optionally with a short note (`/diagnostics bad tool choice`).
-2. OpenClaw sends a preamble and asks for one explicit exec approval, which runs
-   `openclaw gateway diagnostics export --json`. Do not approve diagnostics via
-   an allow-all rule.
-3. After approval, OpenClaw replies with the local bundle path, manifest
-   summary, privacy notes, and relevant session ids.
+In a group, the result goes to the owner's DM. If OpenClaw cannot reach the owner there, run the command from a DM.
 
-In group chats, an owner can still run `/diagnostics`, but OpenClaw sends the
-export result, approval prompts, and Codex session/thread breakdown to the
-owner privately. The group sees only a short status notice: approval pending,
-private delivery confirmed, delivery pending, or delivery suppressed. Pending
-delivery does not trigger another private send. If no private owner route exists,
-the command asks the owner to run it from a DM.
-
-When the active session uses the native OpenAI Codex harness, the same exec
-approval also covers an OpenAI feedback upload for the Codex threads OpenClaw
-knows about. That upload is separate from the local Gateway zip and only
-happens for Codex harness sessions. The approval prompt states that approving
-also sends Codex feedback, without listing Codex session or thread ids. After
-approval, the reply lists channels, OpenClaw session ids, Codex thread ids, and
-local resume commands for the threads that were sent to OpenAI. Denying or
-ignoring the approval skips the export, the Codex feedback upload, and the
-Codex id list.
-
-That makes the Codex debugging loop short: notice bad behavior in a channel,
-run `/diagnostics`, approve once, share the report, then run the printed
-`codex resume <thread-id>` command locally if you want to inspect the thread
-yourself. See [Codex harness](/plugins/codex-harness/commands#inspect-codex-threads-locally).
+If the session uses the native Codex harness, the same approval also uploads the related Codex threads to OpenAI as feedback. The prompt says so. If you deny it, nothing is exported or uploaded. See [Codex harness](/plugins/codex-harness/commands#inspect-codex-threads-locally).
 
 ## What the export contains
 
-- `summary.md`: human-readable overview for support.
-- `diagnostics.json`: machine-readable summary of config, logs, status, health,
-  and stability data.
-- `manifest.json`: export metadata and file list.
-- Sanitized config shape and non-secret config details.
-- Sanitized log summaries and recent redacted log lines.
-- Best-effort Gateway status and health snapshots.
-- `stability/latest.json`: newest persisted stability bundle, when available.
+| File                                | Contents                                                      |
+| ----------------------------------- | ------------------------------------------------------------- |
+| `summary.md`                        | Overview for a person to read                                 |
+| `diagnostics.json`                  | Config shape, log summary, status, health, and stability data |
+| `manifest.json`                     | List of files                                                 |
+| `stability/latest.json`             | The latest saved [stability history](#stability-recorder)     |
+| `runtime/capabilities.json`         | What the runtime of the CLI supports                          |
+| `runtime/gateway-capabilities.json` | What the runtime of the Gateway supports                      |
 
-The export is still useful when the Gateway is unhealthy: if status/health
-requests fail, local logs, config shape, and the latest stability bundle are
-still collected when available.
+The export also works when the Gateway is down. It then leaves out live status and health.
 
 ## Privacy model
 
-Kept: subsystem names, plugin ids, provider ids, channel ids, configured
-modes, status codes, durations, byte counts, queue state, memory readings,
-sanitized log metadata, redacted operational messages, config shape, and
-non-secret feature settings.
+**Kept**: names of plugins, providers, and channels, modes, status codes, durations, sizes, memory readings, log messages after redaction, and settings that are not secret.
 
-Omitted or redacted: chat text, prompts, instructions, webhook bodies, tool
-outputs, credentials, API keys, tokens, cookies, secret values, raw
-request/response bodies, account ids, message ids, raw session ids,
-hostnames, and local usernames.
-
-When a log message looks like user, chat, prompt, or tool payload text, the
-export keeps only that a message was omitted plus its byte count.
-
-## WebSocket disconnect logs
-
-Connected webchat and authenticated-user disconnects include `durationMs`
-(connection lifetime in milliseconds) in default info-level file logs. The
-`cause` field contains the Gateway's recorded close cause, when known; otherwise
-it is omitted. `heartbeat-timeout` records the Gateway's missed-pong decision.
-It does not prove that a ping reached the remote peer or that the peer caused
-the transport failure.
-
-Heartbeat-timeout records also capture these facts before termination:
-
-- `pingWriteState`: `pending` when no write callback has been observed,
-  `completed` after local write completion, or `failed` after a write error.
-  Pending does not prove the ping was unsent; completed does not prove peer receipt.
-- `lastPongAgeMs`: monotonic elapsed milliseconds since the last observed pong,
-  omitted when no pong has been observed.
-- `bufferedBytes`: aggregate local WebSocket buffering at the timeout decision,
-  not the delivery status of an individual ping.
-
-## Stability recorder
-
-The Gateway records a bounded, payload-free stability stream by default when
-diagnostics are enabled. It captures operational facts, not content.
-
-The same heartbeat also samples liveness when the event loop or CPU looks
-saturated, emitting `diagnostic.liveness.warning` events with event-loop delay,
-event-loop utilization, CPU-core ratio, active/waiting/queued session counts,
-the current startup/runtime phase (when known), recent phase spans, and
-bounded work labels. These become Gateway `warn`-level log lines when
-work is waiting or queued, when active work overlaps sustained event-loop
-delay, or when the Gateway reports at least 60 seconds of persistent degradation;
-otherwise they log at `debug`. Persistent Gateway degradation can warn even when
-no tracked work is active. Other idle liveness samples remain diagnostic events
-without escalating to a warning.
-
-Startup phases emit `diagnostic.phase.completed` events with wall-clock and
-whole-process CPU timing, including worker and native threads. Phase CPU can
-include concurrent work outside that phase; it is not exclusive attribution.
-The `cpuCoreRatio` in phase and liveness events is measured in core equivalents
-and can exceed `1`. See
-[CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay).
-
-With diagnostics enabled, `sessions.patch` and `sessions.patchMany` calls lasting
-at least one second add an info-level `slow session patch` file-log record. Its
-`elapsedMs`, `phaseDurationsMs`, and `phaseCounts` distinguish lifecycle admission,
-snapshot reads, catalog preparation, projection, commit, runtime acknowledgements,
-effects, and response work. Records inherit the request's diagnostic trace when
-available and contain fixed phase names and numbers, not patch values or session
-keys. Repeated stage visits contribute to the counts and totals. Parallel and
-nested stages can overlap, so their totals are neither an exclusive breakdown
-of request time nor CPU measurements.
-
-Two related info-level records help attribute slow worktree cleanup:
-`slow managed worktree removal` separates allocation admission, callback work,
-and final settlement; `slow Git ref mutation` separates directory resolution,
-queue waiting, and queued work. Both require diagnostics and info-level logging,
-emit only after an operation lasting at least one second settles, and have
-separate fixed budgets of 60 records per minute per runtime isolate with
-`omittedObservations` counts. They retain fixed scalar fields and existing traces,
-without adding private paths or new identities. Their elapsed intervals can nest
-inside `worktreeCleanup` and include asynchronous waits; they are not CPU or
-individual child-command timings. See [Slow worktree cleanup](/logging#slow-worktree-cleanup)
-for fields and missing-record limits.
-
-SQLite session-write warnings also separate `queueWaitMs`, `writerExecutionMs`,
-and `completionDelayMs`. These measure time until the writer starts, work and
-awaits inside the writer lane, and time until its caller resumes after execution.
-Writer execution is not SQLite transaction-lock hold time; native transaction
-lock-wait and hold warnings remain separate. Writes rejected before entering the
-writer omit these three fields. This breakdown is in
-file logs, not the aggregate Gateway RPC Prometheus histograms.
-
-These warnings include the writer's `pid`, Node `threadId`, and `isMainThread`.
-Reclamation callbacks also record their `reclamationKind` and, when a Worker was
-created, its captured `workerThreadId`. Within the same process lifetime, match
-the warning's `pid` and `workerThreadId` to an agent-database-open warning's
-`pid` and `threadId` to identify the awaited Worker. This establishes association,
-not CPU attribution or a breakdown of the Worker's lifetime. A missing Worker
-ID does not establish that work ran on the main thread.
-
-Stalled embedded-run diagnostics mark `terminalProgressStale=true`
-when the last bridge progress looked terminal (for example a raw response
-item or response-completion event) but the Gateway still considers the
-embedded run active.
-
-Inspect the live recorder:
-
-```bash
-openclaw gateway stability
-openclaw gateway stability --type payload.large
-openclaw gateway stability --json
-```
-
-Inspect the newest persisted bundle after a fatal exit, shutdown timeout, or
-restart startup failure:
-
-```bash
-openclaw gateway stability --bundle latest
-```
-
-Create a diagnostics zip from the newest persisted bundle:
-
-```bash
-openclaw gateway stability --bundle latest --export
-```
-
-Persisted bundles live under `~/.openclaw/logs/stability/` when events exist.
+**Removed**: chat text, prompts, tool output, webhook and request bodies, credentials, cookies, account IDs, message IDs, session IDs, hostnames, and local usernames. If a log message looks like chat text, only its size is kept.
 
 ## Useful options
-
-```bash
-openclaw gateway diagnostics export \
-  --output openclaw-diagnostics.zip \
-  --log-lines 5000 \
-  --log-bytes 1000000
-```
 
 | Flag                    | Default                                                                       | Description                                        |
 | ----------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------- |
@@ -227,8 +62,7 @@ openclaw gateway diagnostics export \
 
 ## Disable diagnostics
 
-Diagnostics are enabled by default. To disable the stability recorder and
-diagnostic event collection:
+Diagnostics are on by default. To turn them off:
 
 ```json5
 {
@@ -238,19 +72,203 @@ diagnostic event collection:
 }
 ```
 
-Disabling diagnostics reduces bug-report detail; it does not affect normal
-Gateway logging.
+Bug reports then contain less detail. Normal logs do not change.
 
-Memory pressure events record RSS, heap, threshold, and growth facts
-(`rss_threshold`, `heap_threshold`, `rss_growth`) without performing a
-file-system scan or writing a pre-OOM snapshot.
+## Stability recorder
+
+The Gateway keeps a short history of memory, CPU, queue, and payload-size events. It contains no message content.
+
+```bash
+openclaw gateway stability
+openclaw gateway stability --type payload.large
+openclaw gateway stability --json
+```
+
+After a crash, a shutdown timeout, or a failed restart, read the saved history or export it:
+
+```bash
+openclaw gateway stability --bundle latest
+openclaw gateway stability --bundle latest --export
+```
+
+Saved files are in `~/.openclaw/logs/stability/`.
+
+<a id="liveness-and-stalls" />
+<a id="slow-operation-records" />
+<a id="websocket-disconnect-logs" />
+
+### Slow or stalled Gateway
+
+- `diagnostic.liveness.warning` means that the Gateway was slow to respond. See [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay).
+- `main-thread stall` log lines name the operation that blocked the Gateway. See [Main-thread stall logs](/gateway/health#main-thread-stall-logs).
+- `slow ...` log lines name one slow operation and how long its phases took. Phases overlap, so do not add them up. See [Diagnostic log messages](/gateway/logging#diagnostic-log-messages).
+- A stalled-session warning only reports the problem. It does not stop the run.
+- When a client disconnects, the log line has its `durationMs` and, when known, a `cause`. `heartbeat-timeout` means that the client stopped answering pings.
+
+## Memory pressure
+
+The Gateway warns at 80% of a memory limit and reports critical pressure at 90%. Under critical pressure it stops idle workers. It never stops active work.
+
+| Signal                     | Limit                                                             |
+| -------------------------- | ----------------------------------------------------------------- |
+| `heap_threshold`           | JavaScript heap of the main thread                                |
+| `worker_heap_threshold`    | JavaScript heap of one worker                                     |
+| `rss_threshold`            | Physical RAM, or the memory limit of the container if it is lower |
+| `process_memory_threshold` | Memory limit of the container (Node on Linux)                     |
+
+Read the latest memory sample, including each worker:
+
+```bash
+openclaw gateway stability --type diagnostic.memory.sample --limit 1 --json
+```
+
+`workerMemoryCoverage` is `complete`, `partial`, or `unavailable`. `workerMemoryMissing` lists the workers without a recent value.
+
+To find out what uses the memory, take a [sampling heap profile](#sampling-heap-profile) first. It is much lighter than a [full heap snapshot](#full-heap-snapshot).
+
+<a id="linux-worker-thread-names" />
+<a id="garbage-collection-metrics" />
+<a id="outbound-websocket-event-traffic" />
+<a id="rpc-response-size-and-heap-changes" />
+
+## Threads and metrics
+
+On Linux with Node, worker threads have names such as `sqlite-store`, `git-operation`, and `state-read`. List them with `top -H -p <pid>`.
+
+For metrics on garbage collection, RPC response size, heap changes, and WebSocket traffic, use [Prometheus](/gateway/prometheus) (see the [metric list](/gateway/prometheus-metrics)) or [OpenTelemetry](/gateway/opentelemetry).
+
+If the log shows `Code Mode worker GC storm`, a Code Mode script is using memory very fast. OpenClaw saves up to 20 short profiles in `<state>/diagnostics/code-mode-gc-*`, and the log line lists them in `profileFiles`. Support exports do not include them.
+
+## Runtime capabilities
+
+See what the JavaScript runtime of the Gateway supports, such as profiling, debugging, and heap snapshots. This needs `operator.read`:
+
+```bash
+openclaw gateway call diagnostics.capabilities --params '{}' --json
+```
+
+`unknown` means that OpenClaw has not tested the feature. `unsupported` means that the runtime does not have it. Doctor shows the same report for its own process.
+
+To debug a standalone build, use its [matched JIT support build](/install/standalone#matched-jit-support-build).
+
+## CPU profile
+
+Record what the main thread of the Gateway spends CPU time on. This needs `operator.admin`.
+
+<Warning>
+On Node, starting a profile can freeze the Gateway for seconds when the heap is large.
+</Warning>
+
+```bash
+openclaw gateway call diagnostics.cpuProfile --params '{}' --timeout 30000 --json
+```
+
+To record several windows in a row:
+
+```bash
+openclaw gateway call diagnostics.cpuProfile --params '{"windows":12,"windowMs":5000}' --timeout 90000 --json
+```
+
+| Param      | Type    | Default | Range    |
+| ---------- | ------- | ------- | -------- |
+| `windows`  | integer | `1`     | 1–30     |
+| `windowMs` | integer | `5000`  | 100–5000 |
+
+Set `--timeout` higher than the total time. Only one capture can run at a time. It stops if you disconnect.
+
+A small profile comes back in `profile`. A batch or a large profile is saved to `<state>/diagnostics/cpu-<timestamp>.cpuprofile`, and the response gives its `path`. Open it in Chrome DevTools. The largest file is 64 MiB, and you need that much free space. Delete the files yourself when you are done.
+
+External paths are removed, but review the profile before you share it.
+
+The capture is refused while a debugger, profiler, tracer, or coverage tool is active, or when `BUN_INSPECT` or `BUN_INSPECT_CONNECT_TO` is set on Bun.
+
+## Full heap snapshot
+
+Save everything in the memory of the main thread. This needs `operator.admin`.
+
+<Warning>
+Snapshots are **not redacted**. They can contain credentials, prompts, and private messages. Keep them on the host and delete them after use. Nothing removes them for you.
+
+A snapshot of a 3 GB heap can freeze the Gateway for tens of seconds and can need about twice the memory of the heap. Take it when the Gateway is quiet. You cannot stop it once it starts.
+</Warning>
+
+```bash
+openclaw gateway call diagnostics.heapSnapshot --params '{"reason":"retention baseline"}' --timeout 180000 --json
+```
+
+The file is `<state>/diagnostics/heap-<timestamp>.heapsnapshot`. The response has `path`, `sizeBytes`, `heapUsedBefore`, `heapUsedAfter`, and `elapsedMs`. On Windows, restrict access to `<state>/diagnostics` first.
+
+| Param      | Description                                   |
+| ---------- | --------------------------------------------- |
+| `reason`   | Your note, up to 256 characters               |
+| `threadId` | Capture one worker instead of the main thread |
+
+The request is refused for a heap above 6 GiB, within 60 seconds of the last snapshot, or during another capture or debugging session. If your client times out, look for the file on the host before you retry.
+
+### Worker heap snapshot
+
+Pass the `threadId` of a worker from the latest [memory sample](#memory-pressure):
+
+```bash
+openclaw gateway call diagnostics.heapSnapshot --params '{"threadId":7,"reason":"catalog worker growth"}' --timeout 180000 --json
+```
+
+The worker pauses during the snapshot, and the Gateway can pause too. The capture has 60 seconds to finish. The same limits apply as for a full snapshot. On Node, unset `NODE_DEBUG_NATIVE` before you start the Gateway if the request is refused because of it.
+
+| `UNAVAILABLE` reason | Meaning                                         |
+| -------------------- | ----------------------------------------------- |
+| `worker-not-found`   | No running worker has that ID.                  |
+| `worker-retiring`    | The worker is stopping.                         |
+| `unsupported`        | This kind of worker cannot be captured.         |
+| `capture-failed`     | The worker stopped during the capture.          |
+| `cleanup-failed`     | A partial file may remain. Check the directory. |
+
+### Comparing snapshots
+
+From a source checkout, compare two snapshots to see what grew:
+
+```bash
+node scripts/heap-snapshot-diff.mjs before.heapsnapshot after.heapsnapshot --independent-ids
+```
+
+You can also load both files in Chrome DevTools.
+
+## Sampling heap profile
+
+Find out which code allocates memory, without a full snapshot. This needs `operator.admin`.
+
+```bash
+openclaw gateway call diagnostics.heapProfile --params '{}' --timeout 30000 --json
+```
+
+| Param                              | Type             | Default | Notes                                                                                |
+| ---------------------------------- | ---------------- | ------- | ------------------------------------------------------------------------------------ |
+| `durationMs`                       | positive integer | `5000`  | Capped at 2 hours (7,200,000 ms), or 30 seconds when either collection flag is on.   |
+| `samplingIntervalBytes`            | positive integer | `32768` | Values below 4 KiB are clamped to 4 KiB. Smaller intervals cost more CPU and memory. |
+| `includeCollected`                 | boolean          | `false` | Shorthand that enables both flags below; explicit per-GC flags override it.          |
+| `includeObjectsCollectedByMajorGC` | boolean          | `false` | Keep samples of objects collected by major GC during the window.                     |
+| `includeObjectsCollectedByMinorGC` | boolean          | `false` | Keep samples of objects collected by minor GC during the window.                     |
+
+Set `--timeout` higher than the duration. To look for a leak, leave the collection flags off and sample for longer:
+
+```bash
+openclaw gateway call diagnostics.heapProfile --json --timeout 7230000 --params '{"durationMs":7200000,"samplingIntervalBytes":262144}'
+```
+
+The result then shows memory that was allocated during the window and is still in use. To see short-lived allocations, set `includeCollected`.
+
+- `profile` is the full result, up to 1 MiB. A larger result has `truncated: true` and a `summary`. The full file is saved under `<stateDir>/diagnostics/` as a `.heapprofile` that Chrome DevTools can open.
+- Compare `heapUsedBefore` with `heapUsedAfter`, and `rssBefore` with `rssAfter`, to see how much memory changed.
+- In `summary`, start with the entries that have the largest `selfBytes`.
+- The profile covers only the main thread. It does not include native memory or workers.
+- Dependency code appears as `[dep:<pkg>]`, and unknown code as `[redacted]`. Review the names before you share it.
 
 ## Related
 
 - [Health checks](/gateway/health)
 - [Gateway CLI](/cli/gateway#gateway-diagnostics-export)
 - [Gateway protocol](/gateway/protocol/rpc-methods#rpc-method-families)
-- [Logging](/logging)
+- [Logging](/gateway/logging)
 - [OpenTelemetry export](/gateway/opentelemetry) - separate flow for streaming diagnostics to a collector
-- [Codex harness runtime](/plugins/codex-harness-runtime) - runtime boundaries, permissions, and diagnostics for the Codex harness
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior) - runtime boundaries, permissions, and diagnostics for the Codex harness
 - [Diagnostics flags](/diagnostics/flags) - the named flags that turn on extra logging for one subsystem without raising `logging.level` globally

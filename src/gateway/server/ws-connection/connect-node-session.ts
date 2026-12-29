@@ -1,4 +1,3 @@
-// Gateway WebSocket node connects reconcile the approved command/capability surface.
 import { getRuntimeConfig } from "../../../config/io.js";
 import {
   approveNodePairing,
@@ -23,43 +22,6 @@ class NodePairingRateLimitError extends Error {
   constructor(readonly retryAfterMs: number) {
     super("node pairing rate limited");
   }
-}
-
-async function requestNodePairingFromConnect(params: {
-  input: Parameters<typeof requestNodePairing>[0];
-  rateLimiter?: import("../../auth-rate-limit.js").AuthRateLimiter;
-  clientIp?: string;
-  pairedReconnect?: boolean;
-  cleanupClaim?: import("../../../infra/device-pairing-node.js").NodePairingCleanupClaim;
-  reapprovalCoordinator?: import("../../node-reapproval-coordinator.js").NodeReapprovalCoordinator;
-}): Promise<Awaited<ReturnType<typeof requestNodePairing>> | null> {
-  if (params.pairedReconnect) {
-    return params.reapprovalCoordinator
-      ? await params.reapprovalCoordinator.request({
-          input: params.input,
-          cleanupClaim: params.cleanupClaim,
-        })
-      : await requestNodePairing(params.input);
-  }
-  if (!params.rateLimiter) {
-    return await requestNodePairing(params.input);
-  }
-  return await withSerializedRateLimitAttempt({
-    ip: params.clientIp,
-    scope: AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING,
-    run: async () => {
-      const rateCheck = params.rateLimiter?.check(
-        params.clientIp,
-        AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING,
-      );
-      if (rateCheck && !rateCheck.allowed) {
-        throw new NodePairingRateLimitError(rateCheck.retryAfterMs);
-      }
-      const result = await requestNodePairing(params.input);
-      params.rateLimiter?.recordFailure(params.clientIp, AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING);
-      return result;
-    },
-  });
 }
 
 export async function prepareGatewayNodeConnect(
@@ -89,24 +51,17 @@ export async function prepareGatewayNodeConnect(
   const nodePairingSnapshot = await beginNodePairingConnect(nodeId);
   const pairedNode = nodePairingSnapshot.pairedNode;
   pendingNodePairingCleanup.value = nodePairingSnapshot.cleanupClaim;
-  // Re-read the device record: how device pairing was approved decides
-  // whether the first capability surface may be marked silent.
   const pairedDeviceForSurface =
     device && devicePublicKey ? await getPairedDevice(device.id) : null;
   const deviceApprovedVia =
     pairedDeviceForSurface?.publicKey === devicePublicKey
       ? pairedDeviceForSurface?.approvedVia
       : undefined;
-  // Only device approvals that carry a proof stronger than network
-  // origin may hint silent capability approval: "silent" (same-host
-  // local), "ssh-verified" (device-key match over SSH), "bootstrap"
-  // (owner setup code). "trusted-cidr" proves only that the device came
-  // from an allowed network, which must not silently approve its
-  // command/capability surface.
   const deviceApprovedNonInteractively =
-    deviceApprovedVia === "silent" ||
-    deviceApprovedVia === "ssh-verified" ||
-    deviceApprovedVia === "bootstrap";
+    !state.authResult.openclawId &&
+    (deviceApprovedVia === "silent" ||
+      deviceApprovedVia === "ssh-verified" ||
+      deviceApprovedVia === "bootstrap");
   let reconciliation: Awaited<ReturnType<typeof reconcileNodePairingOnConnect>>;
   try {
     reconciliation = await reconcileNodePairingOnConnect({
@@ -116,13 +71,35 @@ export async function prepareGatewayNodeConnect(
       reportedClientIp,
       initialSurfaceSilent: deviceApprovedNonInteractively,
       requestPairing: async (input) => {
-        return await requestNodePairingFromConnect({
-          input,
-          rateLimiter: authRateLimiter,
-          clientIp: browserRateLimitClientIp,
-          pairedReconnect: pairedNode !== null,
-          cleanupClaim: pendingNodePairingCleanup.value,
-          reapprovalCoordinator: nodeReapprovalCoordinator,
+        if (pairedNode !== null) {
+          return nodeReapprovalCoordinator
+            ? await nodeReapprovalCoordinator.request({
+                input,
+                cleanupClaim: pendingNodePairingCleanup.value,
+              })
+            : await requestNodePairing(input);
+        }
+        if (!authRateLimiter) {
+          return await requestNodePairing(input);
+        }
+        return await withSerializedRateLimitAttempt({
+          ip: browserRateLimitClientIp,
+          scope: AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING,
+          run: async () => {
+            const rateCheck = authRateLimiter.check(
+              browserRateLimitClientIp,
+              AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING,
+            );
+            if (!rateCheck.allowed) {
+              throw new NodePairingRateLimitError(rateCheck.retryAfterMs);
+            }
+            const result = await requestNodePairing(input);
+            authRateLimiter.recordFailure(
+              browserRateLimitClientIp,
+              AUTH_RATE_LIMIT_SCOPE_NODE_PAIRING,
+            );
+            return result;
+          },
         });
       },
     });
@@ -139,17 +116,31 @@ export async function prepareGatewayNodeConnect(
     }
     throw error;
   }
-  // SSH verification proves machine ownership, while an admin-minted setup code
-  // records that admin's consent to this machine's initial declared surface.
-  // Approve either initial surface directly; later manifest upgrades still prompt.
+  const isLocalApprovalCurrent = () =>
+    !context.handler.isClosed() &&
+    getRuntimeConfig().gateway?.nodes?.pairing?.autoApproveLocal !== false;
+  const approveLocalSurface =
+    deviceApprovedVia === "silent" &&
+    isLocalApprovalCurrent() &&
+    (state.pairingLocality === "direct_local" ||
+      state.pairingLocality === "shared_secret_loopback_local") &&
+    !context.hasProxyHeaders &&
+    !context.hasBrowserOriginHeader &&
+    !state.isControlUi &&
+    !state.isWebchat;
   if (
-    (deviceApprovedVia === "ssh-verified" || deviceApprovedVia === "bootstrap") &&
+    !state.authResult.openclawId &&
+    (approveLocalSurface ||
+      deviceApprovedVia === "ssh-verified" ||
+      deviceApprovedVia === "bootstrap") &&
     !pairedNode &&
     reconciliation.pendingPairing
   ) {
     const surfaceRequestId = reconciliation.pendingPairing.request.requestId;
     const approvedSurface = await approveNodePairing(surfaceRequestId, {
       callerScopes: [ADMIN_SCOPE, PAIRING_SCOPE, WRITE_SCOPE],
+      initialOnly: true,
+      isApprovalCurrent: approveLocalSurface ? isLocalApprovalCurrent : undefined,
     });
     if (approvedSurface && "node" in approvedSurface) {
       logGateway.info(
@@ -188,8 +179,6 @@ export async function prepareGatewayNodeConnect(
   nodeConnectParams.declaredComputerUse = reconciliation.declaredComputerUse;
   nodeConnectParams.declaredPermissions = reconciliation.declaredPermissions;
   const pluginSurfaces = pluginNodeCapabilities.map((surface) => surface.surface);
-  // Policy may later restore an approved command, but neither config nor an
-  // approval can exceed the declaration or this connection's protocol ceiling.
   const declaredFeatures = {
     caps: normalizeNodeApprovalSurfaceList(connectParams.caps),
     commands: normalizeNodeApprovalSurfaceList(connectParams.commands),

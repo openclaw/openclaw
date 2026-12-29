@@ -1,0 +1,114 @@
+import type { DatabaseSync } from "node:sqlite";
+import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
+import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
+import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
+import { registerSqliteSchemaMutationListener } from "../infra/sqlite-schema-facts.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { OpenClawStateIntegrityAdmission } from "./openclaw-state-db-async-lifecycle.js";
+import { readTrackedStateDatabaseIdentity } from "./openclaw-state-db-handle.js";
+
+const bindings = resolveGlobalSingleton(
+  Symbol.for("openclaw.stateIntegrityBindings"),
+  () =>
+    new WeakMap<
+      DatabaseSync,
+      { revision: SharedArrayBuffer; lifetimeRevision: SharedArrayBuffer; release(): void }
+    >(),
+);
+
+export type OpenClawStateIntegrityPolicy = "verify" | "require-proof";
+
+function invalidate(revision: BigInt64Array): void {
+  let previous = Atomics.load(revision, 0);
+  while (previous >= 0n) {
+    const observed = Atomics.compareExchange(revision, 0, previous, previous + 1n);
+    if (observed === previous) {
+      return;
+    }
+    previous = observed;
+  }
+}
+
+export function invalidateOpenClawStateRuntimeIntegrity(database: DatabaseSync): void {
+  revokeSqliteDatabaseAdmissions(database);
+  const bound = bindings.get(database);
+  if (bound) {
+    invalidate(new BigInt64Array(bound.revision));
+    invalidate(new BigInt64Array(bound.lifetimeRevision));
+  }
+}
+
+function bind(database: DatabaseSync, admission: OpenClawStateIntegrityAdmission): void {
+  if (bindings.get(database)?.revision === admission.revision) {
+    return;
+  }
+  bindings.get(database)?.release();
+  const revision = new BigInt64Array(admission.revision);
+  const unobserve = registerSqliteSchemaMutationListener(database, () => invalidate(revision));
+  const release = () => {
+    unobserve();
+    unregister();
+  };
+  const unregister = registerNodeSqliteDisposeCallback(database, (reason) => {
+    if (reason === "replace") {
+      invalidate(revision);
+      invalidate(new BigInt64Array(admission.lifetime.revision));
+    }
+    release();
+  });
+  bindings.set(database, {
+    revision: admission.revision,
+    lifetimeRevision: admission.lifetime.revision,
+    release,
+  });
+}
+
+export function assertOpenClawStateRuntimeIntegrity(
+  database: DatabaseSync,
+  schema: { schemaVersion: number; userVersion: number },
+  admission?: OpenClawStateIntegrityAdmission,
+  policy: OpenClawStateIntegrityPolicy = "verify",
+): (() => void) | undefined {
+  const identity = admission && readTrackedStateDatabaseIdentity(database);
+  if (
+    !admission ||
+    !identity ||
+    !identity.key.startsWith("file:") ||
+    identity.key !== admission.identity.key ||
+    identity.birthtime !== admission.identity.birthtime
+  ) {
+    if (policy === "require-proof") {
+      throw new Error("Shared-state reader requires current worker integrity proof");
+    }
+    return undefined;
+  }
+  bind(database, admission);
+  const revision = new BigInt64Array(admission.revision);
+  const proof = new BigInt64Array(admission.proof);
+  const metadata = BigInt.asIntN(
+    64,
+    (BigInt(schema.userVersion >>> 0) << 32n) | BigInt(schema.schemaVersion >>> 0),
+  );
+  const observed = Atomics.load(proof, 0);
+  if (Atomics.load(revision, 0) === admission.epoch && observed !== -1n) {
+    if (observed === metadata && Atomics.load(revision, 0) === admission.epoch) {
+      return undefined;
+    }
+    invalidate(revision);
+  }
+  if (policy === "require-proof") {
+    throw new Error("Shared-state reader requires current worker integrity proof");
+  }
+  const publish = () => {
+    if (Atomics.load(revision, 0) === admission.epoch) {
+      Atomics.store(proof, 0, metadata);
+    }
+  };
+  return () => {
+    if (database.isTransaction) {
+      stageSqliteTransactionState(database, { commit: publish });
+    } else {
+      publish();
+    }
+  };
+}

@@ -1,6 +1,5 @@
-// Covers file identity comparison across platform stat shapes.
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { describe, expect, it } from "vitest";
-import { sameFileIdentity } from "./fs-safe-advanced.js";
 
 type FileIdentityStat = Parameters<typeof sameFileIdentity>[0];
 

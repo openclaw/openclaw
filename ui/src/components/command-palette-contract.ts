@@ -1,10 +1,57 @@
-import {
-  KEYBOARD_SHORTCUT_COMBOS,
-  matchesShortcutCombo,
-} from "../lib/keyboard-shortcut-contract.ts";
+import { COMMAND_PALETTE_SHORTCUTS } from "../../../src/shared/keyboard-shortcuts.ts";
+import type { ChatAttachment } from "../lib/chat/chat-types.ts";
+import { matchesShortcutCombo } from "../lib/keyboard-shortcut-contract.ts";
+
+export const COMMAND_PALETTE_DIALOG_STYLE =
+  "--openclaw-modal-width: min(740px, calc(100vw - 32px));";
+
+export type CommandPaletteMode = "search" | "compose";
+
+export type PaletteFilter = "all" | "sessions" | "messages";
+
+export function matchesFilter(item: { category: string }, filter: PaletteFilter): boolean {
+  const category = item.category === "archived" ? "chats" : item.category;
+  return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
+}
+
+export type CommandPaletteInputSnapshot = Pick<
+  HTMLTextAreaElement,
+  "value" | "selectionStart" | "selectionEnd" | "selectionDirection"
+>;
+
+export type CommandPaletteOpenInput = CommandPaletteInputSnapshot & {
+  mode?: CommandPaletteMode;
+  returnFocus?: HTMLElement | null;
+  submitRequested?: true;
+  mentionTrigger?: number;
+  attachmentFiles?: readonly File[];
+  attachments?: readonly ChatAttachment[];
+};
+
+export type CommandPaletteInputHandoff = () => CommandPaletteOpenInput | undefined;
 
 export const COMMAND_PALETTE_TARGET_EVENT = "openclaw-command-palette-target";
 export const COMMAND_PALETTE_OPEN_EVENT = "openclaw:command-palette-open";
+
+type CommandPaletteOpenDetail = { attachments: readonly ChatAttachment[] };
+
+export function openCommandPaletteWithAttachments(attachments: readonly ChatAttachment[]): void {
+  window.dispatchEvent(
+    new CustomEvent<CommandPaletteOpenDetail>(COMMAND_PALETTE_OPEN_EVENT, {
+      detail: { attachments },
+    }),
+  );
+}
+
+export function commandPaletteOpenAttachments(event: Event | undefined): readonly ChatAttachment[] {
+  const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
+  return detail &&
+    typeof detail === "object" &&
+    "attachments" in detail &&
+    Array.isArray(detail.attachments)
+    ? detail.attachments
+    : [];
+}
 export const SHELL_NAV_DRAWER_TOGGLE_EVENT = "openclaw:shell-nav-drawer-toggle";
 
 export type ShellNavDrawerToggleDetail = {
@@ -19,7 +66,7 @@ export function shellNavDrawerTriggerFromEvent(event: Event): HTMLElement | unde
 }
 
 export function isCommandPaletteShortcut(event: KeyboardEvent): boolean {
-  return matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.commandPalette, event);
+  return COMMAND_PALETTE_SHORTCUTS.some((combo) => matchesShortcutCombo(combo, event));
 }
 
 export type CommandPaletteTargetDetail = {
@@ -38,35 +85,29 @@ function isCommandPaletteTargetDetail(value: unknown): value is CommandPaletteTa
   );
 }
 
-function commandPaletteTargetFromEvent(
-  current: CommandPaletteTargetDetail | undefined,
-  event: Event,
-): CommandPaletteTargetDetail | null | undefined {
-  const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
-  if (!isCommandPaletteTargetDetail(detail)) {
-    return null;
-  }
-  return detail.onSlashCommand ? detail : current?.owner === detail.owner ? undefined : current;
-}
-
 export function applyCommandPaletteTargetEvent(
-  host: HTMLElement & {
+  host: {
     commandPaletteTarget: CommandPaletteTargetDetail | undefined;
-    requestUpdate(): void;
+    invalidate(): void;
   },
   event: Event,
 ): void {
-  const target = commandPaletteTargetFromEvent(host.commandPaletteTarget, event);
-  if (target !== null) {
-    host.commandPaletteTarget = target;
-    host.requestUpdate();
+  const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
+  if (!isCommandPaletteTargetDetail(detail)) {
+    return;
   }
+  host.commandPaletteTarget = detail.onSlashCommand
+    ? detail
+    : host.commandPaletteTarget?.owner === detail.owner
+      ? undefined
+      : host.commandPaletteTarget;
+  host.invalidate();
 }
 
 export type CommandPaletteElement = HTMLElement & {
   custodianAvailable: boolean;
   desktopAvailable: boolean;
-  isOpen: boolean;
-  openPalette: () => void;
+  isOpen?: boolean;
+  openPalette: (input?: CommandPaletteOpenInput | CommandPaletteInputHandoff) => void;
   togglePalette: () => void;
 };

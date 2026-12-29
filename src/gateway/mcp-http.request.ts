@@ -1,5 +1,3 @@
-// MCP loopback HTTP request helpers.
-// Authenticates local MCP POST requests and extracts scoped Gateway context.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
@@ -10,15 +8,17 @@ import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import { resolveMainSessionKey } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { writeJsonWithoutCharset } from "../infra/http-json.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
-import { getHeader } from "./http-utils.js";
+import { getHeader } from "./http-header-value.js";
 import {
   resolveAttachGrant,
   resolveMcpLoopbackClientGrant,
   type McpLoopbackRequestContext,
 } from "./mcp-grant-store.js";
 import { isLoopbackAddress } from "./net.js";
+import { LOCAL_HOST } from "./operator-admission.js";
 import { checkBrowserOrigin } from "./origin-check.js";
 
 const DEFAULT_MCP_BODY_TIMEOUT_MS = 30_000;
@@ -28,38 +28,28 @@ function readPositiveIntEnv(name: string, fallback: number): number {
   if (!raw) {
     return fallback;
   }
-  if (!/^\d+$/u.test(raw)) {
-    throw new Error(`${name} must be a positive integer. Got: ${JSON.stringify(raw)}`);
-  }
   const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+  if (!/^\d+$/u.test(raw) || !Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new Error(`${name} must be a positive integer. Got: ${JSON.stringify(raw)}`);
   }
   return parsed;
 }
 
-function shouldLogMcpLoopbackHttp(): boolean {
-  return (
-    isTruthyEnvValue(process.env.OPENCLAW_CLI_BACKEND_LOG_OUTPUT) ||
-    isTruthyEnvValue(process.env.OPENCLAW_LIVE_CLI_BACKEND_DEBUG)
-  );
-}
-
-function logMcpLoopbackHttp(step: string, details: Record<string, unknown>): void {
-  if (!shouldLogMcpLoopbackHttp()) {
+export function logMcpLoopbackTraffic(step: string, details: Record<string, unknown>): void {
+  if (
+    !isTruthyEnvValue(process.env.OPENCLAW_CLI_BACKEND_LOG_OUTPUT) &&
+    !isTruthyEnvValue(process.env.OPENCLAW_LIVE_CLI_BACKEND_DEBUG)
+  ) {
     return;
   }
   console.error(`[mcp-loopback] ${step} ${JSON.stringify(details)}`);
 }
-
-type McpRequestContext = McpLoopbackRequestContext;
 
 type McpLoopbackRequestAuth = {
   senderIsOwner: boolean;
   boundSessionKey?: string;
   boundAgentId?: string;
   boundClientGrant?: NonNullable<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
-  boundGrantToken?: string;
 };
 
 function resolveScopedSessionKey(cfg: OpenClawConfig, rawSessionKey: string | undefined): string {
@@ -93,19 +83,9 @@ function normalizeMcpBooleanHeader(value: string | undefined): boolean | undefin
 function rejectsBrowserLoopbackRequest(req: IncomingMessage): boolean {
   const origin = getHeader(req, "origin");
   if (!origin) {
-    // No Origin header → not a browser request. Native MCP clients
-    // (curl, codex CLI, scripted MCP clients) never set Origin; let
-    // them through to the bearer check.
     return false;
   }
 
-  // Defer to checkBrowserOrigin. It already treats loopback peers
-  // talking to a loopback Origin as `local-loopback`, which covers
-  // the legitimate `localhost`↔`127.0.0.1` mismatch that browsers
-  // flag as `Sec-Fetch-Site: cross-site` even though both ends are
-  // local. A blanket cross-site early-return here would block that
-  // flow even with a valid bearer; the helper's isLocalClient +
-  // isLoopbackHost gating is the authoritative check.
   return !checkBrowserOrigin({
     requestHost: getHeader(req, "host"),
     origin,
@@ -116,13 +96,10 @@ function rejectsBrowserLoopbackRequest(req: IncomingMessage): boolean {
 function resolveMcpSender(params: {
   req: IncomingMessage;
   ownerToken: string;
-  nonOwnerToken: string;
 }): McpLoopbackRequestAuth | undefined {
   const authHeader = getHeader(params.req, "authorization") ?? "";
-  const ownerTokenMatched = safeEqualSecret(authHeader, `Bearer ${params.ownerToken}`);
-  const nonOwnerTokenMatched = safeEqualSecret(authHeader, `Bearer ${params.nonOwnerToken}`);
-  if (ownerTokenMatched || nonOwnerTokenMatched) {
-    return { senderIsOwner: ownerTokenMatched };
+  if (safeEqualSecret(authHeader, `Bearer ${params.ownerToken}`)) {
+    return { senderIsOwner: LOCAL_HOST.grant.owner };
   }
   const grantToken = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : "";
   const captureKey = normalizeOptionalString(getHeader(params.req, "x-openclaw-cli-capture-key"));
@@ -138,7 +115,6 @@ function resolveMcpSender(params: {
     return {
       senderIsOwner: clientGrant.context.senderIsOwner,
       boundClientGrant: clientGrant,
-      boundGrantToken: grantToken,
     };
   }
   const grant = grantToken ? resolveAttachGrant(grantToken) : undefined;
@@ -156,17 +132,16 @@ export function validateMcpLoopbackRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
   ownerToken: string;
-  nonOwnerToken: string;
   onSseResponse?: (res: ServerResponse) => void;
 }): McpLoopbackRequestAuth | null {
-  let url: URL;
-  try {
-    url = new URL(params.req.url ?? "/", `http://${params.req.headers.host ?? "localhost"}`);
-  } catch {
-    logMcpLoopbackHttp("reject", { reason: "bad_request_url", method: params.req.method ?? "" });
-    params.res.writeHead(400, { "Content-Type": "application/json" });
-    params.res.end(JSON.stringify({ error: "bad_request" }));
+  const reply = (status: number, body: unknown): null => {
+    writeJsonWithoutCharset(params.res, status, body);
     return null;
+  };
+  const url = URL.parse(params.req.url ?? "/", `http://${params.req.headers.host ?? "localhost"}`);
+  if (!url) {
+    logMcpLoopbackTraffic("reject", { reason: "bad_request_url", method: params.req.method ?? "" });
+    return reply(400, { error: "bad_request" });
   }
 
   if (params.req.method === "GET" && url.pathname.startsWith("/.well-known/")) {
@@ -176,60 +151,20 @@ export function validateMcpLoopbackRequest(params: {
   }
 
   if (url.pathname !== "/mcp") {
-    logMcpLoopbackHttp("reject", {
+    logMcpLoopbackTraffic("reject", {
       reason: "not_found",
       method: params.req.method ?? "",
       path: url.pathname,
     });
-    params.res.writeHead(404, { "Content-Type": "application/json" });
-    params.res.end(JSON.stringify({ error: "not_found" }));
-    return null;
+    return reply(404, { error: "not_found" });
   }
 
-  if (params.req.method === "GET" || params.req.method === "DELETE") {
-    // Origin validation first (matches the POST path): a browser loopback request is
-    // rejected before bearer auth, so the local-loopback Origin boundary holds even for
-    // unauthenticated browser requests.
-    if (rejectsBrowserLoopbackRequest(params.req)) {
-      params.res.writeHead(403, { "Content-Type": "application/json" });
-      params.res.end(JSON.stringify({ error: "forbidden" }));
-      return null;
-    }
-    const sender = resolveMcpSender(params);
-    if (!sender) {
-      params.res.writeHead(401, { "Content-Type": "application/json" });
-      params.res.end(JSON.stringify({ error: "unauthorized" }));
-      return null;
-    }
-    if (params.req.method === "GET") {
-      logMcpLoopbackHttp("sse-open", { method: "GET", path: url.pathname });
-      params.res.writeHead(200, {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      });
-      params.res.flushHeaders();
-      params.res.write(":\n\n");
-      params.onSseResponse?.(params.res);
-      params.req.on("close", () => {
-        if (!params.res.writableEnded) {
-          params.res.end();
-        }
-      });
-      return null;
-    }
-
-    // Streamable HTTP session teardown. The loopback server is stateless — it owns no
-    // session lifecycle — so this is an auth-gated no-op acknowledgement: clients that
-    // send DELETE when closing the transport get a clean 200 rather than a 405.
-    logMcpLoopbackHttp("session-delete", { method: "DELETE", path: url.pathname });
-    params.res.writeHead(200, { "Content-Type": "application/json" });
-    params.res.end(JSON.stringify({ ok: true }));
-    return null;
-  }
-
-  if (params.req.method !== "POST") {
-    logMcpLoopbackHttp("reject", {
+  if (
+    params.req.method !== "GET" &&
+    params.req.method !== "DELETE" &&
+    params.req.method !== "POST"
+  ) {
+    logMcpLoopbackTraffic("reject", {
       reason: "method_not_allowed",
       method: params.req.method ?? "",
       path: url.pathname,
@@ -240,38 +175,57 @@ export function validateMcpLoopbackRequest(params: {
   }
 
   if (rejectsBrowserLoopbackRequest(params.req)) {
-    logMcpLoopbackHttp("reject", {
-      reason: "forbidden_origin",
-      method: params.req.method ?? "",
-      origin: getHeader(params.req, "origin") ?? "",
-    });
-    params.res.writeHead(403, { "Content-Type": "application/json" });
-    params.res.end(JSON.stringify({ error: "forbidden" }));
-    return null;
+    if (params.req.method === "POST") {
+      logMcpLoopbackTraffic("reject", {
+        reason: "forbidden_origin",
+        method: params.req.method,
+        origin: getHeader(params.req, "origin") ?? "",
+      });
+    }
+    return reply(403, { error: "forbidden" });
   }
 
   const sender = resolveMcpSender(params);
   if (!sender) {
-    logMcpLoopbackHttp("reject", {
-      reason: "unauthorized",
-      method: params.req.method ?? "",
-      hasAuthorization: (getHeader(params.req, "authorization") ?? "").length > 0,
+    if (params.req.method === "POST") {
+      logMcpLoopbackTraffic("reject", {
+        reason: "unauthorized",
+        method: params.req.method,
+        hasAuthorization: (getHeader(params.req, "authorization") ?? "").length > 0,
+      });
+    }
+    return reply(401, { error: "unauthorized" });
+  }
+
+  if (params.req.method === "GET") {
+    logMcpLoopbackTraffic("sse-open", { method: "GET", path: url.pathname });
+    params.res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
     });
-    params.res.writeHead(401, { "Content-Type": "application/json" });
-    params.res.end(JSON.stringify({ error: "unauthorized" }));
+    params.res.flushHeaders();
+    params.res.write(":\n\n");
+    params.onSseResponse?.(params.res);
+    params.req.on("close", () => {
+      if (!params.res.writableEnded) {
+        params.res.end();
+      }
+    });
     return null;
+  }
+  if (params.req.method === "DELETE") {
+    logMcpLoopbackTraffic("session-delete", { method: "DELETE", path: url.pathname });
+    return reply(200, { ok: true });
   }
 
   const contentType = getHeader(params.req, "content-type") ?? "";
-  if (!contentType.startsWith("application/json")) {
-    logMcpLoopbackHttp("reject", {
+  if (contentType.slice(0, "application/json".length).toLowerCase() !== "application/json") {
+    logMcpLoopbackTraffic("reject", {
       reason: "unsupported_media_type",
       method: params.req.method ?? "",
       contentType,
     });
-    params.res.writeHead(415, { "Content-Type": "application/json" });
-    params.res.end(JSON.stringify({ error: "unsupported_media_type" }));
-    return null;
+    return reply(415, { error: "unsupported_media_type" });
   }
 
   return sender;
@@ -302,15 +256,13 @@ export function resolveMcpRequestContext(
   req: IncomingMessage,
   cfg: OpenClawConfig,
   auth: McpLoopbackRequestAuth,
-): McpRequestContext {
+): McpLoopbackRequestContext {
   if (auth.boundClientGrant) {
-    // Gateway-launched CLI clients receive an immutable context grant. The
-    // child process can replay the token, but cannot scope-shop by rewriting
-    // session, channel, capability, or ownership headers.
-    return structuredClone(auth.boundClientGrant.context);
+    return {
+      ...structuredClone(auth.boundClientGrant.context),
+      currentConversationOrigin: "run-bound-grant",
+    };
   }
-  // Grant-authenticated callers get only their server-bound session and optional
-  // global-session agent owner; spoofable delivery/action headers stay reserved.
   if (auth.boundSessionKey) {
     return {
       sessionKey: auth.boundSessionKey,
@@ -321,6 +273,7 @@ export function resolveMcpRequestContext(
       currentChannelId: undefined,
       currentThreadTs: undefined,
       currentMessageId: undefined,
+      currentConversationOrigin: "server-session",
       currentInboundAudio: undefined,
       accountId: undefined,
       inboundEventKind: undefined,
@@ -335,12 +288,11 @@ export function resolveMcpRequestContext(
     sessionId: normalizeOptionalString(getHeader(req, "x-openclaw-session-id")),
     messageProvider:
       normalizeMessageChannel(getHeader(req, "x-openclaw-message-channel")) ?? undefined,
-    // The token-authenticated loopback client is gateway-spawned on 127.0.0.1. Caps only
-    // widen tool availability; sender ownership remains derived from the bearer token.
     clientCaps: normalizeMcpClientCapsHeader(getHeader(req, "x-openclaw-client-caps")),
     currentChannelId: normalizeOptionalString(getHeader(req, "x-openclaw-current-channel-id")),
     currentThreadTs: normalizeOptionalString(getHeader(req, "x-openclaw-current-thread-ts")),
     currentMessageId: normalizeOptionalString(getHeader(req, "x-openclaw-current-message-id")),
+    currentConversationOrigin: "caller-token",
     currentInboundAudio: normalizeMcpBooleanHeader(
       getHeader(req, "x-openclaw-current-inbound-audio"),
     ),

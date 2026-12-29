@@ -1,5 +1,5 @@
 ---
-summary: "Operator roles, scopes, and approval-time checks for Gateway clients"
+summary: "Operator scopes and roles: what each person and client may do on a Gateway"
 read_when:
   - Debugging missing operator scope errors
   - Reviewing device or node pairing approvals
@@ -7,63 +7,110 @@ read_when:
 title: "Operator scopes"
 ---
 
-Operator scopes gate what a Gateway client can do after it authenticates.
-They are a control-plane guardrail inside one trusted Gateway operator domain,
-not hostile multi-tenant isolation. For strong separation between people,
-teams, or machines, run separate Gateways under separate OS users or hosts.
-
-Related: [Security](/gateway/security), [Gateway protocol](/gateway/protocol),
-[Gateway pairing](/gateway/pairing), [Devices CLI](/cli/devices).
+Operator scopes limit what a client can do after it signs in. Roles limit each person on a team Gateway. Both organize access inside one trusted Gateway; they do not isolate people who do not trust each other. For that, run separate Gateways under separate OS users or hosts.
 
 ## Connection roles
 
-Every Gateway WebSocket client connects with one role:
-
-- `operator`: control-plane clients such as CLI, Control UI, automation, and
-  trusted helper processes.
-- `node`: capability hosts (macOS, iOS, Android, headless) that expose
-  commands through `node.invoke`.
-
-Operator RPC methods require the `operator` role. Node-originated methods
-require the `node` role.
+| Role       | Clients                                                                             |
+| ---------- | ----------------------------------------------------------------------------------- |
+| `operator` | CLI, Control UI, automation, and trusted helpers. Needed for operator RPC methods.  |
+| `node`     | macOS, iOS, Android, and headless hosts that expose commands through `node.invoke`. |
 
 ## Scope levels
 
-| Scope                   | Meaning                                                                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operator.read`         | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.                       |
-| `operator.write`        | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay. Also satisfies `operator.read`.                |
-| `operator.admin`        | Administrative access. Satisfies every `operator.*` scope. Required for config mutation, updates, native hooks, reserved namespaces, and high-risk approvals. |
-| `operator.pairing`      | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                            |
-| `operator.approvals`    | Exec and plugin approval APIs.                                                                                                                                |
-| `operator.questions`    | Listing, reading, answering, and resolving interactive questions.                                                                                             |
-| `operator.talk`         | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                               |
-| `operator.talk.secrets` | Reading Talk configuration with secrets included.                                                                                                             |
+| Scope                                                         | Grants                                                                                                                                      | Also satisfies                                                         |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `operator.read`                                               | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.     | `operator.sessions.read`                                               |
+| `operator.sessions.read`                                      | Read visible sessions, history, and session metadata without general Gateway read access.                                                   | none                                                                   |
+| `operator.sessions.write`                                     | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                  | `operator.sessions.read`                                               |
+| `operator.write`                                              | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay.                              | `operator.read`, both session scopes, `operator.cron`, `operator.talk` |
+| `operator.cron`                                               | Conversation-scoped automation access through an authenticated agent turn. Not direct human mutation or global administration.              | none                                                                   |
+| `operator.admin`                                              | Administrative access: config mutation, updates, native hooks, reserved namespaces, and high-risk approvals.                                | every `operator.*` scope                                               |
+| `operator.pairing`                                            | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                          | none                                                                   |
+| `operator.approvals`                                          | Approval APIs, with an own-request restriction for invited session access.                                                                  | none                                                                   |
+| `operator.questions`                                          | Listing, reading, answering, and resolving interactive questions.                                                                           | none                                                                   |
+| `operator.talk`                                               | Creating, steering, and closing Talk sessions without general Gateway write access.                                                         | none                                                                   |
+| `operator.talk.secrets`                                       | Reading Talk configuration with secrets included.                                                                                           | none                                                                   |
+| `operator.session-share.read`, `operator.session-share.steer` | Restricted [Session Share](/plugins/session-share) device transports. Each must be the paired device's only scope and needs its own opt-in. | none                                                                   |
 
-Personal GitHub connection management is a narrowly self-scoped exception to
-read-only behavior: `users.github.*` requires `operator.read` plus the exact
-authenticated durable profile. That person can connect, poll, cancel,
-reconnect, or disconnect only their own account. These methods do not expose
-team secrets, mutate shared configuration, or grant OpenClaw write/admin scopes. System
-and per-agent GitHub changes remain `operator.admin`. Publication remains
-`operator.write` plus current session authorization. See
-[GitHub connections](/concepts/user-model#github-connections).
+When an agent tool needs a scope that the person's role lacks, the result names the tool and the Gateway log names the scope.
 
-Unknown future `operator.*` scopes require an exact match unless the caller
-already holds `operator.admin`.
+Without `operator.admin`, `config.get` returns only display and policy values, and `raw` and `parsed` are `null`.
+
+### Automations
+
+| Action                                                                                           | Requirement                                                                          |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Scheduler status                                                                                 | `operator.read`                                                                      |
+| Edit, pause, resume, run, or remove your own jobs, or change their scratch data                  | Verified ownership, with `operator.write` in the role and the paired device grant    |
+| Create jobs directly, manage or reassign other people's jobs, or jobs without a verified creator | `operator.admin`                                                                     |
+| Change, enable, or manually run command jobs, on-exit jobs, and Gateway-hosted streams           | `operator.admin`. Owners can still rename, pause, delete, or transfer eligible jobs. |
+| Manage jobs across conversations                                                                 | A fresh Control UI or native app admin turn with `operator.admin`                    |
+| Restrict everyone, including admins, to their own scope                                          | `tools.gatewayPolicy.automations.scope: "caller"`                                    |
+
+**Transfer a job.** Change **Agent** > **Owner** and save. The recipient may need to select **Accept and use my account**; until then nothing changes. Paused jobs stay paused. A new owner does not widen the job's scopes, tools, routing or approval limits.
+
+To transfer a job to the OpenClaw ID owner, that person must be signed in as **Shared owner** with admin access. A token or password is not enough.
+
+### Self-service exceptions
+
+These read-scoped methods change only the caller's own data and do not grant
+general write access:
+
+| Surface                                                                     | Requirement                                                  | Still needs `operator.admin`                                                |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Own display name, avatar, credit preference                                 | `operator.read` or `operator.sessions.read`                  | Editing others, assigning roles, linking identity aliases, merging profiles |
+| `users.github.*` (connect, poll, cancel, reconnect, disconnect own account) | `operator.read` plus the exact authenticated durable profile | System and per-agent GitHub changes                                         |
+
+With session scopes only, avatar downloads are limited to the caller's own profile.
+
+### Session-scoped access
+
+`operator.sessions.read` and `operator.sessions.write` cover sessions the caller can currently see. Sharing, agent and sandbox rules still apply.
+
+| Surface                                                                               | Session read                                        | Session write adds                                                 |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------ |
+| Sessions, history, live updates                                                       | Visible conversations                               | Rename, pin, archive and restore own sessions                      |
+| New Session, send, stop, fork, recovery                                               | No                                                  | Own work                                                           |
+| Model, effort, fast mode, permission mode                                             | No                                                  | Own sessions, except full permission mode                          |
+| `sessions.diff`, `sessions.files.list`, `sessions.files.get`, `sessions.files.assets` | Files in a workspace the caller may open            |                                                                    |
+| `canvas.document.preview`, `canvas.document.view` with `sessionKey`                   | Widgets in visible conversations                    |                                                                    |
+| Dashboards                                                                            | View visible dashboards                             | Arrange tabs and add widgets on own dashboards                     |
+| `artifacts.list`, `artifacts.get`, `artifacts.download`                               | Yes                                                 |                                                                    |
+| `tools.effective`                                                                     | Summaries only                                      |                                                                    |
+| `sessions.github.options`, `sessions.github.status`                                   | Shared publication options and receipts             | Publish ordinary changes from own sessions with the shared account |
+| `/avatar/<agentId>` Control UI route                                                  | Yes                                                 |                                                                    |
+| `question.*`                                                                          | No                                                  | Questions from the caller's own run and session                    |
+| Presence                                                                              | Who is online and which visible sessions they watch |                                                                    |
+
+What these scopes do not allow:
+
+- Changing other people's sessions, even shared ones, deleting any session, or changing sharing.
+- Full permission mode, sandbox changes and context-window changes. These need `operator.admin`.
+- Another person's Activity timeline, `presence.query`, assistant media files and `canvas.document.view` without `sessionKey`. Most of these need `operator.read`.
+- Personal GitHub accounts (`operator.read`), and personal publication or workflow changes (`operator.write`). See [GitHub connections](/concepts/user-model#github-connections).
+- Reading an unsandboxed host workspace through another person's session, when the caller's role requires a sandbox.
 
 ## Named operator roles
 
-Team Gateways can bind authenticated durable profiles to named operator roles.
-Each role combines four closed policies: access to other people's sessions,
-agents available for session creation and agent runs, a maximum set of operator
-scopes, and whether newly created sessions require sandboxing.
+Roles limit what each signed-in person can do on a team Gateway. Setting
+`gateway.roles.default` turns them on for every authenticated profile, including yours.
+
+1. Define your roles, and assign yourself one that includes `operator.admin`.
+2. Set `gateway.roles.default`.
+
+The Gateway refuses a `gateway.roles` or `users.setRole` change that would remove your own
+`operator.admin`. The gateway owner and shared-token connections are never under roles, so
+`openclaw config unset gateway.roles.default` on the Gateway host always turns roles off.
 
 ```json5
 {
   gateway: {
     roles: {
       default: "guest",
+      assignments: {
+        byGithubLogin: { octocat: "maintainer" },
+      },
       definitions: {
         maintainer: {
           sessions: { others: "write" },
@@ -71,9 +118,9 @@ scopes, and whether newly created sessions require sandboxing.
           scopes: ["operator.read", "operator.write", "operator.approvals"],
         },
         guest: {
-          sessions: { others: "view" },
+          sessions: { others: "invited" },
           agents: ["roboclaw"],
-          scopes: ["operator.read", "operator.write"],
+          scopes: ["operator.sessions.read", "operator.sessions.write"],
           sandbox: "required",
         },
       },
@@ -82,108 +129,235 @@ scopes, and whether newly created sessions require sandboxing.
 }
 ```
 
-Use the administrator-scoped `users.setRole` Gateway method with
-`{ profileId, role }` to assign a configured role. Set `role: null` to clear an
-assignment. Assignment changes immediately invalidate and close that profile's
-active Gateway connections. Reconnecting applies the current role and scope
-ceiling. `gateway.roles.default` is required whenever roles are configured,
-must name an existing definition, and applies to profiles without a valid
-assigned role. Omitting `gateway.roles` entirely leaves solo and shared-secret
-deployments unchanged.
+### Role configuration
 
-When roles are configured, identity-authenticated operator connections do not
-receive reusable device or bootstrap tokens: those tokens are not bound to a
-person and could bypass the role ceiling. Device-token or bootstrap-token
-authentication without a verified user identity is rejected for operator
-Gateway connections and HTTP requests. Reconnect through the trusted proxy or
-another supported verified identity, such as Tailscale. Node connections,
-shared-secret/password access, and Gateways without role configuration retain
-their existing behavior.
+| Key                                       | Type                                                    | Default       | Description                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
+| `gateway.roles.default`                   | string                                                  | unset         | Role for profiles without an assignment. Setting it enables enforcement. Must name a definition.     |
+| `gateway.roles.assignments.byGithubLogin` | map of login to role                                    | unset         | Pre-declared assignments by GitHub login. Requires `default`.                                        |
+| `gateway.roles.definitions.<role>`        | object                                                  | none          | Role definition (fields below).                                                                      |
+| `scopes`                                  | string[]                                                | required      | Maximum operator scopes. See [Scope ceiling](#scope-ceiling).                                        |
+| `agents`                                  | `"*"` or string[]                                       | required      | Agents allowed for session creation and runs, including runs on existing sessions. `[]` allows none. |
+| `sessions.others`                         | `"none"`, `"invited"`, `"view"`, `"suggest"`, `"write"` | required      | Access to sessions created by other people.                                                          |
+| `sessions.maxInvitedAccess`               | `"read"`, `"suggest"`, `"send"`                         | unset         | Ceiling for invited participation.                                                                   |
+| `sessions.invitedPermission`              | `"read-only"`, `"guarded"`, `"workspace"`, `"full"`     | `"workspace"` | Permission ceiling for participant inputs. Requires `others: "invited"` or `maxInvitedAccess`.       |
+| `sessions.invitedTools`                   | string[]                                                | unset         | Replaces participant tool defaults. Requires `maxInvitedAccess`.                                     |
+| `sessions.invitedAlsoAllow`               | string[]                                                | unset         | Adds to participant tool defaults. Requires `maxInvitedAccess`.                                      |
+| `sandbox`                                 | `"inherit"`, `"required"`                               | `"inherit"`   | Require a per-person sandbox for exec and file tools in new sessions.                                |
+| `projects`                                | `"*"` or string[]                                       | unset         | Registry projects shared with roles that lack `operator.write`.                                      |
+| `modelPolicy`                             | object                                                  | unset         | Model ceiling (`sourceAgent`, `allow`, `deny`).                                                      |
+| `accessPrograms.cyber`                    | string[]                                                | unset         | Allowed Access programs (`daybreak_blue`, `daybreak_red`).                                           |
+| `accessPolicyPlugin`                      | string                                                  | unset         | Plugin ID that must confirm the person's current access.                                             |
+| `workerProfiles`                          | string[]                                                | unset         | Cloud worker profiles the role may dispatch its own sessions to. Unset denies cloud dispatch.        |
 
-For sessions created by other people, `sessions.others` supports these values:
+Administrators can also create, edit, and assign roles under **Settings → Team → Roles**.
 
-- `"none"`: hides foreign sessions from lists and targeted access, filters
-  session-level usage to visible sessions, and denies Gateway-wide `usage.cost`
-  because its aggregate can include hidden sessions.
-- `"view"`: allows reading but does not allow mutation, even when a session is
-  otherwise shared.
-- `"suggest"`: allows viewing and the existing suggestion flow.
-- `"write"`: allows participation in foreign sessions. Draft and incognito
-  restrictions remain in force.
+A role's agent list also covers memory search, agent files and agent workspaces. A request that names no agent needs the Gateway's default agent in the list. The list does not hide existing sessions.
 
-A person always owns their own sessions. Explicit session membership can raise
-`"view"` or `"suggest"` access for a specific session, and connections already
-holding `operator.admin` retain their administrative session access.
+### Role assignment
 
-Set `agents: "*"` to allow session creation and agent runs on every agent, list
-agent IDs to allow only those agents, or use an empty array to disallow both.
-The allowlist also applies when a run targets an already-existing session.
+A person's role is the first match of:
 
-The optional `sandbox` policy defaults to `"inherit"`, which keeps the agent's
-configured sandbox mode. Set `sandbox: "required"` to sandbox every new session
-created by an authenticated person with that role, even when the agent's
-sandbox mode is `"off"`. The example lets maintainers use host execution on
-`roboclaw` while guest-created sessions on the same agent remain sandboxed.
+1. An assignment made with `users.setRole` or in **Settings → Team → Roles**
+2. A `byGithubLogin` entry for their verified primary GitHub account
+3. `gateway.roles.default`
 
-Required sandboxes are isolated per authenticated session creator, not merely
-per agent or per session. Different guests using the same agent receive separate
-sandbox environments and workspaces. Multiple sessions created by the same guest
-reuse that guest's environment and workspace. This per-guest boundary applies
-regardless of the configured sandbox scope. If the agent configures
-`workspaceAccess: "rw"`, OpenClaw reduces access to `"ro"` for role-required
-sessions and logs an `agent/sandbox` warning, preventing the shared agent
-workspace from becoming a writable bridge between guests. Maintainer sessions
-and other sessions without a role-required sandbox keep their configured scope
-and workspace access.
+| Method          | Use                                                                                                                                             |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users.setRole` | `{ profileId, role }`. `role: null` clears the assignment. The person is disconnected and reconnects with the new role. Needs an administrator. |
+| `users.getRole` | Takes an email alias or profile ID. Returns the assigned role, effective role and source.                                                       |
+| `users.list`    | Reports `role`, `effectiveRole` and `roleSource` (`"assigned"`, `"githubLogin"` or `"default"`).                                                |
 
-The Gateway records the authenticated creator and their sandbox requirement
-together before a new session first runs, including chat, Talk, recovery,
-forks, checkpoint branches, cron, outbound messages, and spawned children.
-Delegated child work inherits a required parent's original creator and sandbox
-policy, even after role changes. Recovery and branching requested by another
-person use that person's own role rather than the source session's policy.
+Without a default role, assignments are saved but apply only to OpenClaw ID members.
 
-Required creation provenance is immutable. Role changes, sharing, participation,
-`sessions.patch`, whole-entry replacement, legacy imports, and canonical-key
-repair cannot remove or replace an existing required stamp. Blocked persisted
-overwrites emit a `session-sqlite` warning. Inspect them with
-[`openclaw logs --follow`](/cli/logs). Existing unstamped sessions and new sessions
-whose creator does not require sandboxing retain their existing behavior.
+`OPERATOR_ACCESS_DENIED` means the person has no usable role, or a role without scopes. An administrator must assign or change the role. Device pairing never overrides a role.
 
-A person whose role requires sandboxing cannot start a run in an existing
-host-execution session, even when explicitly invited. Required sessions
-fail if their sandbox backend is unavailable or provisioning fails. They never
-fall back to the Gateway or a node. `/elevated`, `exec` host overrides, and
-configured host targets cannot bypass this restriction. The agent's managed
-GitHub identity is not injected into sandboxed execution: `GH_CONFIG_DIR` is
-absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blanked.
+With a default role, operator device tokens need a verified person. Node and shared-secret access do not change.
 
-The role's `scopes` list caps scopes granted through connection auth, identity
-grants, pairing, scope upgrades, and authenticated trusted-proxy HTTP requests.
-The ceiling uses the normal scope implications: `operator.admin` permits every
-operator scope, and `operator.write` permits `operator.read` and `operator.talk`.
-It only filters existing grants. It cannot add scopes the connection did not
-already receive.
-This includes plugin HTTP requests and WebSocket upgrades: without a scope
-header, ordinary Gateway-authenticated plugin routes start with only
-`operator.write`, then apply the role ceiling. Read-only and empty roles
-therefore receive no runtime scopes on that default path.
-Control UI plugin grants carry the authenticated profile inside a signed
-cookie. Plugin HTTP requests reapply the profile's current role ceiling and
-reject grants without a matching durable identity when roles are enabled.
-Include `operator.admin` explicitly only when that role should retain
-administrative connection authority.
+### Access policy plugins
 
-Named roles apply only to connections with an authenticated durable
-profile. They organize collaboration within one trusted Gateway domain and do
-not replace separate Gateways when hostile-tenant isolation is required.
-Diagnostic audit methods, including `audit.run.inspect`, remain shared-domain
-`operator.read` surfaces and are not filtered by session role. Likewise,
-`operator.write` still authorizes Gateway-wide operations such as tool
-invocation, ordinary node command relay, and other write-scoped control-plane
-actions. Session restrictions do not turn that scope into a per-person
-isolation boundary. Use separate Gateways when mutually untrusted people must
-not share diagnostics or control-plane write authority.
+Set `accessPolicyPlugin` to a plugin that must confirm each person's current access, for example `"visitor-access"` on the restricted default role for Visitor Access. A refused person gets `OPERATOR_ACCESS_DENIED`. So does everyone with the role when the plugin is missing, disabled or broken.
+
+### Live reload
+
+Changes to `gateway.roles` and `gateway.auth.identityScopes` apply without a restart, and affected clients reconnect. Work already running continues. Reduced access applies from the person's next message or run.
+
+### Other people's sessions
+
+People always own the sessions they create. `sessions.others` controls sessions created by others:
+
+| Value       | Behavior                                                                                                 |
+| ----------- | -------------------------------------------------------------------------------------------------------- |
+| `"none"`    | Hidden, even to members. Gateway-wide `usage.cost` is denied.                                            |
+| `"invited"` | Visible only while the person is a member. Gateway-wide cost and meeting transcript archives are denied. |
+| `"view"`    | Read only. Shows complete shared transcripts, tool output included, from every agent.                    |
+| `"suggest"` | View, plus suggest messages.                                                                             |
+| `"write"`   | Take part, excluding drafts and incognito sessions.                                                      |
+
+Drafts are not a security boundary: people allowed unsandboxed commands can still read them. A role's [`sandbox: "required"`](#sandbox-requirement) blocks this for covered session commands; [exclusions apply](#sandbox-exclusions).
+
+The creator or an admin adds members directly or by an @mention in the chat. On `"view"` and `"suggest"` roles, a mention works only with `maxInvitedAccess`. Removing a member revokes access.
+
+A public transcript link stays readable to anyone who has it. It shows no tools or files.
+
+Invited people can only make a session's permission mode stricter. See [Session permission modes](/gateway/permission-modes#invited-collaborators).
+
+### Invited participation
+
+Set `sessions.maxInvitedAccess` to let invited people do more than read. Each person gets the lower of this value and their invitation level (default `"read"`).
+
+`sessions.invitedPermission` limits what the agent may do for their messages. The stricter of this value and the session's mode applies:
+
+| Value         | Behavior                                         |
+| ------------- | ------------------------------------------------ |
+| `"read-only"` | Denies file mutations.                           |
+| `"guarded"`   | Uses human approval.                             |
+| `"workspace"` | Default. Uses the command reviewer.              |
+| `"full"`      | Removes the participation-specific exec ceiling. |
+
+File tools stay in the session root. Commands start there but are not confined to it. Only the creator or an admin can approve requests. If the role has `sandbox: "required"`, it applies to sessions the person owns, not to the ones they join.
+
+**Participant tools.** By default participants can use `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`, `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`, `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image` and `progress_card`.
+
+`sessions.invitedTools` replaces this list, and `[]` allows none. `sessions.invitedAlsoAllow` adds to it. Set only one of them. Lists accept tool names, groups and wildcards.
+
+```json5 validate=false
+{
+  sessions: {
+    others: "invited",
+    maxInvitedAccess: "send",
+    invitedTools: ["read", "ls", "tool_search", "tool_describe", "dispatch_action"],
+  },
+}
+```
+
+- Include `tool_search`, `tool_describe` and `dispatch_action` when participants need deferred tools. Include `automations` to let them create jobs.
+- Participants can never use the `openclaw` tool or change config, roles, members or plugins, even with `"*"`.
+- The list does not sandbox plugins, MCP servers, desktop access or channel credentials.
+- Participant turns need the **OpenClaw** runtime on the Gateway, not a CLI harness or a remote worker.
+- Participants get Code Mode only with the QuickJS [executor](/tools/code-mode/executors). Each participant's `store` and `load` use their own values, separate from the owner's and other participants'.
+
+**Tool access requests.** When a participant's message needs a tool they do not have, the session creator gets a request in the Control UI or app, not in chat channels:
+
+| Answer                                | Effect                                                                                                                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Allow once**                        | Runs that call.                                                                                                                                                                      |
+| **Allow for this session**            | Also allows the tool from the participant's next message. Not offered for owner-only tools, `session_project`, `automations` or `github_publish`, or in the iPhone and Android apps. |
+| **Deny**, or no answer in two minutes | The call is refused. With no approval client connected, it is refused at once.                                                                                                       |
+
+A refusal reports `participation.status`: `"not_grantable"`, or `"requestable"` with `participation.access` (`denied`, `no_response`, `no_reviewer`, `pending`, `granted`, `cancelled` or `unavailable`) and an optional `approvalId`.
+
+Session grants are listed under People in Session details. **Revoke** removes one, and so does `session.members.revokeToolGrant`. **Make permanent…** adds the tool to the person's role, or to a copy of it when others use the role. `session.members.listEvidence` returns grants as `toolGrants`. A grant ends when the person loses send access or the session is reset.
+
+### Project grants
+
+Set `projects` to project IDs, or `"*"`, to share private repositories with a role that lacks `operator.write`. Such roles always see public repositories.
+
+```json5 validate=false
+// Inside gateway.roles.definitions.guest
+projects: ["handbook"], // or "*" for every registered project
+```
+
+- A granted project opens in its own managed worktree. The grant does not cover folder browsing, `cwd`, cloning by URL or `projects.searchRemote`.
+- For a private GitHub repository, the person also needs a verified github.com account that can read it. The Gateway checks this with `gateway.controlUi.github.token`, `GH_TOKEN` or `GITHUB_TOKEN`, which must be able to read collaborator permissions. If the check fails, access is refused.
+- With a GitHub Enterprise `gateway.github.host`, grants do not cover private repositories on that host.
+- Changes can take up to 10 minutes to show. Removing a grant keeps existing checkouts.
+
+### Session approvals
+
+An invited collaborator can approve only requests from their own messages, and only with the approval scope.
+
+### OpenClaw ID member roles
+
+OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. Changes disconnect the person; [lowering the role](/concepts/multi-user#lowering-someones-role) stops their work.
+
+Turning on OpenClaw ID adds any missing preset below and keeps your own roles. This rewrites the config file as JSON and removes its comments, even with `gateway.reload.mode: "off"`. Restart the Gateway if the OpenClaw ID status asks for it.
+
+| Preset     | Scopes                                                           | Agents | Other sessions                                  |
+| ---------- | ---------------------------------------------------------------- | ------ | ----------------------------------------------- |
+| `admin`    | `operator.admin`                                                 | all    | writable; assigned to nobody by default         |
+| `operator` | read, write, approvals, questions, talk                          | all    | writable; default invite role                   |
+| `viewer`   | `operator.sessions.read` (no logs, `users.list`, or diagnostics) | all    | viewable                                        |
+| `guest`    | `operator.sessions.read`, `operator.sessions.write`              | all    | invited only, up to Send; `sandbox: "required"` |
+
+You can edit the presets. A member with `operator.admin` is an administrator, not the Gateway owner. Membership changes, invitations, node admission and recovery still need the owner's device.
+
+A member's sandbox requirement applies even without `gateway.roles.default`. **Access** warns when Docker or Podman is missing. Before you invite someone you do not trust with the machine, read [what a sandbox does not cover](#sandbox-exclusions).
+
+A member whose role has no definition is refused everywhere. `openclaw doctor --fix` restores missing presets. See [OpenClaw ID remote access](/concepts/experimental-features#member-roles).
+
+### Access program grants
+
+`accessPrograms.cyber` lists the Access programs a role can use:
+
+```json5 validate=false
+// Inside gateway.roles.definitions.maintainer
+accessPrograms: { cyber: ["daybreak_blue", "daybreak_red"] },
+```
+
+Without this key, roles with `operator.admin` can use every eligible program and other roles only Standard. A list also limits administrators, and an empty list allows only Standard. The model, provider account and runtime must support the program too.
+
+Shared-secret connections, and Gateways without `gateway.roles.default`, are not limited by this key.
+
+### Model policy
+
+Set `modelPolicy` to limit the models a role's requests use:
+
+```json5 validate=false
+// Inside gateway.roles.definitions.guest
+modelPolicy: {
+  sourceAgent: "shared-agent",
+  deny: ["provider/restricted-*"],
+}
+```
+
+| Key           | Type     | Default                                    | Description                                                                                                     |
+| ------------- | -------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `sourceAgent` | string   | system or default agent, or the sole agent | Agent whose configured models define the permitted set. Required on multi-agent Gateways without such an owner. |
+| `allow`       | string[] | unset                                      | Replaces the permitted set. `[]` denies all models.                                                             |
+| `deny`        | string[] | unset                                      | Excludes models from either source.                                                                             |
+
+Lists accept exact `provider/model` references, aliases, and trailing wildcards (`provider/*`, `provider/family/*`, `provider/restricted-*`). An alias cannot bypass `deny`.
+
+Without `allow`, a role can use the source agent's configured models minus `deny`. With `allow`, list every model the role needs, including voice and image models such as `openai/gpt-realtime-*` and `openai/gpt-image-*`.
+
+- The policy adds to the agent's own rules. Denied fallbacks are skipped. If no model is left, the request fails.
+- Runtimes that cannot enforce the policy, including Codex, refuse the request. Use the OpenClaw runtime. See [Codex and role models](/plugins/codex-harness/routing#operator-role-model-permissions).
+- It also applies to Talk and to `image_generate`, `video_generate` and `music_generate`.
+- Visitor Access requires a model policy.
+
+### Sandbox requirement
+
+`sandbox: "required"` puts exec and file tools in a sandbox for every new session the person creates, even when the agent's sandbox mode is `"off"`. Each person gets their own environment. `workspaceAccess: "rw"` is reduced to `"ro"`.
+
+If the sandbox is unavailable, nothing runs. Work is never moved to the Gateway or a node. `/elevated`, `exec` host overrides and `!` or `/bash` do not bypass it. The person cannot run turns in a session that lacks the sandbox.
+
+Inviting someone to this role fails with `sandbox_unavailable` when Docker or Podman, or its sandbox image, is missing. On the **Access** page, **Ask OpenClaw to set it up** starts a setup chat. `openclaw doctor` can build the default image.
+
+Sandboxes do not get the agent's GitHub credentials unless you set `agents.entries.<id>.tools.github.allowInSandbox: true`. `openclaw security audit` warns about each such agent. See [GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
+
+<a id="sandbox-exclusions" />
+
+<Warning>
+A required sandbox contains the session's exec and file tools, not the Gateway host.
+Configure these paths before you admit people you do not trust with the host.
+</Warning>
+
+- Code Mode with the default `node` executor runs in the Gateway process. Use the [QuickJS executor](/tools/code-mode/executors#choose-an-executor).
+- [CLI backends](/gateway/cli-backends) such as Claude CLI run their own tools on the Gateway host. Exclude them with `modelPolicy`.
+- A role with `operator.write` or `operator.admin` can run commands on a paired node with `node.invoke`. Node policy and approvals still apply. The guest preset lacks these scopes.
+- `sessions.others: "view"` shows complete shared transcripts.
+- GitHub publication uses the shared account. See [Workflow and CI changes](/gateway/config-tools/github-identity#workflow-and-ci-changes).
+
+### Scope ceiling
+
+A role's `scopes` limits every other grant: sign-in, identity grants, pairing and HTTP scope headers. It never adds scopes. Under a read-only role, a write grant leaves `operator.read`.
+
+- Plugin HTTP requests without a scope header start with `operator.write`, limited by the role.
+- [Remote ingress](/plugins/sdk-gateway-ingress) uses the lower of its approved access and the role.
+- A linked [channel sender](/concepts/user-model#channel-identity-links) runs under their role, and is a channel owner when the role has `operator.admin`. Senders in `commands.ownerAllowFrom` keep owner authority.
+
+Roles do not filter diagnostic methods such as `audit.run.inspect`, and `operator.write` allows Gateway-wide tool calls and node commands. Use separate Gateways for people who must not share these.
 
 ## Identity scope grants
 
@@ -203,216 +377,103 @@ identities from trusted-proxy auth or Tailscale WhoIs:
 }
 ```
 
-The key is the verified proxy identity or Tailscale WhoIs login. Email keys
-match case-insensitively. Non-email identities match exactly. Config validation
-rejects scope names outside the closed set above.
+Email keys ignore case; other identities must match exactly. Unknown scope names are rejected.
 
-Connection authority is resolved in this order:
+A person's scopes are worked out in this order:
 
-1. For trusted-proxy Control UI connections, `x-openclaw-scopes` first caps
-   device enrollment or upgrade requests. Device authorization then establishes
-   the persistent scopes. A device-less session contributes no self-declared
-   scopes.
-2. OpenClaw unions a matching server-side identity grant with those scopes.
-3. OpenClaw applies `x-openclaw-scopes` to the final union as the session cap.
-   An absent header means no cap. A present-but-empty header yields no scopes.
-4. If the authenticated profile has an effective named operator role,
-   OpenClaw intersects the result with that role's configured scope ceiling.
+1. The paired device's scopes. A session without a device has none.
+2. Plus the identity grant.
+3. Limited by `x-openclaw-scopes`, when sent. An empty header leaves no scopes.
+4. Limited by the person's role.
 
-The result is used for both `hello.auth.scopes` and Gateway method
-authorization. Identity grants are session-only: they do not create or modify
-pairing records or request a device scope upgrade. Token, password, and no-auth
-connections carry no verified identity and receive no grant.
-Identity grants apply only to `operator`-role connections. `node`-role connections never receive them.
+`hello.auth.scopes` shows the result. Token, password, no-auth and `node` connections do not get identity grants.
 
 ## Method scope is only the first gate
 
-Each Gateway RPC has a least-privilege method scope that decides whether a
-request reaches its handler. Params-aware methods derive that scope before
-dispatch so authorization failures have one canonical structured response:
+Each method needs at least the scope below. Some calls need more, depending on their parameters.
 
-- `agent` needs `operator.write` for ordinary turns and `operator.admin` for
-  `/new` or `/reset` session lifecycle commands.
-- `node.invoke` needs `operator.write` for ordinary relay commands and
-  `operator.admin` when relaying `browser.proxy`, `browser.proxy.upload.v1`,
-  `fs.listDir`, or `terminal.upload` to a node.
-- The top-level `fs.listDir` RPC needs `operator.write` for Gateway-host
-  requests and `operator.admin` when `nodeId` targets a node. Its handler limits
-  non-admin Gateway-host browsing to configured agent workspaces.
-- `plugins.sessionAction` requires every scope declared in the selected action's
-  `requiredScopes`. Omitted or empty lists default to `operator.write`.
-  `operator.write` satisfies `operator.read` and `operator.talk`. Other scopes
-  require an exact match, or `operator.admin`.
-- `sessions.create` needs `operator.write` for ordinary creation, including a
-  `projectId`, and `operator.admin` for incognito sessions or any `execNode`
-  request. For non-admin callers, the handler limits `cwd` to configured agent
-  workspaces. `projectId` cannot be combined with `cwd` or `execNode`.
-- `environments.list` needs `operator.read` for plain inventory and
-  `operator.write` when `runtimeId` requests runtime-specific command eligibility.
-  Session placement methods derive
-  their scope from the requested target before schema validation:
-  `sessions.dispatch` needs `operator.write` for `deviceId` and
-  `operator.admin` for `profileId` or a target-less
-  `cloudWorkers.projectProfiles` lookup. `sessions.move` needs `operator.write`
-  for Gateway or device targets and `operator.admin` for profile targets.
-  `abandonSource: true` remains `operator.write` but is schema-valid only with
-  a Gateway target and runtime-valid only for an exact offline device source.
-  `sessions.reclaim` remains `operator.write`. Malformed dispatch params or a
-  malformed move target use `operator.write` so the handler can return the
-  precise schema error. All three methods retain session ownership,
-  participation, and commit-time revalidation fences. `operator.read` alone
-  cannot start, stop, or move a session. Cloud profile allocation and mutation,
-  pairing and Connect machine, raw `environments.create` or
-  `environments.destroy`, incognito sessions, direct `execNode` execution, and
-  arbitrary host or node paths remain `operator.admin`.
-- `worktrees.branches` needs `operator.write`. Its handler limits non-admin
-  callers to workspace-contained paths or registered-project roots. Other host
-  paths require `operator.admin`.
-- `talk.config` needs `operator.read`. `includeSecrets: true` also needs
-  `operator.talk.secrets`.
-- `talk.client.*`, `talk.session.*`, `talk.speak`, and `talk.mode` need
-  `operator.talk` (or the compatible broader `operator.write`).
-- `sessions.patch` needs `operator.write` for session organization fields and
-  the per-session `model` override. Other runtime overrides, including
-  thinking, fast, verbose, trace, and reasoning levels, need `operator.admin`.
-  Persisting a selected model as the configured agent default is also
-  admin-only.
+| Method                                                       | Required scope                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`                                                      | `operator.write`; `operator.admin` for `/new` or `/reset`.                                                                                                                                                                                                                                                  |
+| `chat.send`                                                  | `operator.write`; `/config set` and `/config unset` also need `operator.admin`.                                                                                                                                                                                                                             |
+| `node.invoke`                                                | `operator.write`; `operator.admin` to relay `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, or `terminal.upload`.                                                                                                                                                                                 |
+| `fs.listDir` (top-level RPC)                                 | `operator.write` on the Gateway host (non-admins limited to agent workspaces); `operator.admin` with `nodeId`.                                                                                                                                                                                              |
+| `plugins.sessionAction`                                      | Every scope in the action's `requiredScopes`; default `operator.write`. Non-implied scopes need an exact match or `operator.admin`.                                                                                                                                                                         |
+| `sessions.create`                                            | `operator.sessions.write` or `operator.write`. See below.                                                                                                                                                                                                                                                   |
+| `sessions.patch`, `sessions.patchMany`                       | `operator.sessions.write` for organization fields, `model`, `agentRuntime`, thinking level, fast mode, non-full permission modes on owned existing sessions. Full permission, sandbox, native runtime consent, privileged or unknown fields, and saving a model as the agent default need `operator.admin`. |
+| `sessions.delete`                                            | `operator.write` for archived-only requests; otherwise `operator.admin`. Session scopes never delete.                                                                                                                                                                                                       |
+| `session.typing`                                             | `operator.sessions.write` in own session, or `operator.write`.                                                                                                                                                                                                                                              |
+| `session.reactions.list`                                     | `operator.sessions.read` and session visibility.                                                                                                                                                                                                                                                            |
+| `session.reactions.set`                                      | `operator.write`, an identified author, and send or suggest permission.                                                                                                                                                                                                                                     |
+| `sessions.dispatch`                                          | `operator.write` for `deviceId`, `autoDevice`, or `profileId`. Cloud profiles also need an administrator or the creator's `workerProfiles` grant.                                                                                                                                                           |
+| `sessions.move`                                              | `operator.write` for Gateway or device targets; `operator.admin` for profile targets. `abandonSource: true` is valid only with a Gateway target and an offline device source.                                                                                                                               |
+| `sessions.reclaim`                                           | `operator.write`.                                                                                                                                                                                                                                                                                           |
+| `cloudWorkers.projectProfiles` (no target)                   | `operator.admin`.                                                                                                                                                                                                                                                                                           |
+| `environments.list`                                          | `operator.read`; `operator.write` with `runtimeId`.                                                                                                                                                                                                                                                         |
+| `environments.create`, `environments.destroy`                | `operator.admin`.                                                                                                                                                                                                                                                                                           |
+| `worktrees.list`                                             | `operator.write`. Lists every session's paths, roots, and branches.                                                                                                                                                                                                                                         |
+| `worktrees.branches`                                         | `operator.write` for workspace or registered-project paths; other host paths need `operator.admin`.                                                                                                                                                                                                         |
+| `projects.list`                                              | `operator.sessions.read`: names and `repositoryIdentity` (`org/repo`). `repoRoot` and `originUrl` need `operator.write`.                                                                                                                                                                                    |
+| `projects.add`                                               | `operator.write` and the `controlPlaneWrite` method flag.                                                                                                                                                                                                                                                   |
+| `projects.register`, `projects.remove`                       | `operator.admin`.                                                                                                                                                                                                                                                                                           |
+| `projects.rename`                                            | `operator.admin`. Agent-workspace projects are rejected.                                                                                                                                                                                                                                                    |
+| `projects.searchRemote`                                      | `operator.write`.                                                                                                                                                                                                                                                                                           |
+| `talk.config`                                                | `operator.read`; `includeSecrets: true` also needs `operator.talk.secrets`.                                                                                                                                                                                                                                 |
+| `talk.client.*`, `talk.session.*`, `talk.speak`, `talk.mode` | `operator.talk` or `operator.write`.                                                                                                                                                                                                                                                                        |
+| `audit.run.inspect`                                          | `operator.read`. Returns pseudonymized execution-identity context to every reader; use separate Gateways to keep it private.                                                                                                                                                                                |
+| `device.pair.approve`                                        | `operator.pairing`, plus [device approval rules](#device-pairing-approvals).                                                                                                                                                                                                                                |
+| `node.pair.approve`                                          | `operator.pairing`, plus [command-derived scopes](#node-pairing-approvals).                                                                                                                                                                                                                                 |
 
-Project RPCs use these scopes:
+For `sessions.create`:
 
-| Method                                 | Required scope and additional gate                                                            |
-| -------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `projects.list`                        | `operator.read`; only callers satisfying `operator.write` receive `repoRoot` and `originUrl`. |
-| `projects.add`                         | `operator.write` and the `controlPlaneWrite` method flag.                                     |
-| `projects.register`, `projects.remove` | `operator.admin`.                                                                             |
-| `projects.searchRemote`                | `operator.read`.                                                                              |
+- Incognito sessions and `execNode` need `operator.admin`. So does a `cwd` outside agent workspaces.
+- `deviceFolder: { deviceId, path }` needs `operator.write`. The folder becomes the workspace root. If you rely on `tools.fs.workspaceOnly` or exec restrictions, set `nodeHost.workerRuns.folders`. See [Existing folders on paired devices](/gateway/protocol/rpc-session-control#existing-folders-on-paired-devices).
+- `projectGitUrl` needs `operator.write`, unless it is a registered project the caller can open.
+- `projectId` cannot be combined with `cwd` or `execNode`.
 
-Some handlers then apply stricter checks based on the concrete thing being
-approved or mutated:
-
-- `device.pair.approve` is reachable with `operator.pairing`, but approving an
-  operator device can only mint or preserve scopes the caller already holds.
-- `node.pair.approve` is reachable with `operator.pairing`, then derives extra
-  approval scopes from the pending node's declared command list.
-- `chat.send` is a write-scoped method, but the `/config set` and
-  `/config unset` chat commands require `operator.admin` on top of that,
-  regardless of the caller's chat-send scope.
-
-This lets lower-scope operators perform low-risk pairing actions without
-making all pairing approval admin-only.
-
-Session mutation RPCs are authorized by their negotiated operator scopes,
-independent of the connecting client's `client.id` or `client.mode`. Client
-identity can still affect connection and device-auth policy, but it neither
-grants nor removes session mutation authority.
-
-`audit.run.inspect` intentionally uses `operator.read`. Every client with that
-scope in a Gateway operator domain may receive the retained execution-identity
-context, including bounded pseudonymized references and secret-redacted display
-labels. `operator.read` is not a per-person or hostile multi-tenant privacy
-boundary. Operators who must keep this data separate need separate Gateway
-trust domains.
+Callers without `operator.write`, such as guests and viewers, see only agent workspaces, registered projects with a public GitHub origin, and [granted projects](#project-grants).
 
 ## Device pairing approvals
 
-Device pairing records are the durable source of approved roles and scopes.
-An already-paired device does not get broader access silently: a reconnect
-that asks for a broader role or broader scopes creates a new pending upgrade
-request.
+A device keeps the role and scopes approved when it paired. To get more, use **Settings > Profile > Your access > Request admin**. A request above the person's role is denied; an administrator must change the role first.
 
-A connected limited Control UI can file that same pending request through
-**Inbox > System > Limited access > Request admin** without attempting a broader
-reconnect. The request is bound to the signed device identity on the live connection. Approval still
-comes from `device.pair.approve` and therefore requires `operator.pairing` plus
-authority for every requested scope. After approval rotates the operator token,
-the Gateway returns the new token only to that device's live waiter. The browser
-stores it before reconnecting. Canceling the wait or disconnecting before
-approval falls back to the ordinary pairing repair flow on the next connection.
+The URL from `openclaw dashboard` on the Gateway host signs in the owner's browser once without this approval.
 
-A role with only `operator.admin` permits the Control UI's full operator scope
-request. Approval is still required. The role ceiling does not grant device
-scopes on its own.
+| Request                                                                                                                                                                                          | Approver needs                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| No operator role                                                                                                                                                                                 | No operator scope approval                                    |
+| Non-operator role (for example `node`)                                                                                                                                                           | `operator.admin`                                              |
+| `operator.read`, `operator.write`, `operator.approvals`, `operator.sessions.read`, `operator.sessions.write`, `operator.questions`, `operator.pairing`, `operator.talk`, `operator.talk.secrets` | That scope, or `operator.admin`                               |
+| `operator.admin`                                                                                                                                                                                 | `operator.admin`                                              |
+| Repair with no explicit scopes                                                                                                                                                                   | The existing token's scopes; `operator.admin` if admin-scoped |
 
-Requests outside the authenticated person's assigned role ceiling are denied,
-not queued for device approval. The Gateway checks the current role again after
-approval, before returning the token, so a role demotion during the wait still
-blocks an out-of-role result. The Control UI shows the denial and administrator
-guidance without **Retry**. An administrator must change the role first.
-
-The explicit exception is the administrator-capable Control UI owner profile
-issued directly on the Gateway host by `openclaw dashboard` or graphical
-onboarding. Its short-lived, single-use bootstrap can approve the exact closed
-scope set for a fresh browser or upgrade an existing limited credential only
-when it binds to that same signed browser keypair. Generic Control UI and
-Telegram handoffs, mobile setup profiles, shared credentials, locality, and
-caller-selected scopes do not receive this exception.
-
-Approving a device request:
-
-- A request with no operator role does not need operator scope approval.
-- A request for a non-operator device role (for example `node`) requires
-  `operator.admin`, even though `device.pair.approve` itself only needs
-  `operator.pairing`.
-- A request for `operator.read`, `operator.write`, `operator.approvals`,
-  `operator.questions`, `operator.pairing`, `operator.talk`, or
-  `operator.talk.secrets` requires
-  the caller to already hold that scope, or `operator.admin`.
-- A request for `operator.admin` requires `operator.admin`.
-- A repair request with no explicit scopes can inherit the existing operator
-  token's scopes. If that token is admin-scoped, approval still requires
-  `operator.admin`.
-
-Non-admin shared-secret and trusted-proxy sessions can only approve
-operator-device requests within their own declared operator scopes. Approving
-non-operator roles is admin-only even when those sessions can otherwise use
-`operator.pairing`.
-
-For paired-device token sessions, management is self-scoped unless the caller
-has `operator.admin`: a non-admin caller sees only its own pairing entries, and
-can approve, reject, rotate, revoke, or remove only its own device entry.
+Without `operator.admin`, paired devices see and manage only their own entry.
 
 ## Node pairing approvals
 
-`node.pair.*` capability approvals are stored on the paired device record in
-the shared SQLite pairing store. Gateways migrate any remaining entries from
-the retired standalone `nodes/paired.json` store into those records once at
-startup. See [Gateway pairing](/gateway/pairing) for details.
+`node.pair.approve` needs more scopes when the node declares commands. See [Gateway pairing](/gateway/pairing).
 
-`node.pair.approve` derives extra required scopes from the pending request's
-command list:
+| Declared commands                                                                                                                                                  | Required scopes                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| none                                                                                                                                                               | `operator.pairing`                    |
+| ordinary node commands                                                                                                                                             | `operator.pairing` + `operator.write` |
+| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, `terminal.upload`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
 
-| Declared commands                                                                                                                               | Required scopes                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| none                                                                                                                                            | `operator.pairing`                    |
-| ordinary node commands                                                                                                                          | `operator.pairing` + `operator.write` |
-| `system.run`, `system.run.prepare`, `system.which`, `browser.proxy`, `browser.proxy.upload.v1`, `fs.listDir`, or `system.execApprovals.get/set` | `operator.pairing` + `operator.admin` |
-
-Here, `fs.listDir` is the node command declared for relay through `node.invoke`,
-not the top-level Gateway RPC described above.
-
-Approving a node declaration records its command surface. For `computer.act`,
-the node advertises that surface only after Computer Control is enabled locally.
-Once the pairing update is approved, invoking it through `node.invoke` requires
-write scope but not admin scope for each action. Commands classified as
-dangerous or privacy-heavy still require a persistent
-`gateway.nodes.commands.allow` entry in addition to pairing.
-
-Node pairing establishes identity and trust. It does not replace a node's own
-`system.run` exec approval policy.
+A node offers `computer.act` only when Computer Control is on. Calling it needs `operator.write`. Dangerous or privacy-heavy commands also need an entry in `gateway.nodes.commands.allow`. Pairing does not replace the node's own `system.run` approval policy.
 
 ## Shared-secret auth
 
-Shared gateway token/password auth is treated as trusted operator access for
-that Gateway. OpenAI-compatible HTTP surfaces, `/tools/invoke`, and HTTP
-session-history endpoints restore the full default operator scope set for
-shared-secret bearer auth, even if a caller sends narrower declared scopes.
+A shared Gateway token or password is full operator access. OpenAI-compatible HTTP endpoints, `/tools/invoke` and HTTP session history grant every default operator scope, even when the caller declares fewer. Trusted proxy auth and private-ingress `none` honor the scopes the caller declares.
 
-Identity-bearing modes, such as trusted proxy auth or private-ingress `none`,
-can still honor explicit declared scopes. Use separate Gateways for real trust
-boundary separation.
+## Recovering from inactive authority
+
+If a turn reports that operator source or execution authority is no longer active, reconnect to the Gateway and send the message again. If you are refused, ask an administrator to restore your access.
 
 ## Related
 
+- [Security](/gateway/security)
+- [Gateway pairing](/gateway/pairing)
+- [Devices CLI](/cli/devices)
 - [Trusted proxy auth](/gateway/trusted-proxy-auth) — how a trusted proxy supplies the operator identity these scopes attach to
 - [Gateway protocol](/gateway/protocol) — the methods these scopes authorize
 - [Cloud Workers](/gateway/cloud-workers) — worker dispatch, whose environment and session calls are authorized against these scopes

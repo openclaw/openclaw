@@ -1,6 +1,9 @@
 package ai.openclaw.app.chat
 
-import ai.openclaw.app.ui.chat.latestChatMessageUsage
+import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.prepareChatHistory
+import ai.openclaw.app.ui.chat.splitChatAttachmentMessage
 import androidx.room3.Room
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +41,59 @@ class RoomChatTranscriptCacheTest {
         }.asCoroutineDispatcher(),
       ).build()
   private val store = RoomChatTranscriptCache(database = database)
+
+  @Test
+  fun privateCommandCachesOnlyCanonicalContent() =
+    runTest {
+      val safe = listOf(ChatMessageContent(type = "text", text = "[login code redacted]"))
+      val message =
+        ChatMessage(
+          id = "pair-reply",
+          role = "assistant",
+          content = listOf(ChatMessageContent(type = "text", text = "synthetic-requester-code")),
+          timestampMs = 1000,
+          privateCommandRedactedContent = safe,
+        )
+      saveTranscript(listOf(message))
+      assertEquals(safe, loadTranscript().single().content)
+      assertEquals("synthetic-requester-code", message.content.single().text)
+    }
+
+  @Test
+  fun completedWorkKeepsExplicitAnswersAndUnresolvedErrorsAfterOfflineReload() =
+    runTest {
+      val controller =
+        createChatController { method, _ ->
+          if (method == "chat.history") {
+            """{"messages":[
+            {"role":"user","content":"Check the draft","timestamp":1000},
+            {"role":"assistant","content":"Checking","phase":"commentary","timestamp":2000},
+            {"role":"assistant","content":[{"type":"text","text":"Draft is ready","textSignature":"{\"v\":1,\"phase\":\"final_answer\"}"}],"timestamp":3000},
+            {"role":"assistant","content":"Finishing notes","phase":"commentary","timestamp":4000},
+            {"role":"assistant","content":"The follow-up failed","stopReason":"error","timestamp":5000}
+          ]}"""
+          } else {
+            emptyChatGatewayResponse(method)
+          }
+        }
+      controller.load("agent:main:dashboard:test")
+      advanceUntilIdle()
+      val live = controller.messages.value
+      saveTranscript(live)
+      for (history in listOf(live, loadTranscript())) {
+        val timeline =
+          prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+        assertEquals(
+          listOf("The follow-up failed", "Draft is ready", "Check the draft"),
+          timeline.items.filterIsInstance<ChatTimelineItem.Message>().map {
+            it.message.content
+              .first()
+              .text
+          },
+        )
+        assertEquals(1, timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+      }
+    }
 
   @After
   fun tearDown() {
@@ -148,13 +204,23 @@ class RoomChatTranscriptCacheTest {
           .last()
           .entryId,
       )
-      assertEquals(null, latestChatMessageUsage(controller.messages.value))
+      assertEquals(
+        null,
+        controller.messages.value
+          .last()
+          .usage,
+      )
 
       val offline = createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 2) }) { _, _ -> error("offline") }
       offline.load("main")
       advanceUntilIdle()
       assertTrue(offline.messagesFromCache.value)
-      assertEquals(null, latestChatMessageUsage(offline.messages.value))
+      assertEquals(
+        null,
+        offline.messages.value
+          .last()
+          .usage,
+      )
       assertEquals(2, offline.messages.value.size)
       assertEquals(
         "read",
@@ -333,6 +399,18 @@ class RoomChatTranscriptCacheTest {
     }
 
   @Test
+  fun canonicalInboundPhotoSurvivesOfflineTranscriptReopen() =
+    runTest {
+      val source = "media://inbound/photo---af3c4068.jpg"
+      val photo = ChatMessageContent(type = "image", mimeType = "image/jpeg", fileName = "photo.jpg", url = source)
+      saveTranscript(messages = listOf(message("See attached.", role = "user", timestampMs = 10, extraParts = listOf(photo))))
+
+      val content = loadTranscript().single().content
+      assertEquals(listOf(ChatMessageContent(type = "text", text = "See attached."), photo), content)
+      assertEquals(source, content.last().imageLoadKey())
+    }
+
+  @Test
   fun transcriptRoundTripKeepsManagedAudioVideoAndDocumentMetadata() =
     runTest {
       val audio =
@@ -415,6 +493,62 @@ class RoomChatTranscriptCacheTest {
     }
 
   @Test
+  fun transcribedVoiceNoteKeepsItsTranscriptQuoteAfterOfflineReopen() =
+    runTest {
+      // The cache dropped `transcribed`, so a cold offline open showed the raw echo.
+      val voice =
+        ChatMessageContent(
+          type = "audio",
+          mimeType = "audio/mp4",
+          fileName = "voice-note-b9526ed8-69ef-44d1-ad36-0123456789ab.m4a",
+          artifactId = "artifact_managed_media_66666666-6666-4666-8666-666666666666",
+          durationMs = 5_000,
+          transcribed = true,
+        )
+      val untranscribedVoice = voice.copy(artifactId = "artifact_managed_media_77777777-7777-4777-8777-777777777777", transcribed = false)
+      val echo = ChatMessageContent(type = "text", text = "See attached.\n\uD83D\uDCDD \"hello\"")
+      saveTranscript(
+        messages =
+          listOf(
+            ChatMessage(id = "transcribed", role = "user", content = listOf(echo, voice), timestampMs = 10),
+            ChatMessage(id = "authored", role = "user", content = listOf(echo, untranscribedVoice), timestampMs = 11),
+          ),
+      )
+
+      val loaded = loadTranscript()
+
+      assertEquals(listOf(true, false), loaded.map { message -> message.content.single { it.type == "audio" }.transcribed })
+      val reopened = splitChatAttachmentMessage(loaded[0].content)
+      assertEquals(listOf(voice), reopened.content)
+      assertEquals("hello", reopened.transcript)
+      assertEquals(null, splitChatAttachmentMessage(loaded[1].content).transcript)
+    }
+
+  @Test
+  fun cachedAudioWithoutTheTranscribedKeyLoadsAsUntranscribed() =
+    runTest {
+      database.dao().insertMessages(
+        listOf(
+          CachedMessageEntity(
+            gatewayId = "gateway-a",
+            agentId = "main",
+            sessionKey = "main",
+            rowOrder = 0,
+            role = "user",
+            textPartsJson = """{"content":[{"type":"audio","mimeType":"audio/mp4","durationMs":5000}]}""",
+            timestampMs = 10L,
+            idempotencyKey = null,
+          ),
+        ),
+      )
+
+      val audio = loadTranscript().single().content.single()
+
+      assertEquals(5_000L, audio.durationMs)
+      assertEquals(false, audio.transcribed)
+    }
+
+  @Test
   fun transcriptRoundTripKeepsSystemNoticeMetadataIncludingMarkerOnlyRows() =
     runTest {
       val provenance =
@@ -494,11 +628,11 @@ class RoomChatTranscriptCacheTest {
       assertEquals("run-1", loaded[0].runId)
       assertEquals("run-parent", loaded[0].steerTargetRunId)
       assertEquals(ChatDeliveryMirror(kind = "channel-final"), loaded[1].deliveryMirror)
+      assertEquals(ChatMessageUsage(input = 0, output = 0), loaded[1].usage)
       assertTrue(loaded[2].content.isEmpty())
       assertEquals(ChatMessageUsage(input = 7_500, output = 450), loaded[2].usage)
       assertEquals(ChatMessageCost(total = 0.031), loaded[2].cost)
       assertTrue(loaded[3].isSyntheticDisplay)
-      assertEquals(ChatMessageUsage(input = 7_500, output = 450), latestChatMessageUsage(loaded))
     }
 
   @Test
@@ -612,6 +746,50 @@ class RoomChatTranscriptCacheTest {
       assertEquals(MAX_CACHED_MESSAGES_PER_SESSION, loadedTexts.size)
       assertEquals("m50", loadedTexts.first())
       assertEquals("m249", loadedTexts.last())
+    }
+
+  @Test
+  fun transcriptProjectionStopsAfterNewestPersistableMessages() =
+    runTest {
+      val retained =
+        (0 until MAX_CACHED_MESSAGES_PER_SESSION)
+          .map { index ->
+            message("retained-$index", idempotencyKey = "retained-$index")
+          }.toMutableList()
+      retained[0] = retained[0].copy(role = "assistant", content = emptyList())
+      val marker = ChatTranscriptMarker(kind = "compaction", id = "checkpoint")
+      retained[1] = retained[1].copy(role = "system", content = emptyList(), transcriptMarker = marker)
+      val redacted = listOf(ChatMessageContent(type = "text", text = "[private reply]"))
+      retained[2] = retained[2].copy(privateCommandRedactedContent = redacted)
+      val messages =
+        (0 until 1800).map { message("discarded-$it") } +
+          retained.flatMapIndexed { index, retainedMessage ->
+            listOf(
+              retainedMessage,
+              if (index % 2 == 0) message("ignored", role = "internal") else message(""),
+            )
+          }
+      var visited = 0
+      val counted =
+        object : AbstractList<ChatMessage>() {
+          override val size: Int get() = messages.size
+
+          override fun get(index: Int): ChatMessage {
+            visited++
+            return messages[index]
+          }
+        }
+
+      saveTranscript(counted)
+      val loaded = loadTranscript()
+
+      assertEquals(retained.map { it.idempotencyKey }, loaded.map { it.idempotencyKey })
+      assertEquals(retained.map { it.role }, loaded.map { it.role })
+      assertTrue(loaded[0].content.isEmpty())
+      assertEquals(marker, loaded[1].transcriptMarker)
+      assertEquals(redacted, loaded[2].content)
+      assertEquals(retained.drop(3).map { it.content }, loaded.drop(3).map { it.content })
+      assertEquals(MAX_CACHED_MESSAGES_PER_SESSION * 2, visited)
     }
 
   @Test

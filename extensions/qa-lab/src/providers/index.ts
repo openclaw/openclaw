@@ -1,4 +1,3 @@
-// Qa Lab plugin entrypoint registers its OpenClaw integration.
 import { aimockProviderDefinition } from "./aimock/index.js";
 import { liveFrontierProviderDefinition } from "./live-frontier/index.js";
 import { mockOpenAiProviderDefinition } from "./mock-openai/index.js";
@@ -11,6 +10,10 @@ const PROVIDERS: readonly QaProviderDefinition[] = [
   aimockProviderDefinition,
   liveFrontierProviderDefinition,
 ] as const;
+
+export function defaultQaImageModel(kind: QaProviderDefinition["kind"]) {
+  return kind === "live" ? "openai/gpt-image-2" : "openai/gpt-image-1";
+}
 
 export const DEFAULT_QA_PROVIDER_MODE: QaProviderMode = "mock-openai";
 export const DEFAULT_QA_LIVE_PROVIDER_MODE: QaProviderMode = "live-frontier";
@@ -36,12 +39,8 @@ export function getQaProvider(input: QaProviderModeInput): QaProviderDefinition 
   return provider;
 }
 
-function listQaProviderModes() {
-  return PROVIDERS.map((provider) => provider.mode);
-}
-
 export function formatQaProviderModeHelp() {
-  return `Provider mode: ${listQaProviderModes().join(", ")}`;
+  return `Provider mode: ${PROVIDERS.map((provider) => provider.mode).join(", ")}`;
 }
 
 export function listQaStandaloneProviderCommands() {

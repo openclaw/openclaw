@@ -1,9 +1,10 @@
-FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS node-runtime
+FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN --mount=type=cache,id=openclaw-sandbox-bookworm-apt-cache,target=/var/cache/apt,sharing=locked \
-  --mount=type=cache,id=openclaw-sandbox-bookworm-apt-lists,target=/var/lib/apt,sharing=locked \
+RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
+  --mount=type=cache,id=openclaw-sandbox-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
   apt-get update \
   && apt-get install -y --no-install-recommends \
     bash \
@@ -11,10 +12,17 @@ RUN --mount=type=cache,id=openclaw-sandbox-bookworm-apt-cache,target=/var/cache/
     curl \
     git \
     jq \
+    libatomic1 \
+    libstdc++6 \
     python3 \
     ripgrep
 
-RUN useradd --create-home --shell /bin/bash sandbox
+# Leave system bin directories to derivatives. Debian login shells rebuild PATH from /etc/profile.
+ENV PATH="${PATH}:/usr/lib/openclaw-sandbox/bin"
+COPY --from=node-runtime /usr/local/bin/node /usr/lib/openclaw-sandbox/bin/node
+
+RUN printf '%s\n' 'export PATH="$PATH:/usr/lib/openclaw-sandbox/bin"' > /etc/profile.d/openclaw-sandbox-node.sh \
+  && useradd --create-home --shell /bin/bash sandbox
 USER sandbox
 WORKDIR /home/sandbox
 

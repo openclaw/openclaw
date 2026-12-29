@@ -9,8 +9,6 @@ const manifest = JSON.parse(fs.readFileSync(path.join(fsSafeRoot, "package.json"
   optionalDependencies: Record<string, string>;
 };
 
-// Nest platform packages under their declared owner so a hoisted development
-// install cannot hide a bundled loader that resolves from the wrong package.
 export function copyFsSafePackageFixture(packageRoot: string) {
   const dependencyRoot = path.join(packageRoot, "node_modules/@openclaw/fs-safe");
   fs.cpSync(fsSafeRoot, dependencyRoot, { recursive: true });
@@ -33,4 +31,24 @@ export function copyFsSafePackageFixture(packageRoot: string) {
     nativePackages.push({ name, root: destination });
   }
   return { dependencyRoot, nativePackages };
+}
+
+export async function copyCompiledFsSafeRuntimeFixture(generation: string, packageRoot: string) {
+  const { collectRuntimeImportClosure } =
+    await import("../../scripts/lib/runtime-import-closure.mts");
+  const repoRoot = process.cwd();
+  const entry = path.join(generation, "dist/plugin-sdk/file-access-runtime.js");
+  const closure = collectRuntimeImportClosure(repoRoot, [entry], { includeDynamicImports: true });
+  for (const file of closure) {
+    const source = path.resolve(repoRoot, file);
+    const relative = path.relative(generation, source);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new Error(`Compiled fs-safe fixture dependency escaped its generation: ${file}`);
+    }
+    const destination = path.join(packageRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(source, destination);
+  }
+  fs.writeFileSync(path.join(packageRoot, "package.json"), '{"type":"module"}');
+  return copyFsSafePackageFixture(packageRoot);
 }

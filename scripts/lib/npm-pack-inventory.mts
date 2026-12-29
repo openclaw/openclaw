@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { resolveNpmRunner, type NpmRunnerParams } from "../npm-runner.mts";
 import { resolveNpmJsonEntries } from "./npm-json-output.mts";
+import { resolveRepoRoot } from "./repo-root.mjs";
 
 const NPM_VERSION_TIMEOUT_MS = 10_000;
 const ISOLATED_ENV_KEYS =
@@ -46,12 +48,10 @@ function normalizePackagePath(value: unknown): string {
   return normalized;
 }
 
-function parseNpmVersion(stdout: string): string {
-  const version = stdout.trim();
+function parseNpmVersion(value: unknown, source: string): string {
+  const version = typeof value === "string" ? value.trim() : "";
   if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(version)) {
-    throw new Error(
-      `npm --version returned invalid output: ${JSON.stringify(version.slice(0, 80))}`,
-    );
+    throw new Error(`${source} returned invalid version: ${JSON.stringify(version.slice(0, 80))}`);
   }
   return version;
 }
@@ -115,7 +115,6 @@ function describeSpawnFailure(
   result: ReturnType<typeof spawnSync>,
   timeoutMs: number,
 ): string {
-  // Output-limit and timeout errors can also carry the signal used to stop the child.
   switch ((result.error as NodeJS.ErrnoException | undefined)?.code) {
     case "ENOBUFS":
       return `${label} exceeded its output limit`;
@@ -132,7 +131,10 @@ function describeSpawnFailure(
   }
 }
 
-function withoutPackageScripts<T>(packageRoot: string, run: () => T): T {
+function withoutPackageScripts<T>(
+  packageRoot: string,
+  run: (manifest: Record<string, unknown>) => T,
+): T {
   const packageJsonPath = path.join(packageRoot, "package.json");
   const originalBytes = fs.readFileSync(packageJsonPath);
   const originalMode = fs.statSync(packageJsonPath).mode;
@@ -142,19 +144,36 @@ function withoutPackageScripts<T>(packageRoot: string, run: () => T): T {
   }
   delete packageJson.scripts;
 
-  // Callers provide unique disposable extracted trees, so this synchronous mutation is isolated.
   try {
     if ((originalMode & 0o200) === 0) {
       fs.chmodSync(packageJsonPath, originalMode | 0o200);
     }
     fs.writeFileSync(packageJsonPath, JSON.stringify(packageJson));
-    return run();
+    return run(packageJson);
   } finally {
     try {
       fs.writeFileSync(packageJsonPath, originalBytes);
     } finally {
       fs.chmodSync(packageJsonPath, originalMode);
     }
+  }
+}
+
+function supportsPacklist(npmPackageJson: string | undefined, npmVersion: string): boolean {
+  if (!npmPackageJson || !/^(11|12)\./u.test(npmVersion)) {
+    return false;
+  }
+  const npmRequire = createRequire(npmPackageJson);
+  try {
+    for (const name of ["@npmcli/arborist", "npm-packlist", "pacote"]) {
+      npmRequire.resolve(name);
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") {
+      throw error;
+    }
+    return false;
   }
 }
 
@@ -174,12 +193,18 @@ export function collectNpmPackInventory(packageRoot: string, options: NpmPackInv
 
   const npmEnv = controlledNpmEnvironment(options.sourceEnv ?? process.env, sandbox);
   const spawnOptions = { cwd: sandbox.cwd, encoding: "utf8" as const, windowsHide: true };
-  const runNpm = (label: string, args: string[], timeout: number, maxBuffer: number): string => {
-    const npm = resolveNpmRunner({
+  const resolveNpm = (args: string[]) =>
+    resolveNpmRunner({
       env: npmEnv,
       npmArgs: [`--prefix=${sandbox.cwd}`, ...args],
       ...options.runnerParams,
     });
+  const runNpm = (
+    label: string,
+    npm: ReturnType<typeof resolveNpmRunner>,
+    timeout: number,
+    maxBuffer: number,
+  ): string => {
     const result = spawnSync(npm.command, npm.args, {
       ...spawnOptions,
       env: npm.env ?? npmEnv,
@@ -195,13 +220,43 @@ export function collectNpmPackInventory(packageRoot: string, options: NpmPackInv
   };
   const startedAt = Date.now();
   try {
+    const versionRunner = resolveNpm(["--version"]);
+    const manifest: unknown = versionRunner.packageJsonPath
+      ? JSON.parse(fs.readFileSync(versionRunner.packageJsonPath, "utf8"))
+      : undefined;
     const npmVersion = parseNpmVersion(
-      runNpm("npm --version", ["--version"], NPM_VERSION_TIMEOUT_MS, 64 * 1024),
+      versionRunner.packageJsonPath
+        ? isRecord(manifest) && manifest.version
+        : runNpm("npm --version", versionRunner, NPM_VERSION_TIMEOUT_MS, 64 * 1024),
+      versionRunner.packageJsonPath ? "npm package.json" : "npm --version",
     );
-    const packOutput = withoutPackageScripts(packageRoot, () =>
-      runNpm(
+    const usePacklist =
+      (options.runnerParams?.platform ?? process.platform) !== "win32" &&
+      supportsPacklist(versionRunner.packageJsonPath, npmVersion);
+    const packOutput = withoutPackageScripts(packageRoot, (packageJson) => {
+      if (
+        usePacklist &&
+        versionRunner.packageJsonPath &&
+        !Object.hasOwn(packageJson, "overrides")
+      ) {
+        return runNpm(
+          "npm pack inventory",
+          {
+            ...versionRunner,
+            args: [
+              path.join(resolveRepoRoot(import.meta.url), "scripts/lib/npm-packlist-worker.mjs"),
+              versionRunner.packageJsonPath,
+              packageRoot,
+              sandbox.cwd,
+            ],
+          },
+          options.timeoutMs,
+          64 * 1024 * 1024,
+        );
+      }
+      return runNpm(
         "npm pack inventory",
-        [
+        resolveNpm([
           "pack",
           packageRoot,
           "--dry-run",
@@ -215,11 +270,11 @@ export function collectNpmPackInventory(packageRoot: string, options: NpmPackInv
           "--update-notifier=false",
           "--color=false",
           "--loglevel=error",
-        ],
+        ]),
         options.timeoutMs,
         64 * 1024 * 1024,
-      ),
-    );
+      );
+    });
     if (fs.readdirSync(sandbox.cwd).length !== 0) {
       throw new Error("npm pack inventory wrote files outside the extracted package root");
     }

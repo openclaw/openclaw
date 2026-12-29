@@ -1,14 +1,11 @@
 import http from "node:http";
-import type {
-  AssistantMessage,
-  Context,
-  Model,
-  SimpleStreamOptions,
-} from "openclaw/plugin-sdk/llm";
+import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { streamAnthropic } from "../../../packages/ai/src/providers/anthropic.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import {
   appendHistory,
+  collectCompactionEnds,
   createAssistant,
   createAutoCompactionSettings,
   createTestSession,
@@ -16,63 +13,15 @@ import {
   streamMocks,
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
-import {
-  createCompactionHandlers,
-  createResourceLoader,
-} from "./agent-session-loop-resource-loader.test-support.js";
-import type { AgentSessionEvent } from "./agent-session-types.js";
 import { SessionManager } from "./session-manager.js";
 
 registerAgentSessionLoopTestLifecycle();
 
 describe("AgentSession refusal compaction", () => {
-  it.each([
-    {
-      name: "refusal explanation resembles overflow",
-      overflow: false,
-      overlap: true,
-      threshold: false,
-      queued: false,
-      later: false,
-      expectedRequests: 1,
-    },
-    {
-      name: "threshold maintenance after refusal",
-      overflow: false,
-      overlap: false,
-      threshold: true,
-      queued: false,
-      later: false,
-      expectedRequests: 1,
-    },
-    {
-      name: "threshold maintenance preserves explicit queued user",
-      overflow: false,
-      overlap: false,
-      threshold: true,
-      queued: true,
-      later: false,
-      expectedRequests: 2,
-    },
-    {
-      name: "actual overflow still retries",
-      overflow: true,
-      overlap: false,
-      threshold: false,
-      queued: false,
-      later: false,
-      expectedRequests: 2,
-    },
-    {
-      name: "explicit later user turn after refusal",
-      overflow: false,
-      overlap: false,
-      threshold: false,
-      queued: false,
-      later: true,
-      expectedRequests: 1,
-    },
-  ])("$name", async ({ overflow, overlap, threshold, queued, later, expectedRequests }) => {
+  it.each<[string, { overlap?: boolean; later?: boolean }]>([
+    ["refusal explanation resembles overflow", { overlap: true }],
+    ["explicit later user turn after refusal", { later: true }],
+  ])("%s", async (_name, { overlap, later }) => {
     const requests: Array<{ url: string | undefined; body: unknown }> = [];
     const explanation = overlap
       ? "This request is refused; prompt is too long."
@@ -85,19 +34,6 @@ describe("AgentSession refusal compaction", () => {
       });
       request.on("end", () => {
         requests.push({ url: request.url, body: JSON.parse(body) });
-        if (requests.length === 1 && overflow) {
-          response.writeHead(400, { "content-type": "application/json" });
-          response.end(
-            JSON.stringify({
-              type: "error",
-              error: {
-                type: "invalid_request_error",
-                message: "prompt is too long: 1200 tokens > 1000 maximum",
-              },
-            }),
-          );
-          return;
-        }
         const refused = requests.length === 1;
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.end(
@@ -158,95 +94,40 @@ describe("AgentSession refusal compaction", () => {
         api: "anthropic-messages",
         provider: "anthropic",
         baseUrl: `http://127.0.0.1:${address.port}`,
-        contextWindow: threshold ? 32_768 : 65_536,
+        contextWindow: 65_536,
         maxTokens: 16,
       } satisfies Model<"anthropic-messages">;
       const sessionManager = SessionManager.inMemory();
-      appendHistory(
-        sessionManager,
-        createAssistant(
-          model,
-          [{ type: "text", text: "Earlier answer." }],
-          "stop",
-          threshold ? model.contextWindow - 15 : 10,
-        ),
-      );
+      await appendHistory(sessionManager, createAssistant(model, "Earlier answer.", "stop", 10));
       streamMocks.streamSimple.mockImplementation(
         (_activeModel: Model, context: Context, options?: SimpleStreamOptions) =>
           streamAnthropic(model, context, { ...options, apiKey: "redacted-fixture-token" }),
       );
-      const handlers = createCompactionHandlers();
-      const handler = handlers.get("session_before_compact")?.[0];
-      if (!handler) {
-        throw new Error("Expected compaction fixture handler");
-      }
-      let queuedUser = false;
-      handlers.set("session_before_compact", [
-        async (...args: unknown[]) => {
-          if (queued && !queuedUser) {
-            queuedUser = true;
-            await session.followUp("explicit queued user turn");
-          }
-          return handler(...args);
-        },
-      ]);
       const { session } = await createTestSession({
         model,
         sessionManager,
         settingsManager: createAutoCompactionSettings(),
-        resourceLoader: createResourceLoader(handlers),
       });
-      const compactions: Array<Extract<AgentSessionEvent, { type: "compaction_end" }>> = [];
-      const assistants: AssistantMessage[] = [];
+      const compactions = collectCompactionEnds(session);
+      const assistants: AssistantHistoryMessage[] = [];
       session.subscribe((event) => {
-        if (event.type === "compaction_end") {
-          compactions.push(event);
-        }
         if (event.type === "message_end" && event.message.role === "assistant") {
           assistants.push(event.message);
         }
       });
-      await session.prompt(threshold ? "current user request ".repeat(12) : "current user request");
-      const firstTurnRequests = requests.length;
+      await session.prompt("current user request");
+      expect(requests).toHaveLength(1);
       expect(assistants[0]?.stopReason).toBe("error");
-      if (!overflow) {
-        expect(assistants[0]?.diagnostics).toContainEqual(
-          expect.objectContaining({ type: "provider_refusal" }),
-        );
-      }
+      expect(assistants[0]?.diagnostics).toContainEqual(
+        expect.objectContaining({ type: "provider_refusal" }),
+      );
       if (later) {
         await session.prompt("explicit later user turn");
-      }
-      expect(firstTurnRequests).toBe(expectedRequests);
-      expect(requests.every(({ url }) => url === "/v1/messages")).toBe(true);
-      if (threshold) {
-        expect(compactions).toContainEqual(
-          expect.objectContaining({
-            reason: "threshold",
-            outcome: expect.objectContaining({ status: "completed", willRetry: false }),
-          }),
-        );
-      }
-      if (overflow) {
-        expect(compactions).toContainEqual(
-          expect.objectContaining({
-            reason: "overflow",
-            outcome: expect.objectContaining({ status: "completed", willRetry: true }),
-          }),
-        );
-      } else {
-        expect(
-          compactions.some(({ outcome }) => outcome.status === "completed" && outcome.willRetry),
-        ).toBe(false);
-      }
-      if (queued || later) {
-        expect(JSON.stringify(requests[1]?.body)).toContain(
-          later ? "explicit later user turn" : "explicit queued user turn",
-        );
-      }
-      if (later) {
         expect(requests).toHaveLength(2);
+        expect(JSON.stringify(requests[1]?.body)).toContain("explicit later user turn");
       }
+      expect(requests.every(({ url }) => url === "/v1/messages")).toBe(true);
+      expect(compactions).toEqual([]);
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

@@ -1,4 +1,5 @@
 import type { ExecApprovalDecision } from "../infra/exec-approvals-core.js";
+import type { OnDispatchContention } from "./node-invoke.types.js";
 import type { NodeSession } from "./node-registry.js";
 import type {
   PlacementStandingGrantMintSpec,
@@ -39,7 +40,22 @@ function isBindingCurrentForOwner(
   }
 }
 
-export function resolveNodeInvokePlacementGrant(params: {
+async function resolveRuntimePlacementGrant(
+  runtime: PlacementStandingGrantRuntime,
+  input: Parameters<PlacementStandingGrantRuntime["resolveBinding"]>[0],
+): Promise<{ binding: PlacementStandingGrantMintSpec | null; approvalId?: string }> {
+  if (runtime.resolveAsync) {
+    return runtime.resolveAsync(input);
+  }
+  const binding = runtime.resolveBinding(input);
+  const result = binding ? runtime.validate(binding) : undefined;
+  return {
+    binding,
+    ...(result?.outcome === "consumed" ? { approvalId: result.grant.mintedByApprovalId } : {}),
+  };
+}
+
+export async function resolveNodeInvokePlacementGrant(params: {
   runtime?: PlacementStandingGrantRuntime;
   requestedDecisions: readonly ExecApprovalDecision[] | undefined;
   owner?: NodeInvokePlacementGrantOwner;
@@ -48,65 +64,72 @@ export function resolveNodeInvokePlacementGrant(params: {
   approvalScope?: string;
   risk?: { level: "ordinary" | "high"; family: string };
   nodeSession: NodeSession;
-}): PlacementGrantResolution {
-  const binding =
-    params.requestedDecisions?.includes("allow-always") === true &&
-    params.owner &&
+}): Promise<PlacementGrantResolution> {
+  const { owner, runtime, requestedDecisions } = params;
+  const resolution =
+    requestedDecisions?.includes("allow-always") === true &&
+    owner &&
     params.approvalScope !== undefined &&
     params.risk?.level === "high" &&
     params.nodeSession.pairingGeneration &&
-    params.runtime
-      ? params.runtime.resolveBinding({
+    runtime
+      ? await resolveRuntimePlacementGrant(runtime, {
           pluginId: params.pluginId,
           command: params.command,
           approvalScope: params.approvalScope,
-          agentId: params.owner.agentId,
-          sessionKey: params.owner.sessionKey,
+          agentId: owner.agentId,
+          sessionKey: owner.sessionKey,
           nodeId: params.nodeSession.nodeId,
           pairingGeneration: params.nodeSession.pairingGeneration,
         })
-      : null;
+      : { binding: null };
+  const { binding } = resolution;
   const currentBinding =
-    binding && params.owner && isBindingCurrentForOwner(params.owner, binding) ? binding : null;
-  if (currentBinding && params.runtime) {
-    const existing = params.runtime.validate(currentBinding);
-    if (existing.outcome === "consumed") {
-      return {
-        kind: "granted",
-        binding: currentBinding,
-        approvalId: existing.grant.mintedByApprovalId,
-      };
-    }
+    binding && owner && isBindingCurrentForOwner(owner, binding) ? binding : null;
+  if (currentBinding && resolution.approvalId) {
+    return {
+      kind: "granted",
+      binding: currentBinding,
+      approvalId: resolution.approvalId,
+    };
   }
   const allowedDecisions =
-    params.requestedDecisions?.includes("allow-always") === true && !currentBinding
-      ? params.requestedDecisions.filter((decision) => decision !== "allow-always")
-      : params.requestedDecisions;
+    requestedDecisions?.includes("allow-always") === true && !currentBinding
+      ? requestedDecisions.filter((decision) => decision !== "allow-always")
+      : requestedDecisions;
   return { kind: "prompt", binding: currentBinding, allowedDecisions };
 }
 
-export function retainResolvedNodeInvokePlacementGrant(params: {
+export async function retainResolvedNodeInvokePlacementGrant(params: {
   runtime?: PlacementStandingGrantRuntime;
   decision: ExecApprovalDecision | null;
   binding: PlacementStandingGrantMintSpec | null;
   owner?: NodeInvokePlacementGrantOwner;
   authorization: NodeInvokePlacementGrantAuthorization;
-}): boolean {
-  if (params.decision !== "allow-always" || !params.binding) {
+}): Promise<boolean> {
+  const { runtime, decision, owner, authorization } = params;
+  const binding = params.binding ? { ...params.binding } : null;
+  if (decision !== "allow-always" || !binding) {
     return true;
   }
+  const result = runtime?.consumeAsync
+    ? undefined
+    : runtime?.validateAsync
+      ? await runtime.validateAsync(binding)
+      : runtime?.validate(binding);
   if (
-    !params.owner ||
-    !isBindingCurrentForOwner(params.owner, params.binding) ||
-    params.runtime?.validate(params.binding).outcome !== "consumed"
+    !owner ||
+    !isBindingCurrentForOwner(owner, binding) ||
+    (!runtime?.consumeAsync && result?.outcome !== "consumed")
   ) {
     return false;
   }
-  params.authorization.binding = params.binding;
+  authorization.binding = binding;
   return true;
 }
 
 export function consumeNodeInvokePlacementGrant(params: {
+  onContention?: OnDispatchContention;
   runtime?: PlacementStandingGrantRuntime;
   authorization: NodeInvokePlacementGrantAuthorization;
 }): "not-required" | "consumed" | "rejected" {
@@ -114,10 +137,29 @@ export function consumeNodeInvokePlacementGrant(params: {
     return "not-required";
   }
   try {
-    return params.runtime?.consume(params.authorization.binding).outcome === "consumed"
-      ? "consumed"
-      : "rejected";
+    const runtime = params.runtime;
+    const binding = params.authorization.binding;
+    const result =
+      runtime?.consumeOrDefer && params.onContention
+        ? runtime.consumeOrDefer(binding, params.onContention)
+        : runtime?.consume(binding);
+    return result?.outcome === "consumed" ? "consumed" : "rejected";
   } catch {
     return "rejected";
+  }
+}
+
+export async function prepareNodeInvokePlacementGrant(params: {
+  runtime?: PlacementStandingGrantRuntime;
+  authorization: NodeInvokePlacementGrantAuthorization;
+}): Promise<boolean> {
+  const binding = params.authorization.binding;
+  if (!binding || !params.runtime?.consumeAsync) {
+    return true;
+  }
+  try {
+    return (await params.runtime.consumeAsync(binding)).outcome === "consumed";
+  } catch {
+    return false;
   }
 }

@@ -1,7 +1,8 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import type { readSessionChangedEvent } from "./reconcile.ts";
-import type { SessionGateway } from "./session-capability.ts";
+import { mapSessionResultRows, type readSessionChangedEvent } from "./reconcile.ts";
 import { resolveUiConversationIdentity } from "./session-key.ts";
+import type { createSessionRosterObservations } from "./session-roster-observations.ts";
+import type { SessionGateway } from "./session-types.ts";
 
 type PermissionFields = Pick<GatewaySessionRow, "sessionId" | "permissionMode" | "updatedAt">;
 export type SessionPermissionClaim = {
@@ -11,14 +12,23 @@ export type SessionPermissionClaim = {
 
 type PermissionProjectionRoster = {
   readonly requestRevision: number;
-  inheritRow: (row: GatewaySessionRow, source: GatewaySessionRow) => GatewaySessionRow;
-  publishedRow: (
-    matches: (row: GatewaySessionRow, agentId?: string | null) => boolean,
-  ) => GatewaySessionRow | undefined;
+  observations: Pick<
+    ReturnType<typeof createSessionRosterObservations>,
+    "rowRevision" | "inheritRow" | "publishedRow"
+  >;
 };
 
-// Claims and confirmed fields share one conversation owner. A row event may
-// supersede its permission choice, but never owns an unrelated roster load.
+function withPermissionMode(
+  row: GatewaySessionRow,
+  permissionMode: PermissionFields["permissionMode"],
+) {
+  const next = { ...row, permissionMode };
+  if (permissionMode === undefined) {
+    delete next.permissionMode;
+  }
+  return next;
+}
+
 export function createSessionPermissionProjection(
   gateway: Pick<SessionGateway, "snapshot">,
   getRoster: () => PermissionProjectionRoster,
@@ -31,7 +41,7 @@ export function createSessionPermissionProjection(
     }
   >();
   const permissionIdentity = (key: string, agentId?: string | null) => {
-    const identity = resolveUiConversationIdentity(gateway.snapshot, key, agentId ?? undefined);
+    const identity = resolveUiConversationIdentity(gateway.snapshot, key, agentId);
     return `${identity.sessionKey}\0${identity.agentId ?? ""}`;
   };
   const createProjection = (identity: string, sessionId?: string) => {
@@ -50,13 +60,19 @@ export function createSessionPermissionProjection(
   ): SessionPermissionClaim => {
     const identity = permissionIdentity(key, agentId);
     const expectedId = expectedSessionId?.trim() || undefined;
-    const sessionId =
-      expectedId ??
-      getRoster().publishedRow(
-        (row, ownerAgentId) =>
-          permissionIdentity(row.key, row.agentId ?? ownerAgentId) === identity,
-      )?.sessionId;
+    const roster = getRoster();
+    const published = roster.observations.publishedRow(
+      (row, ownerAgentId) => permissionIdentity(row.key, row.agentId ?? ownerAgentId) === identity,
+    );
+    const sessionId = expectedId ?? published?.sessionId;
     const projection = createProjection(identity, sessionId);
+    if (!projection.fact && published && published.sessionId === sessionId) {
+      projection.fact = {
+        permissionMode: published.permissionMode,
+        updatedAt: published.updatedAt,
+        revision: roster.observations.rowRevision(published),
+      };
+    }
     const initialFact = projection.fact;
     const ownsClaim = () => permissionProjections.get(identity) === projection;
     let confirmed = false;
@@ -75,8 +91,6 @@ export function createSessionPermissionProjection(
         }
         confirmed = true;
         confirmedFact = projection.fact;
-        // Equal clocks cannot order a conflicting event observed during this request.
-        // Keep its field until the mutation's existing canonical read resolves the tie.
         if (
           fact &&
           fact !== initialFact &&
@@ -105,6 +119,12 @@ export function createSessionPermissionProjection(
     agentId: string | null | undefined,
     observe: boolean,
   ): GatewaySessionRow => {
+    const omitted =
+      (row.rowMode === "sidebar" || row.rowMode === "dashboard") &&
+      !Object.hasOwn(row, "permissionMode");
+    if (omitted && !observe) {
+      return row;
+    }
     const identity = permissionIdentity(row.key, row.agentId ?? agentId);
     const projection = permissionProjections.get(identity);
     if (!projection) {
@@ -116,6 +136,9 @@ export function createSessionPermissionProjection(
       }
       return row;
     }
+    if (omitted) {
+      return row;
+    }
     const revision = readRevision(row);
     const fact = projection.fact;
     const older =
@@ -123,26 +146,28 @@ export function createSessionPermissionProjection(
     const newer =
       fact?.updatedAt != null && row.updatedAt != null && row.updatedAt > fact.updatedAt;
     if (!fact || newer || (!older && revision > fact.revision)) {
-      // Retain the watermark: another older managed/list request may still finish.
       if (observe) {
-        projection.fact = {
-          permissionMode: row.permissionMode,
-          updatedAt: row.updatedAt,
-          revision: Math.max(revision, fact?.revision ?? 0),
-        };
+        if (
+          fact &&
+          fact.permissionMode === row.permissionMode &&
+          fact.updatedAt === row.updatedAt
+        ) {
+          fact.revision = revision;
+        } else {
+          projection.fact = {
+            permissionMode: row.permissionMode,
+            updatedAt: row.updatedAt,
+            revision: Math.max(revision, fact?.revision ?? 0),
+          };
+        }
       }
       return row;
     }
     if (row.permissionMode === fact.permissionMode) {
       return row;
     }
-    const next = { ...row };
-    if (fact.permissionMode === undefined) {
-      delete next.permissionMode;
-    } else {
-      next.permissionMode = fact.permissionMode;
-    }
-    return getRoster().inheritRow(next, row);
+    const next = withPermissionMode(row, fact.permissionMode);
+    return getRoster().observations.inheritRow(next, row);
   };
   const projectPermissionList = (
     result: SessionsListResult | null,
@@ -153,13 +178,9 @@ export function createSessionPermissionProjection(
     if (!result || permissionProjections.size === 0) {
       return result;
     }
-    let changed = false;
-    const sessions = result.sessions.map((row) => {
-      const next = projectPermissionRow(row, readRevision, agentId, observe);
-      changed ||= next !== row;
-      return next;
-    });
-    return changed ? { ...result, sessions } : result;
+    return mapSessionResultRows(result, (row) =>
+      projectPermissionRow(row, readRevision, agentId, observe),
+    );
   };
   const observeEventRow = (
     row: GatewaySessionRow,
@@ -174,7 +195,6 @@ export function createSessionPermissionProjection(
     const identity = permissionIdentity(row.key, ownerAgentId);
     let projection = permissionProjections.get(identity);
     if (!projection || projection.sessionId !== row.sessionId) {
-      // The accepted event owns this incarnation even before primary publication.
       projection = createProjection(identity, row.sessionId);
     }
     if (
@@ -182,18 +202,9 @@ export function createSessionPermissionProjection(
       row.updatedAt != null &&
       row.updatedAt < projection.fact.updatedAt
     ) {
-      // Another held list may have accepted a newer field than this roster has seen.
-      const corrected = {
-        ...row,
-        permissionMode: projection.fact.permissionMode,
-      };
-      if (corrected.permissionMode === undefined) {
-        delete corrected.permissionMode;
-      }
-      return corrected;
+      return withPermissionMode(row, projection.fact.permissionMode);
     }
     if (row.sessionId) {
-      // Events supersede confirmed outcomes; a pending local choice still arbitrates its acknowledgment.
       projection.fact = {
         permissionMode: row.permissionMode,
         updatedAt: row.updatedAt,
@@ -205,8 +216,21 @@ export function createSessionPermissionProjection(
 
   return {
     claim: claimPermissionProjection,
+    capture: (key: string, agentId?: string | null) => {
+      const identity = permissionIdentity(key, agentId);
+      const projection = permissionProjections.get(identity);
+      const fact = projection?.fact;
+      const revision = fact?.revision;
+      return () =>
+        projection !== undefined &&
+        permissionProjections.get(identity) === projection &&
+        projection.fact === fact &&
+        projection.fact?.revision === revision;
+    },
     reconcileList: (result: SessionsListResult | null, revision: number, agentId?: string) =>
       projectPermissionList(result, () => revision, agentId, true),
+    reconcileRow: (row: GatewaySessionRow, revision: number, agentId?: string | null) =>
+      projectPermissionRow(row, () => revision, agentId, true),
     apply: (
       result: SessionsListResult | null,
       readRevision: (row: GatewaySessionRow) => number,

@@ -1,8 +1,7 @@
-// Protocol Gen script supports OpenClaw repository automation.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProtocolSchemas } from "../packages/gateway-protocol/src/schema/protocol-schemas.js";
-import { listCoreGatewayMethodMetadata } from "../src/gateway/methods/core-descriptors.js";
+import { listCoreGatewayMethodMetadata } from "../src/gateway/methods/core-method-policy.js";
 import { writeGeneratedOutput } from "./lib/generated-output-utils.mts";
 import {
   assertProtocolSchemaDocument,
@@ -40,9 +39,6 @@ function main() {
     methods: listCoreGatewayMethodMetadata(),
     schemas: ProtocolSchemas,
   });
-  // The artifact is a build output with no committed baseline, so this contract
-  // check is the only guard between a degraded registry and the published
-  // schema; a regenerate-then-diff guard on it can never fail.
   assertProtocolSchemaDocument(document);
   const result = writeGeneratedOutput({
     check: false,

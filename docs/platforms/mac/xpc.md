@@ -1,131 +1,64 @@
 ---
-summary: "macOS IPC architecture for OpenClaw app, gateway node transport, and PeekabooBridge"
+summary: "Run node commands through the signed macOS app and fix local execution errors"
 read_when:
-  - Editing IPC contracts or menu bar app IPC
+  - Making a headless Mac node run commands through OpenClaw.app
+  - Seeing TIMEOUT, UNKNOWN, or "Exec policy unavailable" from a Mac node
 title: "macOS IPC"
 ---
 
-# OpenClaw macOS IPC architecture
+OpenClaw.app can run `system.run` commands for the Mac node, so they use the app's macOS
+permissions and approval prompts. The node and app talk over a local socket on this Mac;
+nothing is exposed to the network.
 
-A local Unix socket connects the node host service to the macOS app for exec approvals and `system.run`. The bundled `openclaw-mac` CLI uses a separate local control socket to inspect and configure primary and saved Gateway connections. Agent actions still flow through the Gateway WebSocket and `node.invoke`. The node-backed `computer.act` path runs embedded Peekaboo automation in-process. Standalone Peekaboo clients use PeekabooBridge.
+## Run commands through the app
 
-## Goals
+The app's built-in node does this already. A separately installed
+[headless node host](/nodes/node-host#headless-node-host-cross-platform) runs commands
+itself by default, even when the app is open. To use the app instead, set
+`OPENCLAW_NODE_EXEC_HOST=app` in the node service environment and restart that service. This
+affects every `system.run` request on that node. If the app is unavailable, the command
+fails and does not run locally.
 
-- Single GUI app instance that owns all TCC-facing work (notifications, screen recording, mic, speech, AppleScript).
-- A small surface for automation: Gateway + node commands, in-process `computer.act`, plus PeekabooBridge for standalone UI automation clients.
-- Predictable permissions: always the same signed bundle ID, launched by launchd, so TCC grants stick.
+The app prompts if needed, runs the command in your GUI session, and returns the output. The
+node reports a `permissions` map, so agents can see whether screen, camera, microphone,
+speech, automation, and accessibility access is available.
 
-## How it works
+## Limits
 
-### Gateway + node transport
+| Limit           | Value                                                                                                                      |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Approval prompt | 15 seconds, in addition to the command's `timeoutMs`                                                                       |
+| Default timeout | 20 seconds. `timeoutMs: 0` disables it                                                                                     |
+| Request size    | 1 MiB. Larger requests fail with `INVALID_REQUEST` and reason `too-large`; put large scripts or data in a file on that Mac |
 
-- The app runs the Gateway (local mode) and connects to it as a node.
-- Agent actions are performed via `node.invoke` (e.g. `system.run`, `system.notify`, `canvas.present`).
-- Node commands include `canvas.present`, `canvas.hide`, `canvas.navigate`, `camera.list`, `camera.snap`, `camera.clip`, `camera.ptz.status`, `camera.ptz.control`, `screen.snapshot`, `screen.record`, `computer.act`, `system.run`, and `system.notify`.
-- The node reports a `permissions` map. Agents use it to see whether screen, camera, microphone, speech, automation, or accessibility access is available.
+Update the macOS app and the node host together. Older apps accept only 256,000 bytes.
 
-### Node service + app IPC
+## Troubleshooting
 
-- A headless node host service connects to the Gateway WebSocket.
-- `system.run` requests are forwarded to the macOS app over a local Unix socket (`ExecApprovalsSocket.swift`).
-- The app performs the exec in UI context, prompts if needed, and returns output.
-- The socket owns the request lifetime. Node cancellation or a socket deadline closes the response reader, cancelling the native prompt or command and its process group. Stopping the app's exec server also cancels and drains active requests before releasing its socket lease.
-- Clients still half-close their **write** side after sending one JSONL request. That normal request EOF does not cancel execution. The response reader remains open until the result arrives.
+| Error                       | What it means                                                                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TIMEOUT`, `UNKNOWN`        | The command may have run. Check its effects before you retry; OpenClaw does not run it again                                                        |
+| `COMPANION_APP_UNAVAILABLE` | The app did not receive the request. Run `openclaw-mac --profile <name> status --json` with the node's profile name, which starts the app if needed |
+| `Exec policy unavailable`   | The command did not start. Check the local Gateway and the selected database                                                                        |
 
-Diagram (SCI):
+An app that is older than the CLI may be unable to read its local credentials. Update the app,
+run the matching `openclaw doctor --fix`, and reconnect.
 
-```text
-Agent -> Gateway -> Node Service (WS)
-                      |  IPC (UDS + token + HMAC + TTL)
-                      v
-                  Mac App (UI + TCC + system.run)
-```
+## Related tools
 
-### App control socket
+- `openclaw-mac` controls the app's Gateway connections. See
+  [remote control](/platforms/mac/remote#macos-app-setup).
+- The `peekaboo` CLI uses a separate socket. See [Peekaboo bridge](/platforms/mac/peekaboo).
+- The agent's `computer` tool uses neither. See [Computer use](/nodes/computer-use).
 
-`openclaw-mac` sends one JSONL request and receives one JSONL response per
-Unix-domain connection. The running app starts and stops this listener with
-its exec-approvals lifecycle owner. The shared listener owns the socket path
-lease, guarded filesystem cleanup, connection framing, and shutdown drainage.
-It exposes only these operations:
+## Security
 
-| Operation           | Result and effect                                                                                                                   |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `status`            | Primary connection, saved Gateways, and app version/build/profile.                                                                  |
-| `primary.set`       | Set local mode, SSH transport, or direct transport through the app's native connection owners; return the resulting primary status. |
-| `primary.clear`     | Return the primary connection to its unconfigured state; return primary status.                                                     |
-| `gateway.list`      | List saved Gateways and their connection status.                                                                                    |
-| `gateway.add`       | Validate and connect through the Gateways tab's sign-in coordinator; return the saved Gateway and identity when present.            |
-| `gateway.remove`    | Resolve an ID/name and use the profile store's Remove path, including credential and dashboard-data cleanup.                        |
-| `gateway.reconnect` | Repeat browser sign-in for browser profiles or reconnect the saved token/password connection.                                       |
-
-Requests identify the operation with an `operation` string. Primary SSH
-settings include `sshTarget`, optional ports, `identityPath`, and
-`hostKeyPolicy` (`strict` or `openssh`). Direct settings include `url` and an
-optional `tlsFingerprint`. Credential-bearing operations accept `token` or
-`password` inside the authenticated request. The CLI reads these from files
-or stdin. Saved-Gateway requests use `name`, `url`, and `browser`, or
-`idOrName` for removal/reconnection. Matching tries an exact ID first, then a
-unique case-insensitive name. Ambiguity is an error with candidate names/IDs.
-
-The default profile uses `~/.openclaw/mac-control.sock` and
-`~/.openclaw/mac-control.token`. Named profiles use the corresponding
-`~/.openclaw-<name>/` directory. These paths follow
-`AppProfile.stateDirectoryURL`, independently of config/state environment
-overrides. The app owns token creation. The token must be a regular,
-user-owned file with mode `0600`. Missing or unsafe credentials reject
-requests. Clients must have the app's peer UID (`getpeereid`). The JSON
-envelope carries a nonce, millisecond timestamp, encoded request, and
-HMAC-SHA256 over the nonce, timestamp, and exact request bytes. Requests have a
-15-second authentication TTL. A successfully authenticated browser sign-in
-may remain open for the coordinator's bounded 300-second operation.
-
-Socket responses use `{ok:true,result:...}` or
-`{ok:false,error:{code,message}}`. The CLI's `--json` success output unwraps
-`result`. `status` contains:
-
-- `primary`: mode, nullable transport, URL, optional SSH target/remote port,
-  tunnel state/local port, and connection state/version/error.
-- `gateways`: ID, name, URL, authentication kind (`token`, `password`, or
-  `browser`), optional Cloudflare Access identity subject/expiry, and
-  connection state/error.
-- `app`: version, build, and profile.
-
-Responses never include tokens, passwords, browser-session credentials, or
-Keychain contents. Saved-Gateway mutations execute inside the signed app,
-where the profile store owns Keychain access, connection retirement,
-dashboard cookies, and device-token cleanup. The CLI never writes the
-saved-Gateway registry.
-
-See [remote control](/platforms/mac/remote#macos-app-setup) for shell examples,
-profile selection, safe credential input, and background app launch.
-
-### PeekabooBridge (UI automation)
-
-- The built-in agent `computer` tool does **not** use this socket. A paired macOS node fulfills `computer.act` in the app process with embedded Peekaboo services.
-- UI automation uses a separate UNIX socket (`~/Library/Application Support/OpenClaw/<socket>`) and the PeekabooBridge JSON protocol.
-- Host preference order (client-side): Peekaboo.app -> Claude.app -> OpenClaw.app -> local execution.
-- Security: bridge hosts require the exact signed Peekaboo client bundle identifier and Peekaboo's canonical
-  current/legacy release signer set. `PEEKABOO_ALLOW_UNSIGNED_SOCKET_CLIENTS=1`
-  guards a DEBUG-only same-UID escape hatch (Peekaboo convention).
-- See: [PeekabooBridge usage](/platforms/mac/peekaboo) for details.
-
-## Operational flows
-
-- Restart/rebuild: `scripts/restart-mac.sh` kills existing instances, rebuilds via Swift, repackages, and relaunches. It auto-detects an available signing identity. It falls back to `--no-sign` if it finds no identity. Pass `--sign` to require signing, which fails if no key is available. Pass `--no-sign` to force the unsigned path. Packaging preserves an explicit `SIGN_IDENTITY`. Otherwise `scripts/codesign-mac-app.sh` auto-detects the certificate.
-- Single instance: the app checks `NSWorkspace.runningApplications` for a duplicate bundle ID. It exits if it finds more than one instance (`isDuplicateInstance()` in `MenuBar.swift`).
-
-## Hardening notes
-
-- Prefer requiring a TeamID match for all privileged surfaces.
-- PeekabooBridge: `PEEKABOO_ALLOW_UNSIGNED_SOCKET_CLIENTS=1` (DEBUG-only) may allow same-UID callers for local development.
-- All communication remains local-only. No network sockets are exposed.
-- TCC prompts originate only from the GUI app bundle. Keep the signed bundle ID stable across rebuilds.
-- Exec approvals socket hardening: file mode `0600`, shared token stored in the
-  `exec_approvals_config` row of `state/openclaw.sqlite`, peer-UID check
-  (`getpeereid`), HMAC-SHA256 challenge/response, and a short TTL on requests.
+- The exec and control sockets accept only processes of the same macOS user that hold the
+  local token. Requests are signed and expire quickly.
+- Permission prompts come only from OpenClaw.app. Keep its signed bundle ID and path stable;
+  see [macOS permissions](/platforms/mac/permissions#requirements-for-stable-permissions).
 
 ## Related
 
 - [macOS app](/platforms/macos)
-- [macOS IPC flow (Exec approvals)](/tools/exec-approvals-advanced#macos-ipc-flow)
+- [macOS IPC flow (Exec approvals)](/tools/exec-approvals#macos-ipc-flow)

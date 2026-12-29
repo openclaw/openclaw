@@ -18,6 +18,7 @@ extension QuickChatModelControlSnapshot {
 }
 
 @MainActor
+@Suite(.testWaitLimit)
 struct QuickChatPowerFeaturesTests {
     private static let solModelChoice = OpenClawChatModelChoice(
         modelID: "gpt-5.6-luna",
@@ -125,7 +126,7 @@ struct QuickChatPowerFeaturesTests {
             AgentsListResult.self,
             from: Data(Self.agentsFixture.utf8))
         let snapshot = QuickChatModelControlLogic.snapshot(
-            target: QuickChatRoutingTarget(sessionKey: "agent:main:main", agentID: nil),
+            target: OpenClawChatSessionTarget(sessionKey: "agent:main:main", agentID: nil),
             models: models,
             sessions: sessions,
             agents: agents)
@@ -150,7 +151,7 @@ struct QuickChatPowerFeaturesTests {
             AgentsListResult.self,
             from: Data(Self.agentsFixture.utf8))
         let snapshot = QuickChatModelControlLogic.snapshot(
-            target: QuickChatRoutingTarget(sessionKey: "agent:work:main", agentID: nil),
+            target: OpenClawChatSessionTarget(sessionKey: "agent:work:main", agentID: nil),
             models: [.init(
                 modelID: "deepseek-v4", name: "Fixture", provider: "deepseek", contextWindow: nil,
                 thinkingLevels: [.init(id: "off", label: "off"), .init(id: "high", label: "high")],
@@ -162,6 +163,27 @@ struct QuickChatPowerFeaturesTests {
         #expect(snapshot.currentThinkingLevel == "high")
         #expect(snapshot.thinkingOptions.map(\.id) == ["off", "high"])
         #expect(snapshot.defaultProvider == "deepseek")
+    }
+
+    @Test(arguments: [false, true])
+    func `restricted controls project a saved forbidden model onto the server default`(hasDefault: Bool) throws {
+        let policy = try JSONDecoder().decode(OpenClawChatModelSelectionPolicy.self, from: Data(
+            """
+            {"restricted":true,"defaultModel":\(hasDefault ? "\"fixture/allowed\"" : "null")}
+            """.utf8))
+        let sessions = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(
+            #"{"sessions":[{"key":"agent:main:main","model":"historical","modelProvider":"fixture"}]}"#.utf8))
+        let snapshot = QuickChatModelControlLogic.snapshot(
+            target: .init(sessionKey: "agent:main:main", agentID: nil),
+            models: [.init(modelID: "allowed", name: "Allowed", provider: "fixture", contextWindow: nil)],
+            sessions: sessions,
+            agents: nil,
+            modelSelectionPolicy: policy)
+
+        #expect(snapshot.currentModelSelectionID == (hasDefault ? "fixture/allowed" : nil))
+        #expect(snapshot.defaultProvider == (hasDefault ? "fixture" : nil))
+        #expect(sessions.sessions.first?.model == "historical")
+        #expect(sessions.sessions.first?.modelProvider == "fixture")
     }
 
     @Test func `model patch decision only patches an explicit unapplied selection`() {
@@ -328,7 +350,7 @@ struct QuickChatPowerFeaturesTests {
                         return QuickChatModelControlSnapshot(
                             models: [], currentModelSelectionID: choice.selectionID, currentThinkingLevel: nil,
                             thinkingOptions: [], defaultProvider: choice.provider,
-                            catalogMessage: "Model choices could not refresh.", catalogRefreshFailed: true)
+                            catalogRefreshFailed: true)
                     }
                     throw QuickChatModelControlsTestError.refreshFailed
                 }
@@ -375,13 +397,13 @@ struct QuickChatPowerFeaturesTests {
         #expect(sendCount == 0)
     }
 
-    @Test func `blocked model patch does not block another target controls bootstrap`() async {
+    @Test func `blocked model patch does not block another target controls bootstrap`() async throws {
         let patchStarted = AsyncTestGate()
         let finishPatch = AsyncTestGate()
         let targetBControlsStarted = AsyncTestGate()
         var agentsCallCount = 0
         var patchCompleted = false
-        var controlTargets: [QuickChatRoutingTarget] = []
+        var controlTargets: [OpenClawChatSessionTarget] = []
         let choice = Self.solModelChoice
         let model = QuickChatModel(
             sessionKeyProvider: { "agent:a:main" },
@@ -416,7 +438,7 @@ struct QuickChatPowerFeaturesTests {
                     defaultProvider: nil)
             },
             settingsPatchProvider: { target, _ in
-                #expect(target == QuickChatRoutingTarget(sessionKey: "agent:a:main", agentID: nil))
+                #expect(target == OpenClawChatSessionTarget(sessionKey: "agent:a:main", agentID: nil))
                 patchStarted.open()
                 await finishPatch.wait()
                 patchCompleted = true
@@ -430,36 +452,27 @@ struct QuickChatPowerFeaturesTests {
         model.selectModel(choice.selectionID)
         model.text = "Hello A"
         let targetASend = Task { await model.send() }
-        let watchdog = Task {
-            try? await Task.sleep(for: .seconds(10))
-            guard !Task.isCancelled else { return }
-            Issue.record("timed out waiting for cross-target model controls bootstrap")
-            patchStarted.open()
-            targetBControlsStarted.open()
-            finishPatch.open()
-        }
         defer {
-            watchdog.cancel()
             targetASend.cancel()
             patchStarted.open()
             targetBControlsStarted.open()
             finishPatch.open()
         }
 
-        await patchStarted.wait()
+        try await patchStarted.wait("model patch")
         model.endPresentation()
         let secondPresentationID = model.beginPresentation()
         let targetBRefresh = Task {
             await model.refreshForPresentation(id: secondPresentationID)
         }
 
-        await targetBControlsStarted.wait()
+        try await targetBControlsStarted.wait("target B model controls")
         await targetBRefresh.value
         model.text = "Hello B"
         #expect(!patchCompleted)
         #expect(!model.isUpdatingModel)
         #expect(model.canSend)
-        #expect(controlTargets.contains(QuickChatRoutingTarget(
+        #expect(controlTargets.contains(OpenClawChatSessionTarget(
             sessionKey: "agent:b:main",
             agentID: nil)))
 
@@ -549,14 +562,15 @@ struct QuickChatPowerFeaturesTests {
         #expect(keys[0] == keys[1])
     }
 
-    @Test func `settings reload preserves explicit effort and published guidance when support is unknown`() async {
+    @Test func `settings reload preserves explicit effort without an upgrade notice when support is unknown`() async {
         let choice = OpenClawChatModelChoice(
             modelID: "choice", name: "Fixture", provider: "fixture", contextWindow: nil,
             supportsFastMode: true)
         var reads = 0
-        var sends = 0
+        var sentEfforts: [String?] = []
         let model = Self.model(
-            sendProvider: { _, _, _, _, _, _ in sends += 1
+            sendProvider: { _, _, _, effort, _, _ in
+                sentEfforts.append(effort)
                 return "ok"
             },
             controlsProvider: { _ in
@@ -565,7 +579,7 @@ struct QuickChatPowerFeaturesTests {
                     models: [choice], currentModelSelectionID: choice.selectionID, currentThinkingLevel: nil,
                     thinkingOptions: reads == 1 ? [.init(id: "high", label: "Thorough")] : [],
                     defaultProvider: "fixture",
-                    catalogMessage: reads == 1 ? nil : "Update the Gateway for model choices.",
+                    availabilityIsSessionScoped: reads == 1,
                     speed: .resolve(session: nil, model: choice))
             },
             patchProvider: { _, _ in nil })
@@ -575,9 +589,16 @@ struct QuickChatPowerFeaturesTests {
         model.text = "Hello"
         model.selectSpeed(.on)
         #expect(await !model.send())
+        #expect(model.thinkingOptions.isEmpty)
         #expect(model.selectedThinkingLevel == "high")
-        #expect(model.modelControlStatusMessage == "Update the Gateway for model choices.")
-        #expect(sends == 0)
+        #expect(model.modelControlStatusMessage == nil)
+        #expect(sentEfforts.isEmpty)
+
+        model.selectThinkingLevel(nil)
+        #expect(model.text == "Hello")
+        #expect(model.canSend)
+        #expect(await model.send())
+        #expect(sentEfforts == [nil])
     }
 
     private static func model(

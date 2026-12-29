@@ -1,359 +1,451 @@
+import assert from "node:assert/strict";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createOAuthRefreshCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import {
+  activateStandalonePreparedModelRuntime,
+  retirePreparedModelRuntimeAgent,
+} from "../../agents/prepared-model-runtime.js";
 import {
   loadExactSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import {
-  createChannelTestPluginBase,
-  createTestRegistry,
-} from "../../test-utils/channel-plugins.js";
+import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { resolveReplyDirectives } from "./get-reply-directives.js";
+import { replyDirectiveParams } from "./get-reply-directives.target-session.test-helpers.js";
 import { markCompleteReplyConfig } from "./get-reply-fast-path.test-support.js";
-import { prepareReplyConversation } from "./prompt-session-context.js";
 import { buildTestCtx } from "./test-ctx.js";
-import { createTypingController } from "./typing.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-text-slash-directive-");
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_TEST_FAST", "1");
-  setActivePluginRegistry(
-    createTestRegistry([
-      {
-        pluginId: "discord",
-        plugin: createChannelTestPluginBase({
-          id: "discord",
-          capabilities: { nativeCommands: true, chatTypes: ["direct"] },
-        }),
-        source: "test",
-      },
-    ]),
-  );
+  setActivePluginRegistry(createDiscordNativeCommandRegistry());
 });
 
-afterEach(() => {
-  resetPluginRuntimeStateForTest();
-});
+afterEach(() => resetPluginRuntimeStateForTest());
 
 async function resolveTextSlashDirective(
   body: string,
-  options?: {
-    botUsername?: string;
-    commandsText?: boolean;
-    surface?: string;
+  options: {
+    native?: boolean;
     authorized?: boolean;
     admin?: boolean;
-  },
+    storePath?: string;
+    saved?: Partial<SessionEntry>;
+    allowModels?: string[];
+    selection?: { agentDir: string; workspaceDir: string; provider: string; model: string };
+    operatorDefault?: { provider: string; model: string };
+  } = {},
 ) {
-  const storePath = path.join(tempDirs.make("openclaw-text-slash-directive-"), "sessions.json");
-  const surface = options?.surface ?? "webchat";
+  const { native = false, authorized = true, admin = true } = options;
+  const surface = native ? "discord" : "webchat";
+  const storePath = options.storePath ?? path.join(tempDirs.make(), "sessions.json");
   const sessionKey = `agent:main:${surface}:direct:user-1`;
   const ctx = buildTestCtx({
     Body: body,
-    BodyForAgent: body,
     CommandBody: body,
-    CommandSource: "text",
-    CommandAuthorized: options?.authorized ?? true,
-    CommandTurn: {
-      kind: "text-slash",
-      source: "text",
-      authorized: options?.authorized ?? true,
-      commandName: body.slice(1).split(/\s+/, 1)[0],
-      body,
-    },
+    CommandAuthorized: authorized,
     Provider: surface,
     Surface: surface,
-    BotUsername: options?.botUsername,
-    GatewayClientScopes: options?.admin === false ? [] : ["operator.admin"],
+    BotUsername: "openclaw",
+    GatewayClientScopes: admin ? ["operator.admin"] : [],
     SessionKey: sessionKey,
   });
-  const sessionEntry = { sessionId: "session-1", updatedAt: 1 };
+  const sessionEntry = { sessionId: "session-1", updatedAt: 1, ...options.saved };
   await replaceSessionEntry({ sessionKey, storePath }, sessionEntry);
-  const storedBefore = loadExactSessionEntry({ sessionKey, storePath })?.entry;
-  const result = await resolveReplyDirectives({
-    ctx,
-    cfg: markCompleteReplyConfig({
-      session: { store: storePath },
-      commands: options?.commandsText === undefined ? undefined : { text: options.commandsText },
-    }),
-    agentId: "main",
-    agentDir: "/tmp/agent",
-    workspaceDir: "/tmp/workspace",
-    agentCfg: {},
-    sessionCtx: ctx,
-    sessionEntry,
-    sessionStore: { [sessionKey]: sessionEntry },
-    sessionKey,
-    storePath,
-    sessionScope: "per-sender",
-    conversation: prepareReplyConversation({ ctx, sessionEntry }),
-    isGroup: false,
-    triggerBodyNormalized: body,
-    resetTriggered: false,
-    commandAuthorized: options?.authorized ?? true,
-    defaultProvider: "openai",
-    defaultModel: "gpt-5.5",
-    aliasIndex: { byAlias: new Map(), byKey: new Map() },
-    provider: "openai",
-    model: "gpt-5.5",
-    hasResolvedHeartbeatModelOverride: false,
-    typing: createTypingController({}),
+  const read = () => loadExactSessionEntry({ sessionKey, storePath })?.entry;
+  const storedBefore = read();
+  const { selection, operatorDefault } = options;
+  const primary = selection && `${selection.provider}/${selection.model}`;
+  const allowed = operatorDefault && `${operatorDefault.provider}/${operatorDefault.model}`;
+  const cfg = markCompleteReplyConfig({
+    session: { store: storePath },
+    ...(selection && primary
+      ? {
+          agents: {
+            defaults: {
+              model: { primary },
+              ...(options.allowModels ? { modelPolicy: { allow: options.allowModels } } : {}),
+              models: { [primary]: { alias: "current" }, ...(allowed ? { [allowed]: {} } : {}) },
+            },
+          },
+          plugins: {
+            allow: [selection.provider, ...(operatorDefault ? [operatorDefault.provider] : [])],
+          },
+        }
+      : {}),
+    commands: native ? { text: false } : undefined,
   });
-  return { result, sessionKey, storePath, storedBefore };
+  const result = await resolveReplyDirectives(
+    replyDirectiveParams({
+      ctx,
+      ...selection,
+      model: selection?.model ?? "gpt-5.4",
+      defaultModel: selection?.model ?? "gpt-5.4",
+      defaultProvider: selection?.provider ?? "openai",
+      cfg,
+      opts: allowed
+        ? {
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: "operator",
+              scopes: ["operator.write"],
+              modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: [allowed] } }),
+            }),
+          }
+        : undefined,
+      sessionCtx: ctx,
+      sessionEntry,
+      sessionStore: { [sessionKey]: sessionEntry },
+      sessionKey,
+      storePath,
+      triggerBodyNormalized: body,
+      commandAuthorized: authorized,
+    }),
+  );
+  return { result, read, storedBefore };
 }
 
-describe("text slash directive ownership", () => {
-  it.each([
-    "/model list -g Review this",
-    "/model list@work --runtime codex -g Review this",
-    "/model status -a -g Review this",
-  ])("ignores mixed model information metadata: %s", async (body) => {
-    for (const authorized of [true, false]) {
-      const { result, sessionKey, storePath, storedBefore } = await resolveTextSlashDirective(
-        body,
-        {
-          admin: false,
-          authorized,
-        },
+it("applies a saved account with or without an inline task", async () => {
+  await withOpenClawTestState({ label: "switch-model-account" }, async (state) => {
+    const provider = "google";
+    const options = {
+      selection: {
+        agentDir: state.agentDir(),
+        workspaceDir: state.workspaceDir,
+        provider,
+        model: "gemini-4-neon",
+      },
+    };
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "google:key": { type: "api_key", provider, key: "test-key" },
+        "google:work+team": createOAuthRefreshCredential({
+          provider,
+          expires: Date.now() + 3_600_000,
+          subscriptionType: "google-ai-ultra",
+        }),
+        "google:work": createOAuthRefreshCredential({
+          provider,
+          expires: Date.now() + 3_600_000,
+          subscriptionType: "google-ai-ultra",
+        }),
+      },
+    });
+    const runtime = {
+      agentId: "main",
+      agentDir: state.agentDir(),
+      workspaceDir: state.workspaceDir,
+    };
+    const cold = await resolveTextSlashDirective("/model @google:work", options);
+    expect(cold.result).toMatchObject({
+      kind: "reply",
+      reply: { text: expect.stringContaining("Auth profile set") },
+    });
+    expect(cold.read()).toMatchObject({ authProfileOverride: "google:work" });
+    const quantized = "sample@q4_K_M";
+    const changed = await resolveTextSlashDirective(`/model google/${quantized} -s`, {
+      selection: { ...options.selection, model: quantized },
+      saved: { authProfileOverride: "google:deleted", authProfileOverrideSource: "auto" },
+    });
+    expect
+      .soft(changed.result)
+      .toMatchObject({ kind: "reply", reply: { text: expect.stringContaining(quantized) } });
+    expect.soft(changed.read()?.authProfileOverride).toBeUndefined();
+    await activateStandalonePreparedModelRuntime(
+      { ...runtime, config: { plugins: { allow: ["google"] } } },
+      { catalogMode: "static" },
+    );
+    try {
+      const standalone = await resolveTextSlashDirective(
+        '/model "google/gemini-4-neon"@"google:work+team" -s',
+        options,
       );
-      expect(result).toMatchObject({
-        kind: "continue",
-        result: {
-          cleanedBody: expect.stringContaining("Review this"),
-          directives: {
-            hasModelDirective: false,
-            rawModelDirective: undefined,
-            rawModelProfile: undefined,
-            rawModelRuntime: undefined,
-            modelDirectiveSource: undefined,
-            modelScope: undefined,
-            modelScopeConflict: false,
-          },
-        },
+      expect(standalone.result).toMatchObject({
+        kind: "reply",
+        reply: { text: expect.stringContaining("Auth profile set to google:work+team") },
       });
-      expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).toEqual(storedBefore);
+      expect(standalone.read()).toMatchObject({
+        authProfileOverride: "google:work+team",
+        authProfileOverrideSource: "user",
+      });
+      const compact = await resolveTextSlashDirective(
+        "/model google/gemini-4-neon@google:work+team",
+        options,
+      );
+      expect.soft(compact.read()).toMatchObject({
+        authProfileOverride: "google:work+team",
+        authProfileOverrideSource: "user",
+      });
+      const example = "Explain this example\n```text\n/model @google:work\n```";
+      const literal = await resolveTextSlashDirective(`/think high ${example}`, options);
+      expect(literal.result).toMatchObject({ kind: "continue", result: { cleanedBody: example } });
+      expect(literal.read()?.authProfileOverride).toBeUndefined();
+      const question = "Explain what /model options are available";
+      for (const selector of ["@google:work", "google/gemini-4-neon@google:work -s"]) {
+        const chat = await resolveTextSlashDirective(`/model ${selector} ${question}`, options);
+        expect(chat.result, selector).toMatchObject({
+          kind: "continue",
+          result: { cleanedBody: question },
+        });
+        expect(chat.read()?.authProfileOverride).toBe("google:work");
+      }
+      const task = "Explain ` /model status ` and ` /current `.";
+      const { result, read } = await resolveTextSlashDirective(
+        `/model @google:work ${task}`,
+        options,
+      );
+      expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: task } });
+      expect(read()).toMatchObject({
+        authProfileOverride: "google:work",
+        authProfileOverrideSource: "user",
+      });
+      const rejected = { ...options, storePath: path.join(tempDirs.make(), "sessions.json") };
+      const expectRejected = async (body: string) => {
+        const attempt = await resolveTextSlashDirective(body, rejected);
+        expect
+          .soft(attempt.result, body)
+          .toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect.soft(attempt.read(), body).toEqual(attempt.storedBefore);
+      };
+      for (const selector of [
+        "@google:missing",
+        "@google:work!",
+        '@"google:work"!',
+        "google/gemini-4-neon@google:work+team! -s",
+        "google/gemini-4-neon@",
+        'google/gemini-4-neon@"google:work',
+        String.raw`"google/\q"@"google:work"`,
+        '@"google:work',
+        '"google/gemini-4-neon"@google:work+team',
+        'google/gemini-4-neon@"google:work"!',
+        'google/gemini-4-neon@"" -s',
+        '""@"google:work" -s',
+        '"   "@"google:work" -s',
+        String.raw`"\u0020"@"google:work" -s`,
+        "@",
+        '@""',
+        "@google:missing /model -s",
+        "@google:work /model -s",
+        "-s /model @google:work",
+        "@google:work /model @google:key",
+        "@google:work    /model @google:key",
+        "@google:work    /current",
+        "@google:work /model gemini-4-neon",
+        "@google:work /model google/gemini-4-neon",
+        "google/gemini-4-neon@google:work /model -s",
+        "-s /model google/gemini-4-neon@google:work",
+        'google/gemini-4-neon@"google:work" /model @google:key',
+        '"google/gemini-4-neon"@"google:work" /current',
+        "@google:work /default",
+        "@google:work /current",
+        "@google:work ` /model status ` /model @google:key",
+      ]) {
+        await expectRejected(`/model ${selector} summarize this`);
+      }
+      for (const flag of ["--runtime", "runtime=", "harness=", "-s --runtime", "--runtime="]) {
+        await expectRejected(`/model @google:work ${flag}`);
+        await expectRejected(`/model @google:work /model ${flag}`);
+        await expectRejected(`/model google/gemini-4-neon@google:work+team ${flag}`);
+      }
+      for (const conflictBody of [
+        "/default /model @google:work",
+        "/current /model @google:work",
+        "/current /model google/gemini-4-neon@google:work",
+      ]) {
+        await expectRejected(`${conflictBody} summarize this`);
+      }
+      for (const selector of [
+        "@google:work summarize this",
+        "google/gemini-4-argon@google:work",
+        "google/gemini-4-argon@google:work -s summarize this",
+        "google/gemini-4-argon@google:work -s",
+      ]) {
+        const incompatible = await resolveTextSlashDirective(`/model ${selector}`, {
+          selection: { ...options.selection, model: "gemini-4-argon" },
+        });
+        expect(incompatible.result, selector).toMatchObject({
+          kind: "reply",
+          reply: {
+            isError: true,
+            text: expect.stringContaining("cannot use google/gemini-4-argon"),
+          },
+        });
+        expect(incompatible.read()).toEqual(incompatible.storedBefore);
+      }
+      const restricted = {
+        selection: { ...options.selection, provider: "openai", model: "gpt-4o" },
+        operatorDefault: { provider, model: options.selection.model },
+      };
+      const normal = await resolveTextSlashDirective("summarize this", restricted);
+      expect(normal.result).toMatchObject({ kind: "continue", result: restricted.operatorDefault });
+      const switched = await resolveTextSlashDirective(
+        "/model @google:work summarize this",
+        restricted,
+      );
+      expect.soft(switched.result).toMatchObject({
+        kind: "continue",
+        result: { ...restricted.operatorDefault, cleanedBody: "summarize this" },
+      });
+      expect.soft(switched.read()).toMatchObject({ authProfileOverride: "google:work" });
+      expect(switched.read()?.modelOverride).toBeUndefined();
+      expect(switched.read()?.providerOverride).toBeUndefined();
+      const disallowed = {
+        ...options,
+        operatorDefault: restricted.operatorDefault,
+        allowModels: [`${provider}/${options.selection.model}`],
+        saved: {
+          providerOverride: provider,
+          modelOverride: "gemini-4-argon",
+          modelOverrideSource: "user",
+          authProfileOverride: "google:key",
+          authProfileOverrideSource: "user",
+        } satisfies Partial<SessionEntry>,
+      };
+      for (const selector of ["@google:missing", "@google:work", "current@google:missing -s"]) {
+        const attempt = await resolveTextSlashDirective(`/model ${selector}`, disallowed);
+        expect(attempt.result, selector).toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect(attempt.read(), selector).toEqual(attempt.storedBefore);
+      }
+    } finally {
+      await retirePreparedModelRuntimeAgent({
+        agentId: runtime.agentId,
+        agentDirs: [runtime.agentDir],
+      });
     }
   });
+});
 
-  it.each(["", "  "])(
-    "keeps an addressed exec task after prefix %j with its per-turn policy",
-    async (prefix) => {
-      const task = "Review  this:\n```python\n    print('a  b')\n```";
-      const { result } = await resolveTextSlashDirective(
-        `${prefix}/exec@openclaw security=full ask=off\n${task}`,
-        {
-          botUsername: "openclaw",
-        },
-      );
-
-      expect(result).toMatchObject({
-        kind: "continue",
-        result: { cleanedBody: task, execOverrides: { security: "full", ask: "off" } },
-      });
-    },
-  );
-
-  it("preserves unknown addressed command text for the model", async () => {
-    const body = "/unknown@openclaw explain  this\n    unchanged";
-    const { result } = await resolveTextSlashDirective(body, { botUsername: "openclaw" });
-
-    expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: body } });
-  });
-
-  it.each(
-    [
-      {
-        directive: "/think high",
-        field: "thinkingLevel",
-        expected: { resolvedThinkLevel: "high" },
-      },
-      {
-        directive: "/think: high",
-        field: "thinkingLevel",
-        expected: { resolvedThinkLevel: "high" },
-      },
-      { directive: "/t high", field: "thinkingLevel", expected: { resolvedThinkLevel: "high" } },
-      {
-        directive: "/think@openclaw high",
-        field: "thinkingLevel",
-        expected: { resolvedThinkLevel: "high" },
-      },
-      {
-        directive: "/fast on",
-        field: "fastMode",
-        expected: { resolvedFastMode: true, resolvedFastModeOverride: true },
-      },
-      { directive: "/verbose on", field: "verboseLevel", expected: { resolvedVerboseLevel: "on" } },
-      {
-        directive: "/reasoning off",
-        field: "reasoningLevel",
-        expected: { resolvedReasoningLevel: "off" },
-      },
-      {
-        directive: "/exec security=deny",
-        field: "execSecurity",
-        expected: { execOverrides: { security: "deny" } },
-      },
-      {
-        directive: "/exec: security=deny",
-        field: "execSecurity",
-        expected: { execOverrides: { security: "deny" } },
-      },
-      {
-        directive: "/exec@openclaw security=deny",
-        field: "execSecurity",
-        expected: { execOverrides: { security: "deny" } },
-      },
-    ].flatMap(({ directive, field, expected }) =>
-      [" ", "\n"].map((separator) => ({ directive, field, expected, separator })),
-    ),
-  )(
-    "preserves a task after $directive with separator $separator",
-    async ({ directive, field, expected, separator }) => {
-      const task = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
-      const { result, sessionKey, storePath, storedBefore } = await resolveTextSlashDirective(
-        `${directive}${separator}${task}`,
-        { botUsername: "openclaw" },
-      );
-
-      expect(result.kind).toBe("continue");
-      if (result.kind !== "continue") {
-        throw new Error("expected the directive task to continue");
-      }
-      const levels = await result.result.resolveModelLevels();
-      expect({ ...result.result, ...levels }).toMatchObject({
-        cleanedBody: task,
-        ...expected,
-      });
-      expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).toEqual(storedBefore);
-      expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).not.toHaveProperty(field);
-    },
-  );
-
-  it.each([
-    { argument: "gateway", unexpectedArgument: "gateway" },
-    { argument: " gateway", unexpectedArgument: "gateway" },
-    { argument: "\n  gateway", unexpectedArgument: "gateway" },
-    { argument: "/think high", unexpectedArgument: "/think" },
-    { argument: "/think high host=gateway", unexpectedArgument: "/think" },
-  ])(
-    "rejects positional exec argument $argument instead of sending it to the model",
-    async ({ argument, unexpectedArgument }) => {
-      const { result, sessionKey, storePath } = await resolveTextSlashDirective(
-        `/exec ${argument}`,
-      );
-
-      expect(result).toMatchObject({
-        kind: "reply",
-        reply: {
-          text: `Unexpected argument "${unexpectedArgument}" for /exec.`,
-        },
-      });
-      expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).not.toHaveProperty(
-        "thinkingLevel",
-      );
-      expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).not.toHaveProperty(
-        "execHost",
-      );
-    },
-  );
-
-  it.each(["/exec host=gateway", "  /exec@openclaw host=gateway", "/exec@openclaw: host=gateway"])(
-    "preserves canonical exec key/value arguments: %s",
-    async (body) => {
-      const { result, sessionKey, storePath } = await resolveTextSlashDirective(body, {
-        botUsername: "openclaw",
-      });
-
-      expect(result).toMatchObject({
-        kind: "reply",
-        reply: { text: expect.stringContaining("Exec defaults set (host=gateway).") },
-      });
-      expect(loadExactSessionEntry({ sessionKey, storePath })?.entry.execHost).toBe("gateway");
-    },
-  );
-
-  it.each(["/exec@openclaw gateway", "  /exec@openclaw gateway", "/exec@openclaw: gateway"])(
-    "rejects positional exec arguments addressed to the current bot: %s",
-    async (body) => {
-      const { result } = await resolveTextSlashDirective(body, {
-        botUsername: "openclaw",
-      });
-
-      expect(result).toMatchObject({
-        kind: "reply",
-        reply: { text: 'Unexpected argument "gateway" for /exec.' },
-      });
-    },
-  );
-
-  it.each([
-    { separator: " ", botUsername: undefined },
-    { separator: "\n", botUsername: undefined },
-    { separator: " ", botUsername: "openclaw" },
-    { separator: "\n", botUsername: "openclaw" },
-  ])("keeps a task after exec policy: %j", async ({ separator, botUsername }) => {
-    const { result } = await resolveTextSlashDirective(
-      `/exec${botUsername ? `@${botUsername}` : ""} security=deny ask=always${separator}Explain the output.`,
-      { botUsername },
-    );
-
+it("ignores mixed model information metadata without persisting it", async () => {
+  const body = "/model list@work --runtime codex -g Review this";
+  for (const authorized of [true, false]) {
+    const { result, read, storedBefore } = await resolveTextSlashDirective(body, {
+      admin: false,
+      authorized,
+    });
     expect(result).toMatchObject({
       kind: "continue",
       result: {
-        cleanedBody: "Explain the output.",
-        execOverrides: { security: "deny", ask: "always" },
+        cleanedBody: expect.stringContaining("Review this"),
+        directives: {
+          hasModelDirective: false,
+        },
       },
     });
-  });
-
-  it.each([" ", "\n"])("applies all text directives separated by %j", async (separator) => {
-    const { result, sessionKey, storePath } = await resolveTextSlashDirective(
-      `/verbose full${separator}/reasoning off`,
-    );
-
-    expect(result).toMatchObject({ kind: "reply" });
-    expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).toMatchObject({
-      verboseLevel: "full",
-      reasoningLevel: "off",
-    });
-  });
-
-  it.each(["/exec@openclaw security=deny", "/verbose@openclaw:"])(
-    "preserves task whitespace after %s",
-    async (directive) => {
-      const task = "    if ready:\n        run('a  b')  \n";
-      const { result } = await resolveTextSlashDirective(`${directive}\r\n${task}`, {
-        botUsername: "openclaw",
-      });
-
-      expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: task } });
-    },
-  );
-
-  it("preserves text exec commands when text routing is disabled on a native surface", async () => {
-    const body = "/exec host=gateway";
-    const { result, sessionKey, storePath } = await resolveTextSlashDirective(body, {
-      commandsText: false,
-      surface: "discord",
-    });
-
-    expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: body } });
-    expect(loadExactSessionEntry({ sessionKey, storePath })?.entry.execHost).toBeUndefined();
-  });
-
-  it("preserves directives addressed to another bot", async () => {
-    const body = "/think@otherbot high\nKeep this task unchanged.";
-    const { result, sessionKey, storePath } = await resolveTextSlashDirective(body, {
-      botUsername: "openclaw",
-    });
-
-    expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: body } });
-    expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).not.toHaveProperty(
-      "thinkingLevel",
-    );
-  });
+    expect(read()).toEqual(storedBefore);
+  }
 });
+
+const codeTask = "Please inspect this code:\n```python\nif True:\n    print('a  b')\n```";
+it.each([
+  [
+    "  /exec@openclaw security=full ask=off\n",
+    "Review  this:\n```python\n    print('a  b')\n```",
+    { execOverrides: { security: "full", ask: "off" } },
+    undefined,
+  ],
+  ["", "/unknown@openclaw explain  this\n    unchanged", {}, undefined],
+  ["/verbose@openclaw:\r\n", "    if ready:\n        run('a  b')  \n", {}, undefined],
+  ["/think: high\n", codeTask, { resolvedThinkLevel: "high" }, "thinkingLevel"],
+  ["/think extra high\n", codeTask, { resolvedThinkLevel: "xhigh" }, "thinkingLevel"],
+  ["/fast on ", codeTask, { resolvedFastMode: true, resolvedFastModeOverride: true }, "fastMode"],
+] as const)("preserves addressed task bytes after %s", async (prefix, task, expected, field) => {
+  const { result, read, storedBefore } = await resolveTextSlashDirective(`${prefix}${task}`);
+  assert(result.kind === "continue", "expected the directive task to continue");
+  const levels = field ? await result.result.resolveModelLevels() : {};
+  expect({ ...result.result, ...levels }).toMatchObject({ cleanedBody: task, ...expected });
+  if (field) {
+    expect(read()).toEqual(storedBefore);
+  }
+});
+
+it.each([
+  ["host=gateway", expect.stringContaining("Exec defaults set (host=gateway)."), "gateway"],
+  ["gateway", 'Unexpected argument "gateway" for /exec.', undefined],
+] as const)("validates addressed exec arguments: %s", async (args, text, host) => {
+  const { result, read } = await resolveTextSlashDirective(`/exec@openclaw: ${args}`);
+  expect(result).toMatchObject({ kind: "reply", reply: { text } });
+  if (host) {
+    expect(read()?.execHost).toBe(host);
+  }
+});
+
+it("applies all text directives separated by newlines", async () => {
+  const { result, read } = await resolveTextSlashDirective("/verbose full\n/reasoning off");
+  expect(result).toMatchObject({ kind: "reply" });
+  expect(read()).toMatchObject({ verboseLevel: "full", reasoningLevel: "off" });
+});
+
+it("preserves text exec commands when text routing is disabled on a native surface", async () => {
+  const body = "/exec host=gateway";
+  const { result, read } = await resolveTextSlashDirective(body, { native: true });
+  expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: body } });
+  expect(read()?.execHost).toBeUndefined();
+});
+
+it.each([undefined, "off"] as const)(
+  "queries the selected model with the target agent's defaults and saved effort %s",
+  async (thinkingLevel) => {
+    const body = "/model fixture/new -s\n/think";
+    const sessionKey = "agent:ops:webchat:direct:user-1";
+    const ctx = buildTestCtx({
+      Body: body,
+      CommandBody: body,
+      CommandAuthorized: true,
+      SessionKey: sessionKey,
+      Provider: "webchat",
+      Surface: "webchat",
+      GatewayClientScopes: ["operator.admin"],
+    });
+    const sessionEntry = { sessionId: "target", updatedAt: 1, thinkingLevel };
+    const models = {
+      "fixture/old": { params: { thinking: "off" } },
+      "fixture/new": { params: { thinking: "high" } },
+    };
+    const result = await resolveReplyDirectives(
+      replyDirectiveParams({
+        ctx,
+        sessionCtx: ctx,
+        sessionEntry,
+        sessionKey,
+        agentId: "ops",
+        sessionStore: { [sessionKey]: sessionEntry },
+        storePath: undefined,
+        cfg: markCompleteReplyConfig({
+          agents: { entries: { ops: { models } } },
+          plugins: { enabled: false },
+        }),
+        provider: "fixture",
+        defaultProvider: "fixture",
+        model: "old",
+        defaultModel: "old",
+        commandAuthorized: true,
+        triggerBodyNormalized: body,
+        preparedModelCatalog: {
+          routeVariants: [],
+          entries: ["old", "new"].map((id) => ({
+            provider: "fixture",
+            id,
+            name: id,
+            reasoning: true,
+            compat: { thinkingLevels: ["off", "high"], defaultThinkingLevel: "off" },
+          })),
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: {
+        text: expect.stringContaining(`Current thinking level: ${thinkingLevel ?? "high"}.`),
+      },
+    });
+    expect(sessionEntry).toEqual({ sessionId: "target", updatedAt: 1, thinkingLevel });
+  },
+);

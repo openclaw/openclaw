@@ -1,17 +1,11 @@
-// iOS release planning keeps App Store version and build selection deterministic.
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import {
   encodeIosAppStoreVersion,
-  extractChangelogSection,
   MAX_IOS_APP_STORE_REVISION,
   normalizeIosAppStoreRevision,
   normalizePinnedIosVersion,
 } from "./ios-version.ts";
 
 const IOS_BUILD_UPLOAD_STATES = ["AWAITING_UPLOAD", "PROCESSING", "FAILED", "COMPLETE"] as const;
-// 2026.7.2 is the last exact-version iOS release in App Store Connect.
-// Later exact CalVer values must not be confused with appended revision versions.
 const LAST_LEGACY_IOS_APP_STORE_VERSION = "2026.7.2";
 
 const EDITABLE_APP_STORE_VERSION_STATES = new Set([
@@ -31,6 +25,23 @@ const RELEASED_APP_STORE_VERSION_STATES = new Set([
   "DEVELOPER_REMOVED_FROM_SALE",
 ]);
 
+const CLOSED_APP_STORE_VERSION_STATES = new Set([
+  ...RELEASED_APP_STORE_VERSION_STATES,
+  "ACCEPTED",
+  "PENDING_APPLE_RELEASE",
+  "PENDING_DEVELOPER_RELEASE",
+  "PROCESSING_FOR_APP_STORE",
+  "PROCESSING_FOR_DISTRIBUTION",
+]);
+
+const APPROVED_TESTFLIGHT_STATES = new Set([
+  "BETA_APPROVED",
+  "READY_FOR_BETA_TESTING",
+  "IN_BETA_TESTING",
+]);
+
+const TESTFLIGHT_REVIEW_STATES = new Set(["WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW"]);
+
 type IosRemoteAppStoreVersion = {
   id: string;
   state: string;
@@ -43,15 +54,26 @@ type IosRemoteBuildUpload = {
   state: string;
 };
 
+type IosRemoteTestflightBuild = {
+  externalState: string | null;
+  shortVersion: string;
+};
+
+type IosReleaseDestination = "app-store" | "testflight";
+
 export type IosReleasePlanInput = {
   appStoreVersions: IosRemoteAppStoreVersion[];
   buildUploads: IosRemoteBuildUpload[];
+  destination?: IosReleaseDestination;
   explicitBuildNumber?: string | null;
+  explicitGatewayVersion?: string | null;
   explicitRevision?: string | number | null;
   gatewayVersion: string;
-  rootDir?: string;
+  releaseNotesBaselines: [{ audience: "ios"; version: string | null; build: string | null }];
+  savedVersion?: string | null;
   sourceClean?: boolean;
   sourceSha?: string | null;
+  testflightBuilds?: IosRemoteTestflightBuild[];
 };
 
 export type IosReleasePlan = {
@@ -61,16 +83,17 @@ export type IosReleasePlan = {
   appStoreVersionState: string | null;
   buildNumber: number;
   buildUploads: IosRemoteBuildUpload[];
-  changelogStatus: "needs-cut" | "ready";
-  decision: "new-revision" | "resume-editable" | "retry-upload";
+  releaseNotesBaselines: IosReleasePlanInput["releaseNotesBaselines"];
+  decision:
+    | "new-revision"
+    | "resume-editable"
+    | "resume-testflight"
+    | "retry-upload"
+    | "stage-existing";
+  destination: IosReleaseDestination;
   gatewayVersion: string;
   sourceClean: boolean | null;
   sourceSha: string | null;
-};
-
-type DecodedVersion = {
-  legacy: boolean;
-  revision: number;
 };
 
 function parseVersionComponents(version: string): [number, number, number] | null {
@@ -100,10 +123,7 @@ function compareAppStoreVersions(left: string, right: string): number {
   return 0;
 }
 
-export function decodeIosAppStoreVersion(
-  gatewayVersion: string,
-  appStoreVersion: string,
-): DecodedVersion | null {
+function decodeIosAppStoreVersion(gatewayVersion: string, appStoreVersion: string) {
   const canonicalGatewayVersion = normalizePinnedIosVersion(gatewayVersion);
   const gateway = parseVersionComponents(canonicalGatewayVersion);
   const candidate = parseVersionComponents(appStoreVersion);
@@ -159,22 +179,21 @@ function relevantBuildUploads(
   });
 }
 
-function nextBuildNumber(uploads: IosRemoteBuildUpload[], shortVersion: string): number {
-  const builds = relevantBuildUploads(uploads, shortVersion).map((upload) =>
-    normalizeBuildNumber(upload.buildNumber),
-  );
-  return builds.length === 0 ? 1 : Math.max(...builds) + 1;
-}
-
 function assertExplicitSelection(
-  plan: Pick<IosReleasePlan, "appStoreRevision" | "buildNumber">,
+  plan: Pick<IosReleasePlan, "appStoreRevision" | "buildNumber" | "gatewayVersion">,
   input: IosReleasePlanInput,
 ): void {
+  const explicitGateway = input.explicitGatewayVersion?.trim() ?? "";
+  if (explicitGateway && normalizePinnedIosVersion(explicitGateway) !== plan.gatewayVersion) {
+    throw new Error(
+      `Explicit iOS gateway version ${explicitGateway} does not match the planned gateway version ${plan.gatewayVersion}.`,
+    );
+  }
   if (input.explicitRevision !== null && input.explicitRevision !== undefined) {
     const explicitRevision = normalizeIosAppStoreRevision(input.explicitRevision);
     if (explicitRevision !== plan.appStoreRevision) {
       throw new Error(
-        `Explicit App Store revision ${explicitRevision} does not match the deterministic revision ${plan.appStoreRevision}.`,
+        `Explicit App Store revision ${explicitRevision} does not match the planned revision ${plan.appStoreRevision}.`,
       );
     }
   }
@@ -183,38 +202,119 @@ function assertExplicitSelection(
     const buildNumber = normalizeBuildNumber(explicitBuild);
     if (buildNumber !== plan.buildNumber) {
       throw new Error(
-        `Explicit App Store build ${buildNumber} does not match the deterministic next build ${plan.buildNumber}.`,
+        `Explicit App Store build ${buildNumber} does not match the planned next build ${plan.buildNumber}.`,
       );
     }
   }
 }
 
+const latest = (versions: string[]) => versions.toSorted(compareAppStoreVersions).at(-1);
+
+function selectOpenTestflightVersion(
+  input: IosReleasePlanInput,
+  gatewayVersion: string,
+  latestClosed: string | undefined,
+) {
+  const isAfter = (version: string, floor: string | undefined) =>
+    !floor || compareAppStoreVersions(version, floor) > 0;
+  const isOpen = (shortVersion: string) =>
+    /^\d{4}\.\d{1,2}\.[1-9]\d+$/u.test(shortVersion) && isAfter(shortVersion, latestClosed);
+  const openVersions = (states: Set<string>) =>
+    (input.testflightBuilds ?? [])
+      .filter(
+        ({ externalState, shortVersion }) =>
+          states.has(externalState ?? "") && isOpen(shortVersion),
+      )
+      .map(({ shortVersion }) => shortVersion);
+  const select = (version: string | undefined) =>
+    version ? { gatewayVersion: version.slice(0, -1), revision: Number(version.slice(-1)) } : null;
+  const approvedVersions = openVersions(APPROVED_TESTFLIGHT_STATES);
+  if (input.savedVersion && approvedVersions.includes(input.savedVersion)) {
+    return select(input.savedVersion);
+  }
+  const versionsInReview = openVersions(TESTFLIGHT_REVIEW_STATES);
+  const approved = latest(
+    approvedVersions.filter((version) => !versionsInReview.includes(version)),
+  );
+  const versionsProcessing = input.buildUploads
+    .filter(({ shortVersion, state }) => state === "PROCESSING" && isOpen(shortVersion))
+    .map(({ shortVersion }) => shortVersion);
+  const awaitingApproval = latest([...versionsInReview, ...versionsProcessing]);
+  if (!approved) {
+    const isPackageUpload =
+      awaitingApproval?.slice(0, -1) === gatewayVersion &&
+      !versionsInReview.includes(awaitingApproval);
+    return isPackageUpload ? null : select(awaitingApproval);
+  }
+  const nextRelease = latest(
+    input.appStoreVersions
+      .map(({ versionString }) => versionString)
+      .filter((version) => parseVersionComponents(version)),
+  );
+  const nextVersionNeedsReview =
+    !isAfter(approved, nextRelease) &&
+    isAfter(encodeIosAppStoreVersion(gatewayVersion, 0), nextRelease) &&
+    !(awaitingApproval && isAfter(awaitingApproval, nextRelease));
+  return nextVersionNeedsReview ? null : select(approved);
+}
+
 export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePlan {
-  const gatewayVersion = normalizePinnedIosVersion(input.gatewayVersion);
+  const destination = input.destination ?? "app-store";
+  if (destination !== "app-store" && destination !== "testflight") {
+    throw new Error("Unknown iOS release destination. Choose app-store or testflight.");
+  }
+  const packageVersion = normalizePinnedIosVersion(input.gatewayVersion);
+  const closedStates =
+    destination === "testflight"
+      ? CLOSED_APP_STORE_VERSION_STATES
+      : RELEASED_APP_STORE_VERSION_STATES;
+  const latestClosed = latest(
+    input.appStoreVersions
+      .filter((version) => closedStates.has(version.state))
+      .map((version) => version.versionString)
+      .filter((version) => parseVersionComponents(version)),
+  );
+  const openVersion =
+    destination === "testflight"
+      ? selectOpenTestflightVersion(input, packageVersion, latestClosed)
+      : null;
+  const gatewayVersion = openVersion?.gatewayVersion ?? packageVersion;
   const decodedVersions = input.appStoreVersions.map((version) => ({
     decoded: decodeIosAppStoreVersion(gatewayVersion, version.versionString),
     version,
   }));
-  // App Store Connect permits only one mutable iOS version. Treat any extra
-  // active record as ambiguous instead of guessing which release owns it.
-  const activeVersions = input.appStoreVersions.filter(
-    (version) => !RELEASED_APP_STORE_VERSION_STATES.has(version.state),
-  );
-  if (activeVersions.length > 1) {
+  const activeVersions = decodedVersions
+    .filter(
+      ({ decoded, version }) =>
+        !closedStates.has(version.state) &&
+        (destination === "app-store" || (decoded && !decoded.legacy)),
+    )
+    .map(({ version }) => version);
+  if (!openVersion && activeVersions.length > 1) {
     throw new Error(
       `App Store Connect has multiple active iOS versions: ${activeVersions
         .map((version) => `${version.versionString} (${version.state})`)
         .join(", ")}.`,
     );
   }
+  const releasedRevisions = decodedVersions.flatMap(({ decoded, version }) =>
+    decoded && closedStates.has(version.state) ? [decoded.revision] : [],
+  );
+  const highestReleased = releasedRevisions.length === 0 ? -1 : Math.max(...releasedRevisions);
 
   let revision: number;
   let decision: IosReleasePlan["decision"];
   let selectedVersion: IosRemoteAppStoreVersion | null = null;
 
-  if (activeVersions.length === 1) {
+  if (openVersion) {
+    revision = openVersion.revision;
+    decision = "resume-testflight";
+  } else if (activeVersions.length === 1) {
     selectedVersion = activeVersions[0] ?? null;
-    if (!selectedVersion || !EDITABLE_APP_STORE_VERSION_STATES.has(selectedVersion.state)) {
+    if (
+      !selectedVersion ||
+      (destination === "app-store" && !EDITABLE_APP_STORE_VERSION_STATES.has(selectedVersion.state))
+    ) {
       throw new Error(
         `App Store version ${selectedVersion?.versionString ?? "unknown"} is locked in state ${selectedVersion?.state ?? "UNKNOWN"}.`,
       );
@@ -226,11 +326,24 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
       );
     }
     revision = decoded.revision;
-    decision = "resume-editable";
+    decision = destination === "testflight" ? "resume-testflight" : "resume-editable";
+    if (destination === "testflight") {
+      const conflictingUploads = input.buildUploads.filter((upload) => {
+        const uploaded = decodeIosAppStoreVersion(gatewayVersion, upload.shortVersion);
+        return (
+          uploaded &&
+          !uploaded.legacy &&
+          uploaded.revision > highestReleased &&
+          uploaded.revision !== revision
+        );
+      });
+      if (conflictingUploads.length > 0) {
+        throw new Error(
+          `Multiple unreleased TestFlight revisions exist for gateway ${gatewayVersion}: App Store version ${selectedVersion.versionString} conflicts with uploaded ${[...new Set(conflictingUploads.map((upload) => upload.shortVersion))].join(", ")}. Resolve App Store Connect state before retrying.`,
+        );
+      }
+    }
   } else {
-    const releasedRevisions = decodedVersions.flatMap(({ decoded, version }) =>
-      decoded && RELEASED_APP_STORE_VERSION_STATES.has(version.state) ? [decoded.revision] : [],
-    );
     let hasLegacyUpload = false;
     const uploadedRevisions = input.buildUploads.flatMap((upload) => {
       const decoded = decodeIosAppStoreVersion(gatewayVersion, upload.shortVersion);
@@ -249,7 +362,6 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
       }
       return [decoded.revision];
     });
-    const highestReleased = releasedRevisions.length === 0 ? -1 : Math.max(...releasedRevisions);
     const highestUploaded = uploadedRevisions.length === 0 ? -1 : Math.max(...uploadedRevisions);
     const unreleasedUploadedRevisions = [
       ...new Set(uploadedRevisions.filter((uploaded) => uploaded > highestReleased)),
@@ -261,8 +373,6 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
       );
     }
 
-    // Build-upload history survives processing failures and a manually removed
-    // version record, so retry that public revision until it is distributed.
     if (highestUploaded > highestReleased) {
       revision = highestUploaded;
       decision = "retry-upload";
@@ -287,35 +397,44 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
   }
 
   const appStoreVersion = encodeIosAppStoreVersion(gatewayVersion, revision);
-  const releasedVersions = input.appStoreVersions
-    .filter((version) => RELEASED_APP_STORE_VERSION_STATES.has(version.state))
-    .map((version) => version.versionString)
-    .toSorted(compareAppStoreVersions);
-  const latestReleasedVersion = releasedVersions.at(-1);
-  if (
-    latestReleasedVersion &&
-    compareAppStoreVersions(appStoreVersion, latestReleasedVersion) <= 0
-  ) {
+  const latestReleasedVersion = latest(
+    input.appStoreVersions
+      .filter((version) => RELEASED_APP_STORE_VERSION_STATES.has(version.state))
+      .map((version) => version.versionString),
+  );
+  const floor = destination === "testflight" ? latestClosed : latestReleasedVersion;
+  if (floor && compareAppStoreVersions(appStoreVersion, floor) <= 0) {
     throw new Error(
-      `Planned App Store version ${appStoreVersion} must be greater than latest released version ${latestReleasedVersion}.`,
+      `Planned App Store version ${appStoreVersion} must be greater than latest ${destination === "testflight" ? "closed" : "released"} version ${floor}.`,
     );
   }
   const uploads = relevantBuildUploads(input.buildUploads, appStoreVersion);
-  const buildNumber = nextBuildNumber(input.buildUploads, appStoreVersion);
-  const rootDir = path.resolve(input.rootDir ?? ".");
-  const changelog = readFileSync(path.join(rootDir, "apps/ios/CHANGELOG.md"), "utf8");
-  const hasReleaseNotes = Boolean(extractChangelogSection(changelog, appStoreVersion));
-  const hasUnreleasedNotes = Boolean(extractChangelogSection(changelog, "Unreleased"));
-  const changelogStatus = hasReleaseNotes && !hasUnreleasedNotes ? "ready" : "needs-cut";
+  const buildNumber = Math.max(0, ...uploads.map((upload) => Number(upload.buildNumber))) + 1;
+  const baselines = input.releaseNotesBaselines;
+  const baseline = baselines?.[0];
+  if (
+    baselines?.length !== 1 ||
+    baseline?.audience !== "ios" ||
+    baseline.version !== (latestReleasedVersion ?? null) ||
+    (latestReleasedVersion ? typeof baseline.build !== "string" : baseline.build !== null)
+  ) {
+    throw new Error(
+      "Missing or inconsistent latest public App Store version/build notes baseline.",
+    );
+  }
+  if (baseline.build !== null) {
+    normalizeBuildNumber(baseline.build);
+  }
   const plan: IosReleasePlan = {
     appStoreRevision: revision,
     appStoreVersion,
-    appStoreVersionId: selectedVersion?.id ?? null,
-    appStoreVersionState: selectedVersion?.state ?? null,
+    appStoreVersionId: destination === "app-store" ? (selectedVersion?.id ?? null) : null,
+    appStoreVersionState: destination === "app-store" ? (selectedVersion?.state ?? null) : null,
     buildNumber,
     buildUploads: uploads,
-    changelogStatus,
+    releaseNotesBaselines: baselines,
     decision,
+    destination,
     gatewayVersion,
     sourceClean: input.sourceClean ?? null,
     sourceSha: input.sourceSha?.trim() || null,
@@ -324,15 +443,7 @@ export function resolveIosReleasePlan(input: IosReleasePlanInput): IosReleasePla
   return plan;
 }
 
-type ChangelogSection = {
-  body: string;
-  end: number;
-  heading: string;
-  headingLine: string;
-  start: number;
-};
-
-function changelogSections(content: string): ChangelogSection[] {
+function changelogSections(content: string) {
   const lines = content.split(/\r?\n/u);
   const starts = lines.flatMap((line, index) => (line.startsWith("## ") ? [index] : []));
   return starts.map((start, index) => {
@@ -366,8 +477,6 @@ export function cutIosReleaseChangelog(content: string, appStoreVersion: string)
   }
 
   const targetBody = [unreleased.body, target?.body].filter(Boolean).join("\n\n");
-  // Retry fixes join the same public release notes. Clearing Unreleased makes
-  // the cut idempotent and keeps the committed heading as upload provenance.
   const beforeUnreleased = lines.slice(0, unreleased.start);
   const afterUnreleased = lines.slice(unreleased.end);
   let nextLines = [...beforeUnreleased, "## Unreleased", ""];

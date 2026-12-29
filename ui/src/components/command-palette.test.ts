@@ -1,556 +1,241 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
-import type { SessionsListResult } from "../api/types.ts";
-import type { RouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { subscribeNativeOverlayOcclusion } from "../lib/native-overlay-occlusion.ts";
-import { installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
 import {
+  CONTROL_UI_INTERACTIONS_METHOD,
+  startControlUiInteractionTiming,
+} from "../app/interaction-timing.ts";
+import {
+  compactCronJobFixture,
+  createCronJob,
+  cronJobsListResponse,
+} from "../test-helpers/cron.ts";
+import { matchesFilter as contractMatchesFilter } from "./command-palette-contract.ts";
+import {
+  openPalette,
   createContext,
   createGateway,
   createSessionResult,
   enterQuery,
+  expectPalettePromptMode,
   findPaletteOption,
   mountPalette,
+  mountSearch,
+  searchPalette,
+  registerCommandPaletteTestHooks,
+  settlePalette,
+  paletteInput,
+  setInputValue,
+  pressKey,
+  transcriptResult,
 } from "./command-palette.test-support.ts";
-import "./command-palette.ts";
+import "./command-palette.tsx";
 import {
   CUSTODIAN_PANEL_TOGGLE_EVENT,
   DESKTOP_PANEL_TOGGLE_EVENT,
-  type DesktopPanelToggleDetail,
 } from "./panel-toggle-contract.ts";
 
-type CustodianPanelToggleDetail = { open?: boolean };
-
-describe("CommandPalette lifecycle", () => {
-  let restoreDialogPolyfill: () => void;
-  let scrollIntoViewDescriptor: PropertyDescriptor | undefined;
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    restoreDialogPolyfill = installDialogPolyfill();
-    scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
+const modelGateway = (request: (method: string, params: unknown) => unknown) =>
+  createGateway(true, {
+    methods: ["models.list"],
+    request: (method, params) =>
+      method === "models.list" ? request(method, params) : { results: [], sessions: [] },
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    restoreDialogPolyfill();
-    if (scrollIntoViewDescriptor) {
-      Object.defineProperty(Element.prototype, "scrollIntoView", scrollIntoViewDescriptor);
-    } else {
-      delete (Element.prototype as Partial<Element>).scrollIntoView;
-    }
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+const modelResult = (id: string, name: string) => ({
+  models: [{ provider: "fixture", id, name }],
+});
 
-  it("hides native browser overlays while the palette is open and releases on close or disconnect", async () => {
-    vi.stubGlobal("webkit", {
-      messageHandlers: { openclawBrowser: { postMessage: vi.fn() } },
-    });
-    const { gateway } = createGateway(true);
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => null),
-      ),
-    );
-    const changes = vi.fn();
-    const unsubscribe = subscribeNativeOverlayOcclusion(changes, () => null);
-    try {
-      palette.openPalette();
-      await palette.updateComplete;
-      await palette.querySelector("openclaw-modal-dialog")?.updateComplete;
-      expect(changes.mock.calls).toEqual([[false], [true]]);
+async function mountModels(request: Parameters<typeof modelGateway>[0]) {
+  const harness = modelGateway(request);
+  const context = createContext(harness.gateway);
+  return { ...harness, context, ...(await mountPalette(context)) };
+}
 
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await palette.updateComplete;
-      expect(changes).toHaveBeenLastCalledWith(false);
-      palette.openPalette();
-      await palette.updateComplete;
-      await palette.querySelector("openclaw-modal-dialog")?.updateComplete;
-      expect(changes).toHaveBeenLastCalledWith(true);
-      palette.remove();
-      expect(changes).toHaveBeenLastCalledWith(false);
-    } finally {
-      unsubscribe();
-    }
-  });
-
-  it("closes and clears its query before a retained element reconnects", async () => {
-    const { gateway } = createGateway(true);
-    const list = vi.fn(async () => createSessionResult("agent:main:old", "Old chat"));
-    const { palette, provider } = await mountPalette(createContext(gateway, list));
-    await enterQuery(palette, "old");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-    expect(palette.textContent).toContain("Old chat");
-
-    palette.remove();
-    provider.append(palette);
-    const modal = palette.querySelector("openclaw-modal-dialog");
-    const dialog = modal?.shadowRoot
-      ?.querySelector("wa-dialog")
-      ?.shadowRoot?.querySelector("dialog");
-    expect(dialog?.open).toBe(false);
-    await palette.updateComplete;
-
-    expect(palette.querySelector("dialog")).toBeNull();
-    palette.openPalette();
-    await palette.updateComplete;
-    expect(palette.querySelector<HTMLInputElement>(".cmd-palette__input")?.value).toBe("");
-    expect(palette.textContent).not.toContain("Old chat");
-  });
-
-  it("retries the pending query after the gateway reconnects", async () => {
-    const harness = createGateway(true);
-    const stale = createDeferred<SessionsListResult | null>();
-    const list = vi
-      .fn<ApplicationContext<RouteId>["sessions"]["list"]>()
-      .mockImplementationOnce(() => stale.promise)
-      .mockResolvedValueOnce(createSessionResult("agent:main:retry", "Retry chat"));
-    const { palette } = await mountPalette(createContext(harness.gateway, list));
-    await enterQuery(palette, "retry");
-    await vi.advanceTimersByTimeAsync(50);
-    expect(list).toHaveBeenCalledOnce();
-
-    harness.setConnected(false);
-    stale.resolve(createSessionResult("agent:main:stale", "Stale chat"));
-    await Promise.resolve();
-    expect(palette.textContent).not.toContain("Stale chat");
-
-    harness.setConnected(true);
-    await palette.updateComplete;
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-
-    expect(list).toHaveBeenCalledTimes(2);
-    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "retry" }));
-    expect(palette.textContent).toContain("Retry chat");
-  });
-
-  it("drops an old provider response and searches the replacement context", async () => {
-    const initial = createGateway(true);
-    const replacement = createGateway(true);
-    const stale = createDeferred<SessionsListResult | null>();
-    const initialList = vi.fn(() => stale.promise);
-    const replacementList = vi.fn(async () =>
-      createSessionResult("agent:main:fresh", "Fresh chat"),
-    );
-    const { palette, provider } = await mountPalette(createContext(initial.gateway, initialList));
-    await enterQuery(palette, "chat");
-    await vi.advanceTimersByTimeAsync(50);
-    expect(initialList).toHaveBeenCalledOnce();
-
-    stale.resolve(createSessionResult("agent:main:stale", "Stale chat"));
-    provider.setContext(createContext(replacement.gateway, replacementList));
-    await palette.updateComplete;
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-
-    expect(replacementList).toHaveBeenCalledOnce();
-    expect(palette.textContent).toContain("Fresh chat");
-    expect(palette.textContent).not.toContain("Stale chat");
-  });
-
-  it.each([false, true])(
-    "keeps transcript snippets with a server metadata match: %s",
-    async (serverMatch) => {
-      const metadata = createSessionResult("agent:main:metadata", "needle");
-      const contextOnly = createSessionResult("agent:main:context", "Unrelated title");
-      const roster = {
-        ...metadata,
-        count: 2,
-        totalCount: 2,
-        sessions: [...metadata.sessions, ...contextOnly.sessions],
-      } as SessionsListResult;
-      const list = vi.fn<ApplicationContext<RouteId>["sessions"]["list"]>(async (options) =>
-        options?.search && !serverMatch ? metadata : roster,
-      );
-      const searchResult: SessionsSearchResult = {
-        results: [
-          {
-            sessionKey: "agent:main:context",
-            sessionId: "context",
-            messageId: "message-context",
-            role: "assistant",
-            timestamp: 42,
-            snippet: "The needle appears only in the conversation body.",
-            score: 10,
-          },
-        ],
-      };
-      const request = vi.fn(async (method: string) =>
-        method === "models.list" ? { models: [] } : searchResult,
-      );
-      const { gateway } = createGateway(true, {
-        methods: ["sessions.search"],
-        request,
-      });
-      const { palette } = await mountPalette(createContext(gateway, list));
-
-      await enterQuery(palette, "needle");
-      await vi.advanceTimersByTimeAsync(50);
-      await vi.waitFor(() =>
-        expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(
-          1,
-        ),
-      );
-      await palette.updateComplete;
-
-      expect(request).toHaveBeenCalledWith("sessions.search", {
-        agentId: "main",
-        sessionKeys: ["agent:main:metadata", "agent:main:context"],
-        query: "needle",
-        limit: 25,
-      });
-      const chatItems = [...palette.querySelectorAll<HTMLElement>(".cmd-palette__item")];
-      expect(chatItems).toHaveLength(2);
-      expect(chatItems[0]?.textContent).toContain("needle");
-      expect(chatItems[1]?.textContent).toContain("Unrelated title");
-      expect(chatItems[1]?.textContent).toContain("needle appears only in the conversation body");
-      expect(palette.querySelectorAll(".cmd-palette__input")).toHaveLength(1);
-    },
-  );
-
-  it.each(["main", "reviewer"])(
-    "searches a bare default session key in selected agent %s",
-    async (agentId) => {
-      const roster = createSessionResult("main", "Default chat");
-      const list = vi.fn<ApplicationContext<RouteId>["sessions"]["list"]>(async (options) =>
-        options?.search ? { ...roster, count: 0, sessions: [] } : roster,
-      );
-      const request = vi.fn(async (method: string) =>
-        method === "models.list"
-          ? { models: [] }
-          : {
-              results: [
-                {
-                  sessionKey: "main",
-                  sessionId: "default",
-                  messageId: "message-default",
-                  role: "assistant" as const,
-                  timestamp: 42,
-                  snippet: "The needle is in the default chat body.",
-                  score: 10,
-                },
-              ],
-            },
-      );
-      const { gateway } = createGateway(true, {
-        methods: ["sessions.search"],
-        request,
-      });
-      const context = createContext(gateway, list);
-      context.agentSelection.set(agentId);
-      const { palette } = await mountPalette(context);
-
-      await enterQuery(palette, "needle");
-      await vi.advanceTimersByTimeAsync(50);
-      await vi.waitFor(() =>
-        expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(
-          1,
-        ),
-      );
-      await palette.updateComplete;
-
-      expect(request).toHaveBeenCalledWith("sessions.search", {
-        agentId,
-        sessionKeys: ["main"],
-        query: "needle",
-        limit: 25,
-      });
-      expect(palette.textContent).toContain("Default chat");
-      expect(palette.textContent).toContain("needle is in the default chat body");
-    },
-  );
-
-  it("keeps metadata matches selectable when transcript search fails", async () => {
-    const metadata = createSessionResult("agent:main:metadata", "Needle planning");
-    const list = vi.fn<ApplicationContext<RouteId>["sessions"]["list"]>(async () => metadata);
-    const request = vi.fn(async (method: string) => {
-      if (method === "models.list") {
-        return { models: [] };
-      }
-      throw new Error("transcript index unavailable");
-    });
-    const { gateway } = createGateway(true, {
-      methods: ["sessions.search"],
-      request,
-    });
-    const { palette } = await mountPalette(createContext(gateway, list));
-
-    await enterQuery(palette, "needle");
-    await vi.advanceTimersByTimeAsync(50);
-    await vi.waitFor(() =>
-      expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(1),
-    );
-    await palette.updateComplete;
-
-    const metadataItem = findPaletteOption(palette, "Needle planning");
-    expect(metadataItem?.textContent).toContain("Needle planning");
-    metadataItem?.click();
-    expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:metadata");
-    expect(palette.textContent).toContain(
-      "Transcript search unavailable — showing chat titles and metadata",
-    );
-    expect(palette.textContent).not.toContain("Chat search failed");
-  });
-
-  it.each([
-    {
-      state: "indexing",
-      response: { indexing: true },
-      notice: "Transcript matches may be incomplete — indexing or search limits apply",
-    },
-    {
-      state: "truncated",
-      response: { truncated: true },
-      notice: "Transcript matches may be incomplete — indexing or search limits apply",
-    },
-    {
-      state: "archived",
-      response: { archivedTranscriptsExcluded: 3 },
-      notice: "3 archived transcripts excluded; open a session to restore its searchable history.",
-    },
-  ])(
-    "shows a partial-search notice when transcript results are $state",
-    async ({ response, notice }) => {
-      const metadata = createSessionResult("agent:main:metadata", "Needle planning");
-      const contextOnly = createSessionResult("agent:main:context", "Unrelated title");
-      const roster = {
-        ...metadata,
-        count: 2,
-        totalCount: 2,
-        sessions: [...metadata.sessions, ...contextOnly.sessions],
-      } as SessionsListResult;
-      const list = vi.fn<ApplicationContext<RouteId>["sessions"]["list"]>(async (options) =>
-        options?.search ? metadata : roster,
-      );
-      const request = vi.fn(async (method: string) =>
-        method === "models.list"
-          ? { models: [] }
-          : {
-              results: [
-                {
-                  sessionKey: "agent:main:context",
-                  sessionId: "context",
-                  messageId: "message-context",
-                  role: "assistant" as const,
-                  timestamp: 42,
-                  snippet: "The needle also appears in this transcript.",
-                  score: 10,
-                },
-              ],
-              ...response,
-            },
-      );
-      const { gateway } = createGateway(true, {
-        methods: ["sessions.search"],
-        request,
-      });
-      const { palette } = await mountPalette(createContext(gateway, list));
-
-      await enterQuery(palette, "needle");
-      await vi.advanceTimersByTimeAsync(50);
-      await vi.waitFor(() =>
-        expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(
-          1,
-        ),
-      );
-      await palette.updateComplete;
-
-      expect(palette.textContent).toContain(notice);
-      expect(palette.textContent).toContain("Needle planning");
-      expect(palette.textContent).toContain("Unrelated title");
-      expect(palette.textContent).toContain("needle also appears in this transcript");
-    },
-  );
-
-  it("lazily searches automation names and descriptions once per connection", async () => {
-    const request = vi.fn(async (method: string) => {
-      if (method === "models.list") {
-        return { models: [] };
-      }
-      if (method === "cron.list") {
-        return {
-          jobs: [
-            {
-              id: "nightly-invoices",
-              name: "Nightly invoices",
-              description: "Reconciles customer billing",
-            },
-          ],
-        };
-      }
+function catalogRequest(catalogs: Record<string, unknown>) {
+  return vi.fn(async (method: string) => {
+    if (!Object.hasOwn(catalogs, method)) {
       throw new Error(`Unexpected method: ${method}`);
-    });
-    const { gateway } = createGateway(true, {
-      methods: ["cron.list"],
-      request,
+    }
+    return catalogs[method];
+  });
+}
+
+function automationPage(id: string, name: string) {
+  return {
+    ...cronJobsListResponse(),
+    jobs: [compactCronJobFixture(createCronJob(id, name))],
+    total: 1,
+  };
+}
+
+function expectActive(palette: Parameters<typeof paletteInput>[0], row: Element | null) {
+  expect(palette.querySelector('[role="option"][aria-selected="true"]')).toBe(row);
+  expect(
+    document.getElementById(paletteInput(palette).getAttribute("aria-activedescendant")!),
+  ).toBe(row);
+}
+
+function agentContext(
+  context: ApplicationContext,
+  agents: { id: string; name: string; model?: { primary: string } }[],
+  defaultId = "main",
+) {
+  return {
+    ...context,
+    agents: {
+      ...context.agents,
+      ensureList: async () => ({
+        defaultId,
+        mainKey: "main",
+        scope: "per-sender" as const,
+        agents,
+      }),
+    },
+  };
+}
+
+describe("CommandPalette search", () => {
+  registerCommandPaletteTestHooks();
+
+  it("lazily searches compact automation names once per connection", async () => {
+    const request = catalogRequest({
+      "models.list": { models: [] },
+      "cron.list": automationPage("nightly/invoices & receipts", "Nightly invoices"),
     });
     const empty = { ...createSessionResult("agent:main:none", "None"), sessions: [] };
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => empty),
-      ),
+    const { palette, emit, setConnected } = await mountSearch(
+      { methods: ["cron.list"], request },
+      vi.fn(async () => empty),
     );
 
-    await enterQuery(palette, "reconciles");
-    await vi.advanceTimersByTimeAsync(50);
+    await searchPalette(palette, "nightly");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     const item = findPaletteOption(palette, "Nightly invoices");
+    const search = "?job=nightly%2Finvoices%20%26%20receipts";
+    expect(item?.getAttribute("href")).toBe(`/automations${search}`);
     item?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("cron");
+    expect(palette.onNavigate).toHaveBeenCalledWith("cron", { search });
 
-    await enterQuery(palette, "invoices");
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await searchPalette(palette, "invoices");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(1);
+
+    emit("cron.inventory.changed");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(2);
+    setConnected(false);
+    await palette.updateComplete;
+    expect(findPaletteOption(palette, "Nightly invoices")).toBeDefined();
+    expect(paletteInput(palette).value).toBe("invoices");
+    setConnected(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(3);
   });
 
-  it.each([false, true])(
-    "shows an internal catalog failure and empty recovery (retained rows: %s)",
-    async (hasRows) => {
-      const request = vi
-        .fn()
-        .mockResolvedValueOnce({
-          models: [{ provider: "fixture", id: "obsolete", name: "Needle obsolete" }],
-        })
-        .mockResolvedValueOnce({
-          models: hasRows ? [{ provider: "fixture", id: "current", name: "Needle current" }] : [],
-          refreshFailed: true,
-        })
-        .mockResolvedValueOnce({ models: [] });
-      const harness = createGateway(true, { methods: ["models.list"], request });
-      const { palette } = await mountPalette(createContext(harness.gateway, async () => null));
-      await enterQuery(palette, "needle");
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      expect(findPaletteOption(palette, "Needle obsolete")).toBeDefined();
+  it("shows model results while another catalog is still pending", async () => {
+    const automations = createDeferred<ReturnType<typeof automationPage>>();
+    const { palette } = await mountSearch({
+      methods: ["cron.list", "models.list"],
+      request: catalogRequest({
+        "cron.list": automations.promise,
+        "models.list": modelResult("needle", "Cafe\u0301 model"),
+      }),
+    });
 
-      harness.emit("chat.metadata.changed");
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      expect(findPaletteOption(palette, "Needle obsolete")).toBeUndefined();
-      expect(palette.querySelectorAll('[role="option"]')).toHaveLength(hasRows ? 1 : 0);
-      expect(palette.querySelector('[role="status"]')?.textContent).toContain(
-        hasRows
-          ? "Some models could not be refreshed. Open Models to try again."
-          : "Models unavailable",
-      );
+    await searchPalette(palette, "CAFÉ");
+    await vi.waitFor(() => expect(findPaletteOption(palette, "Cafe\u0301 model")).toBeDefined());
+    expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+    expect(palette.textContent).not.toContain("Searching commands");
+    findPaletteOption(palette, "Cafe\u0301 model")?.click();
+    expect(palette.onNavigate).toHaveBeenCalledWith("model-providers");
 
-      harness.emit("chat.metadata.changed");
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      expect(findPaletteOption(palette, "Needle current")).toBeUndefined();
-      expect(palette.querySelector('[role="status"]')).toBeNull();
-    },
-  );
+    await searchPalette(palette, "CAFÉ");
+    automations.resolve(automationPage("needle-job", "Café automation"));
+    await vi.waitFor(() => expect(findPaletteOption(palette, "Café automation")).toBeDefined());
+    expect(findPaletteOption(palette, "Cafe\u0301 model")).toBeDefined();
+    expect(palette.textContent).not.toContain("Searching commands");
+  });
 
-  it("shows a failed acquisition without appending old rows to the successful response", async () => {
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce({
-        models: [
-          { provider: "ollama", id: "retained", name: "Needle retained" },
-          { provider: "ollama", id: "obsolete", name: "Needle obsolete" },
-        ],
-      })
-      .mockResolvedValueOnce({
-        models: [{ provider: "ollama", id: "retained", name: "Needle retained" }],
-        refreshFailed: true,
-        providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
-      })
-      .mockResolvedValueOnce({
-        models: [],
-        providerOutcomes: [{ provider: "ollama", status: "ready" }],
-      });
-    const harness = createGateway(true, { methods: ["models.list"], request });
-    const { palette } = await mountPalette(createContext(harness.gateway, async () => null));
-    await enterQuery(palette, "needle");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-    expect(findPaletteOption(palette, "Needle obsolete")).toBeDefined();
+  it("keeps a pending model search when typing refreshes an expired command catalog", async () => {
+    const pending = createDeferred<ReturnType<typeof modelResult>>();
+    const request = vi.fn().mockReturnValue(pending.promise);
+    const { palette } = await mountModels(request);
+    await searchPalette(palette, "needle");
+    expect(request).toHaveBeenCalledOnce();
 
-    harness.emit("chat.metadata.changed");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-    expect(findPaletteOption(palette, "Needle obsolete")).toBeUndefined();
-    expect(palette.querySelectorAll('[role="option"]')).toHaveLength(1);
-    expect(palette.querySelector('[role="status"]')?.textContent).toContain(
-      "Some models could not be refreshed. Open Models to try again.",
+    vi.setSystemTime(Date.now() + 30_001);
+    setInputValue(paletteInput(palette), "needle model");
+    await settlePalette(palette);
+    expect.soft(request).toHaveBeenCalledOnce();
+
+    pending.resolve(modelResult("needle", "Needle model"));
+    await settlePalette(palette);
+    expect(findPaletteOption(palette, "Needle model")).toBeDefined();
+  });
+
+  it("excludes agent primary models when selection is restricted", async () => {
+    const { gateway } = modelGateway(() => ({
+      models: [],
+      modelSelectionPolicy: { restricted: true },
+    }));
+    const context = createContext(gateway);
+    const { palette } = await mountPalette(
+      agentContext(context, [
+        { id: "reviewer", name: "Reviewer", model: { primary: "fixture/hidden" } },
+      ]),
     );
-
-    harness.emit("chat.metadata.changed");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-    expect(findPaletteOption(palette, "Needle retained")).toBeUndefined();
-    expect(palette.querySelector('[role="status"]')).toBeNull();
+    await searchPalette(palette, "fixture/hidden");
+    expect(findPaletteOption(palette, "Reviewer")).toBeUndefined();
   });
-
-  it("retains model results during a failed publication read and retries on input", async () => {
+  it("clears choices after a failed model-selection change and retries on input", async () => {
     const request = vi
       .fn()
-      .mockResolvedValueOnce({ models: [{ provider: "fixture", id: "old", name: "Needle old" }] })
+      .mockResolvedValueOnce(modelResult("old", "Needle old"))
       .mockRejectedValueOnce(new Error("catalog unavailable"))
-      .mockResolvedValueOnce({ models: [{ provider: "fixture", id: "new", name: "Needle new" }] });
-    const harness = createGateway(true, { methods: ["models.list"], request });
-    const { palette } = await mountPalette(createContext(harness.gateway, async () => null));
-    await enterQuery(palette, "needle");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
+      .mockResolvedValueOnce(modelResult("new", "Needle new"));
+    const { palette, query, emit } = await mountModels(request);
+    await searchPalette(palette, "needle");
     expect(findPaletteOption(palette, "Needle old")).toBeDefined();
 
-    harness.emit("chat.metadata.changed");
-    await vi.advanceTimersByTimeAsync(50);
+    emit("chat.metadata.changed", { modelSelectionChanged: true });
     await palette.updateComplete;
-    expect(palette.querySelector('[role="status"]')?.textContent).toContain(
-      "Model search unavailable",
+    expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
+    await settlePalette(palette);
+    expect(query('.cmd-palette__search [role="status"]')?.textContent).toContain(
+      "OpenClaw couldn’t load the model list. Edit your search to try again.",
     );
-    expect(findPaletteOption(palette, "Needle old")).toBeDefined();
+    expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
 
-    await enterQuery(palette, "needle");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
+    await searchPalette(palette, "needle");
     expect(findPaletteOption(palette, "Needle new")).toBeDefined();
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
-    expect(palette.querySelector('[role="status"]')).toBeNull();
+    expect(query(".cmd-palette__source-error")).toBeNull();
   });
-
   it.each(["agent", "source", "connection", "detach", "publication", "closed"])(
     "fences retained and pending catalog rows on %s replacement",
     async (replacement) => {
-      const stale = createDeferred<{ models: { provider: string; id: string; name: string }[] }>();
+      const stale = createDeferred<ReturnType<typeof modelResult>>();
       const request = vi
         .fn()
-        .mockResolvedValueOnce({ models: [{ provider: "fixture", id: "old", name: "Needle old" }] })
+        .mockResolvedValueOnce(modelResult("old", "Needle old"))
         .mockReturnValueOnce(stale.promise)
-        .mockResolvedValue({ models: [{ provider: "fixture", id: "new", name: "Needle new" }] });
-      const harness = createGateway(true, { methods: ["models.list"], request });
-      const context = createContext(harness.gateway, async () => null);
-      const { palette, provider } = await mountPalette(context);
-      await enterQuery(palette, "needle");
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
+        .mockResolvedValue(modelResult("new", "Needle new"));
+      const harness = await mountModels(request);
+      const { context, palette, provider, query } = harness;
+      await searchPalette(palette, "needle");
       expect(findPaletteOption(palette, "Needle old")).toBeDefined();
-      harness.emit("config.changed");
-      await vi.advanceTimersByTimeAsync(50);
+      harness.emit("chat.metadata.changed", { modelCatalogChanged: true });
+      await vi.advanceTimersByTimeAsync(200);
       if (replacement === "agent") {
         context.agentSelection.set("reviewer");
       } else if (replacement === "source") {
-        const next = createGateway(true, { methods: ["models.list"], request });
-        provider.setContext(createContext(next.gateway, async () => null));
+        const next = modelGateway(request);
+        provider.setContext(createContext(next.gateway));
       } else if (replacement === "connection") {
         harness.setConnected(false);
       } else if (replacement === "detach") {
@@ -563,22 +248,32 @@ describe("CommandPalette lifecycle", () => {
         harness.emit("chat.metadata.changed");
       }
       await palette.updateComplete;
-      if (replacement !== "publication") {
+      if (replacement === "connection") {
+        expect(findPaletteOption(palette, "Needle old")).toBeDefined();
+        expect(palette.textContent).toContain(
+          "Session search is unavailable without a Gateway connection.",
+        );
+      } else if (replacement !== "publication") {
         expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
       }
       if (replacement === "connection") {
         harness.setConnected(true);
+      } else if (replacement === "source") {
+        expect(palette.isOpen).toBe(false);
+        await openPalette(palette);
+        expect(query<HTMLTextAreaElement>(".cmd-palette__input")?.value).toBe("");
+        await enterQuery(palette, "needle");
       } else if (replacement === "detach") {
         provider.append(palette);
         await enterQuery(palette, "needle");
       } else if (replacement === "closed") {
         await enterQuery(palette, "needle");
       }
-      await vi.advanceTimersByTimeAsync(50);
-      stale.resolve({ models: [{ provider: "fixture", id: "stale", name: "Needle stale" }] });
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(200);
+      stale.resolve(modelResult("stale", "Needle stale"));
+      await settlePalette(palette);
       expect(findPaletteOption(palette, "Needle new")).toBeDefined();
+      expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
       expect(findPaletteOption(palette, "Needle stale")).toBeUndefined();
       if (replacement === "agent") {
         expect(request).toHaveBeenLastCalledWith("models.list", {
@@ -589,149 +284,228 @@ describe("CommandPalette lifecycle", () => {
     },
   );
 
-  it("waits for two characters before searching sessions", async () => {
-    const { gateway } = createGateway(true, { methods: ["sessions.search"] });
-    const list = vi.fn(async () => createSessionResult("agent:main:test", "Test"));
-    const { palette } = await mountPalette(createContext(gateway, list));
+  it.each([false, true])(
+    "moves a long query to Compose until Search is chosen (IME: %s)",
+    async (ime) => {
+      const list = vi.fn(async () => null);
+      const { palette } = await mountSearch({ methods: ["sessions.search"] }, list);
+      const query =
+        "Search for this full sentence without starting a background session.\nKeep searching.";
+      await openPalette(palette);
+      const input = paletteInput(palette);
+      if (ime) {
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      }
+      setInputValue(input, query);
+      if (ime) {
+        await palette.updateComplete;
+        expect(input.getAttribute("aria-controls")).toBe("cmd-palette-listbox");
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      }
+      await settlePalette(palette);
+      expectPalettePromptMode(palette);
+      expect(list).not.toHaveBeenCalled();
 
-    await enterQuery(palette, "n");
-    await vi.advanceTimersByTimeAsync(50);
+      pressKey(input, "Tab", { cancelable: true });
+      setInputValue(input, query + " Still searching.");
+      await settlePalette(palette);
+      expect(input.getAttribute("aria-controls")).toBe("cmd-palette-listbox");
+      expect(list).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ search: query + " Still searching." }),
+      );
+      expect(palette.querySelector(".cmd-palette__create")).toBeNull();
+    },
+  );
+  it("waits for two characters before searching sessions", async () => {
+    const list = vi.fn(async () => createSessionResult("agent:main:test", "Test"));
+    const { palette, query } = await mountSearch({ methods: ["sessions.search"] }, list);
+
+    await searchPalette(palette, "n");
 
     expect(list).not.toHaveBeenCalled();
+    expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
+    expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-label")).toBe(
+      query("textarea")?.getAttribute("aria-label"),
+    );
+    expect(palette.textContent).not.toContain("Searching sessions");
   });
 
-  it.each(["click", "keyboard"])(
-    "opens the selected catalog agent's encoded route by %s",
-    async (method) => {
-      const { gateway } = createGateway(true);
-      const context = createContext(
-        gateway,
-        vi.fn(async () => null),
-      );
-      const { palette } = await mountPalette({
-        ...context,
-        basePath: "/openclaw",
-        agents: {
-          ...context.agents,
-          ensureList: async () => ({
-            defaultId: "main",
-            mainKey: "main",
-            scope: "per-sender",
-            agents: [{ id: "reviewer.team", name: "Reviewer" }],
-          }),
-        },
+  it.each([
+    ["Reviewer", "agents", "/settings/agents/reviewer%2Eteam", "", true, ""],
+    ["Workboard", "plugin-settings", "/settings/plugins/w%2Eb", "w.b", true, ""],
+    ["Workboard", "plugins", "/plugins/ch_d29ya2JvYXJk", "workboard", false, "ch_d29ya2JvYXJk"],
+  ])(
+    "opens the selected %s destination by keyboard",
+    async (label, route, pathname, pluginId, installed, catalogId) => {
+      const plugin = {
+        id: pluginId,
+        name: "Workboard",
+        installed,
+        catalogId: catalogId || undefined,
+      };
+      const { gateway } = createGateway(true, {
+        methods: ["plugins.list"],
+        request: catalogRequest({
+          "plugins.list": {
+            plugins: pluginId ? [plugin] : [],
+          },
+        }),
       });
-      await enterQuery(palette, "Reviewer");
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      const item = palette.querySelector<HTMLElement>('[role="option"]');
-      expect(item?.textContent).toContain("Reviewer");
-      if (method === "click") {
-        item?.click();
-      } else {
-        palette
-          .querySelector("input")
-          ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      }
-      expect(palette.onNavigate).toHaveBeenCalledWith("agents", {
-        pathname: "/openclaw/settings/agents/reviewer%2Eteam",
+      const context = createContext(gateway, async () => null);
+      const { palette, query } = await mountPalette({
+        ...agentContext(context, [{ id: "reviewer.team", name: "Reviewer" }]),
+        basePath: "/openclaw",
+      });
+      await searchPalette(palette, label);
+      const item = query<HTMLElement>('[role="option"]');
+      expect(item?.textContent).toContain(label);
+      pressKey(paletteInput(palette), "Enter");
+      expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith(route, {
+        pathname: `/openclaw${pathname}`,
       });
       expect(palette.isOpen).toBe(false);
     },
   );
 
-  it("moves the keyboard selection through catalog groups in visible order", async () => {
-    const { gateway } = createGateway(true, {
-      methods: ["cron.list"],
-      request: vi.fn(async () => ({
-        jobs: [{ id: "bravo", name: "Needle Bravo" }],
-      })) as GatewayBrowserClient["request"],
+  it("links and navigates to the installed skill in the agent whose catalog was searched", async () => {
+    const request = catalogRequest({
+      "skills.status": { skills: [{ skillKey: "field.notes", name: "Field Notes" }] },
     });
-    const context = createContext(
-      gateway,
-      vi.fn(async () => null),
+    const { gateway } = createGateway(true, { methods: ["skills.status"], request });
+    const context = createContext(gateway);
+    context.agentSelection.set("research");
+    const { palette } = await mountPalette({ ...context, basePath: "/operator" });
+
+    await searchPalette(palette, "Field Notes");
+    const item = findPaletteOption(palette, "Field Notes");
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "research" });
+    expect(item?.getAttribute("href")).toBe(
+      "/operator/skills/installed/field%2Enotes?agent=research",
     );
-    const { palette } = await mountPalette({
-      ...context,
-      agents: {
-        ...context.agents,
-        ensureList: async () => ({
-          defaultId: "alpha",
-          mainKey: "main",
-          scope: "per-sender",
-          agents: [
-            { id: "alpha", name: "Needle Alpha" },
-            { id: "charlie", name: "Needle Charlie" },
-          ],
-        }),
-      },
+    pressKey(paletteInput(palette), "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("skills", {
+      pathname: "/operator/skills/installed/field%2Enotes",
+      search: "?agent=research",
     });
-    await enterQuery(palette, "Needle");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
-    const items = [...palette.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(items.map((item) => item.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "Needle Alpha alpha",
-      "Needle Charlie charlie",
-      "Needle Bravo",
-    ]);
-    for (const expectedIndex of [1, 2, 0]) {
-      palette
-        .querySelector("input")
-        ?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-      await palette.updateComplete;
-      expect(palette.querySelector('[aria-selected="true"]')).toBe(items[expectedIndex]);
-    }
   });
 
-  it.each(["retain", "navigate"])(
-    "keeps selection actionable when a chosen session disappears and returns (%s)",
-    async (interaction) => {
-      const { gateway, setConnected } = createGateway(true);
-      const { palette } = await mountPalette(
-        createContext(
-          gateway,
-          vi.fn(async () => ({
-            ...createSessionResult("agent:main:qa-0", "Agent QA 0"),
-            count: 10,
-            sessions: Array.from(
-              { length: 10 },
-              (_, index) =>
-                createSessionResult(`agent:main:qa-${index}`, `Agent QA ${index}`).sessions[0]!,
-            ),
-          })),
-        ),
+  it("scrolls the current session result across search groups and stops after closing", async () => {
+    const listed = createSessionResult("agent:main:scroll-target", "Needle topic");
+    const transcript = transcriptResult(listed, "The payload appears in this conversation.");
+    const { palette, query, queryAll } = await mountSearch(
+      {
+        methods: ["sessions.search"],
+        request: async (method) => (method === "sessions.search" ? transcript : { models: [] }),
+      },
+      vi.fn(async () => listed),
+    );
+    for (const search of ["needle", "payload", "needle"]) {
+      await searchPalette(palette, search);
+      expect(queryAll('[role="option"]')).toHaveLength(1);
+      expect(query(".cmd-palette__group-label")?.textContent?.includes("In messages")).toBe(
+        search === "payload",
       );
-      await enterQuery(palette, "agent");
-      await vi.advanceTimersByTimeAsync(50);
+      const row = query<HTMLElement>('[role="option"]')!;
+      const scroll = vi.fn();
+      Object.defineProperty(row, "scrollIntoView", { configurable: true, value: scroll });
+      pressKey(paletteInput(palette), "ArrowDown");
       await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+    }
+    const row = query<HTMLElement>('[role="option"]')!;
+    const scroll = vi.fn();
+    Object.defineProperty(row, "scrollIntoView", { configurable: true, value: scroll });
+    pressKey(paletteInput(palette), "ArrowDown");
+    pressKey(paletteInput(palette), "Escape");
+    await palette.updateComplete;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(palette.isOpen).toBe(false);
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it.each(["before refresh", "after refresh", "after removal"])(
+    "opens the current session choice after a trailing space (%s)",
+    async (when) => {
+      const bay = createSessionResult("agent:main:bay", "Zefiro Bay");
+      const hill = createSessionResult("agent:main:hill", "Zefira Hill");
+      const both = { ...bay, count: 2, sessions: [...bay.sessions, ...hill.sessions] };
+      const removed = when === "after removal";
+      const list = vi
+        .fn<ApplicationContext["sessions"]["list"]>()
+        .mockResolvedValueOnce(both)
+        .mockResolvedValue(removed ? bay : both);
+      const { palette } = await mountSearch({}, list);
+      await searchPalette(palette, "zefi");
+      const input = paletteInput(palette);
+      pressKey(input, "ArrowDown");
+      await palette.updateComplete;
+      expectActive(palette, findPaletteOption(palette, "Zefira Hill")!);
+
+      setInputValue(input, "zefi ");
+      if (when !== "before refresh") {
+        await settlePalette(palette);
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+      pressKey(input, "Enter");
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(
+        removed ? "agent:main:bay" : "agent:main:hill",
+      );
+    },
+  );
+
+  it.each(["retain", "navigate"])(
+    "keeps selection actionable across disappearing rows and surrogate-containing keys (%s)",
+    async (interaction) => {
+      const sessions = [0, 9].map(
+        (id) =>
+          createSessionResult(
+            id ? `agent:main:qa-${id}` : "agent:main:topic:\ud800",
+            `Agent QA ${id}`,
+          ).sessions[0]!,
+      );
+      const roster = {
+        ...createSessionResult("agent:main:qa-0", "Agent QA 0"),
+        count: sessions.length,
+        sessions,
+      };
+      const list = vi.fn<ApplicationContext["sessions"]["list"]>().mockResolvedValue(roster);
+      const { palette, query, setConnected } = await mountSearch({}, list);
+      await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
       const sessionText = session.textContent;
-      session.dispatchEvent(new MouseEvent("mouseenter"));
+      session.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse" }));
       await palette.updateComplete;
 
       setConnected(false);
       await palette.updateComplete;
+      expect(findPaletteOption(palette, "Agent QA 9")).toBe(session);
+      const input = paletteInput(palette);
+      expectActive(palette, session);
+      list.mockResolvedValue({ ...roster, sessions: [], count: 0 });
+      setConnected(true);
+      await settlePalette(palette);
+      expect(list).toHaveBeenCalledTimes(3);
       expect(findPaletteOption(palette, "Agent QA 9")).toBeUndefined();
-      const first = palette.querySelector('[role="option"]');
-      expect(palette.querySelector('[aria-selected="true"]')).toBe(first);
-      const input = palette.querySelector("input")!;
-      expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toBe(first);
+      const first = query('[role="option"]');
+      expectActive(palette, first);
       if (interaction === "navigate") {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        pressKey(input, "ArrowDown");
         await palette.updateComplete;
       }
-      const offlineSelection = palette.querySelector('[aria-selected="true"]')?.textContent;
+      const fallbackSelection = query('[role="option"][aria-selected="true"]')?.textContent;
 
+      setConnected(false);
+      list.mockResolvedValue(roster);
       setConnected(true);
       await palette.updateComplete;
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      const active = palette.querySelector('[aria-selected="true"]');
+      await settlePalette(palette);
+      expect(list).toHaveBeenCalledTimes(4);
+      const active = query('[role="option"][aria-selected="true"]');
       expect(active?.textContent).toEqual(
-        interaction === "retain" ? sessionText : offlineSelection,
+        interaction === "retain" ? sessionText : fallbackSelection,
       );
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      pressKey(input, "Enter");
       expect(palette.isOpen).toBe(false);
       if (interaction === "retain") {
         expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:qa-9");
@@ -742,325 +516,613 @@ describe("CommandPalette lifecycle", () => {
     },
   );
 
-  it.each(["removed", "retained"])(
-    "resolves the selected catalog item after a shrinking refresh (%s)",
-    async (selection) => {
-      const { gateway } = createGateway(true);
-      const context = createContext(
-        gateway,
-        vi.fn(async () => null),
-      );
-      const roster = {
-        defaultId: "a",
-        mainKey: "main",
-        scope: "per-sender" as const,
-        agents: [
-          { id: "a", name: "Review Alpha" },
-          { id: "b", name: "Review Bravo" },
-          { id: "c", name: "Review Charlie" },
-        ],
-      };
-      const refresh = createDeferred<typeof roster>();
-      const ensureList = vi.fn().mockResolvedValueOnce(roster).mockReturnValueOnce(refresh.promise);
-      const { palette } = await mountPalette({
-        ...context,
-        agents: { ...context.agents, ensureList },
-      });
-      await enterQuery(palette, "review");
-      await vi.advanceTimersByTimeAsync(50);
+  it("resolves the retained catalog selection after a shrinking refresh", async () => {
+    const { gateway } = createGateway(true);
+    const context = createContext(gateway);
+    const roster = {
+      defaultId: "a",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [
+        { id: "a", name: "Review Alpha" },
+        { id: "b", name: "Review Bravo" },
+        { id: "c", name: "Review Charlie" },
+      ],
+    };
+    const refresh = createDeferred<typeof roster>();
+    const ensureList = vi.fn().mockResolvedValueOnce(roster).mockReturnValueOnce(refresh.promise);
+    const { palette, query, queryAll } = await mountPalette({
+      ...context,
+      agents: { ...context.agents, ensureList },
+    });
+    await searchPalette(palette, "review");
+    vi.setSystemTime(Date.now() + 30_001);
+    const input = paletteInput(palette);
+    setInputValue(input, "review ");
+    await settlePalette(palette);
+    for (let i = 0; i < 2; i++) {
+      pressKey(input, "ArrowDown");
       await palette.updateComplete;
-      vi.setSystemTime(Date.now() + 30_001);
-      const input = palette.querySelector("input")!;
-      input.value = "review ";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      for (let i = 0; i < 2; i++) {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-        await palette.updateComplete;
-      }
-      expect(palette.querySelector('[aria-selected="true"]')?.textContent).toContain(
-        "Review Charlie",
-      );
-      refresh.resolve({
-        ...roster,
-        agents: selection === "removed" ? roster.agents.slice(0, 1) : roster.agents.slice(2),
-      });
-      await vi.waitFor(() => expect(palette.querySelectorAll('[role="option"]')).toHaveLength(1));
-      await palette.updateComplete;
-      const remaining = palette.querySelector('[role="option"]');
-      expect(palette.querySelector('[aria-selected="true"]')).toBe(remaining);
-      expect(document.getElementById(input.getAttribute("aria-activedescendant")!)).toBe(remaining);
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      expect(palette.onNavigate).toHaveBeenCalledWith("agents", {
-        pathname: `/settings/agents/${selection === "removed" ? "a" : "c"}`,
-      });
-      expect(palette.isOpen).toBe(false);
-    },
-  );
-
+    }
+    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Review Charlie");
+    refresh.resolve({
+      ...roster,
+      agents: roster.agents.slice(2),
+    });
+    await vi.waitFor(() => expect(queryAll('[role="option"]')).toHaveLength(1));
+    await palette.updateComplete;
+    const remaining = query('[role="option"]');
+    expectActive(palette, remaining);
+    pressKey(input, "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledWith("agents", {
+      pathname: "/settings/agents/c",
+    });
+    expect(palette.isOpen).toBe(false);
+  });
   it("distinguishes model choices with hyphenated provider and model IDs", async () => {
-    const { gateway } = createGateway(true, {
+    const { palette, query } = await mountSearch({
       methods: ["models.list"],
       request: vi.fn(async () => ({
         models: [
           { provider: "qa", id: "custom-model", name: "Needle Alpha" },
           { provider: "qa-custom", id: "model", name: "Needle Bravo" },
         ],
-      })) as GatewayBrowserClient["request"],
+      })),
     });
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => null),
-      ),
-    );
-    await enterQuery(palette, "needle");
-    await vi.advanceTimersByTimeAsync(50);
+    await searchPalette(palette, "needle");
+    pressKey(paletteInput(palette), "ArrowDown");
     await palette.updateComplete;
-    palette
-      .querySelector("input")!
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    await palette.updateComplete;
-    expect(palette.querySelector('[aria-selected="true"]')?.textContent).toContain("Needle Bravo");
+    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
   });
 
-  it.each(["agent:main:topic:thread", "agent:main:topic:\ud800"])(
-    "keeps the active descendant bound for session key %j",
-    async (key) => {
-      const { gateway } = createGateway(true);
-      const colon = createSessionResult(key, "Needle colon");
-      const hyphen = createSessionResult("agent:main:topic-thread", "Needle hyphen");
-      const { palette } = await mountPalette(
-        createContext(
-          gateway,
-          vi.fn(async () => ({
-            ...colon,
-            count: 2,
-            sessions: [...colon.sessions, ...hyphen.sessions],
-          })),
-        ),
-      );
-      await enterQuery(palette, "Needle");
-      await vi.advanceTimersByTimeAsync(50);
-      await palette.updateComplete;
-      palette
-        .querySelector("input")
-        ?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-      await palette.updateComplete;
-      const active = palette.querySelector('[aria-selected="true"]');
-      expect(active?.textContent).toContain("Needle hyphen");
-      const activeId = palette.querySelector("input")?.getAttribute("aria-activedescendant");
-      expect(document.getElementById(activeId ?? "")).toBe(active);
+  it.each(["titles", "messages"])(
+    "keeps the other matches when the extra search for %s fails",
+    async (failure) => {
+      const archived = createSessionResult("agent:main:archive", "Lisbon");
+      const trip = createSessionResult("agent:main:trip", "Trip to Lisboa");
+      const titles = createDeferred<typeof trip>();
+      const messages = vi.fn().mockResolvedValueOnce({ results: [], sessions: [] });
+      if (failure === "messages") {
+        messages.mockRejectedValue(new Error("Message lookup unavailable"));
+      } else {
+        messages.mockResolvedValue(transcriptResult(trip, "Arrived in Lisboa"));
+      }
+      const { palette, context } = await mountSearch({
+        request: (method) => (method === "sessions.search" ? messages() : { models: [] }),
+      });
+      context.sessions.list = async (options) => {
+        if (options?.archivedFilter === "archived") {
+          return archived;
+        }
+        return options?.searchTitlesOnly ? titles.promise : { ...trip, count: 0, sessions: [] };
+      };
+      await searchPalette(palette, "Lisbon");
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      if (failure === "titles") {
+        titles.reject(new Error("Title lookup unavailable"));
+      } else {
+        titles.resolve(trip);
+      }
+      await settlePalette(palette, 0);
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      const result = findPaletteOption(palette, "Trip to Lisboa");
+      expect(result).toBeDefined();
+      if (failure === "titles") {
+        expect(result?.getAttribute("href")).toContain("?message=message&transcript=trip");
+      }
     },
   );
 
-  it("keeps bounded metadata pagination when transcript search is unavailable", async () => {
-    const list = vi.fn<ApplicationContext<RouteId>["sessions"]["list"]>(async (options) => {
-      const offset = options?.offset ?? 0;
+  it("puts close matches first and fills remaining archive slots with message links", async () => {
+    const session = (id: string, title = id) => createSessionResult("agent:main:" + id, title);
+    const titles = session("ticket", "Cafe menu draft");
+    titles.sessions.push(...session("route", "Cafe menu photos").sessions);
+    const page = (a: string, b: string) => {
+      const roster = session(a);
+      roster.sessions.push(...session(b).sessions);
+      const first = transcriptResult(roster, "The menu at the corner cafe.");
+      const second = transcriptResult(session(b), "Café ☕ menu").results[0]!;
       return {
-        ...createSessionResult(`agent:main:hidden-${offset}`, `Hidden ${offset}`),
-        totalCount: 250,
-        hasMore: true,
-        nextOffset: offset + 50,
-        sessions: [
-          {
-            key: `agent:main:hidden-${offset}`,
-            kind: "direct",
-            displayName: `Hidden ${offset}`,
-            spawnedBy: "agent:main:main",
-            updatedAt: 1,
-          },
+        ...first,
+        results: [
+          { ...first.results[0]!, role: "user", score: 1.1 },
+          { ...second, messageId: "weak", snippet: "Cafe with a new menu." },
+          second,
         ],
-      } as SessionsListResult;
+      };
+    };
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (isRecord(params) && isRecord(params.scope) && params.scope.archived === true) {
+          const archived = page("Lisbon", "Paris");
+          for (const row of archived.sessions ?? []) {
+            row.archived = true;
+          }
+          return archived;
+        }
+        return page("Vienna", "Berlin");
+      },
     });
-    const { gateway } = createGateway(true);
-    const { palette } = await mountPalette(createContext(gateway, list));
-
-    await enterQuery(palette, "hidden");
-    await vi.advanceTimersByTimeAsync(50);
-    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(4));
-
-    expect(list.mock.calls.map(([options]) => options?.offset ?? 0)).toEqual([0, 50, 100, 150]);
+    context.sessions.list = async (options) =>
+      options?.archivedFilter === "archived" ? titles : { ...titles, sessions: [], count: 0 };
+    await searchPalette(palette, "cafe menu");
+    const rows = [...queryAll(".cmd-palette__item--session")];
+    expect(rows.map((row) => row.querySelector(".cmd-palette__item-title")?.textContent)).toEqual([
+      "Cafe menu draft",
+      "Cafe menu photos",
+      "Berlin",
+      "Vienna",
+      "Paris",
+    ]);
+    expect(rows.at(-1)?.textContent).toContain("Archived");
+    expect(rows.at(-1)?.getAttribute("href")).toContain("?message=message&transcript=Paris");
   });
 
-  it("matches category metadata from the full visible roster", async () => {
-    const categorized = createSessionResult("agent:main:categorized", "Unrelated title");
-    const categorizedRow = categorized.sessions.at(0);
-    if (!categorizedRow) {
-      throw new Error("Expected categorized session fixture");
-    }
-    categorized.sessions[0] = { ...categorizedRow, category: "Tak" };
-    const empty = { ...categorized, count: 0, sessions: [] } as SessionsListResult;
-    const list = vi.fn<ApplicationContext<RouteId>["sessions"]["list"]>(async (options) =>
-      options?.search ? empty : categorized,
+  it("keeps the archived excerpt in Messages when titles fill All and the live list fails", async () => {
+    const chat = createSessionResult("agent:main:trip", "Ferry notes");
+    chat.sessions[0]!.archived = true;
+    const titles = ["Ferry notes", "Ferry plans", "Ferry tickets"].flatMap(
+      (title, i) =>
+        createSessionResult(i ? "agent:main:ferry" + i : "agent:main:trip", title).sessions,
     );
-    const request = vi.fn(async (method: string) =>
-      method === "models.list" ? { models: [] } : ({ results: [] } satisfies SessionsSearchResult),
-    );
-    const { gateway } = createGateway(true, {
-      methods: ["sessions.search"],
-      request,
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        return isRecord(params) && isRecord(params.scope) && params.scope.archived
+          ? transcriptResult(chat, "Take the last ferry")
+          : { sessions: [], results: [] };
+      },
     });
-    const { palette } = await mountPalette(createContext(gateway, list));
-
-    await enterQuery(palette, "tak");
-    await vi.advanceTimersByTimeAsync(50);
-    await vi.waitFor(() =>
-      expect(request.mock.calls.filter(([method]) => method === "sessions.search")).toHaveLength(1),
-    );
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        return { ...chat, sessions: titles, count: titles.length };
+      }
+      throw new Error("Live list unavailable");
+    };
+    await searchPalette(palette, "ferry");
+    expect(palette.textContent).toContain("couldn’t finish the search");
+    expect(queryAll(".cmd-palette__item--session")).toHaveLength(3);
+    expect(palette.textContent).not.toContain("Take the last ferry");
+    palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:last-child")!.click();
     await palette.updateComplete;
-
-    expect(palette.textContent).toContain("Unrelated title");
+    expect(queryAll(".cmd-palette__item--session")).toHaveLength(1);
+    expect(findPaletteOption(palette, "Ferry notes")?.getAttribute("href")).toContain(
+      "?message=message&transcript=trip",
+    );
   });
 
-  it.each(["zzz-unmatched", "plugins"])("shows a chat search failure for %s", async (query) => {
-    const { gateway } = createGateway(true);
+  it("searches messages when archived titles fail and counts only whole non-final words", async () => {
+    const far = createSessionResult("agent:main:far", "Catering");
+    const near = createSessionResult("agent:main:near", "Pets");
+    const { palette, context, queryAll } = await mountSearch({
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (!isRecord(params) || !isRecord(params.scope) || !params.scope.archived) {
+          throw new Error("Live messages unavailable");
+        }
+        return {
+          sessions: [...far.sessions, ...near.sessions],
+          results: [
+            ...transcriptResult(far, "Ferry catering was excellent but the cat stayed home.")
+              .results,
+            ...transcriptResult(near, "Ferry carried our cat.").results,
+          ],
+        };
+      },
+    });
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        throw new Error("List unavailable");
+      }
+      return { ...near, sessions: [], count: 0 };
+    };
+    await searchPalette(palette, "cat ferry");
+    expect(palette.textContent).toContain("couldn’t search all messages");
+    expect(queryAll(".cmd-palette__item-title")[0]?.textContent).toBe("Pets");
+  });
+
+  it.each(["typo retry", "archive refresh", "title refresh"])(
+    "keeps completed results available during %s",
+    async (pending) => {
+      const refresh = pending !== "typo retry";
+      const delayed = createDeferred<unknown>();
+      const trip = createSessionResult("agent:main:trip", "Island trip");
+      trip.sessions[0]!.archived = true;
+      const other = createSessionResult("agent:main:boat", "Boat trip");
+      other.sessions[0]!.archived = true;
+      const page = transcriptResult(trip, "Last ferry");
+      const second = transcriptResult(other, "Last ferry");
+      const live = createDeferred<unknown>();
+      let refreshing = false;
+      const { palette, context } = await mountSearch({
+        methods: ["sessions.search"],
+        request: (method, params) => {
+          if (method !== "sessions.search" || !isRecord(params)) {
+            return { models: [] };
+          }
+          if (isRecord(params.scope) && params.scope.archived) {
+            return refreshing
+              ? delayed.promise
+              : {
+                  results: [...page.results, ...second.results],
+                  sessions: [...trip.sessions, ...other.sessions],
+                };
+          }
+          if (refreshing) {
+            return live.promise;
+          }
+          return params.query === "last ferry" ? { results: [], sessions: [] } : delayed.promise;
+        },
+      });
+      const active = createSessionResult("agent:main:tickets", "Last ferry tickets");
+      const updated = createSessionResult("agent:main:tickets", "Last ferry booking");
+      context.sessions.list = async (options) => {
+        if (!refresh || options?.archivedFilter) {
+          return { ...active, sessions: [], count: 0 };
+        }
+        return refreshing ? updated : active;
+      };
+      try {
+        await searchPalette(palette, "last ferry");
+        const input = paletteInput(palette);
+        if (refresh) {
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+          refreshing = true;
+          setInputValue(input, "last ferry ");
+          await settlePalette(palette);
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+          expectActive(palette, findPaletteOption(palette, "Boat trip")!);
+          live.resolve({ results: [], sessions: [] });
+          await settlePalette(palette, 0);
+        }
+        expectActive(palette, findPaletteOption(palette, refresh ? "Boat trip" : "Island trip")!);
+        if (pending === "title refresh") {
+          palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
+          await settlePalette(palette, 0);
+          expect(findPaletteOption(palette, "Last ferry booking")).toBeDefined();
+          expect(findPaletteOption(palette, "Last ferry tickets")).toBeUndefined();
+          return;
+        }
+        pressKey(input, "Enter");
+        const key = refresh ? "boat" : "trip";
+        expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+          pathname: `/chat/main/${key}`,
+          search: `?message=message&transcript=${key}`,
+          hash: "#hit=entry",
+        });
+      } finally {
+        delayed.resolve({ results: [], sessions: [] });
+      }
+    },
+  );
+
+  it.each(["success", "failure", "late title"] as const)(
+    "keeps live results and the keyboard choice when archived search ends with %s",
+    async (outcome) => {
+      const archived = createDeferred<ReturnType<typeof createSessionResult>>();
+      const message = createSessionResult("agent:main:message", "Older conversation");
+      const late = outcome === "late title";
+      message.sessions[0]!.archived = late;
+      const { gateway } = createGateway(true, {
+        methods: ["sessions.search"],
+        request: (method, params) => {
+          if (method !== "sessions.search") {
+            return { models: [] };
+          }
+          const archive =
+            isRecord(params) && isRecord(params.scope) && params.scope.archived === true;
+          return archive === late
+            ? transcriptResult(message, "Needle in a message")
+            : { results: [], sessions: [] };
+        },
+      });
+      const context = createContext(gateway);
+      context.sessions.list = vi.fn(async (options) =>
+        options?.archivedFilter === "archived"
+          ? archived.promise
+          : createSessionResult("agent:main:needle", "Needle conversation"),
+      );
+      const { palette } = await mountPalette(context);
+      try {
+        await searchPalette(palette, "needle");
+        expect(findPaletteOption(palette, "Needle conversation")).toBeDefined();
+        pressKey(paletteInput(palette), "ArrowDown");
+        await palette.updateComplete;
+        expectActive(palette, findPaletteOption(palette, "Older conversation")!);
+      } finally {
+        if (late) {
+          archived.resolve(createSessionResult("agent:main:message", "Archived needle"));
+        } else if (outcome === "success") {
+          archived.resolve(createSessionResult("agent:main:archive", "Archived needle"));
+        } else {
+          archived.reject(new Error("Archive lookup unavailable"));
+        }
+        await settlePalette(palette);
+      }
+      expect(findPaletteOption(palette, "Needle conversation")).toBeDefined();
+      expectActive(palette, findPaletteOption(palette, "Older conversation")!);
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+      expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
+      if (late) {
+        expect(findPaletteOption(palette, "Older conversation")?.getAttribute("href")).toContain(
+          "?message=message&transcript=message",
+        );
+        pressKey(paletteInput(palette), "ArrowUp");
+        await palette.updateComplete;
+        expectActive(palette, findPaletteOption(palette, "Needle conversation")!);
+        expect(findPaletteOption(palette, "Archived needle")).toBeDefined();
+        expect(findPaletteOption(palette, "Older conversation")).toBeUndefined();
+        return;
+      }
+      pressKey(paletteInput(palette), "Enter");
+      expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/message",
+        search: "?message=message&transcript=message",
+        hash: "#hit=entry",
+      });
+    },
+  );
+
+  it.each([false, true])("shows session search recovery (via Compose: %s)", async (viaCompose) => {
+    const query = "plugins";
     const list = vi
-      .fn<ApplicationContext<RouteId>["sessions"]["list"]>()
+      .fn<ApplicationContext["sessions"]["list"]>()
       .mockRejectedValueOnce(new Error("store needs doctor migration"))
       .mockResolvedValueOnce(createSessionResult("agent:main:zz", "Recovered chat"));
-    const { palette } = await mountPalette(createContext(gateway, list));
-    await enterQuery(palette, query);
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
+    const { palette } = await mountSearch({}, list);
+    await searchPalette(palette, query);
 
     expect(list).toHaveBeenCalledOnce();
-    expect(palette.textContent).toContain("Chat search failed");
+    expect(palette.textContent).toContain(
+      "OpenClaw couldn’t finish the search. Edit your search to try again.",
+    );
     expect(palette.textContent).not.toContain("No results");
-    if (query === "plugins") {
-      expect(findPaletteOption(palette, "Plugins")).toBeDefined();
+    expect(findPaletteOption(palette, "Plugins")).toBeDefined();
+
+    const input = paletteInput(palette);
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
+      await settlePalette(palette);
+      expectPalettePromptMode(palette);
+      expect(list).toHaveBeenCalledOnce();
     }
 
-    // A new keystroke clears the failure state and retries cleanly.
-    await enterQuery(palette, "zz");
-    await palette.updateComplete;
-    expect(palette.textContent).not.toContain("Chat search failed");
-    await vi.advanceTimersByTimeAsync(50);
-    await palette.updateComplete;
+    setInputValue(input, "zz", true);
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      await palette.updateComplete;
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    }
+    await settlePalette(palette);
+    expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "zz" }));
     expect(palette.textContent).toContain("Recovered chat");
   });
 
-  it("opens the capture section from the palette without losing its deep link", async () => {
-    const { gateway } = createGateway(true, { methods: [] });
-    gateway.snapshot.hello!.auth = { role: "operator", scopes: ["operator.admin"] };
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => createSessionResult("agent:main:test", "Test")),
-      ),
-    );
-    await enterQuery(palette, "meeting capture");
-    const item = findPaletteOption(palette, "Meeting capture");
-    expect(item).toBeDefined();
-    item!.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("communications", {
-      search: "?section=transcripts",
-      hash: "#settings-communications-meeting-capture",
+  it("opens the selected result with mobile Return after input-method confirmation", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPad");
+    const { palette } = await mountSearch();
+    await searchPalette(palette, "settings");
+    const input = paletteInput(palette);
+    for (const modifiers of [{ shiftKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...modifiers,
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(palette.isOpen).toBe(true);
+    }
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true });
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(compositionEnd);
+    const confirmation = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 13,
+      bubbles: true,
+      cancelable: true,
     });
+    Object.defineProperty(confirmation, "timeStamp", { value: compositionEnd.timeStamp + 1 });
+    input.dispatchEvent(confirmation);
+    expect(confirmation.defaultPrevented).toBe(false);
+    expect(palette.isOpen).toBe(true);
+    input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+    pressKey(input, "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
+    expect(palette.isOpen).toBe(false);
   });
 
-  it("navigates to the plugin manager from search", async () => {
-    const { gateway } = createGateway(true);
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => createSessionResult("agent:main:test", "Test")),
-      ),
-    );
-    await enterQuery(palette, "plugins");
+  it("flushes a new query on Enter without selecting the retained command", async () => {
+    const { palette } = await mountSearch();
+    await searchPalette(palette, "plugins");
 
-    const item = findPaletteOption(palette, "Plugins");
-    expect(item?.textContent).toContain("Plugins");
-    item?.click();
+    const input = paletteInput(palette);
+    setInputValue(input, "settings");
+    await palette.updateComplete;
+    const stale = findPaletteOption(palette, "Plugins")!;
+    expect(stale.getAttribute("aria-disabled")).toBe("true");
+    stale.click();
+    expect(palette.onNavigate).not.toHaveBeenCalled();
 
-    expect(palette.onNavigate).toHaveBeenCalledWith("plugins");
-  });
-
-  it.each([
-    { available: true, expectedCount: 1 },
-    { available: false, expectedCount: 0 },
-  ])(
-    "shows the desktop action only when availability is $available",
-    async ({ available, expectedCount }) => {
-      const { gateway } = createGateway(true);
-      const { palette } = await mountPalette(
-        createContext(
-          gateway,
-          vi.fn(async () => createSessionResult("agent:main:test", "Test")),
-        ),
-      );
-      palette.desktopAvailable = available;
-      await enterQuery(palette, "desktop");
-
-      expect(findPaletteOption(palette, "Desktop", true) ? 1 : 0).toBe(expectedCount);
-    },
-  );
-
-  it("opens the desktop panel from its palette action", async () => {
-    const { gateway } = createGateway(true);
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => createSessionResult("agent:main:test", "Test")),
-      ),
-    );
-    palette.desktopAvailable = true;
-    await enterQuery(palette, "desktop");
-    const events: CustomEvent<DesktopPanelToggleDetail>[] = [];
-    const listener = (event: Event) => events.push(event as CustomEvent<DesktopPanelToggleDetail>);
-    window.addEventListener(DESKTOP_PANEL_TOGGLE_EVENT, listener);
-    try {
-      findPaletteOption(palette, "Desktop", true)?.click();
-    } finally {
-      window.removeEventListener(DESKTOP_PANEL_TOGGLE_EVENT, listener);
-    }
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.detail).toEqual({ open: true });
+    pressKey(input, "Enter");
+    await palette.updateComplete;
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
+    expect(palette.isOpen).toBe(false);
   });
 
   it.each([
-    { available: true, expectedCount: 1 },
-    { available: false, expectedCount: 0 },
-  ])(
-    "shows Ask OpenClaw only when availability is $available",
-    async ({ available, expectedCount }) => {
-      const { gateway } = createGateway(true);
-      const { palette } = await mountPalette(
-        createContext(
-          gateway,
-          vi.fn(async () => createSessionResult("agent:main:test", "Test")),
-        ),
-      );
-      palette.custodianAvailable = available;
-      await enterQuery(palette, "openclaw");
-
-      expect(findPaletteOption(palette, "Ask OpenClaw", true) ? 1 : 0).toBe(expectedCount);
-    },
-  );
-
-  it("opens Ask OpenClaw from its palette action", async () => {
-    const { gateway } = createGateway(true);
-    const { palette } = await mountPalette(
-      createContext(
-        gateway,
-        vi.fn(async () => createSessionResult("agent:main:test", "Test")),
-      ),
-    );
-    palette.custodianAvailable = true;
-    await enterQuery(palette, "openclaw");
-    const events: CustomEvent<CustodianPanelToggleDetail>[] = [];
-    const listener = (event: Event) =>
-      events.push(event as CustomEvent<CustodianPanelToggleDetail>);
-    window.addEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, listener);
+    ["desktop", true, "Desktop", DESKTOP_PANEL_TOGGLE_EVENT],
+    ["openclaw", false, "Ask OpenClaw", CUSTODIAN_PANEL_TOGGLE_EVENT],
+  ] as const)("opens the %s panel action", async (query, desktop, label, event) => {
+    const { palette } = await mountSearch();
+    palette.desktopAvailable = desktop;
+    palette.custodianAvailable = !desktop;
+    await searchPalette(palette, query);
+    const listener = vi.fn();
+    window.addEventListener(event, listener);
     try {
-      findPaletteOption(palette, "Ask OpenClaw", true)?.click();
+      findPaletteOption(palette, label, true)?.click();
     } finally {
-      window.removeEventListener(CUSTODIAN_PANEL_TOGGLE_EVENT, listener);
+      window.removeEventListener(event, listener);
     }
+    expect(listener).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ detail: { open: true } }),
+    );
+  });
 
-    expect(events).toHaveLength(1);
-    expect(events[0]?.detail).toEqual({ open: true });
+  it("finishes search_session timing at the first visible title result even when selected before transcript search settles", async () => {
+    let activeTranscript = createDeferred<unknown>();
+    const list = vi.fn(async () => createSessionResult("agent:main:observatory", "Observatory"));
+    const archive = createDeferred<unknown>();
+    const recorded: Array<{ interaction?: string; outcome?: string; durationMs?: number }> = [];
+    const { palette, gateway } = await mountSearch(
+      {
+        methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD],
+        request: async (method: string, params?: unknown) => {
+          if (method === "sessions.search") {
+            if (isRecord(params) && isRecord(params.scope) && params.scope.archived) {
+              return await archive.promise;
+            }
+            return await activeTranscript.promise;
+          }
+          if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
+            const samples = (params as { samples?: Array<Record<string, unknown>> }).samples;
+            if (Array.isArray(samples)) {
+              recorded.push(...(samples as typeof recorded));
+            }
+            return { accepted: samples?.length ?? 0 };
+          }
+          return undefined;
+        },
+      },
+      list,
+    );
+    const timingGateway = {
+      get snapshot() {
+        return {
+          ...gateway.snapshot,
+          hello: {
+            features: { methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD] },
+            auth: { role: "operator", scopes: ["operator.write"] },
+          },
+        };
+      },
+      get connectionRevision() {
+        return gateway.connectionRevision;
+      },
+      subscribe: (listener: () => void) => gateway.subscribe(listener),
+    } as unknown as Parameters<typeof startControlUiInteractionTiming>[0];
+    const stopTiming = startControlUiInteractionTiming(
+      timingGateway,
+      {
+        getState: () => ({ location: { pathname: "/overview" } }),
+        subscribe: () => () => {},
+      },
+      "",
+      () => true,
+    );
+    try {
+      await openPalette(palette);
+      await enterQuery(palette, "observatory");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const option = findPaletteOption(palette, "Observatory");
+      expect(option).toBeDefined();
+
+      // Selecting the visible title result closes the palette while transcript search is still pending.
+      option!.click();
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Under the Messages filter, chat titles are hidden so closing while transcript search is pending must cancel instead of finishing early.
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      expect(messagesTab).toBeDefined();
+      messagesTab!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      pressKey(paletteInput(palette), "Escape");
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Switching from Messages to Sessions mid-search reveals the cached title and settles search_session:ok.
+      expect(contractMatchesFilter({ category: "archived" }, "sessions")).toBe(true);
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab2 = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      messagesTab2!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      const sessionsTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Sessions"));
+      expect(sessionsTab).toBeDefined();
+      sessionsTab!.click();
+      await palette.updateComplete;
+      const revealedOption = findPaletteOption(palette, "Observatory");
+      expect(revealedOption).toBeDefined();
+      revealedOption!.click();
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(2);
+
+      activeTranscript.resolve(
+        transcriptResult(createSessionResult("agent:main:notes", "Notes"), "Catching the ferry"),
+      );
+      await searchPalette(palette, "ferry");
+      findPaletteOption(palette, "Notes")!.click();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(3);
+    } finally {
+      archive.resolve({ results: [], sessions: [] });
+      activeTranscript.resolve({ results: [], sessions: [] });
+      stopTiming();
+    }
   });
 });

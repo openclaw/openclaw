@@ -1,4 +1,3 @@
-// Creates and applies JSON merge-patch updates to config-like objects.
 import { isDeepStrictEqual } from "node:util";
 import { isPlainObject } from "../infra/plain-object.js";
 import { isRecord } from "../utils.js";
@@ -12,18 +11,13 @@ type MergePatchOptions = {
   path?: string;
 };
 
-function cloneUnknown<T>(value: T): T {
-  return structuredClone(value);
-}
-
-/** Builds a merge patch; ID-keyed array mode emits changed fields for upserts. */
 export function createMergePatch(
   base: unknown,
   target: unknown,
   options: Pick<MergePatchOptions, "mergeObjectArraysById"> = {},
 ): unknown {
   if (!isRecord(base) || !isRecord(target)) {
-    return cloneUnknown(target);
+    return structuredClone(target);
   }
 
   const patch: Record<string, unknown> = {};
@@ -37,7 +31,7 @@ export function createMergePatch(
     }
     const targetValue = target[key];
     if (!hasBase) {
-      patch[key] = cloneUnknown(targetValue);
+      patch[key] = structuredClone(targetValue);
       continue;
     }
     const baseValue = base[key];
@@ -46,11 +40,7 @@ export function createMergePatch(
       const updates: PlainObject[] = [];
       for (const entry of targetValue) {
         const baseEntry = baseById.get(entry.id);
-        const update = createMergePatch(
-          baseEntry,
-          applyMergePatch(baseEntry, entry, options),
-          options,
-        );
+        const update = createMergePatch(baseEntry, entry, options);
         if (isRecord(update) && Object.keys(update).length > 0) {
           updates.push({ ...update, id: entry.id });
         }
@@ -69,13 +59,12 @@ export function createMergePatch(
       continue;
     }
     if (!isDeepStrictEqual(baseValue, targetValue)) {
-      patch[key] = cloneUnknown(targetValue);
+      patch[key] = structuredClone(targetValue);
     }
   }
   return patch;
 }
 
-/** Whether a merge patch would replace a value changed since its source was read. */
 export function mergePatchConflicts(
   base: unknown,
   current: unknown,
@@ -123,28 +112,12 @@ function isIdKeyedArray(value: unknown): value is (PlainObject & { id: string })
   return Array.isArray(value) && value.every(isObjectWithStringId);
 }
 
-function formatMergePatchArrayEntryPath(arrayPath: string): string {
-  return `${arrayPath}[]`;
-}
-
-/**
- * Merge arrays of object-like entries keyed by `id`.
- *
- * Contract:
- * - Base array must be fully id-keyed; otherwise return undefined (caller should replace).
- * - Patch entries with valid id merge by id (or append when the id is new).
- * - Patch entries without valid id append as-is, avoiding destructive full-array replacement.
- */
 function mergeObjectArraysById(
   base: unknown[],
   patch: unknown[],
   options: MergePatchOptions,
   arrayPath: string,
 ): unknown[] | undefined {
-  if (!base.every(isObjectWithStringId)) {
-    return undefined;
-  }
-
   const merged: unknown[] = [...base];
   const indexById = new Map<string, number>();
   for (const [index, entry] of merged.entries()) {
@@ -169,20 +142,13 @@ function mergeObjectArraysById(
 
     merged[existingIndex] = applyMergePatch(merged[existingIndex], patchEntry, {
       ...options,
-      path: formatMergePatchArrayEntryPath(arrayPath),
+      path: `${arrayPath}[]`,
     });
   }
 
   return merged;
 }
 
-/**
- * Applies an RFC 7396-style object merge patch with OpenClaw config safeguards.
- *
- * Non-object patches replace the base, `null` deletes keys, blocked prototype
- * keys are ignored outside schema-owned record-key paths, and id-keyed arrays
- * may merge when the caller opts in.
- */
 export function applyMergePatch(
   base: unknown,
   patch: unknown,
@@ -208,7 +174,6 @@ export function applyMergePatch(
         result[key] = value;
         continue;
       }
-      // Config arrays like agents/plugins can patch by id; non-id arrays keep RFC replacement.
       const mergedArray = mergeObjectArraysById(result[key] as unknown[], value, options, path);
       if (mergedArray) {
         result[key] = mergedArray;
@@ -216,8 +181,7 @@ export function applyMergePatch(
       }
     }
     if (isPlainObject(value)) {
-      const baseValue = result[key];
-      result[key] = applyMergePatch(isPlainObject(baseValue) ? baseValue : {}, value, {
+      result[key] = applyMergePatch(result[key], value, {
         ...options,
         path,
       });

@@ -1,202 +1,151 @@
-import type { GatewayBrowserClient } from "./api/gateway.ts";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isWorkboardReadRefused,
+  type GatewayBrowserClient,
+  type WorkboardReadAccess,
+} from "./api/gateway.ts";
 import type { WorkboardCapability } from "./lib/workboard/capability.ts";
-import { loadWorkboardCatalog } from "./lib/workboard/loading.ts";
-import { getWorkboardState, invalidateWorkboardLoads } from "./lib/workboard/runtime.ts";
-import type { WorkboardBoardSummary } from "./lib/workboard/types.ts";
+import { normalizeWorkboardChange } from "./lib/workboard/change-payload.ts";
+import { normalizeCardsPayload } from "./lib/workboard/normalization.ts";
+import { WorkboardReadRetry } from "./lib/workboard/read-retry.ts";
+import {
+  getWorkboardState,
+  invalidateWorkboardLoads,
+  syncWorkboardReadAccess,
+} from "./lib/workboard/runtime.ts";
+import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardSummary } from "./lib/workboard/types.ts";
 
-type WorkboardCatalogSnapshot = {
-  boards: readonly Pick<WorkboardBoardSummary, "id" | "name" | "icon" | "color">[];
-  ready: boolean;
-};
-type WorkboardCatalogRuntime = {
-  sync(client: GatewayBrowserClient | null, connected: boolean): void;
-  handleGatewayEvent(event: string): void;
-  dispose(): void;
-};
-
-const WORKBOARD_CHANGED_EVENT = "plugin.workboard.changed";
-const RETRY_MS = 2_000;
-
-type CatalogLoad = { client: GatewayBrowserClient; promise: Promise<boolean> };
-
-class WorkboardCatalog implements WorkboardCatalogRuntime {
+export class WorkboardCatalog {
   private client: GatewayBrowserClient | null = null;
-  private connected = false;
+  private access: WorkboardReadAccess = null;
+  private refused = false;
   private disposed = false;
-  private generation = 0;
-  private connectionGeneration = 0;
-  private load: CatalogLoad | null = null;
-  private retryTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  private snapshot: WorkboardCatalogSnapshot = { boards: [], ready: false };
+  private readonly retry = new WorkboardReadRetry();
+  private load: Promise<void> | null = null;
+  private pending = false;
+  private lastChange: ReturnType<typeof normalizeWorkboardChange> = null;
 
   constructor(
-    private readonly onSnapshot: (snapshot: WorkboardCatalogSnapshot) => void,
+    private readonly onBoards: (boards: readonly WorkboardBoardSummary[]) => void,
     private readonly host: WorkboardCapability,
   ) {}
 
-  sync(client: GatewayBrowserClient | null, connected: boolean): void {
-    if (this.disposed) {
+  sync(client: GatewayBrowserClient, access: WorkboardReadAccess): void {
+    if (this.disposed || (this.access === access && (!access || this.client === client))) {
       return;
     }
-    const reconnecting = connected && !this.connected && this.snapshot.ready;
-    if (this.connected !== connected || this.client !== client) {
-      this.connectionGeneration += 1;
-    }
-    this.connected = connected;
-    if (!connected || !client) {
-      if (this.load) {
-        // Preserve the cached catalog, but prevent an old request from publishing
-        // after disconnect or blocking a fresh load on a fast reconnect.
-        this.generation += 1;
-        this.load = null;
-        invalidateWorkboardLoads(this.host);
-      }
-      this.clearRetry();
+    this.invalidate();
+    this.retry.reset();
+    this.refused = false;
+    this.access = access;
+    syncWorkboardReadAccess(this.host, access);
+    if (!access) {
       return;
     }
     if (this.client !== client) {
       this.client = client;
-      this.generation += 1;
-      this.load = null;
-      invalidateWorkboardLoads(this.host);
       this.host.clearCatalog();
       this.publishCatalog([], false);
     }
-    this.ensureAndRecover(reconnecting);
+    this.ensureAndRecover();
   }
 
-  handleGatewayEvent(event: string): void {
-    if (event === WORKBOARD_CHANGED_EVENT && this.connected && this.client) {
-      this.ensureAndRecover(true);
+  handleGatewayEvent(event: string, payload?: unknown): void {
+    if (event !== WORKBOARD_CHANGED_EVENT || !this.access || !this.client) {
+      return;
     }
+    const change = normalizeWorkboardChange(payload);
+    if (
+      change &&
+      this.lastChange?.epoch === change.epoch &&
+      (change.revision <= this.lastChange.revision ||
+        (change.cardsRevision !== undefined &&
+          change.cardsRevision === this.lastChange.cardsRevision))
+    ) {
+      return;
+    }
+    this.lastChange = change;
+    this.ensureAndRecover();
+  }
+
+  refresh(): void {
+    this.invalidate();
+    this.ensureAndRecover();
+  }
+
+  removeBoard(id: string): void {
+    this.invalidate();
+    const state = getWorkboardState(this.host);
+    state.boards = state.boards.filter((board) => board.id !== id);
+    this.publishCatalog(state.boards, this.host.boardsReady, id);
+    this.ensureAndRecover();
   }
 
   dispose(): void {
     this.disposed = true;
-    this.connectionGeneration += 1;
-    this.generation += 1;
-    this.load = null;
-    this.clearRetry();
-    invalidateWorkboardLoads(this.host);
+    this.retry.reset();
+    this.invalidate();
     this.host.clearCatalog();
   }
 
-  private ensureAndRecover(force: boolean): void {
+  private ensureAndRecover(): void {
     const client = this.client;
-    if (!client || !this.connected) {
+    if (this.disposed || this.refused || this.retry.pending || !client || !this.access) {
       return;
     }
-    const connectionGeneration = this.connectionGeneration;
-    void this.ensure(client, force).then((loaded) => {
-      if (
-        this.disposed ||
-        !this.connected ||
-        this.client !== client ||
-        connectionGeneration !== this.connectionGeneration
-      ) {
-        return;
-      }
-      if (loaded) {
-        this.clearRetry();
-        return;
-      }
-      if (!force && this.snapshot.ready) {
-        return;
-      }
-      if (this.retryTimer === null) {
-        this.retryTimer = globalThis.setTimeout(() => {
-          this.retryTimer = null;
-          this.ensureAndRecover(true);
-        }, RETRY_MS);
+    if (this.load) {
+      this.pending = true;
+      return;
+    }
+    const load = Promise.resolve().then(async () => {
+      let loaded = false;
+      try {
+        do {
+          if (this.load !== load) {
+            return;
+          }
+          this.pending = false;
+          const payload = await client.request("workboard.boards.list", {});
+          if (this.load !== load || !isRecord(payload) || !Array.isArray(payload.boards)) {
+            return;
+          }
+          const { boards } = normalizeCardsPayload({ boards: payload.boards });
+          getWorkboardState(this.host).boards = boards;
+          this.publishCatalog(boards, true);
+        } while (this.pending);
+        loaded = true;
+      } catch (error) {
+        if (this.load === load) {
+          this.refused = isWorkboardReadRefused(error, "workboard.boards.list");
+        }
+      } finally {
+        if (this.load === load) {
+          this.load = null;
+          if (loaded || this.refused) {
+            this.retry.reset();
+          } else {
+            this.retry.schedule(() => this.ensureAndRecover());
+          }
+        }
       }
     });
-  }
-
-  private async ensure(client: GatewayBrowserClient, force: boolean): Promise<boolean> {
-    if (this.disposed || !this.connected || this.client !== client) {
-      return false;
-    }
-    if (!force && this.snapshot.ready) {
-      return false;
-    }
-    const currentLoad = this.load;
-    if (currentLoad?.client === client) {
-      const loaded = await currentLoad.promise;
-      if (this.disposed || !this.connected || this.client !== client) {
-        return false;
-      }
-      if (!force) {
-        return loaded;
-      }
-      if (this.load && this.load !== currentLoad) {
-        return await this.load.promise;
-      }
-      if (this.load === currentLoad) {
-        this.load = null;
-      }
-      return await this.ensure(client, true);
-    }
-    const generation = ++this.generation;
-    const pending = (async () => {
-      try {
-        const loaded = await loadWorkboardCatalog({
-          host: this.host,
-          client,
-          requestUpdate: this.host.notify,
-        });
-        if (
-          !loaded ||
-          this.disposed ||
-          !this.connected ||
-          this.client !== client ||
-          generation !== this.generation
-        ) {
-          return false;
-        }
-        this.publishCatalog(getWorkboardState(this.host).boards, true);
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    const load = { client, promise: pending };
     this.load = load;
-    try {
-      return await pending;
-    } finally {
-      if (this.load === load) {
-        this.load = null;
-      }
-    }
   }
 
-  private publishCatalog(boards: WorkboardBoardSummary[], ready: boolean): void {
+  private invalidate(): void {
+    this.load = null;
+    this.pending = false;
+    this.lastChange = null;
+    invalidateWorkboardLoads(this.host);
+  }
+
+  private publishCatalog(
+    boards: WorkboardBoardSummary[],
+    ready: boolean,
+    deletedBoardId?: string,
+  ): void {
     this.host.setBoardsReady(ready);
-    this.host.notify();
-    const snapshot: WorkboardCatalogSnapshot = {
-      boards: boards.map(({ id, name, icon, color }) => ({
-        id,
-        ...(name ? { name } : {}),
-        ...(icon ? { icon } : {}),
-        ...(color ? { color } : {}),
-      })),
-      ready,
-    };
-    this.snapshot = snapshot;
-    this.onSnapshot(snapshot);
+    this.host.notify(deletedBoardId);
+    this.onBoards(boards);
   }
-
-  private clearRetry(): void {
-    if (this.retryTimer !== null) {
-      globalThis.clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
-  }
-}
-
-export function createWorkboardCatalogRuntime(
-  onSnapshot: (snapshot: WorkboardCatalogSnapshot) => void,
-  host: WorkboardCapability,
-): WorkboardCatalogRuntime {
-  return new WorkboardCatalog(onSnapshot, host);
 }

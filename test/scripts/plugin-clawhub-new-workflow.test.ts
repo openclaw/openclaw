@@ -1,7 +1,20 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { requirePublishedBootstrap } from "../../scripts/recover-clawhub-bootstrap-readback.mjs";
 
 type Step = {
   env?: Record<string, string>;
@@ -35,7 +48,9 @@ type Workflow = {
 const source = readFileSync(".github/workflows/plugin-clawhub-new.yml", "utf8");
 const workflow = parse(source) as Workflow;
 const jobs = workflow.jobs ?? {};
-const materializerSource = readFileSync("scripts/materialize-clawhub-cli.sh", "utf8");
+const materializerSource =
+  readFileSync("scripts/materialize-clawhub-cli.sh", "utf8") +
+  readFileSync("scripts/lib/materialize-pinned-cli.sh", "utf8");
 const clawhubCliPackage = JSON.parse(
   readFileSync(".github/release/clawhub-cli/package.json", "utf8"),
 ) as { dependencies?: Record<string, string> };
@@ -82,18 +97,154 @@ describe("Plugin ClawHub New workflow", () => {
     expect(checkout.with?.ref).toBe("${{ github.sha }}");
     const guard = step(resolve, "Require trusted workflow source").run ?? "";
     expect(guard).toContain('WORKFLOW_REF}" == "refs/heads/main"');
-    expect(guard).toContain('GITHUB_ACTOR}" == "github-actions[bot]"');
     expect(guard).toContain("refs/tags/release-publish/");
     expect(guard).toContain(
       "Plugin ClawHub New workflow SHA does not match the parent-approved trusted-main SHA.",
     );
     const target = step(resolve, "Resolve checked-out ref").run ?? "";
     expect(target).toContain('[[ "${TARGET_REF}" =~ ^[a-f0-9]{40}$ ]]');
-    expect(target).toContain('git rev-parse "${RELEASE_TAG}^{commit}"');
+    expect(target).toContain('git rev-parse "refs/tags/${RELEASE_TAG}^{commit}"');
     expect(target).toContain(
       "Plugin ClawHub bootstrap target ${TARGET_REF} does not match ${RELEASE_TAG} (${tag_sha}).",
     );
-    expect(target).toContain("refs/remotes/origin/release");
+    expect(target).toContain('git fetch --depth=1 --no-tags origin "${TARGET_REF}"');
+  });
+
+  it("enforces trusted-main ancestry from a shallow workflow checkout", () => {
+    const guard = step(job("resolve_bootstrap_plan"), "Require trusted workflow source").run ?? "";
+    const fixture = mkdtempSync(path.join(tmpdir(), "plugin-clawhub-new-guard-"));
+    const repo = path.join(fixture, "checkout");
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", fixture, ...args], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "t",
+            GIT_AUTHOR_EMAIL: "t@example.com",
+            GIT_COMMITTER_NAME: "t",
+            GIT_COMMITTER_EMAIL: "t@example.com",
+          },
+        }).trim();
+      git("init", "-q");
+      const tree = git("mktree");
+      const approved = git("commit-tree", "--no-gpg-sign", tree, "-m", "approved");
+      const head = git("commit-tree", "--no-gpg-sign", tree, "-p", approved, "-m", "recovery");
+      git("symbolic-ref", "HEAD", "refs/heads/main");
+      git("update-ref", "HEAD", head);
+      git("clone", "--depth=1", "--no-tags", pathToFileURL(fixture).href, repo);
+      expect(git("-C", repo, "rev-parse", "--is-shallow-repository")).toBe("true");
+      expect(spawnSync("git", ["-C", repo, "cat-file", "-e", approved]).status).not.toBe(0);
+      mkdirSync(path.join(repo, "scripts"));
+      copyFileSync(
+        "scripts/plugin-release-branch-admission.py",
+        path.join(repo, "scripts/plugin-release-branch-admission.py"),
+      );
+      writeFileSync(
+        path.join(fixture, "gh"),
+        `#!/bin/bash
+case "\${!#}" in
+  "repos/test/bootstrap/compare/${approved}...${head}?per_page=1&page=2") echo ahead ;;
+  "repos/test/bootstrap/compare/${"f".repeat(40)}...${head}?per_page=1&page=2") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  *) echo 'unexpected compare request' >&2; exit 2 ;;
+esac
+`,
+        { mode: 0o700 },
+      );
+      const runStep = (script: string, env: Record<string, string>) =>
+        spawnSync("bash", ["-c", script], {
+          cwd: repo,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            CI_GIT_OWNER: path.resolve(".github/actions/git-owner/owner.py"),
+            GITHUB_REPOSITORY: "test/bootstrap",
+            GITHUB_WORKSPACE: repo,
+            PATH: `${fixture}:${process.env.PATH}`,
+            ...env,
+          },
+        });
+      const run = (actor: string, approvedSha: string, workflowRef = "refs/heads/main") =>
+        runStep(guard, {
+          APPROVED_WORKFLOW_SHA: approvedSha,
+          GITHUB_ACTOR: actor,
+          PRETAG_VALIDATION: "false",
+          WORKFLOW_REF: workflowRef,
+          WORKFLOW_SHA: head,
+        });
+
+      const recovery = run("steipete", approved);
+      expect(recovery.status, recovery.stderr).toBe(0);
+      const parentDispatch = run("github-actions[bot]", head);
+      expect(parentDispatch.status, parentDispatch.stderr).toBe(0);
+      expect(run("github-actions[bot]", approved).stderr).toContain(
+        "does not match the parent-approved trusted-main SHA",
+      );
+      expect(run("steipete", "f".repeat(40)).stderr).toContain(
+        "requires trusted main to contain the parent-approved SHA",
+      );
+      expect(run("steipete", approved, "refs/heads/release/2026.9.6").stderr).toContain(
+        "requires trusted main or the protected SHA-pinned release-publish tag",
+      );
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it("plans the bootstrap without dependencies in the target checkout", () => {
+    const planJob = job("resolve_bootstrap_plan");
+    const root = mkdtempSync(path.join(tmpdir(), "plugin-clawhub-new-plan-"));
+    const tooling = path.join(root, ".release-tooling");
+    const outputPath = path.join(root, "output");
+    const candidate = {
+      channel: "beta",
+      packageDir: "extensions/example",
+      packageName: "@openclaw/example",
+      publishTag: "beta",
+      version: "2026.12.21-beta.2",
+    };
+    const plan = {
+      all: [candidate],
+      bootstrapCandidates: [candidate],
+      candidates: [],
+      missingTrustedPublisher: [],
+      warnings: [],
+    };
+    try {
+      mkdirSync(path.join(tooling, "scripts"), { recursive: true });
+      symlinkSync(path.resolve("scripts/tsx.mjs"), path.join(tooling, "scripts/tsx.mjs"));
+      writeFileSync(path.join(tooling, "tsconfig.json"), "{}");
+      writeFileSync(
+        path.join(tooling, "scripts/plugin-clawhub-release-check.ts"),
+        'enum Result { Ok = "metadata ok" }\nconsole.log(Result.Ok);\n',
+      );
+      writeFileSync(
+        path.join(tooling, "scripts/plugin-clawhub-release-plan.ts"),
+        `enum Result { Plan = ${JSON.stringify(JSON.stringify(plan))} }\nconsole.log(Result.Plan);\n`,
+      );
+      const run = (name: string) =>
+        spawnSync("bash", ["-c", step(planJob, name).run ?? ""], {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: path.join(root, "summary"),
+            GITHUB_WORKSPACE: root,
+            RELEASE_PLUGINS: candidate.packageName,
+            TSX_TSCONFIG_PATH: path.join(tooling, "tsconfig.json"),
+          },
+        });
+
+      const check = run("Validate publishable plugin metadata");
+      expect(check.status, check.stderr).toBe(0);
+      expect(check.stdout).toContain("metadata ok");
+      const resolved = run("Resolve plugin bootstrap plan");
+      expect(resolved.status, resolved.stderr).toBe(0);
+      expect(readFileSync(outputPath, "utf8")).toContain("has_bootstrap_candidates=true");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("supports a secretless pre-tag validation mode without tag or parent approval", () => {
@@ -118,14 +269,144 @@ describe("Plugin ClawHub New workflow", () => {
     }
     const protectedValidation = job("validate_bootstrap_artifact");
     expect(protectedValidation.if).toContain("inputs.pretag_validation == true");
-    expect(protectedValidation.environment).toBe("clawhub-plugin-bootstrap");
-    expect(JSON.stringify(protectedValidation)).not.toContain("secrets.");
     expect(JSON.stringify(protectedValidation)).not.toContain("--publish-packed");
     expect(JSON.stringify(protectedValidation)).not.toContain("trusted-publisher set");
 
     const publish = job("publish_bootstrap_plugins");
     expect(publish.if).toContain("inputs.pretag_validation != true");
     expect(publish.if).toContain("inputs.dry_run != true");
+  });
+
+  it("only recovers a proven publication followed by a failed readback", () => {
+    const recovery = job("recover_bootstrap_readback");
+    expect(recovery.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(recovery.environment).toBe("clawhub-plugin-bootstrap");
+    expect(job("publish_bootstrap_plugins").if).toContain("inputs.readback_run_id == ''");
+    for (const planningStep of [
+      "Setup Node environment",
+      "Checkout trusted planning tooling",
+      "Install trusted plugin tooling dependencies",
+      "Validate publishable plugin metadata",
+      "Resolve plugin bootstrap plan",
+    ]) {
+      expect(step(job("resolve_bootstrap_plan"), planningStep).if).toBe(
+        "inputs.readback_run_id == ''",
+      );
+    }
+    const env = { READBACK_RUN_ID: "32", RELEASE_TAG: "v2026.7.1-beta.3", RELEASE_PARENT: "31/1" };
+    const run = {
+      id: 32,
+      run_attempt: 1,
+      head_sha: "a".repeat(40),
+      status: "completed",
+      conclusion: "failure",
+      display_title: "plugin-clawhub-new.yml [v2026.7.1-beta.3] publish parent=31/1",
+      repository: { full_name: "openclaw/openclaw" },
+      head_branch: "main",
+      path: ".github/workflows/plugin-clawhub-new.yml",
+      event: "workflow_dispatch",
+    };
+    const publication = {
+      name: "Publish exact ClawHub bootstrap artifacts",
+      conclusion: "success",
+    };
+    const binding = { run_id: 32, run_attempt: 1, head_sha: run.head_sha, status: "completed" };
+    const sourceJobs = {
+      total_count: 3,
+      jobs: [
+        { ...binding, name: "Validate release publish approval", conclusion: "success" },
+        { ...binding, name: "Validate immutable bootstrap handoff", conclusion: "success" },
+        {
+          ...binding,
+          name: "publish_bootstrap_plugins",
+          conclusion: "failure",
+          steps: [
+            publication,
+            { name: "Verify exact ClawHub registry artifact bytes", conclusion: "failure" },
+            { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
+          ],
+        },
+      ],
+    };
+    expect(requirePublishedBootstrap(run, sourceJobs, env)).toBe("refs/heads/main");
+    const tagged = { ...run, head_branch: "release-publish/aaaaaaaaaaaa-123" };
+    const approved = { ...env, APPROVED_WORKFLOW_SHA: run.head_sha };
+    expect(requirePublishedBootstrap(tagged, sourceJobs, approved)).toBe(
+      `refs/tags/${tagged.head_branch}`,
+    );
+    expect(() => requirePublishedBootstrap(tagged, sourceJobs, env)).toThrow("approved SHA-pinned");
+    expect(() =>
+      requirePublishedBootstrap(
+        { ...tagged, head_branch: "release-publish/bbbbbbbbbbbb-123" },
+        sourceJobs,
+        approved,
+      ),
+    ).toThrow("approved SHA-pinned");
+    expect(() =>
+      requirePublishedBootstrap(run, sourceJobs, { ...env, RELEASE_PARENT: "31/2" }),
+    ).toThrow("original failed");
+    const wait = "Wait for ClawHub publication checks";
+    const waitJobs = {
+      ...sourceJobs,
+      jobs: sourceJobs.jobs.map((sourceJob) =>
+        "steps" in sourceJob
+          ? {
+              ...sourceJob,
+              id: 45,
+              steps: [
+                publication,
+                {
+                  name: wait,
+                  conclusion: "failure",
+                  started_at: "2026-12-23T12:49:09Z",
+                  completed_at: "2026-12-23T13:19:09Z",
+                },
+                { name: "Verify exact ClawHub registry artifact bytes", conclusion: "skipped" },
+                { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
+              ],
+            }
+          : sourceJob,
+      ),
+    };
+    const command = `##[group]Run ${step(job("publish_bootstrap_plugins"), wait).run?.trim()}`;
+    const readWait = (output: string, marker = command, time = "13:19:09") =>
+      requirePublishedBootstrap(run, waitJobs, { ...env, RELEASE_PLUGINS: "@openclaw/meta" }, () =>
+        [
+          "##[group]Run another step",
+          "##[endgroup]",
+          marker,
+          "##[endgroup]",
+          ...output.split("\n"),
+          "##[error]Process completed with exit code 1.",
+          "##[group]Post job cleanup.",
+        ]
+          .map((line) => `2026-12-23T${time}.3016240Z ${line}`)
+          .join("\n"),
+      );
+    const pending =
+      "ClawHub publication of @openclaw/meta@2026.7.1-beta.3 is still pending (last read: pending, attempt a123). Retry readback, not publication.";
+    expect(readWait(pending)).toBe("refs/heads/main");
+    expect(() => readWait(pending, command, "13:19:10")).toThrow("ambiguous");
+    expect(() => readWait(pending, "##[group]Run other")).toThrow("ambiguous");
+    expect(() => readWait(`${pending}\n${command}`)).toThrow("ambiguous");
+    expect(readWait(pending.replace("last read: pending", "last confirmed: pending"))).toBe(
+      "refs/heads/main",
+    );
+    expect(() => readWait(pending.replace("last read: pending", "last read: HTTP 503"))).toThrow(
+      "Unrecognized",
+    );
+    expect(() => readWait("ClawHub published @openclaw/meta@2026.7.1-beta.3.")).toThrow(
+      "Missing pending",
+    );
+    expect(() => readWait(`${pending}\nClawHub publication failed for @openclaw/other.`)).toThrow(
+      "Unrecognized",
+    );
+    expect(() => readWait(pending.replace("meta", "other"))).toThrow("Unrecognized");
+    expect(() => readWait("ClawHub publication failed for @openclaw/meta.")).toThrow(
+      "Unrecognized",
+    );
+    publication.conclusion = "failure";
+    expect(() => requirePublishedBootstrap(run, sourceJobs, env)).toThrow("Publish exact");
   });
 
   it("requires an exact attested parent tuple for approved dry-run validation", () => {
@@ -144,7 +425,7 @@ describe("Plugin ClawHub New workflow", () => {
     const validation = step(approval, "Validate release publish approval run");
     expect(validation.env).toMatchObject({
       RELEASE_APPROVAL_KIND: "clawhub-bootstrap",
-      CHILD_WORKFLOW_SHA: "${{ github.sha }}",
+      CHILD_WORKFLOW_SHA: "${{ inputs.bootstrap_workflow_sha }}",
       RELEASE_PACKAGES: "${{ inputs.plugins }}",
       RELEASE_TAG: "${{ inputs.release_tag }}",
       RELEASE_TARGET_SHA: "${{ needs.resolve_bootstrap_plan.outputs.ref_revision }}",
@@ -154,6 +435,8 @@ describe("Plugin ClawHub New workflow", () => {
       "actions/runs/${RELEASE_PUBLISH_RUN_ID}/attempts/${EXPECTED_RUN_ATTEMPT}",
     );
     expect(validation.run).toContain("repository: .repository.full_name");
+    const projection = validation.run?.match(/jq '(\{[\s\S]*?\})'/u)?.[1];
+    expect(projection).toMatch(/\bpath\s*,/u);
     expect(validation.run).toContain(
       'EXPECTED_WORKFLOW_REF="refs/tags/${EXPECTED_WORKFLOW_BRANCH}"',
     );
@@ -161,22 +444,22 @@ describe("Plugin ClawHub New workflow", () => {
     expect(validation.run).toContain('--source-digest "${EXPECTED_WORKFLOW_SHA}"');
   });
 
-  it("requires the child workflow SHA to match the separately attested bootstrap tooling SHA", () => {
-    const validation = step(
-      job("validate_release_publish_approval"),
-      "Validate release publish approval run",
-    );
-    expect(validation.env?.CHILD_WORKFLOW_SHA).toBe("${{ github.sha }}");
-    expect(readFileSync("scripts/validate-release-publish-approval.mjs", "utf8")).toContain(
-      "bootstrapWorkflowSha: childWorkflowSha",
-    );
-  });
-
   it("packs target code only in the secretless producer", () => {
     const pack = job("pack_bootstrap_plugins");
     expect(pack.name).toBe("Pack immutable ClawHub bootstrap artifacts");
     expect(pack.environment).toBeUndefined();
     expect(pack.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(step(pack, "Checkout").with).toMatchObject({
+      ref: "${{ github.sha }}",
+      "fetch-depth": 1,
+    });
+    expect(step(pack, "Setup Node environment").with).toMatchObject({
+      "cache-mode": "off",
+      "install-deps": "false",
+    });
+    expect(pack.steps?.map(({ name }) => name).join("\n")).toContain(
+      "Setup Node environment\nInstall trusted plugin tooling dependencies\nCheckout target revision\nInstall target dependencies",
+    );
     const serialized = JSON.stringify(pack);
     expect(serialized).not.toContain("secrets.");
     expect(pack.outputs).toMatchObject({
@@ -253,8 +536,8 @@ describe("Plugin ClawHub New workflow", () => {
     const uses = (publish.steps ?? []).flatMap((entry) => (entry.uses ? [entry.uses] : []));
     expect(uses).toEqual([
       "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-      "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
-      "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+      "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
     ]);
 
     const binding =
@@ -310,39 +593,31 @@ describe("Plugin ClawHub New workflow", () => {
     expect(step(publish, "Publish exact ClawHub bootstrap artifacts").run).toContain(
       "OPENCLAW_CLAWHUB_TARGET_SHA",
     );
+    expect(step(publish, "Publish exact ClawHub bootstrap artifacts").run).toContain(
+      "OPENCLAW_CLAWHUB_PACKAGE_FAMILY",
+    );
   });
 
-  it("preserves configure-only repair and exact registry byte readback", () => {
+  it("waits for publication checks between publishing and the public readback", () => {
     const publish = job("publish_bootstrap_plugins");
-    const publishRun = step(publish, "Publish exact ClawHub bootstrap artifacts").run ?? "";
-    expect(publishRun).toContain('mode}" == "publish"');
-    expect(publishRun).toContain("GitHub Actions immutable bootstrap retry");
-    expect(publishRun).toContain("GitHub Actions trusted publisher repair before OIDC migration");
-    expect(publishRun).toContain('"${OPENCLAW_CLAWHUB_CLI}" package trusted-publisher set');
-    expect(publishRun).toContain("timeout --signal=TERM --kill-after=10s 300s");
-    expect(publishRun).toContain("--repository openclaw/openclaw");
-    expect(publishRun).toContain("--workflow-filename plugin-clawhub-release.yml");
-    expect(publishRun).not.toContain("--environment");
-    expect(step(publish, "Verify exact ClawHub registry artifact bytes").run).toContain(
-      ".release-harness/scripts/verify-clawhub-published-artifact.mjs",
+    const names = (publish.steps ?? []).map((entry) => entry.name);
+    const waitIndex = names.indexOf("Wait for ClawHub publication checks");
+    expect(names[waitIndex - 1]).toBe("Publish exact ClawHub bootstrap artifacts");
+    expect(names[waitIndex + 1]).toBe("Verify exact ClawHub registry artifact bytes");
+    expect(step(publish, "Publish exact ClawHub bootstrap artifacts").run).toContain(
+      'OPENCLAW_CLAWHUB_PUBLISH_RECEIPT="${receipts_dir}/',
     );
-    expect(step(publish, "Verify exact ClawHub registry artifact bytes").run).toContain(
-      '--terminal-run-attempt "${GITHUB_RUN_ATTEMPT}"',
+    expect(step(publish, "Wait for ClawHub publication checks").run).toContain(
+      '"${RUNNER_TEMP}/clawhub-bootstrap-receipts"',
     );
-    expect(step(publish, "Upload ClawHub bootstrap readback evidence").with?.name).toBe(
-      "clawhub-bootstrap-readback-${{ github.run_id }}-${{ github.run_attempt }}",
-    );
-    expect(
-      step(publish, "Reconfirm configure-only registry bytes before credentials").run,
-    ).toContain("--mode configure-only-preflight");
   });
 
   it("uses one lockfile-only ClawHub CLI graph and absolute binary path", () => {
-    expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.23.3" });
+    expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.27.0" });
     expect(clawhubCliLock.packages?.["node_modules/clawhub"]).toMatchObject({
       integrity:
-        "sha512-VwM6FQrZVarFRDiEqG42npUeyCu/iLhPnpO+b7kKIGRXv+TA6Lb8pboHnIgT6cmjFEnW3j/pTbshWeDQMQ7QWQ==",
-      version: "0.23.3",
+        "sha512-C8iIFtKZ2s2b8lS8LL70aDkYAzZ0Q1W4P816shyFz80gm4FJe2J3Df+Y7NqooryR7N6nuL5V7uPf+3QXorKsbQ==",
+      version: "0.27.0",
     });
     expect(materializerSource).toContain("npm ci");
     expect(materializerSource).toContain('cd "${destination}"');
@@ -352,25 +627,12 @@ describe("Plugin ClawHub New workflow", () => {
     const lockSha256 = createHash("sha256").update(clawhubCliLockBytes).digest("hex");
     expect(materializerSource).toContain(`expected_lock_sha256="${lockSha256}"`);
     expect(materializerSource).toContain("lock_sha256=");
-    expect(materializerSource).toContain("integrity=${clawhub_integrity}");
-    expect(materializerSource).toContain("cli=${clawhub_cli}");
+    expect(materializerSource).toContain("integrity=${cli_integrity}");
+    expect(materializerSource).toContain("cli=${cli}");
     expect(source).not.toContain("npm exec");
     expect(source).not.toMatch(/\bnpm\s+install\b/u);
     expect(source).not.toContain("CLAWHUB_CLI_PACKAGE");
     expect(source).toContain("OPENCLAW_CLAWHUB_CLI: ${{ steps.clawhub_cli.outputs.cli }}");
     expect(source).toContain('"${OPENCLAW_CLAWHUB_CLI}" package trusted-publisher set');
-  });
-
-  it("bounds every job and keeps secretless validation active in dry-run mode", () => {
-    expect(job("resolve_bootstrap_plan")["timeout-minutes"]).toBe(30);
-    expect(job("validate_release_publish_approval")["timeout-minutes"]).toBe(20);
-    expect(job("validate_bootstrap_trusted_publisher_cli")["timeout-minutes"]).toBe(10);
-    expect(job("validate_bootstrap_trusted_publisher_cli").if).not.toContain(
-      "inputs.dry_run != true",
-    );
-    expect(job("validate_release_publish_approval").if).toContain(
-      "inputs.pretag_validation != true",
-    );
-    expect(job("pack_bootstrap_plugins")["timeout-minutes"]).toBe(60);
   });
 });

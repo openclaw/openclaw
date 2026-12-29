@@ -1,3 +1,5 @@
+import { listen } from "../reactive/listener.ts";
+
 type PosterEntry = {
   controller: AbortController;
   owners: Set<AbortSignal>;
@@ -31,13 +33,16 @@ function schedule(): void {
   }
 }
 
-function createPoster(src: string, width: number, height: number): PosterEntry {
+function createPoster(
+  src: string,
+  width: number,
+  height: number,
+  quickTimeSize?: number,
+): PosterEntry {
   const controller = new AbortController();
   const { signal } = controller;
   const promise = new Promise<Blob | null>((resolve) => {
-    let cleanup = () => {
-      queue.delete(start);
-    };
+    let cleanup: () => void = () => queue.delete(start);
     let settled = false;
     const finish = (blob: Blob | null) => {
       if (settled) {
@@ -49,26 +54,37 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
       resolve(blob);
     };
     const abort = () => finish(null);
-    signal.addEventListener("abort", abort, { once: true });
+    listen(signal, "abort", abort, { once: true });
     const start = () => {
       active += 1;
-      const video = document.createElement("video");
-      const canvas = document.createElement("canvas");
-      let frameCallback: number | undefined;
       const timeout = setTimeout(abort, 2000);
       cleanup = () => {
         clearTimeout(timeout);
+        active -= 1;
+        schedule();
+      };
+      if (quickTimeSize !== undefined) {
+        void import("./quicktime-poster.ts")
+          .then(({ readQuickTimePoster }) =>
+            readQuickTimePoster(src, quickTimeSize, width, height, signal),
+          )
+          .then(finish, abort);
+        return;
+      }
+      const video = document.createElement("video");
+      const canvas = document.createElement("canvas");
+      let frameCallback: number | undefined;
+      const release = cleanup;
+      cleanup = () => {
+        release();
         if (frameCallback !== undefined) {
           video.cancelVideoFrameCallback(frameCallback);
         }
         video.removeAttribute("src");
         video.load();
         canvas.width = canvas.height = 0;
-        active -= 1;
-        schedule();
       };
       const options = { once: true, signal };
-      // Consume the initial compositor frame before waiting for the sought frame.
       const waitForFrame = (event: "loadedmetadata" | "seeked", next: () => void) => {
         let pending = 2;
         const ready = () => {
@@ -76,7 +92,7 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
             next();
           }
         };
-        video.addEventListener(event, ready, options);
+        listen(video, event, ready, options);
         frameCallback = video.requestVideoFrameCallback(ready);
       };
       const capture = () => {
@@ -100,8 +116,9 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
       video.muted = true;
       video.playsInline = true;
       video.crossOrigin = "anonymous";
-      video.addEventListener("error", abort, options);
-      video.addEventListener(
+      listen(video, "error", abort, options);
+      listen(
+        video,
         "loadedmetadata",
         () => {
           if (
@@ -114,9 +131,6 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
         },
         options,
       );
-      if (typeof video.requestVideoFrameCallback !== "function") {
-        return abort();
-      }
       waitForFrame("loadedmetadata", () => {
         waitForFrame("seeked", capture);
         video.currentTime = Math.min(0.1, video.duration / 10);
@@ -130,13 +144,9 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
   return { controller, owners: new Set(), promise };
 }
 
-/**
- * A key identifies immutable video content and output dimensions. Abort each
- * owner's signal when it no longer needs the cached result, including failures.
- * Keep src valid until the returned promise settles, even after owner abort.
- */
 export function requestVideoPoster(params: {
   key: object | string;
+  quickTimeSize?: number;
   src: string;
   width: number;
   height: number;
@@ -149,11 +159,12 @@ export function requestVideoPoster(params: {
   ) {
     return Promise.resolve(null);
   }
-  const owned = posters.get(key) ?? createPoster(src, width, height);
+  const owned = posters.get(key) ?? createPoster(src, width, height, params.quickTimeSize);
   posters.set(key, owned);
   if (!owned.owners.has(signal)) {
     owned.owners.add(signal);
-    signal.addEventListener(
+    listen(
+      signal,
       "abort",
       () => {
         owned.owners.delete(signal);

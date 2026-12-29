@@ -1,0 +1,88 @@
+.mcp-app-confirm {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  max-height: 100%;
+  overflow: auto;
+  gap: 6px;
+  padding: 8px;
+  background: var(--bg-accent);
+  color: var(--text);
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  font: 13px/1.4 var(--font-body, sans-serif);
+  border-bottom: 1px solid var(--border);
+}
+.mcp-app-confirm:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.mcp-app-confirm__copy {
+  min-height: 36px;
+  overflow: auto;
+  min-width: 0;
+}
+.mcp-app-confirm__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.mcp-app-confirm__preview {
+  color: var(--muted);
+  margin-top: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.mcp-app-confirm__pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mcp-app-confirm__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mcp-app-confirm__actions button {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.mcp-app-confirm__actions .mcp-app-confirm__accept {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+.mcp-app-confirm__excerpt {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--muted);
+}
+.mcp-app-confirm__review {
+  background: none;
+  color: var(--text);
+  border: 0;
+  padding: 4px 0;
+  text-align: start;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.mcp-app-confirm:has(.mcp-app-confirm__review[aria-expanded="false"]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.mcp-app-confirm:has(.mcp-app-confirm__review[aria-expanded="false"]) .mcp-app-confirm__copy {
+  flex: 1 1 240px;
+}

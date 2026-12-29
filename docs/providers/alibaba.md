@@ -6,7 +6,7 @@ read_when:
   - You need Model Studio or DashScope API key setup for video generation
 ---
 
-The bundled `alibaba` plugin registers a video-generation provider for Wan models on Alibaba Model Studio (the international name for DashScope). It is enabled by default; only an API key is needed.
+The bundled `alibaba` plugin generates video with Wan models on Alibaba Model Studio (the international name for DashScope). It is enabled by default and needs only an API key.
 
 | Property         | Value                                                                           |
 | ---------------- | ------------------------------------------------------------------------------- |
@@ -63,13 +63,13 @@ The bundled `alibaba` plugin registers a video-generation provider for Wan model
     openclaw models list --provider alibaba
     ```
 
-    The list includes all five bundled Wan models. If `MODELSTUDIO_API_KEY` cannot be resolved, `openclaw models status --json` reports the missing credential under `auth.unusableProfiles`.
+    The list includes the five Wan models below.
 
   </Step>
 </Steps>
 
 <Note>
-  The Alibaba plugin and the [Qwen plugin](/providers/qwen) both authenticate against DashScope and accept overlapping env vars. Use `alibaba/...` model ids for the dedicated Wan video surface; use `qwen/...` ids for Qwen chat, embedding, or media-understanding.
+  The [Qwen plugin](/providers/qwen) accepts the same env vars, so one key covers both. Use `alibaba/...` model ids for Wan video, and `qwen/...` ids for chat, embedding, or media understanding.
 </Note>
 
 ## Built-in Wan models
@@ -84,8 +84,9 @@ The bundled `alibaba` plugin registers a video-generation provider for Wan model
 
 ## Capabilities and limits
 
-Each model advertises only its matching runtime mode. Geometry also follows the
-vendor protocol for that model family instead of sending one generic parameter shape.
+With exactly one reference image and no video, `wan2.6-t2v` automatically
+uses `wan2.6-i2v`, and the result names that model. Other requests use the mode of
+the model you select.
 
 | Mode                         | Max output videos | Reference limits                      | Max duration | Supported controls                                                   |
 | ---------------------------- | ----------------- | ------------------------------------- | ------------ | -------------------------------------------------------------------- |
@@ -94,16 +95,14 @@ vendor protocol for that model family instead of sending one generic parameter s
 | Reference-to-video (Wan 2.6) | 1                 | 5 total images/videos; up to 3 videos | 10 s         | `size`, `aspectRatio`, `resolution`, `audio`, `watermark`            |
 | Reference-to-video (Wan 2.7) | 1                 | 5 total images/videos; up to 3 videos | 10 s         | `size`, `aspectRatio`, `resolution`, `watermark`; audio is always on |
 
-Wan 2.6 text/reference models translate `resolution` plus `aspectRatio` to the
-documented exact `size`. Wan 2.6 image-to-video sends the `resolution` tier and
-uses the input image's aspect ratio. Wan 2.7 reference-to-video sends the newer
-`media`, `resolution`, and `ratio` fields and always generates audio.
+- Without `durationSeconds`, videos are **5 seconds** long.
+- Wan 2.6 image-to-video uses the input image's aspect ratio.
+- Image-to-video and Wan 2.7 reference images accept local files (up to 20 MB each) or remote `http(s)` URLs.
+- Reference videos and Wan 2.6 reference-to-video images must be remote `http(s)` URLs.
 
-A request that omits `durationSeconds` gets DashScope's accepted default of **5 seconds**.
-
-<Warning>
-  Reference image and video inputs must be remote `http(s)` URLs; DashScope's reference modes reject local file paths. Upload to object storage first, or use the [media tool](/tools/media-overview) flow that already produces a public URL.
-</Warning>
+See the Model Studio references for
+[image-to-video](https://www.alibabacloud.com/help/en/model-studio/image-to-video-api-reference)
+and [Wan 2.7 reference-to-video](https://www.alibabacloud.com/help/en/model-studio/wan-video-to-video-api-reference).
 
 ## Advanced configuration
 
@@ -117,35 +116,17 @@ A request that omits `durationSeconds` gets DashScope's accepted default of **5 
         providers: {
           alibaba: {
             baseUrl: "https://dashscope.aliyuncs.com",
+            models: [],
           },
         },
       },
     }
     ```
 
-    The provider strips trailing slashes before constructing AIGC task URLs.
-
   </Accordion>
 
-  <Accordion title="Auth env priority">
-    OpenClaw resolves the Alibaba API key from environment variables in this order, taking the first non-empty value:
-
-    1. `MODELSTUDIO_API_KEY`
-    2. `DASHSCOPE_API_KEY`
-    3. `QWEN_API_KEY`
-
-    Configured `auth.profiles` entries (set via `openclaw models auth login`) override env-var resolution. See [Auth profiles in the models FAQ](/help/faq-models#auth-profiles-what-they-are-and-how-to-manage-them) for profile rotation, cooldown, and override mechanics.
-
-  </Accordion>
-
-  <Accordion title="Relationship to the Qwen plugin">
-    Both bundled plugins talk to DashScope and accept overlapping API keys. Use:
-
-    - `alibaba/wan*.*` ids for the dedicated Wan video provider documented on this page.
-    - `qwen/*` ids for Qwen chat, embedding, and media understanding (see [Qwen](/providers/qwen)).
-
-    Setting `MODELSTUDIO_API_KEY` once authenticates both plugins, since the auth env var list intentionally overlaps; onboarding each plugin separately is not required.
-
+  <Accordion title="Auth priority">
+    A saved `alibaba` auth profile overrides the environment variables. See [Auth profiles in the models FAQ](/help/faq-models#auth-profiles-what-they-are-and-how-to-manage-them).
   </Accordion>
 </AccordionGroup>
 

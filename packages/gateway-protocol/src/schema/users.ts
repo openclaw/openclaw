@@ -1,4 +1,3 @@
-// Gateway Protocol schemas for durable user profiles and email aliases.
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import {
@@ -13,27 +12,27 @@ import {
 } from "./agents-models-skills.js";
 import { closedObject } from "./closed-object.js";
 import { ModelAuthProfileIdSchema } from "./model-account-selection.js";
-import { NonEmptyString } from "./primitives.js";
+import { NonEmptyString, UserProfileIdSchema } from "./primitives.js";
+import { USER_PREFS_ENTRY_LIMIT } from "./user-profile-constants.js";
 import { WizardAnswerSchema, WizardStepSchema } from "./wizard.js";
+
+export * from "./users-background.js";
 
 export {
   ChatAccountSelectionSchema,
   type ChatAccountSelection,
 } from "./model-account-selection.js";
 
-export const USER_PREFS_ENTRY_LIMIT = 32;
-export const USER_PREFS_PROFILE_KEY_LIMIT = 128;
-export const USER_PREFS_VALUE_BYTES = 4 * 1024;
-export const GIT_COAUTHOR_PREFERENCE_KEY = "git.coauthor.enabled";
-export { GATEWAY_OWNER_PROFILE_ID } from "./user-profile-constants.js";
-
-// Credit ships on for verified GitHub identities: an absent row is the default, not a
-// refusal, so clearing the row on an account change restores the default instead of
-// revoking credit. The preference API persists arbitrary JSON, so anything other than a
-// missing row or literal `true` fails closed rather than publishing a person's trailer.
-export function isGitCoauthorCreditEnabled(value: unknown): boolean {
-  return value === undefined || value === true;
-}
+export {
+  GATEWAY_OWNER_PROFILE_ID,
+  GIT_COAUTHOR_PREFERENCE_KEY,
+  PR_ATTRIBUTION_PREFERENCE_KEY,
+  PR_ATTRIBUTION_FOOTER,
+  isGitCoauthorCreditEnabled,
+  USER_PREFS_ENTRY_LIMIT,
+  USER_PREFS_PROFILE_KEY_LIMIT,
+  USER_PREFS_VALUE_BYTES,
+} from "./user-profile-constants.js";
 
 export {
   normalizeUiAppearancePreference,
@@ -41,7 +40,6 @@ export {
   type UiAppearancePreferenceKey,
 } from "./ui-appearance-preferences.js";
 
-const UserProfileIdSchema = Type.String({ minLength: 1, maxLength: 128 });
 const UserProfileDisplayNameSchema = Type.String({ maxLength: 256 });
 const UserProfileRoleSchema = Type.String({ minLength: 1, maxLength: 128, pattern: "\\S" });
 const UserPreferenceKeySchema = Type.String({ pattern: "^.{1,256}$" });
@@ -55,6 +53,7 @@ export const UserProfileAvatarMimeSchema = Type.Union([
   Type.Literal("image/webp"),
 ]);
 export const UserProfileGitHubIdentitySchema = closedObject({
+  host: Type.Optional(NonEmptyString),
   login: Type.String({ minLength: 1, maxLength: 39 }),
   profileUrl: NonEmptyString,
   avatarUrl: NonEmptyString,
@@ -69,21 +68,118 @@ export const UserProfileSchema = closedObject({
   updatedAt: Type.Integer({ minimum: 0 }),
   emails: Type.Array(NonEmptyString),
   githubIdentity: Type.Union([UserProfileGitHubIdentitySchema, Type.Null()]),
+  gitCoauthorAvailable: Type.Optional(Type.Boolean()),
+  gitCoauthorIdentity: Type.Optional(
+    closedObject({
+      name: Type.String({ minLength: 1, maxLength: 256 }),
+      email: Type.String({ minLength: 1, maxLength: 254 }),
+    }),
+  ),
   hasAvatar: Type.Boolean(),
   role: Type.Optional(UserProfileRoleSchema),
+  effectiveRole: Type.Optional(UserProfileRoleSchema),
+  isGuest: Type.Optional(Type.Boolean()),
+  roleSource: Type.Optional(
+    Type.Union([Type.Literal("assigned"), Type.Literal("githubLogin"), Type.Literal("default")]),
+  ),
+  invitePending: Type.Optional(Type.Literal(true)),
 });
 
-export const UsersListParamsSchema = closedObject({});
-export const UsersListResultSchema = closedObject({ profiles: Type.Array(UserProfileSchema) });
+export const UsersListParamsSchema = closedObject({
+  githubAccountIds: Type.Optional(
+    Type.Array(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), {
+      maxItems: 500,
+      uniqueItems: true,
+    }),
+  ),
+});
+export const UsersListResultSchema = closedObject({
+  profiles: Type.Array(UserProfileSchema),
+  githubProfiles: Type.Optional(
+    Type.Array(
+      closedObject({
+        accountId: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        profileId: UserProfileIdSchema,
+      }),
+      { maxItems: 500 },
+    ),
+  ),
+});
+
+export const UsersPersonalFileGetParamsSchema = closedObject({ agentId: NonEmptyString });
+export const UsersPersonalFileSetParamsSchema = closedObject({
+  agentId: NonEmptyString,
+  content: Type.String({ maxLength: 4_000 }),
+  expectedHash: Type.Union([Type.String({ pattern: "^[a-f0-9]{64}$" }), Type.Null()]),
+});
+export const UsersPersonalFileGetResultSchema = closedObject({
+  agentId: NonEmptyString,
+  profileId: UserProfileIdSchema,
+  content: Type.String(),
+  hash: Type.Union([Type.String({ pattern: "^[a-f0-9]{64}$" }), Type.Null()]),
+  missing: Type.Boolean(),
+});
+export const UsersPersonalFileSetResultSchema = UsersPersonalFileGetResultSchema;
+export type UsersPersonalFileGetParams = Static<typeof UsersPersonalFileGetParamsSchema>;
+export type UsersPersonalFileSetParams = Static<typeof UsersPersonalFileSetParamsSchema>;
+export type UsersPersonalFileGetResult = Static<typeof UsersPersonalFileGetResultSchema>;
+export type UsersPersonalFileSetResult = Static<typeof UsersPersonalFileSetResultSchema>;
 
 export const UsersSelfParamsSchema = closedObject({});
-export const UsersSelfResultSchema = closedObject({ profile: UserProfileSchema });
+export const UsersSelfResultSchema = closedObject({
+  profile: closedObject({
+    ...UserProfileSchema.properties,
+    ssoEmail: Type.Optional(Type.String({ minLength: 1, maxLength: 254 })),
+  }),
+});
 
 export const UsersLinkEmailParamsSchema = closedObject({
   email: Type.String({ minLength: 1, maxLength: 320 }),
   targetProfileId: UserProfileIdSchema,
 });
 export const UsersLinkEmailResultSchema = closedObject({ profile: UserProfileSchema });
+
+export const UsersCreateParamsSchema = closedObject({
+  displayName: Type.String({ maxLength: 256, pattern: "\\S" }),
+});
+export const UsersCreateResultSchema = closedObject({ profileId: UserProfileIdSchema });
+
+export const UsersMergeParamsSchema = closedObject({
+  sourceProfileId: UserProfileIdSchema,
+  targetProfileId: UserProfileIdSchema,
+});
+export const UsersMergeResultSchema = closedObject({
+  profile: UserProfileSchema,
+  movedAliasKinds: Type.Array(
+    Type.Union([Type.Literal("email"), Type.Literal("provider"), Type.Literal("channel")]),
+    { maxItems: 3, uniqueItems: true },
+  ),
+});
+
+const ChannelIdentityPartSchema = Type.String({
+  minLength: 1,
+  maxLength: 512,
+  pattern: "^\\S(?:.*\\S)?$",
+});
+export const UserChannelIdentitySchema = closedObject({
+  channelId: ChannelIdentityPartSchema,
+  accountId: ChannelIdentityPartSchema,
+  senderId: ChannelIdentityPartSchema,
+});
+export const UserChannelIdentityLinkSchema = closedObject({
+  profileId: UserProfileIdSchema,
+  identity: UserChannelIdentitySchema,
+});
+export const UsersLinkChannelIdentityParamsSchema = UserChannelIdentityLinkSchema;
+export const UsersLinkChannelIdentityResultSchema = UserChannelIdentityLinkSchema;
+export const UsersUnlinkChannelIdentityParamsSchema = UserChannelIdentityLinkSchema;
+export const UsersUnlinkChannelIdentityResultSchema = closedObject({ removed: Type.Boolean() });
+export const UsersListChannelIdentitiesParamsSchema = closedObject({
+  profileId: UserProfileIdSchema,
+});
+export const UsersListChannelIdentitiesResultSchema = closedObject({
+  links: Type.Array(UserChannelIdentityLinkSchema),
+});
 
 export const UsersSetDisplayNameParamsSchema = closedObject({
   profileId: UserProfileIdSchema,
@@ -238,9 +334,13 @@ export const UsersPrefsGetResultSchema = Type.Union([
   closedObject({ status: Type.Literal("ok"), entries: UserPreferenceEntriesSchema }),
   closedObject({ status: Type.Literal("no_durable_identity") }),
 ]);
-export const UsersPrefsSetParamsSchema = closedObject({ entries: UserPreferenceSetEntriesSchema });
+export const UsersPrefsSetParamsSchema = closedObject({
+  entries: UserPreferenceSetEntriesSchema,
+  expectedEntries: Type.Optional(UserPreferenceSetEntriesSchema),
+});
 export const UsersPrefsSetResultSchema = Type.Union([
   closedObject({ status: Type.Literal("ok") }),
+  closedObject({ status: Type.Literal("conflict") }),
   closedObject({ status: Type.Literal("no_durable_identity") }),
 ]);
 export const UsersPrefsChangedEventSchema = closedObject({
@@ -257,8 +357,27 @@ export type UsersListParams = Static<typeof UsersListParamsSchema>;
 export type UsersListResult = Static<typeof UsersListResultSchema>;
 export type UsersSelfParams = Static<typeof UsersSelfParamsSchema>;
 export type UsersSelfResult = Static<typeof UsersSelfResultSchema>;
+export type UsersSelfProfile = UsersSelfResult["profile"];
 export type UsersLinkEmailParams = Static<typeof UsersLinkEmailParamsSchema>;
 export type UsersLinkEmailResult = Static<typeof UsersLinkEmailResultSchema>;
+export type UsersCreateParams = Static<typeof UsersCreateParamsSchema>;
+export type UsersCreateResult = Static<typeof UsersCreateResultSchema>;
+export type UsersMergeParams = Static<typeof UsersMergeParamsSchema>;
+export type UsersMergeResult = Static<typeof UsersMergeResultSchema>;
+export type UsersLinkChannelIdentityParams = Static<typeof UsersLinkChannelIdentityParamsSchema>;
+export type UsersLinkChannelIdentityResult = Static<typeof UsersLinkChannelIdentityResultSchema>;
+export type UsersUnlinkChannelIdentityParams = Static<
+  typeof UsersUnlinkChannelIdentityParamsSchema
+>;
+export type UsersUnlinkChannelIdentityResult = Static<
+  typeof UsersUnlinkChannelIdentityResultSchema
+>;
+export type UsersListChannelIdentitiesParams = Static<
+  typeof UsersListChannelIdentitiesParamsSchema
+>;
+export type UsersListChannelIdentitiesResult = Static<
+  typeof UsersListChannelIdentitiesResultSchema
+>;
 export type UsersSetDisplayNameParams = Static<typeof UsersSetDisplayNameParamsSchema>;
 export type UsersSetDisplayNameResult = Static<typeof UsersSetDisplayNameResultSchema>;
 export type UsersSetRoleParams = Static<typeof UsersSetRoleParamsSchema>;
@@ -318,8 +437,13 @@ export const UsersGitHubAuthorizeCancelParamsSchema = closedObject({
 });
 export const UsersGitHubAuthorizeCancelResultSchema = closedObject({ cancelled: Type.Boolean() });
 export const UsersGitHubDisconnectParamsSchema = closedObject({});
+export const UsersGitHubPublishingPreferenceParamsSchema = closedObject({
+  allowConversationalPublishing: Type.Boolean(),
+});
 export const UsersGitHubDisconnectResultSchema = closedObject({ disconnected: Type.Literal(true) });
 export const PersonalGitHubStatusSchema = closedObject({
+  allowConversationalPublishing: Type.Optional(Type.Boolean()),
+  stale: Type.Optional(Type.Boolean()),
   state: Type.Union([
     Type.Literal("connected"),
     Type.Literal("disconnected"),
@@ -356,3 +480,64 @@ export type PersonalGitHubStatus = Static<typeof PersonalGitHubStatusSchema>;
 export type UsersGitHubStatusResult = Static<typeof UsersGitHubStatusResultSchema>;
 export type UsersGitHubAuthorizeStartResult = Static<typeof UsersGitHubAuthorizeStartResultSchema>;
 export type UsersGitHubAuthorizePollResult = Static<typeof UsersGitHubAuthorizePollResultSchema>;
+
+const ChannelIdentityTarget = {
+  channelId: Type.String({ minLength: 1, maxLength: 64 }),
+  accountId: Type.String({ minLength: 1, maxLength: 128 }),
+};
+export const UsersChannelIdentityParamsSchema = Type.Union([
+  closedObject({
+    action: Type.Literal("status"),
+    channelId: Type.Optional(ChannelIdentityTarget.channelId),
+  }),
+  closedObject({
+    action: Type.Literal("start"),
+    ...ChannelIdentityTarget,
+    browserNonce: Type.String({
+      pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+    }),
+  }),
+  closedObject({
+    action: Type.Literal("poll"),
+    ...ChannelIdentityTarget,
+    requestId: NonEmptyString,
+  }),
+  closedObject({
+    action: Type.Literal("cancel"),
+    ...ChannelIdentityTarget,
+    requestId: NonEmptyString,
+  }),
+  closedObject({ action: Type.Literal("disconnect"), ...ChannelIdentityTarget }),
+  closedObject({ action: Type.Literal("code"), ...ChannelIdentityTarget }),
+]);
+export const UsersChannelIdentityResultSchema = closedObject({
+  status: Type.Union([
+    Type.Literal("ready"),
+    Type.Literal("pending"),
+    Type.Literal("linked"),
+    Type.Literal("failed"),
+    Type.Literal("cancelled"),
+  ]),
+  accounts: Type.Optional(
+    Type.Array(
+      closedObject({
+        channelId: NonEmptyString,
+        label: NonEmptyString,
+        accountId: NonEmptyString,
+        available: Type.Boolean(),
+        senderIds: Type.Array(NonEmptyString),
+        roleDmAccess: Type.Optional(Type.Boolean()),
+        unreachable: Type.Optional(
+          Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
+        ),
+      }),
+    ),
+  ),
+  requestId: Type.Optional(NonEmptyString),
+  authorizationUrl: Type.Optional(NonEmptyString),
+  code: Type.Optional(NonEmptyString),
+  expiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
+  message: Type.Optional(NonEmptyString),
+});
+export type UsersChannelIdentityParams = Static<typeof UsersChannelIdentityParamsSchema>;
+export type UsersChannelIdentityResult = Static<typeof UsersChannelIdentityResultSchema>;

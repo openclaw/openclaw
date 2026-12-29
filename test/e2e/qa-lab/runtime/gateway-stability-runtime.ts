@@ -1,4 +1,3 @@
-// QA evidence for live stability RPC, bounded retention, bundles, and support export.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -11,7 +10,7 @@ import {
 import { formatErrorMessage } from "../../../../src/infra/errors.js";
 import {
   uninstallDiagnosticStabilityFatalHook,
-  writeDiagnosticStabilityBundleSync,
+  writeDiagnosticStabilityBundleForFailureSync,
 } from "../../../../src/logging/diagnostic-stability-bundle.js";
 import {
   getDiagnosticStabilitySnapshot,
@@ -149,8 +148,7 @@ function writeBoundedStabilityBundle(stateDir: string) {
   assert.equal(snapshot.dropped, SYNTHETIC_EVENT_COUNT - snapshot.capacity);
   assert.equal(JSON.stringify(snapshot).includes(PRIVATE_CHAT_ID), false);
 
-  const result = writeDiagnosticStabilityBundleSync({
-    reason: "qa_gateway_stability",
+  const result = writeDiagnosticStabilityBundleForFailureSync("qa_gateway_stability", undefined, {
     stateDir,
   });
   if (result.status !== "written") {

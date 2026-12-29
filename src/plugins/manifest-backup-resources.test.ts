@@ -1,216 +1,271 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveActivatedPluginBackupInventory } from "./manifest-backup-resources.js";
+import { discoverOpenClawPlugins } from "./discovery.js";
+import {
+  resolveActivatedPluginBackupInventory,
+  resolveRetainedPluginResources,
+} from "./manifest-backup-resources.js";
 import { loadPluginManifest } from "./manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
+import { writeArtifacts as writeFiles } from "./public-surface.test-support.js";
 
-const roots: string[] = [];
+const roots = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(() => {
+    clearPluginMetadataLifecycleCaches();
+    cleanup();
+  }),
+);
+const resource = (overrides: Record<string, unknown> = {}) => ({
+  disposition: "include",
+  scope: "state",
+  relativePath: "owner",
+  ...overrides,
+});
 
-function createPluginFixture(params: {
-  id?: string;
-  backupResources: unknown;
-  root?: string;
-  workspace?: boolean;
-}) {
-  const root =
-    params.root ?? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "backup-owner-")));
-  if (!params.root) {
-    roots.push(root);
-  }
+function createPluginFixture(
+  backupResources: unknown,
+  params: {
+    id?: string;
+    root?: string;
+    workspace?: boolean;
+  } = {},
+) {
+  const root = params.root ?? roots.make("backup-owner-");
   const id = params.id ?? "backup-owner";
   const workspaceDir = path.join(root, "workspace");
   const pluginRoot = params.workspace
     ? path.join(workspaceDir, ".openclaw", "extensions", id)
     : path.join(root, id);
   const stateDir = path.join(root, "state");
-  fs.mkdirSync(pluginRoot, { recursive: true });
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(pluginRoot, "openclaw.plugin.json"),
-    JSON.stringify({
+  writeFiles(pluginRoot, {
+    "openclaw.plugin.json": {
       id,
       configSchema: { type: "object", additionalProperties: false },
-      backupResources: params.backupResources,
-    }),
-  );
-  fs.writeFileSync(
-    path.join(pluginRoot, "index.ts"),
-    'throw new Error("plugin runtime activated")',
-  );
+      backupResources,
+    },
+    "index.ts": 'throw new Error("plugin runtime activated")',
+  });
+  const env = {
+    HOME: root,
+    OPENCLAW_HOME: root,
+    OPENCLAW_STATE_DIR: stateDir,
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "no-bundled-plugins"),
+  };
   return {
     id,
     pluginRoot,
-    stateDir,
     workspaceDir,
-    env: {
-      HOME: root,
-      OPENCLAW_HOME: root,
-      OPENCLAW_STATE_DIR: stateDir,
-      OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "no-bundled-plugins"),
-    },
+    env,
+    stateDir,
+    inventory: (plugins: NonNullable<OpenClawConfig["plugins"]>, workspaceDirs?: string[]) =>
+      resolveActivatedPluginBackupInventory({
+        config: {
+          plugins: {
+            ...(params.workspace ? { allow: [id] } : { load: { paths: [pluginRoot] } }),
+            ...plugins,
+          },
+        },
+        env,
+        stateDir,
+        workspaceDirs: workspaceDirs ?? (params.workspace ? [workspaceDir] : undefined),
+      }),
   };
 }
 
-afterEach(() => {
-  clearPluginMetadataLifecycleCaches();
-  for (const root of roots.splice(0)) {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
 describe("plugin manifest backup resources", () => {
-  it("retains closed resource declarations and removes deterministic duplicates", () => {
-    const include = { disposition: "include", scope: "state", relativePath: "owner/durable" };
-    const regenerable = {
-      disposition: "regenerable",
-      scope: "agent",
-      relativePath: "owner/cache",
+  it("retains declarations from every same-id root without creating runtime candidates", () => {
+    const first = createPluginFixture([resource({ relativePath: "first/data" })]);
+    const second = createPluginFixture(
+      [resource({ scope: "agent", relativePath: "second/data" })],
+      { root: roots.make("duplicate-owner-") },
+    );
+    for (const fixture of [first, second]) {
+      fs.unlinkSync(path.join(fixture.pluginRoot, "index.ts"));
+    }
+    const config = {
+      plugins: { enabled: false, load: { paths: [first.pluginRoot, second.pluginRoot] } },
     };
-    const fixture = createPluginFixture({
-      backupResources: [include, regenerable, include],
+    const options = { config, env: first.env, stateDir: first.stateDir };
+    const discovery = discoverOpenClawPlugins({
+      ...options,
+      extraPaths: config.plugins.load.paths,
+      installRecords: {},
     });
-
-    const result = loadPluginManifest(fixture.pluginRoot);
-
-    expect(result).toMatchObject({
-      ok: true,
-      manifest: { backupResources: [regenerable, include] },
-    });
+    expect(discovery.candidates).toEqual([]);
+    expect(discovery.resourceDeclarations).toHaveLength(2);
+    expect(resolveRetainedPluginResources(options).resources).toEqual([
+      { pluginId: first.id, ...resource({ scope: "agent", relativePath: "second/data" }) },
+      { pluginId: first.id, ...resource({ relativePath: "first/data" }) },
+    ]);
+    expect(resolveActivatedPluginBackupInventory(options).resources).toEqual([]);
   });
 
-  it.each([
-    ["an absolute POSIX path", "/outside"],
-    ["a Windows absolute path", "C:\\outside"],
-    ["a Windows drive-relative path", "C:outside"],
-    ["a Windows UNC path", "\\\\server\\share"],
-    ["a backslash separator", "owner\\cache"],
-    ["a NUL byte", "owner/\0cache"],
-    ["an empty path", ""],
-    ["an empty segment", "owner//cache"],
-    ["a trailing empty segment", "owner/cache/"],
-    ["a current-directory segment", "owner/./cache"],
-    ["a parent-directory segment", "owner/../outside"],
-    ["a URI-like value", "https://example.com/cache"],
-  ])("rejects %s", (_label, relativePath) => {
-    const fixture = createPluginFixture({
-      backupResources: [{ disposition: "include", scope: "state", relativePath }],
-    });
+  it.each(["missing", "malformed"] as const)(
+    "keeps an optional %s manifest nonblocking when its runtime is absent",
+    (kind) => {
+      const fixture = createPluginFixture([resource()]);
+      fs.unlinkSync(path.join(fixture.pluginRoot, "index.ts"));
+      const manifest = path.join(fixture.pluginRoot, "openclaw.plugin.json");
+      if (kind === "missing") {
+        fs.unlinkSync(manifest);
+      } else {
+        fs.writeFileSync(manifest, "{invalid");
+      }
+      expect(
+        resolveRetainedPluginResources({
+          config: { plugins: { load: { paths: [fixture.pluginRoot] } } },
+          env: fixture.env,
+          stateDir: fixture.stateDir,
+        }).resources,
+      ).toEqual([]);
+    },
+  );
 
-    expect(loadPluginManifest(fixture.pluginRoot)).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("strict relative POSIX path"),
-    });
+  it("retains declarations before incompatible package API eligibility excludes the runtime", () => {
+    const fixture = createPluginFixture([resource()]);
+    fs.writeFileSync(
+      path.join(fixture.pluginRoot, "package.json"),
+      JSON.stringify({
+        openclaw: { extensions: ["./index.ts"], compat: { pluginApi: ">=2099.1.1" } },
+      }),
+    );
+    const env = { ...fixture.env, OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.5.27" };
+    const config = { plugins: { load: { paths: [fixture.pluginRoot] } } };
+    const discovery = discoverOpenClawPlugins({ env, extraPaths: config.plugins.load.paths });
+    expect(discovery.candidates).toEqual([]);
+    expect(discovery.diagnostics).toContainEqual(
+      expect.objectContaining({
+        pluginId: fixture.id,
+        message: expect.stringContaining("skipping discovery"),
+      }),
+    );
+    expect(
+      resolveRetainedPluginResources({ config, env, stateDir: fixture.stateDir }).resources,
+    ).toEqual([{ pluginId: fixture.id, ...resource() }]);
   });
 
-  it.each([
-    ["non-array declarations", {}],
-    ["unknown disposition", [{ disposition: "exclude", scope: "state", relativePath: "owner" }]],
-    ["unknown scope", [{ disposition: "include", scope: "workspace", relativePath: "owner" }]],
+  it.each([false, true])(
+    "keeps ordinary malformed-resource diagnostics candidate-scoped (runtime=%s)",
+    (runtimePresent) => {
+      const fixture = createPluginFixture([resource({ relativePath: "../invalid" })]);
+      fs.writeFileSync(
+        path.join(fixture.pluginRoot, "package.json"),
+        JSON.stringify({
+          name: fixture.id,
+          openclaw: { extensions: ["./index.ts"], runtimeExtensions: ["./runtime.js"] },
+        }),
+      );
+      if (runtimePresent) {
+        fs.writeFileSync(
+          path.join(fixture.pluginRoot, "runtime.js"),
+          "throw new Error('must not execute')",
+        );
+      }
+      const ordinary = () => fixture.inventory({ enabled: true });
+      if (runtimePresent) {
+        expect(ordinary).toThrow("invalid plugin manifest backupResources");
+      } else {
+        expect(ordinary()).toEqual({ pluginRoots: [], resources: [] });
+      }
+      const retained = resolveRetainedPluginResources({
+        config: { plugins: { enabled: true, load: { paths: [fixture.pluginRoot] } } },
+        env: fixture.env,
+        stateDir: fixture.stateDir,
+      });
+      expect(retained.resources).toEqual([]);
+      expect(retained.diagnostics).toContainEqual(
+        expect.objectContaining({
+          code: "backup-resource-declaration-invalid",
+          pluginId: fixture.id,
+        }),
+      );
+    },
+  );
+
+  const invalidPaths = (
     [
-      "owner-controlled extra keys",
-      [{ disposition: "include", scope: "state", relativePath: "owner", pluginId: "spoofed" }],
-    ],
+      ["an absolute POSIX path", "/outside"],
+      ["a Windows drive-relative path", "C:outside"],
+      ["a backslash separator", "owner\\cache"],
+      ["a NUL byte", "owner/\0cache"],
+      ["an empty path", ""],
+      ["an empty segment", "owner//cache"],
+      ["a current-directory segment", "owner/./cache"],
+      ["a parent-directory segment", "owner/../outside"],
+    ] as const
+  ).map(([label, relativePath]) => [label, [resource({ relativePath })]] as const);
+  it.each([
+    ...invalidPaths,
+    ["non-array declarations", {}],
+    ["unknown disposition", [resource({ disposition: "exclude" })]],
+    ["unknown scope", [resource({ scope: "workspace" })]],
+    ["unknown backup profile", [resource({ disposition: "regenerable", profile: "unknown" })]],
+    ["profile-limited durable data", [resource({ profile: "local-companion" })]],
+    ["owner-controlled extra keys", [resource({ pluginId: "spoofed" })]],
     ["missing keys", [{ disposition: "include", relativePath: "owner" }]],
-  ])("rejects %s", (_label, backupResources) => {
-    const fixture = createPluginFixture({ backupResources });
-
+    ["unsupported database family", [resource({ databaseFamily: "unknown" })]],
+    ["regenerable database", [resource({ disposition: "regenerable", databaseFamily: "state" })]],
+    ["agent-scoped database", [resource({ scope: "agent", databaseFamily: "state" })]],
+  ] as const)("rejects %s", (_label, backupResources) => {
+    const fixture = createPluginFixture(backupResources);
     expect(loadPluginManifest(fixture.pluginRoot)).toMatchObject({
       ok: false,
-      error: expect.stringContaining("backupResources"),
       diagnosticCode: "backup-resource-declaration-invalid",
     });
   });
 
   it("resolves only activated loadable owners without activating plugin runtime", () => {
-    const included = {
-      disposition: "include",
-      scope: "state",
-      relativePath: "plugins/backup-owner/durable",
-    } as const;
-    const regenerable = {
+    const included = resource({ relativePath: "plugins/backup-owner/durable" });
+    const regenerable = resource({
       disposition: "regenerable",
       scope: "agent",
       relativePath: "backup-owner/cache",
-    } as const;
-    const enabled = createPluginFixture({ backupResources: [included, regenerable, included] });
-    const disabled = createPluginFixture({
-      root: path.dirname(enabled.pluginRoot),
-      id: "disabled-owner",
-      backupResources: [{ ...regenerable, relativePath: "disabled-owner/cache" }],
     });
-    const config: OpenClawConfig = {
-      plugins: {
-        allow: [enabled.id, disabled.id],
-        load: { paths: [enabled.pluginRoot, disabled.pluginRoot] },
-        entries: {
-          [enabled.id]: { enabled: true },
-          [disabled.id]: { enabled: false },
-        },
+    const companion = { ...regenerable, profile: "local-companion" };
+    const enabled = createPluginFixture([included, regenerable, companion, included, companion]);
+    const disabled = createPluginFixture(
+      [{ ...regenerable, relativePath: "disabled-owner/cache" }],
+      {
+        root: path.dirname(enabled.pluginRoot),
+        id: "disabled-owner",
+      },
+    );
+    const config = {
+      allow: [enabled.id, disabled.id],
+      load: { paths: [enabled.pluginRoot, disabled.pluginRoot] },
+      entries: {
+        [enabled.id]: { enabled: true },
+        [disabled.id]: { enabled: false },
       },
     };
 
-    expect(
-      resolveActivatedPluginBackupInventory({
-        config,
-        env: enabled.env,
-        stateDir: enabled.stateDir,
-        workspaceDirs: [path.join(path.dirname(enabled.pluginRoot), "workspace")],
-      }),
-    ).toEqual({
+    expect(enabled.inventory(config, [enabled.workspaceDir])).toEqual({
       pluginRoots: [],
       resources: [
         { pluginId: enabled.id, ...regenerable },
+        { pluginId: enabled.id, ...companion },
         { pluginId: enabled.id, ...included },
       ],
     });
   });
 
-  it("fails closed on invalid declarations from an activated manifest owner", () => {
-    const fixture = createPluginFixture({
-      backupResources: [{ disposition: "include", scope: "state", relativePath: "../outside" }],
-    });
-    const config: OpenClawConfig = {
-      plugins: {
-        load: { paths: [fixture.pluginRoot] },
-        entries: { [fixture.id]: { enabled: true } },
-      },
-    };
-
-    expect(() =>
-      resolveActivatedPluginBackupInventory({
-        config,
-        env: fixture.env,
-        stateDir: fixture.stateDir,
-      }),
-    ).toThrow("invalid plugin manifest backupResources");
-  });
-
   it.each([
-    { label: "ignores", activated: false },
-    { label: "fails closed on", activated: true },
+    { workspace: false, activated: true },
+    { workspace: true, activated: false },
+    { workspace: true, activated: true },
   ])(
-    "$label invalid declarations from a workspace owner when activated=$activated",
-    ({ activated }) => {
-      const fixture = createPluginFixture({
-        workspace: true,
-        backupResources: [{ disposition: "include", scope: "state", relativePath: "../outside" }],
+    "rejects invalid declarations only for active owners (workspace=$workspace, activated=$activated)",
+    ({ workspace, activated }) => {
+      const fixture = createPluginFixture([resource({ relativePath: "../outside" })], {
+        workspace,
       });
-      const config: OpenClawConfig = {
-        plugins: {
-          allow: [fixture.id],
-          entries: { [fixture.id]: { enabled: activated } },
-        },
-      };
       const resolveInventory = () =>
-        resolveActivatedPluginBackupInventory({
-          config,
-          env: fixture.env,
-          stateDir: fixture.stateDir,
-          workspaceDirs: [fixture.workspaceDir],
-        });
+        fixture.inventory({ entries: { [fixture.id]: { enabled: activated } } });
 
       if (activated) {
         expect(resolveInventory).toThrow("invalid plugin manifest backupResources");
@@ -220,19 +275,18 @@ describe("plugin manifest backup resources", () => {
     },
   );
 
-  it("does not apply declarations when the plugin system is disabled", () => {
-    const fixture = createPluginFixture({
-      backupResources: [{ disposition: "include", scope: "state", relativePath: "owner" }],
+  it("retains only database resources when plugins are disabled", () => {
+    const database = resource({ databaseFamily: "state" });
+    const regenerable = resource({ disposition: "regenerable" });
+    const fixture = createPluginFixture([
+      database,
+      resource({ relativePath: "cache" }),
+      regenerable,
+      { ...regenerable, profile: "local-companion" },
+    ]);
+    expect(fixture.inventory({ enabled: false })).toEqual({
+      pluginRoots: [],
+      resources: [{ pluginId: fixture.id, ...database }],
     });
-
-    expect(
-      resolveActivatedPluginBackupInventory({
-        config: {
-          plugins: { enabled: false, load: { paths: [fixture.pluginRoot] } },
-        },
-        env: fixture.env,
-        stateDir: fixture.stateDir,
-      }),
-    ).toEqual({ pluginRoots: [], resources: [] });
   });
 });

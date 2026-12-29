@@ -15,10 +15,9 @@ import {
 } from "../../../../extensions/qa-lab/api.js";
 import { WORKER_LAUNCH_V2_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { createWorkerSessionPlacementStore } from "../../../../src/gateway/worker-environments/placement-store.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../../../../src/state/openclaw-state-db.js";
+import { snapshotWorkerAllocationProfile } from "../../../../src/gateway/worker-environments/service-validation.js";
+import { openOpenClawStateDatabase } from "../../../../src/state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../../../../src/test-utils/database-cleanup.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 
@@ -26,6 +25,7 @@ const SCENARIO_ID = "cloud-worker-disappearance";
 const VERDICT_FILE = "cloud-worker-disappearance-verdict.json";
 const BUNDLE_HASH = "a".repeat(64);
 const MANIFEST_REF = `sha256:${"b".repeat(64)}`;
+const DEVELOPMENT_PROFILE = { provider: "static-ssh", install: "bundle", settings: {} } as const;
 const ENVIRONMENT_ID = "qa-static-worker-loss";
 const INDEPENDENT_ENVIRONMENT_ID = "qa-static-worker-independent";
 const INDEPENDENT_REASON = "independent session failure";
@@ -119,26 +119,26 @@ async function createQaSession(
   return { agentId: session.agentId, sessionId: session.sessionId, sessionKey: session.key };
 }
 
-function seedPlacement(
+async function seedPlacement(
   store: ReturnType<typeof createWorkerSessionPlacementStore>,
   session: SessionIdentity,
 ) {
-  let placement = store.startDispatch(session);
-  placement = store.transition({
+  let placement = await store.startDispatch(session);
+  placement = await store.transition({
     sessionId: session.sessionId,
     from: "requested",
     to: "provisioning",
     expectedGeneration: placement.generation,
     patch: { environmentId: ENVIRONMENT_ID },
   });
-  placement = store.transition({
+  placement = await store.transition({
     sessionId: session.sessionId,
     from: "provisioning",
     to: "syncing",
     expectedGeneration: placement.generation,
     patch: { workerBundleHash: BUNDLE_HASH },
   });
-  placement = store.transition({
+  placement = await store.transition({
     sessionId: session.sessionId,
     from: "syncing",
     to: "starting",
@@ -154,7 +154,7 @@ function seedPlacement(
   });
 }
 
-function seedUnknownWorkerState(
+async function seedUnknownWorkerState(
   stateDir: string,
   lost: SessionIdentity,
   isolated: SessionIdentity,
@@ -171,12 +171,13 @@ function seedUnknownWorkerState(
           bootstrap_protocol_features_json, owner_epoch, teardown_terminal_state,
           attached_session_ids_json, state, created_at_ms, updated_at_ms, state_changed_at_ms,
           idle_since_at_ms, destroy_requested_at_ms, last_error
-        ) VALUES (?, 'static-ssh', 'development', '{}', ?, 'static-ssh:', 1,
+        ) VALUES (?, 'static-ssh', 'development', ?, ?, 'static-ssh:', 1,
           '127.0.0.1', 22, 'qa', 'ssh-ed25519 AAAA', ?, ?, 'qa', ?, 1, NULL,
           '[]', 'orphaned', 1, 1, 1, NULL, NULL, 'Worker provider no longer recognizes lease')`,
       )
       .run(
         ENVIRONMENT_ID,
+        JSON.stringify(snapshotWorkerAllocationProfile(DEVELOPMENT_PROFILE)),
         `qa:${ENVIRONMENT_ID}`,
         JSON.stringify({ source: "file", provider: "qa", id: "/tmp/qa-key" }),
         BUNDLE_HASH,
@@ -194,27 +195,27 @@ function seedUnknownWorkerState(
         "UPDATE worker_environments SET state = 'attached', attached_session_ids_json = ? WHERE environment_id = ?",
       )
       .run(JSON.stringify([lost.sessionId]), ENVIRONMENT_ID);
-    seedPlacement(store, lost);
+    await seedPlacement(store, lost);
     database.db
       .prepare(
         "UPDATE worker_environments SET state = 'orphaned', attached_session_ids_json = '[]' WHERE environment_id = ?",
       )
       .run(ENVIRONMENT_ID);
-    let other = store.startDispatch(isolated);
-    other = store.transition({
+    let other = await store.startDispatch(isolated);
+    other = await store.transition({
       sessionId: isolated.sessionId,
       from: "requested",
       to: "provisioning",
       expectedGeneration: other.generation,
       patch: { environmentId: INDEPENDENT_ENVIRONMENT_ID },
     });
-    store.fail({
+    await store.fail({
       sessionId: isolated.sessionId,
       expectedGeneration: other.generation,
       recoveryError: INDEPENDENT_REASON,
     });
   } finally {
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
   }
 }
 
@@ -275,7 +276,7 @@ async function runProof(options: ProducerOptions) {
         session: { ...config.session, dmScope: "per-peer" },
         cloudWorkers: {
           profiles: {
-            development: { provider: "static-ssh", install: "bundle", settings: {} },
+            development: DEVELOPMENT_PROFILE,
           },
         },
       }),
@@ -292,7 +293,7 @@ async function runProof(options: ProducerOptions) {
     }
 
     await gateway.restartAfterStateMutation(async ({ stateDir }) => {
-      seedUnknownWorkerState(stateDir, lost, isolated);
+      await seedUnknownWorkerState(stateDir, lost, isolated);
     });
     const first = await waitForFailedPlacement(gateway, lost);
     const independent = await waitForFailedPlacement(gateway, isolated);

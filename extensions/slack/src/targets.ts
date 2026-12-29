@@ -1,4 +1,3 @@
-// Slack plugin module implements targets behavior.
 import { parseSlackTarget, slackTargetsMatch } from "./target-parsing.js";
 
 function matchesResolvedUserTarget(target: string, currentMessagingTarget: string): boolean {
@@ -22,7 +21,6 @@ export function slackContextTargetsMatch(
   return Boolean(
     (context.currentMessagingTarget &&
       (slackTargetsMatch(target, context.currentMessagingTarget) ||
-        // Core target resolution removes the user: prefix before auto-thread selection.
         matchesResolvedUserTarget(target, context.currentMessagingTarget))) ||
     (context.currentChannelId && slackTargetsMatch(target, context.currentChannelId)),
   );

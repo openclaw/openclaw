@@ -2,6 +2,7 @@ import ConcurrencyExtras
 import CryptoKit
 import Foundation
 import OpenClawKit
+import OSLog
 import Security
 
 struct MacGatewayProfile: Codable, Equatable, Identifiable, Sendable {
@@ -14,6 +15,8 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
     case invalidURL
     case insecureRemoteURL
     case profileNotFound
+    case signInRequired(GatewayEndpointStore.Credential, String)
+    case connectionFailed(String)
     case unsupportedRegistryVersion(Int)
     case keychain(OSStatus)
 
@@ -23,12 +26,19 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
             "Enter a Gateway hostname or an HTTPS, ws://, or wss:// URL."
         case .insecureRemoteURL:
             "Public Gateway hosts require wss://. Use ws:// only on loopback, a trusted private network, or Tailnet."
+        case let .signInRequired(_, reason), let .connectionFailed(reason):
+            reason
         case .profileNotFound:
             "That Gateway profile no longer exists."
         case let .unsupportedRegistryVersion(version):
             "Gateway profiles were written by a newer OpenClaw version (schema \(version))."
         case let .keychain(status):
-            "Could not save Gateway settings in Keychain (\(status))."
+            if !AppLaunchRuntimePlan.current.allowsActivation {
+                "Could not access Gateway settings in Keychain (\(status)). " +
+                    "Authorization dialogs are disabled by --no-activate; relaunch without the flag and retry."
+            } else {
+                "Could not save Gateway settings in Keychain (\(status))."
+            }
         }
     }
 }
@@ -37,12 +47,14 @@ enum MacGatewayProfileError: LocalizedError, Equatable {
 /// Profiles are Keychain-backed so endpoint ownership and its secrets commit together.
 actor MacGatewayProfileStore {
     static let shared = MacGatewayProfileStore()
+    private static let logger = Logger(subsystem: "ai.openclaw", category: "gateway.browser-sign-in")
 
     static let willChangePrincipalNotification = Notification.Name("openclaw.gateway-profiles.will-change-principal")
     static let didChangeNotification = Notification.Name("openclaw.gateway-profiles.did-change")
     static let changedProfileIDKey = "profileID"
     static let removedProfileKey = "removed"
     static let changeIDKey = "changeID"
+    static let renewedBrowserSessionKey = "renewedBrowserSession"
 
     struct StoredProfile: Codable, Equatable {
         var profile: MacGatewayProfile
@@ -59,19 +71,24 @@ actor MacGatewayProfileStore {
         var token: String?
         var password: String?
         var browserSession: GatewayBrowserSession?
+        /// User choice: the operator connection and Dashboard sign in as the Tailscale person
+        /// instead of sending the saved token or password. Nil (off) keeps rows of older apps unchanged.
+        var personalTailscaleAuthentication: Bool?
     }
 
     struct BrowserSignInAttempt: Equatable, Sendable {
         let id: UUID
         let profileID: String
         let url: URL
+        let verifyConnection: Bool
+        let usesPersonalTailscale: Bool
         fileprivate let liveness = LockIsolated(true)
 
         var isCurrent: Bool {
             self.liveness.value
         }
 
-        fileprivate func revoke() {
+        func revoke() {
             self.liveness.withValue { $0 = false }
         }
 
@@ -95,7 +112,6 @@ actor MacGatewayProfileStore {
         AppProfile.current.keychainService(base: self.baseService)
     }
 
-    private static let registryAccount = "registry-v1"
     private static let currentLegacyPrimaryMigrationVersion = 1
 
     /// Registry reads are prompt-bearing: when this binary is missing from the
@@ -103,14 +119,42 @@ actor MacGatewayProfileStore {
     /// catalog refreshes fire per control-channel state change. Cache the one
     /// registry for the process lifetime; saves keep it coherent.
     private var cachedRegistry: Registry?
+    private var keychainAccess = GatewayKeychainAccess()
     private var browserSignInAttempts: [String: BrowserSignInAttempt] = [:]
+    private var browserRenewalSchedule = BrowserRenewalSchedule()
+
+    struct BrowserRenewalSchedule {
+        private var lastAttempts: [String: (credential: String, at: Date)] = [:]
+
+        mutating func admit(
+            profileID: String,
+            session: GatewayBrowserSession?,
+            now: Date,
+            userPresent: Bool,
+            inUse: Bool,
+            alreadySigningIn: Bool) -> Bool
+        {
+            guard userPresent, inUse, !alreadySigningIn, let session,
+                  session.expiresAt > now,
+                  session.expiresAt.timeIntervalSince(now) <= session.renewalLeadTime,
+                  // Each renewed token starts fresh; one token retries after half its window.
+                  self.lastAttempts[profileID].map({
+                      $0.credential != session.credentialFingerprint ||
+                          now.timeIntervalSince($0.at) >= min(24 * 60 * 60, session.renewalLeadTime / 2)
+                  }) ?? true
+            else { return false }
+            self.lastAttempts[profileID] = (session.credentialFingerprint, now)
+            return true
+        }
+    }
+
     private struct CommitState {
         let removesProfile: Bool
         var identityWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     }
 
     private var committingBrowserSignIns: [UUID: CommitState] = [:]
-    private var credentialTransitions = Set<String>()
+    private var credentialTransitions: [String: Bool] = [:]
 
     static func migratingLegacyPrimaryConnection(
         root: [String: Any],
@@ -142,12 +186,44 @@ actor MacGatewayProfileStore {
         return migrated
     }
 
-    func beginBrowserSignIn(url: URL) throws -> BrowserSignInAttempt {
+    func beginBrowserSignIn(url: URL, verifyConnection: Bool = false) throws -> BrowserSignInAttempt {
+        // Cancelled callers must not migrate state or revoke another sign-in.
+        try Task.checkCancellation()
         let url = try Self.canonicalURL(url)
+        self.keychainAccess.allowRetry()
         // Finish legacy import before capturing ownership; a late callback may
         // replace only this attempt, never a subsequently edited or forgotten profile.
         _ = try self.loadRegistryMigratingLegacyPrimary()
-        let attempt = BrowserSignInAttempt(id: UUID(), profileID: Self.profileID(url: url), url: url)
+        return self.makeBrowserSignInAttempt(url: url, verifyConnection: verifyConnection)
+    }
+
+    func beginAutomaticBrowserRenewal(
+        profileID: String, now: Date, userPresent: Bool, inUse: Bool) -> (MacGatewayProfile, BrowserSignInAttempt)?
+    {
+        // Automatic work only consumes an already loaded registry, never retries a
+        // denied Keychain read or imports profiles merely because a timer fired.
+        guard !Task.isCancelled,
+              let stored = self.cachedRegistry?.profiles.first(where: { $0.profile.id == profileID }),
+              self.browserRenewalSchedule.admit(
+                  profileID: profileID,
+                  session: stored.credentials.browserSession,
+                  now: now,
+                  userPresent: userPresent,
+                  inUse: inUse,
+                  alreadySigningIn: self.browserSignInAttempts[profileID]?.isCurrent == true)
+        else { return nil }
+        return (stored.profile, self.makeBrowserSignInAttempt(url: stored.profile.url, verifyConnection: false))
+    }
+
+    private func makeBrowserSignInAttempt(url: URL, verifyConnection: Bool) -> BrowserSignInAttempt {
+        let profileID = Self.profileID(url: url)
+        let saved = self.cachedRegistry?.profiles.first { $0.profile.id == profileID }
+        let attempt = BrowserSignInAttempt(
+            id: UUID(),
+            profileID: profileID,
+            url: url,
+            verifyConnection: verifyConnection,
+            usesPersonalTailscale: saved?.credentials.personalTailscaleAuthentication == true)
         if let previous = self.browserSignInAttempts[attempt.profileID] {
             previous.revoke()
             self.finishCommit(previous.id)
@@ -166,13 +242,15 @@ actor MacGatewayProfileStore {
     func saveBrowserSession(
         name: String,
         session: GatewayBrowserSession,
-        attempt: BrowserSignInAttempt) async throws -> MacGatewayProfile
+        attempt: BrowserSignInAttempt,
+        renewingOnly: Bool = false) async throws -> MacGatewayProfile
     {
         try session.validate(for: attempt.url)
         return try await self.commit(
             name: name,
             credentials: Credentials(token: nil, password: nil, browserSession: session),
-            attempt: attempt)
+            attempt: attempt,
+            renewingOnly: renewingOnly)
     }
 
     func saveConnection(
@@ -188,19 +266,83 @@ actor MacGatewayProfileStore {
             attempt: attempt)
     }
 
+    private func verifySavedConnection(_ attempt: BrowserSignInAttempt) async throws {
+        let connection = await MacGatewayConnectionFleet.shared.connection(profileID: attempt.profileID)
+        try self.requireCurrentAttempt(attempt)
+        let config = try self.endpoint(profileID: attempt.profileID).config
+        do {
+            if await connection.configuredClientRejectedCredentials() {
+                try self.requireCurrentAttempt(attempt)
+                _ = try await connection.acquireServerLease(retryRejectedConnection: true)
+            }
+            _ = try await connection.controlUiBrowserIdentityURL(config: config)
+        } catch let error as GatewayConnectAuthError {
+            guard error.detail == .authTokenMismatch, error.canRetryWithDeviceToken else { throw error }
+            try self.requireCurrentAttempt(attempt)
+            _ = try await connection.controlUiBrowserIdentityURL(config: config)
+        }
+    }
+
+    private static func verifyCandidate(_ candidate: StoredProfile, attempt: BrowserSignInAttempt) async throws {
+        let connection = GatewayConnection(
+            endpointProvider: {
+                guard attempt.isCurrent else { throw GatewayBrowserSessionError.superseded }
+                return try Self.endpoint(for: candidate)
+            },
+            supportsSharedEndpointRecovery: false)
+        do {
+            let endpoint = try Self.endpoint(for: candidate)
+            if let identity = try await connection.controlUiBrowserIdentityURL(config: endpoint.config) {
+                try endpoint.browserSession?.validate(for: identity)
+            }
+        } catch {
+            await connection.shutdown()
+            throw error
+        }
+        await connection.shutdown()
+    }
+
     private func commit(
         name: String,
         credentials: Credentials?,
-        attempt: BrowserSignInAttempt) async throws -> MacGatewayProfile
+        attempt: BrowserSignInAttempt,
+        renewingOnly: Bool = false) async throws -> MacGatewayProfile
     {
         try self.requireCurrentAttempt(attempt)
+        let profile = try Self.makeProfile(name: name, url: attempt.url)
+        let candidate = credentials.map { StoredProfile(profile: profile, credentials: $0) }
         let old = try self.loadRegistry().profiles.first { $0.profile.id == attempt.profileID }
+        let reuseConnection = attempt.verifyConnection && old != nil &&
+            old?.credentials == credentials && credentials?.browserSession == nil
+        if attempt.verifyConnection, let candidate {
+            do {
+                if reuseConnection {
+                    try await self.verifySavedConnection(attempt)
+                } else {
+                    try await Self.verifyCandidate(candidate, attempt: attempt)
+                }
+            } catch {
+                try self.requireCurrentAttempt(attempt)
+                throw Self.connectionError(error, credentials: candidate.credentials)
+            }
+            try self.requireCurrentAttempt(attempt)
+        }
+        let isCurrent: @Sendable () -> Bool = { attempt.isCurrent && !Task.isCancelled }
         let oldStoreID = old.map { Self.chatStoreID(profileID: $0.profile.id, credentials: $0.credentials) }
         let newStoreID = credentials.map { Self.chatStoreID(profileID: attempt.profileID, credentials: $0) }
         let changesPrincipal = oldStoreID != nil && oldStoreID != newStoreID
-        guard self.committingBrowserSignIns[attempt.id] == nil else { throw GatewayBrowserSessionError.superseded }
+        let previousSession = old?.credentials.browserSession
+        let nextSession = credentials?.browserSession
+        // Only a still-live session preserves its dashboard. After expiry the
+        // full sign-in path restores retired sockets and signed-out documents.
+        let renewsBrowserSession = !changesPrincipal && nextSession != nil &&
+            previousSession.map { $0.expiresAt > Date() } == true &&
+            previousSession?.browserDataPrincipal == nextSession?.browserDataPrincipal
+        // Automatic renewal never switches accounts or replaces an expired session.
+        guard !renewingOnly || renewsBrowserSession,
+              self.committingBrowserSignIns[attempt.id] == nil else { throw GatewayBrowserSessionError.superseded }
         self.committingBrowserSignIns[attempt.id] = CommitState(removesProfile: credentials == nil)
-        self.credentialTransitions.insert(attempt.profileID)
+        self.credentialTransitions[attempt.profileID] = renewsBrowserSession
         defer {
             self.finishCommit(attempt.id)
             if self.browserSignInAttempts[attempt.profileID]?.id == attempt.id {
@@ -219,36 +361,63 @@ actor MacGatewayProfileStore {
             }
             try self.requireCurrentAttempt(attempt)
             _ = await MacGatewayConnectionFleet.shared.remove(
-                profileID: attempt.profileID, ifCurrent: { attempt.isCurrent && !Task.isCancelled })
-        } else {
+                profileID: attempt.profileID, ifCurrent: isCurrent)
+        } else if !renewsBrowserSession, !reuseConnection {
             await MacGatewayConnectionFleet.shared.disconnect(
-                profileID: attempt.profileID, ifCurrent: { attempt.isCurrent && !Task.isCancelled })
+                profileID: attempt.profileID, ifCurrent: isCurrent)
         }
         try self.requireCurrentAttempt(attempt)
-        try await DashboardBrowserSessionStore.prepareProfileChange(
-            profileID: attempt.profileID,
-            registryNamespace: Self.service,
-            previous: old?.credentials.browserSession,
-            next: credentials?.browserSession,
-            ifCurrent: { attempt.isCurrent && !Task.isCancelled })
+        if !renewsBrowserSession {
+            try await DashboardBrowserSessionStore.prepareProfileChange(
+                profileID: attempt.profileID,
+                registryNamespace: Self.service,
+                previous: previousSession,
+                next: nextSession,
+                ifCurrent: isCurrent)
+        }
         try self.requireCurrentAttempt(attempt)
         try credentials?.browserSession?.validate(for: attempt.url)
         if credentials?.browserSession != nil {
-            // Join the old socket before revocation so its pending hello cannot
-            // repersist a device token after browser credentials commit.
+            // Join non-renewal sockets before revocation to prevent hello token writes.
+            // Browser renewals cannot use or persist device tokens; keep them up until saved.
             guard let identity = DeviceIdentityStore.loadOrCreatePersisted(),
                   DeviceAuthStore.clearGatewayTokensPersisted(
                       deviceId: identity.deviceId, gatewayID: attempt.profileID)
             else { throw GatewayBrowserSessionError.credentialRetirementFailed }
         }
-        let profile = try Self.makeProfile(name: name, url: attempt.url)
         var registry = try self.loadRegistry()
         registry.profiles.removeAll { $0.profile.id == profile.id }
-        if let credentials { registry.profiles.append(StoredProfile(profile: profile, credentials: credentials)) }
+        if let candidate { registry.profiles.append(candidate) }
         try self.saveRegistry(registry)
+        // Once saved, cancellation must publish the new credentials or use normal
+        // document recovery. A later attempt inherits any unfinished transition.
+        self.credentialTransitions[profile.id] = false
+        var renewedBrowserSession = false
+        if renewsBrowserSession, let previousSession, let nextSession {
+            await MacGatewayConnectionFleet.shared.disconnect(
+                profileID: attempt.profileID, ifCurrent: isCurrent)
+            do {
+                try await DashboardBrowserSessionStore.renewProfileSession(
+                    profileID: profile.id,
+                    registryNamespace: Self.service,
+                    previous: previousSession,
+                    next: nextSession,
+                    ifCurrent: isCurrent)
+                renewedBrowserSession = true
+            } catch {
+                Self.logger.error("browser cookie renewal did not complete profile=\(profile.id, privacy: .public)")
+            }
+        }
+        guard self.browserSignInAttempts[profile.id]?.id == attempt.id else {
+            throw GatewayBrowserSessionError.superseded
+        }
         self.browserSignInAttempts.removeValue(forKey: attempt.profileID)?.revoke()
-        self.credentialTransitions.remove(profile.id)
-        self.postChange(profileID: profile.id, removed: credentials == nil, changeID: attempt.id)
+        self.credentialTransitions.removeValue(forKey: profile.id)
+        self.postChange(
+            profileID: profile.id,
+            removed: credentials == nil,
+            changeID: attempt.id,
+            renewedBrowserSession: renewedBrowserSession)
         return profile
     }
 
@@ -260,11 +429,11 @@ actor MacGatewayProfileStore {
     }
 
     private func reconcileCredentialTransition(profileID: String) {
-        guard self.credentialTransitions.remove(profileID) != nil else { return }
+        guard let renewal = self.credentialTransitions.removeValue(forKey: profileID) else { return }
         // Only the current attempt restores authoritative registry credentials
         // after retiring browser leases/cookies, including a failed renewal.
         let removed = self.cachedRegistry?.profiles.contains { $0.profile.id == profileID } != true
-        self.postChange(profileID: profileID, removed: removed)
+        self.postChange(profileID: profileID, removed: removed, renewedBrowserSession: renewal)
     }
 
     private static func chatStoreID(profileID: String, credentials: Credentials) -> String {
@@ -312,10 +481,15 @@ actor MacGatewayProfileStore {
             .resume(throwing: CancellationError())
     }
 
-    private func storedChatStoreID(profileID: String) throws -> String {
+    private func storedProfile(profileID: String) throws -> StoredProfile {
         guard let stored = try self.loadRegistry().profiles.first(where: { $0.profile.id == profileID }) else {
             throw MacGatewayProfileError.profileNotFound
         }
+        return stored
+    }
+
+    private func storedChatStoreID(profileID: String) throws -> String {
+        let stored = try self.storedProfile(profileID: profileID)
         return Self.chatStoreID(profileID: profileID, credentials: stored.credentials)
     }
 
@@ -330,7 +504,11 @@ actor MacGatewayProfileStore {
         try Self.sortedProfiles(self.loadRegistryMigratingLegacyPrimary().profiles.map(\.profile))
     }
 
-    func catalogProfiles() throws -> [MacGatewayCatalogProfile] {
+    func catalogProfiles(retryKeychainAccess: Bool = false) throws -> [MacGatewayCatalogProfile] {
+        if retryKeychainAccess {
+            try Task.checkCancellation()
+            self.keychainAccess.allowRetry()
+        }
         let stored = try self.loadRegistryMigratingLegacyPrimary().profiles
         return Self.sortedProfiles(stored.map(\.profile)).compactMap { profile in
             guard let item = stored.first(where: { $0.profile.id == profile.id }) else { return nil }
@@ -358,15 +536,33 @@ actor MacGatewayProfileStore {
 
     @discardableResult
     func remove(profileID: String) async throws -> UUID {
-        guard let stored = try self.loadRegistry().profiles.first(where: { $0.profile.id == profileID }) else {
-            throw MacGatewayProfileError.profileNotFound
-        }
+        try Task.checkCancellation()
+        self.keychainAccess.allowRetry()
+        let stored = try self.storedProfile(profileID: profileID)
         let attempt = try self.beginBrowserSignIn(url: stored.profile.url)
         _ = try await self.commit(name: stored.profile.name, credentials: nil, attempt: attempt)
         return attempt.id
     }
 
-    private func postChange(profileID: String, removed: Bool = false, changeID: UUID = UUID()) {
+    func personalTailscaleProfileIDs() throws -> Set<String> {
+        try Set(self.loadRegistry().profiles.filter { $0.credentials.personalTailscaleAuthentication == true }
+            .map(\.profile.id))
+    }
+
+    func setPersonalTailscaleAuthentication(profileID: String, enabled: Bool) async throws {
+        try Task.checkCancellation()
+        self.keychainAccess.allowRetry()
+        let stored = try self.storedProfile(profileID: profileID)
+        var credentials = stored.credentials
+        credentials.personalTailscaleAuthentication = enabled ? true : nil
+        // Same commit as Reconnect: retire the live connection, then reload windows with the new credentials.
+        let attempt = try self.beginBrowserSignIn(url: stored.profile.url)
+        _ = try await self.commit(name: stored.profile.name, credentials: credentials, attempt: attempt)
+    }
+
+    private func postChange(
+        profileID: String, removed: Bool = false, changeID: UUID = UUID(), renewedBrowserSession: Bool = false)
+    {
         NotificationCenter.default.post(
             name: Self.didChangeNotification,
             object: nil,
@@ -374,6 +570,7 @@ actor MacGatewayProfileStore {
                 Self.changedProfileIDKey: profileID,
                 Self.removedProfileKey: removed,
                 Self.changeIDKey: changeID,
+                Self.renewedBrowserSessionKey: renewedBrowserSession,
             ])
     }
 
@@ -406,18 +603,48 @@ actor MacGatewayProfileStore {
             // suspends. It must not reacquire the credentials being retired.
             throw GatewayBrowserSessionError.superseded
         }
-        let registry = try self.loadRegistry()
-        guard let stored = registry.profiles.first(where: { $0.profile.id == profileID }) else {
-            throw MacGatewayProfileError.profileNotFound
+        return try Self.endpoint(for: self.storedProfile(profileID: profileID))
+    }
+
+    private static func connectionError(_ error: Error, credentials: Credentials) -> MacGatewayProfileError {
+        if let issue = GatewayCompatibilityIssue(error: error) { return .connectionFailed(issue.message) }
+        guard let auth = error as? GatewayConnectAuthError else { return .connectionFailed(error.localizedDescription) }
+        switch auth.detail {
+        case .authPasswordNotConfigured, .authTokenNotConfigured:
+            let reason = String(localized: "Gateway not configured")
+            return .connectionFailed(reason + " · " + String(localized: "Ask admin"))
+        case .pairingRequired:
+            return .connectionFailed(String(localized: "Approve from another device"))
+        case .authBootstrapTokenInvalid:
+            return .connectionFailed(String(localized: "This setup code is no longer valid"))
+        case .authRateLimited:
+            return .connectionFailed(error.localizedDescription)
+        case _ where credentials.personalTailscaleAuthentication == true:
+            return .connectionFailed(String(format: String(localized: "Sign in to %@"), "Tailscale"))
+        case _ where credentials.browserSession != nil:
+            return .connectionFailed(String(localized: "Sign in again in Connection → Gateways."))
+        case .authTokenMissing:
+            return .signInRequired(.token, String(localized: "Gateway sign-in required"))
+        case .authTokenMismatch:
+            return .signInRequired(.token, String(localized: "Sign-in failed"))
+        case .authPasswordMissing, .authPasswordMismatch:
+            return .signInRequired(.password, String(localized: "Check this gateway's password"))
+        default:
+            return .connectionFailed(error.localizedDescription)
         }
+    }
+
+    private static func endpoint(for stored: StoredProfile) throws -> GatewayConnection.EndpointSnapshot {
         let url = try Self.canonicalURL(stored.profile.url)
         let browserSession = stored.credentials.browserSession
         try browserSession?.validate(for: url)
+        // Tailscale sign-in sends no shared secret: the Gateway admits the verified person or refuses.
+        let sendsSecret = browserSession == nil && stored.credentials.personalTailscaleAuthentication != true
         return GatewayConnection.EndpointSnapshot(
             config: (
                 url: url,
-                token: browserSession == nil ? stored.credentials.token : nil,
-                password: browserSession == nil ? stored.credentials.password : nil),
+                token: sendsSecret ? stored.credentials.token : nil,
+                password: sendsSecret ? stored.credentials.password : nil),
             tls: browserSession == nil ? Self.tlsRoute(for: stored.profile) : nil,
             routeAuthority: nil,
             deviceAuthGatewayID: browserSession == nil ? stored.profile.id : nil,
@@ -426,10 +653,19 @@ actor MacGatewayProfileStore {
 
     private func loadRegistry() throws -> Registry {
         if let cachedRegistry { return cachedRegistry }
-        let registry: Registry = if let data = try Self.load(account: Self.registryAccount) {
-            try Self.decodeRegistry(data)
+        var query = Self.registryQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = self.keychainAccess.perform { SecItemCopyMatching(query as CFDictionary, &result) }
+        let registry: Registry
+        if status == errSecItemNotFound {
+            registry = Registry()
         } else {
-            Registry()
+            guard status == errSecSuccess, let data = result as? Data else {
+                throw MacGatewayProfileError.keychain(status)
+            }
+            registry = try Self.decodeRegistry(data)
         }
         self.cachedRegistry = registry
         return registry
@@ -438,20 +674,32 @@ actor MacGatewayProfileStore {
     private func loadRegistryMigratingLegacyPrimary() throws -> Registry {
         let registry = try self.loadRegistry()
         // Keep the receipt in the registry so removing the imported profile is durable.
-        // A failed Keychain commit leaves both changes unapplied and retries on the next read.
+        // A failed commit leaves both changes unapplied. Denied Keychain access
+        // waits for an explicit retry instead of prompting on each catalog refresh.
         guard (registry.legacyPrimaryMigrationVersion ?? 0) < Self.currentLegacyPrimaryMigrationVersion else {
             return registry
         }
         let migrated = Self.migratingLegacyPrimaryConnection(
             root: OpenClawConfigFile.loadDict(),
             registry: registry)
-        guard migrated != registry else { return registry }
         try self.saveRegistry(migrated)
         return migrated
     }
 
     private func saveRegistry(_ registry: Registry) throws {
-        try Self.save(JSONEncoder().encode(registry), account: Self.registryAccount)
+        let data = try JSONEncoder().encode(registry)
+        let query = Self.registryQuery
+        let update = self.keychainAccess.perform {
+            SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        if update != errSecSuccess {
+            guard update == errSecItemNotFound else { throw MacGatewayProfileError.keychain(update) }
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let status = self.keychainAccess.perform { SecItemAdd(add as CFDictionary, nil) }
+            guard status == errSecSuccess else { throw MacGatewayProfileError.keychain(status) }
+        }
         self.cachedRegistry = registry
     }
 
@@ -527,54 +775,24 @@ actor MacGatewayProfileStore {
         submittedToken: String?,
         submittedPassword: String?) -> Credentials
     {
-        let submitted = Credentials(
-            token: Self.normalizedSecret(submittedToken),
-            password: Self.normalizedSecret(submittedPassword))
+        var submitted = Credentials(
+            token: submittedToken?.nonEmpty,
+            password: submittedPassword?.nonEmpty)
         // An empty New Gateway form means "reuse this saved route", not
         // "erase its authentication". Supplying either field replaces both.
         if submitted.token == nil, submitted.password == nil {
             return saved ?? submitted
         }
+        // Credential updates do not own the user's sign-in choice.
+        submitted.personalTailscaleAuthentication = saved?.personalTailscaleAuthentication
         return submitted
     }
 
-    private static func normalizedSecret(_ value: String?) -> String? {
-        let value = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value?.isEmpty == false ? value : nil
-    }
-
-    private static func load(account: String) throws -> Data? {
-        var query = self.baseQuery(account: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else {
-            throw MacGatewayProfileError.keychain(status)
-        }
-        return data
-    }
-
-    private static func save(_ data: Data, account: String) throws {
-        let query = self.baseQuery(account: account)
-        let update = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary)
-        if update == errSecSuccess { return }
-        guard update == errSecItemNotFound else { throw MacGatewayProfileError.keychain(update) }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
-        guard status == errSecSuccess else { throw MacGatewayProfileError.keychain(status) }
-    }
-
-    private static func baseQuery(account: String) -> [String: Any] {
+    private static var registryQuery: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: self.service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: "registry-v1",
             kSecAttrSynchronizable as String: false,
         ]
     }
@@ -583,18 +801,20 @@ actor MacGatewayProfileStore {
 actor MacGatewayConnectionFleet {
     static let shared = MacGatewayConnectionFleet()
 
-    private struct Owner {
+    struct Binding {
         let chatStoreID: String
-        let active: LockIsolated<Bool>
+        fileprivate let active: LockIsolated<Bool>
         let connection: GatewayConnection
     }
 
-    private var connections: [String: Owner] = [:]
+    private var connections: [String: Binding] = [:]
     private var ownerRevision: UInt64 = 0
 
-    struct Binding {
-        let connection: GatewayConnection
-        let chatStoreID: String
+    func boundProfileIDs() -> Set<String> {
+        Set(self.connections.compactMap { key, owner in
+            key.hasPrefix("profile:") && owner.connection.hasConnectedServer
+                ? String(key.dropFirst("profile:".count)) : nil
+        })
     }
 
     func existingConnection(profileID: String) -> GatewayConnection? {
@@ -611,11 +831,11 @@ actor MacGatewayConnectionFleet {
 
     func localBinding() -> Binding {
         if let owner = self.connections["local"] {
-            return Binding(connection: owner.connection, chatStoreID: owner.chatStoreID)
+            return owner
         }
         let chatStoreID = MacChatTranscriptCache.gatewayID(
             mode: .local,
-            localStateDir: OpenClawConfigFile.stateDirURL(),
+            localStateDir: OpenClawPaths.stateDirURL,
             remoteTransport: .ssh,
             directURL: nil,
             sshTarget: "",
@@ -645,9 +865,10 @@ actor MacGatewayConnectionFleet {
                 return endpoint
             },
             supportsSharedEndpointRecovery: false)
-        self.connections["local"] = Owner(chatStoreID: chatStoreID, active: active, connection: connection)
+        let binding = Binding(chatStoreID: chatStoreID, active: active, connection: connection)
+        self.connections["local"] = binding
         self.ownerRevision &+= 1
-        return Binding(connection: connection, chatStoreID: chatStoreID)
+        return binding
     }
 
     func disconnectLocal(ifCurrent: @Sendable () -> Bool = { true }) async {
@@ -671,7 +892,7 @@ actor MacGatewayConnectionFleet {
             guard revision == self.ownerRevision else { continue }
             if let owner = self.connections["profile:\(profileID)"] {
                 if owner.chatStoreID == chatStoreID {
-                    return Binding(connection: owner.connection, chatStoreID: chatStoreID)
+                    return owner
                 }
                 _ = await self.remove(profileID: profileID)
                 continue
@@ -686,12 +907,10 @@ actor MacGatewayConnectionFleet {
                     return endpoint
                 },
                 supportsSharedEndpointRecovery: false)
-            self.connections["profile:\(profileID)"] = Owner(
-                chatStoreID: chatStoreID,
-                active: active,
-                connection: connection)
+            let binding = Binding(chatStoreID: chatStoreID, active: active, connection: connection)
+            self.connections["profile:\(profileID)"] = binding
             self.ownerRevision &+= 1
-            return Binding(connection: connection, chatStoreID: chatStoreID)
+            return binding
         }
     }
 

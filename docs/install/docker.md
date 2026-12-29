@@ -7,25 +7,30 @@ read_when:
 title: "Docker"
 ---
 
-Docker is **optional**. Use it for an isolated, throwaway Gateway environment or a host without local installs. If you already develop on your own machine, use the normal install flow instead.
+Docker is **optional**. Use it for an isolated Gateway or a host without local installs. On your own machine, the [normal install](/install) is simpler.
 
-The default Docker sandbox backend uses only the `docker` CLI. Set the backend to `"podman"` to select native Podman directly. Sandboxing is off by default and does not require the Gateway itself to run in a container. SSH and OpenShell sandbox backends are also available; see [Sandboxing](/gateway/sandboxing).
+Agent [sandboxing](/gateway/sandboxing) is separate. It is off by default and works without running the Gateway in a container.
 
-Hosting multiple users? See [Multi-tenant hosting](/gateway/multi-tenant-hosting) for the one-cell-per-tenant model.
+If users do not trust each other, run a separate Gateway for each group. See [Security trust model](/gateway/security/trust-model).
 
 ## Prerequisites
 
+- Git
 - Docker Desktop (or Docker Engine) + Docker Compose v2
-- At least 6 GB RAM for a local source image build; pre-built images avoid this build requirement
-- Enough disk for images and logs
+- At least 6 GB RAM to build from source; pre-built images do not need this
 - On a VPS/public host, review [Security hardening for network exposure](/gateway/security), especially the Docker `DOCKER-USER` firewall chain
 
 ## Containerized Gateway
 
+Get the setup files from `main`:
+
+```bash
+git clone --depth 1 --branch main https://github.com/openclaw/openclaw.git
+cd openclaw
+```
+
 <Steps>
   <Step title="Build the image">
-    From the repo root:
-
     ```bash
     ./scripts/docker/setup.sh
     ```
@@ -37,19 +42,22 @@ Hosting multiple users? See [Multi-tenant hosting](/gateway/multi-tenant-hosting
     ./scripts/docker/setup.sh
     ```
 
-    Pre-built images are published first to the [GitHub Container Registry](https://github.com/openclaw/openclaw/pkgs/container/openclaw). GHCR is the primary registry for release automation, pinned deployments, and provenance checks. The same release publishes a Docker Hub mirror at `openclaw/openclaw`:
+    The official images are `ghcr.io/openclaw/openclaw` ([GitHub Container Registry](https://github.com/openclaw/openclaw/pkgs/container/openclaw)) and its Docker Hub mirror `openclaw/openclaw`. Avoid unofficial mirrors.
 
-    ```bash
-    export OPENCLAW_IMAGE="openclaw/openclaw:latest"
-    ./scripts/docker/setup.sh
-    ```
+    | Tag | Follows |
+    | --- | --- |
+    | `latest`, `main` | Stable releases |
+    | `extended-stable` | Extended-stable releases |
+    | `2026.9.3`, `2026.9.1-beta.1` | One release or prerelease |
+    | `slim`, `main-slim`, `extended-stable-slim` | Slim variant |
+    | `latest-browser`, `main-browser`, `extended-stable-browser` | Includes Chromium for the [Gateway-controlled browser](/install/docker#using-the-control-ui-browser) |
 
-    Use `ghcr.io/openclaw/openclaw` or `openclaw/openclaw` and avoid unofficial mirrors, which don't share OpenClaw's release timing or retention policy. Version-specific tags include releases such as `2026.9.3` and prereleases such as `2026.9.1-beta.1`. Stable releases move `latest` and `main`; trailing-month Gateway releases move only `extended-stable`. Variants include `slim`, `main-slim`, `extended-stable-slim`, `latest-browser`, `main-browser`, and `extended-stable-browser`. The default images bundle the `codex` and `diagnostics-otel` plugins. A `-browser` variant also ships with Chromium baked in for the [Gateway-controlled browser](/install/docker#using-the-control-ui-browser). The agent sandbox browser uses a separate image.
+    The default images bundle the `codex` and `diagnostics-otel` plugins.
 
   </Step>
 
-  <Step title="Airgapped rerun">
-    On offline hosts, transfer and load the image first:
+  <Step title="Offline hosts only">
+    Transfer and load the image first:
 
     ```bash
     docker load -i openclaw-image.tar
@@ -57,9 +65,7 @@ Hosting multiple users? See [Multi-tenant hosting](/gateway/multi-tenant-hosting
     ./scripts/docker/setup.sh --offline
     ```
 
-    `--offline` verifies `OPENCLAW_IMAGE` already exists locally, disables implicit Compose pulls/builds, then runs the normal flow: `.env` sync, permission fixes, onboarding, Gateway config sync, Compose startup.
-
-    If `OPENCLAW_SANDBOX=1`, offline setup also checks the configured default and per-agent sandbox images on the daemon behind `OPENCLAW_DOCKER_SOCKET`, including the browser-contract label on Docker-backed browser images. If a required image is missing or stale, setup exits without changing sandbox config rather than reporting a broken success.
+    `--offline` never pulls or builds. With `OPENCLAW_SANDBOX=1`, load your sandbox images too; setup exits if one is missing or outdated.
 
   </Step>
 
@@ -68,10 +74,9 @@ Hosting multiple users? See [Multi-tenant hosting](/gateway/multi-tenant-hosting
 
     - prompts for provider API keys
     - generates a Gateway token and writes it to `.env`
-    - creates the legacy auth-profile secret key directory
     - starts the Gateway via Docker Compose
 
-    Pre-start onboarding and config writes run through `openclaw-gateway` directly (with `--no-deps --entrypoint node`), since `openclaw-cli` shares the Gateway's network namespace and only works once the Gateway container exists.
+    `openclaw-cli` works only after the Gateway container is running.
 
   </Step>
 
@@ -84,14 +89,18 @@ Hosting multiple users? See [Multi-tenant hosting](/gateway/multi-tenant-hosting
     docker compose run --rm openclaw-cli dashboard --no-open
     ```
 
-    With a custom `OPENCLAW_GATEWAY_PORT`, replace port `18789` in the printed URL with your host port before opening it in the browser; keep the rest of the URL intact. Dashboard commands inside either container use the internal listener port.
+    For MCP browser sign-in on Linux Docker Engine's default Compose bridge, set `OPENCLAW_GATEWAY_PORT=127.0.0.1:18789` in `.env`. Recreate the Gateway and open `http://127.0.0.1:18789` on the host. Use HTTPS through a proxy or from another computer.
+
+    Dashboard commands print the container port. For a custom host port, replace only `18789` in the URL.
+
+    By default, the dashboard accepts `gateway.publicOrigin` and, unless you use `trusted-proxy`, `http://localhost:<port>` and `http://127.0.0.1:<port>` on the published port. If you set `gateway.controlUi.allowedOrigins`, only that list applies. Update it when you change the port.
 
   </Step>
 
   <Step title="Configure channels (optional)">
     ```bash
     # WhatsApp (QR)
-    docker compose run --rm openclaw-cli channels login
+    docker compose run --rm openclaw-cli channels login --channel whatsapp
 
     # Telegram
     docker compose run --rm openclaw-cli channels add --channel telegram --token "<token>"
@@ -107,71 +116,98 @@ Hosting multiple users? See [Multi-tenant hosting](/gateway/multi-tenant-hosting
 
 ### Using the Control UI browser
 
-The [Control UI Browser panel](/web/control-ui/panels#browser-panel) displays a
-browser controlled by the Gateway. It is separate from the browser on your laptop
-or phone that opens the dashboard. For a local managed browser with a Docker
-Gateway, Chromium must be available **inside the Gateway container**.
+The [Browser panel](/web/control-ui/panels#browser-panel) in the Control UI shows a
+browser that runs with the Gateway, not the one on your laptop. With Docker, Chromium
+must be inside the Gateway container. The
+[sandboxed browser](/gateway/sandboxing#sandboxed-browser) for agent sandboxes is a
+separate image.
 
-For a new installation, use the official browser-equipped image with the normal
-Compose setup; no custom Dockerfile is needed:
+For a new installation, use an official `-browser` image:
 
 ```bash
 export OPENCLAW_IMAGE="ghcr.io/openclaw/openclaw:latest-browser"
 ./scripts/docker/setup.sh
 ```
 
-For a pinned deployment, choose a release's `-browser` tag instead of the moving
-`latest-browser` tag. For an existing Compose installation, change `OPENCLAW_IMAGE`
-in its `.env` to the browser variant, then pull and recreate the Gateway using
-the same Compose files and overlays as your current deployment:
+For an existing installation, change `OPENCLAW_IMAGE` in `.env`, then pull and recreate the
+Gateway with the same Compose files you already use:
 
 ```bash
 docker compose pull openclaw-gateway openclaw-cli
+docker compose stop openclaw-gateway
 docker compose up -d openclaw-gateway
 ```
 
-Keep your existing volumes, ports, and other settings. Do not rerun setup with an
-empty shell environment to change only the image: setup rewrites `.env` from the
-current shell and defaults.
+<Warning>
+Do not rerun the setup script just to change the image. It rewrites `.env` from your
+current shell and the defaults.
+</Warning>
 
-An existing home volume or bind mount covering `/home/node/.cache/ms-playwright`
-can hide the image's bundled Chromium. If browser discovery still fails after the
-image switch, check those mounts. Preserve the data, then either provision
-Chromium in the mounted home or adjust the mounts to leave the image's browser
-cache visible; recreating the container does not refresh a populated home volume.
-
-For a new installation from a local source build, bake Chromium into the image:
+To build an image with a browser, set `OPENCLAW_INSTALL_BROWSER` when you build. Setting it
+on a built container does nothing.
 
 ```bash
 OPENCLAW_IMAGE=openclaw:local OPENCLAW_INSTALL_BROWSER=1 ./scripts/docker/setup.sh
 ```
 
-This build-time option installs Chromium and Xvfb; setting it on
-an already-built container does not install a browser.
+| Value            | Installs                                                                                |
+| ---------------- | --------------------------------------------------------------------------------------- |
+| empty or `0`     | No browser.                                                                             |
+| `1`              | Full Chromium and the headless shell.                                                   |
+| `chromium`       | Full Chromium only. Your own Playwright scripts must launch with `channel: "chromium"`. |
+| `headless-shell` | Headless shell only. Smaller, but no visible window and no Chrome extensions.           |
 
-The image supplies Chromium, not a replacement for your browser configuration:
+OpenClaw finds full Chromium by itself, but not the headless shell. For a `headless-shell`
+image, find the path inside the container:
 
-- Keep browser control enabled (`browser.enabled`). Use a local managed profile
-  such as `openclaw` for the container's Chromium, not an extension, attach-only,
-  or remote-CDP profile intended for another browser.
-- OpenClaw auto-detects the image's Playwright-managed Chromium on Linux. An
-  explicit `browser.executablePath` or profile executable path must point to a
-  binary inside the container; a path from your laptop will not work there.
-- A headless container needs headless browser operation. Check explicit
-  `browser.headless`, profile headless settings, and `OPENCLAW_BROWSER_HEADLESS`
-  overrides if startup reports a missing display. See [Browser configuration](/tools/browser-control).
-- Connect with `operator.admin` access to a Gateway advertising `browser.request`.
-  Open **+ → Browser** in the Chat side panel, navigate to a page, and confirm that
-  its snapshot loads and navigation works. Loading the dashboard alone does not
-  verify that Chromium can start.
+```bash
+find /home/node/.cache/ms-playwright -type f -name chrome-headless-shell
+```
 
-This is not the separate [sandboxed browser](/gateway/sandboxing#sandboxed-browser)
-container used by sandboxed agent sessions. Selecting a Gateway `-browser` image
-does not build or configure that sandbox image.
+Create a separate headless profile with its own `cdpPort`, and set
+`browser.profiles.shell.executablePath` to that path. Do not reuse a full Chromium profile,
+because switching can delete its localStorage. See
+[Browser configuration](/tools/browser/configuration).
+
+To check that the browser works, connect with `operator.admin`, open **+ → Browser** in the
+Chat side panel, and load a page. If it does not start, check:
+
+- `browser.enabled` is on, and you use a local managed profile such as `openclaw`, not an extension, attach-only, or remote-CDP profile.
+- `browser.executablePath` and profile paths point to a file inside the container.
+- `browser.headless`, the profile, and `OPENCLAW_BROWSER_HEADLESS` do not turn headless mode off.
+- No home volume or bind mount covers `/home/node/.cache/ms-playwright` and hides the image's Chromium. Install Chromium in the mounted home, or change the mount.
+
+### Prepare the host directories
+
+Before manual or headless onboarding, create the three directories that Compose
+bind-mounts. On rootful Docker Engine, Docker creates missing directories as
+`root`, but OpenClaw runs as `node` (UID 1000) and cannot write to them.
+
+Run this on the Docker host. If you set custom paths in the Compose `.env` file
+rather than exporting them in your shell, use those paths for the corresponding
+assignments below. The shell does not read Compose's `.env` file.
+
+```bash
+config_dir="${OPENCLAW_CONFIG_DIR:-$HOME/.openclaw}"
+workspace_dir="${OPENCLAW_WORKSPACE_DIR:-$HOME/.openclaw/workspace}"
+secrets_dir="${OPENCLAW_AUTH_PROFILE_SECRET_DIR:-$HOME/.openclaw-auth-profile-secrets}"
+mkdir -p -- "$config_dir" "$workspace_dir" "$secrets_dir"
+```
+
+On rootful Linux, if your host UID differs from 1000 or Docker already created
+the directories as `root`, make all three writable by UID 1000. For fresh,
+dedicated state directories, change only the directories themselves:
+
+```bash
+sudo chown 1000:1000 -- "$config_dir" "$workspace_dir" "$secrets_dir"
+```
+
+If you bind-mount an existing project as the workspace, grant UID 1000 write
+access to the workspace directory without changing ownership of its project files.
 
 ### Headless bootstrap
 
-For an unattended container host, put provider, Gateway, and channel credentials in the Compose `.env` file so both the one-shot bootstrap container and the long-running Gateway receive the same values:
+For unattended setup, put the provider, Gateway, and channel credentials in the Compose `.env` file:
 
 ```bash
 OPENAI_API_KEY=<provider-key>
@@ -179,7 +215,8 @@ OPENCLAW_GATEWAY_TOKEN=<gateway-token>
 TELEGRAM_BOT_TOKEN=<bot-token>
 ```
 
-Run onboarding and channel provisioning without a pseudo-TTY, then start the Gateway:
+[Prepare the host directories](/install/docker#prepare-the-host-directories),
+then run onboarding, add the channel, and start the Gateway:
 
 ```bash
 docker compose run -T --rm --no-deps --entrypoint node openclaw-gateway \
@@ -196,11 +233,14 @@ docker compose run -T --rm --no-deps --entrypoint node openclaw-gateway \
 docker compose up -d openclaw-gateway
 ```
 
-The channel command fails before changing config if a plugin-declared environment variable is missing. Keep `TELEGRAM_BOT_TOKEN` in `.env` after bootstrap: `--use-env` leaves credential lookup to the environment without copying the token into `openclaw.json`, and the running Gateway needs the same variable. When channel config changes after startup, the Gateway's config watcher hot-reloads the affected channel automatically.
+Keep `TELEGRAM_BOT_TOKEN` in `.env` afterwards. `--use-env` does not copy the token into `openclaw.json`, so the running Gateway needs the variable.
 
 See [`openclaw channels`](/cli/channels) for credential-flag alternatives and other channel plugins.
 
 ### Manual flow
+
+[Prepare the host directories](/install/docker#prepare-the-host-directories),
+then build the image and run onboarding:
 
 ```bash
 BUILD_GIT_COMMIT="$(git rev-parse HEAD)"
@@ -212,14 +252,12 @@ docker build \
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
   dist/index.js onboard --mode local --no-install-daemon
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
-  dist/index.js config set --batch-json '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"},{"path":"gateway.controlUi.allowedOrigins","value":["http://localhost:18789","http://127.0.0.1:18789"]}]'
+  dist/index.js config set --batch-json '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]'
 docker compose up -d openclaw-gateway
 ```
 
-The Docker context excludes `.git`. Pass the source identity as build arguments
-as shown above so the image's About screen reports the checked-out commit and
-one build timestamp. `scripts/docker/setup.sh` resolves and passes both values
-automatically.
+The build arguments let the About screen show the commit and build time.
+`scripts/docker/setup.sh` passes them for you.
 
 <Note>
 Run `docker compose` from the repo root. If you enabled `OPENCLAW_EXTRA_MOUNTS` or `OPENCLAW_HOME_VOLUME`, the setup script writes `docker-compose.extra.yml`; include it after any `docker-compose.override.yml` you maintain yourself, e.g. `-f docker-compose.yml -f docker-compose.override.yml -f docker-compose.extra.yml`.
@@ -227,106 +265,129 @@ Run `docker compose` from the repo root. If you enabled `OPENCLAW_EXTRA_MOUNTS` 
 
 ### Upgrading container images
 
-When you replace the OpenClaw image but keep the same mounted state/config, the
-new Gateway runs startup-safe upgrade migrations and plugin convergence before
-readiness. Routine image upgrades should not require a separate
-`openclaw doctor --fix` pass.
+<a id="windows-drive-bind-mounts" />
 
-If startup cannot complete those repairs safely, the Gateway exits instead of
-reporting healthy. With a restart policy, Docker, Podman, or Kubernetes may show
-the Gateway container restarting. Keep the mounted state volume, then run the
-same image once with `openclaw doctor --fix` as the container command, using the
-same state/config mounts the Gateway uses:
+Pull the new image and recreate the container. `openclaw update` does not work inside the
+official image.
+
+1. [Back up](/install/backups) the state. A newer Gateway migrates state when it starts, usually without saving a copy. To go back, you need the matching backup as well as the old image.
+2. Stop the old container before you start the new one. Use the same Compose files as your running deployment:
+
+   ```bash
+   docker compose pull openclaw-gateway openclaw-cli
+   docker compose stop openclaw-gateway
+   docker compose up -d openclaw-gateway
+   ```
+
+3. Check the result:
+
+   ```bash
+   docker compose run --rm openclaw-cli doctor --json
+   ```
+
+Run only one Gateway per state volume. In Docker Swarm, use `replicas: 1`,
+`update_config.order: stop-first`, and `rollback_config.order: stop-first`. In Kubernetes,
+use `replicas: 1` and the `Recreate` strategy, as the
+[provided manifest](/install/kubernetes) does.
+
+**If the Gateway keeps restarting or exits with code `78`**, it could not migrate the state
+safely. Stop the Gateway and wait until its container or pod is gone. Then run Doctor with
+the same image and mounts:
 
 ```bash
 docker run --rm -v <openclaw-state>:/home/node/.openclaw <image> openclaw doctor --fix
 podman run --rm -v <openclaw-state>:/home/node/.openclaw <image> openclaw doctor --fix
 ```
 
-After doctor finishes, restart the Gateway container with its default command.
-In Kubernetes, run the same command in a one-off Job or debug pod mounted to the
-same PVC, then restart the Deployment or StatefulSet.
+In Kubernetes, run it in a one-off Job that mounts the same PVC. When Doctor finishes,
+start one Gateway again.
 
-After the container is running again, run the read-only deployment preflight
-against the same mounted state:
+- If the old container stopped abruptly, a new one can wait up to 90 seconds before it [takes over](/gateway/gateway-lock#container-restarts-and-replacements).
+- Do not delete state, lock, or backup files to clear an error.
+- Doctor saves `<database>.pre-startup-migration-<id>.bak` copies next to the databases. Keep them until you no longer need to roll back, then remove them with [`openclaw update cleanup`](/cli/update). Restore `.scoped.bak` files only with [`openclaw database restore-migration-backup`](/reference/database-schemas/versioning#declared-migration-backup-scopes).
+
+| Problem                                               | Fix                                                                                      |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `EROFS`                                               | The mount named in the error is read-only. Make it writable.                             |
+| Permission error on state                             | Give the container user (UID 1000) write access.                                         |
+| `ENOENT` on a Windows drive with WSL2                 | Use a named volume or a WSL ext4 path instead of a Windows-drive bind mount.             |
+| Migration fails on a FUSE share such as Unraid `shfs` | Stop the Gateway and mount the same data through its native path, such as the pool path. |
+| Exclusive file creation is not supported              | Stop the Gateway, back up, and move the state to a local filesystem.                     |
+
+### Read-only container root
+
+A read-only container root still needs writable storage. For example, with `HOME=/state` and
+`OPENCLAW_STATE_DIR=/state`:
+
+| Path                                       | Purpose                              | Storage                    |
+| ------------------------------------------ | ------------------------------------ | -------------------------- |
+| `/state`                                   | Databases, credentials, and locks    | Persistent volume          |
+| Each agent workspace, such as `/workspace` | Agent files                          | Persistent volume          |
+| `/state/.cache`, or `XDG_CACHE_HOME`       | Temporary database snapshots         | Volume or tmpfs            |
+| `/tmp`                                     | Temporary files                      | tmpfs                      |
+| `/state.update-captures`                   | Copies of state from before a repair | Separate persistent volume |
+
+- The container user must be able to create files in each location. Mount directories, not single database files.
+- `/state.update-captures` is beside `/state`, not inside it, so it needs its own mount. It contains credentials. Normal backups leave it out.
+- Plugins can need more writable mounts.
+
+For a read-only config file, set these in both the Gateway and CLI containers:
 
 ```bash
-docker compose run --rm openclaw-cli doctor --json
+OPENCLAW_CONFIG_PATH=/run/config/openclaw.json
+OPENCLAW_CONFIG_READONLY=1
 ```
+
+Doctor cannot fix a read-only config. Fix it where you manage it, then restart. See
+[Externally managed config](/cli/config#externally-managed-config).
 
 ### Source-built images with selected plugins
 
-`OPENCLAW_EXTENSIONS` selects plugin manifest ids from the source checkout;
-existing source-directory names are also accepted when they differ. The Docker
-build resolves the selection to source directories once, installs production
-dependencies, links each selected plugin's own runtime dependencies under its
-packaged root in `/app/dist/extensions/<id>`, and includes the selected plugin
-runtime in the image. Source checkouts also compile first-party plugins
-published separately with
-`openclaw.build.bundledDist: false`; that marker still preserves the plugin's
-external npm or ClawHub ownership and does not change either artifact contract.
-Unknown, invalid, or ambiguous ids fail the image build.
-This includes WhatsApp: `OPENCLAW_EXTENSIONS=whatsapp` compiles and packages its
-runtime. Ordinary source builds generate its runtime through the separate
-external-plugin build path; root npm artifacts continue to exclude it. Selected
-plugins must compile successfully; unselected external plugin source and
-runtime output are pruned.
+<a id="build-from-an-offline-installed-runtime" />
 
-For example, these commands build separate, multi-architecture standalone
-FakeCo Gateway images for ClickClack, Slack, and Microsoft Teams. ClawRouter is
-already part of the root OpenClaw runtime, so the ClickClack image selects only
-`clickclack`. The explicit empty browser argument keeps the default image free
-of Chromium:
+Set `OPENCLAW_EXTENSIONS` to the plugin ids to compile into your image:
+
+```bash
+OPENCLAW_IMAGE=openclaw:local OPENCLAW_EXTENSIONS=diffs,diffs-language-pack ./scripts/docker/setup.sh
+```
+
+The build fails for an unknown id. If a plugin declares `requiresPlugins`, list those
+plugins too, unless the image already bundles them.
+
+To build and push an image for several platforms:
 
 ```bash
 SOURCE_SHA="$(git rev-parse HEAD)"
 BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-REGISTRY="registry.example.com/fakeco"
+IMAGE="registry.example.com/fakeco/openclaw-slack"
 
-build_gateway_image() {
-  gateway="$1"
-  selected_plugin="$2"
-  docker buildx build \
-    --platform linux/amd64,linux/arm64 \
-    --build-arg "GIT_COMMIT=${SOURCE_SHA}" \
-    --build-arg "OPENCLAW_BUILD_TIMESTAMP=${BUILD_TIMESTAMP}" \
-    --build-arg "OPENCLAW_EXTENSIONS=${selected_plugin}" \
-    --build-arg OPENCLAW_INSTALL_BROWSER= \
-    --provenance=mode=max \
-    --sbom=true \
-    --tag "${REGISTRY}/openclaw-${gateway}:${SOURCE_SHA}" \
-    --push \
-    .
-}
-
-build_gateway_image clickclack clickclack
-build_gateway_image slack slack
-build_gateway_image teams msteams
+docker buildx build \
+  --platform linux/amd64,linux/arm64 \
+  --build-arg "GIT_COMMIT=${SOURCE_SHA}" \
+  --build-arg "OPENCLAW_BUILD_TIMESTAMP=${BUILD_TIMESTAMP}" \
+  --build-arg "OPENCLAW_EXTENSIONS=slack" \
+  --provenance=mode=max \
+  --sbom=true \
+  --tag "${IMAGE}:${SOURCE_SHA}" \
+  --push \
+  .
+docker buildx imagetools inspect "${IMAGE}:${SOURCE_SHA}"
 ```
 
-Use `--platform linux/arm64 --load` or `--platform linux/amd64 --load` for a
-single native local build. Multi-platform output and attached SBOM/provenance
-require a registry or another Buildx output that preserves attestations. After
-pushing, inspect the manifest and deploy the immutable digest rather than the
-mutable source-SHA tag:
+Deploy the `sha256` digest that `inspect` prints, not the tag. For one local platform, use
+`--platform linux/arm64 --load` or `--platform linux/amd64 --load`, without `--provenance`
+and `--sbom`.
+
+To test plugin source in a packaged image, mount it over the packaged source. Restart the
+Gateway after you change a mount:
 
 ```bash
-docker buildx imagetools inspect \
-  "${REGISTRY}/openclaw-clickclack:${SOURCE_SHA}"
-# Deploy: registry.example.com/fakeco/openclaw-clickclack@sha256:<manifest-digest>
+OPENCLAW_EXTRA_MOUNTS=/path/to/fork/extensions/synology-chat:/app/extensions/synology-chat:ro
 ```
-
-These images are for standalone OCI-based Gateways and generic Docker users.
-Crabhelm-managed Gateways do not consume them: that delivery path builds a
-separate x86_64 appliance archive containing an OpenClaw npm tarball and pins
-the Node, archive, and manifest digests. Build that appliance independently
-from the same landed OpenClaw source.
-
-To test bundled plugin source against a packaged image, mount one plugin source directory over its packaged source path, e.g. `OPENCLAW_EXTRA_MOUNTS=/path/to/fork/extensions/synology-chat:/app/extensions/synology-chat:ro`. That overrides the matching compiled `/app/dist/extensions/synology-chat` bundle for the same plugin id. Restart the Gateway after adding or changing a mount; runtime loading and setup use the mounted source.
 
 ### Observability
 
-OpenTelemetry export is outbound from the Gateway container to your OTLP collector; it needs no published Docker port. To include the bundled exporter in a locally built image:
+OpenTelemetry export needs no published port. Official images already bundle `diagnostics-otel`. To include it in an image you build:
 
 ```bash
 export OPENCLAW_EXTENSIONS="diagnostics-otel"
@@ -335,19 +396,19 @@ export OTEL_SERVICE_NAME="openclaw-gateway"
 ./scripts/docker/setup.sh
 ```
 
-Official prebuilt images already bundle `diagnostics-otel`; install `clawhub:@openclaw/diagnostics-otel` yourself only if you removed it. To enable export, allow and enable the `diagnostics-otel` plugin in config, then set `diagnostics.otel.enabled=true` (see the full example in [OpenTelemetry export](/gateway/opentelemetry)). Collector auth headers go through `diagnostics.otel.headers`, not Docker environment variables.
+To turn it on, allow and enable the `diagnostics-otel` plugin in config, then set `diagnostics.otel.enabled=true`. See [OpenTelemetry export](/gateway/opentelemetry). Collector auth headers go through `diagnostics.otel.headers`, not Docker environment variables.
 
-Prometheus metrics reuse the already-published Gateway port. Install `clawhub:@openclaw/diagnostics-prometheus`, enable the `diagnostics-prometheus` plugin, then scrape:
+Prometheus metrics reuse the already-published Gateway port. Install `@openclaw/diagnostics-prometheus`, enable the `diagnostics-prometheus` plugin, then scrape:
 
 ```text
 http://<gateway-host>:18789/api/diagnostics/prometheus
 ```
 
-The route is protected by Gateway authentication; don't expose a separate public `/metrics` port or unauthenticated reverse-proxy path. See [Prometheus metrics](/gateway/prometheus).
+The route needs Gateway authentication. Do not expose it without authentication through a reverse proxy. See [Prometheus metrics](/gateway/prometheus).
 
 ### Health checks
 
-Container probe endpoints (no auth required):
+Container check endpoints (no auth required):
 
 ```bash
 curl -fsS http://127.0.0.1:18789/healthz   # liveness
@@ -355,8 +416,8 @@ curl -fsS http://127.0.0.1:18789/startupz  # startup and traffic admission
 curl -fsS http://127.0.0.1:18789/readyz    # deep, channel-aware readiness
 ```
 
-The image's built-in `HEALTHCHECK` pings `/healthz`; repeated failures mark the container `unhealthy` so orchestrators can restart or replace it.
-Use `/startupz` for an orchestrator startup or readiness probe so a failed channel account does not remove the otherwise healthy Gateway and Control UI from service. Use `/readyz` for monitoring that intentionally treats hard channel failures as not ready. See [Health checks](/gateway/health#http-probes) for response details.
+The image's built-in `HEALTHCHECK` uses `/healthz` and also works with Gateway TLS.
+Use `/startupz` for orchestrator startup and readiness checks. `/readyz` also fails when a channel account fails, so use it only for monitoring that should catch that. See [Health checks](/gateway/health#http-probes) for response details.
 
 Authenticated deep health snapshot:
 
@@ -366,6 +427,37 @@ docker compose exec openclaw-gateway sh -lc 'node dist/index.js gateway health -
 
 ## Detailed topics
 
+<a id="environment-variables" />
+<a id="lan-vs-loopback" />
+<a id="host-local-providers" />
+<a id="claude-cli-backend-in-docker" />
+<a id="bonjour-%2F-mdns" />
+<a id="bonjour-/-mdns" />
+<a id="storage-and-persistence" />
+<a id="clawdock-migration" />
+<a id="enable-agent-sandbox-for-docker-gateway" />
+<a id="automation-ci-non-interactive" />
+<a id="shared-network-security-note" />
+<a id="docker-desktop-dns-failures-in-openclaw-cli" />
+<a id="permissions-and-eacces" />
+<a id="faster-rebuilds" />
+<a id="power-user-container-options" />
+<a id="openai-codex-oauth-headless-docker" />
+<a id="base-image-metadata" />
+<a id="image-contents-and-security-scanning" />
+<a id="weekly-image-refreshes" />
+<a id="running-on-a-vps%3F" />
+<a id="running-on-a-vps" />
+<a id="agent-sandbox" />
+<a id="quick-enable" />
+<a id="troubleshooting" />
+<a id="image-missing-or-sandbox-container-not-starting" />
+<a id="permission-errors-in-sandbox" />
+<a id="custom-tools-not-found-in-sandbox" />
+<a id="oom-killed-during-image-build-exit-137" />
+<a id="unauthorized-or-pairing-required-in-control-ui" />
+<a id="gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli" />
+
 <CardGroup cols={2}>
   <Card title="Environment variables" href="/install/docker/environment-variables" icon="gear">
     The full variable table, apt/pip build extras, and build-memory tuning.
@@ -374,41 +466,12 @@ docker compose exec openclaw-gateway sh -lc 'node dist/index.js gateway health -
     LAN vs loopback, host.docker.internal, Claude CLI, Bonjour, and mounted state.
   </Card>
   <Card title="Compose operations" href="/install/docker/compose-operations" icon="terminal">
-    Compose command table, sandbox/CI/DNS/EACCES accordions, and image refreshes.
+    Day-to-day commands, permission and DNS fixes, and image refreshes.
   </Card>
   <Card title="Sandbox and troubleshooting" href="/install/docker/sandbox-and-troubleshooting" icon="shield">
-    Enabling the agent sandbox plus the Docker troubleshooting accordions.
+    Turn on the agent sandbox and fix common Docker problems.
   </Card>
 </CardGroup>
-
-- <a id="environment-variables" />[Environment variables](/install/docker/environment-variables#environment-variables)
-- <a id="lan-vs-loopback" />[LAN vs loopback](/install/docker/networking-and-storage#lan-vs-loopback)
-- <a id="host-local-providers" />[Host local providers](/install/docker/networking-and-storage#host-local-providers)
-- <a id="claude-cli-backend-in-docker" />[Claude CLI backend in Docker](/install/docker/networking-and-storage#claude-cli-backend-in-docker)
-- <a id="bonjour-%2F-mdns" /><a id="bonjour-/-mdns" />[Bonjour / mDNS](/install/docker/networking-and-storage#bonjour-%2F-mdns)
-- <a id="storage-and-persistence" />[Storage and persistence](/install/docker/networking-and-storage#storage-and-persistence)
-- <a id="clawdock-migration" />[ClawDock migration](/install/docker/compose-operations#clawdock-migration)
-  - <a id="enable-agent-sandbox-for-docker-gateway" />[Enable agent sandbox for Docker gateway](/install/docker/compose-operations#enable-agent-sandbox-for-docker-gateway)
-  - <a id="automation-ci-non-interactive" />[Automation / CI (non-interactive)](/install/docker/compose-operations#automation-ci-non-interactive)
-  - <a id="shared-network-security-note" />[Shared-network security note](/install/docker/compose-operations#shared-network-security-note)
-  - <a id="docker-desktop-dns-failures-in-openclaw-cli" />[Docker Desktop DNS failures in openclaw-cli](/install/docker/compose-operations#docker-desktop-dns-failures-in-openclaw-cli)
-  - <a id="permissions-and-eacces" />[Permissions and EACCES](/install/docker/compose-operations#permissions-and-eacces)
-  - <a id="faster-rebuilds" />[Faster rebuilds](/install/docker/compose-operations#faster-rebuilds)
-  - <a id="power-user-container-options" />[Power-user container options](/install/docker/compose-operations#power-user-container-options)
-  - <a id="openai-codex-oauth-headless-docker" />[OpenAI Codex OAuth (headless Docker)](/install/docker/compose-operations#openai-codex-oauth-headless-docker)
-  - <a id="base-image-metadata" />[Base image metadata](/install/docker/compose-operations#base-image-metadata)
-- <a id="image-contents-and-security-scanning" />[Image contents and security scanning](/install/docker/compose-operations#image-contents-and-security-scanning)
-- <a id="weekly-image-refreshes" />[Weekly image refreshes](/install/docker/compose-operations#weekly-image-refreshes)
-- <a id="running-on-a-vps%3F" /><a id="running-on-a-vps" />[Running on a VPS?](/install/docker/compose-operations#running-on-a-vps%3F)
-- <a id="agent-sandbox" />[Agent sandbox](/install/docker/sandbox-and-troubleshooting#agent-sandbox)
-  - <a id="quick-enable" />[Quick enable](/install/docker/sandbox-and-troubleshooting#quick-enable)
-- <a id="troubleshooting" />[Troubleshooting](/install/docker/sandbox-and-troubleshooting#troubleshooting)
-  - <a id="image-missing-or-sandbox-container-not-starting" />[Image missing or sandbox container not starting](/install/docker/sandbox-and-troubleshooting#image-missing-or-sandbox-container-not-starting)
-  - <a id="permission-errors-in-sandbox" />[Permission errors in sandbox](/install/docker/sandbox-and-troubleshooting#permission-errors-in-sandbox)
-  - <a id="custom-tools-not-found-in-sandbox" />[Custom tools not found in sandbox](/install/docker/sandbox-and-troubleshooting#custom-tools-not-found-in-sandbox)
-  - <a id="oom-killed-during-image-build-exit-137" />[OOM-killed during image build (exit 137)](/install/docker/sandbox-and-troubleshooting#oom-killed-during-image-build-exit-137)
-  - <a id="unauthorized-or-pairing-required-in-control-ui" />[Unauthorized or pairing required in Control UI](/install/docker/sandbox-and-troubleshooting#unauthorized-or-pairing-required-in-control-ui)
-  - <a id="gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli" />[Gateway target shows ws://172.x.x.x or pairing errors from Docker CLI](/install/docker/sandbox-and-troubleshooting#gateway-target-shows-ws-172-x-x-x-or-pairing-errors-from-docker-cli)
 
 ## Related
 

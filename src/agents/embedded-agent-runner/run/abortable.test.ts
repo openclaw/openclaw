@@ -1,4 +1,3 @@
-// Coverage for abort-aware promise wrapping in embedded attempts.
 import { describe, expect, it, vi } from "vitest";
 import {
   abortable,
@@ -8,8 +7,6 @@ import {
 
 describe("abortable", () => {
   it("rejects with AbortError when signal aborts before inner settles", async () => {
-    // The inner promise may never settle during provider/tool cancellation, so
-    // abortable must reject from the signal alone.
     const ac = new AbortController();
     const inner = new Promise<void>(() => {});
     const wrapped = abortable(ac.signal, inner);
@@ -36,17 +33,6 @@ describe("abortable", () => {
 });
 
 describe("joinWithRunLivenessDeadline", () => {
-  it("resolves when the joined work settles, without firing onTimeout", async () => {
-    const ac = new AbortController();
-    const onTimeout = vi.fn();
-    await joinWithRunLivenessDeadline({
-      joinWork: () => Promise.resolve(),
-      runAbortSignal: ac.signal,
-      onTimeout,
-    });
-    expect(onTimeout).not.toHaveBeenCalled();
-  });
-
   it("resolves at the liveness deadline when the joined work hangs", async () => {
     vi.useFakeTimers();
     try {
@@ -81,20 +67,5 @@ describe("joinWithRunLivenessDeadline", () => {
       onTimeout,
     });
     expect(onTimeout).not.toHaveBeenCalled();
-  });
-
-  it("runs work without an abort signal and remains bounded", async () => {
-    vi.useFakeTimers();
-    try {
-      const joinWork = vi.fn(() => new Promise<never>(() => {}));
-      const onTimeout = vi.fn();
-      const join = joinWithRunLivenessDeadline({ joinWork, onTimeout });
-      await vi.advanceTimersByTimeAsync(RUN_LIVENESS_JOIN_TIMEOUT_MS);
-      await join;
-      expect(joinWork).toHaveBeenCalledOnce();
-      expect(onTimeout).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

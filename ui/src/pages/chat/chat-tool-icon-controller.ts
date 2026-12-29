@@ -1,195 +1,214 @@
-import type { ReactiveController, ReactiveControllerHost } from "lit";
+import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope as scopeOf } from "../../app/gateway-presentation-scope.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
-import { PluginIconController } from "../plugins/plugin-icon-controller.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
 
-export type PluginToolIcon = { url: string; onError: () => void };
-export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get">;
+const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
-type ToolIconSession = { sessionKey: string; agentId?: string };
+type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
+export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
+  open?(name: string): void;
+  shown?: (name: string) => void;
+  retire?(): void;
+  reveal?(groups: readonly object[], frame: object): void;
+  forGroup?(group: object, frame: object): PluginToolIcons | undefined;
+};
 
-export class ChatToolIconController implements ReactiveController {
-  icons: PluginToolIcons = { get: (name) => this.getIcon(name) };
-  private owner: {
-    client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
-    session: ToolIconSession;
-    revision: number;
-    controller: AbortController;
-    plugins?: Promise<PluginListResult>;
-    loading?: boolean;
-  } | null = null;
-  private readonly toolOwners = new Map<string, string | undefined>();
-  private readonly requested = new Set<string>();
-  private readonly pending = new Set<string>();
-  private urls: Record<string, string> = {};
-  private readonly loader: PluginIconController;
+type View = { pane: { element: Node; conversationPresented: boolean }; live: () => boolean };
+type ToolIconSource = {
+  context: Pick<ApplicationContext, "resourceBasePath"> & {
+    gateway: Pick<ApplicationContext["gateway"], "snapshot" | "connection" | "connectionRevision">;
+  };
+  session: { sessionKey: string; agentId?: string } | undefined;
+};
 
-  constructor(
-    private readonly host: ReactiveControllerHost,
-    private readonly getContext: () => Pick<ApplicationContext, "resourceBasePath"> & {
-      gateway: Pick<
-        ApplicationContext["gateway"],
-        "snapshot" | "connection" | "connectionRevision"
-      >;
-    },
-    private readonly getSession: () => ToolIconSession | undefined,
-  ) {
-    host.addController(this);
-    this.loader = new PluginIconController({
-      getFetchContext: () => {
-        const { gateway, resourceBasePath } = getContext();
-        return {
-          resourceBasePath,
-          gatewayUrl: gateway.connection.gatewayUrl,
-          auth: {
-            hello: gateway.snapshot.hello,
-            settings: { token: gateway.connection.token },
-            password: gateway.connection.password,
-          },
-        };
-      },
-      isConnected: () => this.isCurrent(),
-      onUrlsChange: (urls) => this.publish(urls),
+export function createChatToolIcons(readSource: () => ToolIconSource, ui?: View) {
+  const pane = ui && { owner: ui.pane.element, isPresented: () => ui.pane.conversationPresented };
+  const { read } = projectPresentation(pane ?? true);
+  const isPresented = () => read() && ui?.live() !== false;
+  const readBinding = () => {
+    const { context, session } = readSource();
+    const { snapshot } = context.gateway;
+    const { hello } = snapshot;
+    const generation = snapshot.pluginCapabilities?.generation;
+    return snapshot.client &&
+      session &&
+      !snapshot.accessLost &&
+      !snapshot.client.offlineRecoveryRetired &&
+      canCallGatewayMethod(snapshot, "tools.effective", "operator.read") &&
+      canCallGatewayMethod(snapshot, "plugins.list", "operator.read")
+      ? { client: snapshot.client, session, hello, generation, revision: scopeOf(context.gateway) }
+      : null;
+  };
+  type Binding = ReturnType<typeof readBinding>;
+  const sameBinding = (a: Binding, b: Binding) =>
+    a?.client === b?.client &&
+    a?.revision === b?.revision &&
+    a?.hello === b?.hello &&
+    a?.generation === b?.generation &&
+    a?.session.sessionKey === b?.session.sessionKey &&
+    a?.session.agentId === b?.session.agentId;
+  const binding = createMemo(readBinding, { equals: sameBinding });
+  const icons = createMemo(() => {
+    const current = binding();
+    if (!current) {
+      return undefined;
+    }
+    const owner: NonNullable<Binding> & {
+      controller: AbortController;
+      plugins?: Promise<PluginListResult>;
+      loading?: boolean;
+    } = { ...current, controller: new AbortController() };
+    let disposed = false;
+    const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
+    const [urls, setUrls] = createSignal<Record<string, string>>({});
+    const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
+    const known = new Set<string>();
+    const requested = new Set<string>();
+    const pending = new Set<string>();
+    const reopened = new Set<string>();
+    const retryImages = (keys?: string[]) =>
+      keys?.forEach((key) => loader?.isUnavailable(key) && loader.invalidate(key));
+    const isCurrent = () => !disposed && sameBinding(owner, readBinding());
+    let loader:
+      | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtworkLoader>
+      | undefined;
+    onCleanup(() => {
+      disposed = true;
+      owner.controller.abort();
+      loader?.reset();
     });
-  }
 
-  private publish(urls = this.urls) {
-    this.urls = urls;
-    this.icons = { get: (name) => this.getIcon(name) };
-    this.host.requestUpdate();
-  }
-
-  private getIcon(name: string): PluginToolIcon | undefined {
-    const owner = this.owner;
-    if (!owner || !this.isCurrent()) {
-      return undefined;
-    }
-    this.requested.add(name);
-    if (!this.toolOwners.has(name)) {
-      const scheduled = this.pending.size > 0;
-      this.pending.add(name);
-      if (!scheduled) {
-        queueMicrotask(() => this.refresh());
+    function refresh() {
+      const active = owner;
+      if (!isCurrent() || active.loading || pending.size === 0) {
+        return;
       }
-    }
-    const pluginId = this.toolOwners.get(name);
-    if (!pluginId) {
-      return undefined;
-    }
-    this.loader.load(pluginId);
-    const url = this.urls[pluginId];
-    return url
-      ? {
-          url,
-          onError: () => {
-            // Removed images can fail after reconnect; only the current owner
-            // and URL may retire the replacement plugin's image.
-            if (this.owner === owner && this.isCurrent() && this.urls[pluginId] === url) {
-              this.loader.handleError(pluginId);
+      if (!isPresented()) {
+        pending.forEach((name) => requested.delete(name));
+        pending.clear();
+        reopened.clear();
+        return;
+      }
+      for (const name of pending) {
+        known.add(name);
+      }
+      pending.clear();
+      active.loading = true;
+      const options = { signal: active.controller.signal };
+      void Promise.all([
+        loadToolArtwork(),
+        active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
+        (active.plugins ??= active.client
+          .request<PluginListResult>("plugins.list", {}, options)
+          .catch((error: unknown) => {
+            active.plugins = undefined;
+            throw error;
+          })),
+      ])
+        .then(([{ createToolArtworkLoader, resolveToolArtwork }, tools, plugins]) => {
+          if (!isCurrent()) {
+            return;
+          }
+          loader ??= createToolArtworkLoader(
+            () => readSource().context,
+            () => isCurrent() && isPresented(),
+            artwork,
+            () => setUrls((previous) => ({ ...previous })),
+            (next) => {
+              if (!disposed) {
+                setUrls(next);
+              }
+            },
+          );
+          const keys = resolveToolArtwork(tools, plugins, artwork);
+          reopened.forEach((name) => retryImages(keys.get(name)));
+          for (const key of keys.keys()) {
+            pending.delete(key);
+          }
+          setToolKeys(keys);
+          loader.reconcileKeys(new Set(artwork.keys()));
+          for (const name of isPresented() ? requested : []) {
+            const key = keys.get(name)?.[0];
+            if (key) {
+              loader.load(key);
             }
-          },
-        }
-      : undefined;
-  }
-
-  private isCurrent() {
-    const { snapshot, connectionRevision } = this.getContext().gateway;
-    const session = this.getSession();
-    return Boolean(
-      this.owner &&
-      snapshot.phase === "connected" &&
-      snapshot.client === this.owner.client &&
-      connectionRevision === this.owner.revision &&
-      session?.sessionKey === this.owner.session.sessionKey &&
-      session?.agentId === this.owner.session.agentId,
-    );
-  }
-
-  hostUpdate() {
-    if (this.isCurrent()) {
-      return;
-    }
-    const { snapshot, connectionRevision: revision } = this.getContext().gateway;
-    const { client, phase } = snapshot;
-    const session = this.getSession();
-    this.hostDisconnected();
-    if (phase === "connected" && client && session) {
-      this.owner = { client, session, revision, controller: new AbortController() };
-      this.publish();
-    }
-  }
-
-  private refresh() {
-    const owner = this.owner;
-    if (!owner || !this.isCurrent() || owner.loading || this.pending.size === 0) {
-      return;
-    }
-    // Remember misses as well as core/iconless tools. Only newly rendered names
-    // refresh the inventory, including names arriving while a request is active.
-    for (const name of this.pending) {
-      this.toolOwners.set(name, undefined);
-    }
-    this.pending.clear();
-    owner.loading = true;
-    const options = { signal: owner.controller.signal };
-    void Promise.all([
-      owner.client.request<ToolsEffectiveResult>("tools.effective", owner.session, options),
-      (owner.plugins ??= owner.client
-        .request<PluginListResult>("plugins.list", {}, options)
-        .catch((error: unknown) => {
-          // A later newly displayed tool can recover metadata after a failed read.
-          owner.plugins = undefined;
-          throw error;
-        })),
-    ])
-      .then(([tools, plugins]) => {
-        if (this.owner !== owner || !this.isCurrent()) {
-          return;
-        }
-        const iconIds = new Set(
-          plugins.plugins.filter((plugin) => plugin.hasIcon).map((plugin) => plugin.id),
-        );
-        // Effective inventory retains plugin ownership for built-ins such as
-        // Browser and Canvas that the static catalog groups with core tools.
-        for (const group of tools.groups) {
-          for (const tool of group.tools) {
-            this.toolOwners.set(
-              tool.id,
-              tool.pluginId && iconIds.has(tool.pluginId) ? tool.pluginId : undefined,
-            );
-            this.pending.delete(tool.id);
           }
-        }
-        for (const name of this.requested) {
-          const pluginId = this.toolOwners.get(name);
-          if (pluginId) {
-            this.loader.load(pluginId);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (disposed) {
+            return;
           }
-        }
-        this.publish();
-      })
-      .catch(() => {
-        // Optional presentation keeps the existing symbol after a failed lookup.
-      })
-      .finally(() => {
-        if (this.owner !== owner) {
-          return;
-        }
-        owner.loading = false;
-        this.refresh();
-      });
-  }
-
-  hostDisconnected() {
-    if (!this.owner) {
-      return;
+          active.loading = false;
+          reopened.clear();
+          refresh();
+        });
     }
-    this.owner.controller.abort();
-    this.owner = null;
-    this.toolOwners.clear();
-    this.requested.clear();
-    this.pending.clear();
-    this.loader.reset();
-  }
+
+    return {
+      pause: () =>
+        loader?.reconcileKeys(new Set([...artwork.keys()].filter((id) => !loader?.isLoading(id)))),
+      get(name: string, mode?: "cached" | "open") {
+        const keys = toolKeys();
+        const images = urls();
+        const admitted = requested.has(name);
+        if (!isCurrent() || !isPresented() || (mode === "cached" && !admitted)) {
+          return undefined;
+        }
+        requested.add(name);
+        const opening = mode === "open";
+        const retry = opening && !owner.loading;
+        const revalidate = opening && loader && owner.generation === undefined;
+        if (revalidate || (mode !== "cached" && !keys.has(name) && (retry || !known.has(name)))) {
+          if (revalidate) {
+            reopened.add(name);
+            setToolKeys((previous) => new Map(previous).set(name, []));
+            if (owner.loading) {
+              return undefined;
+            }
+            owner.plugins = undefined;
+          }
+          const scheduled = pending.size > 0;
+          pending.add(name);
+          if (!scheduled) {
+            queueMicrotask(refresh);
+          }
+          return undefined;
+        }
+        retryImages(opening ? keys.get(name) : undefined);
+        const currentLoader = loader;
+        if (!currentLoader) {
+          return undefined;
+        }
+        for (const key of keys.get(name) ?? []) {
+          if (currentLoader.isUnavailable(key)) {
+            continue;
+          }
+          currentLoader.load(key);
+          const url = images[key];
+          if (url && opening && !admitted) {
+            setUrls((previous) => ({ ...previous }));
+          }
+          return url
+            ? {
+                url,
+                branding: artwork.get(key)?.branding,
+                onError: () => currentLoader.handleError(key),
+              }
+            : undefined;
+        }
+        return undefined;
+      },
+    };
+  });
+  const active = createMemo(() => {
+    const current = isPresented() ? icons() : undefined;
+    onCleanup(() => current?.pause());
+    return current;
+  });
+  return { get: (name: string, mode?: "open" | "cached") => active()?.get(name, mode) };
 }

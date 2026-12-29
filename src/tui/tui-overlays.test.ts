@@ -1,108 +1,57 @@
-// Covers TUI overlay rendering and interaction state.
-import type { Component, OverlayHandle } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, type Component, type Focusable } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import { BtwOverlay } from "./components/btw-overlay.js";
+import { createOverlayHandle } from "./tui-overlay-handle.test-support.js";
 import { createOverlayHandlers } from "./tui-overlays.js";
 
-class DummyComponent implements Component {
-  render() {
-    return ["dummy"];
-  }
-
-  invalidate() {}
-}
+const createComponent = (): Component => ({ render: () => ["dummy"], invalidate() {} });
 
 describe("createOverlayHandlers", () => {
   it("routes overlays through the TUI overlay stack", () => {
-    const showOverlay = vi.fn();
-    const hideOverlay = vi.fn();
-    const setFocus = vi.fn();
-    const handle = {
-      hide: vi.fn(),
-      setHidden: vi.fn(),
-      isHidden: vi.fn(() => false),
-      focus: vi.fn(),
-      unfocus: vi.fn(),
-      isFocused: vi.fn(() => true),
-      getBounds: () => undefined,
-    } satisfies OverlayHandle;
+    const handle = { ...createOverlayHandle(), hide: vi.fn() };
     let open = false;
-
     const host = {
-      showOverlay: (component: Component) => {
+      showOverlay: vi.fn(() => {
         open = true;
-        showOverlay(component);
         return handle;
-      },
-      hideOverlay: () => {
-        open = false;
-        hideOverlay();
-      },
+      }),
       hasOverlay: () => open,
-      setFocus,
+      hideOverlay: vi.fn(),
+      setFocus: vi.fn(),
+      setShowHardwareCursor: vi.fn(),
     };
 
-    const { openOverlay, closeOverlay } = createOverlayHandlers(
-      host as unknown as Parameters<typeof createOverlayHandlers>[0],
-      new DummyComponent(),
-    );
-    const overlay = new DummyComponent();
+    const { openOverlay, closeOverlay } = createOverlayHandlers(host, createComponent);
+    const overlay = createComponent();
 
     expect(openOverlay(overlay)).toBe(handle);
-    expect(showOverlay).toHaveBeenCalledWith(overlay);
-
-    closeOverlay();
-    expect(hideOverlay).toHaveBeenCalledTimes(1);
-    expect(setFocus).not.toHaveBeenCalled();
-  });
-
-  it("closes a specific overlay without popping the topmost overlay", () => {
-    const handle = {
-      hide: vi.fn(),
-      setHidden: vi.fn(),
-      isHidden: vi.fn(() => false),
-      focus: vi.fn(),
-      unfocus: vi.fn(),
-      isFocused: vi.fn(() => false),
-      getBounds: () => undefined,
-    } satisfies OverlayHandle;
-    const host = {
-      showOverlay: vi.fn(() => handle),
-      hideOverlay: vi.fn(),
-      hasOverlay: () => true,
-      setFocus: vi.fn(),
-    };
-    const { closeOverlay } = createOverlayHandlers(host, new DummyComponent());
+    expect(host.setShowHardwareCursor).not.toHaveBeenCalled();
+    expect(host.showOverlay).toHaveBeenCalledWith(overlay);
 
     closeOverlay(handle);
-
     expect(handle.hide).toHaveBeenCalledTimes(1);
+    expect(host.setFocus).not.toHaveBeenCalled();
     expect(host.hideOverlay).not.toHaveBeenCalled();
   });
 
   it("restores fallback focus after nested handled overlays close", () => {
     let openCount = 2;
-    const createHandle = () =>
-      ({
-        hide: vi.fn(() => {
-          openCount -= 1;
-        }),
-        setHidden: vi.fn(),
-        isHidden: vi.fn(() => false),
-        focus: vi.fn(),
-        unfocus: vi.fn(),
-        isFocused: vi.fn(() => false),
-        getBounds: () => undefined,
-      }) satisfies OverlayHandle;
+    const closingHandle = () => ({
+      ...createOverlayHandle(),
+      hide: () => {
+        openCount -= 1;
+      },
+    });
+    const lowerOverlay = closingHandle();
+    const upperOverlay = closingHandle();
     const host = {
       showOverlay: vi.fn(),
-      hideOverlay: vi.fn(),
       hasOverlay: () => openCount > 0,
       setFocus: vi.fn(),
+      setShowHardwareCursor: vi.fn(),
     };
-    const fallback = new DummyComponent();
-    const lowerOverlay = createHandle();
-    const upperOverlay = createHandle();
-    const { closeOverlay } = createOverlayHandlers(host, fallback);
+    const fallback = createComponent();
+    const { closeOverlay } = createOverlayHandlers(host, () => fallback);
 
     closeOverlay(lowerOverlay);
     expect(host.setFocus).not.toHaveBeenCalled();
@@ -110,20 +59,55 @@ describe("createOverlayHandlers", () => {
     closeOverlay(upperOverlay);
     expect(host.setFocus).toHaveBeenCalledWith(fallback);
   });
+});
 
-  it("restores focus when closing without an overlay", () => {
-    const setFocus = vi.fn();
+describe("createOverlayHandlers in screen reader mode", () => {
+  function readerHost() {
+    const shown: Array<Component & Partial<Focusable>> = [];
     const host = {
-      showOverlay: vi.fn(),
-      hideOverlay: vi.fn(),
+      showOverlay: vi.fn((component: Component) => {
+        shown.push(component);
+        return createOverlayHandle();
+      }),
       hasOverlay: () => false,
-      setFocus,
+      setFocus: vi.fn(),
+      setShowHardwareCursor: vi.fn(),
     };
-    const fallback = new DummyComponent();
+    return { host, shown };
+  }
 
-    const { closeOverlay } = createOverlayHandlers(host, fallback);
-    closeOverlay();
+  it("rings the bell, shows the real cursor and wraps overlays", () => {
+    const { host, shown } = readerHost();
+    const bell = vi.fn();
+    const { openOverlay } = createOverlayHandlers(host, createComponent, bell);
+    expect(host.setShowHardwareCursor).toHaveBeenCalledWith(true);
+    const overlay = createComponent();
+    openOverlay(overlay);
+    expect(bell).toHaveBeenCalledTimes(1);
+    expect(shown[0]).not.toBe(overlay);
+    expect(host.showOverlay).toHaveBeenCalledWith(expect.anything(), {
+      width: "100%",
+      offsetX: 0,
+      margin: 0,
+    });
+    expect(shown[0]?.render(20)).toEqual(["dummy"]);
+  });
 
-    expect(setFocus).toHaveBeenCalledWith(fallback);
+  it("keeps the btw answer cursor on the answer when a line starts with an arrow", () => {
+    const { host, shown } = readerHost();
+    const { openOverlay } = createOverlayHandlers(host, createComponent, vi.fn());
+    const overlay = new BtwOverlay(
+      { question: "flow?", text: "Steps:\n→ build\n→ ship" },
+      { close() {}, copy: async () => true, requestRender() {} },
+    );
+    openOverlay(overlay);
+    const opened = shown[0];
+    if (!opened) {
+      throw new Error("overlay not shown");
+    }
+    opened.focused = true;
+    const lines = opened.render(60).map((line) => line.trimEnd());
+    expect(lines[0]).toBe(`${CURSOR_MARKER}Your btw answer: Steps:`);
+    expect(lines).toContain("→ build");
   });
 });

@@ -9,131 +9,23 @@ read_when:
   - You want to connect a personal or shared GitHub account for publication
 ---
 
-`USER.md` is the optional user-model artifact in an agent workspace. It stores stable preferences, communication style, relationships, and active-project context as directives that can guide future sessions.
-
-OpenClaw loads `USER.md` beside `MEMORY.md` at session start. It has a separate small bootstrap budget, and edits are picked up on later turns in a long-lived session. If the file is absent, startup continues without it.
-
-## Gateway profile and GitHub credit
-
-Your authenticated Gateway profile is separate from `USER.md`. Open **Settings → Profile → Identity** to set the display name and avatar shown to other people on the Gateway. A custom OpenClaw avatar remains authoritative when a GitHub account is verified. The Profile header follows your live user identity, including names cleared from another browser, even when several agents are configured. Unidentified connections retain the default-agent preview.
-
-A single-user Gateway gives unidentified operator connections one durable local owner profile, shared across devices and tabs, including device-token reconnects. The Gateway host account's full name fills an unset display name. A saved name is never overwritten. If no full name is available, the sidebar and Profile header show **Owner** until you set a name. Login names are not used. The owner profile has no email and does not change permissions or identity scopes. It cannot be merged with a personal profile or assigned an operator role. Sign in with a personal identity for those operations. If a build older than v2026.9.2 merged the owner profile into a person, connections stay unidentified and log a repair hint. Run `openclaw doctor --fix`, then reconnect to restore the owner identity. The person keeps their emails, role, and GitHub identities.
-
-When `gateway.roles` is configured, unidentified operators receive the owner profile only with token or password authentication. Other connections need a profile-backed sign-in for personal identity. Node, ephemeral, and synthetic connections do not receive an owner profile.
-
-The Control UI labels this presence **Shared owner** in the People sidebar, activity card, session viewers, and person groups. The card explains that it is not a personal sign-in. Its connection and activity details remain visible. Your saved name on the Profile page is unchanged.
-
-On macOS, an owner without a saved avatar uses the Gateway host account's user picture. Uploading an avatar in **Settings → Profile → Identity** overrides that default. The picture stays a local, process-cached default rather than a saved profile upload. Restart the Gateway after changing it in macOS. This applies only to the shared owner profile, not to people signed in with their own identities. Unavailable pictures fall back to initials.
-
-GitHub-backed sign-in is supported through Cloudflare Access and Tailscale Serve. For Cloudflare Access, the Gateway accepts identity enrichment only after successful `trusted-proxy` authentication with the standard Access email header and a required Access assertion header. It calls the Access identity endpoint. It requires the returned email to match the authenticated proxy principal, and the identity provider to be GitHub. It then resolves the canonical GitHub login from the returned numeric account id. For Tailscale Serve, the Gateway resolves the verified GitHub-backed Tailscale login through GitHub. Both paths record the immutable numeric account id plus the current canonical login.
-
-For new profiles or an unset display name, OpenClaw prefers the public name from the verified GitHub account. When GitHub has none, it uses the sign-in provider's name. A saved name is upgraded only when it exactly matches the current canonical GitHub login, including case. All other saved names remain unchanged, including custom names and previously adopted full names. This takes effect on the next successful identity sync through sign-in, reconnect, or a Profile refresh that retries the lookup. Existing profiles are not renamed in a background migration.
-
-The **GitHub account** row is read-only. Generic trusted proxies, token, password, and unauthenticated connections cannot claim a GitHub account, and agent or tool GitHub credentials are never used for this identity. Public GitHub account lookups use the Gateway's configured `gateway.controlUi.github.token`, or its process `GH_TOKEN` / `GITHUB_TOKEN` when no credential is configured, to avoid the smaller anonymous API quota. That credential authenticates the API request only. The sign-in provider still determines the person's identity. The forwarded Cloudflare Access assertion is connection-scoped: OpenClaw does not persist, export, log, or expose it to the UI or model.
-
-Cloudflare Access account lookups automatically share a bounded, in-memory GitHub metadata cache for 15 minutes, keyed by immutable account ID and API credential. Concurrent lookups share one GitHub request. Expired entries use ETags for conditional refresh when available. An authenticated `304 Not Modified` response does not consume GitHub's primary quota. Each new connection or authenticated HTTP request still checks Cloudflare Access, and local profile permissions use the current operator role. The cache does not store Access assertions or role decisions. Tailscale username lookups stay fresh because usernames can be renamed or reassigned.
-
-When [operator roles](/gateway/operator-scopes#named-operator-roles) are configured, identity verification completes before the WebSocket connection is admitted. If verification is unavailable, the connection returns a retryable profile-verification error with recovery guidance. GitHub rate limits are identified explicitly. A verified Cloudflare email and immutable account ID can reuse their existing profile during a retryable GitHub outage. First-time users must complete verification before receiving role-based access.
-
-On GitHub rate limits, the Gateway shares a cooldown across requests using the affected credential and quota bucket. Exhausting search quota does not block profile lookups. Secondary limits can pause its other GitHub REST reads using that credential. Further API requests pause until GitHub's `Retry-After` deadline, or its primary reset deadline when remaining quota is zero. Secondary limits without `Retry-After` pause for 60 seconds. Control UI reconnects honor that delay and retain their normal backoff, so opening another tab does not restart GitHub requests against an exhausted bucket. If verification remains unavailable after the cooldown, ask an administrator to check the configured service credential and other workloads sharing its quota.
-
-Without operator roles, identity lookup runs after WebSocket sign-in, so connection status and other identity-independent reads remain available. Profile and session work waits for the lookup. A Cloudflare or GitHub rate limit, or a network failure, returns retryable unavailability. It does not expose a mutable alias or remove a previously verified account. A later request, connection, or Profile refresh retries the lookup. GitHub login renames are reconciled by numeric account id so profile history and preferences stay attached to one person.
-
-Public commit metadata is a separate choice. **Git co-author credit** defaults on for verified accounts. It adds the verified account's public GitHub noreply address to commits created from shared sessions. OpenClaw never requests or stores a private GitHub email for this feature. Signing in as a different numeric GitHub account resets the choice to that default, so one account cannot inherit another account's explicit opt-out.
-
-When your authenticated profile has prompted a session before an agent run, commits created from that run receive your exact `Co-authored-by` trailer. Commits and pull requests then visibly credit who worked on the session. Profile participants with verified GitHub identity and Git co-author credit enabled are eligible. Remote identities, agents, bots, and the configured primary Git author are excluded. Contributors appear by recorded contribution aggregate, highest first. Ties use the earliest known profile input, with unknown historical times after known times, then immutable GitHub account id. These best-effort aggregates are not exact lifetime prompt counts. Contributions from merged profiles remain attached to their surviving verified account. New participant admission and model-facing credit output are each capped at 32. Repair can retain larger histories.
-
-When a session has someone to credit, its system prompt lists the exact trailers once. It tells the agent to add them to commits it makes from the session. The Codex runtime receives the same block in its developer instructions. Nothing is added when there is nobody to credit, and incognito sessions never carry credit. The Gateway publication broker applies the same credit directly in its generated commits and pull requests. When the Gateway exposes an external HTTPS session URL, pull requests end with a link to that exact team session. The trailers are not exported through the process or shell environment. Direct Git commands remain ordinary shell execution. OpenClaw does not replace `git` or install repository hooks. The agent following that system-prompt instruction is therefore the enforcement boundary.
-
-Turning **Git co-author credit** off stops attribution for future runs. It does not rewrite commits that already contain the public trailer.
-
-## GitHub connections
-
-Open **Settings → Profile → GitHub connections** to connect **My GitHub** without changing the shared **System GitHub** account. Both accounts and their connection status remain visible together. Viewing these connections does not require selecting an agent or configuring a default agent. Connecting a credential does not change your verified GitHub sign-in identity, display name, avatar, Git co-author credit preference, or OpenClaw permissions.
-
-My GitHub requires an authenticated, durable Gateway profile, including the local owner profile. An identified operator with `operator.read` can manage only their own connection, even without administrative or general write access. Shared-secret devices using the owner profile share that connection. Use per-person sign-in for a team. System and per-agent connection changes still require `operator.admin`.
-
-1. Choose **For me** and connect GitHub. For identified administrators, this is the default purpose. **For the system** is an explicit alternative.
-2. Open the displayed `github.com/login/device` link yourself and approve the one-time code. The Gateway verifies the account and keeps the credentials out of browser responses and agent context.
-3. Check the connected account before using it. Personal connections use device authorization. The existing PAT alternative remains available for admin-managed shared connections.
-
-### Publish with your account
-
-Open the compact account arrow beside **Publish PR** to inspect the publisher and account help. This is available for an idle session with a reconciled worktree or accepted repository checkpoint. The effective shared account remains the default. When only a shared account is available, the popover is informational, with no redundant selector. When multiple accounts are available, choose the publisher in the popover. **My GitHub** always requires explicit selection, even when it is the only available account. If the agent has its own override, the shared account is labeled as an override rather than System.
-
-The account arrow appears only while publication is idle and the account selection is unlocked, before a publication request or result. Pending status, retry actions, confirmation details, errors, and publication results remain inline, not inside the popover.
-
-If the Gateway rejects the selected account before accepting the first publication request, choose **Refresh publication**, review the current account, then explicitly publish again. An unknown outcome keeps the original account and request locked: **Retry publication** checks that same request instead of switching accounts or starting another publication.
-
-Publication state survives navigation between chats, including when an inactive chat pane is unloaded. Split panes showing the same chat share its publication progress and retry. The page retains up to 32 publication attempts within the current authenticated Gateway connection. At capacity, existing retries remain available. Complete and review an existing publication, then select **Choose a new publication** before starting another. Read-only operators can **Dismiss** an observed completed result without publishing or confirming anything.
-
-Pending session deletion blocks publication actions without discarding the original request. A failed deletion restores its retry. Confirmed deletion retires the attempt. The page clears this memory on reload or connection changes. Profile and session access changes also retire affected attempts.
-
-Publication requires `operator.write` and current access to change the session. Connecting your account alone does not grant either permission.
-
-Personal GitHub is a Gateway-brokered publication connection, not a session-wide shell identity. Ordinary agent `git`/`gh` commands, model-initiated publication, and repository previews and discovery keep their existing credential behavior. OpenClaw cloud workers use the shared execution identity, never your personal connection. For a repository-only session, finish the current turn and wait for its accepted Git-normalized checkpoint. Personal publication is available while the worker is idle or after Stop, without a Gateway checkout. Remote sessions sourced from a Gateway worktree still require **Stop cloud worker…** before personal publication. See [`tools.github`](/gateway/config-tools#tools-github) for shared agent execution.
-
-The Gateway binds personal publication to your authenticated profile, the selected account, and the accepted worktree snapshot or repository checkpoint. Another participant's message cannot switch that account or authorize later work using your connection. If the account becomes unavailable or the workspace changes, publication stops with a recovery action instead of falling back to System or native credentials.
-
-After a Gateway restart, unfinished personal publication requires your explicit confirmation before it continues. Confirmation reuses the original request. It checks for an already-created commit, pushed branch, or pull request, so a lost response does not blindly repeat the action. A changed connection or incompatible workspace requires a new, explicitly selected action. For a repository-only session, confirmation retains the original checkpoint even if later turns have completed. It never silently publishes those later changes.
-
-### Disconnect and reconnect
-
-Disconnecting My GitHub removes its usable local credentials and prevents unfinished personal work from using that connection. Reconnecting creates a new selection, even for the same GitHub account. Old requests do not acquire the new authorization automatically. Disconnecting does not rewrite published commits or revoke the application grant on GitHub. Revoke that grant separately in GitHub's application settings when needed.
-
-Personal connections share the Gateway's existing trusted-host boundary. They prevent another participant from using your connection through the personal GitHub API. They do not isolate credentials from administrators, or from code with unrestricted access to the Gateway OS account. See [Operator scopes](/gateway/operator-scopes) and [Gateway security](/gateway/security).
-
-## Profile appearance preferences
-
-When a Control UI connection is bound to an authenticated Gateway profile, OpenClaw stores its theme, theme mode, and accent color per profile. They live in the existing `user_preferences` table in the shared state database. Those choices follow that person across devices without changing appearance for other people on the same Gateway.
-
-Profile theme and theme mode preferences override their gateway-wide `ui.prefs` settings and otherwise fall back to the active theme's defaults. The imported custom theme is the exception. Its palette lives only in the browser that imported it. Selecting it therefore stays browser-local and never follows the profile. Accent precedence is the profile's `ui.accent` preference, gateway-wide `ui.prefs.accent`, `ui.seamColor`, and finally the active theme's default accent. Restoring a default clears only the profile preference. Owner-profile preferences follow the owner across devices. Connections without a profile keep gateway-wide appearance behavior. Language, chat preferences, and sidebar entries continue using gateway configuration.
+`USER.md` is an optional file in an agent workspace. It stores stable preferences, communication style, relationships, and active-project context as directives for future sessions. OpenClaw loads it beside `MEMORY.md` at session start and picks up edits on later turns.
 
 ## Write directives, not observations
 
-Each entry has a metadata line followed by one imperative directive:
+Write one current imperative directive per entry. No metadata is required:
 
 ```md
-<!-- observed: 2026-07-27 | status: active -->
-
 - Prefer concise progress updates during implementation work.
 ```
 
-Use these rules:
-
 - Begin with an imperative such as `Always`, `Never`, or `Prefer`.
-- Record the date the preference was observed.
-- Use only `active` or `superseded` for status.
 - Keep one behavioral instruction per directive.
-- Store only details that improve assistance. Do not turn the file into a dossier.
-
-PrefEval found that preference following degrades sharply in longer conversations, even with retrieval and prompting ([arXiv:2502.09597](https://arxiv.org/abs/2502.09597)). Restating a stable preference as a directive makes the expected behavior explicit at the point where the agent uses it.
+- Store only details that improve assistance. Do not turn the file into a dossier, and do not store secrets.
 
 ## Supersede in place
 
-When a preference changes, update its existing section. Do not append a second active directive elsewhere in the file.
-
-Before:
-
-```md
-<!-- observed: 2026-05-10 | status: active -->
-
-- Prefer detailed explanations for every code change.
-```
-
-After:
-
-```md
-<!-- observed: 2026-05-10 | status: superseded -->
-
-- Prefer detailed explanations for every code change.
-
-<!-- observed: 2026-07-27 | status: active -->
-
-- Prefer concise implementation summaries unless more detail is requested.
-```
-
-Keep the superseded entry next to its replacement so the current directive is unambiguous. HorizonBench reports that systems often select an originally stated preference after the user has changed it ([arXiv:2604.17283](https://arxiv.org/abs/2604.17283)). Append-only contradictory history recreates that failure mode.
+When a preference changes, replace the old directive in its existing section. Do not keep contradictory directives. If the history matters, record it in `memory/YYYY-MM-DD.md`.
 
 ## Choose the right file
 
@@ -146,18 +38,340 @@ Keep the superseded entry next to its replacement so the current directive is un
 | Event-conditioned future action                                                  | [Standing intents](/concepts/standing-intents) |
 | Exact-time or recurring action                                                   | [Scheduled task](/automation/cron-jobs)        |
 
+`MEMORY.md` is loaded only in eligible private sessions; subagent, cron, group, and channel sessions omit it. Daily memory files are retrieved on demand.
+
 ## Keep it compact
 
-`USER.md` has a fixed 4,000-character bootstrap cap, smaller than the general per-file budget. The `agents.defaults.bootstrapMaxChars` and `agents.entries.*.bootstrapMaxChars` settings can only lower this cap for `USER.md`; they cannot raise it. Profile guidance is meant to stay directive-sized so it cannot crowd project rules or durable facts out of the shared prompt budget.
+`USER.md` has a fixed 4,000-character cap. `agents.defaults.bootstrapMaxChars` and `agents.entries.*.bootstrapMaxChars` can only lower it. Everything in the file counts, including HTML comments and superseded entries.
 
-When `USER.md` approaches the cap:
+Over-budget shared files are truncated from the middle, so an active directive can be lost. Personal files are omitted entirely. `openclaw doctor` reports the limit that applies, including the total `bootstrapTotalMaxChars` budget.
 
-1. Remove stale superseded entries (keep the replacement next to the old entry so the current directive stays unambiguous).
-2. Move durable facts and lessons that do not change how you should be assisted into `MEMORY.md`.
-3. Move detailed observations and running project context into daily `memory/YYYY-MM-DD.md` files.
-4. Use [standing intents](/concepts/standing-intents) for event-conditioned future actions, so the trigger stays injected without the full detail.
+To shorten the file, remove superseded directives and move other facts to the files listed above.
 
-`MEMORY.md` is injected with the workspace bootstrap under the normal per-file budget in eligible private sessions — subagent, cron, group, and channel sessions omit root memory, and memory without trusted provenance is filtered out (see [Memory provenance](/concepts/memory-provenance)). Daily memory files are retrieved on demand, so detail moved to daily memory stays reachable without spending the always-injected `USER.md` budget. When the fixed cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor keeps the advice to reduce total bootstrap content or tune `bootstrapTotalMaxChars`.
+## One USER.md for several agents
+
+Agents with separate workspaces each load their own `USER.md` by default. To
+give several agents the same file, keep one `USER.md` in a directory you own
+and opt each agent in with `sharedUserDir`:
+
+```json5
+{
+  agents: {
+    ownership: "explicit",
+    entries: {
+      work: { workspace: "~/.openclaw/workspace-work", sharedUserDir: "~/openclaw-user" },
+      home: { workspace: "~/.openclaw/workspace-home", sharedUserDir: "~/openclaw-user" },
+    },
+  },
+}
+```
+
+These agents load `~/openclaw-user/USER.md` instead of the workspace file. Edit it
+directly: workspace file tools and **Agents → Files** do not show it. If it is missing,
+the agent runs without a `USER.md` and logs a warning.
+
+## Personal USER files on a shared Gateway
+
+Personal files are available only when the Gateway has at least two person profiles. The
+shared Owner profile does not count. Reconnect the Control UI after people are added. Single-user Gateways use only the workspace-root `USER.md`,
+editable in **Agents → Files**.
+
+To edit your file, open **Settings → Profile → Personal instructions**, choose an agent,
+and save. This requires an authenticated profile and `operator.read` or
+`operator.sessions.read`. You can also ask an agent in an authenticated Gateway chat; the
+`personal_instructions` tool always edits the **requesting person's** file. Shared-owner
+logins edit the shared owner's file.
+
+- The limit is 4,000 characters, or a lower configured budget. A larger file is omitted with a warning.
+- If someone else changed the file, keep a copy of your draft and reload.
+- Remotely hosted agent workspaces report an error instead of saving.
+- On disk, the file is `users/<canonical-profile-id>/USER.md` in the **agent workspace**, not the task's Git worktree. Symlinks are not accepted.
+
+**Which file loads.** OpenClaw loads the shared `USER.md`, then the file of the session's human owner. Without a human owner, it uses the person who created the session. Personal preferences override shared preferences only, not project rules or security policy.
+
+| Session or runtime                                  | Personal file                                                                                                                                         |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local embedded, generic CLI, and native Codex       | Loaded                                                                                                                                                |
+| Isolated cron sessions and subagent sessions        | Not loaded                                                                                                                                            |
+| ACP agents, realtime sessions, and remote workers   | Not supported                                                                                                                                         |
+| Codex connections without a managed inference relay | Not loaded; see [Codex workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files#skills-persona-and-memory-without-a-managed-relay) |
+
+Bootstrap settings such as `contextInjection: "never"` still apply. After a profile merge, move your preferences to the surviving profile's directory yourself.
+
+<Warning>
+This is **prompt selection, not filesystem secrecy**. Workspace tools, trusted plugins, shared transcripts, and earlier responses can expose the content. Do not store secrets in these files.
+</Warning>
+
+## Gateway profile and GitHub credit
+
+Your Gateway profile is separate from `USER.md`. Open **Settings → Profile → Identity** to set the display name and avatar other people see. Without an upload, OpenClaw uses your verified GitHub photo, then Gravatar. Without a saved name, it uses the verified GitHub login, otherwise **Person**.
+
+You can edit your own display name, avatar, and credit preference with `operator.read` or `operator.sessions.read`.
+
+<a id="member-and-administrator-controls" />
+
+| Members control for themselves                                   | Administrator or verified-provider controls                                |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Display name and avatar                                          | Editing another person's profile                                           |
+| Git co-author credit consent and personal appearance preferences | Roles, permission ceilings, invitations, and server-wide settings          |
+| Personal instructions, where available                           | Shared agent instructions and defaults                                     |
+| Their own GitHub connection through verified sign-in             | Verified identity claims, email/channel identity links, and profile merges |
+
+A display name or avatar is not proof of identity or authority. In authenticated Control UI chat, the agent receives the requester's verified GitHub login in `requester_profile.github`; it grants no permissions.
+
+### The shared owner profile
+
+On a single-user Gateway, connections without an identity share one **Shared owner** profile across devices. It has no email, cannot merge with personal profiles, and cannot receive operator roles. With `gateway.roles`, only token or password connections use it.
+
+If the log shows a repair hint for this profile, run `openclaw doctor --fix`, then reconnect.
+
+### Verified GitHub identity
+
+| Sign-in                                                      | How the GitHub account is verified                                                                                                                                                                                                                |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare Access                                            | Requires `trusted-proxy` authentication with the Access email and assertion headers. The account ID comes from the GitHub identity provider or a configured [trusted OIDC claim](/gateway/cloudflare-access#verified-github-credit-through-oidc). |
+| Tailscale Serve                                              | The Gateway looks up the GitHub-backed Tailscale login.                                                                                                                                                                                           |
+| GitHub Enterprise                                            | Set `gateway.github.host` to your enterprise hostname. It admits `github:<host>:<account-id>` principals from the trusted sign-in proxy (`x-factory-*` ingress headers). Enterprise accounts stay separate from github.com accounts.              |
+| OIDC without a trusted GitHub claim                          | Email-only sign-in.                                                                                                                                                                                                                               |
+| Other trusted proxies, token, password, or no authentication | Cannot claim a GitHub account.                                                                                                                                                                                                                    |
+
+With [Enterprise browser delegation](/gateway/trusted-proxy-auth#enterprise-browser-delegation), each OCE Principal gets its own profile. Email linking and profile merges cannot combine them; attach sign-in methods to the same account in OCE.
+
+Public GitHub lookups use `gateway.controlUi.github.token`, or `GH_TOKEN` / `GITHUB_TOKEN`, to avoid the anonymous API quota.
+
+With [operator roles](/gateway/operator-scopes#named-operator-roles), a new person must be verified before they can connect. During a GitHub outage or rate limit, first-time users are blocked and can retry later; verified profiles keep working. If the limit persists, check the service credential.
+
+### Git co-author credit
+
+**Git co-author credit** is one profile-wide preference, on by default for verified accounts. It adds your public GitHub noreply address as a `Co-authored-by` trailer to commits from sessions you have prompted. OpenClaw never requests or stores a private GitHub email for this.
+
+- At most 32 contributors are credited, highest contribution first. Remote identities, agents, bots, and the primary Git author are excluded.
+- Delegated tasks credit the contributors at the time of delegation.
+- The main session credits only the current verified requester. Use a task session to collect a shared contributor set.
+- Incognito sessions never carry credit.
+- The agent adds the trailers by following its instructions, so check important commits. Gateway publication also adds them, except when publishing directly from main.
+- Turning credit off stops future attribution. Existing commits are not rewritten.
+
+Other identities:
+
+- **Keycloak or similar proxies:** an administrator can import a name/email pair through [trusted-proxy credit headers](/gateway/trusted-proxy-auth#organization-co-author-defaults). Profile shows it read-only. It is published only after you enable **Git co-author credit** explicitly.
+- **Enterprise GitHub:** credit uses the commit address verified by the sign-in broker. A missing verified address withholds credit.
+
+**Linked emails** are for sign-in and profile linking, not for credit.
+
+## Optional OpenClaw pull request attribution
+
+Enable **Add OpenClaw attribution to pull requests** in **Settings → Profile →
+Identity** to mark new PRs requested from your profile. It is off by default and adds
+this footer:
+
+> 🦞 Made with [OpenClaw](https://openclaw.ai)
+
+To skip one PR, ask the agent to omit it, or include `<!-- openclaw:attribution=off -->` in the PR
+description. Incognito sessions do not add it.
+
+## Merging duplicate profiles
+
+Use [`openclaw users`](/cli/users) to list profile IDs and merge duplicate profiles of
+the same person. Linking and merging require `operator.admin`. People are never merged
+automatically.
+
+```bash
+openclaw users list
+openclaw users merge <duplicate-profile-id> --into <surviving-profile-id>
+```
+
+`openclaw users link-email <email> --to <profile-id>` moves one email alias. It merges
+the previous profile only when that profile loses its last email.
+
+| Data                                              | After the merge                                                                         |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Role, display name, primary identity              | The survivor's. A target without a verified GitHub account inherits the source primary. |
+| Email aliases, provider identities, channel links | Move to the survivor.                                                                   |
+| Preferences, personal model accounts              | Transfer; the survivor's choices win.                                                   |
+| GitHub connection, avatar                         | The survivor's, otherwise the source's.                                                 |
+| Personal `USER.md` files                          | Not combined.                                                                           |
+
+Neither profile may be the shared **Owner**. Affected people may need to reconnect and
+repeat unfinished requests.
+
+| Gateway method    | Access           | Parameters                                                                                                                                 |
+| ----------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `users.list`      | `operator.read`  | Optional `githubAccountIds`, up to 500 unique positive integers. The response adds `githubProfiles` with the matching primary `profileId`. |
+| `users.merge`     | `operator.admin` | `sourceProfileId`, `targetProfileId`                                                                                                       |
+| `users.linkEmail` | `operator.admin` | Links an email to a profile.                                                                                                               |
+
+<Warning>
+**Downgrade risk:** older versions can discard secondary GitHub account links or split the person again. Upgrading again does not restore them. Back up before downgrading.
+</Warning>
+
+## Channel identity links
+
+A channel identity link tells OpenClaw which person is behind a channel account. Display names, usernames, DM allowlists, and `session.identityLinks` never establish identity.
+
+These methods require `operator.admin`:
+
+| Method                        | Parameters              | Result                                                            |
+| ----------------------------- | ----------------------- | ----------------------------------------------------------------- |
+| `users.create`                | `displayName`           | New `profileId`, without signing the person in. Names can repeat. |
+| `users.linkChannelIdentity`   | `profileId`, `identity` | The primary profile ID and saved identity                         |
+| `users.listChannelIdentities` | `profileId`             | `links` for that profile                                          |
+| `users.unlinkChannelIdentity` | `profileId`, `identity` | `removed`                                                         |
+
+Administrators can also create links by:
+
+- Approving a DM access request in **Settings → Channels → DM access requests**
+  with **Link to person** set to **This is me** or another person. See
+  [Approve from the Control UI](/channels/pairing#approve-from-the-control-ui).
+- Choosing **Set up my operator account** during Control UI channel setup while
+  signed in as an administrator. See
+  [Set up an owner without DM pairing](/channels/pairing#set-up-an-owner-without-dm-pairing).
+
+The `identity` object for a Discord user is:
+
+```json
+{
+  "channelId": "discord",
+  "accountId": "team-bot",
+  "senderId": "100000000000000001"
+}
+```
+
+Use the exact configured account ID and immutable sender ID. A link owned by another profile must be unlinked first. The shared **Owner** profile cannot receive links.
+
+A linked person can:
+
+- Receive Control UI notifications as [direct messages](/web/notifications#receive-notifications-in-chat-apps), if they opt in under **Settings → Notifications → Chat apps**.
+- Steer their own active session from the Control UI and channels, even when collaborative steering is disabled. The active run keeps its original permissions. See [Steering scope](/concepts/queue-steering#scope).
+- Act with their role's permissions.
+
+<Warning>
+Linked senders with effective `operator.admin` gain channel-owner authority. Without operator roles, an administrative `gateway.auth.identityScopes` grant suffices. Unlinking, demotion or removing admin scope revokes this authority. Explicit `commands.ownerAllowFrom` entries remain independent. See [Operator scopes](/gateway/operator-scopes).
+</Warning>
+
+Channel policies and command allowlists still apply. Linking does not merge people, assign session ownership, or change session visibility.
+
+### Connect your own channel account
+
+A signed-in person can link their own account from **Profile → Channel accounts**, without an administrator.
+
+1. Click **Connect** next to the channel account. The Gateway issues a single-use code, such as `ABCD-EFGH`.
+2. In a direct message to the bot on that account, send `link ABCD-EFGH` as the whole message. The hyphen and letter case are optional.
+3. The bot confirms the link.
+
+Click **Remove** to delete your own link.
+
+- Codes work once, expire after 10 minutes, and stop working when the Gateway restarts. A new code replaces the previous one. Each profile can request five codes per 15 minutes.
+- Only direct messages redeem a code. A code posted in a group or channel is spent without linking anything.
+- The sender must already be admitted by the channel's access policy. With an open DM policy, anyone with the code can redeem it, so don't share it.
+- The channel must verify the sender's immutable native ID. A sender already linked to a profile is refused.
+- The shared **Owner** profile can't issue or redeem codes.
+
+The `users.channelIdentity` method requires `operator.sessions.read` on your own profile and never accepts a target profile:
+
+| `action`     | Parameters               | Result                                                                                                |
+| ------------ | ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `status`     | optional `channelId`     | `accounts` with `channelId`, `label`, `accountId` and your links, for one or every configured channel |
+| `code`       | `channelId`, `accountId` | `status: "pending"`, `code`, `expiresAt` (epoch milliseconds)                                         |
+| `disconnect` | `channelId`, `accountId` | Removes your links and any outstanding code on that account                                           |
+
+Discord can also use its browser sign-in actions (`start`, `poll`, `cancel`) when configured.
+
+### Assign to me from a channel
+
+A linked person can ask, "Assign this session to me." The agent calls `sessions` with
+`action: "assign_owner"`, `ownerType: "human"`, and that person's profile as `ownerId`.
+Names, emails, and IDs pasted into messages do not establish the requester. Ownership
+changes responsibility, not access.
+
+| Channel | Identity                                                                                                                                                                               |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slack   | `channelId: "slack"`, the configured account ID, and the native user ID (for example, `senderId: "U0123456789"`). Works with Socket Mode and signed HTTP delivery, not relay delivery. |
+| Discord | Verified native senders.                                                                                                                                                               |
+| X       | `channelId: "x"`, the configured account ID, and the immutable API `author_id`.                                                                                                        |
+
+New visible sessions and automations belong to the verified person who requested them.
+Without one, they stay agent-owned. An owner-authorized agent can look up a profile with
+`sessions` `action: "owner_profiles"` and `githubAccountIds`.
+
+## GitHub connections
+
+Open **Settings → Profile → GitHub accounts** to connect **My GitHub** or manage the **Shared agent account**, which every agent without its own account uses. An agent's account serves its commands, dashboard data, and **Publish PR** unless you choose My GitHub. Connecting does not change your sign-in identity, co-author credit, or permissions.
+
+My GitHub requires a durable Gateway profile and `operator.read`. Devices on the shared owner profile share its connection. Shared and per-agent connections require `operator.admin`. Changes apply to new replies.
+
+1. Choose **Connect My GitHub** on its row.
+2. Open the displayed `github.com/login/device` link and approve the one-time code.
+3. Check the connected account before using it. Shared and per-agent connections also accept a PAT.
+
+### Inspect publication readiness
+
+When `github_publish` is available, use `action: "readiness"` (Gateway method
+`sessions.github.readiness`). Optionally pass `publishingSessionKey` for a child of the
+current conversation and `requestId` for an existing shared publication request. Account
+discovery uses `sessions.github.options`.
+
+The result reports read access, source state, GitHub target support, and shared request
+status. It does not confirm write permission, credentials, CI, review, or merge
+readiness.
+
+### Publish with your account
+
+1. Connect **My GitHub**, then ask the agent to publish a PR as you. The agent calls
+   `github_publish` with `publisher: "personal"` and prepares the title and description.
+   Nothing is pushed yet.
+2. Select **Publish as me** to publish.
+
+To let an explicit chat request publish without the button, enable **Allow conversational
+publishing** on **My GitHub**. It is off by default.
+
+Personal publication always uses the account of the person asking, and never falls back to
+the shared account. Without `publisher`, or with `"shared"`, the shared account publishes.
+
+New publications create an open PR. Ask for a draft to use `draft: true` on `github_publish`; updates keep the PR's current state.
+
+| Publication      | Requires                                                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared (default) | A session-owned worktree or repository workspace with a supported GitHub origin. `operator.sessions.write` is enough for the session creator. |
+| Personal         | `operator.write`, access to change the session, and an idle session.                                                                          |
+
+The account arrow beside **Publish PR** appears when both accounts are available. With only My GitHub, **Publish as @account** publishes in one click. An existing `gh` login in the Gateway's environment also works; a login on your browser's computer does not. Agent `git` and `gh` commands are separate and keep their own credentials; see [`tools.github`](/gateway/config-tools#tools-github).
+
+**Publish a local checkout.** Use `github_publish` with `workspacePath`. Publishing again updates the same branch and PR. The source checkout is never changed. The checkout must be inside an agent workspace, or, with `operator.write`, an unowned [managed worktree](/concepts/managed-worktrees) such as one made with `openclaw worktrees create`. Other Gateway paths require `operator.admin`. In a writable sandbox-backed conversation, select an existing PR with `prepare_pr`.
+
+**Invited participants.** A **Participate** turn can use only the shared publisher, when its role allows `github_publish`, and only for the invited conversation or its own task source. The PR includes `Requested by <participant name> via OpenClaw`, and later edits must keep it. Participants cannot merge or close PRs.
+
+**Cloud workers.** OpenClaw cloud workers use the shared identity, which must be able to read the session and PR base repositories. Personal publication works while the worker is idle or stopped. Remote sessions sourced from a Gateway worktree need **Stop cloud device…** first.
+
+**When publication fails:**
+
+- Expand **Publication attempt failed** for the account, error, and recovery actions.
+- **Check status** and **Refresh publication** look up the outcome without publishing again. Finding no receipt does not prove the request never ran, so inspect the original request before submitting a new one.
+- **Retry publication** repeats the same request without duplicating effects, from the same account.
+- If Git rejects a push, the receipt explains known reasons, such as a missing release note or a protected branch. A locked branch can cause a "reference already exists" rejection. Otherwise check the repository's push requirements.
+- If the account, workspace, or access changed, publication stops with a recovery action. Fix it, then use **Choose a new publication**.
+- After a Gateway restart, unfinished personal publication needs your confirmation. If the session is archived, unarchive it first.
+- The page keeps up to 32 publication attempts per connection. Dismiss a completed row to start another.
+
+### Disconnect and reconnect
+
+Disconnecting My GitHub removes its local credentials and stops unfinished personal publication. Reconnecting does not resume it. Disconnecting does not revoke the app grant; revoke it in GitHub's application settings.
+
+Personal connections are not isolated from administrators or code with full access to the Gateway OS account. See [Operator scopes](/gateway/operator-scopes) and [Gateway security](/gateway/security).
+
+## Profile appearance preferences
+
+With an authenticated profile, theme, theme mode, and accent color follow you across devices. They override gateway-wide `ui.prefs`.
+
+- Accent precedence: the profile's `ui.accent`, `ui.prefs.accent`, `ui.seamColor`, then the theme default. Selecting a theme stores `ui.accent: "theme"` and clears profile font overrides.
+- Plugin themes use namespaced IDs such as `space-pack/xenovessel`.
+- Legacy tweakcn imports stay in the browser that imported them. Language and chat preferences use gateway configuration.
+
+## Personal navigation preferences
+
+With an authenticated profile and write access, sidebar shortcuts (`ui.railShortcuts`) follow you across devices. Otherwise they stay in the browser. They grant no access to the referenced items. See [Navigation rail](/web/control-ui/sessions-and-sidebar#navigation-rail).
+
+The Sessions owner filter is stored in the browser per Gateway and profile. It starts at **All owners**; guests start at **Involving me**.
 
 ## Related
 

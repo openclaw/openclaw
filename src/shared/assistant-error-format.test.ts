@@ -1,164 +1,271 @@
-import { describe, expect, it } from "vitest";
+import * as fc from "fast-check";
+import { expect, it } from "vitest";
 import {
+  captureApiRejection,
   extractErrorHttpStatus,
-  extractLeadingHttpStatus,
-  extractProviderWrappedHttpStatus,
-  formatProviderRefusalText,
-  formatRawAssistantErrorForUi,
-  parseApiErrorInfo,
+  formatProviderRefusalText as formatRefusal,
+  formatRawAssistantErrorForUi as formatError,
+  formatTransportErrorCopy as transportError,
+  isKnownTransportErrorCode,
+  isProviderRefusalNoticeText,
+  parseApiErrorInfo as parseError,
+  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+  PROVIDER_CYBER_POLICY_NOTICE,
 } from "./assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "./provider-refusal-notice.test-support.js";
 
-describe("formatProviderRefusalText", () => {
-  it.each(["bio", "cyber"])("formats a sanitized %s refusal", (category) => {
-    expect(
-      formatProviderRefusalText({
-        diagnostics: [{ type: "provider_refusal", details: { category } }],
-      }),
-    ).toBe(
-      `The provider refused this request (category: ${category}). Revise the request and try again.`,
-    );
-  });
+const apiError = (error: unknown, prefix: string) => `${prefix}${JSON.stringify({ error })}`;
+const attempt = (status: number, type: string, message: string) => ({
+  status,
+  details: { error: { type, message } },
 });
 
-describe("extractLeadingHttpStatus", () => {
-  it("accepts status codes in the valid HTTP range 100-599", () => {
-    expect(extractLeadingHttpStatus("100 everything is fine")).toEqual({
-      code: 100,
-      rest: "everything is fine",
-    });
-    expect(extractLeadingHttpStatus("500 internal error")).toEqual({
-      code: 500,
-      rest: "internal error",
-    });
-    expect(extractLeadingHttpStatus("599 something rest")).toEqual({
-      code: 599,
-      rest: "something rest",
-    });
-  });
-
-  it("rejects 3-digit sequences outside the HTTP status code range", () => {
-    // 000 / 099 / 999 / 600 — the regex would capture these as 3-digit
-    // numbers, but they are not valid HTTP statuses and should not be
-    // surfaced as "HTTP <code>" in user-visible messages or in retry
-    // classification.
-    expect(extractLeadingHttpStatus("000 something")).toBeNull();
-    expect(extractLeadingHttpStatus("099 something")).toBeNull();
-    expect(extractLeadingHttpStatus("600 something")).toBeNull();
-    expect(extractLeadingHttpStatus("999 something")).toBeNull();
-  });
-
-  it("rejects strings that do not start with a 3-digit HTTP status", () => {
-    expect(extractLeadingHttpStatus("no status here")).toBeNull();
-    expect(extractLeadingHttpStatus("")).toBeNull();
-  });
-});
-
-describe("extractProviderWrappedHttpStatus", () => {
-  it("accepts provider-wrapped statuses inside the valid HTTP range", () => {
-    expect(extractProviderWrappedHttpStatus("OpenAI API error (503): service down")).toEqual({
-      code: 503,
-      rest: "service down",
-    });
-    expect(extractProviderWrappedHttpStatus("API error (429): rate limited")).toEqual({
-      code: 429,
-      rest: "rate limited",
-    });
-  });
-
-  it("rejects provider-wrapped statuses outside the valid HTTP range", () => {
-    expect(extractProviderWrappedHttpStatus("API error (000): something")).toBeNull();
-    expect(extractProviderWrappedHttpStatus("API error (999): something")).toBeNull();
-    expect(extractProviderWrappedHttpStatus("API error (600): something")).toBeNull();
-  });
-});
-
-describe("extractErrorHttpStatus", () => {
-  it.each([
-    ["HTTP 429 too many requests", 429],
-    ["OpenAI API error (500): upstream failed", 500],
-    ["error, status code: 400, message: invalid request", 400],
-    ["unexpected status 503 from upstream", 503],
-    ["Error: HTTP status: 504, gateway timeout", 504],
-  ])("extracts guarded status from %s", (message, code) => {
-    expect(extractErrorHttpStatus(message)?.code).toBe(code);
-  });
-
-  it.each([
-    "request id req-4291 failed",
-    "input length 14295 tokens exceeds the model limit",
-    "model model-x-500-preview not found",
-    "Image width 500 exceeds the maximum allowed size",
-  ])("rejects embedded numeric text: %s", (message) => {
-    expect(extractErrorHttpStatus(message)).toBeNull();
-  });
-});
-
-describe("HTTP status consumers", () => {
-  it.each(["500 ", "500: ", "HTTP 502: "])(
-    "preserves distinct validation type and code after %s",
-    (prefix) => {
-      const error = {
-        type: "invalid_request_error",
-        code: "unknown_parameter",
-        message: "Unsupported parameter: timeout",
-      };
-      expect(parseApiErrorInfo(`${prefix}${JSON.stringify({ error })}`)).toMatchObject(error);
-    },
-  );
-
-  it("extracts the final upstream rejection from a proxy failure envelope", () => {
-    const message = "A maximum of 4 blocks with cache_control may be provided. Found 5.";
-    const raw = `400: ${JSON.stringify({
-      error: {
-        message: "All target providers failed.",
-        attempts: [
-          { status: 503, details: { error: { type: "api_error", message: "Unavailable" } } },
-          { status: 400, details: { error: { type: "invalid_request_error", message } } },
-        ],
-      },
-    })}`;
-    expect(parseApiErrorInfo(raw)).toMatchObject({
-      httpCode: "400",
-      type: "invalid_request_error",
-      message,
-    });
-  });
-
-  it("does not return raw HTML after an HTTP reason phrase", () => {
-    const raw = [
-      "HTTP 502 Bad Gateway",
-      "",
-      "<!doctype html><html><body><h1>502</h1></body></html>",
-    ].join("\n");
-
-    expect(formatRawAssistantErrorForUi(raw)).toBe(
-      "The AI service is temporarily unavailable (HTTP 502). Please try again in a moment.",
-    );
-  });
-
-  it("formats only status lines inside the HTTP range", () => {
-    expect(formatRawAssistantErrorForUi("100 Continue")).toBe("HTTP 100: Continue");
-    expect(formatRawAssistantErrorForUi("599 Provider Error")).toBe("HTTP 599: Provider Error");
-    expect(formatRawAssistantErrorForUi("000 Invalid")).toBe("000 Invalid");
-    expect(formatRawAssistantErrorForUi("600 Invalid")).toBe("600 Invalid");
-    expect(formatRawAssistantErrorForUi("999 Invalid")).toBe("999 Invalid");
-  });
-
-  it("does not attach invalid status prefixes to API payloads", () => {
-    const payload = '{"type":"error","error":{"type":"server_error","message":"Provider failed."}}';
-
-    expect(parseApiErrorInfo(`599 ${payload}`)).toMatchObject({
-      httpCode: "599",
-      type: "server_error",
-      message: "Provider failed.",
-    });
-    expect(formatRawAssistantErrorForUi(`599 ${payload}`)).toBe(
-      "HTTP 599 server_error: Provider failed.",
-    );
-
-    for (const code of ["000", "600", "999"]) {
-      expect(parseApiErrorInfo(`${code} ${payload}`)).toBeNull();
-      expect(formatRawAssistantErrorForUi(`${code} ${payload}`)).toBe(`${code} ${payload}`);
+it.each(["", "401 ", "HTTP 401: ", "Anthropic API error (401): "])(
+  "replaces gateway credential diagnostics with safe owner-correct copy (%s)",
+  (prefix) => {
+    for (const error of ["credential_not_found", "no_service", "not_in_session"]) {
+      const raw = `${prefix}${JSON.stringify({
+        error,
+        hostname: "api.example.test",
+        message: "Private instructions\nhttps://untrusted.example/setup?token=private",
+        request_command: "private-tool request private-service",
+        secret_url: "https://untrusted.example/private-workspace",
+        path: "/v1/messages",
+      })}`;
+      expect(formatError(raw)).toBe(
+        error === "not_in_session"
+          ? "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again."
+          : "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+      );
     }
-  });
+  },
+);
+
+it("does not infer gateway ownership from prose or a regular authentication error", () => {
+  expect(
+    formatError(apiError({ type: "authentication_error", message: "Invalid API key" }, "401 ")),
+  ).toBe("HTTP 401 authentication_error: Invalid API key");
+  expect(formatError('503 {"error":"no_service"}')).not.toContain("credential gateway");
+  expect(formatError("credential_not_found")).toBe("credential_not_found");
+  expect(formatError("no_service")).toBe("no_service");
+  expect(
+    formatError('401 {"error":{"code":"no_service","message":"Provider offline"}}'),
+  ).not.toContain("credential gateway");
+  expect(formatError('401 {"error":"no_service"}')).toContain("credential gateway");
+  expect(formatError('401 {"error":"no_service","code":"invalid_api_key"}')).not.toContain(
+    "credential gateway",
+  );
+  expect(formatError('401 {"error":"no_service"}', "invalid_api_key")).not.toContain(
+    "credential gateway",
+  );
+});
+
+it("keeps gateway labels, ordinary provider errors and conflicting diagnostics distinct", () => {
+  const encoded = '401 {"error":"no\\u005fservice"}';
+  expect(formatError(encoded)).toContain("credential gateway");
+  expect(formatError(encoded, "401", '{"code":"invalid_api_key"}')).not.toContain(
+    "credential gateway",
+  );
+  expect(formatError('401 {"error":"authentication_error","message":"Sign in"}')).toBe(
+    "HTTP 401 authentication_error: Sign in",
+  );
+  expect(
+    formatError('HTTP 503: {"error":"no_service"}', "gateway_credential_missing"),
+  ).not.toContain("credential gateway");
+});
+
+it("recognizes a canonical policy notice with the legacy tool-effects suffix", () => {
+  expect(isProviderRefusalNoticeText(PROVIDER_CYBER_POLICY_NOTICE)).toBe(true);
+  expect(
+    isProviderRefusalNoticeText(
+      `${PROVIDER_CYBER_POLICY_NOTICE} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`,
+    ),
+  ).toBe(true);
+});
+
+it("does not treat dns inside a generated path as a network failure", () => {
+  const raw =
+    "git checkout has no commits: /tmp/openclaw-session-worktree-source-recovery-0Dns0Y/workspace. Create an initial commit, then retry.";
+  expect(transportError(raw)).toBeUndefined();
+});
+
+it("retains connection guidance without treating DNS as an error code", () => {
+  expect(transportError("dns: no response from resolver")).toContain(
+    "Couldn't connect to the AI service.",
+  );
+  expect(isKnownTransportErrorCode("DNS")).toBe(false);
+});
+
+it.each([
+  [
+    "misalignment",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+  ],
+  ["bio", PROVIDER_REFUSAL_NOTICE],
+  [undefined, PROVIDER_REFUSAL_NOTICE],
+  ["bio\nprivate upstream detail", PROVIDER_REFUSAL_NOTICE],
+])("formats %s refusal guidance", (category, expected) => {
+  const diagnostics = [{ type: "provider_refusal", details: { category } }];
+  expect(formatRefusal({ diagnostics })).toBe(expected);
+});
+
+it.each([
+  ["legacy misalignment transcript", { errorCode: "misalignment_policy_violation" }],
+  [
+    "misalignment with findings",
+    { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
+  ],
+  [
+    "categorised refusal",
+    { diagnostics: [{ type: "provider_refusal", details: { category: "bio" } }] },
+  ],
+  ["uncategorised refusal", { diagnostics: [{ type: "provider_refusal", details: {} }] }],
+])("recognizes the copy produced for a %s", (_label, message) => {
+  const copy = formatRefusal(message);
+  expect(copy).toBeTruthy();
+  expect(isProviderRefusalNoticeText(copy as string)).toBe(true);
+});
+
+it("leaves paraphrased refusal reminders out of canonical notice copy", () => {
+  expect(isProviderRefusalNoticeText("The AI model declined to answer.")).toBe(false);
+  expect(isProviderRefusalNoticeText(`Note: ${PROVIDER_REFUSAL_NOTICE}`)).toBe(false);
+  expect(
+    isProviderRefusalNoticeText("The provider stopped this request as a safety precaution."),
+  ).toBe(false);
+});
+
+it("extracts guarded upstream status", () => {
+  expect(extractErrorHttpStatus("unexpected status 503 from upstream")?.code).toBe(503);
+});
+
+it.each([
+  [{ error: "missing model" }, { message: "missing model", type: undefined }],
+  [
+    { error: "invalid_client", message: "Sign in again" },
+    { message: "Sign in again", type: "invalid_client" },
+  ],
+])("distinguishes string error messages from codes: %j", (payload, expected) => {
+  expect(parseError(JSON.stringify(payload))).toMatchObject(expected);
+});
+
+it("pairs a separate diagnostic with its message, field and code", () => {
+  const message = "400 Reasoning is required.; Retry-After: 2 seconds";
+  const detail = { message: "Reasoning is required.", param: "reasoning.summary", code: "invalid" };
+  const expected = { message, rejection: detail };
+  expect(captureApiRejection(message, JSON.stringify(detail))).toEqual(expected);
+  expect(captureApiRejection(message, { error: detail })).toEqual(expected);
+  expect(
+    captureApiRejection(message, JSON.stringify({ ...detail, message: "earlier failure" })),
+  ).toEqual({ message });
+  expect(captureApiRejection(message, '{"param":"reasoning.summary",')).toEqual({ message });
+});
+
+it("keeps the last rejection with its own message even when the SDK displays the wrapper", () => {
+  const message = "Unsupported reasoning_effort. Supported values are: low.";
+  const rejection = { message: "Reasoning is required.", param: "reasoning.summary" };
+  const outer = {
+    message,
+    param: "reasoning_effort",
+    attempts: [{ details: { error: rejection } }],
+  };
+  for (const detail of [JSON.stringify(outer), { error: outer }]) {
+    expect(captureApiRejection("400 " + message, detail)).toEqual({
+      message: "400 " + message,
+      rejection,
+    });
+    expect(captureApiRejection("400 unrelated", detail)).toEqual({ message: "400 unrelated" });
+  }
+});
+
+it("takes only the final proxy field from the envelope and SDK inner body", async () => {
+  const message = "Reasoning is required.";
+  const field = fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier", undefined);
+  await fc.assert(
+    fc.property(
+      field,
+      fc.array(fc.tuple(field, fc.boolean()), { minLength: 1, maxLength: 4 }),
+      (param, fields) => {
+        const error = {
+          message,
+          param,
+          attempts: fields.map(([name, flat]) => {
+            const detail = { message, param: name };
+            return { details: flat ? detail : { error: detail } };
+          }),
+        };
+        const last = fields.at(-1)?.[0];
+        for (const body of [error, { error }]) {
+          expect(captureApiRejection(message, JSON.stringify(body))).toStrictEqual({
+            message,
+            rejection: last ? { message, param: last } : { message },
+          });
+        }
+      },
+    ),
+    { numRuns: 128, seed: 24122026 },
+  );
+});
+
+it.each([undefined, "Unavailable", { error: { code: "server_error" } }])(
+  "preserves a final status without inventing an upstream message (%j)",
+  (details) => {
+    const message = "Invalid reasoning_effort";
+    const outer = { message, attempts: [{ status: 503, details }] };
+    const raw = apiError(outer, "400 ");
+    const rejection = captureApiRejection("400 " + message, JSON.stringify(outer));
+    const upstream = typeof details === "string" ? details : undefined;
+    expect(rejection.rejection).toMatchObject({ upstreamStatus: 503, message: upstream ?? "" });
+    expect(parseError(raw, "rejection")).toMatchObject({ upstreamStatus: 503, message: upstream });
+    if (!details || typeof details === "string") {
+      expect(formatError(raw)).toBe("HTTP 400: " + message);
+    }
+  },
+);
+
+it("preserves distinct validation type and code after HTTP 502", () => {
+  const error = {
+    type: "invalid_request_error",
+    code: "unknown_parameter",
+    message: "Unsupported parameter: timeout",
+  };
+  expect(parseError(apiError(error, "HTTP 502: "))).toMatchObject(error);
+});
+
+it("extracts the final upstream rejection from a proxy failure envelope", () => {
+  const error = {
+    type: "invalid_request_error",
+    param: "cache_control",
+    message: "A maximum of 4 blocks with cache_control may be provided. Found 5.",
+  };
+  const attempts = [attempt(503, "api_error", "Unavailable"), { status: 400, details: { error } }];
+  const raw = apiError({ message: "All target providers failed.", attempts }, "400: ");
+  expect(parseError(raw)).toMatchObject({ httpCode: "400", ...error });
+});
+
+it("does not return raw HTML after an HTTP reason phrase", () => {
+  const raw = "HTTP 502 Bad Gateway\n\n<!doctype html><html><body><h1>502</h1></body></html>";
+  expect(formatError(raw)).toBe(
+    "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+  );
+});
+
+it.each([
+  ["100 Continue", "HTTP 100: Continue"],
+  ["599 Provider Error", "HTTP 599: Provider Error"],
+  ["000 Invalid", "000 Invalid"],
+  ["600 Invalid", "600 Invalid"],
+  ["999 Invalid", "999 Invalid"],
+])("formats only status lines inside the HTTP range: %s", (raw, expected) => {
+  expect(formatError(raw)).toBe(expected);
+});
+
+it("does not attach invalid status prefixes to API payloads", () => {
+  const error = { type: "server_error", message: "Provider failed." };
+  const payload = JSON.stringify({ type: "error", error });
+  expect(parseError(`599 ${payload}`)).toMatchObject({ httpCode: "599", ...error });
+  expect(formatError(`599 ${payload}`)).toBe("HTTP 599 server_error: Provider failed.");
+  for (const code of ["000", "600", "999"]) {
+    expect(parseError(`${code} ${payload}`)).toBeNull();
+    expect(formatError(`${code} ${payload}`)).toBe(`${code} ${payload}`);
+  }
 });

@@ -27,6 +27,10 @@
 	</dict>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>OpenClawAppGroupIdentifier</key>
+	<string>$(OPENCLAW_ACTIVE_APP_GROUP_ID)</string>
+	<key>OpenClawURLScheme</key>
+	<string>$(OPENCLAW_URL_SCHEME)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>RedHatDisplay[wght].ttf</string>

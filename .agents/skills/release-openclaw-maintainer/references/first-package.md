@@ -27,11 +27,12 @@ ClawHub package.
   tooling, parent attempt, and validation tuple. Plugin NPM Release consumes
   that approval and its independently verified immutable tarball through the
   protected `NPM_TOKEN` bootstrap route. Confirm scope/package-creation access
-  first; do not create placeholder versions or a fake beta. Alpha,
+  first; do not create placeholder versions or a fake beta. Retired alpha,
   extended-stable, unselected packages, and direct stable bootstrap without the
   attested parent remain unsupported. Configure the package's GitHub trusted
-  publisher for `plugin-npm-release.yml` / `npm-release` after first publication,
-  then run its read-only OIDC preflight before the next release. Same-byte
+  publisher for `plugin-npm-release.yml` / `npm-publish` after first publication,
+  then run its read-only OIDC preflight from a protected `release-publish/*`
+  tooling tag before the next release. Same-byte
   retries do not republish; a selector mismatch needs selector recovery.
 - Bootstrap a new ClawHub package only from the trusted workflow source:
   `gh workflow run plugin-clawhub-new.yml --ref main -f plugins=@openclaw/name -f ref=<full-release-sha> -f pretag_validation=true -f dry_run=true`.
@@ -56,7 +57,27 @@ ClawHub package.
   unique terminal readback artifact and bind its main-only workflow SHA/attempt,
   target SHA, requested packages, package artifact ID/name/digest, and
   per-package SHA-256/size/npm integrity metadata. The parent approval attests a
-  separate exact trusted-main child workflow SHA; the child run and protected
-  approval must match it. Rerun-failed recovery may reuse a prior package
+  separate exact trusted-main child workflow SHA; the parent-dispatched child
+  must run it. Direct human recovery dispatches a fresh child from `main` with
+  the original child's inputs; `main` must contain the approved SHA, the
+  attested approval still binds it, the completed parent may have failed, and
+  the `clawhub-plugin-bootstrap` gate still applies. Rerun-failed recovery may reuse a prior package
   artifact only when the exact producer job succeeded. Final evidence must also
   preserve the locked ClawHub version, lock SHA-256, and npm integrity.
+
+If attempt 1 submitted every selected package successfully but registry byte
+verification failed, do not retry publication or configuration. The same applies
+when the publication wait timed out with a logged pending status and verification
+was skipped. A rejected submission or missing timeout proof is not eligible. Check the
+original attested parent attempt first. Direct recovery requires `in_progress`
+with no conclusion or `completed` with `success` or `failure`. For a cancelled
+parent or any other state, do not dispatch. Give the release owner the original
+parent and child run IDs, attempts, and retained pack artifact ID and digest.
+
+For an eligible parent, confirm the live tag, publisher and bytes. Use a fresh
+authorized dispatch of
+`plugin-clawhub-new.yml` on `main` with the original approval and target inputs,
+`dry_run=true` and `readback_run_id=<failed-child-id>`. This still requires the
+bootstrap environment gate. Verify the **new** run with the updated verifier;
+its terminal receipt identifies the original producer and package artifact.
+Mixed/configure-only packs and reruns are not supported by this route.

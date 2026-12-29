@@ -1,6 +1,10 @@
-/** Runs image model candidates through the shared fallback attempt machinery. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  assertOperatorModelAllowed,
+  type AdmittedRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import {
   type ModelFallbackErrorHandler,
   type ModelFallbackRunResult,
@@ -11,19 +15,44 @@ import { resolveImageFallbackCandidates } from "./model-fallback-candidates.js";
 import type { FallbackAttempt } from "./model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 
-export async function runWithImageModelFallback<T>(params: {
+type ImageFallbackSelectionParams = {
   cfg: OpenClawConfig | undefined;
   modelOverride?: string;
   manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"];
-  run: (provider: string, model: string) => Promise<T>;
-  onError?: ModelFallbackErrorHandler;
-  abortSignal?: AbortSignal;
-}): Promise<ModelFallbackRunResult<T>> {
-  const candidates = resolveImageFallbackCandidates({
-    cfg: params.cfg,
-    modelOverride: params.modelOverride,
-    manifestPlugins: params.manifestPlugins,
-  });
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+};
+
+export function resolveAllowedImageFallbackCandidates(params: ImageFallbackSelectionParams) {
+  const authority = params.operatorAuthority;
+  if (authority) {
+    assertAdmittedRunOperatorAuthority(authority);
+  }
+  const candidates = resolveImageFallbackCandidates(params).map((candidate) =>
+    Object.assign(candidate, { configuredDefault: candidate.routeOrigin !== "requested" }),
+  );
+  if (params.modelOverride?.trim()) {
+    assertOperatorModelAllowed(
+      authority,
+      candidates.find((candidate) => candidate.routeOrigin === "requested"),
+    );
+  }
+  const policy = authority?.modelPolicy;
+  if (!policy) {
+    return candidates;
+  }
+  const allowed = candidates.filter((candidate) => policy.allows(candidate));
+  assertOperatorModelAllowed(authority, allowed[0]);
+  return allowed;
+}
+
+export async function runWithImageModelFallback<T>(
+  params: ImageFallbackSelectionParams & {
+    run: (provider: string, model: string, configuredDefault: boolean) => Promise<T>;
+    onError?: ModelFallbackErrorHandler;
+    abortSignal?: AbortSignal;
+  },
+): Promise<ModelFallbackRunResult<T>> {
+  const candidates = resolveAllowedImageFallbackCandidates(params);
   if (candidates.length === 0) {
     throw new Error(
       "No image model configured. Set agents.defaults.imageModel.primary or agents.defaults.imageModel.fallbacks.",
@@ -34,8 +63,9 @@ export async function runWithImageModelFallback<T>(params: {
   let lastError: unknown;
 
   for (const [i, candidate] of candidates.entries()) {
+    assertOperatorModelAllowed(params.operatorAuthority, candidate);
     const attemptRun = await runFallbackAttempt({
-      run: params.run,
+      run: (provider, model) => params.run(provider, model, candidate.configuredDefault),
       ...candidate,
       attempts,
       attempt: i + 1,
@@ -45,6 +75,7 @@ export async function runWithImageModelFallback<T>(params: {
       params.abortSignal?.throwIfAborted();
       throw error;
     });
+    assertOperatorModelAllowed(params.operatorAuthority, candidate);
     if ("success" in attemptRun) {
       return attemptRun.success;
     }

@@ -1,70 +1,121 @@
 ---
-summary: "Protocol version constants, the N-1 node window, and client defaults"
+summary: "Protocol versions, the N-1 node window, client defaults, and local command routing"
 read_when:
   - Debugging a protocol version mismatch
   - Setting minProtocol and maxProtocol in a client
   - Checking a client timeout, retry, or buffer default
+  - Routing local administrative commands across CLI and Gateway versions
 title: "Gateway protocol versioning"
 sidebarTitle: "Versioning"
 doc-schema-version: 1
 ---
 
-Which protocol versions a client may negotiate, and the constants a reference client ships with.
+Which protocol versions a client can use, the default client settings, and how local CLI
+commands reach a running Gateway.
 
 ## Versioning
 
-- `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL_VERSION`,
-  `MIN_NODE_PROTOCOL_VERSION`, and `MIN_PROBE_PROTOCOL_VERSION` live in
-  `packages/gateway-protocol/src/version.ts`.
-- Clients send `minProtocol` + `maxProtocol`. Operator and UI clients must
-  include the current protocol in that range; current clients and servers run
-  protocol v4.
-- Authenticated clients with both `role: "node"` and `client.mode: "node"`
-  may use the N-1 node protocol (v3). Lightweight restart probes use
-  the same N-1 window. Device auth, pairing, scopes, command policy, and exec
-  approvals are unchanged by this compatibility window. Plugin-owned node
-  capabilities and commands are withheld until the node upgrades to the current
-  protocol because their hosted surfaces are not part of the N-1 contract.
-- Schemas and models are generated from TypeBox definitions:
-  - `pnpm protocol:gen`
-  - `pnpm protocol:gen:swift`
-  - `pnpm protocol:check`
+The current protocol is v4. Clients send `minProtocol` and `maxProtocol` when they connect.
+
+| Client                                           | Accepted versions                                                           |
+| ------------------------------------------------ | --------------------------------------------------------------------------- |
+| Operator and UI clients                          | The range must include v4.                                                  |
+| Nodes (`role: "node"` and `client.mode: "node"`) | v3 or v4. Plugin-owned commands are unavailable until a v3 node is updated. |
+| Restart checks                                   | v3 or v4                                                                    |
+
+`board.widget.put` rejects the retired A2UI `registered` widget format. Use HTML.
 
 ### Client constants
 
-The reference client implementation lives in `packages/gateway-client/src/`
-(OpenClaw wraps it via the thin `src/gateway/client.ts` facade). These
-defaults are stable across protocol v4 and are the expected baseline for
-third-party clients.
+These are the reference client's defaults. Use them as a baseline for your own client.
 
-| Constant                                  | Default                                               | Source                                                                                                                    |
-| ----------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `PROTOCOL_VERSION`                        | `4`                                                   | `packages/gateway-protocol/src/version.ts`                                                                                |
-| `MIN_CLIENT_PROTOCOL_VERSION`             | `4`                                                   | `packages/gateway-protocol/src/version.ts`                                                                                |
-| `MIN_NODE_PROTOCOL_VERSION`               | `3`                                                   | `packages/gateway-protocol/src/version.ts`                                                                                |
-| `MIN_PROBE_PROTOCOL_VERSION`              | `3`                                                   | `packages/gateway-protocol/src/version.ts`                                                                                |
-| Request timeout (per RPC)                 | `30_000` ms                                           | `packages/gateway-client/src/client.ts` (`requestTimeoutMs`)                                                              |
-| Preauth / connect-challenge timeout       | `15_000` ms                                           | `packages/gateway-client/src/timeouts.ts` (`OPENCLAW_HANDSHAKE_TIMEOUT_MS` env can raise the paired server/client budget) |
-| Initial reconnect backoff                 | `1_000` ms                                            | `packages/gateway-client/src/client.ts` (`GATEWAY_RECONNECT_POLICY`)                                                      |
-| Max reconnect backoff                     | `30_000` ms                                           | `packages/gateway-client/src/client.ts` (`GATEWAY_RECONNECT_POLICY`)                                                      |
-| Fast-retry clamp after device-token close | `250` ms                                              | `packages/gateway-client/src/client.ts`                                                                                   |
-| Force-stop grace before `terminate()`     | `250` ms                                              | `FORCE_STOP_TERMINATE_GRACE_MS`                                                                                           |
-| `stopAndWait()` default timeout           | `1_000` ms                                            | `STOP_AND_WAIT_TIMEOUT_MS`                                                                                                |
-| Default tick interval (pre `hello-ok`)    | `30_000` ms                                           | `packages/gateway-client/src/client.ts`                                                                                   |
-| Tick-timeout close                        | code `4000` when silence exceeds `tickIntervalMs * 2` | `packages/gateway-client/src/client.ts`                                                                                   |
-| `MAX_PAYLOAD_BYTES`                       | `25 * 1024 * 1024` (25 MB)                            | `src/gateway/server-constants.ts`                                                                                         |
-| Chat attachment ceiling                   | `agents.defaults.mediaMaxMb`, default 20 MB decoded   | `src/gateway/chat-attachment-policy.ts`                                                                                   |
-| Chat attachment image ceiling             | `min(attachment ceiling, 6 MB)`                       | `src/gateway/chat-attachment-policy.ts`, `packages/media-core/src/constants.ts`                                           |
+| Setting                                                   | Default                                                                |
+| --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL_VERSION`         | `4`                                                                    |
+| `MIN_NODE_PROTOCOL_VERSION`, `MIN_PROBE_PROTOCOL_VERSION` | `3`                                                                    |
+| Request timeout (`requestTimeoutMs`)                      | 30 seconds                                                             |
+| Connect timeout                                           | 30 seconds. Raise it with `OPENCLAW_HANDSHAKE_TIMEOUT_MS`.             |
+| Reconnect delay                                           | 1 second, up to 30 seconds. At most 250 ms after a device-token close. |
+| Tick interval before `hello-ok`                           | 30 seconds                                                             |
+| Close on silence                                          | Code `4000` after twice the tick interval                              |
+| `stopAndWait()` timeout                                   | 1 second                                                               |
+| Grace before a stopped socket is terminated               | 250 ms                                                                 |
+| `MAX_PAYLOAD_BYTES`                                       | 25 MB                                                                  |
+| Chat attachment limit                                     | `agents.defaults.mediaMaxMb`, 20 MB decoded by default                 |
+| Chat image limit                                          | The attachment limit or 6 MB, whichever is smaller                     |
 
-The server advertises the effective `policy.tickIntervalMs`,
-`policy.maxPayload`, `policy.maxBufferedBytes`, and `policy.attachments` in
-`hello-ok`; clients should honor those values rather than the pre-handshake
-defaults or hardcoded attachment sizes.
+After the handshake, use `policy.tickIntervalMs`, `policy.maxPayload`,
+`policy.maxBufferedBytes`, and `policy.attachments` from `hello-ok` instead of these
+defaults.
 
-The reference client lets finite requests own their configured deadline when
-every pending request has one. An `expectFinal` request without a finite
-`timeoutMs`, any request with `timeoutMs: null`, or a mix of finite and
-unbounded requests keeps the tick watchdog active. If inbound events and
-responses remain silent past the tick-timeout threshold, the client closes the
-socket with code `4000`, rejects every pending request, and reconnects. It does
-not replay rejected requests after reconnecting.
+When the reference client closes a silent connection, it rejects all pending requests and
+reconnects. It does not send them again. If every pending request has its own timeout, the
+client waits for those timeouts first.
+
+## Update consent and checkout identity
+
+When `hello-ok.features.capabilities` includes `update-run-consent-identity-v1`,
+`update.run` accepts two more fields:
+
+| Field                                                       | Purpose                                                                                                                     |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `acceptCapabilities`                                        | `true` accepts plugin capability changes during the update. Omitting it does not.                                           |
+| `checkout: { gitCommonDir }` or `checkout: { packageRoot }` | The installation you want to update. On a mismatch, nothing changes and the error names the right installation and command. |
+
+An older Gateway cannot check the installation, so `openclaw update` can then update a
+different installation that shares the same state directory. If you used
+`--accept-capabilities` and consent could not be applied, the CLI exits with an error and
+prints the command to retry.
+
+## Local state owner routing
+
+Some CLI commands change the state directory on this machine. When a Gateway is using that
+directory, the CLI sends the change to it. When no Gateway is running, the CLI makes the
+change itself. A configured remote Gateway or a URL override does not change this.
+
+Requests need `operator.admin`, the `local-state-owner-routing-v1` capability, and the
+capability for the operation:
+
+| Command                                       | RPC                        | Capability                           |
+| --------------------------------------------- | -------------------------- | ------------------------------------ |
+| `worktrees create`                            | `worktrees.create`         | None                                 |
+| `worktrees remove`                            | `worktrees.remove`         | `worktrees-remove-owner-v1`          |
+| `worktrees restore`                           | `worktrees.restore`        | `worktrees-restore-owner-v1`         |
+| `worktrees gc`                                | `worktrees.gc`             | `worktrees-gc-owner-v1`              |
+| `worktrees recover-removal`                   | `worktrees.recoverRemoval` | `worktrees-recover-removal-owner-v1` |
+| `worktrees retire-snapshot`                   | `worktrees.retireSnapshot` | `worktrees-retire-snapshot-owner-v1` |
+| `pairing list`                                | `channels.pairing.list`    | `channels-pairing-list-owner-v1`     |
+| `pairing approve`                             | `channels.pairing.approve` | `channels-pairing-approve-owner-v1`  |
+| `approvals get` (default target)              | `exec.approvals.get`       | `exec-approvals-get-owner-v1`        |
+| `approvals set` and allowlist edits (default) | `exec.approvals.set`       | `exec-approvals-set-owner-v1`        |
+
+Requests carry `expectedOwnerId`, the Gateway the CLI found. Worktree creation also sends
+`expectedRepoIdentity`, the repository directory's `device:inode`. `expectedOwnerId` is
+required for `worktrees.recoverRemoval` and `worktrees.retireSnapshot`, and optional on
+methods that older clients also use. See
+[worktree methods](/concepts/managed-worktrees#gateway-methods),
+[channel pairing](/gateway/protocol/rpc-system-and-channels#channel-dm-pairing), and
+[approval methods](/gateway/protocol/rpc-devices-nodes-and-approvals#approval-families).
+
+### Refusals and uncertain outcomes
+
+| Error               | Meaning                                                  | Action                                                                                                                       |
+| ------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `OWNER_UNAVAILABLE` | The CLI could not tell which Gateway uses the directory. | Check that the Gateway is running and reachable.                                                                             |
+| `OWNER_REFUSED`     | Nothing changed.                                         | Update the Gateway or fix authentication. To work offline, stop the Gateway, wait until it exits, and run the command again. |
+| `OUTCOME_UNKNOWN`   | The change may have been made.                           | Inspect the target before you retry.                                                                                         |
+
+A server error with `details.mutationAccepted: false` also means nothing changed. The CLI
+waits up to ten minutes. It never retries or falls back to a local change by itself.
+
+### Mixed versions and retained boundaries
+
+<Warning>
+Keep the CLI, Gateway, and SDK on the same version. Older CLI and SDK versions write
+directly to the state database, which is unsupported while the Gateway is running. Stop the
+Gateway before you use any tool that writes to its database.
+</Warning>
+
+Only the commands in the table above are routed. Agent setup, credentials, `exec-policy`,
+session cleanup, and other local commands keep their own behavior. `sandbox recreate`
+requires a stopped Gateway. See [Database schemas](/reference/database-schemas).

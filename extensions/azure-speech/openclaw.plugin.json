@@ -8,6 +8,9 @@
   "enabledByDefault": true,
   "name": "Azure Speech",
   "description": "Azure AI Speech text-to-speech (MP3, native Ogg/Opus voice notes, PCM telephony).",
+  "homepage": "https://azure.microsoft.com/en-us/products/ai-foundry/tools/speech",
+  "privacyPolicyUrl": "https://www.microsoft.com/en-us/privacy/privacystatement",
+  "termsOfServiceUrl": "https://www.microsoft.com/licensing/terms/productoffering/MicrosoftAzure/MCA",
   "setup": {
     "providers": [
       {
@@ -23,6 +26,26 @@
   "contracts": {
     "speechProviders": ["azure-speech", "azure"]
   },
+  "configGroups": [
+    {
+      "id": "azure-connection",
+      "title": "Azure connection",
+      "order": 10,
+      "properties": ["apiKey", "region", "endpoint", "baseUrl"]
+    },
+    {
+      "id": "voice",
+      "title": "Voice",
+      "order": 20,
+      "properties": ["voice", "lang"]
+    },
+    {
+      "id": "audio-formats",
+      "title": "Audio formats",
+      "order": 30,
+      "properties": ["outputFormat", "voiceNoteOutputFormat"]
+    }
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

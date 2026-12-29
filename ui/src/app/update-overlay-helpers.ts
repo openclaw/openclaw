@@ -1,15 +1,21 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "../../../src/infra/update-run-legacy-expiry.js";
-import type { UpdateRunRecord } from "../../../src/infra/update-run-record.js";
-import { renderUpdateRunReport } from "../../../src/infra/update-run-report.js";
-import { classifyUpdateOutcome } from "../../../src/shared/update-outcome.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
+import {
+  isAcknowledgedAbandonedUpdateRun,
+  type UpdateRunRecord,
+} from "../../../src/infra/update-run-record.js";
+import { classifyUpdateOutcome } from "../../../src/shared/update-outcome-classification.js";
+import type { GatewayBrowserClient, GatewayHelloOk } from "../api/gateway.ts";
 import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
+import type { CustodianTurnAdmission } from "../components/custodian-alert-contract.ts";
 import { t } from "../i18n/index.ts";
-import { formatUiExternalText } from "../lib/format-error.ts";
-import { readUpdateAvailableValue, readUpdateScheduleValue } from "./update-schedule-dto.ts";
+import { formatUiError, formatUiExternalText } from "../lib/format-error.ts";
+import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
+import { resolveHeldUpdateCampaignId } from "./update-schedule-projection.ts";
 
 export type ApplicationStatusBanner = {
   source?: "read";
+  details?: string;
   tone: "danger" | "warn" | "info";
   text: string;
 };
@@ -36,40 +42,8 @@ export type UpdateFailureTriage = {
 
 type UpdateOutcomeRecord = { id: string | null; timestampMs: number | null };
 
-export type UpdateTriageAdmission = {
-  isCurrent: () => boolean;
-  admit: () => boolean;
-};
+export type UpdateTriageAdmission = CustodianTurnAdmission;
 
-const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
-  dirty: "updates.failureReasons.dirty",
-  "no-upstream": "updates.failureReasons.noUpstream",
-  "not-git-install": "updates.failureReasons.notGitInstall",
-  "not-openclaw-root": "updates.failureReasons.notOpenclawRoot",
-  "deps-install-failed": "updates.failureReasons.depsInstallFailed",
-  "build-failed": "updates.failureReasons.buildFailed",
-  "build-dirty": "updates.failureReasons.buildDirty",
-  "ui-build-failed": "updates.failureReasons.uiBuildFailed",
-  "global-install-failed": "updates.failureReasons.globalInstallFailed",
-  "restart-disabled": "updates.failureReasons.restartDisabled",
-  "restart-unavailable": "updates.failureReasons.restartUnavailable",
-  "restart-unhealthy": "updates.failureReasons.restartUnhealthy",
-  "restart-revision-mismatch": "updates.failureReasons.restartRevisionMismatch",
-  "restart-revision-unavailable": "updates.failureReasons.restartRevisionUnavailable",
-  "already-current": "updates.failureReasons.alreadyCurrent",
-  "managed-service-handoff-already-running":
-    "updates.failureReasons.managedServiceHandoffAlreadyRunning",
-  "managed-service-handoff-unavailable": "updates.failureReasons.managedServiceHandoffUnavailable",
-  "doctor-failed": "updates.failureReasons.doctorFailed",
-  // The detached helper owns these; its output never reaches the gateway log,
-  // so the default "see the gateway logs" guidance would send operators nowhere.
-  "managed-service-handoff-failed": "updates.failureReasons.managedServiceHandoffFailed",
-  "managed-service-handoff-spawn-failed": "updates.failureReasons.managedServiceHandoffSpawnFailed",
-  "managed-service-handoff-helper-failed": "updates.failureReasons.managedServiceHandoffFailed",
-  "managed-service-handoff-parent-timeout":
-    "updates.failureReasons.managedServiceHandoffParentTimeout",
-};
-// One line is enough to name the cause; the full tail belongs in the CLI.
 const MAX_UPDATE_FAILURE_CAUSE_CHARS = 180;
 
 type UpdateSentinelStep = {
@@ -104,12 +78,6 @@ export type UpdateRestartStatusResponse = {
 
 type UpdateFailureCause = { step: string; detail: string };
 
-function readUpdateAttemptId(sentinel: UpdateRestartStatusResponse["sentinel"]): string | null {
-  const id = sentinel?.stats?.runId?.trim() || sentinel?.stats?.handoffId?.trim();
-  return id && id.length <= 256 ? id : null;
-}
-
-/** One projection owns the recorded display facts and the typed triage transition. */
 export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sentinel"]): {
   attempt: RecordedUpdateAttempt | null;
   banner: ApplicationStatusBanner | null;
@@ -124,7 +92,16 @@ export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sen
     reason: stats?.reason ?? undefined,
   });
   const showResult = outcome !== "succeeded" && outcome !== "pending";
-  const cause = showResult ? readUpdateFailureCause(sentinel) : null;
+  let cause: UpdateFailureCause | null = null;
+  if (showResult) {
+    const steps = sentinel?.stats?.steps;
+    const failed = Array.isArray(steps)
+      ? steps.findLast((step) => typeof step?.log?.exitCode === "number" && step.log.exitCode !== 0)
+      : undefined;
+    const detail = lastLogLine(failed?.log?.stderrTail) ?? lastLogLine(failed?.log?.stdoutTail);
+    const step = failed?.name?.trim();
+    cause = step && detail ? { step, detail } : null;
+  }
   const attempt =
     showResult && typeof sentinel.ts === "number"
       ? {
@@ -143,15 +120,20 @@ export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sen
     ? resolveUpdateStatusBanner({
         status: sentinel.status,
         reason: stats?.reason ?? undefined,
-        cause,
       })
     : null;
+  if (banner && cause) {
+    banner.details = [banner.details, `[${cause.step}]\n${cause.detail}`]
+      .filter(Boolean)
+      .join("\n");
+  }
   if (banner && outcome === "failed") {
     banner.text += ` ${t("updates.triage.hostHint")}`;
   }
+  const attemptId = sentinel?.stats?.runId?.trim() || sentinel?.stats?.handoffId?.trim();
   const record = {
     id:
-      readUpdateAttemptId(sentinel) ??
+      (attemptId && attemptId.length <= 256 ? attemptId : null) ??
       (typeof sentinel.ts === "number" ? `recorded:${sentinel.ts}` : null),
     timestampMs: sentinel.ts ?? null,
   };
@@ -163,35 +145,16 @@ export function projectUpdateSentinel(sentinel: UpdateRestartStatusResponse["sen
 }
 
 function lastLogLine(tail: string | null | undefined): string | null {
-  // Redact before clipping: a truncated URL can lose its credential delimiter.
   const lines = formatUiExternalText(tail)
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
   const last = lines.at(-1);
-  return last ? last.slice(0, MAX_UPDATE_FAILURE_CAUSE_CHARS) : null;
-}
-
-/**
- * The updater records why it stopped — the failing step plus its captured
- * output — in the restart sentinel. Read that recorded fact instead of making
- * the operator reconstruct a disk-full or build failure from a reason slug.
- */
-function readUpdateFailureCause(
-  sentinel: UpdateRestartStatusResponse["sentinel"],
-): UpdateFailureCause | null {
-  const steps = sentinel?.stats?.steps;
-  // The run stops at its first failure, so the last non-zero exit is the cause.
-  const failed = Array.isArray(steps)
-    ? steps.findLast((step) => typeof step?.log?.exitCode === "number" && step.log.exitCode !== 0)
-    : undefined;
-  const detail = lastLogLine(failed?.log?.stderrTail) ?? lastLogLine(failed?.log?.stdoutTail);
-  const step = failed?.name?.trim();
-  return step && detail ? { step, detail } : null;
+  return last ? truncateUtf16Safe(last, MAX_UPDATE_FAILURE_CAUSE_CHARS) : null;
 }
 
 export type UpdateRunResponse = {
-  runId?: string;
+  runId?: string | null;
   ok?: boolean;
   result?: {
     status?: string;
@@ -207,97 +170,140 @@ export type UpdateRunResponse = {
 export function createUpdateStatusRefresher(params: {
   getClient: () => GatewayBrowserClient | null;
   getEpoch: () => number;
-  getRevision: () => number;
+  getAuthorization: () => GatewayHelloOk["auth"] | undefined;
   canRefresh: () => boolean;
   isCurrent: (client: GatewayBrowserClient, epoch: number) => boolean;
   onRefreshing: (refreshing: boolean) => void;
-  onStatus: (response: UpdateRestartStatusResponse) => void;
-  onError: (error: unknown) => void;
+  onStatus: (
+    response: UpdateRestartStatusResponse,
+    isCurrent: () => boolean,
+  ) => void | Promise<void>;
+  onError: (error: unknown, mode: "manual" | "completion") => void;
 }) {
-  let generation = 0;
-  let manualIsCurrent: (() => boolean) | null = null;
-  return async (mode: "manual" | "background" | "completion" = "manual") => {
+  let manualCheck: {
+    client: GatewayBrowserClient;
+    epoch: number;
+    authorization: GatewayHelloOk["auth"] | undefined;
+    result: Promise<boolean>;
+  } | null = null;
+  const refresh = (mode: "manual" | "background" | "completion" = "manual"): Promise<boolean> => {
     const client = params.getClient();
     const epoch = params.getEpoch();
-    if (
-      !client ||
-      !params.canRefresh() ||
-      !params.isCurrent(client, epoch) ||
-      (mode === "background" && manualIsCurrent?.())
-    ) {
-      return;
+    const authorization = params.getAuthorization();
+    if (!client || !params.canRefresh() || !params.isCurrent(client, epoch)) {
+      return Promise.resolve(false);
     }
     const refreshCheckout = mode === "manual";
-    const operationGeneration = ++generation;
-    const revision = params.getRevision();
-    const ownsRequest = () => operationGeneration === generation && params.isCurrent(client, epoch);
-    const isCurrent = () =>
-      ownsRequest() && params.canRefresh() && revision === params.getRevision();
-    if (refreshCheckout) {
-      manualIsCurrent = isCurrent;
-      params.onRefreshing(true);
+    if (
+      refreshCheckout &&
+      manualCheck?.client === client &&
+      manualCheck.epoch === epoch &&
+      manualCheck.authorization === authorization
+    ) {
+      return manualCheck.result;
     }
-    try {
-      const response = await client
-        .request<UpdateRestartStatusResponse>(
+    const isCurrent = () =>
+      params.isCurrent(client, epoch) &&
+      params.getAuthorization() === authorization &&
+      params.canRefresh();
+    const read = async (): Promise<boolean> => {
+      try {
+        const pending = client.request<UpdateRestartStatusResponse>(
           "update.status",
           refreshCheckout ? { refreshCheckout: true } : {},
-          { timeoutMs: 5_000 },
-        )
-        .catch((error: unknown) => {
-          if (mode !== "background" && isCurrent()) {
-            params.onError(error);
+          { timeoutMs: refreshCheckout ? null : 5_000 },
+        );
+        const progress = refreshCheckout ? refresh("background") : null;
+        const response = await pending;
+        if (response && isCurrent()) {
+          if (refreshCheckout) {
+            params.onError(null, "manual");
+            await params.onStatus(response, isCurrent);
+            await progress;
+            return isCurrent() && (await refresh("completion"));
           }
-          return null;
-        });
-      if (response && isCurrent()) {
-        params.onStatus(response);
+          params.onError(null, "completion");
+          await params.onStatus(response, isCurrent);
+          return isCurrent();
+        }
+        return false;
+      } catch (error) {
+        if (mode !== "background" && isCurrent()) {
+          params.onError(error, mode);
+        }
+        return false;
       }
-    } finally {
-      if (ownsRequest()) {
-        manualIsCurrent = null;
-        params.onRefreshing(false);
-      }
+    };
+    if (!refreshCheckout) {
+      return read();
     }
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    manualCheck = { client, epoch, authorization, result: promise };
+    const runManual = async () => {
+      try {
+        params.onRefreshing(true);
+        return await read();
+      } finally {
+        if (manualCheck?.result === promise) {
+          manualCheck = null;
+          if (params.isCurrent(client, epoch)) {
+            params.onRefreshing(false);
+          }
+        }
+      }
+    };
+    void runManual().then(resolve, reject);
+    return promise;
   };
+  return refresh;
 }
 
-/** Retained pre-ledger sentinels remain readable across a stable upgrade. */
 export function projectUpdateStatusResponse(
   response: UpdateRestartStatusResponse,
   current: {
     updateStatusBanner: ApplicationStatusBanner | null;
     recordedUpdateAttempt: RecordedUpdateAttempt | null;
     heldUpdateCampaignId: string | null;
+    updateSchedule?: UpdateScheduleState | null;
   },
 ) {
   const result = projectUpdateSentinel(response.sentinel);
+  const failure = result?.failure ?? null;
+  const updateStatusBanner = result ? result.banner : current.updateStatusBanner;
+  const recordedUpdateAttempt = result ? result.attempt : current.recordedUpdateAttempt;
   const updateSchedule = Object.hasOwn(response, "schedule")
-    ? readUpdateScheduleValue(response.schedule)
+    ? (response.schedule ?? null)
     : undefined;
   return {
-    failure: result?.failure ?? null,
-    updateStatusBanner: result ? result.banner : current.updateStatusBanner,
-    recordedUpdateAttempt: result ? result.attempt : current.recordedUpdateAttempt,
+    failure,
+    updateStatusBanner,
+    recordedUpdateAttempt,
     ...(Object.hasOwn(response, "updateAvailable")
-      ? { updateAvailable: readUpdateAvailableValue(response.updateAvailable) }
+      ? { updateAvailable: response.updateAvailable ?? null }
       : {}),
     ...(updateSchedule !== undefined
       ? {
           updateSchedule,
-          heldUpdateCampaignId:
-            updateSchedule?.campaign?.holdUntilMs !== undefined
-              ? updateSchedule.campaign.id
-              : current.heldUpdateCampaignId,
+          heldUpdateCampaignId: resolveHeldUpdateCampaignId(
+            updateSchedule,
+            current.heldUpdateCampaignId,
+          ),
         }
       : {}),
   };
 }
 
-export function projectUpdateRunFailure(run: UpdateRunRecord): UpdateFailureTriage | null {
-  if (run.status !== "failed" && run.status !== "rolled-back") {
+export async function projectUpdateRunFailure(
+  run: UpdateRunRecord,
+): Promise<UpdateFailureTriage | null> {
+  if (
+    isAcknowledgedAbandonedUpdateRun(run) ||
+    (run.status !== "failed" && run.status !== "rolled-back")
+  ) {
     return null;
   }
+  const { describeUpdateFailure } = await import("./update-run-report.ts");
+  const failure = describeUpdateFailure(run);
   const step = run.steps.findLast((entry) => entry.status === "failed");
   return {
     id: run.runId,
@@ -305,7 +311,7 @@ export function projectUpdateRunFailure(run: UpdateRunRecord): UpdateFailureTria
     outcome: "failed",
     banner: {
       tone: run.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON ? "warn" : "danger",
-      text: renderUpdateRunReport(run).markdown,
+      text: [failure.summary, failure.next].filter(Boolean).join(" "),
     },
     attempt: {
       timestampMs: run.finishedAtMs ?? run.updatedAtMs,
@@ -321,22 +327,27 @@ export function projectUpdateRunFailure(run: UpdateRunRecord): UpdateFailureTria
   };
 }
 
+export function resolveUpdateStatusCheckBanner(error: unknown): ApplicationStatusBanner {
+  return {
+    tone: "warn",
+    text: t("updates.checkError", { error: formatUiError(error) }),
+  };
+}
+
 export function resolveUpdateStatusBanner(params: {
   status?: string;
   reason?: string;
-  cause?: UpdateFailureCause | null;
 }): ApplicationStatusBanner {
   const status = (params.status ?? "error").trim() || "error";
   const reason = (params.reason ?? "unexpected-error").trim() || "unexpected-error";
-  const guidance = t(UPDATE_FAILURE_REASON_KEYS[reason] ?? "updates.failureReasons.default");
-  const cause = params.cause;
+  const guidance = resolveKnownUpdateGuidance(reason) ?? t("updates.failureReasons.default");
   return {
     tone: status === "skipped" ? "warn" : "danger",
-    // A recorded cause names what actually broke; the reason slug only names
-    // which step owned it.
-    text: cause
-      ? `${t("updates.failedAtStep", { step: cause.step, cause: cause.detail })} ${guidance}`
-      : t("updates.status", { status, reason, guidance }),
+    details: formatUiExternalText(reason),
+    text:
+      status === "skipped"
+        ? t("updates.skippedGuidance", { guidance })
+        : t("updates.error", { error: guidance }),
   };
 }
 

@@ -1,15 +1,13 @@
 import { spawn } from "node:child_process";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { createDeferredCore } from "../shared/deferred.js";
 
 type NativeStopDisposition = "accepted" | "refused" | "uncertain";
 
-// The shell waits for a separate authorization line. EOF cancels before exec;
-// preparing its script cannot issue a native stop. exec preserves the owned PID.
 const STOP_EXECUTOR_SCRIPT =
   'printf "%s\\n" "$$"; IFS= read -r action && [ "$action" = stop ] && exec "$@"';
 
-/** A non-exiting executor, optionally placed outside the service's kill cgroup. */
 export async function prepareHostedStopExecutor(params: {
   command: string[];
   scopeArgs?: string[];
@@ -20,14 +18,9 @@ export async function prepareHostedStopExecutor(params: {
 }) {
   params.assertCurrent();
   params.signal.throwIfAborted();
-  // systemd versions differ on argv dollar expansion. Send the quoted command
-  // and handshake over stdin so neither old nor new managers can rewrite them.
   const script = `set -- ${params.command.map(quoteCliArg).join(" ")}; ${STOP_EXECUTOR_SCRIPT}\n`;
   const command = params.scopeArgs ? "systemd-run" : "/bin/sh";
   const args = params.scopeArgs ? [...params.scopeArgs, "/bin/sh"] : [];
-  // A native group stop must reach the Gateway before it kills this client.
-  // Detached creates a separate process group; the private pipe and close join
-  // still keep the executor owned, with no unref or unattended continuation.
   const child = spawn(command, args, {
     env: params.env,
     detached: true,
@@ -38,17 +31,9 @@ export async function prepareHostedStopExecutor(params: {
   let committed = false;
   let disposed = false;
   let ready = false;
-  let resolveReady: (pid: number) => void;
-  let rejectReady: (error: Error) => void;
-  const readiness = new Promise<number>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  let resolveResult: (result: { disposition: NativeStopDisposition; detail: string }) => void;
-  const result = new Promise<{ disposition: NativeStopDisposition; detail: string }>((resolve) => {
-    resolveResult = resolve;
-  });
-  const closed = result.then(() => {});
+  const readiness = createDeferredCore<number>();
+  const result = createDeferredCore<{ disposition: NativeStopDisposition; detail: string }>();
+  const closed = result.promise.then(() => {});
   let timeout: ReturnType<typeof setTimeout>;
   const dispose = () => {
     if (disposed) {
@@ -58,8 +43,6 @@ export async function prepareHostedStopExecutor(params: {
     clearTimeout(timeout);
     params.signal.removeEventListener("abort", cancel);
     child.stdin.end();
-    // Kill only this owned executor, then join close (including its stdio).
-    // A cancelled command is uncertain even if it happened to exit successfully.
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");
     }
@@ -81,31 +64,30 @@ export async function prepareHostedStopExecutor(params: {
       return;
     }
     output += data.toString();
-    if (output.length > 128) {
-      rejectReady(new Error("Native stop executor returned invalid readiness"));
+    if (
+      output.length > 128 ||
+      (output.endsWith("\n") &&
+        (!/^[1-9]\d*\n$/.test(output) || Number(output.trim()) !== child.pid))
+    ) {
+      readiness.reject(new Error("Native stop executor returned invalid readiness"));
       cancel();
       return;
     }
     if (output.endsWith("\n")) {
-      if (!/^[1-9]\d*\n$/.test(output) || Number(output.trim()) !== child.pid) {
-        rejectReady(new Error("Native stop executor returned invalid readiness"));
-        cancel();
-        return;
-      }
       ready = true;
       clearTimeout(timeout);
-      resolveReady(Number(output.trim()));
+      readiness.resolve(Number(output.trim()));
     }
   });
   child.once("error", (error) => {
     diagnostic = formatErrorMessage(error);
-    rejectReady(new Error(`Native stop executor unavailable: ${diagnostic}`));
+    readiness.reject(new Error(`Native stop executor unavailable: ${diagnostic}`));
   });
   child.once("close", (code, signal) => {
     clearTimeout(timeout);
     params.signal.removeEventListener("abort", cancel);
-    rejectReady(new Error(`Native stop executor unavailable: ${diagnostic || "closed"}`));
-    resolveResult({
+    readiness.reject(new Error(`Native stop executor unavailable: ${diagnostic || "closed"}`));
+    result.resolve({
       disposition:
         !disposed && committed && code === 0 && !signal
           ? "accepted"
@@ -116,12 +98,12 @@ export async function prepareHostedStopExecutor(params: {
     });
   });
   timeout = setTimeout(() => {
-    rejectReady(new Error("Native stop executor preparation timed out"));
+    readiness.reject(new Error("Native stop executor preparation timed out"));
     cancel();
   }, 5_000);
   try {
     child.stdin.write(script);
-    const pid = await readiness;
+    const pid = await readiness.promise;
     params.signal.throwIfAborted();
     params.assertCurrent();
     await params.verifyPlacement?.(pid);
@@ -144,7 +126,7 @@ export async function prepareHostedStopExecutor(params: {
         committed = true;
         child.stdin.write("stop\n");
         timeout = setTimeout(cancel, 5_000);
-        return result;
+        return result.promise;
       },
     };
   } catch (error) {

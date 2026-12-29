@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-node_version="24.19.0"
-pnpm_spec="pnpm@12.3.4+sha512.961aa41fb077da3a04a441d9f8e15ebc0c96da8ef710b2eb67bf9ee7cb0610eabd48f1fd85f51cffe73846785fa0f87c56a3a872a1d893f8446741b5cce45457"
-# Trusted main's historical pin is needed to validate older contributor heads.
-historical_pnpm_spec="pnpm@12.1.0+sha512.d9b8276d97f6ec86e49815877f91ee9f63cee61f2063b304e43b6dab8fa07ce8a9afd46d2facd39f921e6a9d06b3c75a81349c7b888c2d22886bae0229901037"
+node_version="24.24.0"
+pnpm_spec="pnpm@12.15.0+sha512.b3951d6d6ff4a9f13dc7cf56cd28d2b8eb37dbcc9c68e52e1e1191873ea9f82a017287ab50baadc5ccc494f036c67c0e47eb13608c2fa36f47711b61ea128e61"
+
+
+historical_pnpm_specs=(
+  "pnpm@12.12.1+sha512.b7f98934c0b1f29a65f5da52f2d7f994e7faad573ffdddea1497fb4dcb5aec051590ee7c7d95a38172b4bfae103a5b83edf2ee866e11731c2cafa96063610ac5"
+  "pnpm@12.11.1+sha512.5b0e3288239a7ea4155d2094f547066e122a1376b3cd785a680c9112e116913e64aaaecf20dd83cc34030fa67013f5c5511f9cf430dd8384188b4c60b8a2ad1e"
+  "pnpm@12.10.1+sha512.ba40a37eb1a370d60fea8c4cf1d364c13bcccef518e98ad2bcee954f539d38da37458e58261a3fa55e06523450ea0ffff9f497b135be41f2c15c1642bacace6c"
+)
 
 if [[ $# -lt 2 ]]; then
   echo "usage: $0 <expected-head-sha> <command> [args...]" >&2
@@ -39,11 +44,11 @@ fi
 case "$(/usr/bin/uname -m)" in
   x86_64)
     node_arch="x64"
-    node_sha256="14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647"
+    node_sha256="e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
     ;;
   aarch64 | arm64)
     node_arch="arm64"
-    node_sha256="01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc"
+    node_sha256="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
     ;;
   *)
     echo "unsupported architecture: $(/usr/bin/uname -m)" >&2
@@ -58,7 +63,7 @@ corepack_home="/opt/openclaw-untrusted-corepack"
 archive_root="/opt/crabbox/toolchain-archives"
 tmp_dir="$(/usr/bin/mktemp -d)"
 run_home=""
-# Invoked by the EXIT trap.
+
 # shellcheck disable=SC2329
 cleanup() {
   /bin/rm -rf -- "$tmp_dir"
@@ -75,7 +80,7 @@ verify_archive() {
 
 copy_verified_archive() {
   local name="$1" checksum="$2" algorithm="$3"
-  # Never verify a shared path and then extract it: authenticate the private copy.
+
   [[ -f "$archive_root/$name" ]] &&
     /bin/cp -- "$archive_root/$name" "$tmp_dir/$name" &&
     verify_archive "$name" "$checksum" "$algorithm"
@@ -98,15 +103,15 @@ install_root="$1"
 archive_path="$2"
 /bin/rm -rf -- "$install_root"
 /usr/bin/mkdir -p "$install_root"
-/usr/bin/tar -xJf "$archive_path" -C "$install_root" --strip-components=1
+/usr/bin/tar --no-same-owner -xJf "$archive_path" -C "$install_root" --strip-components=1
 INSTALL_NODE
 
 candidate_package_json="$PWD/package.json"
 pnpm_spec="$(
   cd "$install_root"
-  "$install_root/bin/node" - "$candidate_package_json" "$pnpm_spec" "$historical_pnpm_spec" <<'PACKAGE_MANAGER'
+  "$install_root/bin/node" - "$candidate_package_json" "$pnpm_spec" "${historical_pnpm_specs[@]}" <<'PACKAGE_MANAGER'
 const fs = require("node:fs");
-const [file, current, historical] = process.argv.slice(2);
+const [file, ...approvedPins] = process.argv.slice(2);
 let pkg;
 try {
   pkg = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -114,8 +119,13 @@ try {
   console.error("refusing untrusted run: invalid package.json");
   process.exit(1);
 }
-if (pkg?.packageManager !== current && pkg?.packageManager !== historical) {
+if (!approvedPins.includes(pkg?.packageManager)) {
   console.error("refusing untrusted run: packageManager pin differs from trusted main or approved history");
+  console.error("Preserve existing work; do not reset or rebase to recover from this error.");
+  console.error(`When authorized, set package.json packageManager to ${approvedPins[0]} and regenerate pnpm-lock.yaml with that toolchain.`);
+  console.error("In the approved secretless environment, run: pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts");
+  console.error("Limit the recovery change to those two files, and commit and push it when authorized.");
+  console.error("Then stop the old untrusted lease and retry on a fresh lease bound to the full new head SHA.");
   process.exit(1);
 }
 process.stdout.write(pkg.packageManager);
@@ -126,11 +136,29 @@ pnpm_version="${pnpm_spec#pnpm@}"
 pnpm_version="${pnpm_version%%+*}"
 pnpm_native_sha512=""
 case "$pnpm_version:$node_arch" in
-  12.3.4:x64)
-    pnpm_native_sha512="d99a8e9523e47f05f5879711f853e259ff3e17eda1653ff74ef8542b9b22807ab06900888aaf11ec21b186774ab3adc9b5c2e2d9ad50a68fb05ff128c9f8f225"
+  12.15.0:x64)
+    pnpm_native_sha512="c9cf9095947ef7e9ebdbd2787d1ce13286a98314c10e776affea5eca8ab55d4b9f9d01677db5d4305b9d0c82b31e2e78e658a71aa98e9977e7d0da2e7cd81c3a"
     ;;
-  12.3.4:arm64)
-    pnpm_native_sha512="b7bd40540ecb46a88a4f2679c4c61a65cda7e437dda4c6dfa2466e8883971c138cd371029c5d2de226306810ea26056394a6143b0685fdb4506a318d038709e3"
+  12.15.0:arm64)
+    pnpm_native_sha512="a8c2fff1a097b2587cb5dff0e14f8724da94719dbe9ba11f4db592708cd9466c8fb1114dfb10782cfd54fe1ca6c5cd6248988ab46e7a1c9c767ef504ad61481b"
+    ;;
+  12.12.1:x64)
+    pnpm_native_sha512="ddb27792f3227fb7257f178fa01678d051af539e0684bc10f9e6f18f11ae2981f0ac3c9231fca0815191d20618729aeae883c6cba0ab4cf8aa80fe533932c2e7"
+    ;;
+  12.12.1:arm64)
+    pnpm_native_sha512="46c1ac0fb585d7141b4d4d4b5bfe4f2d189531d32440262b3a34db1dd69361e6de95160f823465c46f2ed2856d5530fad9e3cd0a3c10a7e0d213cabc13e77250"
+    ;;
+  12.11.1:x64)
+    pnpm_native_sha512="73b921d30b63834e629f6c249a7e9faecfed722b9a1b0f1735952e82047cf26bd4be627cd63b023f532933ce704c5129b5d781e0e9e5446d0449465bbb8f6af1"
+    ;;
+  12.11.1:arm64)
+    pnpm_native_sha512="36845f449e9a1e9a61d9a60d7697b51accd34cda5f762aaab9a513cce341736bf8332cd67d0dd9b24106adfe09f322a793f32beb509a346fdac0ca60e05c160b"
+    ;;
+  12.10.1:x64)
+    pnpm_native_sha512="641c95d034605b319a0d28d3e5d75104049dc33fabfea3cc621ee8e911a63d08ed4463456d297de316360dc00cf26a82399254503b405d0fb0a415dc7692a592"
+    ;;
+  12.10.1:arm64)
+    pnpm_native_sha512="a0174ca7af52702f549e7886e2a640415af67c10d25e39b8ca4ffbdaf904572ae5c12db7c8cc5c45097b41da37b205cf032818e935a73d12a6e2b5f38e8c96ef"
     ;;
 esac
 pnpm_archive="pnpm-${pnpm_version}.tgz"
@@ -142,8 +170,8 @@ if [[ -n "$pnpm_native_sha512" ]] &&
   pnpm_seed="$tmp_dir"
 fi
 
-# Only public toolchain artifacts need shared access; keep caller state private.
-sudo /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -s -- \
+
+sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -s -- \
   "$install_root" "$corepack_home" "$pnpm_spec" "$pnpm_seed" "$node_arch" <<'INSTALL'
 set -euo pipefail
 umask 022
@@ -176,8 +204,12 @@ fs.writeFileSync(file, JSON.stringify({
 METADATA
   export COREPACK_ENABLE_NETWORK=0
 fi
-# Corepack must select and warm the approved pin outside the untrusted checkout.
+# Keep system package setup and Corepack outside the untrusted checkout.
 cd "$install_root"
+if [[ ! -x /usr/bin/unzip ]]; then
+  /usr/bin/apt-get update --allow-releaseinfo-change-label
+  /usr/bin/apt-get install -y --no-install-recommends unzip
+fi
 /usr/bin/env \
   COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   COREPACK_HOME="$corepack_home" \

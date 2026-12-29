@@ -1,105 +1,71 @@
-import { type Mock, vi } from "vitest";
-import type { OpenClawConfig, PluginRuntime } from "../api.js";
-import { createLineSendReceipt } from "./send-receipt.js";
+import { expectDefined } from "@openclaw/normalization-core";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import { afterEach, type MockInstance, vi } from "vitest";
+import type { PluginRuntime } from "../api.js";
+import * as send from "./send.js";
+import * as templates from "./template-messages.js";
 
-type LineRuntimeMocks = {
-  pushMessageLine: ReturnType<typeof vi.fn>;
-  pushMessagesLine: ReturnType<typeof vi.fn>;
-  pushFlexMessage: ReturnType<typeof vi.fn>;
-  pushTemplateMessage: ReturnType<typeof vi.fn>;
-  pushLocationMessage: ReturnType<typeof vi.fn>;
-  pushTextMessageWithQuickReplies: Mock<typeof import("./send.js").pushTextMessageWithQuickReplies>;
-  createQuickReplyItems: ReturnType<typeof vi.fn>;
-  buildTemplateMessageFromPayload: ReturnType<typeof vi.fn>;
-  sendMessageLine: ReturnType<typeof vi.fn>;
-  chunkMarkdownText: ReturnType<typeof vi.fn>;
-  resolveLineAccount: ReturnType<typeof vi.fn>;
-  resolveTextChunkLimit: ReturnType<typeof vi.fn>;
-};
+const moduleMocks: MockInstance[] = [];
 
-export function lineResult(messageId: string, chatId = "c1") {
+afterEach(() => {
+  for (const mock of moduleMocks.splice(0).toReversed()) {
+    mock.mockRestore();
+  }
+});
+
+export function lineResult(messageId: string, chatId = "c1", ids = [messageId]) {
   return {
     messageId,
     chatId,
-    receipt: createLineSendReceipt({ messageId, chatId, kind: "text" }),
+    receipt: createMessageReceiptFromOutboundResults({
+      results: ids.map((id) => ({
+        channel: "line",
+        messageId: id,
+        chatId,
+        conversationId: chatId,
+        meta: { messageCount: ids.length },
+      })),
+      kind: "text",
+    }),
   };
 }
 
-export function createRuntime(): { runtime: PluginRuntime; mocks: LineRuntimeMocks } {
-  const pushMessageLine = vi.fn(async () => lineResult("m-text"));
-  const pushMessagesLine = vi.fn(async () => lineResult("m-batch"));
-  const pushFlexMessage = vi.fn(async () => lineResult("m-flex"));
-  const pushTemplateMessage = vi.fn(async () => lineResult("m-template"));
-  const pushLocationMessage = vi.fn(async () => lineResult("m-loc"));
-  const pushTextMessageWithQuickReplies = vi.fn<
-    typeof import("./send.js").pushTextMessageWithQuickReplies
-  >(async () => lineResult("m-quick"));
-  const createQuickReplyItems = vi.fn((labels: string[]) => ({ items: labels }));
-  const buildTemplateMessageFromPayload = vi.fn(() => ({
-    type: "template",
-    altText: "Continue?",
-    template: {
-      type: "confirm",
-      text: "Continue?",
-      actions: [
-        { type: "message", label: "Yes", text: "yes" },
-        { type: "message", label: "No", text: "no" },
-      ],
-    },
-  }));
-  const sendMessageLine = vi.fn(async () => lineResult("m-media"));
-  const chunkMarkdownText = vi.fn((text: string) => [text]);
-  const resolveTextChunkLimit = vi.fn(() => 123);
-  const resolveLineAccount = vi.fn(
-    ({ cfg, accountId }: { cfg: OpenClawConfig; accountId?: string }) => {
-      const resolved = accountId ?? "default";
-      const lineConfig = (cfg.channels?.line ?? {}) as {
-        accounts?: Record<string, Record<string, unknown>>;
-      };
-      const accountConfig = resolved !== "default" ? (lineConfig.accounts?.[resolved] ?? {}) : {};
-      return {
-        accountId: resolved,
-        config: { ...lineConfig, ...accountConfig },
-      };
-    },
-  );
-
-  const runtime = {
-    channel: {
-      line: {
-        pushMessageLine,
-        pushMessagesLine,
-        pushFlexMessage,
-        pushTemplateMessage,
-        pushLocationMessage,
-        pushTextMessageWithQuickReplies,
-        createQuickReplyItems,
-        buildTemplateMessageFromPayload,
-        sendMessageLine,
-        resolveLineAccount,
-      },
-      text: {
-        chunkMarkdownText,
-        resolveTextChunkLimit,
-      },
-    },
-  } as unknown as PluginRuntime;
-
+export function createRuntime() {
+  let nextId = 1;
+  const mocks = {
+    pushMessageLine: vi
+      .spyOn(send, "pushMessageLine")
+      .mockImplementation(async (_to, _text, opts) =>
+        lineResult(opts.mediaUrl ? "m-media" : "m-text"),
+      ),
+    pushMessagesLine: vi
+      .spyOn(send, "pushMessagesLine")
+      .mockImplementation(async (_to, messages) => {
+        const ids = messages.map(() => `m-${nextId++}`);
+        return lineResult(expectDefined(ids[0], "batch id"), "c1", ids);
+      }),
+    createQuickReplyItems: vi.spyOn(templates, "createQuickReplyItems"),
+    buildTemplateMessageFromPayload: vi
+      .spyOn(templates, "buildTemplateMessageFromPayload")
+      .mockImplementation(() => ({
+        type: "template",
+        altText: "Continue?",
+        template: {
+          type: "confirm",
+          text: "Continue?",
+          actions: [
+            { type: "message", label: "Yes", text: "yes" },
+            { type: "message", label: "No", text: "no" },
+          ],
+        },
+      })),
+  };
+  moduleMocks.push(...Object.values(mocks));
+  const text = {
+    chunkText: vi.fn<PluginRuntime["channel"]["text"]["chunkText"]>((value) => [value]),
+  };
   return {
-    runtime,
-    mocks: {
-      pushMessageLine,
-      pushMessagesLine,
-      pushFlexMessage,
-      pushTemplateMessage,
-      pushLocationMessage,
-      pushTextMessageWithQuickReplies,
-      createQuickReplyItems,
-      buildTemplateMessageFromPayload,
-      sendMessageLine,
-      chunkMarkdownText,
-      resolveLineAccount,
-      resolveTextChunkLimit,
-    },
+    runtime: { channel: { text } } as unknown as PluginRuntime,
+    mocks: { ...mocks, ...text },
   };
 }

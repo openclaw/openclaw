@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/synology-chat",
-  "version": "2026.9.4",
+  "version": "2026.12.23",
   "description": "Synology Chat channel plugin for OpenClaw channels and direct messages.",
   "repository": {
     "type": "git",
@@ -31,6 +31,10 @@
       "docsLabel": "synology-chat",
       "blurb": "Connect your Synology NAS Chat to OpenClaw with full agent capabilities.",
       "order": 90,
+      "doctorCapabilities": {
+        "dmAllowFromKey": "allowedUserIds",
+        "dmSupportsPairing": false
+      },
       "setup": {
         "fields": [
           {
@@ -83,15 +87,16 @@
       }
     },
     "install": {
+      "clawhubSpec": "clawhub:@openclaw/synology-chat",
       "npmSpec": "@openclaw/synology-chat",
       "defaultChoice": "npm",
       "minHostVersion": ">=2026.4.10"
     },
     "compat": {
-      "pluginApi": ">=2026.9.4"
+      "pluginApi": ">=2026.12.23"
     },
     "build": {
-      "openclawVersion": "2026.9.4"
+      "openclawVersion": "2026.12.23"
     },
     "release": {
       "publishToClawHub": true,
@@ -99,6 +104,6 @@
     }
   },
   "dependencies": {
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   }
 }

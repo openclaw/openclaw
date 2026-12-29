@@ -1,33 +1,23 @@
-// Pure helpers for the OpenClaw extension: pairing-string parsing, reconnect
-// backoff, and Chrome tab-group color mapping. No chrome.* usage here so the
-// repo's vitest suite can exercise the logic directly.
+import {
+  deriveRelayAuthKeyId,
+  extensionRelayListenerKind,
+  isRelayListenerAudience,
+} from "./relay-auth-v2-crypto.js";
+import { normalizeRelayQuery } from "./relay-url.js";
+import { createSerialQueue } from "./serial-queue.js";
 
-/** Tab group shown to the user; an ACL in selected mode and an ownership marker in all mode. */
 export const OPENCLAW_TAB_GROUP_TITLE = "OpenClaw";
 export const ACCESS_MODE_ALL = "all";
 export const ACCESS_MODE_SELECTED = "selected";
-const EXTENSION_RELAY_PROTOCOL = "openclaw-extension-relay.v2";
 const RELAY_SECRET_PATTERN = /^[0-9a-f]{64}$/;
-const PAIRING_STORAGE_KEYS = ["relayUrl", "gatewayUrl", "token", "authVersion"];
+const PAIRING_STORAGE_KEYS = ["relayUrl", "gatewayUrl", "token", "authVersion", "listener"];
 const ACCESS_MODE_KEY = "accessMode";
 const PAIRING_STATUS_KEY = "pairingStatus";
 const UNSUPPORTED_PROXY_PREFIX_STATUS = "proxy-prefix-unsupported";
 const UNSUPPORTED_PROXY_PREFIX_HINT =
   "Stored proxy-prefixed browser relay pairing is no longer supported. Re-run `openclaw browser extension pair` with a Gateway URL that has no path prefix.";
 
-const CHROME_GROUP_COLORS = {
-  grey: [128, 128, 128],
-  blue: [66, 133, 244],
-  red: [219, 68, 55],
-  yellow: [244, 180, 0],
-  green: [15, 157, 88],
-  pink: [233, 30, 99],
-  purple: [156, 39, 176],
-  cyan: [0, 188, 212],
-  orange: [255, 112, 32],
-};
-
-function isLoopbackHost(hostname) {
+export function isLoopbackHost(hostname) {
   const normalized = hostname
     .toLowerCase()
     .replace(/^\[|\]$/g, "")
@@ -39,7 +29,6 @@ function isLoopbackHost(hostname) {
   if (ipv4?.[1] === "127") {
     return true;
   }
-  // URL canonicalizes mapped loopback addresses to ::ffff:7fxx:xxxx.
   const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
   return mapped ? Number.parseInt(mapped[1], 16) >> 8 === 0x7f : false;
 }
@@ -51,7 +40,6 @@ function isAllowedWebSocketUrl(url) {
   return url.protocol === "wss:" || (url.protocol === "ws:" && isLoopbackHost(url.hostname));
 }
 
-/** Wake-up carries only a port; match the relay server's 127.0.0.1 bind address. */
 export function directLoopbackRelayPort(raw) {
   let url;
   try {
@@ -119,19 +107,7 @@ function isUnsupportedProxyPrefix(raw) {
   }
 }
 
-function normalizeRelayQuery(relay) {
-  const query = [...relay.searchParams];
-  if (
-    query.some(([key, value]) => key !== "profile" || !/^[a-z0-9-]+$/.test(value)) ||
-    query.filter(([key]) => key === "profile").length > 1
-  ) {
-    return false;
-  }
-  relay.searchParams.sort();
-  return true;
-}
-
-function validatePairingFields(relayUrl, token, gatewayUrl) {
+function validatePairingFields(relayUrl, token, gatewayUrl, listener) {
   if (typeof relayUrl !== "string" || typeof token !== "string") {
     return null;
   }
@@ -151,7 +127,8 @@ function validatePairingFields(relayUrl, token, gatewayUrl) {
     !isAllowedWebSocketUrl(relay) ||
     !supportedPath ||
     !normalizeRelayQuery(relay) ||
-    relay.hash
+    relay.hash ||
+    (listener != null && !isRelayListenerAudience(listener, extensionRelayListenerKind(relay)))
   ) {
     return null;
   }
@@ -171,17 +148,11 @@ function validatePairingFields(relayUrl, token, gatewayUrl) {
   return {
     relayUrl: relay.toString(),
     token,
+    ...(listener ? { listener } : {}),
     ...(parsedGateway ? { gatewayUrl: parsedGateway } : {}),
   };
 }
 
-/**
- * Parse a pairing string printed by `openclaw browser extension pair`.
- * Native local and direct-remote pairings use the Gateway route; local manual,
- * browser-node, and legacy local pairings use the host relay route.
- * The additive gateway hint is not a credential; old extensions safely pass
- * it through to the relay while new extensions remove it before connecting.
- */
 export function parsePairingString(raw) {
   const trimmed = String(raw ?? "").trim();
   const hashIndex = trimmed.indexOf("#");
@@ -196,34 +167,56 @@ export function parsePairingString(raw) {
   } catch {
     return null;
   }
-  const query = [...parsed.searchParams];
-  const gatewayEntries = query.filter(([key]) => key === "gateway");
-  const profileEntries = query.filter(([key]) => key === "profile");
+  const query = parsed.searchParams;
+  const names = [...query.keys()];
   if (
-    gatewayEntries.length > 1 ||
-    profileEntries.length > 1 ||
-    query.some(([key]) => key !== "gateway" && key !== "profile")
+    new Set(names).size !== names.length ||
+    names.some(
+      (name) => !["gateway", "profile", "listener", "relayPort", "defaultProfile"].includes(name),
+    )
   ) {
     return null;
   }
-  const gatewayUrl = gatewayEntries[0]?.[1];
-  if ((gatewayEntries.length === 1 && !gatewayUrl?.trim()) || profileEntries[0]?.[1] === "") {
+  const gateway = query.get("gateway");
+  const listener = query.get("listener");
+  const defaultProfile = query.get("defaultProfile");
+  const rawPort = query.get("relayPort");
+  const relayPort = Number(rawPort);
+  if (
+    (gateway !== null && !gateway.trim()) ||
+    query.get("profile") === "" ||
+    (defaultProfile !== null && (defaultProfile !== "1" || !listener || !query.get("profile"))) ||
+    (rawPort !== null &&
+      (!listener || !Number.isSafeInteger(relayPort) || relayPort < 1 || relayPort > 65535))
+  ) {
     return null;
   }
-  parsed.searchParams.delete("gateway");
-  parsed.searchParams.sort();
-  return validatePairingFields(parsed.toString(), token, gatewayUrl);
+  for (const name of ["gateway", "listener", "relayPort", "defaultProfile"]) {
+    query.delete(name);
+  }
+  const pairing = validatePairingFields(parsed.href, token, gateway ?? undefined, listener);
+  return (
+    pairing && {
+      ...pairing,
+      ...(rawPort !== null && { localRelayPort: relayPort }),
+      ...(defaultProfile && { defaultProfile: query.get("profile") }),
+    }
+  );
 }
 
-/** Validate the canonical tuple persisted in chrome.storage.local. */
 function parseStoredPairing(stored) {
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
     return null;
   }
-  const parsed = validatePairingFields(stored.relayUrl, stored.token, stored.gatewayUrl);
+  const parsed = validatePairingFields(
+    stored.relayUrl,
+    stored.token,
+    stored.gatewayUrl,
+    stored.listener,
+  );
   if (
     !parsed ||
-    (stored.authVersion !== undefined && stored.authVersion !== 2) ||
+    (stored.authVersion !== undefined && stored.authVersion !== (parsed.listener ? 3 : 2)) ||
     parsed.relayUrl !== stored.relayUrl ||
     parsed.token !== stored.token ||
     (parsed.gatewayUrl ?? "") !== (stored.gatewayUrl ?? "")
@@ -233,16 +226,57 @@ function parseStoredPairing(stored) {
   return parsed;
 }
 
-/** Own serialized validation and mutation at the extension pairing storage boundary. */
-export function createPairingConfigStore(storage) {
-  let chain = Promise.resolve();
+const MINIMUM_KEY = "relayProtocolMinimumV1";
+const OUTDATED_PAIRING =
+  "This pairing is out of date. Run openclaw browser extension pair --auth-version 3 on the host and pair again.";
+
+async function pairingPins(pairing) {
+  const url = new URL(pairing.relayUrl);
+  const keyId = await deriveRelayAuthKeyId(pairing.token);
+  const kind = extensionRelayListenerKind(url);
+  const listener =
+    pairing.listener ?? `${kind}:${url.port || (url.protocol === "wss:" ? 443 : 80)}`;
+  const profile = url.searchParams.get("profile") ?? "";
+  const tuples = [
+    ["transport", url.href],
+    ["key", keyId, listener, profile],
+  ];
+  if (pairing.listener && profile && (kind === "relay" || pairing.defaultProfile === profile)) {
+    url.searchParams.delete("profile");
+    tuples.push(["transport", url.href], ["key", keyId, listener, ""]);
+  }
+  return Promise.all(
+    tuples.map(async (tuple) => {
+      const hash = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify(tuple)),
+      );
+      return btoa(String.fromCharCode(...new Uint8Array(hash)));
+    }),
+  );
+}
+
+async function pairingMinimum(pairing, pinned = []) {
+  if (!Array.isArray(pinned)) {
+    return null;
+  }
+  if (!pairing.listener && pinned.length === 0) {
+    return pinned;
+  }
+  const ids = await pairingPins(pairing);
+  if (pairing.listener) {
+    return [...new Set([...pinned, ...ids])];
+  }
+  if (ids.some((id) => pinned.includes(id))) {
+    return null;
+  }
+  return pinned;
+}
+export function createPairingConfigStore() {
+  const storage = chrome.storage.local;
+  const run = createSerialQueue();
   let invalidObserved = false;
   let invalidationRevision = 0;
-  const run = (task) => {
-    const pending = chain.then(task, task);
-    chain = pending.catch(() => undefined);
-    return pending;
-  };
   return {
     get invalidationRevision() {
       return invalidationRevision;
@@ -251,12 +285,13 @@ export function createPairingConfigStore(storage) {
       run(async () => {
         const stored = await storage.get([
           ...PAIRING_STORAGE_KEYS,
+          MINIMUM_KEY,
           ACCESS_MODE_KEY,
           PAIRING_STATUS_KEY,
           "groupColor",
         ]);
         const hasPairing = PAIRING_STORAGE_KEYS.some((key) => Object.hasOwn(stored, key));
-        const pairing = hasPairing ? parseStoredPairing(stored) : null;
+        let pairing = hasPairing ? parseStoredPairing(stored) : null;
         let pairingStatus =
           stored[PAIRING_STATUS_KEY] === UNSUPPORTED_PROXY_PREFIX_STATUS
             ? UNSUPPORTED_PROXY_PREFIX_STATUS
@@ -280,10 +315,8 @@ export function createPairingConfigStore(storage) {
           if (pairing) {
             const repairs = {};
             if (stored.authVersion === undefined) {
-              repairs.authVersion = 2;
+              repairs.authVersion = pairing.listener ? 3 : 2;
             }
-            // Pairings created before access modes promised group-only access.
-            // Unknown future/corrupt values fail closed without discarding the key.
             if (
               stored[ACCESS_MODE_KEY] !== ACCESS_MODE_ALL &&
               stored[ACCESS_MODE_KEY] !== ACCESS_MODE_SELECTED
@@ -299,32 +332,60 @@ export function createPairingConfigStore(storage) {
             await storage.remove([PAIRING_STATUS_KEY]).catch(() => undefined);
           }
         }
+        let pairingStatusHint =
+          pairingStatus === UNSUPPORTED_PROXY_PREFIX_STATUS ? UNSUPPORTED_PROXY_PREFIX_HINT : "";
+        if (
+          pairing &&
+          !pairing.listener &&
+          stored[MINIMUM_KEY] &&
+          !(await pairingMinimum(pairing, stored[MINIMUM_KEY]).catch(() => null))
+        ) {
+          pairing = null;
+          pairingStatusHint = OUTDATED_PAIRING;
+        }
         return {
+          listener: pairing?.listener,
           relayUrl: pairing?.relayUrl ?? "",
           token: pairing?.token ?? "",
           gatewayUrl: pairing?.gatewayUrl ?? "",
-          authVersion: pairing ? 2 : undefined,
-          accessMode: pairing
-            ? stored[ACCESS_MODE_KEY] === ACCESS_MODE_ALL
+          authVersion: pairing ? (pairing.listener ? 3 : 2) : undefined,
+          accessMode:
+            pairing && stored[ACCESS_MODE_KEY] === ACCESS_MODE_ALL
               ? ACCESS_MODE_ALL
-              : ACCESS_MODE_SELECTED
-            : ACCESS_MODE_SELECTED,
+              : ACCESS_MODE_SELECTED,
           groupColor: typeof stored.groupColor === "string" ? stored.groupColor : "orange",
-          pairingStatusHint:
-            pairingStatus === UNSUPPORTED_PROXY_PREFIX_STATUS ? UNSUPPORTED_PROXY_PREFIX_HINT : "",
+          pairingStatusHint,
         };
       }),
-    save: (pairing, groupColor, accessMode = ACCESS_MODE_ALL) =>
+    save: (candidate, groupColor, accessMode = ACCESS_MODE_ALL) =>
       run(async () => {
+        let pairing = candidate;
+        if (pairing.listener && pairing.defaultProfile) {
+          const url = new URL(pairing.relayUrl);
+          if (!url.searchParams.has("profile")) {
+            url.searchParams.set("profile", pairing.defaultProfile);
+            pairing = { ...pairing, relayUrl: url.href };
+          }
+        }
+        const saved = await storage.get([...PAIRING_STORAGE_KEYS, MINIMUM_KEY]);
+        if (!pairing.listener && saved.listener && saved.relayUrl === pairing.relayUrl) {
+          throw new Error(OUTDATED_PAIRING);
+        }
+        const pinned = await pairingMinimum(pairing, saved[MINIMUM_KEY]);
+        if (!pinned) {
+          throw new Error(OUTDATED_PAIRING);
+        }
         await storage.set({
           relayUrl: pairing.relayUrl,
           token: pairing.token,
           gatewayUrl: pairing.gatewayUrl ?? "",
-          authVersion: 2,
+          [PAIRING_STATUS_KEY]: null,
+          authVersion: pairing.listener ? 3 : 2,
+          listener: pairing.listener ?? null,
+          ...(pairing.listener && { [MINIMUM_KEY]: pinned }),
           accessMode: accessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL,
           groupColor,
         });
-        await storage.remove([PAIRING_STATUS_KEY]);
       }),
     setAccessMode: (accessMode) =>
       run(async () => {
@@ -341,40 +402,11 @@ export function createPairingConfigStore(storage) {
   };
 }
 
-/** Build the v2 WebSocket subprotocol list; credentials stay in WebCrypto only. */
-export function buildRelayWsProtocols() {
-  return [EXTENSION_RELAY_PROTOCOL];
-}
-
-/** Exponential reconnect backoff: 1s, 2s, 4s ... capped at 30s. */
 export function reconnectDelayMs(attempt) {
   const capped = Math.min(Math.max(0, attempt), 5);
   return Math.min(1000 * 2 ** capped, 30_000);
 }
 
-/** Map a hex color to the closest Chrome tab-group color name. */
-export function nearestGroupColor(hex) {
-  const match = /^#?([0-9a-f]{6})$/i.exec(String(hex ?? "").trim());
-  if (!match) {
-    return "orange";
-  }
-  const value = Number.parseInt(match[1], 16);
-  const r = (value >> 16) & 0xff;
-  const g = (value >> 8) & 0xff;
-  const b = value & 0xff;
-  let best = "orange";
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (const [name, [cr, cg, cb]] of Object.entries(CHROME_GROUP_COLORS)) {
-    const distance = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = name;
-    }
-  }
-  return best;
-}
-
-/** Normalize a chrome.tabs.Tab into the relay's tab info shape. */
 export function toRelayTabInfo(tab) {
   return {
     tabId: tab.id,

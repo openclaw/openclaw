@@ -1,692 +1,556 @@
+import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../../../runtime.js";
+import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import { reserveSubagentCompletionControllerSource } from "../announce/subagent-announce-controller-source.js";
 import {
-  ensureCompletionState,
+  acceptsAnnounceDeliveryResult,
+  resolveAnnounceCleanupOutcome,
+} from "../announce/subagent-announce-obligation.js";
+import {
+  matchesSubagentChildSessionOwner,
+  resolveRecordedRequester,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
+import { settleRetiredSubagentControllerInput } from "./subagent-controller-inputs.js";
+import {
   ensureDeliveryState,
+  isSubagentDeliveryClosed,
   getDeliveryLastError,
+  hasConsumedRequesterInput,
   isDeliverySuspended,
+  clearSubagentPendingDelivery,
+  loadPendingFinalDeliveryPayload,
+  recordRequesterDelivery,
+  recordRequesterHandoff,
+  resolveRequesterDeliveryOutcome,
 } from "./subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_COMPLETE } from "./subagent-lifecycle-events.js";
-import { shouldSuppressSubagentRecoverySessionEffects } from "./subagent-recovery-state.js";
+import { resolveAnnounceDeliveryDeadline } from "./subagent-registry-cleanup.js";
 import {
-  resolveCleanupCompletionReason,
-  resolveAnnounceDeliveryDeadline,
-  resolveDeferredCleanupDecision,
-} from "./subagent-registry-cleanup.js";
-import {
-  ANNOUNCE_COMPLETION_HARD_EXPIRY_MS,
-  ANNOUNCE_EXPIRY_MS,
-  logAnnounceGiveUp,
-  MIN_ANNOUNCE_RETRY_DELAY_MS,
-  resolveAnnounceRetryDelayMs,
-  safeRemoveAttachmentsDir,
-} from "./subagent-registry-helpers.js";
-import {
-  beginSubagentCleanup,
   retireSupersededCleanupIfNeeded,
-  retireSupersededCleanupInBackground,
+  beginSubagentCleanup,
   runDetachedCleanupAttempt,
-  scheduleResumeSubagentRun,
-  suspendPendingFinalDelivery,
+  runWithSubagentCleanupWorkAdmission,
+  isSubagentCompletionDeliveryAllowed,
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import {
-  buildSafeLifecycleErrorMeta,
-  clearSubagentPendingDelivery,
-  emitCompletionEndedHookIfNeeded,
   formatAnnounceDeliveryError,
   hasPriorRequesterDeliveryMirror,
-  loadPendingFinalDeliveryPayload,
-  markPendingFinalDelivery,
-  maskLifecycleIdentifier,
   recordAnnounceDeliveryResult,
-  safeSetSubagentTaskDeliveryStatus,
 } from "./subagent-registry-lifecycle-delivery.js";
+import { finalizeSubagentCleanup } from "./subagent-registry-lifecycle-finalize-cleanup.js";
+import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
+import { createSubagentChildSessionCleanup } from "./subagent-registry-lifecycle-session-cleanup.js";
+import { scheduleRequesterSettleWakes } from "./subagent-registry-lifecycle-wake.js";
+import {
+  getCurrentSubagentRunOwner,
+  getSubagentRequesterRunCandidates,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
+import {
+  assertSubagentRegistryWriteSourceCurrent,
+  assertSubagentRegistryWriteOutcomeKnown,
+} from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { deleteSubagentSessionForCleanup } from "./subagent-session-cleanup.js";
-import { loadSubagentSessionEntry } from "./subagent-session-reconciliation.js";
+import { observeSubagentRequesterDelivery } from "./subagent-requester-delivery.js";
+import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identity.js";
+import { hasRequesterTurnYielded } from "./subagent-requester-turn-custody.js";
+import { isClaimedByLiveRequesterTurn } from "./subagent-requester-turn-liveness.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
+import { findSubagentStopMarks } from "./subagent-stop-mark.js";
 
 type RunSubagentAnnounceFlow =
   (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
 type SubagentAnnounceFlowOutcome = Awaited<ReturnType<RunSubagentAnnounceFlow>>;
 
-const shouldSuspendPendingFinalDelivery = (entry: SubagentRunRecord) =>
-  entry.expectsCompletionMessage === true &&
-  entry.endedReason === SUBAGENT_ENDED_REASON_COMPLETE &&
-  entry.execution.outcome?.status === "ok";
-
-export const finalizeResumedAnnounceGiveUp = async (
+export const resumeAncestorCleanup = (
   context: SubagentLifecycleAnnounceCleanupContext,
-  giveUpParams: {
-    runId: string;
-    entry: SubagentRunRecord;
-    reason: "expiry" | "permanent_failure";
-    cleanup?: "delete" | "keep";
-    cleanupGeneration?: number;
-    retryCount?: number;
-    completedAt?: number;
-  },
+  settledEntry: SubagentRunRecord,
 ) => {
   const params = context.options;
-  const { runId, entry, reason, cleanup, cleanupGeneration, retryCount, completedAt } =
-    giveUpParams;
-  if (shouldSuspendPendingFinalDelivery(entry)) {
-    suspendPendingFinalDelivery(context, {
-      runId,
-      entry,
-      reason,
-      error: getDeliveryLastError(entry),
-    });
-    return;
-  }
-  const deliveryError = getDeliveryLastError(entry) ?? reason;
-  clearSubagentPendingDelivery(entry);
-  const failedDelivery = ensureDeliveryState(entry);
-  failedDelivery.status = "failed";
-  failedDelivery.lastError = deliveryError;
-  if (retryCount != null) {
-    failedDelivery.attemptCount = retryCount;
-    failedDelivery.lastAttemptAt = completedAt ?? Date.now();
-  }
-  safeSetSubagentTaskDeliveryStatus(params, {
-    entry,
-    deliveryStatus: "failed",
-    deliveryError,
-  });
-  entry.wakeOnDescendantSettle = undefined;
-  const completion = ensureCompletionState(entry);
-  completion.fallbackResultText = undefined;
-  completion.fallbackCapturedAt = undefined;
-  if ((cleanup ?? entry.cleanup) === "delete" || !entry.retainAttachmentsOnKeep) {
-    await safeRemoveAttachmentsDir(entry);
-  }
-  if (
-    cleanupGeneration !== undefined &&
-    !context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)
-  ) {
-    await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
-    return;
-  }
-  const completionReason = resolveCleanupCompletionReason(entry);
-  logAnnounceGiveUp(entry, reason);
-  // Retry-limit / expiry give-up should not leave cleanup stuck behind the
-  // best-effort ended hook. Mark the run cleaned first, then fire the hook.
-  context.completeCleanupBookkeeping({
-    runId,
-    entry,
-    cleanup: cleanup ?? entry.cleanup,
-    completedAt: completedAt ?? Date.now(),
-  });
-  if (!shouldSuppressSubagentRecoverySessionEffects(entry)) {
-    await emitCompletionEndedHookIfNeeded(
-      params,
-      entry,
-      completionReason,
-      () =>
-        context.isEndedHookOwnerCurrent(runId, entry) &&
-        !shouldSuppressSubagentRecoverySessionEffects(entry),
-    );
-  }
-};
-
-export const retryDeferredCompletedAnnounces = (
-  context: SubagentLifecycleAnnounceCleanupContext,
-  excludeRunId?: string,
-) => {
-  const params = context.options;
-  const now = Date.now();
-  for (const [runId, entry] of params.runs.entries()) {
-    if (excludeRunId && runId === excludeRunId) {
-      continue;
-    }
-    if (typeof entry.execution.endedAt !== "number") {
-      continue;
-    }
-    if (entry.cleanupCompletedAt || entry.cleanupHandled) {
-      continue;
-    }
-    if (isDeliverySuspended(entry)) {
-      continue;
-    }
-    if (params.suppressAnnounceForSteerRestart(entry)) {
-      continue;
-    }
-    const endedAgo = now - (entry.execution.endedAt ?? now);
-    if (entry.expectsCompletionMessage !== true && endedAgo > ANNOUNCE_EXPIRY_MS) {
-      const cleanupGeneration = beginSubagentCleanup(context, runId);
-      if (cleanupGeneration === undefined) {
-        continue;
+  const visited = [settledEntry];
+  const wakeSiblings = (settled: SubagentRunRecord, includeSettled = false) => {
+    const requesterAgent = resolveRecordedRequester(settled);
+    function* candidates() {
+      if (includeSettled && settled.requesterSettleWake) {
+        yield settled;
       }
-      runDetachedCleanupAttempt(context, {
-        runId,
-        entry,
-        cleanupGeneration,
-        run: async () => {
-          await finalizeResumedAnnounceGiveUp(context, {
-            runId,
-            entry,
-            reason: "expiry",
-          });
-        },
-      });
+      for (const entry of getSubagentRequesterRunCandidates(
+        params.runs,
+        settled.requesterSessionKey,
+      )) {
+        if (
+          entry.runId !== settled.runId &&
+          entry.requesterSettleWake &&
+          (entry.requesterAgentId === settled.requesterAgentId ||
+            resolveRecordedRequester(entry) === requesterAgent) &&
+          (entry.requesterStorePath ?? null) === (settled.requesterStorePath ?? null)
+        ) {
+          yield entry;
+        }
+      }
+    }
+    scheduleRequesterSettleWakes(context, candidates());
+  };
+  wakeSiblings(settledEntry);
+  let requesterSessionKey = settledEntry.requesterSessionKey;
+  let requesterAgentId = settledEntry.requesterAgentId;
+  while (
+    requesterSessionKey &&
+    !visited.some((entry) =>
+      matchesSubagentChildSessionOwner(entry, requesterSessionKey, requesterAgentId),
+    )
+  ) {
+    const entry = params.getLatestRunForChildSession(
+      requesterSessionKey,
+      undefined,
+      requesterAgentId,
+    );
+    if (!entry || params.runs.get(entry.runId) !== entry) {
+      break;
+    }
+    visited.push(entry);
+    requesterSessionKey = entry.requesterSessionKey;
+    requesterAgentId = entry.requesterAgentId;
+    const { runId } = entry;
+    wakeSiblings(entry, true);
+    if (
+      typeof entry.execution.endedAt !== "number" ||
+      entry.cleanupCompletedAt ||
+      entry.cleanupHandled ||
+      context.cleanupFailureCounts.has(getSubagentRunRuntimeKey(entry)) ||
+      isDeliverySuspended(entry) ||
+      params.suppressAnnounceForSteerRestart(entry)
+    ) {
       continue;
     }
-    params.resumedRuns.delete(runId);
+    params.resumedRuns.delete(getSubagentRunRuntimeKey(entry));
     params.resumeSubagentRun(runId);
   }
 };
 
-const finalizeSubagentCleanup = async (
-  context: SubagentLifecycleAnnounceCleanupContext,
-  runId: string,
-  cleanup: "delete" | "keep",
-  announceOutcome: SubagentAnnounceFlowOutcome,
-  cleanupGeneration: number,
-  options?: {
-    skipAnnounce?: boolean;
-    skipDeliveryStatus?: boolean;
-    skipRequesterDelivery?: boolean;
-  },
-) => {
-  const params = context.options;
-  const entry = params.runs.get(runId);
-  if (!entry) {
-    return;
-  }
-  if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-    await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
-    return;
-  }
-  const skipRequesterDelivery =
-    options?.skipRequesterDelivery === true || entry.suppressCompletionDelivery === true;
-  if (entry.expectsCompletionMessage === false || skipRequesterDelivery) {
-    const intentionalNonDelivery = entry.delivery?.disposition === "intentional_non_delivery";
-    clearSubagentPendingDelivery(entry);
-    if (skipRequesterDelivery) {
-      const delivery = ensureDeliveryState(entry);
-      delivery.status = "not_required";
-      // Preserve the lifecycle owner's terminal fact after cleanup clears retry state.
-      delivery.disposition = intentionalNonDelivery ? "intentional_non_delivery" : undefined;
-      entry.suppressCompletionDelivery = undefined;
-    }
-    entry.wakeOnDescendantSettle = undefined;
-    const shouldDeleteAttachments = cleanup === "delete" || !entry.retainAttachmentsOnKeep;
-    if (shouldDeleteAttachments) {
-      await safeRemoveAttachmentsDir(entry);
-    }
-    if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-      await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
-      return;
-    }
-    context.completeCleanupBookkeeping({
-      runId,
-      entry,
-      cleanup,
-      completedAt: Date.now(),
-      skipRequesterSettleWake: skipRequesterDelivery,
-    });
-    if (!shouldSuppressSubagentRecoverySessionEffects(entry)) {
-      await emitCompletionEndedHookIfNeeded(
-        params,
-        entry,
-        resolveCleanupCompletionReason(entry),
-        () =>
-          context.isEndedHookOwnerCurrent(runId, entry) &&
-          !shouldSuppressSubagentRecoverySessionEffects(entry),
-      );
-    }
-    return;
-  }
-  if (announceOutcome === "delivered" || announceOutcome === "intentional_non_delivery") {
-    const delivery = ensureDeliveryState(entry);
-    const terminalNonDelivery =
-      announceOutcome === "intentional_non_delivery" && delivery.status === "failed";
-    const shouldCreditDelivery = announceOutcome === "delivered";
-    if (shouldCreditDelivery) {
-      const deliveredAt = delivery.deliveredAt ?? delivery.announcedAt ?? Date.now();
-      delivery.status = "delivered";
-      delivery.deliveredAt = deliveredAt;
-      delivery.announcedAt = delivery.announcedAt ?? deliveredAt;
-      if (!options?.skipAnnounce) {
-        delivery.announcedAt = deliveredAt;
-        params.persist(runId);
-      }
-      clearSubagentPendingDelivery(entry);
-      delivery.lastDropReason = undefined;
-    } else {
-      // A handoff stays pending for requester-settle; explicit suppression is
-      // terminal and must not start another turn that overrides the decision.
-      delivery.status = terminalNonDelivery ? "failed" : "pending";
-      delivery.disposition = "intentional_non_delivery";
-      delivery.payload = undefined;
-      delivery.createdAt = undefined;
-      delivery.attemptCount = undefined;
-      delivery.nextAttemptAt = undefined;
-    }
-    if (shouldCreditDelivery && !options?.skipDeliveryStatus) {
-      safeSetSubagentTaskDeliveryStatus(params, {
-        entry,
-        deliveryStatus: "delivered",
-      });
-    } else if (announceOutcome === "intentional_non_delivery" && !options?.skipDeliveryStatus) {
-      safeSetSubagentTaskDeliveryStatus(params, {
-        entry,
-        deliveryStatus: terminalNonDelivery ? "failed" : "pending",
-        deliveryError: terminalNonDelivery ? getDeliveryLastError(entry) : undefined,
-      });
-    }
-    entry.wakeOnDescendantSettle = undefined;
-    const completion = ensureCompletionState(entry);
-    completion.fallbackResultText = undefined;
-    completion.fallbackCapturedAt = undefined;
-    const completionReason = resolveCleanupCompletionReason(entry);
-    const shouldDeleteAttachments = cleanup === "delete" || !entry.retainAttachmentsOnKeep;
-    if (shouldDeleteAttachments) {
-      await safeRemoveAttachmentsDir(entry);
-    }
-    if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-      await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
-      return;
-    }
-    context.completeCleanupBookkeeping({
-      runId,
-      entry,
-      cleanup,
-      completedAt: Date.now(),
-      skipRequesterSettleWake: terminalNonDelivery,
-    });
-    // Hook loading is best-effort; durable delivery and cleanup must already
-    // be terminal before plugin code can fail or stall.
-    if (!shouldSuppressSubagentRecoverySessionEffects(entry)) {
-      await emitCompletionEndedHookIfNeeded(
-        params,
-        entry,
-        completionReason,
-        () =>
-          context.isEndedHookOwnerCurrent(runId, entry) &&
-          !shouldSuppressSubagentRecoverySessionEffects(entry),
-      );
-    }
-    return;
-  }
-
-  if (announceOutcome === "session_queued") {
-    // The correlated queue owns transport now. Settlement, not admission,
-    // decides delivered versus blocked and re-enters cleanup afterward.
-    entry.cleanupHandled = false;
-    params.resumedRuns.delete(runId);
-    params.persist(runId);
-    return;
-  }
-
-  const now = Date.now();
-  const deferredDecision = resolveDeferredCleanupDecision({
-    entry,
-    now,
-    activeDescendantRuns: Math.max(0, params.countPendingDescendantRuns(entry.childSessionKey)),
-    announceExpiryMs: ANNOUNCE_EXPIRY_MS,
-    announceCompletionHardExpiryMs: ANNOUNCE_COMPLETION_HARD_EXPIRY_MS,
-    deferDescendantDelayMs: MIN_ANNOUNCE_RETRY_DELAY_MS,
-    resolveAnnounceRetryDelayMs,
-  });
-
-  if (deferredDecision.kind === "defer-descendants") {
-    ensureDeliveryState(entry).lastAttemptAt = now;
-    entry.wakeOnDescendantSettle = true;
-    entry.cleanupHandled = false;
-    params.resumedRuns.delete(runId);
-    params.persist(runId);
-    scheduleResumeSubagentRun(context, runId, entry, deferredDecision.delayMs);
-    return;
-  }
-
-  if (deferredDecision.kind === "give-up") {
-    await finalizeResumedAnnounceGiveUp(context, {
-      runId,
-      entry,
-      reason: deferredDecision.reason,
-      cleanup,
-      cleanupGeneration,
-      retryCount: deferredDecision.retryCount,
-      completedAt: now,
-    });
-    return;
-  }
-
-  markPendingFinalDelivery({
-    entry,
-    error: "announce deferred or direct delivery failed",
-  });
-  const delivery = ensureDeliveryState(entry);
-  delivery.windowStartedAt ??= entry.execution.endedAt ?? now;
-  delivery.deadlineAt ??= delivery.windowStartedAt + ANNOUNCE_COMPLETION_HARD_EXPIRY_MS;
-  delivery.nextAttemptAt = now + (deferredDecision.resumeDelayMs ?? 0);
-  entry.cleanupHandled = false;
-  params.resumedRuns.delete(runId);
-  params.persist(runId);
-  if (deferredDecision.resumeDelayMs == null) {
-    return;
-  }
-  scheduleResumeSubagentRun(context, runId, entry, deferredDecision.resumeDelayMs);
-};
-
 export const startSubagentAnnounceCleanupFlow = (
   context: SubagentLifecycleAnnounceCleanupContext,
-  runId: string,
-  entry: SubagentRunRecord,
+  observedEntry: SubagentRunRecord,
 ): boolean => {
   const params = context.options;
+  const publishedEntry = getCurrentSubagentRunOwner(params.runs, observedEntry);
+  if (!publishedEntry || resolveSubagentChildAuthority(publishedEntry).status === "mismatch") {
+    return false;
+  }
+  let entry = publishedEntry;
+  let runId = entry.runId;
+  const runtimeKey = getSubagentRunRuntimeKey(observedEntry);
   if (entry.killReconciliation) {
-    // Restores and unrelated cleanup retries must not publish a provisional
-    // kill. The sweeper re-enters here after durable reconciliation.
     return false;
   }
   const cleanup = entry.cleanup;
   const skipRequesterDelivery = entry.suppressCompletionDelivery === true;
-  // A terminal delivery failure closes upward delivery, not live descendants.
-  // Their completion callback re-enters this same cleanup path without a timer.
   if (
-    skipRequesterDelivery &&
-    entry.wakeOnDescendantSettle === true &&
-    params.countPendingDescendantRuns(entry.childSessionKey) > 0
+    entry.completionTarget === "parent" &&
+    isClaimedByLiveRequesterTurn(entry) &&
+    !skipRequesterDelivery &&
+    entry.delivery?.status !== "delivered"
   ) {
-    entry.cleanupHandled = false;
-    params.resumedRuns.delete(runId);
-    params.persist(runId);
-    return true;
-  }
-  let suppressSessionEffects = shouldSuppressSubagentRecoverySessionEffects(entry);
-  const cleanupGeneration = beginSubagentCleanup(context, runId);
-  if (cleanupGeneration === undefined) {
     return false;
   }
-  if (typeof entry.delivery?.announcedAt === "number" || entry.delivery?.status === "delivered") {
-    runDetachedCleanupAttempt(context, {
-      runId,
+  const awaitsDescendants = () =>
+    entry.suppressCompletionDelivery === true && entry.wakeOnDescendantSettle === true;
+  const attempt = beginSubagentCleanup(context, runId);
+  if (!attempt) {
+    return false;
+  }
+  const { cleanupGeneration, stateContext } = attempt;
+  const runCleanup = (run: (releasePreparation: () => void) => Promise<void>) =>
+    runDetachedCleanupAttempt(context, entry, attempt, run);
+  const assertPersistenceCurrent = () => {
+    assertSubagentRegistryWriteSourceCurrent(stateContext);
+    const current = getCurrentSubagentRunOwner(params.runs, entry);
+    assertSubagentRegistryWriteOutcomeKnown([current?.runId ?? runId], stateContext.admission);
+  };
+  const assertCurrent = () => {
+    assertPersistenceCurrent();
+    if (!context.isCleanupGenerationCurrent(entry, cleanupGeneration)) {
+      throw new Error("Subagent cleanup generation changed before persistence.");
+    }
+    const current = getCurrentSubagentRunOwner(params.runs, entry);
+    if (current) {
+      entry = current;
+      runId = current.runId;
+    }
+  };
+  const commit = async (
+    mutate: (draft: SubagentRunRecord, current: SubagentRunRecord) => void | false,
+    onPublished?: (published: SubagentRunRecord) => void,
+  ) => {
+    entry = await commitSubagentLifecycleMutation(context, {
       entry,
-      cleanupGeneration,
-      run: async () => {
-        await finalizeSubagentCleanup(context, runId, cleanup, "delivered", cleanupGeneration, {
-          skipAnnounce: true,
-        });
-      },
+      stateContext,
+      mutate,
+      assertCurrent,
+      onPublished,
+    });
+  };
+  const alreadyDelivered = () =>
+    typeof entry.delivery?.announcedAt === "number" ||
+    entry.delivery?.status === "delivered" ||
+    hasConsumedRequesterInput(entry);
+  const finalizeDelivered = (options?: { skipRequesterDelivery: boolean }) =>
+    finalizeSubagentCleanup(context, entry, cleanup, "delivered", cleanupGeneration, stateContext, {
+      skipAnnounce: true,
+      ...options,
+    });
+  const childSessionCleanup = createSubagentChildSessionCleanup(
+    context,
+    entry,
+    cleanupGeneration,
+    stateContext,
+  );
+  const { childSessionEffectsAllowed, prepareChildSessionEffects, cleanupChildSession } =
+    childSessionCleanup;
+  if (!awaitsDescendants() && alreadyDelivered()) {
+    runCleanup(async () => {
+      if (!isSubagentDeliveryClosed(entry) && !(await cleanupChildSession())) {
+        return;
+      }
+      await finalizeDelivered();
     });
     return true;
   }
-  const cleanupSessionEntry = suppressSessionEffects
-    ? undefined
-    : loadSubagentSessionEntry({ childSessionKey: entry.childSessionKey });
-  const cleanupSessionIdentity =
-    cleanupSessionEntry?.sessionId && cleanupSessionEntry.lifecycleRevision
-      ? {
-          sessionId: cleanupSessionEntry.sessionId,
-          lifecycleRevision: cleanupSessionEntry.lifecycleRevision,
-        }
-      : undefined;
-  const suppressChildSessionEffects = () => {
-    suppressSessionEffects = true;
-    if (entry.execution.suppressSessionEffects !== true) {
-      const previousExecution = entry.execution;
-      entry.execution = {
-        ...entry.execution,
-        suppressSessionEffects: true,
-      };
-      try {
-        params.persistOrThrow(runId);
-      } catch (error) {
-        entry.execution = previousExecution;
-        suppressSessionEffects = false;
-        throw error;
+  const finishWithoutDelivery = async () => {
+    await Promise.resolve();
+    assertPersistenceCurrent();
+    if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
+      await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
+      return;
+    }
+    if (
+      awaitsDescendants() &&
+      (await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent)) > 0
+    ) {
+      assertCurrent();
+      await commit(
+        (draft) => {
+          draft.cleanupHandled = false;
+        },
+        () => params.resumedRuns.delete(runtimeKey),
+      );
+      if ((await params.countPendingDescendantRuns(entry.childSessionKey, assertCurrent)) === 0) {
+        assertCurrent();
+        params.resumeSubagentRun(runId);
       }
+      return;
     }
-  };
-  const childSessionEffectsAllowed = () => {
-    if (!suppressSessionEffects && shouldSuppressSubagentRecoverySessionEffects(entry)) {
-      suppressChildSessionEffects();
+    if (awaitsDescendants() && alreadyDelivered()) {
+      if (!isSubagentDeliveryClosed(entry) && !(await cleanupChildSession())) {
+        return;
+      }
+      await finalizeDelivered();
+      return;
     }
-    return (
-      !suppressSessionEffects && context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)
-    );
+    if (!isSubagentDeliveryClosed(entry) && !(await cleanupChildSession())) {
+      return;
+    }
+    assertPersistenceCurrent();
+    if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
+      await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
+      return;
+    }
+    await finalizeDelivered({
+      skipRequesterDelivery: entry.suppressCompletionDelivery === true,
+    });
   };
   if (entry.expectsCompletionMessage === false || skipRequesterDelivery) {
-    runDetachedCleanupAttempt(context, {
-      runId,
-      entry,
-      cleanupGeneration,
-      run: async () => {
-        // This driver is detached. Yield once so synchronous successor
-        // registration can invalidate it before sessions.delete is submitted.
-        await Promise.resolve();
-        if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-          await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
-          return;
-        }
-        if (cleanup === "delete" && childSessionEffectsAllowed()) {
-          if (!cleanupSessionIdentity) {
-            // Without both lifecycle identities, key-only deletion could remove
-            // a successor that reused this child session after cleanup yielded.
-            suppressChildSessionEffects();
-          } else {
-            // This durable boundary prevents a late yield from reviving a run
-            // after deletion may already have reached the gateway.
-            entry.deleteCleanupDispatchedAt ??= Date.now();
-            params.persist(runId);
-            const sessionCleanup = await deleteSubagentSessionForCleanup({
-              callGateway: params.callGateway,
-              childSessionKey: entry.childSessionKey,
-              spawnMode: entry.spawnMode,
-              expectedSessionId: cleanupSessionIdentity.sessionId,
-              expectedLifecycleRevision: cleanupSessionIdentity.lifecycleRevision,
-              onError: (error) =>
-                params.warn("sessions.delete failed during subagent cleanup", {
-                  error: buildSafeLifecycleErrorMeta(error),
-                  runId: maskLifecycleIdentifier(runId, "run"),
-                  childSessionKey: maskLifecycleIdentifier(entry.childSessionKey, "session"),
-                }),
-            });
-            if (sessionCleanup === "failed") {
-              throw new Error("subagent session cleanup did not complete");
-            }
-            if (sessionCleanup === "changed") {
-              suppressChildSessionEffects();
-            }
-          }
-        }
-        if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-          await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
-          return;
-        }
-        await finalizeSubagentCleanup(context, runId, cleanup, "delivered", cleanupGeneration, {
-          skipAnnounce: true,
-          skipDeliveryStatus: true,
-          skipRequesterDelivery,
-        });
-      },
-    });
+    runCleanup(finishWithoutDelivery);
     return true;
   }
-  const pendingPayload = loadPendingFinalDeliveryPayload(entry);
+  const { requesterDisplayKey: _requesterDisplayKey, ...pendingPayload } =
+    loadPendingFinalDeliveryPayload(entry);
   const requesterOrigin = normalizeDeliveryContext(pendingPayload.requesterOrigin);
+  const requesterSettleGeneration = entry.requesterSettleWake?.rearmGeneration;
+  const requesterOwnsCompletion = () => {
+    assertCurrent();
+    return hasRequesterTurnYielded(entry) || hasRequesterCompletionCohort(entry);
+  };
+  const requesterTookCompletion = (current: SubagentRunRecord) =>
+    hasRequesterTurnYielded(current) ||
+    (current.completionTarget === "parent" &&
+      current.requesterSettleWake?.requesterYieldBatch === true) ||
+    current.requesterSettleWake?.rearmGeneration !== requesterSettleGeneration;
   let latestDeliveryError = getDeliveryLastError(entry);
-  let committedDelivery: SubagentRunRecord["delivery"];
+  let committedDeliveryOwner: SubagentRunRecord | undefined;
+  let waitForRequesterDelivery: (() => Promise<void> | undefined) | undefined;
+  let childCleanupPending = false;
+  let childCleanupFailure: { error: unknown } | undefined;
   const finalizeAnnounceCleanup = async (announceOutcome: SubagentAnnounceFlowOutcome) => {
-    if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-      await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
+    assertPersistenceCurrent();
+    if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
+      await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
       return;
     }
-    const hasDeliveryMirror =
-      announceOutcome !== "delivered" &&
-      entry.delivery?.status !== "delivered" &&
-      (await hasPriorRequesterDeliveryMirror(params, entry));
-    if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-      await retireSupersededCleanupIfNeeded(context, runId, entry, cleanupGeneration);
+    assertCurrent();
+    const mirrorResultText = entry.completion?.resultText;
+    const mirrorStartedAt = entry.execution.startedAt;
+    const deliveryMirrorAt =
+      announceOutcome !== "delivered" && entry.delivery?.status !== "delivered"
+        ? await hasPriorRequesterDeliveryMirror(params, entry)
+        : undefined;
+    assertPersistenceCurrent();
+    if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
+      await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
       return;
     }
-    // Requester-settle can commit delivery while the mirror lookup is pending.
-    const shouldCreditPriorDelivery = entry.delivery?.status === "delivered" || hasDeliveryMirror;
-    if (shouldCreditPriorDelivery) {
+    assertCurrent();
+    let shouldCreditPriorDelivery = entry.delivery?.status === "delivered";
+    if (deliveryMirrorAt !== undefined) {
+      await commit((draft) => {
+        shouldCreditPriorDelivery = draft.delivery?.status === "delivered";
+        if (
+          draft.completion?.resultText !== mirrorResultText ||
+          draft.execution.startedAt !== mirrorStartedAt
+        ) {
+          return false;
+        }
+        ensureDeliveryState(draft).deliveredAt ??= deliveryMirrorAt;
+        shouldCreditPriorDelivery = true;
+        return undefined;
+      });
+    }
+    const handedOff = requesterTookCompletion(entry);
+    if (shouldCreditPriorDelivery || handedOff) {
       latestDeliveryError = undefined;
     }
     if (announceOutcome !== "delivered" && latestDeliveryError) {
-      ensureDeliveryState(entry).lastError = latestDeliveryError;
+      await commit((draft) => {
+        if (draft.delivery?.status !== "delivered" && !requesterTookCompletion(draft)) {
+          ensureDeliveryState(draft).lastError = latestDeliveryError;
+        }
+      });
     }
     await finalizeSubagentCleanup(
       context,
-      runId,
+      entry,
       cleanup,
-      shouldCreditPriorDelivery ? "delivered" : announceOutcome,
+      resolveAnnounceCleanupOutcome(announceOutcome, {
+        delivered: shouldCreditPriorDelivery,
+        handedOff,
+      }),
       cleanupGeneration,
+      stateContext,
     );
   };
 
+  const announcementSessionEffectsAllowed = () =>
+    childSessionEffectsAllowed() &&
+    !isSubagentDeliveryClosed(getCurrentSubagentRunOwner(params.runs, entry));
+  const prepareAnnouncementSessionEffects = async () =>
+    announcementSessionEffectsAllowed() &&
+    (await prepareChildSessionEffects()) &&
+    announcementSessionEffectsAllowed();
+
   const announceParams: Parameters<RunSubagentAnnounceFlow>[0] = {
-    childSessionKey: pendingPayload.childSessionKey,
-    childRunId: pendingPayload.childRunId,
-    requesterSessionKey: pendingPayload.requesterSessionKey,
+    ...pendingPayload,
+    runTimeoutSeconds: entry.runTimeoutSeconds,
     requesterAgentId: resolveSubagentRequesterAgentId(params.getRuntimeConfig(), entry),
     requesterOrigin,
-    requesterDisplayKey: pendingPayload.requesterDisplayKey,
-    task: pendingPayload.task,
     timeoutMs: params.subagentAnnounceTimeoutMs,
-    cleanup: suppressSessionEffects ? "keep" : cleanup,
+    cleanup: childSessionCleanup.suppressSessionEffects ? "keep" : cleanup,
     roundOneReply: entry.completion?.resultText ?? undefined,
-    terminalReply: pendingPayload.terminalReply,
     fallbackReply: entry.completion?.fallbackResultText ?? undefined,
-    waitForCompletion: false,
-    startedAt: pendingPayload.startedAt,
-    endedAt: pendingPayload.endedAt,
-    label: pendingPayload.label,
-    outcome: pendingPayload.outcome,
-    spawnMode: pendingPayload.spawnMode,
-    expectsCompletionMessage: pendingPayload.expectsCompletionMessage,
+    endedReason: entry.endedReason,
     wakeOnDescendantSettle: pendingPayload.wakeOnDescendantSettle === true,
-    suppressChildSessionEffects: suppressSessionEffects,
-    isChildSessionEffectsAllowed: childSessionEffectsAllowed,
-    isCompletionDeliveryAllowed: () =>
-      entry.suppressCompletionDelivery !== true &&
-      (entry.delivery?.status !== "delivered" || entry.delivery === committedDelivery) &&
-      context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration),
-    isCompletionOwnedByRequesterYield: () =>
-      entry.requesterTurnYielded === true ||
-      entry.requesterSettleWake?.requesterYieldBatch === true,
-    onBeforeDeleteChildSession:
+    suppressChildSessionEffects: childSessionCleanup.suppressSessionEffects,
+    isChildSessionEffectsAllowed: announcementSessionEffectsAllowed,
+    prepareChildSessionEffects: prepareAnnouncementSessionEffects,
+    isCompletionDeliveryAllowed: () => {
+      assertPersistenceCurrent();
+      return (
+        isSubagentCompletionDeliveryAllowed(
+          context,
+          entry,
+          cleanupGeneration,
+          committedDeliveryOwner,
+        ) && subagentRuns.runWithCompletionAuthority(entry, () => true)
+      );
+    },
+    isCompletionOwnedByRequesterYield: requesterOwnsCompletion,
+    deleteChildSession:
       cleanup === "delete"
-        ? () => {
-            if (!childSessionEffectsAllowed()) {
-              return false;
-            }
-            const previousDelivery = entry.delivery
-              ? { ...entry.delivery, payload: entry.delivery.payload }
-              : undefined;
-            const previousDeleteCleanupDispatchedAt = entry.deleteCleanupDispatchedAt;
+        ? async () => {
             try {
-              if (
-                entry.completion?.required === true &&
-                entry.delivery?.status !== "delivered" &&
-                entry.delivery?.status !== "failed" &&
-                entry.delivery?.status !== "discarded" &&
-                entry.delivery?.status !== "not_required"
-              ) {
-                const delivery = ensureDeliveryState(entry);
-                delivery.createdAt ??= Date.now();
-                delivery.payload = loadPendingFinalDeliveryPayload(entry);
-              }
-              // Announce owns delete submission; fence late yields at the
-              // exact handoff instead of when cleanup merely starts.
-              entry.deleteCleanupDispatchedAt ??= Date.now();
-              params.persistOrThrow(runId);
-              return true;
+              childCleanupPending = !(await cleanupChildSession());
             } catch (error) {
-              entry.delivery = previousDelivery;
-              entry.deleteCleanupDispatchedAt = previousDeleteCleanupDispatchedAt;
+              childCleanupFailure = { error };
               throw error;
             }
           }
         : undefined,
-    onDeliveryResult: (delivery) => {
-      const previousDropReason = entry.delivery?.lastDropReason;
-      if (!context.isCleanupAttemptCurrent(runId, entry, cleanupGeneration)) {
-        retireSupersededCleanupInBackground(context, runId, entry, cleanupGeneration);
-        return;
-      }
-      // A stale announce cannot replace a delivery already committed by requester-settle.
-      if (entry.delivery?.status === "delivered") {
-        return;
-      }
-      recordAnnounceDeliveryResult(entry, delivery, params.runs);
-      if (delivery.delivered) {
-        const deliveryState = ensureDeliveryState(entry);
-        // Later chunks retain this receipt owner; requester settlement replaces it.
-        committedDelivery = deliveryState;
-        deliveryState.status = "delivered";
-        deliveryState.announcedAt = deliveryState.deliveredAt ?? Date.now();
-        clearSubagentPendingDelivery(entry);
-        // Identified platform delivery precedes best-effort transcript
-        // mirroring; task ownership must become durable at that same edge.
-        params.persist(runId);
-        safeSetSubagentTaskDeliveryStatus(params, {
-          entry,
-          deliveryStatus: "delivered",
+    onDeliveryResult: async (observedDelivery) => {
+      await waitForRequesterDelivery?.();
+      assertPersistenceCurrent();
+      if (!context.isCleanupAttemptCurrent(entry, cleanupGeneration)) {
+        const retiredEntry = entry;
+        const retiredRunId = runId;
+        void runWithSubagentCleanupWorkAdmission(async () => {
+          assertSubagentRegistryWriteSourceCurrent(stateContext);
+          await retireSupersededCleanupIfNeeded(context, retiredEntry, cleanupGeneration);
+        }).catch((error: unknown) => {
+          defaultRuntime.log(
+            `[warn] subagent superseded cleanup retirement failed (${retiredRunId}): ${String(error)}`,
+          );
         });
-        latestDeliveryError = undefined;
         return;
       }
-      const deliveryState = ensureDeliveryState(entry);
-      if (delivery.reason === "delivery_suppressed") {
-        deliveryState.status = "failed";
+      assertCurrent();
+      if (observedDelivery.requesterReview) {
+        await params.adoptDescendantReview(entry, observedDelivery.requesterReview, assertCurrent);
+        assertCurrent();
       }
-      latestDeliveryError = formatAnnounceDeliveryError(delivery);
+      const delivery = resolveRequesterDeliveryOutcome([entry], observedDelivery);
       if (
-        deliveryState.lastError !== latestDeliveryError ||
-        deliveryState.lastDropReason !== previousDropReason
+        !acceptsAnnounceDeliveryResult(delivery, {
+          delivered: entry.delivery?.status === "delivered",
+          handedOff: requesterTookCompletion(entry),
+        })
       ) {
-        deliveryState.lastError = latestDeliveryError;
-        params.persist(runId);
+        return;
       }
+      await commit(
+        (draft, previous) => {
+          if (
+            !acceptsAnnounceDeliveryResult(delivery, {
+              delivered: draft.delivery?.status === "delivered",
+              handedOff: requesterTookCompletion(draft),
+            })
+          ) {
+            return false;
+          }
+          recordAnnounceDeliveryResult(draft, delivery, params.runs);
+          const deliveryState = ensureDeliveryState(draft);
+          latestDeliveryError =
+            delivery.delivered || delivery.reason === "completion_handoff_pending"
+              ? undefined
+              : formatAnnounceDeliveryError(delivery);
+          if (delivery.delivered) {
+            deliveryState.status = "delivered";
+            deliveryState.announcedAt = deliveryState.deliveredAt ?? Date.now();
+            clearSubagentPendingDelivery(draft);
+          } else {
+            deliveryState.lastError = latestDeliveryError;
+          }
+          if (
+            !delivery.delivered &&
+            previous.delivery?.lastError === latestDeliveryError &&
+            previous.delivery?.lastDropReason === deliveryState.lastDropReason &&
+            previous.delivery?.disposition === deliveryState.disposition &&
+            previous.delivery?.enqueuedAt === deliveryState.enqueuedAt &&
+            previous.delivery?.status === deliveryState.status
+          ) {
+            return false;
+          }
+          return undefined;
+        },
+        delivery.delivered
+          ? (published) => {
+              committedDeliveryOwner = published;
+            }
+          : undefined,
+      );
     },
-    // Idle completion has no ambient request scope. Missing entry ownership
-    // fails closed instead of widening authority to another live Gateway.
     resolveGatewayContext: getGatewayContextResolver(entry),
   };
-  runDetachedCleanupAttempt(context, {
-    runId,
-    entry,
-    cleanupGeneration,
-    run: async () => {
-      let announceOutcome: SubagentAnnounceFlowOutcome = "retryable";
-      const deadline = new AbortController();
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deliveryDropped = () => {
+    assertCurrent();
+    return entry.suppressCompletionDelivery === true;
+  };
+  runCleanup(async (releasePreparation) => {
+    if (deliveryDropped()) {
+      await finishWithoutDelivery();
+      return;
+    }
+    let announceOutcome: SubagentAnnounceFlowOutcome = "undelivered";
+    const deadline = new AbortController();
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let controllerInput: Awaited<ReturnType<typeof reserveSubagentCompletionControllerSource>>;
+    const expireDelivery = () => {
       const now = Date.now();
-      const expiryMs =
-        entry.expectsCompletionMessage === true
-          ? ANNOUNCE_COMPLETION_HARD_EXPIRY_MS
-          : ANNOUNCE_EXPIRY_MS;
-      const remainingMs = resolveAnnounceDeliveryDeadline(entry, now, expiryMs) - now;
-      const abortDelivery = () => deadline.abort(new Error("subagent announce delivery expired"));
-      // Accepted handoffs can wait behind a busy parent without spending their
-      // execution timeout, but the lifecycle's delivery window still bounds that wait.
-      if (remainingMs <= 0) {
-        abortDelivery();
-      } else {
-        deadlineTimer = setTimeout(abortDelivery, remainingMs);
-        deadlineTimer.unref?.();
+      const remainingMs = resolveAnnounceDeliveryDeadline(entry, now) - now;
+      if (remainingMs > 0) {
+        deadlineTimer = setTimeout(expireDelivery, remainingMs);
+        deadlineTimer.unref();
+        return;
       }
-      try {
-        announceOutcome = await params.runSubagentAnnounceFlow({
-          ...announceParams,
+      const reason = Object.assign(new Error("subagent announce delivery expired"), {
+        abortCause: "announce-expired",
+      });
+      materializeErrorStack(reason);
+      deadline.abort(reason);
+    };
+    expireDelivery();
+    try {
+      if (entry.expectsCompletionMessage === true && !requesterOwnsCompletion()) {
+        controllerInput = await reserveSubagentCompletionControllerSource(entry, undefined, {
           signal: deadline.signal,
+          pendingHolds: () => findSubagentStopMarks(entry).map((mark) => mark.lifted),
+          isOwed: () =>
+            getCurrentSubagentRunOwner(params.runs, entry)?.suppressCompletionDelivery !== true,
         });
-      } catch (error) {
-        defaultRuntime.log(
-          `[warn] Subagent announce flow failed during cleanup for run ${runId}: ${String(error)}`,
-        );
-      } finally {
-        clearTimeout(deadlineTimer);
+        if (!deliveryDropped()) {
+          if (!controllerInput) {
+            throw new Error("Subagent completion requester is unavailable");
+          }
+          waitForRequesterDelivery = observeSubagentRequesterDelivery(controllerInput, (fact) =>
+            commit((draft) => recordRequesterDelivery(draft, fact)),
+          );
+          const blockingRunId = controllerInput.mailbox.claim?.inputs.find(
+            (source) => source !== controllerInput,
+          )?.protocolRunId;
+          await commit((draft) => recordRequesterHandoff(draft, blockingRunId));
+        }
       }
-      await finalizeAnnounceCleanup(announceOutcome);
-    },
+      if (!deliveryDropped()) {
+        announceOutcome = await subagentRuns.runWithCompletionAuthority(entry, (authority) => {
+          const deliver = () =>
+            params.runSubagentAnnounceFlow({
+              ...announceParams,
+              controllerInput,
+              childAgentId: entry.childAgentId,
+              childSessionIdentity: entry.childSessionIdentity,
+              signal: deadline.signal,
+              onAccepted: releasePreparation,
+              onExecutionStarted: () => {
+                releasePreparation();
+                clearTimeout(deadlineTimer);
+              },
+            });
+          return authority?.requesterOrigin || authority?.runtimePolicySessionKey
+            ? authority.runWithRequester(deliver)
+            : deliver();
+        });
+      }
+    } catch (error) {
+      if (childCleanupFailure?.error === error || hasSqliteWorkerOutcomeUnknown(error)) {
+        throw error;
+      }
+      defaultRuntime.log(
+        `[warn] Subagent announce flow failed during cleanup for run ${runId}: ${String(error)}`,
+      );
+    } finally {
+      clearTimeout(deadlineTimer);
+      if (controllerInput && !controllerInput.custody.rpcAdopted) {
+        retireSessionControllerInput(controllerInput);
+        settleRetiredSubagentControllerInput(controllerInput);
+      }
+    }
+    if (childCleanupPending) {
+      return;
+    }
+    assertPersistenceCurrent();
+    await finalizeAnnounceCleanup(announceOutcome);
   });
   return true;
 };

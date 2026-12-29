@@ -7,24 +7,22 @@ const { guardedJsonApiRequestMock } = vi.hoisted(() => ({
   guardedJsonApiRequestMock: vi.fn(),
 }));
 
-vi.mock("./shared/guarded-json-api.js", () => ({
+vi.mock("./shared/guarded-json-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./shared/guarded-json-api.js")>()),
   guardedJsonApiRequest: guardedJsonApiRequestMock,
 }));
 
-import { MediaStreamHandler } from "../media-stream.js";
+import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import type { MediaStreamHandler } from "../media-stream.js";
+import { createHandler } from "../media-stream.test-support.js";
 import { createTelephonyTtsProvider, type TelephonyTtsRuntime } from "../telephony-tts.js";
-import { connectWs, startUpgradeWsServer, withTimeout } from "../websocket-test-support.js";
-import { WebSocket } from "../websocket.js";
+import { connectWs, startUpgradeWsServer } from "../websocket-test-support.js";
 import { TwilioProvider } from "./twilio.js";
 
 beforeEach(() => {
   vi.useRealTimers();
   guardedJsonApiRequestMock.mockReset();
 });
-
-function createStreamSendResult(sent = true): ReturnType<MediaStreamHandler["sendAudio"]> {
-  return { sent, bufferedBeforeBytes: 0, bufferedAfterBytes: 0 };
-}
 
 function createProvider(): TwilioProvider {
   return new TwilioProvider(
@@ -45,7 +43,7 @@ async function withStreamingProvider(
     beforeSend: ReturnType<typeof vi.fn<(frame: StreamFrame) => void>>;
     synthesize: ReturnType<typeof vi.fn<TelephonyTtsRuntime["textToSpeechTelephony"]>>;
     result: Awaited<ReturnType<TelephonyTtsRuntime["textToSpeechTelephony"]>>;
-    play: (text: string) => Promise<void>;
+    play: (text: string) => ReturnType<TwilioProvider["playTts"]>;
     marks: () => Array<Extract<StreamFrame, { event: "mark" }>>;
     speech: () => Buffer[];
     acknowledge: (index: number) => void;
@@ -54,7 +52,7 @@ async function withStreamingProvider(
   const provider = createProvider();
   const connected = createDeferred<void>();
   const messages: StreamFrame[] = [];
-  const playbacks: Promise<void>[] = [];
+  const playbacks: ReturnType<TwilioProvider["playTts"]>[] = [];
   const beforeSend = vi.fn<(frame: StreamFrame) => void>();
   const result = {
     success: true,
@@ -75,7 +73,7 @@ async function withStreamingProvider(
       },
     }),
   );
-  const handler = new MediaStreamHandler({
+  const handler = createHandler({
     transcriptionProvider: {
       id: "fixture",
       label: "Fixture",
@@ -111,11 +109,11 @@ async function withStreamingProvider(
     client.send(
       JSON.stringify({ event: "start", streamSid: "MZ-stream", start: { callSid: "CA-stream" } }),
     );
-    await withTimeout(connected.promise);
+    await connected.promise;
     const discovery = vi.spyOn(WebSocket.prototype, "send");
     let serverSocket: WebSocket;
     try {
-      expect(handler.sendMark("MZ-stream", "fixture-ready").sent).toBe(true);
+      expect(handler.sendMark("MZ-stream", "fixture-ready")).toBe(true);
       const receiver = discovery.mock.contexts[0];
       if (!(receiver instanceof WebSocket)) {
         throw new Error("Expected the stream's WebSocket receiver");
@@ -190,7 +188,7 @@ describe("TwilioProvider", () => {
       const provider = createProvider();
       provider.registerCallStream("CA-timeout", "MZ-timeout");
 
-      const sendAudio = vi.fn<MediaStreamHandler["sendAudio"]>(() => createStreamSendResult());
+      const sendAudio = vi.fn<MediaStreamHandler["sendAudio"]>(() => true);
       const sendMarkAndWait = vi.fn();
       const mediaStreamHandler = {
         queueTts: async (
@@ -226,6 +224,62 @@ describe("TwilioProvider", () => {
     }
   });
 
+  it.each([
+    { providerTimeoutMs: 1000, callTimeoutMs: 4000, synthesisMs: 1500, succeeds: true },
+    { providerTimeoutMs: 4000, callTimeoutMs: 1000, synthesisMs: 500, succeeds: true },
+    { providerTimeoutMs: 1000, callTimeoutMs: undefined, synthesisMs: 1500, succeeds: false },
+    { providerTimeoutMs: 8000, callTimeoutMs: 4000, synthesisMs: 6000, succeeds: true },
+  ])(
+    "uses the call's synthesis deadline (%j)",
+    async ({ providerTimeoutMs, callTimeoutMs, synthesisMs, succeeds }) => {
+      vi.useFakeTimers();
+      try {
+        const provider = createProvider();
+        provider.registerCallStream("CA-route", "MZ-route");
+        provider.setMediaStreamHandler({
+          queueTts: async (_streamSid: string, playFn: (signal: AbortSignal) => Promise<void>) =>
+            await playFn(new AbortController().signal),
+          sendAudio: () => true,
+          sendMarkAndWait: async () => {},
+          clearAudio: vi.fn(),
+        } as never);
+        const synthesizeForTelephony = vi.fn(
+          async () =>
+            await new Promise<Buffer>((resolve) => {
+              setTimeout(() => resolve(Buffer.alloc(160, 0x80)), synthesisMs);
+            }),
+        );
+        provider.setTTSProvider({ synthesisTimeoutMs: providerTimeoutMs, synthesizeForTelephony });
+        const tts = {
+          provider: "openai",
+          timeoutMs: callTimeoutMs,
+          providers: { openai: { voice: "alloy" } },
+        };
+        const playback = provider.playTts({
+          callId: "call-route",
+          providerCallId: "CA-route",
+          text: "Routed line",
+          tts,
+        });
+        const failures: unknown[] = [];
+        const settled = playback.catch((error: unknown) => {
+          failures.push(error);
+        });
+        await vi.advanceTimersByTimeAsync(synthesisMs + 100);
+        await settled;
+        expect(failures).toHaveLength(succeeds ? 0 : 1);
+        if (!succeeds) {
+          expect(failures[0]).toMatchObject({
+            message: `Telephony TTS synthesis timed out after ${Math.max(callTimeoutMs ?? providerTimeoutMs, providerTimeoutMs)}ms`,
+          });
+        }
+        expect(synthesizeForTelephony).toHaveBeenCalledWith("Routed line", tts);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("stops and clears real stream playback on the first failed audio chunk", async () => {
     await withStreamingProvider(async (f) => {
       f.synthesize.mockResolvedValueOnce({
@@ -249,7 +303,7 @@ describe("TwilioProvider", () => {
         order.push("error");
         throw error;
       });
-      await expect(withTimeout(playback)).rejects.toThrow("audio chunk 2 not delivered");
+      await expect(playback).rejects.toThrow("audio chunk 2 not delivered");
       await vi.waitFor(() => {
         expect(f.messages.some((frame) => frame.event === "clear")).toBe(true);
       });
@@ -263,9 +317,7 @@ describe("TwilioProvider", () => {
   it("fails stream playback when telephony synthesis returns empty audio", async () => {
     await withStreamingProvider(async (f) => {
       f.synthesize.mockResolvedValueOnce({ ...f.result, audioBuffer: Buffer.alloc(0) });
-      await expect(withTimeout(f.play("Empty audio"))).rejects.toThrow(
-        "Telephony TTS produced no audio",
-      );
+      await expect(f.play("Empty audio")).rejects.toThrow("Telephony TTS produced no audio");
       expect(f.beforeSend).toHaveBeenCalled();
       expect(f.beforeSend.mock.calls.some(([frame]) => frame.event === "mark")).toBe(false);
     });
@@ -280,11 +332,10 @@ describe("TwilioProvider", () => {
       const sendMarkAndWait = vi.fn(async () => {});
       const controller = new AbortController();
       const sendAudio = vi.fn<MediaStreamHandler["sendAudio"]>(() => {
-        // The first send is the synthesis keepalive; the second is the first real audio chunk.
         if (sendAudio.mock.calls.length === 2) {
           controller.abort();
         }
-        return createStreamSendResult();
+        return true;
       });
 
       const mediaStreamHandler = {
@@ -314,7 +365,7 @@ describe("TwilioProvider", () => {
           voice: "default",
           locale: "en-US",
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ interrupted: true });
 
       expect(Date.now()).toBe(startedAt);
       expect(sendAudio).toHaveBeenCalledTimes(2);
@@ -352,7 +403,7 @@ describe("TwilioProvider", () => {
         expect(completed).toBe(false);
         expect(f.synthesize).toHaveBeenCalledTimes(1);
         f.acknowledge(0);
-        await withTimeout(first);
+        await first;
         expect(completed).toBe(true);
         await vi.waitFor(() => expect(f.marks()).toHaveLength(2));
         expect(f.marks()[1]?.mark.name).not.toBe(f.marks()[0]?.mark.name);
@@ -361,7 +412,7 @@ describe("TwilioProvider", () => {
           "second",
         ]);
         f.acknowledge(1);
-        await withTimeout(second);
+        await second;
         expect(Buffer.concat(f.speech())).toEqual(Buffer.alloc(640, 0xce));
       } finally {
         synthesis.resolve();
@@ -374,30 +425,33 @@ describe("TwilioProvider", () => {
   it.each([false, true])(
     "preserves synthesis outcome after a failed keepalive (rejects=%s)",
     async (rejects) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       await withStreamingProvider(async (f) => {
         f.beforeSend.mockImplementationOnce(() => {
           throw new Error("keepalive socket failure");
         });
-        const synthesisError = new Error("synthesis failure");
+        const synthesisError = new Error("z22-private-speech-failure");
         if (rejects) {
           f.synthesize.mockRejectedValueOnce(synthesisError);
         }
         const playback = f.play("keepalive");
         if (rejects) {
-          await expect(withTimeout(playback)).rejects.toBe(synthesisError);
+          await expect(playback).rejects.toBe(synthesisError);
           expect(f.marks()).toEqual([]);
+          expect(warn).toHaveBeenCalledWith("[voice-call] Telephony TTS failed callId=call-stream");
+          expect(warn.mock.calls.flat().join(" ")).not.toContain(synthesisError.message);
         } else {
           await vi.waitFor(() => expect(f.marks()).toHaveLength(1));
           expect(Buffer.concat(f.speech())).toEqual(Buffer.alloc(320, 0xce));
           f.acknowledge(0);
-          await withTimeout(playback);
+          await playback;
         }
         expect(f.beforeSend.mock.calls[0]?.[0]).toEqual({
           event: "media",
           streamSid: "MZ-stream",
           media: { payload: Buffer.alloc(160, 0xff).toString("base64") },
         });
-      });
+      }).finally(() => warn.mockRestore());
     },
   );
 
@@ -413,7 +467,10 @@ describe("TwilioProvider", () => {
       try {
         await vi.waitFor(() => expect(f.synthesize).toHaveBeenCalledTimes(1));
         f.provider.clearTtsQueue("CA-stream", "barge-in");
-        await withTimeout(Promise.all([cancelled, queued]));
+        expect(await Promise.all([cancelled, queued])).toEqual([
+          { interrupted: true },
+          { interrupted: true },
+        ]);
         expect(f.speech()).toEqual([]);
         expect(f.marks()).toEqual([]);
         const next = f.play("play next");
@@ -425,7 +482,7 @@ describe("TwilioProvider", () => {
         ]);
         expect(f.speech()).toEqual([Buffer.alloc(160, 0xce), Buffer.alloc(160, 0xce)]);
         f.acknowledge(0);
-        await withTimeout(next);
+        await next;
       } finally {
         lateSynthesis.resolve();
         f.provider.clearTtsQueue("CA-stream", "test cleanup");

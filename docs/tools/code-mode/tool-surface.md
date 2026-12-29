@@ -1,6 +1,7 @@
 ---
 summary: "The model-visible exec and wait contracts, the hidden tool catalog, and name collisions"
 title: "Code Mode tool surface"
+doc-schema-version: 1
 read_when:
   - You are reviewing the compact tool contract the model sees
   - You need the exec or wait input and result shapes
@@ -9,67 +10,34 @@ read_when:
 
 ## Model-visible tools
 
-When code mode is active, the model sees `exec`, `wait`, and any required
-direct-only tool. Every other enabled tool is hidden from the model-facing
-tool list and registered in the code-mode catalog.
-
-Use `exec` for tool orchestration, data joining, loops, parallel nested calls,
-and structured transforms. Use `wait` only when `exec` returns a resumable
-`waiting` result.
+When Code Mode is active, the model sees `exec`, `wait`, the enabled `message` tool, and tools whose
+results cannot pass through JSON. All other enabled tools are in the catalog, and only programs can call
+them.
 
 ## `exec`
 
-`exec` starts a code-mode cell and returns one result. Input code is model
-generated and must be treated as hostile.
+`exec` runs one JavaScript program, called a cell. Variables do not carry over between cells. To keep
+small values, use the [session store](/tools/code-mode/guest-api#session-store).
 
 Input:
 
 ```typescript
 type CodeModeExecInput = {
-  code?: string;
-  command?: string;
-  language?: "javascript" | "typescript";
-  restartSafe?: boolean;
-  typecheck?: boolean;
+  title?: string;
+  code: string;
+  awaitResults?: boolean;
 };
 ```
 
-Rules:
+- `code` (required): plain JavaScript. TypeScript syntax, `import`, `require`, and dynamic import are
+  rejected.
+- `title`: a short purpose, at most 120 characters, shown in the Control UI.
+- `awaitResults`: see [Required results](#required-results).
+- `command`: alias for `code`, for hooks. If both are set, they must match.
+- The retired `language` and `typecheck` fields are rejected with `invalid_input`.
 
-- One of `code` or `command` must be non-empty.
-- `code` is the documented model-facing field.
-- `command` is accepted as an exec-compatible alias for hook policies and
-  trusted rewrites (the normal OpenClaw shell exec tool also uses a `command`
-  field). Blank caller aliases are treated as absent; a hook or trusted policy
-  that invalidates one populated alias (blank or non-string) invalidates both so
-  execution fails closed. When both aliases are non-empty, their values must match.
-- `language` defaults to `"javascript"`; the schema exposes it as a flat
-  string enum (`"javascript" | "typescript"`), not a `oneOf`/`anyOf` union,
-  since some providers reject those shapes.
-- If `language` is `"typescript"`, OpenClaw transpiles before evaluation.
-- Set `typecheck: true` with `language: "typescript"` for opt-in preflight against
-  the effective generated tool declarations. Invalid field composition, arguments,
-  or use of unknown outputs fails with `invalid_input` before guest execution or
-  tool dispatch. This is a tool-call option, not a persisted setting.
-- Do not set `restartSafe` on a new `exec`. Set it to `true` only when OpenClaw
-  explicitly requests replay after a gateway restart, and never for `write`,
-  `edit`, `exec`, or any mutation. Every catalog call must be explicitly
-  replay-safe. OpenClaw rejects unmarked catalog tools and namespace
-  surfaces that are not proven replay-safe. A generic exec surface is not
-  replay-safe merely because one command appears read-only; use audited read,
-  grep, or find tools.
-  Suspended results are marked replay-safe so
-  [restart recovery](/gateway/restart-recovery) can reconstruct an interrupted
-  turn from its transcript instead of restoring the process-local snapshot.
-  Recovery remains limited to audited read-only core tools and explicitly
-  replay-safe plugin tools. Leave the field omitted for ordinary calls.
-- `exec` rejects `import`, `require`, dynamic import, and module-loader
-  patterns.
-- `exec` never exposes the normal shell `exec` implementation recursively.
-- Outer code-mode `exec` hook events carry `toolKind: "code_mode_exec"` and
-  `toolInputKind: "javascript" | "typescript"` (when known), so policies can
-  distinguish code-mode cells from shell-style `exec` calls that share the
-  same tool name.
+Hook events for this tool have `toolKind: "code_mode_exec"` and `toolInputKind: "javascript"`, so policies
+can tell it apart from the shell `exec` tool.
 
 Result:
 
@@ -79,6 +47,7 @@ type CodeModeResult = CodeModeCompletedResult | CodeModeWaitingResult | CodeMode
 type CodeModeCompletedResult = {
   status: "completed";
   value: unknown;
+  warnings?: string[];
   output?: CodeModeOutput[];
   telemetry: CodeModeTelemetry;
 };
@@ -101,58 +70,50 @@ type CodeModeFailedResult = {
 };
 ```
 
-`exec` returns `waiting` when the guest suspends with resumable state that still
-needs a model-visible continuation — an explicit `yield_control(...)`, or a
-bridge tool call that has not resolved within the exec deadline. The result
-includes a `runId` for `wait`. Native-channel exec approvals are different:
-while the operator decision is pending, OpenClaw suspends both the Code Mode
-execution budget and the owning agent-run budget. The original `exec` remains
-in flight, then resumes with exactly its unused budget after approval resolves;
-it does not return `pending_tools` or require model polling through `wait`.
-If the guest explicitly yields while a sibling call awaits approval, the cell
-keeps observing that approval while parked. Its next `wait` pauses for the
-pending decision too. Each call receives only its own unused execution budget;
-parked time and earlier calls' approval pauses do not add execution credit.
-Cancellation, owner checks, and snapshot expiry remain unchanged.
-Bridge requests — `catalog.search`, handle `describe()`, callable tool handles,
-and namespace calls including MCP — are auto-drained inside the same
-`exec`/`wait` call while they resolve within the deadline, so a compact code
-block that awaits several tools runs to completion in one model turn instead of
-forcing one model tool call per await.
+- `completed`: the program finished. If it called a tool but returned nothing, check what the tool did
+  before you retry.
+- `waiting`: the program called `yield_control(...)`, or a tool did not finish in time. Continue with
+  `wait` and the `runId`.
+- `failed`: the model sees
+  `exec failed (<code>, <phase> phase, no tools ran|tools may have run): <error>`. Syntax errors name
+  the line and column.
 
-`exec` returns `completed` only when the guest VM has no pending work and the
-final value is JSON-compatible after OpenClaw's output adapter runs.
+While an operator decides on an approval in a chat channel, the call stays open and the time budget
+pauses.
 
-New `exec` and `wait` result text uses compact JSON to leave more of the context
-budget for tool data. Status, continuation, replay safety, telemetry, and
-structured `details` fields are preserved. Text inside JSON strings keeps its
-original whitespace. The TUI displays these results as literal text so Markdown
-syntax and long-token formatting cannot change their values. URLs remain visible
-as text rather than becoming Markdown links.
+A shell `exec` inside a cell waits for most of the remaining time (`tools.codeMode.timeoutMs`, 10 seconds
+by default). After that, it returns a process handle and continues in the background.
+
+A Gateway restart ends the cell. OpenClaw does not run it again; the agent checks the transcript and the
+current state first. See [Restart recovery](/gateway/restart-recovery).
+
+### Required results
+
+Set `awaitResults: true` when the task cannot continue without the results. The call then stays open until
+the tools finish, without `wait` calls from the model. Waiting for tools does not use the time budget, but
+computation does.
+
+- If you send a new message while the cell waits for a shell command, it can return `waiting` with
+  `reason: "steering"`. The command keeps running, and `wait` collects its result.
+- A shell command that still runs after two minutes returns a process handle. Do not start the command
+  again.
+- `yield_control` does not work in such a cell.
+- A cell also becomes required when it calls shell `exec` or `agents_wait` with `awaitResults: true`,
+  `ask_user`, or `secrets` with `action: "request"`. This keeps a question open instead of cancelling it
+  at the end of the turn.
+- For sub-agents, use `await agents.run(...)` or `agents_wait({ids, awaitResults: true})`. Sub-agents that
+  announce their result still need `sessions_yield`.
 
 ### Source in session history
 
-In the built-in OpenClaw runtime, the JSON Code Mode tool executes the original
-input. Session history preserves computations such as `const API_TOKEN = computeToken();`
-and boolean or null initializers in the outer call's JavaScript or TypeScript
-`code` and `command` fields, while masking credential literals, recognizable
-tokens, registered secrets, and configured redaction patterns. Credential
-assignments use full masks so repeated storage redaction stays stable.
-
-This treatment does not extend to shell commands, nested tool calls, unrelated
-argument strings, or assistant prose. Large or unrecognized source syntax
-remains subject to diagnostic masking. Stored source is a redacted record, not
-a place to recover credentials; no additional setting is required.
-This applies to new calls; already-redacted source cannot be reconstructed.
-The Copilot runtime's separate transcript journal does not yet preserve this
-source structure. Native Codex uses a separate freeform source path; this
-behavior does not describe its storage.
+<Warning>
+Source code, tool arguments, and returned text are stored in session history without masking secrets.
+`logging.redactPatterns` applies only to logs.
+</Warning>
 
 ## `wait`
 
-`wait` continues a suspended code-mode VM.
-
-Input:
+`wait` continues a suspended Code Mode cell.
 
 ```typescript
 type CodeModeWaitInput = {
@@ -160,124 +121,52 @@ type CodeModeWaitInput = {
 };
 ```
 
-Output is the same `CodeModeResult` union returned by `exec`.
+The result has the same shape as for `exec`. `wait` continues the program where it stopped and does not
+repeat tool calls.
 
-`wait` exists because nested OpenClaw tools can be slow, interactive, or stream
-partial updates; the model should not need to keep one long `exec` call open
-while the host waits for ordinary external work. Native-channel exec approvals
-are the exception: they stay inside the original `exec` so approval authority
-remains bound to the admitted run.
+`wait` returns `failed` when:
 
-Fast inline host exchanges retain the same VM. Explicit yield, an exhausted call
-budget, or worker-pool pressure checkpoints it. Pressure parking can remain
-internal to the same call; tools keep their original IDs and are not replayed.
-Actual checkpoints still enforce `maxSnapshotBytes`, so a large live heap may
-complete inline but fail when it must genuinely park.
+- the `runId` is unknown or expired, or belongs to another run or session
+- another `wait` for the same `runId` is in progress; use that result
+- the executor cannot continue, for example because its worker stopped
+- a QuickJS cell is larger than `maxSnapshotBytes`
 
-QuickJS-WASI snapshot/restore is the parked resume mechanism:
+A cell expires after `snapshotTtlSeconds` without a `wait`. Each `waiting` result restarts that time. At
+most 64 cells can be suspended at once.
 
-1. `exec` evaluates code until completion, failure, or suspension.
-2. On suspension, OpenClaw snapshots the QuickJS VM and records pending host
-   work.
-3. When pending work settles, `wait` restores the VM snapshot and
-   re-registers host callbacks by stable names.
-4. OpenClaw delivers nested tool results into the restored VM and drains
-   QuickJS pending jobs.
-5. `wait` returns `completed`, `failed`, or another `waiting` result.
+An expired `runId` does not mean that nothing happened. Check earlier results before you continue, and do
+not repeat the operation.
 
-Snapshots are runtime state, not user artifacts: they live only in an
-in-process map (no database or disk write), are size-limited, expire, and are
-scoped to the run and session that created them.
-One cell owner spans initial execution, suspension, and every resume. Canceling
-the owning run or current tool call, or closing its tool catalog at attempt
-teardown, cancels active workers and pending host work and releases parked
-snapshots, even if no `wait` call follows. Catalog description refreshes and
-client tool additions do not close the owner. An external operation that ignores
-cancellation may still finish, but cannot resume the closed guest, emit later
-guest output, or start another guest tool call.
-
-The process-wide limit of 64 slots applies to suspended cells and their reserved
-resume slots. A resume keeps its slot until it completes or parks again; an
-initial execution reserves a slot before dispatching host work and retains it
-through live execution and internal parking. A cell with no host work does not
-consume a slot.
-
-`wait` fails (as a `failed` result) when:
-
-- `runId` is unknown or its snapshot already expired.
-- the caller is not in the same run/session scope as the suspended run.
-- a `wait` is already in flight for that `runId`.
-- QuickJS-WASI restore fails.
-- resuming would exceed `maxSnapshotBytes`. Ordinary oversized successful output is truncated and remains successful.
+A shell `sessionId` is not a `runId`. Poll it with the `process` tool and `action: "poll"` in a new `exec`.
 
 ## Tool catalog
 
-The hidden catalog includes tools after effective policy filtering, in this
-order: OpenClaw core tools, bundled plugin tools, external plugin tools, MCP
-tools, then client-provided tools for the current run.
+The catalog contains all tools that tool policy allows: OpenClaw, plugin, MCP, and client tools.
+`catalog.search(...)` searches all of them. `catalog.all()` lists all except MCP tools, which you call
+through the `MCP` namespace.
 
-Catalog ids remain opaque host-only routing identities. They are stable within
-one run and deterministic across equivalent tool sets when possible, but they
-are never included in the prompt, guest metadata, handle descriptions, or
-errors. Policy, approvals, telemetry, replay safety, and namespace dispatch
-continue to use them internally.
-
-Before the worker starts, OpenClaw projects one effective winner per exact tool
-name and computes its final guest callable name. This matches direct-mode
-precedence: later client tools win an exact-name shadow, while plugin conflict
-enforcement remains unchanged. The finalized projection is carried through
-bridge calls and snapshot resume; consumers do not reconstruct it from the
-catalog.
-
-The catalog omits code-mode control tools (`exec`, `wait`, `tool_search_code`,
-`tool_search`, `tool_describe`, `tool_call`) and direct-only tools. Controls
-must not recurse through the catalog; direct-only tools remain model-visible
-because their structured results cannot cross the QuickJS bridge.
-
-MCP entries stay in the run-scoped catalog so policy, approvals, hooks,
-telemetry, transcript projection, and exact tool ids remain shared with
-normal tool execution. Generic guest `catalog.search(...)` and `catalog.all()`
-omit MCP entries. The generated `MCP.<server>.<tool>({ ...input })` namespace
-resolves to its host-only entry and dispatches through the same executor path.
+If two tools have the same name, the same one wins as without Code Mode.
 
 ## Tool Search interaction
 
-Code mode supersedes the OpenClaw Tool Search model surface for runs where it
-is active.
-
-When Code Mode engages through forced `true` or `"auto"` activation:
-
-- OpenClaw does not expose `tool_search_code`, `tool_search`, `tool_describe`,
-  or `tool_call` as model-visible tools.
-- The same cataloging idea moves inside the guest runtime.
-- The guest runtime receives bare async globals plus callable search/describe
-  handles for non-MCP tools.
-- MCP calls use the generated `MCP` namespace and its `$api()` headers instead
-  of generic catalog discovery.
-- Nested calls dispatch through the same OpenClaw executor path that Tool
-  Search uses.
-
-See [Tool Search](/tools/tool-search) for the OpenClaw compact catalog bridge
-that code mode supersedes for active runs.
+When Code Mode is on, `tool_search`, `tool_describe`, and `dispatch_action` are not available in that run.
+Programs use `catalog.search(...)` and `describe()` instead. See [Tool Search](/tools/tool-search).
 
 ## Tool names and collisions
 
-The model-visible `exec` tool is the code-mode tool. If the normal OpenClaw
-shell `exec` tool is enabled, it is hidden from the model and cataloged like
-any other tool.
+Inside a program:
 
-Inside the guest runtime:
+- A tool keeps its name if that is a valid JavaScript name, such as `web_search(...)`.
+- Invalid characters become `_`, so `llm-task` becomes `llm_task`. A name with an invalid first character
+  gets the prefix `tool_`.
+- Reserved words and duplicate names get a short suffix. Check the name in the prompt or with
+  `catalog.search(...)`.
+- Tools never replace the built-in names `catalog`, `MCP`, `API`, `nodes`, `skills`, `namespaces`,
+  `results`, `store`, `load`, the output and timer functions, or the Swarm globals.
+- `exec(...)` in a program is the shell tool. Code Mode's own `exec` cannot be called from a program.
 
-- An exact JavaScript-safe tool name stays exact: `web_search(...)` and
-  `sessions_spawn(...)`.
-- Invalid identifier characters become `_`; a still-invalid first character
-  gets the `tool_` prefix. For example, `llm-task` becomes `llm_task` when that
-  name is free.
-- JavaScript reserved words, specialized globals, and normalized collisions
-  receive a deterministic short suffix derived from the host-only identity.
-- Exact safe names win their unsuffixed spelling. A raw tool never overwrites
-  `catalog`, `MCP`, `API`, `nodes`, `skills`, `namespaces`, output/timer helpers,
-  or optional Swarm globals.
-- The normal shell `exec` tool is callable as the `exec(...)` guest global when
-  policy allows it. The code-mode control `exec` is not recursively available
-  inside the guest.
+## Related
+
+- [Code Mode guest API](/tools/code-mode/guest-api)
+- [Code Mode output](/tools/code-mode/output)
+- [Code Mode troubleshooting](/tools/code-mode/troubleshooting)

@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { NpmSpecResolution } from "../infra/install-source-utils.js";
-import { parseRegistryNpmSpec, validateRegistryNpmSpec } from "../infra/npm-registry-spec.js";
+import { parseRegistryNpmSpec, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { isNotFoundPathError } from "../infra/path-guards.js";
 import {
   resolvePluginNpmGenerationProjectDir,
@@ -19,11 +18,9 @@ const MANAGED_NPM_PROJECT_QUARANTINE_DIR = "_openclaw-quarantined-npm-projects";
 const MANAGED_NPM_PROJECT_REBUILD_ARTIFACTS = [
   "node_modules",
   "package-lock.json",
-  // Pre-migration projects may retain a root shrinkwrap that npm 11 prefers.
   "npm-shrinkwrap.json",
 ] as const;
 
-/** Preserve npm project policy and relative archive inputs without copying its installed tree. */
 export async function copyManagedNpmProjectInputs(params: {
   npmRoot: string;
   stageDir: string;
@@ -36,7 +33,6 @@ export async function copyManagedNpmProjectInputs(params: {
     "_openclaw-pack-archives",
   ]) {
     try {
-      // Copy bytes, not links that could let npm mutate the original manifest through its stage.
       await fs.cp(path.join(params.npmRoot, name), path.join(params.stageDir, name), {
         recursive: true,
         dereference: true,
@@ -61,42 +57,6 @@ export type ManagedNpmProjectQuarantine = {
   movedArtifactNames: string[];
 };
 
-type ManagedNpmRootPrepareDependencyResult =
-  | { ok: true; dependencySpec: string }
-  | {
-      ok: false;
-      error: string;
-    };
-
-export type ManagedNpmRootDependencySpecPreparation = (params: {
-  npmRoot: string;
-}) => Promise<ManagedNpmRootPrepareDependencyResult>;
-
-export async function resolveManagedNpmRootDependencySpecForInstall(params: {
-  npmRoot: string;
-  packageName: string;
-  dependencySpec?: string;
-  prepareDependencySpec?: ManagedNpmRootDependencySpecPreparation;
-}): Promise<ManagedNpmRootPrepareDependencyResult> {
-  if (params.prepareDependencySpec) {
-    try {
-      return await params.prepareDependencySpec({ npmRoot: params.npmRoot });
-    } catch (error) {
-      return {
-        ok: false,
-        error: `Failed to prepare managed npm dependency for ${params.packageName}: ${String(error)}`,
-      };
-    }
-  }
-  if (params.dependencySpec === undefined) {
-    return {
-      ok: false,
-      error: `missing managed npm dependency spec for ${params.packageName}`,
-    };
-  }
-  return { ok: true, dependencySpec: params.dependencySpec };
-}
-
 export function isManagedNpmProjectCorruptionInstallFailure(result: {
   stdout: string;
   stderr: string;
@@ -117,7 +77,6 @@ export async function quarantineManagedNpmProjectRebuildArtifacts(params: {
   npmRoot: string;
 }): Promise<ManagedNpmProjectQuarantine> {
   await fs.mkdir(params.npmRoot, { recursive: true });
-  // Keep diagnosed input beside private stages so failed-stage cleanup cannot discard it.
   const quarantineParent = path.join(
     path.dirname(params.npmRoot),
     MANAGED_NPM_PROJECT_QUARANTINE_DIR,
@@ -144,7 +103,6 @@ export async function listManagedNpmRootPackageNames(npmRoot: string): Promise<S
     sortEntries: true,
     includeEntry: (entry, scoped) =>
       (scoped || (entry.name !== ".bin" && entry.name !== "openclaw")) &&
-      // Scope reads must still report malformed directories, including regular files.
       ((!scoped && entry.name.startsWith("@")) || entry.isDirectory() || entry.isSymbolicLink()),
   });
   return new Set(
@@ -193,30 +151,6 @@ function resolveManagedNpmRootForInstall(params: {
   });
 }
 
-function resolveManagedNpmInstallRoot(params: {
-  npmBaseDir: string;
-  packageName: string;
-  npmResolution: NpmSpecResolution;
-  useGeneration: boolean;
-}): string {
-  const generationKey = resolveManagedNpmRootGenerationKey({
-    packageName: params.packageName,
-    npmResolution: params.npmResolution,
-  });
-  const npmRoot = resolveManagedNpmRootForInstall(params);
-  const installRoot = resolveManagedNpmRootPackageDir(npmRoot, params.packageName);
-  if (!hasRetainedManagedNpmInstallMarker(installRoot)) {
-    return npmRoot;
-  }
-  // Never mutate a retained tree: an older process may still hold lazy imports
-  // rooted there. A fresh activation root keeps that module graph importable.
-  return resolvePluginNpmGenerationProjectDir({
-    npmDir: params.npmBaseDir,
-    packageName: params.packageName,
-    generationKey: `${generationKey}\nactivation\n${randomUUID()}`,
-  });
-}
-
 async function listManagedNpmPackageDirsForPackage(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   npmBaseDir: string;
@@ -257,58 +191,56 @@ async function listManagedNpmPackageDirsForPackage(params: {
   return packageDirs;
 }
 
-async function resolveManagedNpmGenerationUseForInstall(params: {
-  runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
-  npmBaseDir: string;
-  packageName: string;
-  requestedMode: "install" | "update";
-  npmResolution?: NpmSpecResolution;
-}): Promise<"none" | "update" | "retained-install"> {
-  const packageDirs = await listManagedNpmPackageDirsForPackage({
-    runtime: params.runtime,
-    npmBaseDir: params.npmBaseDir,
-    packageName: params.packageName,
-  });
-  const hasNonRetainedPackageDir = packageDirs.some(
-    (packageDir) => !hasRetainedManagedNpmInstallMarker(packageDir),
-  );
-  if (packageDirs.length > 0 && !hasNonRetainedPackageDir) {
-    return "retained-install";
-  }
-  const generationUse =
-    params.requestedMode === "update" && hasNonRetainedPackageDir ? "update" : "none";
-  if (params.npmResolution) {
-    const candidateRoot = resolveManagedNpmRootForInstall({
-      npmBaseDir: params.npmBaseDir,
-      packageName: params.packageName,
-      npmResolution: params.npmResolution,
-      useGeneration: generationUse !== "none",
-    });
-    const candidatePackageDir = resolveManagedNpmRootPackageDir(candidateRoot, params.packageName);
-    if (hasRetainedManagedNpmInstallMarker(candidatePackageDir)) {
-      return "retained-install";
-    }
-  }
-  return generationUse;
-}
-
 export async function resolveManagedNpmInstallPlan(params: {
   runtime: Awaited<ReturnType<typeof loadPluginInstallRuntime>>;
   npmBaseDir: string;
   packageName: string;
   requestedMode: "install" | "update";
   npmResolution: NpmSpecResolution;
+  forceFreshGeneration?: boolean;
 }): Promise<{
   npmRoot: string;
   installRoot: string;
   targetMode: "install" | "update";
   policyMode: "install" | "update";
 }> {
-  const generationUse = await resolveManagedNpmGenerationUseForInstall(params);
-  const npmRoot = resolveManagedNpmInstallRoot({
+  const packageDirs = await listManagedNpmPackageDirsForPackage(params);
+  const hasNonRetainedPackageDir = packageDirs.some(
+    (packageDir) => !hasRetainedManagedNpmInstallMarker(packageDir),
+  );
+  let generationUse: "none" | "update" | "retained-install" =
+    packageDirs.length > 0 && !hasNonRetainedPackageDir
+      ? "retained-install"
+      : params.requestedMode === "update" && hasNonRetainedPackageDir
+        ? "update"
+        : "none";
+  if (generationUse !== "retained-install") {
+    const candidateRoot = resolveManagedNpmRootForInstall({
+      ...params,
+      useGeneration: generationUse !== "none",
+    });
+    if (
+      hasRetainedManagedNpmInstallMarker(
+        resolveManagedNpmRootPackageDir(candidateRoot, params.packageName),
+      )
+    ) {
+      generationUse = "retained-install";
+    }
+  }
+  let npmRoot = resolveManagedNpmRootForInstall({
     ...params,
     useGeneration: generationUse !== "none",
   });
+  if (
+    params.forceFreshGeneration ||
+    hasRetainedManagedNpmInstallMarker(resolveManagedNpmRootPackageDir(npmRoot, params.packageName))
+  ) {
+    npmRoot = resolvePluginNpmGenerationProjectDir({
+      npmDir: params.npmBaseDir,
+      packageName: params.packageName,
+      generationKey: `${resolveManagedNpmRootGenerationKey(params)}\nactivation\n${randomUUID()}`,
+    });
+  }
   const installRoot = resolveManagedNpmRootPackageDir(npmRoot, params.packageName);
   const targetMode =
     generationUse === "retained-install" && hasRetainedManagedNpmInstallMarker(installRoot)
@@ -318,10 +250,9 @@ export async function resolveManagedNpmInstallPlan(params: {
           requestedMode: params.requestedMode,
           targetPath: installRoot,
         });
-  // A new artifact directory can still update an installed plugin. Conversely,
-  // reactivating a retained tree requires fresh-install policy, even for --update.
-  const policyMode =
-    generationUse === "update"
+  const policyMode = params.forceFreshGeneration
+    ? params.requestedMode
+    : generationUse === "update"
       ? "update"
       : generationUse === "retained-install"
         ? "install"
@@ -351,9 +282,8 @@ export function resolveRequiredPlatformPackageNames(
           "package.json openclaw.install.requiredPlatformPackages must contain only npm package names",
       };
     }
-    const specError = validateRegistryNpmSpec(value);
     const parsed = parseRegistryNpmSpec(value);
-    if (specError || !parsed || parsed.selectorKind !== "none") {
+    if (!parsed || parsed.selectorKind !== "none") {
       return {
         ok: false,
         error: `package.json openclaw.install.requiredPlatformPackages contains invalid package name: ${value}`,

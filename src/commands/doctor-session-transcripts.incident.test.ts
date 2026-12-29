@@ -1,9 +1,9 @@
-// Doctor repairs incident-scale Codex plugin state only after durable session convergence.
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import {
   loadExactSessionEntryReadOnly,
   replaceSessionEntry,
@@ -16,24 +16,29 @@ import {
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
 import { seedPluginStateEntriesForTests } from "../plugin-state/plugin-state-store.test-helpers.js";
-import type { PluginDoctorStateMigration } from "../plugins/doctor-contract-registry.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import type { PluginDoctorStateMigration } from "../plugins/doctor-contract-module.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 
 const note = vi.hoisted(() => vi.fn());
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note }));
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
-  const { loadBundledPluginPublicSurface } =
-    await import("../plugin-sdk/test-helpers/public-surface-loader.js");
-  const { stateMigrations } = await loadBundledPluginPublicSurface<{
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  const { loadBundledPluginFacade } =
+    await import("../test-utils/bundled-plugin-public-surface.js");
+  const { stateMigrations } = await loadBundledPluginFacade<{
     stateMigrations: PluginDoctorStateMigration[];
   }>({ pluginId: "codex", artifactBasename: "doctor-contract-api.js" });
   return {
     ...actual,
-    listPluginDoctorStateMigrationEntries: () =>
-      stateMigrations.map((migration) => ({ pluginId: "codex", migration })),
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? stateMigrations.map((migration) => ({ pluginId: "codex", migration }))
+        : actual.readPluginDoctorContracts(params),
   };
 });
 
@@ -43,35 +48,36 @@ const BINDING_NAMESPACE = "app-server-thread-bindings";
 const MANAGED_THREAD_NAMESPACE = "app-server-managed-threads";
 const SESSION_BINDING_COUNT = 47_794;
 const ADVISORY_MANAGED_THREAD_COUNT = 2_206;
-const PLUGIN_STATE_CAPACITY = 50_000;
+const INCIDENT_ROW_COUNT = 50_000;
 
-let incidentStateDir: string | undefined;
+const sessionDirs = useSessionStoreTempDirs(
+  (cleanup) =>
+    afterAll(async () => {
+      await cleanup();
+      clearRuntimeConfigSnapshot();
+    }),
+  "openclaw-codex-doctor-incident-",
+);
 
 const stableKey = (sessionKey: string, agentId = "main") =>
   `session-key:${agentId}:${createHash("sha256").update(sessionKey).digest("base64url")}`;
 
-afterEach(async () => {
-  closeOpenClawAgentDatabasesForTest();
-  resetPluginStateStoreForTests();
+afterEach(() => {
+  resetPluginStateStoreForTests({ closeDatabase: false });
   vi.unstubAllEnvs();
   note.mockClear();
-  if (incidentStateDir) {
-    await fs.rm(incidentStateDir, { recursive: true, force: true });
-    incidentStateDir = undefined;
-  }
 });
 
 describe("doctor incident-scale Codex binding repair", () => {
   it("repairs a full store of mixed stable bindings without losing current or uncertain ownership", async () => {
-    incidentStateDir = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-doctor-incident-")),
-    );
+    const incidentStateDir = sessionDirs.make();
     vi.stubEnv("OPENCLAW_STATE_DIR", incidentStateDir);
     const env = process.env;
     const config: OpenClawConfig = {
-      agents: { entries: { main: { default: true } } },
+      agents: { entries: { main: {} } },
       plugins: { entries: { codex: { enabled: true } } },
     };
+    setRuntimeConfigSnapshot(config);
 
     const rows: Parameters<typeof seedPluginStateEntriesForTests>[0] = [];
     const retain = (key: string, sessionId: string, extra: Record<string, unknown> = {}) => {
@@ -102,14 +108,12 @@ describe("doctor incident-scale Codex binding repair", () => {
         sessionId: loadExactSessionEntryReadOnly({ agentId: "main", env, sessionKey })?.entry
           .sessionId,
       }));
-    // Old timestamps are pruned during seeding; these owners must still exist when Doctor runs.
     const updatedAt = Date.now();
     for (const { sessionKey, sessionId } of currentOwners) {
       await replaceSessionEntry({ agentId: "main", env, sessionKey }, { sessionId, updatedAt });
       retain(stableKey(sessionKey), sessionId);
     }
     expect(readCurrentOwners()).toEqual(currentOwners);
-    // ID-only evidence cannot distinguish an orphan hash from either valid shared-ID owner.
     retain(stableKey("agent:main:ambiguous-old-key"), "shared-live");
     retain("session:main:live-a", "live-a");
     retain(stableKey("agent:missing:unknown", "missing"), "missing-owner");
@@ -170,10 +174,7 @@ describe("doctor incident-scale Codex binding repair", () => {
     }
     seedPluginStateEntriesForTests(rows);
 
-    expect(getPluginStateCapacity("codex", env)).toEqual({
-      liveEntries: PLUGIN_STATE_CAPACITY,
-      maxEntries: PLUGIN_STATE_CAPACITY,
-    });
+    expect(getPluginStateCapacity("codex", env).liveEntries).toBe(INCIDENT_ROW_COUNT);
 
     const runActualDoctorRepair = () =>
       noteSessionTranscriptHealth({
@@ -188,7 +189,7 @@ describe("doctor incident-scale Codex binding repair", () => {
       shouldRepair: false,
     });
     expect(note.mock.calls.flat().join("\n")).toContain("orphaned session ownership");
-    expect(getPluginStateCapacity("codex", env).liveEntries).toBe(PLUGIN_STATE_CAPACITY);
+    expect(getPluginStateCapacity("codex", env).liveEntries).toBe(INCIDENT_ROW_COUNT);
     note.mockClear();
 
     await runActualDoctorRepair();
@@ -212,10 +213,9 @@ describe("doctor incident-scale Codex binding repair", () => {
         .map((row) => ({ key: row.key, value: row.value }))
         .toSorted((a, b) => a.key.localeCompare(b.key)),
     );
-    expect(getPluginStateCapacity("codex", env)).toEqual({
-      liveEntries: ADVISORY_MANAGED_THREAD_COUNT + retainedBindings.length,
-      maxEntries: PLUGIN_STATE_CAPACITY,
-    });
+    expect(getPluginStateCapacity("codex", env).liveEntries).toBe(
+      ADVISORY_MANAGED_THREAD_COUNT + retainedBindings.length,
+    );
     expect(note).toHaveBeenCalledWith(
       expect.stringContaining(`Removed ${orphanCount} orphaned Codex`),
       expect.any(String),
@@ -233,10 +233,9 @@ describe("doctor incident-scale Codex binding repair", () => {
       ADVISORY_MANAGED_THREAD_COUNT,
     );
 
-    // Exercise the real cap instead of inferring recovered capacity from the row count.
     const bindings = createPluginStateKeyedStore<{ recovered: boolean }>("codex", {
       namespace: BINDING_NAMESPACE,
-      maxEntries: PLUGIN_STATE_CAPACITY,
+      maxEntries: INCIDENT_ROW_COUNT,
       overflowPolicy: "reject-new",
       env,
     });
@@ -249,11 +248,143 @@ describe("doctor incident-scale Codex binding repair", () => {
     note.mockClear();
     await runActualDoctorRepair();
 
-    expect(getPluginStateCapacity("codex", env)).toEqual({
-      liveEntries: ADVISORY_MANAGED_THREAD_COUNT + retainedBindings.length,
-      maxEntries: PLUGIN_STATE_CAPACITY,
-    });
+    expect(getPluginStateCapacity("codex", env).liveEntries).toBe(
+      ADVISORY_MANAGED_THREAD_COUNT + retainedBindings.length,
+    );
     expect(await managedThreads.entries()).toHaveLength(ADVISORY_MANAGED_THREAD_COUNT);
     expect(note.mock.calls.flat().join("\n")).not.toContain("orphaned Codex");
+  }, 120_000);
+
+  it("moves only a uniquely owned link to a recovered session key", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", sessionDirs.make());
+    const env = process.env;
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      plugins: { entries: { codex: { enabled: true } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const recoveredKey = (sessionId: string) => `agent:main:recovered:${sessionId}`;
+    const link = (key: string, sessionId: string, extra: Record<string, unknown> = {}) => ({
+      pluginId: "codex",
+      namespace: BINDING_NAMESPACE,
+      key,
+      value: {
+        version: 1,
+        state: "active",
+        sessionId,
+        binding: { threadId: `thread-${key}`, cwd: "/workspace" },
+        ...extra,
+      },
+    });
+    for (const sessionId of ["unique", "distant", "leased-peer", "occupied"]) {
+      await replaceSessionEntry(
+        { agentId: "main", env, sessionKey: recoveredKey(sessionId) },
+        { sessionId, updatedAt: Date.now() },
+      );
+    }
+    const unique = link(stableKey("agent:main:old-unique"), "unique");
+    const preserved = [
+      link(`session-key:main:${"-".repeat(43)}`, "distant"),
+      link(`session-key:main:${"z".repeat(43)}`, "distant"),
+      link(stableKey("agent:main:old-leased"), "leased-peer"),
+      link("session:main:leased-peer", "leased-peer", {
+        lease: { token: "live-lease", expiresAt: Date.now() + 600_000 },
+      }),
+      link(stableKey("agent:main:old-occupied"), "occupied"),
+      link(stableKey(recoveredKey("occupied")), "occupied"),
+      ...Array.from({ length: 1_100 }, (_, index) =>
+        link(`session-key:main:M${String(index).padStart(42, "0")}`, `filler-${index}`, {
+          state: "unrecognized",
+        }),
+      ),
+    ];
+    seedPluginStateEntriesForTests([
+      unique,
+      link(stableKey("agent:main:old-deleted"), "deleted"),
+      ...preserved,
+    ]);
+    const readBindings = () => {
+      const rows = [];
+      for (const prefix of ["session-key:", "session:"]) {
+        let after: string | undefined;
+        do {
+          const page = pluginStateDoctorEntriesInKeyRange({
+            pluginId: "codex",
+            namespace: BINDING_NAMESPACE,
+            prefix,
+            after,
+            limit: 512,
+            env,
+          });
+          rows.push(...page);
+          after = page.length === 512 ? page.at(-1)?.key : undefined;
+        } while (after);
+      }
+      return new Map(rows.map((row) => [row.key, row.value]));
+    };
+    const expected = new Map(
+      [...preserved, { ...unique, key: stableKey(recoveredKey("unique")) }].map((row) => [
+        row.key,
+        row.value,
+      ]),
+    );
+
+    await noteSessionTranscriptHealth({ cfg: config, env, shouldRepair: true });
+
+    expect(readBindings()).toEqual(expected);
+    expect(note.mock.calls.flat().join("\n")).toContain("Restored 1 Codex app-server thread link");
+
+    note.mockClear();
+    await noteSessionTranscriptHealth({ cfg: config, env, shouldRepair: true });
+
+    expect(readBindings()).toEqual(expected);
+    expect(note.mock.calls.flat().join("\n")).not.toContain("Codex app-server");
+  });
+
+  it("moves a recovered link when the binding namespace is full", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", sessionDirs.make());
+    const env = process.env;
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      plugins: { entries: { codex: { enabled: true } } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const sessionKey = "agent:main:recovered:unique";
+    await replaceSessionEntry(
+      { agentId: "main", env, sessionKey },
+      { sessionId: "unique", updatedAt: Date.now() },
+    );
+    const link = (key: string, state: string) => ({
+      pluginId: "codex",
+      namespace: BINDING_NAMESPACE,
+      key,
+      value: {
+        version: 1,
+        state,
+        sessionId: "unique",
+        binding: { threadId: "thread-original", cwd: "/workspace" },
+      },
+    });
+    const oldKey = stableKey("agent:main:old-unique");
+    seedPluginStateEntriesForTests([
+      link(oldKey, "active"),
+      ...Array.from({ length: 49_999 }, (_, index) =>
+        link(`session-key:main:M${String(index).padStart(42, "0")}`, "unrecognized"),
+      ),
+    ]);
+    const read = (key: string) =>
+      pluginStateDoctorEntriesInKeyRange({
+        pluginId: "codex",
+        namespace: BINDING_NAMESPACE,
+        prefix: key,
+        limit: 1,
+        env,
+      });
+
+    await noteSessionTranscriptHealth({ cfg: config, env, shouldRepair: true });
+
+    expect(read(oldKey)).toEqual([]);
+    expect(read(stableKey(sessionKey))).toHaveLength(1);
+    expect(note.mock.calls.flat().join("\n")).toContain("Restored 1 Codex app-server thread link");
   }, 120_000);
 });

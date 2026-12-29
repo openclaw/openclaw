@@ -1,15 +1,16 @@
-// Detects configured channel candidates without provider or setup runtime imports.
 import {
+  listExplicitlyDisabledChannelIdsForConfig,
   listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
-  type ChannelPresenceSignalSource,
 } from "../channels/config-presence.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import {
   hasBundledChannelPackageState,
   listBundledChannelIdsForPackageState,
 } from "../channels/plugins/package-state-probes.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
 import type { PluginDiscoveryResult } from "../plugins/discovery.types.js";
+import { hasExplicitManifestOwnerTrust } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.types.js";
 import { isChannelConfigured } from "./channel-configured.js";
 import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
@@ -21,12 +22,17 @@ function normalizeManifestChannelId(channelId: string): string {
 
 function collectPluginIdsForConfiguredChannel(
   channelId: string,
+  config: OpenClawConfig,
   registry: PluginManifestRegistry,
 ): string[] {
   const normalizedChannelId = normalizeManifestChannelId(channelId);
   const builtInId = normalizeChatChannelId(normalizedChannelId);
-  const claims = registry.plugins.filter((record) =>
-    record.channels.some((id) => normalizeManifestChannelId(id) === normalizedChannelId),
+  const normalizedConfig = normalizePluginsConfig(config.plugins);
+  const claims = registry.plugins.filter(
+    (record) =>
+      (record.origin !== "workspace" ||
+        hasExplicitManifestOwnerTrust({ plugin: record, normalizedConfig })) &&
+      record.channels.some((id) => normalizeManifestChannelId(id) === normalizedChannelId),
   );
 
   if (claims.length === 0) {
@@ -41,9 +47,6 @@ function collectPluginIdsForConfiguredChannel(
   for (const claim of claims) {
     for (const preferredOverId of claim.channelConfigs?.[normalizedChannelId]?.preferOver ?? []) {
       if (claimIds.has(preferredOverId)) {
-        // Keep both sides as candidates. The preferOver filter later disables
-        // the lower-priority plugin unless the preferred plugin is explicitly
-        // disabled/denied, preserving fallback to bundled channel support.
         preferredIds.add(claim.id);
         preferredIds.add(preferredOverId);
       }
@@ -60,8 +63,11 @@ export function collectAutoEnableChannelIds(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   discovery?: PluginDiscoveryResult,
-  ambientEnvTriggers: AmbientEnvTriggerPolicy = "allow",
+  ambientEnvTriggers?: AmbientEnvTriggerPolicy,
 ): string[] {
+  const disabledChannelIds = new Set(
+    listExplicitlyDisabledChannelIdsForConfig(cfg).map(normalizeManifestChannelId),
+  );
   const configuredStateChannelIds = new Set(
     listBundledChannelIdsForPackageState("configuredState", discovery),
   );
@@ -69,46 +75,26 @@ export function collectAutoEnableChannelIds(
     includePersistedAuthState: false,
     discovery,
     ambientEnvTriggers,
-  })
-    .map((signal) => ({
-      source: signal.source,
-      channelId: normalizeChatChannelId(signal.channelId) ?? signal.channelId,
-    }))
-    .filter(({ channelId, source }) =>
-      isAutoEnableConfiguredChannelSignal({
+  }).flatMap((signal) => {
+    const channelId = normalizeManifestChannelId(signal.channelId);
+    if (disabledChannelIds.has(channelId.toLowerCase())) {
+      return [];
+    }
+    if (
+      signal.source === "env" &&
+      configuredStateChannelIds.has(channelId) &&
+      !hasBundledChannelPackageState({
+        metadataKey: "configuredState",
+        channelId,
         cfg,
         env,
-        channelId,
-        source,
-        configuredStateChannelIds,
         discovery,
-      }),
-    )
-    .map(({ channelId }) => channelId);
-}
-
-function isAutoEnableConfiguredChannelSignal(params: {
-  cfg: OpenClawConfig;
-  env: NodeJS.ProcessEnv;
-  channelId: string;
-  source: ChannelPresenceSignalSource;
-  configuredStateChannelIds: ReadonlySet<string>;
-  discovery?: PluginDiscoveryResult;
-}): boolean {
-  if (
-    params.source === "env" &&
-    params.configuredStateChannelIds.has(params.channelId) &&
-    !hasBundledChannelPackageState({
-      metadataKey: "configuredState",
-      channelId: params.channelId,
-      cfg: params.cfg,
-      env: params.env,
-      discovery: params.discovery,
-    })
-  ) {
-    return false;
-  }
-  return isChannelConfigured(params.cfg, params.channelId, params.env);
+      })
+    ) {
+      return [];
+    }
+    return isChannelConfigured(cfg, channelId, env) ? [channelId] : [];
+  });
 }
 
 export type ConfiguredPluginAutoEnableParams = {
@@ -116,6 +102,7 @@ export type ConfiguredPluginAutoEnableParams = {
   env: NodeJS.ProcessEnv;
   registry: PluginManifestRegistry;
   configuredChannelIds?: readonly string[];
+  scopedAllowlist?: boolean;
 };
 
 export function resolveConfiguredChannelAutoEnableCandidates(
@@ -124,7 +111,11 @@ export function resolveConfiguredChannelAutoEnableCandidates(
   const changes: PluginAutoEnableCandidate[] = [];
   for (const channelId of params.configuredChannelIds ??
     collectAutoEnableChannelIds(params.config, params.env)) {
-    for (const pluginId of collectPluginIdsForConfiguredChannel(channelId, params.registry)) {
+    for (const pluginId of collectPluginIdsForConfiguredChannel(
+      channelId,
+      params.config,
+      params.registry,
+    )) {
       changes.push({ pluginId, kind: "channel-configured", channelId });
     }
   }

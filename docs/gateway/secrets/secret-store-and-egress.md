@@ -1,29 +1,31 @@
 ---
-summary: "The shared secret store, the default-off secret egress proxy, and file-backed API keys"
+summary: "The shared secret store, the optional secret egress proxy, and file-backed API keys"
 read_when:
   - Storing team-wide secrets and environment values in the shared secret store
-  - Enabling the destination-bound secret egress proxy or its traffic allowlist
+  - Letting agent commands use an API key without seeing it
+  - Running a Crabbox application with a configured model credential kept on the host
 title: "Shared secret store and egress proxy"
 ---
 
-This page covers the shared secret store, the default-off secret egress proxy and its traffic allowlist, and file-backed API keys.
+Store secrets for the whole Gateway, let agent commands use them without seeing the value, or read API keys from files.
 
 ## Shared secret store
 
-The shared secret store is a Gateway-wide, team-scoped place for secrets and environment values that should be available to every Gateway process using the same state database. Manage it from **Settings → Secrets** in the Control UI or locally with `openclaw secrets store`. The CLI commands operate on the local state database and do not accept Gateway URL or token options.
+Manage the store from **Settings → Secrets** in the Control UI, or on the Gateway host with `openclaw secrets store`. The CLI works while the Gateway is stopped. It has no Gateway URL or token options.
 
-Entries have two explicit access modes. Both retain the existing `secret` and `env` storage kinds, and either kind can back a SecretRef:
+| Access mode                | Kind     | Who can read it                                                                                             |
+| -------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
+| Protected secret           | `secret` | Nobody after saving. Used by a SecretRef or the [secret egress proxy](#secret-egress-proxy).                |
+| Agent-readable environment | `env`    | Admins, and agent commands run on the Gateway host. The agent can print, send, or save the plaintext value. |
 
-- **Protected secret** (`kind: "secret"`) values are write-only after saving. Gateway list results, the Control UI, and CLI list/get output never include them; there is no reveal RPC. A protected value is inert until a supported config field references it with a SecretRef or an enabled, destination-bound [secret egress proxy](#secret-egress-proxy) uses it.
-- **Agent-readable environment** (`kind: "env"`) values remain visible to administrators in the Control UI and can be returned by `store list` and `store get`. OpenClaw adds them as plaintext to Gateway-hosted commands run through its exec tool, after inherited process values and before explicit per-call env. The agent can print, transmit, or persist these values. Protected host keys are ignored with a visible warning.
+- Names use uppercase letters, digits, and underscores, like environment variables.
+- A value can be up to 64 KiB, so PEM keys and service-account JSON fit. Whitespace and newlines are kept.
+- A `secret` entry cannot be empty. An `env` entry can.
+- A new or changed `env` value reaches agent commands from the next reply.
+- `env` values do not reach the Codex native shell, ACP agents such as Claude Code, sandbox exec, or `node` exec. In Codex turns, use the `gateway_exec` tool to run a command on the Gateway host.
+- `env` entries that would replace a protected host variable are skipped with a warning.
 
-Agent-readable environment values do not reach Codex native shell, the Codex sandbox exec-server, ACP children such as Claude Code, OpenClaw sandbox exec, or remote `node` exec. Those paths assemble a different child environment. In eligible Codex app-server turns, use `gateway_exec` to deliberately re-enter the OpenClaw Gateway execution path; `gateway_process` provides the existing per-session background follow-up. Native Codex shell remains preferred for ordinary local work. Gateway-hosted exec captures the store snapshot on its first execution in a run. Later additions, replacements, deletions, and host edits require a new run; storing a credential does not refresh an already-captured exec snapshot.
-
-By default, `secret` entries are never injected into subprocess environments. When the default-off [secret egress proxy](#secret-egress-proxy) is enabled, Gateway-hosted exec commands receive process-local sentinels instead of plaintext values.
-
-Names use the same uppercase grammar as env SecretRefs, and each UTF-8 value is limited to 64 KiB (65,536 bytes). The store preserves submitted whitespace and newlines. A `secret` entry must carry a value; empty secrets are rejected because they would surface only as a confusing downstream auth failure. `env` entries may be empty. This supports PEM keys and service-account JSON without inheriting the smaller limits of ordinary environment variables.
-
-Reference an entry from `openclaw.json` with the `store` source:
+Use an entry in `openclaw.json` with the `store` source:
 
 ```json5
 {
@@ -37,116 +39,181 @@ Reference an entry from `openclaw.json` with the `store` source:
 }
 ```
 
-Control UI set/delete operations automatically refresh the active secrets runtime when the changed name is referenced by a `store` SecretRef in the active source config or auth-profile snapshot. Names that are not referenced skip that work. Direct CLI writes remain an offline/local path; after changing a referenced value with the CLI, run `openclaw secrets reload` so the active in-memory snapshot picks it up.
+A change takes effect at once for config that references the entry. If the save succeeds but the refresh fails, fix the reported provider error and run `openclaw secrets reload`. You do not need to save the value again.
 
-The agent can also ask you to add an entry with the [`secrets` tool](/tools/secrets): it names the entry and the reason, you type the value into a masked prompt, and the Gateway writes it directly into the store. The value never enters the chat, the transcript, or the model's context, and the same automatic runtime refresh applies.
-
-Credential prompts are bound to the exact requesting authority and cancel when it closes. A committed answer is terminal even if the subsequent runtime refresh fails. The saved value remains; resolve the provider error and retry `openclaw secrets reload`, not the answer. Use the tool's returned full SecretRef, including its provider alias.
+The agent can ask you for a credential with the [`secrets` tool](/tools/secrets). You type the value into a masked prompt, and it never enters the chat or the model's context.
 
 <Warning>
-Store values are not encrypted at rest. They are stored unencrypted in the shared state SQLite database (`state/openclaw.sqlite`), protected by the same `0600` file and `0700` directory permissions as other credentials in that database. Operators who need stronger storage isolation should use an external exec provider such as the [1Password plugin](/plugins/onepassword) or [Vault SecretRefs](/plugins/vault).
+Store values are not encrypted at rest. They sit in the shared state database (`state/openclaw.sqlite`), protected only by file permissions. For stronger isolation, use an external provider such as the [1Password plugin](/plugins/onepassword) or [Vault SecretRefs](/plugins/vault).
 </Warning>
 
 ## Secret egress proxy
 
-The secret egress proxy lets Gateway-hosted agent subprocesses use shared-store `secret` entries without receiving their plaintext. OpenClaw puts the existing authenticated sentinel in the subprocess environment, then a Gateway-owned loopback proxy replaces it in request URLs, headers, and streamed bodies immediately before egress.
+The secret egress proxy lets agent commands on the Gateway host use `secret` entries without seeing them. The command gets a placeholder in its environment. A local proxy swaps in the real value as the request leaves, and only for hosts you allow. The proxy is off by default.
 
-Each secret must also name the exact HTTPS hosts where substitution is allowed. Hostnames are stored lowercase in ASCII/punycode form and matched exactly; wildcards, suffix matching, and ports are not supported. A secret with no allowed hosts is never substituted. Bind a host without replacing the stored value:
+### Turn it on
+
+Allow a host for the secret, enable the proxy, and restart:
 
 ```bash
 openclaw secrets store set OPENAI_API_KEY --allow-host api.openai.com
-```
-
-Repeat `--allow-host` to replace the binding with multiple hosts, or use `--clear-allowed-hosts` to remove every binding. A refused request names the secret and prints the exact `store set ... --allow-host ...` command needed for that destination.
-
-Enable it explicitly, then restart the Gateway:
-
-```bash
 openclaw config set secrets.egressProxy.enabled true --strict-json
 openclaw gateway restart
 ```
 
-For example, bind an OpenAI key to its API host and enable the proxy:
-
-```bash
-openclaw secrets store set OPENAI_API_KEY --allow-host api.openai.com
-openclaw config set secrets.egressProxy.enabled true --strict-json
-```
-
-After restarting the Gateway, a Gateway-hosted agent can run:
+An agent can now run:
 
 ```bash
 curl -sS https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
 ```
 
-In the agent environment, `$OPENAI_API_KEY` is an `oc-sent-v2...end` sentinel. The proxy replaces it with the stored value only for `api.openai.com`. A request to an unbound host is refused with `Secret "OPENAI_API_KEY" is not allowed for host "<host>". Run: openclaw secrets store set OPENAI_API_KEY --allow-host <host>`.
+`$OPENAI_API_KEY` holds an `oc-sent-v2...end` placeholder. A request to any other host is refused with `Secret "OPENAI_API_KEY" is not allowed for host "<host>". Run: openclaw secrets store set OPENAI_API_KEY --allow-host <host>`.
 
-Equivalent config:
+`curl --user "user:$TOKEN"` works too. The proxy replaces placeholders in URLs, headers, Basic auth, and request bodies.
 
-```json5
-{
-  secrets: {
-    egressProxy: {
-      enabled: true,
-      allowedHosts: ["api.openai.com"],
-      bypassHosts: ["pinned-api.example.com"],
-    },
-  },
-}
-```
+### Set allowed hosts
 
-When enabled, OpenClaw adds these values to Gateway-hosted exec environments:
+In **Settings → Secrets**, open the entry's menu and choose **Edit allowed hosts**. From the CLI:
 
-- `HTTPS_PROXY` and `HTTP_PROXY`, with per-run credentials embedded in the loopback proxy URL
-- `NODE_USE_ENV_PROXY=1`, which makes supported Node.js global `fetch` clients honor `HTTP_PROXY` and `HTTPS_PROXY` without using `NODE_OPTIONS`
-- `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, and `REQUESTS_CA_BUNDLE`, pointing at the ephemeral CA certificate
-- each team-store `secret` entry as an `oc-sent-v2...end` sentinel; `env` entries keep their existing behavior and precedence
+- Repeat `--allow-host` to set several hosts. This replaces the current list.
+- Use `--clear-allowed-hosts` to remove them all.
 
-Proxy authentication uses standard Basic proxy auth with username `openclaw` and a random per-run password. The token expires when the exact agent run closes, including cancellation and replacement. Base64 is not treated as encryption: the listener binds only to loopback, and a process that can read the proxy token from the agent environment can already read the sentinels in that environment. Missing, wrong, or expired credentials receive `407 Proxy Authentication Required` and are never forwarded.
+Hosts are exact lowercase names. Wildcards and ports are not supported. A secret with no allowed hosts is never used by the proxy.
 
-Run closure also tears down existing proxy connections, upstream requests, and bypass tunnels. Reusing the run id or registering a new token cannot revive the old connections or bindings. Bytes already handed to the upstream transport before closure cannot be recalled.
+Running commands keep the values and hosts they started with. After a change, start a new command. To revoke access at once, stop the running command. Everything a command starts shares its access. If it leaves processes behind, that access ends when the last one OpenClaw tracks stops. If OpenClaw [tracks none of them](/gateway/background-process), it ends with the command.
 
-The run snapshot registers each sentinel together with its secret name and allowed hosts. After proxy authentication, the proxy looks up the matched sentinel in that run's registration and authorizes the normalized destination hostname before decrypting the sentinel. A sentinel that is unregistered, unresolved, unbound, or bound to another host is refused before its plaintext is forwarded.
+### Configuration
+
+| Key                                | Type       | Default | Meaning                                                                                                |
+| ---------------------------------- | ---------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| `secrets.egressProxy.enabled`      | `boolean`  | `false` | Turn the proxy on.                                                                                     |
+| `secrets.egressProxy.allowedHosts` | `string[]` | Unset   | Limit all proxied traffic. See [Traffic allowlist](#traffic-allowlist).                                |
+| `secrets.egressProxy.bypassHosts`  | `string[]` | Unset   | Exact hosts that keep end-to-end TLS, for clients with pinned certificates. Secrets do not work there. |
+
+Restart the Gateway after changing these keys.
+
+The proxy sets these variables for each command: `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`, `http_proxy`, `NODE_USE_ENV_PROXY=1`, and the certificate variables `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, and `GIT_SSL_CAINFO`. They replace your own proxy settings for the command. `NO_PROXY` is unchanged, so a client that honors it bypasses the proxy and sends the placeholder.
+
+The proxy itself uses the Gateway's `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` for outbound connections. Restart the Gateway after changing them.
 
 <Warning>
-Destination binding does not make an allowed host trustworthy. A bound service that reflects request credentials can still return the plaintext to the agent. DNS-level compromise can redirect a permitted hostname because policy is hostname-based, not an IP pin. Non-HTTPS requests are refused rather than protected, and HTTPS interception still has the protocol limits below. Use external network policy or process isolation when those threats are in scope.
+An allowed host can still leak a secret if it echoes request credentials back. Policy matches hostnames, not IP addresses, so DNS compromise can redirect an allowed name. Use network policy or process isolation when that matters.
 </Warning>
-
-The CA is generated once per Gateway start under the state directory with a ten-year certificate validity window. Its key is still process-owned, not retained for ten years. One-day leaf certificates renew on demand within their final hour without replacing the CA or interrupting established TLS connections. This keeps already-running subprocesses trusting the same issuer across renewal. Its directory is mode `0700`, its private keys are mode `0600`, it is removed during Gateway shutdown, and OpenClaw never installs it in a system trust store. Requests fail closed when a sentinel cannot be authenticated or resolved; the proxy never forwards or silently strips an unresolved sentinel. Request bodies are scanned as a stream with a bounded carry window, so substitution also works when a sentinel crosses chunk boundaries or appears in a large upload.
-
-`openclaw status` and `openclaw doctor` report certificate preparation failures and warn when the process CA is within seven days of expiry. Failed preparation refuses the new CONNECT request with an actionable error; the next request can retry after OpenSSL, filesystem access, or clock problems are corrected. An expired or not-yet-valid CA requires checking the system clock and restarting the Gateway, not disabling TLS verification. Gateway RPC can remain reachable while protected egress is degraded. For a read-only, machine-readable probe, run `openclaw doctor --lint --only core/doctor/gateway-health --json`; the default JSON checks do not probe the running Gateway.
-
-`bypassHosts` contains exact hostnames that must remain end-to-end TLS for certificate-pinned clients. Those hosts use an authenticated blind CONNECT tunnel. No substitution is possible inside the tunnel; a sentinel sent there is safe by construction because it is authenticated ciphertext rather than a credential, so the vendor sees an invalid credential and rejects it.
 
 ### Traffic allowlist
 
-Destination binding protects secrets, not traffic: a request that carries no sentinel can reach any host once a run holds proxy credentials. Set `secrets.egressProxy.allowedHosts` to also restrict where non-sentinel traffic may go:
+By default, requests without a secret can reach any host. Set `allowedHosts` to limit them:
 
 ```bash
 openclaw config set secrets.egressProxy.allowedHosts '["api.openai.com"]' --strict-json
 ```
 
-When the list is present, the proxy forwards only to hostnames in the list, hosts bound to a secret registered for the current agent run, and `bypassHosts`, so an existing `--allow-host` binding keeps working without listing its host twice. A request or CONNECT tunnel to any other host is refused with `Host "<host>" is not in the secret egress proxy traffic allowlist. Add it to secrets.egressProxy.allowedHosts or bind a store secret to it with: openclaw secrets store set <NAME> --allow-host <host>, then restart the Gateway.`
+The proxy then forwards only to hosts in this list, hosts allowed for one of the command's secrets, and `bypassHosts`. An empty list allows only the last two. Other requests are refused with `Host "<host>" is not in the secret egress proxy traffic allowlist.` To fix this, add the host to `secrets.egressProxy.allowedHosts`, or bind a secret to it with `openclaw secrets store set <NAME> --allow-host <host>`. Then restart the Gateway.
 
-An empty array is lockdown mode: only per-secret bound hosts and `bypassHosts` remain reachable. Omitting `allowedHosts` leaves traffic unrestricted. Hostnames follow the same rules as secret bindings: exact lowercase ASCII/punycode match, no wildcards or ports. Restart the Gateway after changing the allowlist.
+A command can ignore the proxy variables and connect directly, so this is not a firewall. A command that bypasses the proxy has only the placeholder, not the secret.
 
-Current limits:
+### Run a command without the proxy
 
-- The traffic allowlist constrains only cooperating clients that honor the proxy environment (`HTTPS_PROXY` and the CA variables). A subprocess can ignore those variables and open raw sockets, so the allowlist is defense in depth; destination-bound sentinels remain the primary defense because they survive proxy bypass.
-- HTTP/2 upstream connections are not supported; the proxy uses HTTP/1.1 upstream.
-- WebSocket upgrades support secret substitution in the handshake URL and headers. Message frames pass through unchanged; sentinels inside WebSocket messages are not substituted.
-- Non-443 HTTPS substitution is not a supported compatibility target.
-- Identity-scoped secrets are not supported; only the team store participates.
-- Allowed-host policy is exact-hostname authorization only. It does not validate the resolved IP or prevent an allowed origin from reflecting credentials.
-- Plain HTTP is refused; it is not upgraded or substituted.
-- Secret egress applies only to Gateway-hosted exec. Sandbox and remote `node` exec receive neither proxy variables nor sentinels, so shared-store `secret` entries are unavailable there. Provider-native harness subprocesses also do not use this proxy.
-- Background subprocesses lose proxy authorization when their owning agent run ends, even if the process itself is still alive.
+Some programs outlive the command that starts them, for example a daemon that detaches itself. If the program needs no protected secret, the agent can start it with `secretProxy: false`:
+
+```json
+{ "tool": "exec", "command": "codex remote-control --json start", "secretProxy": false }
+```
+
+- The command keeps the Gateway's own network settings, including any `HTTPS_PROXY`. It gets no placeholders, and the secret egress proxy does not check or record its requests.
+- With `background: true`, it can [survive a Gateway restart](/gateway/background-process#durable-processes).
+- The approval prompt and the command result say that the proxy is off.
+- It is refused while `secrets.egressProxy.allowedHosts` is set.
+
+### Limits
+
+- Only commands that run on the Gateway host get placeholders. Sandbox, `node`, [durable](/gateway/background-process#durable-processes), and provider-native commands do not.
+- Plain HTTP is refused, except to `localhost`, `127.0.0.0/8`, and `::1`. Secrets are never sent over plain HTTP.
+- Secrets work on HTTPS port 443 only.
+- WebSocket handshakes can carry secrets. Messages cannot.
+- Upstream connections use HTTP/1.1.
+- The proxy does not follow redirects. Each redirected host needs its own permission.
+- Uploads over 100 MiB, or without a known length, are sent chunked. Some servers reject that.
+
+### Troubleshooting
+
+| Symptom                                  | Fix                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `407 Proxy Authentication Required`      | The command's access ended, for example after a Gateway restart. Start a new command. For a daemon, see [Run a command without the proxy](#run-a-command-without-the-proxy). |
+| `503` on an upload                       | The proxy is busy with other uploads. Retry when they finish.                                                                                                                |
+| Certificate errors in one client         | The client ignores the certificate variables. Set its proxy and trusted CA explicitly.                                                                                       |
+| Certificate warning in `openclaw status` | Check the system clock and OpenSSL, then restart the Gateway. Do not turn off TLS verification.                                                                              |
+| Proxy settings saved in an old service   | Run `openclaw doctor --fix`, or `openclaw gateway install --force`.                                                                                                          |
+
+For a machine-readable check, run `openclaw doctor --lint --only core/doctor/gateway-health --json`.
+
+## Job-scoped setup grants
+
+Cloud worker profiles can use protected store entries during setup through `settings.setupSecrets`, a map of environment names to `store` SecretRefs. Each entry must be a protected secret with allowed hosts. A repository's devcontainer `secrets` can request names from this map only. See [cloud environment files](/gateway/cloud-workers/environment-file).
+
+- Requires Crabbox 0.79.2 or newer and a Linux lease. It does not require `secrets.egressProxy.enabled`.
+- Setup can download public packages over HTTPS. A secret is sent only to its allowed hosts.
+- Changes to the store apply to the next job. Secrets are not saved in snapshots.
+- If a profile still uses `setupEnv`, store the values with allowed hosts, then run `openclaw doctor --fix`.
+
+Plugin authors: see the [SDK runtime contract](/plugins/sdk-runtime#setup-secret-egress).
+
+## Model credentials for Crabbox commands
+
+The Crabbox plugin lets an application in a Linux lease call an OpenAI-compatible API with a credential that stays on your host. Use it for API calls the application makes itself. Cloud agents already keep their model credentials on the Gateway.
+
+### Requirements
+
+- Run it on the host that has the credential, from the local project directory that owns the lease.
+- Use a Linux lease that only you use, with a configured Crabbox login and no active egress session.
+- Crabbox must support `egress run --upstream-proxy-env`. Use `--binary <path>` to pick another binary.
+- `models.providers.<provider>.apiKey` must be an API-key SecretRef.
+- The model must use `openai-responses` or `openai-completions` over HTTPS on port 443.
+- OAuth, auth profiles, custom headers, and per-provider proxy or TLS settings are not supported.
+
+### Prepare and run
+
+Sync files and install dependencies first. The command does neither, and it can reach only the model host.
+
+```bash
+cd ~/path/to/project
+crabbox run --id <lease-id> -- curl --version
+openclaw crabbox run --id <lease-id> --model openai/gpt-5.6-sol -- sh -c '
+  curl --fail-with-body --silent --show-error "${OPENAI_BASE_URL%/}/responses" \
+    -H "Authorization: Bearer $OPENAI_API_KEY" \
+    -H "Content-Type: application/json" \
+    --data "{\"model\":\"$OPENAI_MODEL\",\"input\":\"Reply with OK.\"}"
+'
+```
+
+Success prints the provider's JSON response. Replace `sh -c ...` with your application, such as `node test-app.js`.
+
+| Flag                   | Meaning                                                |
+| ---------------------- | ------------------------------------------------------ |
+| `--id <lease-id>`      | The lease to use.                                      |
+| `--model <ref>`        | The model and its provider.                            |
+| `--provider <backend>` | The Crabbox backend, not the model provider.           |
+| `--timeout <seconds>`  | Limit for setup and execution, 1–86400. Default `600`. |
+| `--binary <path>`      | Another Crabbox binary.                                |
+
+The application receives `OPENAI_API_KEY` (a placeholder), `OPENAI_BASE_URL`, `OPENAI_MODEL`, and proxy and certificate settings. Its HTTP client must honor them. `curl` and Python's default `urllib.request` do. For Node.js, use version 24 or newer. Configure custom clients yourself.
+
+<Warning>
+The application can use the credential for any model or operation it allows, not only the selected model. It can also open direct connections to other hosts.
+</Warning>
+
+### Lifetime and recovery
+
+Access ends when the command ends, so keep it in the foreground while the application runs. The lease and workspace stay available. Start a new command to get access again.
+
+- **Update message:** your Crabbox binary is too old.
+- **Active-egress error:** use an idle lease, or stop a session you own.
+- **Repository-claim error:** return to the project directory that owns the lease. Do not reclaim another job's lease.
+- **Cleanup not confirmed:** run `crabbox egress status --id <lease-id>`, then `crabbox egress stop --id <lease-id> --session <egress-session-id>` for the reported session. Check that the remote process has stopped before you reuse the lease.
 
 ## File-backed API keys
 
-Do not put `file:...` strings in the config `env` block. That block is literal and non-overriding, so `file:...` is never resolved there.
-
-Use a file SecretRef on a supported credential field instead:
+`file:...` strings do not work in the config `env` block. Use a file SecretRef on a supported field:
 
 ```json5
 {
@@ -169,6 +236,4 @@ Use a file SecretRef on a supported credential field instead:
 }
 ```
 
-For `mode: "singleValue"`, the SecretRef `id` is `"value"`. For `mode: "json"`, use an absolute JSON pointer such as `"/providers/xai/apiKey"`.
-
-See [SecretRef Credential Surface](/reference/secretref-credential-surface) for the fields that accept SecretRefs.
+For `mode: "singleValue"`, the `id` is `"value"`. For `mode: "json"`, use a JSON pointer such as `"/providers/xai/apiKey"`. See [SecretRef contract](/gateway/secrets/secretref-contract#file-provider) for file rules and [SecretRef Credential Surface](/reference/secretref-credential-surface) for supported fields.

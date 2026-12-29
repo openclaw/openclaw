@@ -1,4 +1,3 @@
-// Realtime Talk live producer exposes the canonical smoke through QA Lab evidence.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -6,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import {
   QA_EVIDENCE_FILENAME,
   type QaEvidenceSummaryJson,
-} from "../../../../extensions/qa-lab/api.js";
+} from "../../../../extensions/qa-lab/test-api.js";
 import {
   createQaScriptBlockedStatusTracker,
   createQaScriptEvidenceWriter,
@@ -138,6 +137,7 @@ function isLegStatus(value: string): value is LegStatus {
 export function createRealtimeTalkResultParser() {
   const statuses = new Map<ExpectedLeg, LegStatus[]>();
   let carry = "";
+  let audioFailure: string | undefined;
 
   const consumeLine = (line: string) => {
     const match =
@@ -149,12 +149,21 @@ export function createRealtimeTalkResultParser() {
     if (!isExpectedLeg(leg) || !isLegStatus(status)) {
       return;
     }
+    if (leg === "openai-backend-audio-roundtrip" && status === "failed") {
+      audioFailure =
+        /^openai-backend-audio-roundtrip: failed audioFailure=(synthesis|connect|send|response|output-audio|input-marker|output-marker|close)(?:\s|$)/u.exec(
+          line,
+        )?.[1];
+    }
     const entries = statuses.get(leg) ?? [];
     entries.push(status);
     statuses.set(leg, entries);
   };
 
   return {
+    get audioFailure() {
+      return audioFailure;
+    },
     append(chunk: unknown) {
       const text = `${carry}${String(chunk)}`;
       const lines = text.split(/\r?\n/u);
@@ -215,7 +224,7 @@ function createRealtimeTalkEvidenceWriter(
         SOURCE_PATH,
         SMOKE_PATH,
         "extensions/openai/realtime-voice-provider.ts",
-        "ui/src/pages/chat/realtime-talk-webrtc.ts",
+        "ui/src/pages/chat/talk/webrtc.ts",
       ],
     },
   });
@@ -301,6 +310,9 @@ async function runRealtimeTalkLiveProof(params: {
 
   const statuses = parser.finish();
   const summary = summarizeLegStatuses(statuses);
+  if (parser.audioFailure && statuses.get("openai-backend-audio-roundtrip")?.length === 1) {
+    summary.push(`audioFailure=${parser.audioFailure}`);
+  }
   const digest = statusDigest(summary);
   const complete = EXPECTED_LEGS.every((leg) => statuses.get(leg)?.length === 1);
   const allPassed = EXPECTED_LEGS.every((leg) => statuses.get(leg)?.[0] === "ok");
@@ -339,15 +351,6 @@ async function runRealtimeTalkLiveProof(params: {
     durationMs: Math.max(1, Date.now() - startedAt),
     status,
   };
-}
-
-export function buildRealtimeTalkLiveEvidence(params: {
-  env?: NodeJS.ProcessEnv;
-  options: RealtimeTalkLiveOptions;
-  result: RealtimeTalkProofResult;
-}): QaEvidenceSummaryJson {
-  const env = params.env ?? process.env;
-  return createRealtimeTalkEvidenceWriter(params.options, env).build(params.result);
 }
 
 export async function runRealtimeTalkLiveProducer(

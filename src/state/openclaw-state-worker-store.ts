@@ -1,126 +1,148 @@
-import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
-import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
-import { openSqliteWorkerStore, type SqliteWorkerStore } from "../infra/sqlite-worker-store.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { OpenClawStateDatabaseReadAdmission } from "./openclaw-state-db-async-lifecycle.js";
+import type { SqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
+import { runPluginSharedStateWork } from "../plugins/plugin-shared-state-admission.js";
 import {
-  registerOpenClawStateDatabaseAsyncResource,
-  registerOpenClawStateDatabaseLifecycleListener,
+  getOpenClawStateDatabaseTerminalFailureAsync,
+  recordOpenClawStateDatabaseOpenFailure,
+  openClawStateDatabaseCache,
 } from "./openclaw-state-db-cache.js";
-import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
-import type { OpenClawStateWorkerOperations } from "./openclaw-state-worker-contract.js";
+import { findOpenClawStateDatabaseFailure } from "./openclaw-state-db-failure.js";
+import type { OpenClawDatabaseMaintenanceScope } from "./openclaw-state-maintenance-context.js";
+import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
+import type {
+  OpenClawStateWorkerOperations,
+  OpenClawStateWorkerOperationOptions as OperationOptions,
+} from "./openclaw-state-worker-contract.js";
+import { hydrateOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
+import {
+  retainOpenClawStateWorkerLease,
+  type OpenClawStateWorkerLease,
+} from "./openclaw-state-worker-lease.js";
+import {
+  runWithCapturedWorkerContext,
+  runWithOpenClawStateWorkerStore,
+} from "./openclaw-state-worker-operation.js";
+import { getOpenClawStateWorkerOwner as owner } from "./openclaw-state-worker-owner.js";
+import type { DomainScope } from "./openclaw-state-worker-store.types.js";
 
-type Store = SqliteWorkerStore<OpenClawStateWorkerOperations>;
-const log = createSubsystemLogger("state/worker");
+export type { OpenClawStateWorkerLease } from "./openclaw-state-worker-lease.js";
 
-function createSharedStateWorkerOwner() {
-  const stores = new Map<string, Promise<Store>>();
-  const retiring = new Map<string, Promise<void>>();
-  async function close(identity?: DatabasePathIdentity): Promise<void> {
-    const entries = [...stores].filter(([key]) => identity === undefined || identity.key === key);
-    for (const [key, opening] of entries) {
-      stores.delete(key);
-      const closing = opening.then((store) => store.close());
-      retiring.set(key, closing);
-      void closing
-        .finally(() => {
-          if (retiring.get(key) === closing) {
-            retiring.delete(key);
-          }
-        })
-        .catch(() => {});
-    }
-    // Broker close settles only after native cleanup or joined worker exit.
-    const settled = await Promise.allSettled(
-      [...retiring]
-        .filter(([key]) => identity === undefined || identity.key === key)
-        .map(([, closing]) => closing),
-    );
-    const errors = settled.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
-    );
-    if (errors.length > 0) {
-      throw new AggregateError(errors, "Failed to close shared-state SQLite workers");
-    }
-  }
-  registerOpenClawStateDatabaseAsyncResource({ close });
-  registerOpenClawStateDatabaseLifecycleListener((event) => {
-    if (event.kind !== "opened" && event.identity) {
-      // Synchronous error eviction cannot await, but actor retirement remains
-      // owned and every subsequent open or canonical drain joins it.
-      void close(event.identity).catch((error: unknown) => {
-        log.warn("Shared-state worker retirement failed", { path: event.path, error });
-      });
-    }
-  });
-  return {
-    close,
-    async open(admission: OpenClawStateDatabaseReadAdmission) {
-      const closing = retiring.get(admission.identity.key);
-      if (closing) {
-        await closing;
-      }
-      admission.assertCurrent();
-      let key = admission.identity.key;
-      let opening = stores.get(key);
-      if (!opening) {
-        // Restore can already be ready after a native close. Reuse canonical
-        // schema admission once when establishing a new worker actor as well.
-        openOpenClawStateDatabase({ path: admission.databasePath });
-        admission.assertCurrent();
-        // Native publication promotes a prospective identity without replacing
-        // its admission. Reuse the physical actor if another alias already opened it.
-        key = admission.identity.key;
-        const promotedClosing = retiring.get(key);
-        if (promotedClosing) {
-          await promotedClosing;
-          admission.assertCurrent();
-        }
-        opening = stores.get(key);
-        if (opening) {
-          return opening;
-        }
-        opening = openSqliteWorkerStore<OpenClawStateWorkerOperations>({
-          moduleUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sharedStateStore),
-          databasePath: admission.databasePath,
-          input: undefined,
-          existingOnly: true,
-        }).then((store) => {
-          if (!store) {
-            throw new Error("Admitted shared-state database is missing");
-          }
-          return store;
-        });
-        stores.set(key, opening);
-        const admitted = opening;
-        void opening.catch(() => {
-          if (stores.get(key) === admitted) {
-            stores.delete(key);
-          }
-        });
-      }
-      return opening;
-    },
-  };
-}
-
-function owner() {
-  return resolveGlobalSingleton(
-    Symbol.for("openclaw.sharedStateWorkerOwner"),
-    createSharedStateWorkerOwner,
-    (sharedOwner) => sharedOwner.close(),
+export function openOpenClawStateWorkerCleanupStore(
+  databasePath: string,
+  context: SqliteWorkerStateContext,
+  assertOwned: () => void,
+  identity: DatabasePathIdentity,
+  maintenanceScope?: OpenClawDatabaseMaintenanceScope,
+  options?: { waitForAcceptedOperations?: boolean },
+) {
+  return owner().openCleanup(
+    databasePath,
+    context,
+    assertOwned,
+    identity,
+    maintenanceScope,
+    options?.waitForAcceptedOperations,
   );
 }
 
 export async function executeOpenClawStateWorker<Key extends keyof OpenClawStateWorkerOperations>(
-  context: OpenClawStateDatabaseReadAdmission,
+  context: OpenClawStateWorkerContext,
   command: { type: Key; input: OpenClawStateWorkerOperations[Key]["input"] },
 ): Promise<OpenClawStateWorkerOperations[Key]["output"]> {
-  const store = await owner().open(context);
-  context.assertCurrent();
-  const result = await store.execute(command);
-  context.assertCurrent();
+  const result = await runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command));
+  context.admission.assertCurrent();
   return result;
+}
+
+export function createOpenClawStateWorkerLease(
+  context: OpenClawStateWorkerContext,
+  finalize?: (scope: DomainScope) => Promise<void>,
+  onNativeLost?: () => void,
+): OpenClawStateWorkerLease {
+  return retainOpenClawStateWorkerLease(
+    context,
+    {
+      open: (captured) => owner().open(captured),
+      retainOperation: (store, listener) => owner().retainOperation(store, listener),
+    },
+    finalize,
+    onNativeLost,
+  );
+}
+
+export function runOpenClawStateWorkerOperation<T>(
+  context: OpenClawStateWorkerContext,
+  operation: (scope: DomainScope) => Promise<T>,
+  options?: OperationOptions & { existingOnly?: false },
+): Promise<T>;
+export function runOpenClawStateWorkerOperation<T>(
+  context: OpenClawStateWorkerContext,
+  operation: (scope: DomainScope) => Promise<T>,
+  options: OperationOptions & { existingOnly: boolean },
+): Promise<T | undefined>;
+export async function runOpenClawStateWorkerOperation<T>(
+  context: OpenClawStateWorkerContext,
+  operation: (scope: DomainScope) => Promise<T>,
+  options?: OperationOptions,
+): Promise<T | undefined> {
+  return runPluginSharedStateWork(() =>
+    runWithCapturedWorkerContext(context, async () => {
+      try {
+        options?.signal?.throwIfAborted();
+        context.admission.assertCurrent();
+        options?.assertCurrent?.();
+        const failure = await getOpenClawStateDatabaseTerminalFailureAsync(
+          context,
+          options?.signal,
+        );
+        if (failure) {
+          throw failure;
+        }
+        context.admission.assertCurrent();
+        options?.assertCurrent?.();
+        const store = await owner().open(context, options);
+        if (!store) {
+          options?.signal?.throwIfAborted();
+          context.admission.assertCurrent();
+          if (options?.existingOnly) {
+            return undefined;
+          }
+          throw new Error("Canonical shared-state worker did not open its database");
+        }
+        const releaseOperation = owner().retainOperation(store);
+        try {
+          options?.signal?.throwIfAborted();
+          context.admission.assertCurrent();
+          options?.assertCurrent?.();
+          return await runWithOpenClawStateWorkerStore(
+            store,
+            context,
+            operation,
+            options?.assertCurrent,
+            options?.createAdmission,
+            options?.signal,
+          );
+        } finally {
+          void releaseOperation();
+        }
+      } catch (error) {
+        const hydrated = hydrateOpenClawStateWorkerError(error);
+        const failure = findOpenClawStateDatabaseFailure(hydrated, context.admission.databasePath);
+        if (
+          failure &&
+          !openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(
+            context.admission.databasePath,
+          )
+        ) {
+          try {
+            context.admission.assertCurrent();
+          } catch {
+            throw hydrated;
+          }
+          recordOpenClawStateDatabaseOpenFailure(context.admission.databasePath, failure);
+        }
+        throw hydrated;
+      }
+    }),
+  );
 }

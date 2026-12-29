@@ -1,8 +1,9 @@
 import path from "node:path";
-import { resolveIdentityPathViaExistingAncestorSync } from "./boundary-path.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
 import { isPathInside } from "./path-guards.js";
+import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 
-/** Declare the private filesystem namespace shared by every rehearsal child. */
 export function buildUpdateRehearsalPathEnv(root: string): NodeJS.ProcessEnv {
   return {
     HOME: root,
@@ -30,7 +31,21 @@ export function buildUpdateRehearsalPathEnv(root: string): NodeJS.ProcessEnv {
   };
 }
 
-/** Recognize the complete 9.3+ driver contract; update-in-progress alone is also used by live Doctor. */
+export function projectUpdateRehearsalDatabaseConfig(
+  raw: unknown,
+  env: NodeJS.ProcessEnv,
+): unknown {
+  if (!isRecord(raw) || !isRecord(raw.database) || !resolveUpdateRehearsalRoot(env)) {
+    return raw;
+  }
+  const { engine, families } = raw.database;
+  const postgres =
+    engine === "postgres" ||
+    (isRecord(families) &&
+      Object.values(families).some((family) => isRecord(family) && family.engine === "postgres"));
+  return postgres ? { ...raw, database: { engine: "sqlite" } } : raw;
+}
+
 export function resolveUpdateRehearsalRoot(env: NodeJS.ProcessEnv): string | undefined {
   const root = env.OPENCLAW_STATE_DIR;
   if (
@@ -48,7 +63,6 @@ export function resolveUpdateRehearsalRoot(env: NodeJS.ProcessEnv): string | und
   return path.resolve(root);
 }
 
-/** Uncopied absolute locators remain inventory; they cannot grant writes outside the private root. */
 export function isUpdateRehearsalReadOnlyPath(filePath: string, env: NodeJS.ProcessEnv): boolean {
   const root = resolveUpdateRehearsalRoot(env);
   if (!root) {
@@ -60,6 +74,18 @@ export function isUpdateRehearsalReadOnlyPath(filePath: string, env: NodeJS.Proc
     !isPathInside(
       resolveIdentityPathViaExistingAncestorSync(root),
       resolveIdentityPathViaExistingAncestorSync(resolved),
+    )
+  );
+}
+
+export function isUpdateRehearsalPrivateDatabase(
+  filePath: string,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  return (
+    resolveUpdateRehearsalRoot(env) !== undefined &&
+    resolveSqliteDatabaseFilePaths(filePath).every(
+      (file) => !isUpdateRehearsalReadOnlyPath(file, env),
     )
   );
 }

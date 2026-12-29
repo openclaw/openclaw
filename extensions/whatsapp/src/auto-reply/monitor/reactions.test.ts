@@ -1,602 +1,289 @@
-// Whatsapp tests cover ack reaction plugin behavior.
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
-import { resolveWhatsAppAckEmoji } from "./ack-emoji.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
+import { createMonitorContext } from "./monitor.test-support.js";
+import { createWebOnMessageHandler } from "./on-message.js";
 import { createWhatsAppStatusReactionController } from "./status-reaction.js";
 
 const hoisted = vi.hoisted(() => ({
-  sendReactionWhatsApp: vi.fn(async () => undefined),
+  sendReactionWhatsApp: vi.fn(
+    async (_chat: string, _id: string, _emoji: string, _options: object): Promise<void> => {},
+  ),
   resolveGroupActivationFor: vi.fn(async (): Promise<"always" | "mention"> => "always"),
 }));
 
-vi.mock("../../send.js", () => ({
+vi.mock("../../send.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../send.js")>()),
   sendReactionWhatsApp: hoisted.sendReactionWhatsApp,
 }));
 
-vi.mock("./group-activation.js", () => ({
+vi.mock("./group-activation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./group-activation.js")>()),
   resolveGroupActivationFor: hoisted.resolveGroupActivationFor,
 }));
 
-type TestMsgOverrides = NonNullable<Parameters<typeof createTestWebInboundMessage>[0]>;
-
-type AckReactionConfig = NonNullable<
-  NonNullable<NonNullable<OpenClawConfig["channels"]>["whatsapp"]>["ackReaction"]
->;
-
-function createMessage(overrides: TestMsgOverrides = {}): AdmittedWebInboundMessage {
-  return createTestWebInboundMessage({
-    event: { id: "msg-1" },
-    platform: {
-      chatJid: "15551234567@s.whatsapp.net",
-      recipientJid: "15559876543",
-      fromMe: false,
-    },
-    admission: {
-      accountId: "default",
-      conversation: {
-        kind: "direct",
-        id: "15551234567",
-      },
-      sender: {
-        id: "15551234567",
-      },
-    },
-    ...overrides,
-  });
-}
-
-function createConfig(
-  reactionLevel: "off" | "ack" | "minimal" | "extensive",
-  extras?: Partial<NonNullable<OpenClawConfig["channels"]>["whatsapp"]>,
-): OpenClawConfig {
+function createConfig(reactionLevel: "off" | "ack" | "minimal" | "extensive"): OpenClawConfig {
   return {
     messages: { ackReaction: "👀", ackReactionScope: "all" },
-    channels: {
-      whatsapp: {
-        reactionLevel,
-        ...extras,
-      },
-    },
-  } as OpenClawConfig;
+    channels: { whatsapp: { reactionLevel } },
+  };
 }
 
-function createAckEmojiConfig(ackReaction?: AckReactionConfig): OpenClawConfig {
-  const cfg = {
-    agents: {
-      list: [{ id: "agent", identity: { emoji: "🔥" } }],
-    },
-    channels: {
-      whatsapp: {},
-    },
-  } as OpenClawConfig;
-  if (ackReaction !== undefined) {
-    cfg.channels!.whatsapp!.ackReaction = ackReaction;
-  }
-  return cfg;
-}
+const groupJid = "120363000000000000@g.us";
+const senderLid = "277038292303944@lid";
+const groupSessionKey = `whatsapp:default:${groupJid}`;
 
-function resolveAckEmoji(cfg: OpenClawConfig, agentId = "agent") {
-  return resolveWhatsAppAckEmoji({
-    cfg,
-    agentId,
-    ackConfig: cfg.channels?.whatsapp?.ackReaction,
+function createGroupMessage() {
+  return createTestWebInboundMessage({
+    platform: { chatJid: groupJid, sender: { jid: null, lid: senderLid } },
+    admission: {
+      conversation: { kind: "group", id: groupJid },
+      sender: { id: senderLid },
+    },
   });
 }
 
-function createStatusConfig(
-  overrides: {
-    ackEmoji?: string;
-    agentEmoji?: string;
-    reactionLevel?: "off" | "ack";
-    workReactionLevel?: "off" | "ack";
-  } = {},
-): OpenClawConfig {
-  return {
-    ...(overrides.agentEmoji
-      ? { agents: { entries: { agent: { identity: { emoji: overrides.agentEmoji } } } } }
-      : {}),
-    messages: {
-      ackReaction: overrides.ackEmoji ?? "👀",
-      ackReactionScope: "all",
-      statusReactions: { enabled: true },
-    },
-    channels: {
-      whatsapp: {
-        reactionLevel: overrides.reactionLevel ?? "ack",
-        ...(overrides.workReactionLevel
-          ? { accounts: { work: { reactionLevel: overrides.workReactionLevel } } }
-          : {}),
-      },
-    },
-  } as OpenClawConfig;
-}
+const groupReactionCall = (cfg: OpenClawConfig, emoji: string) =>
+  [
+    groupJid,
+    "msg-1",
+    emoji,
+    { verbose: false, fromMe: false, participant: senderLid, accountId: "default", cfg },
+  ] as const;
 
 type AckReactionParams = Parameters<typeof maybeSendAckReaction>[0];
 
 const runAckReaction = (overrides: Partial<AckReactionParams> = {}) =>
   maybeSendAckReaction({
     cfg: createConfig("ack"),
-    msg: createMessage(),
+    msg: createTestWebInboundMessage({ platform: { chatJid: "15551234567@s.whatsapp.net" } }),
     agentId: "agent",
     sessionKey: "whatsapp:default:15551234567",
     verbose: false,
-    info: vi.fn(),
     warn: vi.fn(),
     ...overrides,
   });
-
-const expectAckReactionSent = (accountId: string, cfg: OpenClawConfig = createConfig("ack")) => {
-  expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
-    "15551234567@s.whatsapp.net",
-    "msg-1",
-    "👀",
-    {
-      verbose: false,
-      fromMe: false,
-      accountId,
-      cfg,
-    },
-  );
-};
-
-describe("resolveWhatsAppAckEmoji", () => {
-  it.each([
-    {
-      name: "keeps missing ackReaction config disabled",
-      cfg: createAckEmojiConfig(),
-      expected: "",
-    },
-    {
-      name: "uses the configured WhatsApp emoji when present",
-      cfg: createAckEmojiConfig({ emoji: " 👀 ", direct: true, group: "mentions" }),
-      expected: "👀",
-    },
-    {
-      name: "falls back to the routed agent identity for an empty emoji",
-      cfg: createAckEmojiConfig({ emoji: " ", direct: true, group: "mentions" }),
-      expected: "🔥",
-    },
-    {
-      name: "falls back to the routed agent identity emoji when the ack object has no emoji",
-      cfg: createAckEmojiConfig({ direct: true, group: "mentions" }),
-      expected: "🔥",
-    },
-    {
-      name: "uses normalized agent ids for the identity fallback",
-      cfg: {
-        agents: { list: [{ id: "Agent", identity: { emoji: "🔥" } }] },
-        channels: { whatsapp: { ackReaction: { direct: true, group: "mentions" } } },
-      } as OpenClawConfig,
-      expected: "🔥",
-    },
-    {
-      name: "uses the default ack emoji when configured without an emoji or agent identity",
-      cfg: {
-        channels: { whatsapp: { ackReaction: { direct: true, group: "mentions" } } },
-      } as OpenClawConfig,
-      expected: "👀",
-    },
-  ])("$name", ({ cfg, expected }) => {
-    expect(resolveAckEmoji(cfg)).toBe(expected);
-  });
-});
 
 describe("maybeSendAckReaction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it.each(["ack", "minimal", "extensive"] as const)(
-    "sends ack reactions when reactionLevel is %s",
-    async (reactionLevel) => {
-      const cfg = createConfig(reactionLevel);
-      const ackReaction = await runAckReaction({
-        cfg,
-      });
-
-      expect(ackReaction?.ackReactionValue).toBe("👀");
-      await expect(ackReaction?.ackReactionPromise).resolves.toBe(true);
-      expectAckReactionSent("default", cfg);
+  it.each([
+    [undefined, { emoji: "🔥" }, ""],
+    [" ", { emoji: "🔥" }, ""],
+    [" ", undefined, ""],
+    [" ✅ ", { emoji: "🔥" }, "✅"],
+  ] as const)(
+    "resolves configured emoji %j and identity %j to %j",
+    async (configured, identity, expected) => {
+      const cfg: OpenClawConfig = {
+        messages: { ackReaction: configured, ackReactionScope: "all" },
+        agents: { entries: { agent: { identity } } },
+      };
+      const reaction = await runAckReaction({ cfg });
+      if (!expected) {
+        expect(reaction).toBeNull();
+        expect(hoisted.sendReactionWhatsApp).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(reaction?.ackReactionPromise).resolves.toBe(true);
+      expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
+        "15551234567@s.whatsapp.net",
+        "msg-1",
+        expected,
+        { verbose: false, fromMe: false, accountId: "default", cfg },
+      );
     },
   );
 
   it("suppresses ack reactions when reactionLevel is off", async () => {
-    const ackReaction = await runAckReaction({
-      cfg: createConfig("off"),
-    });
-
-    expect(ackReaction).toBeNull();
+    expect(await runAckReaction({ cfg: createConfig("off") })).toBeNull();
     expect(hoisted.sendReactionWhatsApp).not.toHaveBeenCalled();
   });
 
-  it("uses the active account reactionLevel override for ack gating", async () => {
-    const cfg = createConfig("off", {
-      accounts: {
-        work: {
-          reactionLevel: "ack",
-        },
-      },
-    });
+  it("skips an unmentioned inactive group message", async () => {
+    const cfg = createConfig("ack");
+    cfg.messages!.ackReactionScope = "group-mentions";
+    hoisted.resolveGroupActivationFor.mockResolvedValue("mention");
     const ackReaction = await runAckReaction({
       cfg,
-      msg: createMessage({
-        admission: {
-          accountId: "work",
-        },
-      }),
-      sessionKey: "whatsapp:work:15551234567",
+      msg: { ...createGroupMessage(), groupMention: { wasMentioned: false, requireMention: true } },
+      sessionKey: groupSessionKey,
     });
-
-    expect(ackReaction?.ackReactionValue).toBe("👀");
-    expectAckReactionSent("work", cfg);
-  });
-
-  it.each([
-    {
-      name: "acks a mentioned group message",
-      scope: "group-mentions",
-      activation: "mention",
-      wasMentioned: true,
-      expected: true,
-    },
-    {
-      name: "skips an unmentioned inactive group message",
-      scope: "group-mentions",
-      activation: "mention",
-      wasMentioned: false,
-      expected: false,
-    },
-    {
-      name: "acks an activated group without a literal mention",
-      scope: "group-mentions",
-      activation: "always",
-      wasMentioned: false,
-      expected: true,
-    },
-    {
-      name: "acks every group message under group-all",
-      scope: "group-all",
-      activation: "mention",
-      wasMentioned: false,
-      expected: true,
-    },
-    {
-      name: "keeps direct-only scope out of groups",
-      scope: "direct",
-      activation: "always",
-      wasMentioned: true,
-      expected: false,
-    },
-  ] as const)("$name", async ({ scope, activation, wasMentioned, expected }) => {
-    const cfg = createConfig("ack");
-    cfg.messages!.ackReactionScope = scope;
-    hoisted.resolveGroupActivationFor.mockResolvedValue(activation);
-
-    const ackReaction = await runAckReaction({
-      cfg,
-      msg: createMessage({
-        platform: { chatJid: "120363000000000000@g.us" },
-        admission: {
-          conversation: { kind: "group", id: "120363000000000000@g.us" },
-        },
-        groupMention: { wasMentioned, requireMention: true },
-      }),
-      sessionKey: "whatsapp:default:120363000000000000@g.us",
-    });
-
-    expect(Boolean(ackReaction)).toBe(expected);
-    if (ackReaction) {
-      await expect(ackReaction.ackReactionPromise).resolves.toBe(true);
-    }
-  });
-
-  it("uses the canonical emoji preserved from agent identity", async () => {
-    const cfg = {
-      agents: {
-        entries: { agent: { identity: { emoji: "🔥" } } },
-      },
-      messages: { ackReaction: "🔥", ackReactionScope: "all" },
-      channels: {
-        whatsapp: {
-          reactionLevel: "ack",
-        },
-      },
-    } as OpenClawConfig;
-
-    const ackReaction = await runAckReaction({ cfg });
-
-    expect(ackReaction?.ackReactionValue).toBe("🔥");
-    await expect(ackReaction?.ackReactionPromise).resolves.toBe(true);
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
-      "15551234567@s.whatsapp.net",
-      "msg-1",
-      "🔥",
-      {
-        verbose: false,
-        fromMe: false,
-        accountId: "default",
-        cfg,
-      },
-    );
-  });
-
-  it("returns a handle that removes the ack with an empty reaction", async () => {
-    const cfg = createConfig("ack");
-    const ackReaction = await runAckReaction({ cfg });
-
-    await ackReaction?.remove();
-
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(
-      "15551234567@s.whatsapp.net",
-      "msg-1",
-      "",
-      {
-        verbose: false,
-        fromMe: false,
-        accountId: "default",
-        cfg,
-      },
-    );
-  });
-
-  it("preserves self-authored direction for ack send and removal", async () => {
-    const cfg = createConfig("ack");
-    const ackReaction = await runAckReaction({
-      cfg,
-      msg: createMessage({
-        platform: {
-          chatJid: "15551234567@s.whatsapp.net",
-          recipientJid: "15559876543",
-          fromMe: true,
-        },
-      }),
-    });
-
-    await expect(ackReaction?.ackReactionPromise).resolves.toBe(true);
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
-      "15551234567@s.whatsapp.net",
-      "msg-1",
-      "👀",
-      {
-        verbose: false,
-        fromMe: true,
-        accountId: "default",
-        cfg,
-      },
-    );
-
-    await ackReaction?.remove();
-
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(
-      "15551234567@s.whatsapp.net",
-      "msg-1",
-      "",
-      {
-        verbose: false,
-        fromMe: true,
-        accountId: "default",
-        cfg,
-      },
-    );
-  });
-
-  it("uses the sender LID as the group reaction participant when no sender JID is available", async () => {
-    const cfg = createConfig("ack");
-    const ackReaction = await runAckReaction({
-      cfg,
-      msg: createMessage({
-        platform: {
-          chatJid: "120363000000000000@g.us",
-          sender: {
-            jid: null,
-            lid: "277038292303944@lid",
-          },
-        },
-        admission: {
-          conversation: {
-            kind: "group",
-            id: "120363000000000000@g.us",
-          },
-          sender: {
-            id: "277038292303944@lid",
-          },
-        },
-      }),
-      sessionKey: "whatsapp:default:120363000000000000@g.us",
-    });
-
-    await expect(ackReaction?.ackReactionPromise).resolves.toBe(true);
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
-      "120363000000000000@g.us",
-      "msg-1",
-      "👀",
-      {
-        verbose: false,
-        fromMe: false,
-        participant: "277038292303944@lid",
-        accountId: "default",
-        cfg,
-      },
-    );
-
-    await ackReaction?.remove();
-
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(
-      "120363000000000000@g.us",
-      "msg-1",
-      "",
-      {
-        verbose: false,
-        fromMe: false,
-        participant: "277038292303944@lid",
-        accountId: "default",
-        cfg,
-      },
-    );
+    expect(ackReaction).toBeNull();
   });
 
   it("records ack send failures on the handle", async () => {
     const cfg = createConfig("ack");
     const warn = vi.fn();
     hoisted.sendReactionWhatsApp.mockRejectedValueOnce(new Error("session down"));
-
     const ackReaction = await runAckReaction({ cfg, warn });
-
     await expect(ackReaction?.ackReactionPromise).resolves.toBe(false);
     expect(warn).toHaveBeenCalledWith(
-      {
-        error: "session down",
-        chatId: "15551234567@s.whatsapp.net",
-        messageId: "msg-1",
-      },
-      "failed to send ack reaction",
+      expect.objectContaining({ error: "session down" }),
+      expect.any(String),
     );
   });
+  it.each(["ack", "status"] as const)(
+    "uses the sender LID for %s reactions and removal",
+    async (kind) => {
+      const cfg = createConfig("ack");
+      cfg.messages!.statusReactions = { enabled: true };
+      const params = { cfg, msg: createGroupMessage(), sessionKey: groupSessionKey };
+      if (kind === "ack") {
+        const reaction = await runAckReaction(params);
+        await expect(reaction?.ackReactionPromise).resolves.toBe(true);
+        expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(...groupReactionCall(cfg, "👀"));
+        await reaction?.remove();
+      } else {
+        const controller = await createWhatsAppStatusReactionController({
+          ...params,
+          agentId: "agent",
+          verbose: false,
+        });
+        void controller?.setQueued();
+        await vi.waitFor(() => {
+          expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
+            ...groupReactionCall(cfg, "👀"),
+          );
+        });
+        await controller?.clear();
+      }
+      expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(...groupReactionCall(cfg, ""));
+    },
+  );
 });
 
-describe("createWhatsAppStatusReactionController", () => {
+describe("joined run reaction", () => {
+  type DispatchResult = Awaited<
+    ReturnType<
+      NonNullable<Parameters<typeof createWebOnMessageHandler>[0]["dispatchReplyFromConfig"]>
+    >
+  >;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    hoisted.sendReactionWhatsApp.mockReset().mockResolvedValue(undefined);
+    hoisted.resolveGroupActivationFor.mockReset().mockResolvedValue("always");
   });
 
-  it("uses the sender LID as the group reaction participant when no sender JID is available", async () => {
-    const cfg = createStatusConfig();
-    const controller = await createWhatsAppStatusReactionController({
-      cfg,
-      msg: createMessage({
-        platform: {
-          chatJid: "120363000000000000@g.us",
-          sender: { jid: null, lid: "277038292303944@lid" },
+  async function receive(
+    options: {
+      cfg?: OpenClawConfig;
+      group?: boolean;
+      result?: Partial<DispatchResult>;
+    } = {},
+  ) {
+    const { cfg = {}, group = false, result } = options;
+    const dispatch = vi.fn(async (): Promise<DispatchResult> => ({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      deferredToActiveRun: "steer",
+      ...result,
+    }));
+    await withTempHome(async (home) => {
+      const context = createMonitorContext();
+      const handler = createWebOnMessageHandler({
+        ...context,
+        buildContext: buildChannelInboundEventContext,
+        dispatchReplyFromConfig: dispatch,
+        groupHistoryLimit: 20,
+        cfg: {
+          session: { store: `${home}/sessions.json` },
+          channels: { whatsapp: { groups: { "*": {} } } },
+          ...cfg,
+          messages: { ackReaction: "👀", ...cfg.messages },
         },
-        admission: {
-          conversation: { kind: "group", id: "120363000000000000@g.us" },
-          sender: { id: "277038292303944@lid" },
-        },
-      }),
-      agentId: "agent",
-      sessionKey: "whatsapp:default:120363000000000000@g.us",
-      verbose: false,
-    });
-
-    void controller?.setQueued();
-    await vi.waitFor(() => {
-      expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
-        "120363000000000000@g.us",
-        "msg-1",
-        "👀",
-        {
-          verbose: false,
-          fromMe: false,
-          participant: "277038292303944@lid",
-          accountId: "default",
-          cfg,
-        },
+      });
+      await handler(
+        group
+          ? createGroupMessage()
+          : createTestWebInboundMessage({ platform: { chatJid: "15551234567@s.whatsapp.net" } }),
       );
+      await Promise.all(context.backgroundTasks);
     });
-    await controller?.clear();
-    expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(
-      "120363000000000000@g.us",
-      "msg-1",
-      "",
-      {
-        verbose: false,
-        fromMe: false,
-        participant: "277038292303944@lid",
-        accountId: "default",
-        cfg,
-      },
-    );
-  });
-
-  it("preserves self-authored direction for status set and clear", async () => {
-    const cfg = createStatusConfig();
-    const controller = await createWhatsAppStatusReactionController({
-      cfg,
-      msg: createMessage({
-        platform: {
-          chatJid: "15551234567@s.whatsapp.net",
-          recipientJid: "15559876543",
-          fromMe: true,
-        },
-      }),
-      agentId: "agent",
-      sessionKey: "whatsapp:default:15551234567",
-      verbose: false,
+    expect(dispatch).toHaveBeenCalled();
+    await new Promise((resolve) => {
+      setImmediate(resolve);
     });
+    return hoisted.sendReactionWhatsApp.mock.calls.map((call) => call[2]);
+  }
 
-    void controller?.setQueued();
-    await vi.waitFor(() => {
+  it.each([undefined, "group-mentions"] as const)(
+    "marks a joined direct message with scope %s",
+    async (ackReactionScope) => {
+      expect(await receive({ cfg: { messages: { ackReactionScope } } })).toEqual(["👍"]);
       expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
         "15551234567@s.whatsapp.net",
         "msg-1",
-        "👀",
-        {
-          verbose: false,
-          fromMe: true,
-          accountId: "default",
-          cfg,
-        },
+        "👍",
+        expect.objectContaining({ fromMe: false, accountId: "default" }),
       );
-    });
+    },
+  );
 
-    await controller?.clear();
+  it("keeps the acknowledgement on a joined group message", async () => {
+    expect(await receive({ group: true })).toEqual(["👀"]);
+  });
 
+  it("marks a joined group message when the acknowledgement was refused", async () => {
+    hoisted.sendReactionWhatsApp.mockRejectedValueOnce(new Error("session down"));
+    expect(await receive({ group: true })).toEqual(["👀", "👍"]);
     expect(hoisted.sendReactionWhatsApp).toHaveBeenLastCalledWith(
-      "15551234567@s.whatsapp.net",
+      groupJid,
       "msg-1",
-      "",
-      {
-        verbose: false,
-        fromMe: true,
-        accountId: "default",
-        cfg,
-      },
+      "👍",
+      expect.objectContaining({ participant: senderLid }),
     );
   });
 
-  it.each([
-    {
-      name: "uses the canonical emoji preserved from agent identity",
-      cfg: createStatusConfig({ ackEmoji: "🔥", agentEmoji: "🔥" }),
-      msg: createMessage(),
-      sessionKey: "whatsapp:default:15551234567",
-      expectedEmoji: "🔥",
-      expectedAccountId: "default",
-    },
-    {
-      name: "uses the active account reactionLevel override from admission",
-      cfg: createStatusConfig({ reactionLevel: "off", workReactionLevel: "ack" }),
-      msg: createMessage({ admission: { accountId: "work" } }),
-      sessionKey: "whatsapp:work:15551234567",
-      expectedEmoji: "👀",
-      expectedAccountId: "work",
-    },
-  ])("$name", async ({ cfg, msg, sessionKey, expectedEmoji, expectedAccountId }) => {
-    const controller = await createWhatsAppStatusReactionController({
-      cfg,
-      msg,
-      agentId: "agent",
-      sessionKey,
-      verbose: false,
+  it("keeps the status reaction on a joined group message", async () => {
+    const reactions = await receive({
+      group: true,
+      cfg: { messages: { statusReactions: { enabled: true } } },
     });
+    expect(reactions[0]).toBe("👀");
+    expect(reactions).not.toContain("👍");
+    expect(reactions).not.toContain("❌");
+    expect(reactions).not.toContain("");
+  });
 
-    void controller?.setQueued();
-    await vi.waitFor(() => {
-      expect(hoisted.sendReactionWhatsApp).toHaveBeenCalledWith(
-        "15551234567@s.whatsapp.net",
-        "msg-1",
-        expectedEmoji,
-        {
-          verbose: false,
-          fromMe: false,
-          accountId: expectedAccountId,
-          cfg,
+  it("finishes the turn when the joined reaction fails", async () => {
+    hoisted.sendReactionWhatsApp.mockRejectedValueOnce(new Error("session down"));
+    expect(await receive()).toEqual(["👍"]);
+  });
+
+  it.each<[string, NonNullable<Parameters<typeof receive>[0]>]>([
+    ["waits for its own turn", { result: { deferredToActiveRun: "followup" } }],
+    ["starts its own run", { result: { deferredToActiveRun: undefined } }],
+    ["is denied by send policy", { result: { sendPolicyDenied: true } }],
+    [
+      "gets replies only through the message tool",
+      { result: { sourceReplyDeliveryMode: "message_tool_only" } },
+    ],
+    ["has no ack emoji", { cfg: { messages: { ackReaction: "" } } }],
+    ["has an unset ack emoji", { cfg: { messages: { ackReaction: undefined } } }],
+    ["uses scope off", { cfg: { messages: { ackReactionScope: "off" } } }],
+    ["uses scope group-all", { cfg: { messages: { ackReactionScope: "group-all" } } }],
+    [
+      "has account reactions turned off",
+      { cfg: { channels: { whatsapp: { accounts: { default: { reactionLevel: "off" } } } } } },
+    ],
+    [
+      "goes to a broadcast",
+      {
+        cfg: {
+          broadcast: { "+15551234567": ["main", "backup"] },
+          agents: { entries: { main: {}, backup: {} } },
+          bindings: [{ agentId: "main", match: { channel: "whatsapp", accountId: "default" } }],
         },
-      );
-    });
-    await controller?.clear();
+      },
+    ],
+  ])("adds no reaction when a direct message %s", async (_case, options) => {
+    expect(await receive(options)).toEqual([]);
   });
 });

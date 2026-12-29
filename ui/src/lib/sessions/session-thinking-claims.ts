@@ -1,15 +1,14 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionCreateOutcome } from "./create.ts";
 import type { readSessionChangedEvent, SessionChangedResult } from "./reconcile.ts";
-import type { SessionGateway } from "./session-capability.ts";
 import {
   normalizeAgentId,
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
 } from "./session-key.ts";
+import type { SessionGateway } from "./session-types.ts";
 
-/** Created thinking choices remain claimed until their canonical row catches up. */
 export function createSessionThinkingClaims(
   gateway: Pick<SessionGateway, "snapshot">,
   readRequestRevision: () => number,
@@ -18,6 +17,7 @@ export function createSessionThinkingClaims(
     string,
     readonly [value: string, updatedAt: number | undefined, afterRevision: number]
   >();
+  const suspended = new Map<string, Set<symbol>>();
   const claimKey = (key: string, agentId?: string | null) => {
     const ownerAgentId =
       parseAgentSessionKey(key)?.agentId ??
@@ -27,9 +27,38 @@ export function createSessionThinkingClaims(
   };
 
   return {
-    get: (key: string, agentId?: string | null) => claims.get(claimKey(key, agentId))?.[0],
-    clear: (key: string, agentId?: string | null) => claims.delete(claimKey(key, agentId)),
-    reset: () => claims.clear(),
+    get: (key: string, agentId?: string | null) => {
+      const resolvedKey = claimKey(key, agentId);
+      return suspended.has(resolvedKey) ? undefined : claims.get(resolvedKey)?.[0];
+    },
+    clear: (key: string, agentId?: string | null) => {
+      const resolvedKey = claimKey(key, agentId);
+      suspended.delete(resolvedKey);
+      return claims.delete(resolvedKey);
+    },
+    suspend: (key: string, agentId?: string | null) => {
+      const resolvedKey = claimKey(key, agentId);
+      if (!claims.has(resolvedKey)) {
+        return undefined;
+      }
+      const token = Symbol("session-thinking-claim-suspension");
+      const tokens = suspended.get(resolvedKey) ?? new Set<symbol>();
+      tokens.add(token);
+      suspended.set(resolvedKey, tokens);
+      return () => {
+        const current = suspended.get(resolvedKey);
+        if (!current?.delete(token)) {
+          return;
+        }
+        if (current.size === 0) {
+          suspended.delete(resolvedKey);
+        }
+      };
+    },
+    reset: () => {
+      claims.clear();
+      suspended.clear();
+    },
     recordCreated(key: string, entry?: SessionCreateOutcome["entry"], agentId?: string) {
       if (typeof entry?.thinkingLevel === "string" && typeof entry.updatedAt === "number") {
         claims.set(claimKey(key, agentId), [
@@ -42,7 +71,6 @@ export function createSessionThinkingClaims(
     settle(row: GatewaySessionRow, requestRevision: number, agentId?: string) {
       const key = claimKey(row.key, agentId);
       const claim = claims.get(key);
-      // Equal clocks need a read dispatched after the claim, not a held older response.
       const newer =
         claim?.[1] !== undefined
           ? (row.updatedAt ?? -1) > claim[1] ||
@@ -53,7 +81,10 @@ export function createSessionThinkingClaims(
       }
     },
     observeEvent(
-      reconciled: Pick<SessionChangedResult, "applied" | "key" | "row" | "deletedKey">,
+      reconciled: Pick<
+        SessionChangedResult,
+        "applied" | "key" | "row" | "admittedRow" | "deletedKey"
+      >,
       eventInfo: ReturnType<typeof readSessionChangedEvent>,
     ): boolean {
       let claimChanged = false;
@@ -85,7 +116,12 @@ export function createSessionThinkingClaims(
           if (claimChanged) {
             claims.set(key, nextClaim);
           }
-        } else if (claim && claimEventIsCurrent && thinkingLevel !== undefined) {
+        } else if (
+          claim &&
+          claimEventIsCurrent &&
+          thinkingLevel !== undefined &&
+          (!reconciled.row || reconciled.admittedRow)
+        ) {
           claimChanged = claims.delete(key);
         }
       }

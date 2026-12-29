@@ -1,0 +1,813 @@
+/* @vitest-environment jsdom */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, vi } from "vitest";
+import type { SessionsCatalogListResult } from "../../../packages/gateway-protocol/src/index.ts";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { type GatewayBrowserClient, GatewayRequestError } from "../api/gateway.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
+import { patchSettings } from "../app/settings.ts";
+import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
+import {
+  createTestSessionCapability,
+  sessionsResult,
+} from "../lib/sessions/session-capability.test-support.ts";
+import { sessionMenu } from "../test-helpers/app-sidebar-cases/multi-select-support.ts";
+import {
+  mountRoster,
+  owners,
+  selectFilter,
+  sessionKeys,
+} from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
+import {
+  catalogPage,
+  createGateway,
+  createGatewayHarness,
+  createSessionsHarness,
+  mountSidebar,
+} from "../test-helpers/app-sidebar.ts";
+import { registerSessionPluginAction } from "../test-helpers/control-ui-plugin-action.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../test-helpers/gateway-client.ts";
+import { settleLitElement } from "../test-helpers/lit-settle.ts";
+import { menuItemLabels, openSubmenu } from "../test-helpers/session-menu.ts";
+import "../test-helpers/app-sidebar-suite.ts";
+import {
+  SIDEBAR_SESSION_PAGE_SIZE,
+  storeSidebarSessionOwnerFilter,
+} from "./app-sidebar-session-types.ts";
+import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
+import "./app-sidebar.tsx";
+import {
+  setSessionsGrouping,
+  setSessionsShowCron,
+  setSessionsShowSystem,
+} from "./session-organizer-menu.runtime.ts";
+
+const hint = "No active sessions match this filter";
+const localPagination = '[data-session-section="ungrouped"] button[aria-label="Show more"]';
+const pagination = ".sidebar-session-pagination--roster button";
+type Roster = Awaited<ReturnType<typeof mountRoster>>;
+const pageButton = (sidebar: HTMLElement, selector = pagination) =>
+  vi.waitFor(() => {
+    const button = sidebar.querySelector<HTMLButtonElement>(selector);
+    expect(button).not.toBeNull();
+    return button!;
+  });
+
+async function expectHint(sidebar: Roster["sidebar"], visible = false) {
+  await settleLitElement(sidebar);
+  expect(sidebar.textContent?.includes(hint)).toBe(visible);
+}
+
+async function selectStatus(sidebar: Roster["sidebar"], status: string) {
+  await selectFilter(sidebar, `status:${status}`);
+  const input = sidebar.querySelector<HTMLInputElement>(
+    `#sidebar-sessions-status input[value="${status}"]`,
+  );
+  expect(input?.checked).toBe(true);
+  expect(sidebar.textContent).not.toContain(hint);
+}
+
+async function emptyCatalogFixture() {
+  const fixture = await mountRoster(undefined, []);
+  await selectFilter(fixture.sidebar, "owner:profile-ada");
+  await vi.waitFor(() => expect(fixture.sidebar.textContent).toContain(hint));
+  const enableCatalog = () =>
+    fixture.gatewayHarness.publish({
+      hello: {
+        ...fixture.gatewayHarness.gateway.snapshot.hello!,
+        features: { methods: ["sessions.catalog.list"] },
+      },
+    });
+  const original = fixture.request.getMockImplementation()!;
+  const reply = (read: () => Promise<SessionsCatalogListResult>) =>
+    fixture.request.mockImplementation((method, ...args) =>
+      method === "sessions.catalog.list" ? read() : original(method, ...args),
+    );
+  return { ...fixture, enableCatalog, reply };
+}
+
+function matchingCatalog(): SessionsCatalogListResult {
+  const page = catalogPage([{ threadId: "fixture-thread", name: "Catalog conversation" }]);
+  const catalog = page.catalogs[0]!;
+  catalog.capabilities.archive = false;
+  Object.assign(catalog.hosts[0]!.sessions[0]!, {
+    status: "stored",
+    canArchive: false,
+    createdActor: { type: "human", id: "profile-ada", label: "Ada" },
+  });
+  return page;
+}
+
+async function useSidebarMode(
+  sidebar: Roster["sidebar"],
+  context: Roster["context"],
+  mode: "chip" | "roster",
+) {
+  sidebar.sidebarAgentsMode = mode;
+  await settleLitElement(sidebar);
+  if (mode === "roster") {
+    await vi.waitFor(() =>
+      expect(rosterActivityStore(context).snapshot).toMatchObject({
+        loading: false,
+        result: expect.anything(),
+      }),
+    );
+    await settleLitElement(sidebar);
+  }
+}
+
+describe("sidebar session feedback", () => {
+  it.each([false, true])(
+    "uses only the roster membership read in roster mode (involvingMe=%s)",
+    async (involvingMe) => {
+      const viewer = "profile-ada";
+      const groups = ["Planning", "Research"];
+      const sectionOrder = ["category:Research", "category:Planning"];
+      const rows: GatewaySessionRow[] = (
+        [
+          ["mine", "My project", viewer],
+          ["involved", "Shared project", "profile-sam"],
+          ["other", "Other project", "profile-sam"],
+        ] as const
+      ).map(([id, label, ownerId], index) => ({
+        key: `agent:main:${id}`,
+        agentId: "main",
+        sessionId: id,
+        kind: "direct",
+        label,
+        updatedAt: 3 - index,
+        lastAssistantMessage: { text: `${label} update`, timestamp: index + 1 },
+        owner: { actor: { type: "human", id: ownerId } },
+      }));
+      let failRoster = false;
+      const request = createGatewayRequestMock(async (method, raw) => {
+        const params = raw as Record<string, unknown> | undefined;
+        if (method === "sessions.list") {
+          if (failRoster && params?.source === "agent-roster") {
+            throw new Error("Fixture roster unavailable");
+          }
+          const selected = params?.spawnedBy
+            ? []
+            : rows.filter(
+                (row) =>
+                  (!params?.ownerId || row.owner?.actor.id === params.ownerId) &&
+                  (!params?.involvingMe || row.key !== "agent:main:other"),
+              );
+          return {
+            ...sessionsResult(selected, 1),
+            owners,
+            hasMore: false,
+            nextOffset: null,
+          };
+        }
+        if (method === "sessions.subscribe") {
+          return { subscribed: true };
+        }
+        if (method === "sessions.groups.list") {
+          return { groups: groups.map((name, position) => ({ name, position })), sectionOrder };
+        }
+        if (method === "sessions.describe") {
+          return { session: rows.find((row) => row.key === params?.key) ?? null };
+        }
+        return {};
+      });
+      const gateway = createGatewayHarness(createTestGatewayClient(request));
+      gateway.publish({
+        selfUser: { id: viewer, name: "Ada" },
+        hello: {
+          ...gateway.gateway.snapshot.hello!,
+          features: {
+            methods: [
+              ...gateway.gateway.snapshot.hello!.features!.methods!,
+              "sessions.groups.list",
+            ],
+          },
+        },
+      });
+      patchSettings({
+        gatewayUrl: gateway.gateway.connection.gatewayUrl,
+        sidebarAgentsMode: "roster",
+      });
+      storeSidebarSessionOwnerFilter(gateway.gateway.connection.gatewayUrl, viewer, {
+        ownerId: involvingMe ? null : viewer,
+        involvingMe,
+      });
+      const sessions = createTestSessionCapability(gateway.gateway);
+      const { sidebar, context, provider } = await mountSidebar(
+        gateway.gateway,
+        sessions,
+        "panel",
+        makeBootRoster({
+          agents: [{ id: "main", name: "Harbor" }],
+        }),
+      );
+      const plugin = registerSessionPluginAction(context, {
+        id: "review",
+        label: "Review session",
+        placement: "session",
+        resolve: ({ session }) => ({ label: `Review ${session?.label}` }),
+        run: async () => {},
+      });
+      const filteredSidebarReads = () =>
+        request.mock.calls.flatMap(([method, raw]) => {
+          const params = raw as Record<string, unknown> | undefined;
+          return method === "sessions.list" &&
+            params?.source === "sidebar" &&
+            (params.ownerId || params.involvingMe)
+            ? [params]
+            : [];
+        });
+      const expectedKeys = involvingMe
+        ? ["agent:main:mine", "agent:main:involved"]
+        : ["agent:main:mine"];
+      const expectRoster = () => {
+        expect(sidebar.querySelector(".sidebar-agent-roster__preview")?.textContent).toBe(
+          involvingMe ? "Shared project update" : "Other project update",
+        );
+        expect(sessionKeys(sidebar)).toEqual(expectedKeys);
+      };
+      try {
+        sidebar.connected = true;
+        sidebar.setSessionSortMode("updated");
+        await settleLitElement(sidebar);
+        await vi.waitFor(expectRoster);
+        expect.soft(filteredSidebarReads()).toEqual([]);
+        await vi.waitFor(() => expect(sessions.state.groups).toEqual(groups));
+        expect.soft(sidebar.knownSessionGroups()).toEqual(groups);
+        expect.soft(sidebar.knownSectionOrder()).toEqual(sectionOrder);
+
+        const menuSession = sidebar.findSidebarMenuSessionByKey("agent:main:mine");
+        expect(menuSession).toBeDefined();
+        sidebar.sidebarMenus.openSessionMenu(menuSession!, 0, 0);
+        await settleLitElement(sidebar);
+        const menu = await sessionMenu(sidebar);
+        expect.soft(menuItemLabels(menu)).toContain("Review My project");
+        const groupMenu = await openSubmenu(menu, "Move to group");
+        expect.soft(menuItemLabels(groupMenu)).toEqual(expect.arrayContaining(groups));
+        sidebar.sidebarMenus.closeSessionMenu();
+
+        sidebar.sidebarAgentsMode = "chip";
+        await settleLitElement(sidebar);
+        await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual(expectedKeys));
+        expect(filteredSidebarReads().length).toBeGreaterThan(0);
+        request.mockClear();
+
+        sidebar.sidebarAgentsMode = "roster";
+        await settleLitElement(sidebar);
+        await vi.waitFor(expectRoster);
+        expect(sidebar.sidebarSessionOwnerFilter()).toEqual({
+          ownerId: involvingMe ? null : viewer,
+          involvingMe,
+        });
+        expect.soft(filteredSidebarReads()).toEqual([]);
+
+        failRoster = true;
+        await rosterActivityStore(context).refresh();
+        await settleLitElement(sidebar);
+        expect(sidebar.querySelector(".sidebar-agent-roster__link")).not.toBeNull();
+        failRoster = false;
+        await rosterActivityStore(context).refresh();
+        await settleLitElement(sidebar);
+        expect(sidebar.querySelector(".sidebar-agent-roster__link")).toBeNull();
+        expectRoster();
+
+        sidebar.setSessionOwnerFilter(null);
+        sidebar.sidebarAgentsMode = "chip";
+        await settleLitElement(sidebar);
+        await vi.waitFor(() => expect(sessionKeys(sidebar)).toEqual(rows.map((row) => row.key)));
+        expect(sidebar.knownSessionGroups()).toEqual(groups);
+        expect(sidebar.knownSectionOrder()).toEqual(sectionOrder);
+      } finally {
+        plugin.lifetime.abort();
+        provider.remove();
+        context.connectionBootstrap.reset();
+        sessions.dispose();
+      }
+    },
+  );
+
+  it("shows pending append, blocks repeated activation, and recovers after failure and retry", async () => {
+    const keys = Array.from(
+      { length: SIDEBAR_SESSION_PAGE_SIZE + 1 },
+      (_, i) => "agent:main:thread-" + i,
+    );
+    const harness = createSessionsHarness("main", keys);
+    const first = { ...harness.sessions.state.result!, hasMore: true, nextOffset: keys.length };
+    harness.list.mockResolvedValue(first);
+    const { sidebar } = await mountSidebar(
+      createGateway({} as GatewayBrowserClient),
+      harness.sessions,
+    );
+    await selectFilter(sidebar, "status:all");
+    sidebar.activeRouteId = "chat";
+    sidebar.sessionKey = keys.at(-1)!;
+    await settleLitElement(sidebar);
+    const localMore = await pageButton(sidebar, localPagination);
+    expect(sidebar.querySelector(pagination)).toBeNull();
+    localMore.click();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
+    const focusedButton = await pageButton(sidebar);
+    const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
+    focusedButton.focus();
+    sidebar.sessionKey = keys.at(-2)!;
+    await settleLitElement(sidebar);
+    expect(button()).toBe(focusedButton);
+    expect(document.activeElement).toBe(focusedButton);
+    let pending = createDeferred<typeof first>();
+    harness.list.mockClear();
+    harness.list.mockImplementation(async () => await pending.promise);
+    expect(button().disabled).toBe(false);
+    button().click();
+    button().click();
+    await vi.waitFor(() => expect(button().disabled).toBe(true));
+    expect(button().getAttribute("aria-busy")).toBe("true");
+    button().click();
+    const repeated = sidebar.loadMoreSidebarSessions();
+    expect(harness.list).toHaveBeenCalledTimes(1);
+    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
+    expect(button().textContent).toContain("Loading");
+    pending.reject(new Error("Fixture page failed"));
+    await repeated;
+    await vi.waitFor(() => expect(button().disabled).toBe(false));
+    expect(button().textContent).toContain("Load more sessions");
+    expect(button().getAttribute("aria-busy")).toBe("false");
+    expect(sidebar.textContent).toContain("Fixture page failed");
+    pending = createDeferred<typeof first>();
+    button().click();
+    await settleLitElement(sidebar);
+    expect(button().disabled).toBe(true);
+    expect(harness.list).toHaveBeenCalledTimes(2);
+    pending.resolve({
+      ...first,
+      hasMore: false,
+      nextOffset: keys.length + 1,
+      sessions: [{ key: "agent:main:last", kind: "direct", updatedAt: 1 }],
+    });
+    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
+    expect(sidebar.querySelector('[data-session-key="agent:main:last"]')).not.toBeNull();
+  });
+
+  it("does not expand a new grouping when a previous grouping's roster page settles", async () => {
+    const keys = Array.from({ length: 40 }, (_, index) => `agent:main:page-${index}`);
+    const harness = createSessionsHarness("main", keys);
+    harness.list.mockResolvedValue({
+      ...harness.sessions.state.result!,
+      hasMore: true,
+      nextOffset: 40,
+    });
+    const { sidebar } = await mountSidebar(
+      createGateway({} as GatewayBrowserClient),
+      harness.sessions,
+    );
+    await selectFilter(sidebar, "status:all");
+    const pending = createDeferred<typeof harness.sessions.state.result>();
+    harness.list.mockImplementation(async () => (await pending.promise)!);
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    await settleLitElement(sidebar);
+    const reveal = await pageButton(sidebar, localPagination);
+    reveal.click();
+    await settleLitElement(sidebar);
+    (await pageButton(sidebar)).click();
+    setSessionsGrouping(sidebar.sessionOrganizer, "category");
+    await settleLitElement(sidebar);
+    pending.resolve({
+      ...harness.sessions.state.result!,
+      hasMore: false,
+      nextOffset: 41,
+      sessions: [{ key: "agent:main:page-last", kind: "direct", updatedAt: 1 }],
+    });
+    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
+    expect(
+      sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
+    ).toHaveLength(15);
+  });
+
+  it("waits for catalog hydration, refresh, and hidden pages before explaining an empty list", async () => {
+    const { sidebar, request, enableCatalog, reply } = await emptyCatalogFixture();
+    let pending = createDeferred<SessionsCatalogListResult>();
+    reply(() => pending.promise);
+    enableCatalog();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("sessions.catalog.list", expect.anything()),
+    );
+    await expectHint(sidebar);
+    const initialScan = pending;
+    pending = createDeferred<SessionsCatalogListResult>();
+    initialScan.resolve(catalogPage([], "fixture-next"));
+    await vi.waitFor(() => expect(sidebar.sessionData.loadingMoreSessionCatalogIds.size).toBe(1));
+    await expectHint(sidebar);
+    pending.resolve(catalogPage([]));
+    await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
+    pending = createDeferred<SessionsCatalogListResult>();
+    const refresh = sidebar.sessionData.refreshSessionCatalogs();
+    await expectHint(sidebar);
+    const catalogs = matchingCatalog().catalogs;
+    pending.resolve({ catalogs });
+    await refresh;
+    await vi.waitFor(() => expect(sidebar.textContent).toContain("Catalog conversation"));
+    expect(sidebar.textContent).not.toContain(hint);
+    sidebar.sessionData.sessionCatalogs = catalogs.map((catalog) =>
+      Object.assign({}, catalog, {
+        hosts: catalog.hosts.map((host) =>
+          Object.assign({}, host, { sessions: [], nextCursor: "fixture-next" }),
+        ),
+      }),
+    );
+    sidebar.invalidate();
+    await expectHint(sidebar);
+  });
+
+  it("settles hidden discovery after a catalog-pending page completes empty", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const pendingPage = catalogPage([]);
+    pendingPage.catalogs[0]!.pending = true;
+    pendingPage.catalogs[0]!.hosts = [];
+    let page = 0;
+    reply(async () => (page++ === 0 ? catalogPage([], "fixture-next") : pendingPage));
+    enableCatalog();
+    await vi.waitFor(() => expect(sidebar.sessionData.sessionCatalogs[0]?.pending).toBe(true));
+    await vi.waitFor(() =>
+      expect(sidebar.sessionData.sessionCatalogLive.requestGeneration).toBeNull(),
+    );
+    expect(areSessionCatalogsSettled(sidebar.sessionData)).toBe(false);
+    expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBe("fixture-next");
+    expect(sidebar.textContent).not.toContain(hint);
+
+    reply(async () => catalogPage([]));
+    await sidebar.sessionData.loadMoreSessionCatalog("codex");
+    await settleLitElement(sidebar);
+    expect(sidebar.sessionData.sessionCatalogs[0]?.pending).toBeUndefined();
+    expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.pending).toBeUndefined();
+    expect(sidebar.sessionData.sessionCatalogs[0]?.hosts[0]?.nextCursor).toBeUndefined();
+    expect(areSessionCatalogsSettled(sidebar.sessionData)).toBe(true);
+    expect(sidebar.textContent).toContain(hint);
+  });
+
+  it("keeps the empty-list hint hidden while a catalog host is pending", async () => {
+    const { sidebar, enableCatalog, reply } = await emptyCatalogFixture();
+    const catalog = catalogPage([]).catalogs[0]!;
+    catalog.capabilities.archive = false;
+    Object.assign(catalog, { id: "fixture", label: "Fixture catalog" });
+    Object.assign(catalog.hosts[0]!, {
+      hostId: "node:fixture",
+      label: "Fixture host",
+      kind: "node",
+      pending: true,
+    });
+    reply(async () => ({ catalogs: [catalog] }));
+    enableCatalog();
+    await sidebar.sessionData.refreshSessionCatalogs();
+    await settleLitElement(sidebar);
+    expect(sidebar.textContent).not.toContain(hint);
+  });
+
+  it.each([
+    { mode: "chip", filter: "involving-me", failure: false },
+    { mode: "roster", filter: "owner:profile-ada", failure: false },
+    { mode: "roster", filter: "owner:profile-ada", failure: true },
+  ] as const)(
+    "limits settled empty-session feedback to session mode ($mode, $filter, failure=$failure)",
+    async ({ mode, filter, failure }) => {
+      const { sidebar, context, result, sessions } = await mountRoster(undefined, []);
+      await useSidebarMode(sidebar, context, mode);
+      if (!failure) {
+        for (const status of ["active", "archived", "all"]) {
+          await selectStatus(sidebar, status);
+        }
+        await selectFilter(sidebar, "status:active");
+      }
+      await selectFilter(sidebar, filter);
+      await expectHint(sidebar, mode === "chip");
+      if (failure) {
+        const pending = createDeferred<never>();
+        sessions.list.mockImplementation(async () => await pending.promise);
+        const refresh = rosterActivityStore(context).refresh();
+        await expectHint(sidebar);
+        pending.reject(new Error("Fixture list failed"));
+        await refresh;
+        await expectHint(sidebar);
+      } else {
+        if (mode === "chip") {
+          expect(sidebar.querySelectorAll("[data-session-section]")).toHaveLength(0);
+        }
+        for (const status of ["archived", "all"] as const) {
+          await selectStatus(sidebar, status);
+        }
+        await selectFilter(sidebar, "status:active");
+        await expectHint(sidebar, mode === "chip");
+        if (mode === "roster") {
+          result.hasMore = true;
+          await rosterActivityStore(context).refresh();
+        } else {
+          sidebar.sessionData.sessionsResult = {
+            ...sidebar.sessionData.sessionsResult!,
+            hasMore: true,
+          };
+          sidebar.invalidate();
+        }
+        await expectHint(sidebar);
+        await selectFilter(sidebar, "owner:");
+        await expectHint(sidebar);
+      }
+    },
+  );
+
+  const busy = new GatewayRequestError({
+    code: "UNAVAILABLE",
+    message: "Busy",
+    retryable: true,
+    retryAfterMs: 7_000,
+  });
+  const parent = "agent:main:project";
+  const worker = { key: "agent:main:subagent:review", kind: "direct", spawnedBy: parent } as const;
+  const child = {
+    key: "agent:main:dashboard:notes",
+    kind: "direct",
+    spawnedBy: worker.key,
+  } as const;
+  const page = (rows: GatewaySessionRow[], nextOffset: number | null = null) => ({
+    ...sessionsResult(rows),
+    hasMore: nextOffset !== null,
+    nextOffset,
+  });
+
+  async function mountPagedSidebar() {
+    const harness = createSessionsHarness("main", [parent]);
+    const first = page(harness.result.sessions, 1);
+    harness.publishList({ result: first });
+    const describeWorker = vi.fn(async (key: string): Promise<{ session: GatewaySessionRow }> => ({
+      session: { ...worker, key },
+    }));
+    const connection = createGatewayHarness(
+      createTestGatewayClient((method, params) =>
+        method === "sessions.describe" ? describeWorker(String(asOptionalRecord(params)?.key)) : {},
+      ),
+    );
+    const hello = connection.gateway.snapshot.hello!;
+    connection.publish({
+      hello: {
+        ...hello,
+        features: { ...hello.features, capabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS] },
+      },
+    });
+    const { sidebar } = await mountSidebar(connection.gateway, harness.sessions);
+    await pageButton(sidebar);
+    return {
+      sidebar,
+      first,
+      harness,
+      connection,
+      describeWorker,
+      list: harness.list.mockClear(),
+      visible: () => sidebar.visibleSessionRowsInOrder().map((row) => row.key),
+      children: () => sidebar.findSidebarMenuSessionByKey(parent)?.children.map((row) => row.key),
+    };
+  }
+
+  it.each(["grouping changes", "the sidebar closes"])(
+    "drops a click if %s while the pager loads",
+    async (change) => {
+      const { sidebar, list } = await mountPagedSidebar();
+      const peek = vi.spyOn(loadSidebarPagination, "peek").mockReturnValueOnce(undefined);
+      try {
+        const click = sidebar.loadMoreSidebarSessions();
+        if (change === "grouping changes") {
+          setSessionsGrouping(sidebar.sessionOrganizer, "none");
+        } else {
+          sidebar.remove();
+        }
+        await click;
+        expect(list).not.toHaveBeenCalled();
+      } finally {
+        peek.mockRestore();
+      }
+    },
+  );
+
+  it("finishes visible parents in the background after the last page and preserves Undo", async () => {
+    const { sidebar, first, list, harness, children, describeWorker } = await mountPagedSidebar();
+    const rows = Array.from({ length: 199 }, (_, i) => ({
+      ...child,
+      key: child.key + i,
+      spawnedBy: worker.key + i,
+    }));
+    const initial = page([...first.sessions, ...rows], 200);
+    harness.publishList({ result: initial });
+    const direct = { key: "agent:main:direct", kind: "direct" as const };
+    const paged = { ...child, spawnedBy: rows[0]!.spawnedBy };
+    const older = { ...child, key: "agent:main:older" };
+    list.mockResolvedValueOnce(page([direct, paged], 202)).mockResolvedValue(page([older]));
+    vi.useFakeTimers();
+    await sidebar.loadMoreSidebarSessions();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
+    describeWorker.mockResolvedValueOnce({ session: { ...worker, archived: true } });
+    describeWorker.mockRejectedValueOnce(busy);
+    await sidebar.loadMoreSidebarSessions();
+    await vi.advanceTimersByTimeAsync(6999);
+    expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
+    expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false);
+    expect(describeWorker.mock.calls).toEqual([
+      [paged.spawnedBy],
+      [older.spawnedBy],
+      [rows[1]!.spawnedBy],
+    ]);
+    expect(children()).toContain(paged.key);
+    const undo = harness.sessions.beginArchive(paged.key, undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(children()).not.toContain(paged.key);
+    undo!();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children()).toContain(paged.key);
+    expect(describeWorker).toHaveBeenCalledTimes(rows.length + 2);
+    expect(children()).toContain(rows.at(-1)!.key);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("continues past a collapsed project and category without renewing the worker allowance", async () => {
+    const { sidebar, list, visible, children, describeWorker } = await mountPagedSidebar();
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    const older = { key: "agent:main:older", kind: "direct" as const };
+    const hidden = Array.from({ length: SIDEBAR_SESSION_PAGE_SIZE }, (_, i) => ({
+      ...child,
+      key: child.key + i,
+      spawnedBy: worker.key + i,
+    }));
+    sidebar.sessionOrganizer.toggleSection("category:Work");
+    list
+      .mockResolvedValueOnce(page([child], 2))
+      .mockResolvedValueOnce(page(hidden, hidden.length + 2))
+      .mockResolvedValueOnce(
+        page([{ ...older, key: "agent:main:work", category: "Work" }], hidden.length + 3),
+      )
+      .mockResolvedValue(page([older]));
+    const loading = sidebar.loadMoreSidebarSessions();
+    try {
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve({ session: { ...worker, spawnedBy: worker.key + "-outer" } });
+    }
+    await loading;
+    await vi.waitFor(() => expect(children()).toContain(child.key));
+    expect(visible()).toContain(older.key);
+    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
+    expect(list.mock.lastCall?.[0]?.offset).toBe(hidden.length + 3);
+  });
+
+  it("shows the next direct chat past a collapsed group before an unrelated worker settles", async () => {
+    const { sidebar, harness, list, visible, describeWorker } = await mountPagedSidebar();
+    setSessionsGrouping(sidebar.sessionOrganizer, "project");
+    sidebar.setSessionsNestProjectGroups(true);
+    const path = "/workspace/Garden";
+    sidebar.toggleSection(projectSessionGroupId(path, "Review"));
+    const rows = Array.from({ length: 31 }, (_, i) => ({
+      key: "agent:main:garden-" + i,
+      kind: "direct" as const,
+      spawnedWorkspaceDir: path,
+      category: i >= 14 && i < 30 ? "Review" : undefined,
+      updatedAt: 100 - i,
+    }));
+    harness.publishList({ result: page(rows.slice(0, 15), 200) });
+    expect(visible()).toHaveLength(14);
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    list.mockResolvedValueOnce(page([...rows, child], 32)).mockResolvedValue(page([]));
+    const loading = sidebar.loadMoreSidebarSessions();
+    try {
+      await vi.waitFor(() => expect(visible()).toContain(rows[30]!.key));
+      expect(visible()).toHaveLength(15);
+    } finally {
+      pending.resolve({ session: worker });
+      await loading;
+    }
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an older chat visible through pages of scheduled jobs", async () => {
+    const { sidebar, list, visible, first } = await mountPagedSidebar();
+    const older = { key: "agent:main:older", kind: "direct" as const, createdVia: "cron" as const };
+    const job = { key: "agent:main:cron:weekly", kind: "direct" as const };
+    const pending = createDeferred<ReturnType<typeof page>>();
+    list
+      .mockResolvedValueOnce(page([older]))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(page([older]));
+    await sidebar.loadMoreSidebarSessions();
+    expect(visible()).toContain(older.key);
+    setSessionsShowCron(sidebar.sessionOrganizer, true);
+    try {
+      await vi.waitFor(() => expect(list.mock.lastCall?.[0]?.excludeCronKeys).toBe(false));
+      expect(visible()).toContain(older.key);
+    } finally {
+      pending.resolve(page([job, ...first.sessions], 2));
+    }
+    await vi.waitFor(() => expect(visible()).toContain(job.key));
+    expect(visible()).toContain(older.key);
+    setSessionsShowCron(sidebar.sessionOrganizer, false);
+    await vi.waitFor(() => expect(visible()).not.toContain(job.key));
+    expect(visible()).toContain(older.key);
+  });
+
+  it("does not spend the disclosure on hidden children", async () => {
+    const { sidebar, list, describeWorker } = await mountPagedSidebar();
+    const later = { ...child, key: child.key + "-later", spawnedBy: worker.key + "-later" };
+    const system = { ...child, key: child.key + "-system", spawnedBy: worker.key + "-system" };
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    setSessionsShowSystem(sidebar.sessionOrganizer, false);
+    vi.useFakeTimers();
+    list.mockResolvedValue(
+      page([
+        { ...later, snoozedUntil: Date.now() + 6000 },
+        { ...system, createdActor: { type: "system", id: "test-system" } },
+        child,
+      ]),
+    );
+    await sidebar.loadMoreSidebarSessions();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(describeWorker.mock.calls).toEqual([[worker.key]]);
+    setSessionsShowSystem(sidebar.sessionOrganizer, true);
+    await vi.advanceTimersByTimeAsync(6001);
+    expect(describeWorker).toHaveBeenCalledWith(system.spawnedBy);
+    expect(describeWorker).toHaveBeenCalledWith(later.spawnedBy);
+  });
+
+  it("keeps nesting when a worker leaves the first page and releases the child on archive", async () => {
+    const { sidebar, first, harness, list, children, visible, describeWorker, connection } =
+      await mountPagedSidebar();
+    harness.publishList({ result: page([...first.sessions, worker], 2) });
+    list.mockResolvedValue(page([child]));
+    await sidebar.loadMoreSidebarSessions();
+    expect(children()).toContain(child.key);
+    const pending = createDeferred<{ session: typeof worker }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    harness.publishList({ result: first });
+    try {
+      await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
+      expect(children()).toContain(child.key);
+    } finally {
+      pending.resolve({ session: worker });
+    }
+    await settleLitElement(sidebar);
+    describeWorker.mockResolvedValue({ session: { ...worker, archived: true } });
+    connection.publishEvent("sessions.changed", { reason: "update", agentId: "main" });
+    await sidebar.sessionData.refreshSidebarSessions();
+    await vi.waitFor(() => expect(visible()).toContain(child.key));
+    expect(children()).not.toContain(child.key);
+  });
+
+  it("shows a paged archived chat without looking up its worker", async () => {
+    const { sidebar, first, list, visible, describeWorker } = await mountPagedSidebar();
+    const archived = { ...first.sessions[0]!, archived: true };
+    list.mockResolvedValue(page([archived], 1));
+    await selectFilter(sidebar, "status:archived");
+    await sidebar.sessionData.refreshSidebarSessions();
+    list.mockResolvedValue(page([archived, { ...child, archived: true }]));
+    await sidebar.loadMoreSidebarSessions();
+    await settleLitElement(sidebar);
+    expect(visible()).toContain(child.key);
+    expect(describeWorker).not.toHaveBeenCalled();
+  });
+
+  it.each(["category", "none"] as const)(
+    "reveals a delayed older chat in a full %s section",
+    async (grouping) => {
+      const { sidebar, harness, list, visible, children, describeWorker } =
+        await mountPagedSidebar();
+      setSessionsGrouping(sidebar.sessionOrganizer, grouping);
+      const count = grouping === "category" ? 15 : 30;
+      const rows = Array.from({ length: count }, (_, index) => ({
+        key: index ? "agent:main:inbox-" + index : parent,
+        kind: "direct" as const,
+        updatedAt: 100 - index,
+      }));
+      const existing = { ...child, key: "agent:main:existing", updatedAt: 99 };
+      rows[1] = existing;
+      harness.publishList({ result: page(rows, count) });
+      list.mockResolvedValue(page([...rows, { ...child, updatedAt: 1 }]));
+      describeWorker.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+      expect(visible()).toHaveLength(count);
+      vi.useFakeTimers();
+      await sidebar.loadMoreSidebarSessions();
+      await vi.advanceTimersByTimeAsync(6999);
+      expect(visible()).toContain(existing.key);
+      expect(visible()).not.toContain(child.key);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(describeWorker).toHaveBeenCalledTimes(2);
+      expect.soft(visible()).toContain(child.key);
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(children()).toContain(child.key);
+      expect(visible()).not.toContain(child.key);
+      expect(list).toHaveBeenCalledOnce();
+    },
+  );
+});

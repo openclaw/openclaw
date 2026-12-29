@@ -1,8 +1,3 @@
-/**
- * Channel runtime context registry types.
- *
- * Defines the public plugin SDK surface for channel runtime context registration and watches.
- */
 export type ChannelRuntimeContextKey = {
   channelId: string;
   accountId?: string | null;
@@ -36,12 +31,6 @@ export type ChannelRuntimeContextRegistry = {
   }) => () => void;
 };
 
-/**
- * Minimal channel-runtime surface exported through the public plugin SDK.
- *
- * Gateway startup supplies the full plugin channel runtime, but external callers
- * may still type context-only helpers against this compatibility surface.
- */
 export type ChannelRuntimeSurface = {
   runtimeContexts: ChannelRuntimeContextRegistry;
   [key: string]: unknown;

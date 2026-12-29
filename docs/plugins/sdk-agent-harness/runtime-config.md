@@ -8,37 +8,65 @@ title: "Agent harness runtime configuration"
 sidebarTitle: "Runtime configuration"
 ---
 
-Operator configuration: turning on the bundled native Codex mode, and pinning provider, model, or per-agent runtime policy so a missing harness fails instead of routing through the embedded runtime. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
+How to turn on native Codex mode, and how to pin a provider, model, or agent to one runtime so a missing harness fails instead of using the embedded runtime. Part of the [Agent harness plugins](/plugins/sdk-agent-harness) reference.
 
 ## Native Codex harness mode
 
-The bundled `codex` harness is the native Codex mode for embedded OpenClaw
-agent turns. Enable the bundled `codex` plugin first, and include `codex` in
-`plugins.allow` if your config uses a restrictive allowlist. Native app-server
-configs should use `openai/gpt-*`; OpenAI agent turns select the Codex harness
-only when the effective route declares Codex compatibility. Legacy Codex model
-refs should be repaired with `openclaw doctor --fix`, and legacy `codex/*`
-model refs remain compatibility aliases for the native harness.
+The bundled `codex` harness runs OpenClaw agent turns in Codex. Enable the `codex`
+plugin, and add `codex` to `plugins.allow` if your config uses an allowlist. Use
+`openai/gpt-*` model refs. Old `codex/*` refs still work; repair them with
+`openclaw doctor --fix`.
 
-When this mode runs, Codex owns the native thread id, resume behavior,
-compaction, and app-server execution. OpenClaw still owns the chat channel,
-visible transcript mirror, tool policy, approvals, media delivery, and session
-selection. Use provider/model `agentRuntime.id: "codex"` to require a registered
-Codex harness. Unsupported routes/auth fail closed unless the harness declares
-an exact-request fallback before execution. Codex runtime failures are not
-retried through another runtime.
+Set provider or model `agentRuntime.id: "codex"` to require Codex. A Codex runtime
+failure is not retried through another runtime. See [Codex harness](/plugins/codex-harness).
+
+## Agents API environment
+
+Set `plugins.entries.agentsapi.config.environment` to `openai_hosted` (the default) or
+`self_hosted`. For `self_hosted` you run the executor and its webhook controller
+yourself; see [Self-hosted execution](/plugins/agentsapi#self-hosted-execution).
+
+`plugins.entries.agentsapi.config.hostExecutorSkillDirectories` lists absolute skill
+directories on the executor host. OpenClaw does not copy the files or apply its per-skill
+eligibility filters to them. Hosted sessions ignore this list.
+
+Reset the OpenClaw session after changing the environment, workspace, or skill
+directories.
+
+## Agents API HTTP MCP servers
+
+The Agents API harness uses enabled HTTP servers from `mcp.servers` and plugin MCP
+bundles. Set `transport: "streamable-http"`, a `url`, and optional `headers` on each
+server. Connections run from the session's execution environment, so a self-hosted
+executor can reach private-network services.
+
+- `toolFilter.include` must list exact names. Exclusions and session tool denials need an
+  include list.
+- Wildcards, Gateway-managed OAuth, legacy SSE, stdio, custom TLS settings, and
+  requester-scoped connections are not supported. A server with only a `url` counts as
+  legacy SSE.
+- An unsupported server, or one whose headers cannot be resolved, is skipped with an error
+  log. Other servers stay available.
+- Reset the session after you change MCP configuration or credentials.
+
+Harness authors can use two helpers from `openclaw/plugin-sdk/agent-harness-runtime`:
+
+- `loadAgentHarnessMcpConfig` merges bundle and operator definitions with session
+  overrides. It returns connection config, diagnostics, and the names of omitted servers,
+  without opening connections. Read each server's `transport` field; the harness decides
+  what to do when it is missing.
+- `decodeHeaderEnvPlaceholder` recognizes `${NAME}` and `Bearer ${NAME}` header
+  references. The harness resolves the value.
 
 ## Runtime strictness
 
-By default, OpenClaw uses `auto` provider/model runtime policy: registered
-plugin harnesses can claim compatible effective routes, and the embedded
-runtime handles the turn when none match. A provider/model prefix alone never
-selects a harness. Use an explicit provider/model plugin runtime such as
-`agentRuntime.id: "codex"` when missing harness selection should fail instead
-of routing through the embedded runtime. Explicit selection does not make an
-incompatible route compatible. Selected plugin harness failures always fail
-hard. This does not block an explicit provider/model
-`agentRuntime.id: "openclaw"`.
+The default runtime policy is `auto`: a registered harness can claim a compatible route,
+and the embedded runtime handles the turn when none does. A model prefix alone never
+selects a harness.
+
+Set an explicit runtime such as `agentRuntime.id: "codex"` when a missing harness should
+fail instead. It does not make an incompatible route compatible. To always use the
+embedded runtime, set `agentRuntime.id: "openclaw"`.
 
 To request Codex for embedded runs:
 
@@ -61,8 +89,7 @@ To request Codex for embedded runs:
 }
 ```
 
-If you want a CLI backend for one canonical model, put the runtime on that
-model entry:
+To use a CLI backend for one model, put the runtime on that model entry:
 
 ```json
 {
@@ -88,7 +115,6 @@ Per-agent overrides use the same model-scoped shape:
   "agents": {
     "entries": {
       "codex-only": {
-        "default": true,
         "model": "openai/gpt-6-astra",
         "models": {
           "openai/gpt-6-astra": {
@@ -101,7 +127,7 @@ Per-agent overrides use the same model-scoped shape:
 }
 ```
 
-Legacy whole-agent runtime examples like this are ignored:
+A runtime set for a whole agent is ignored:
 
 ```json validate=false
 {
@@ -115,11 +141,10 @@ Legacy whole-agent runtime examples like this are ignored:
 }
 ```
 
-With an explicit plugin runtime, a session fails early when the requested
-harness is not registered or rejects the resolved provider/model without a
-declared fallback. An authored transport override may select OpenClaw through
-that fallback even with an explicit runtime. To prove native execution, inspect
-the actual harness in the completed result; configured intent alone is not proof.
+With an explicit plugin runtime, a turn fails early when the harness is not registered or
+rejects the model without a declared fallback. A custom request transport can still
+trigger that fallback, so check the harness named in the completed result to confirm what
+ran.
 
-This setting only controls the embedded agent harness. It does not disable
-image, video, music, TTS, PDF, or other provider-specific model routing.
+This setting does not affect image, video, music, TTS, PDF, or other provider-specific
+model routing.

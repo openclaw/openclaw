@@ -1,10 +1,11 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 
 const PROTOCOL_FLAGS = new Set([
   "-p",
   "--print",
   "--verbose",
   "--include-partial-messages",
+  "--replay-user-messages",
   "--dangerously-skip-permissions",
   "--allow-dangerously-skip-permissions",
 ]);
@@ -24,8 +25,7 @@ const PROTOCOL_VALUE_FLAGS = new Set([
 ]);
 const TOOL_FLAGS = new Set(["--tools", "--allowedTools", "--allowed-tools"]);
 
-/** Keep prepared CLI arguments, replacing only transport and admission-owned policy. */
-export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext) {
+export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContextV2) {
   const args: string[] = [];
   const allowedTools: string[] = [];
   let tools: string[] | undefined;
@@ -75,13 +75,12 @@ export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext)
     if (flag === "--tools") {
       tools = names;
     } else {
-      // Native actions must pass the host hooks, even if argv requested automatic approval.
       allowedTools.push(...names.filter((name) => name.startsWith("mcp__openclaw__")));
     }
   }
   let approvedTools = [...new Set(allowedTools)];
   if (context.toolAvailability) {
-    tools = [...context.toolAvailability.native];
+    tools = [...context.toolAvailability.native, ...(context.toolAvailability.discovery ?? [])];
     approvedTools = context.toolAvailability.openClaw
       .map((name) => `mcp__openclaw__${name}`)
       .filter((name) => allowedTools.includes(name) || allowedTools.includes("mcp__openclaw__*"));
@@ -94,6 +93,7 @@ export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext)
     "stream-json",
     "--verbose",
     "--include-partial-messages",
+    "--replay-user-messages",
     "--permission-prompt-tool",
     "stdio",
     "--permission-mode",

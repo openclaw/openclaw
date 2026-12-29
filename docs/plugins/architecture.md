@@ -1,37 +1,19 @@
 ---
-summary: "Plugin internals: capability model, ownership, contracts, load pipeline, and runtime helpers"
+summary: "Plugin internals: capability model, ownership, contracts, reload behavior, and trust"
 read_when:
   - Building or debugging native OpenClaw plugins
   - Understanding the plugin capability model or ownership boundaries
-  - Working on the plugin load pipeline or registry
+  - Working out what a plugin reload picks up
   - Implementing provider runtime hooks or channel plugins
 title: "Plugin internals"
 sidebarTitle: "Architecture"
 ---
 
-This is the **deep architecture reference** for the OpenClaw plugin system. For practical guides, start with one of the focused pages below.
-
-<CardGroup cols={2}>
-  <Card title="Install and use plugins" icon="plug" href="/tools/plugin">
-    End-user guide for adding, enabling, and troubleshooting plugins.
-  </Card>
-  <Card title="Building plugins" icon="rocket" href="/plugins/building-plugins">
-    First-plugin tutorial with the smallest working manifest.
-  </Card>
-  <Card title="Channel plugins" icon="comments" href="/plugins/sdk-channel-plugins">
-    Build a messaging channel plugin.
-  </Card>
-  <Card title="Provider plugins" icon="microchip" href="/plugins/sdk-provider-plugins">
-    Build a model provider plugin.
-  </Card>
-  <Card title="SDK overview" icon="book" href="/plugins/sdk-overview">
-    Import map and registration API reference.
-  </Card>
-</CardGroup>
+This page is the architecture reference for the OpenClaw plugin system. To get something done, start with [installing plugins](/tools/plugin), [building plugins](/plugins/building-plugins), [channel plugins](/plugins/sdk-channel-plugins), [provider plugins](/plugins/sdk-provider-plugins), or the [SDK overview](/plugins/sdk-overview).
 
 ## Public capability model
 
-Capabilities are the public **native plugin** model inside OpenClaw. Native plugins can register one or more capability types:
+Native plugins register one or more capability types:
 
 | Capability             | Registration method                              | Example plugins                                             |
 | ---------------------- | ------------------------------------------------ | ----------------------------------------------------------- |
@@ -52,13 +34,11 @@ Capabilities are the public **native plugin** model inside OpenClaw. Native plug
 | Gateway discovery      | `api.registerGatewayDiscoveryService(...)`       | `bonjour`                                                   |
 | Migration              | `api.registerMigrationProvider(...)`             | `migrate-claude`, `migrate-hermes`                          |
 
-<Note>
-A plugin that registers only hooks is **hook-only**. Plugins with tools, commands, background services, or routes but no capabilities are **non-capability** plugins. Both patterns remain supported; gateway discovery is an explicit capability listed above.
-</Note>
+A plugin that registers only hooks is **hook-only**. Plugins with tools, commands, background services, or routes but no capabilities are **non-capability** plugins. Both patterns remain supported.
 
 ### External compatibility stance
 
-The capability model is landed in core and used by bundled/native plugins today, but external plugin compatibility still needs a tighter bar than "it is exported, therefore it is frozen."
+An exported helper is not automatically a frozen contract. Prefer narrow documented contracts over incidental helper exports.
 
 | Plugin situation                                  | Guidance                                                                                         |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -66,32 +46,22 @@ The capability model is landed in core and used by bundled/native plugins today,
 | New bundled/native plugins                        | Prefer explicit capability registration over vendor-specific reach-ins or new hook-only designs. |
 | External plugins adopting capability registration | Allowed, but treat capability-specific helper surfaces as evolving unless docs mark them stable. |
 
-Capability registration is the intended direction. Legacy hooks remain the safest no-breakage path for external plugins during the transition. Exported helper subpaths are not all equal — prefer narrow documented contracts over incidental helper exports.
-
 ### Plugin shapes
 
-OpenClaw classifies every loaded plugin into a shape based on its actual registration behavior (not just static metadata):
+OpenClaw classifies each loaded plugin by what it registers, not only by static metadata:
 
-<AccordionGroup>
-  <Accordion title="plain-capability">
-    Registers exactly one capability type (for example a provider-only plugin like `arcee` or `chutes`).
-  </Accordion>
-  <Accordion title="hybrid-capability">
-    Registers multiple capability types (for example `openai` owns text inference, speech, media understanding, and image generation).
-  </Accordion>
-  <Accordion title="hook-only">
-    Registers only hooks (typed or custom), no capabilities, tools, commands, or services.
-  </Accordion>
-  <Accordion title="non-capability">
-    Registers tools, commands, services, or routes but no capabilities.
-  </Accordion>
-</AccordionGroup>
+| Shape               | Registers                                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `plain-capability`  | Exactly one capability type, such as the provider-only `arcee` and `chutes`                                 |
+| `hybrid-capability` | Multiple capability types, such as `openai` (text inference, speech, media understanding, image generation) |
+| `hook-only`         | Only hooks (typed or custom)                                                                                |
+| `non-capability`    | Tools, commands, services, or routes, but no capabilities                                                   |
 
-Use `openclaw plugins inspect <id>` to see a plugin's shape and capability breakdown. See [CLI reference](/cli/plugins#inspect) for details.
+Run `openclaw plugins inspect <id>` to see a plugin's shape and capabilities. See the [CLI reference](/cli/plugins#inspect).
 
 ### Compatibility signals
 
-`openclaw doctor`, `openclaw plugins inspect <id>`, `openclaw status --all`, and `openclaw plugins doctor` surface these compatibility notices:
+`openclaw doctor`, `openclaw plugins inspect <id>`, `openclaw status --all`, and `openclaw plugins doctor` report these notices. Info and warn signals do not break the plugin.
 
 | Signal                                     | Meaning                                                                                                       |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
@@ -100,322 +70,145 @@ Use `openclaw plugins inspect <id>` to see a plugin's shape and capability break
 | **deprecated memory-embedding API** (warn) | Non-bundled plugin uses the old memory-specific embedding provider API instead of `registerEmbeddingProvider` |
 | **hard error**                             | Config is invalid or plugin failed to load                                                                    |
 
-None of the advisory/warn signals break your plugin today. These signals also appear in `openclaw status --all` and `openclaw plugins doctor`.
-
 ## Architecture overview
 
-OpenClaw's plugin system has four layers:
+1. **Manifest and discovery.** OpenClaw finds candidates in configured paths, workspace roots, global plugin roots, and bundled plugins. It reads native `openclaw.plugin.json` manifests and supported bundle manifests first.
+2. **Enablement and validation.** Core decides whether each plugin is enabled, disabled, blocked, or selected for an exclusive slot such as memory. Config validation uses manifest and schema metadata without executing plugin code.
+3. **Runtime loading.** Native plugins load in-process and register through `register(api)` with `api.registrationMode === "full"`. Compatible bundles become registry records without importing runtime code. Capability discovery can load trusted entry code to build a non-activating registry snapshot.
+4. **Surface consumption.** OpenClaw reads the registry to expose tools, channels, provider setup, hooks, HTTP routes, CLI commands, and services.
 
-<Steps>
-  <Step title="Manifest + discovery">
-    OpenClaw finds candidate plugins from configured paths, workspace roots, global plugin roots, and bundled plugins. Discovery reads native `openclaw.plugin.json` manifests plus supported bundle manifests first.
-  </Step>
-  <Step title="Enablement + validation">
-    Core decides whether a discovered plugin is enabled, disabled, blocked, or selected for an exclusive slot such as memory.
-  </Step>
-  <Step title="Runtime loading">
-    Native OpenClaw plugins are loaded in-process and register capabilities into a central registry. Managed instances load JavaScript through Node and compile TypeScript source when needed. Compatible bundles are normalized into registry records without importing runtime code.
-  </Step>
-  <Step title="Surface consumption">
-    The rest of OpenClaw reads the registry to expose tools, channels, provider setup, hooks, HTTP routes, CLI commands, and services.
-  </Step>
-</Steps>
+Rules for plugin authors:
 
-For plugin CLI specifically, root command discovery is split in two phases:
+- `register()` and module evaluation are synchronous. Register callable hooks before readiness. Load expensive implementations in your async service lifecycle or on first asynchronous use.
+- For CLI commands, pass parse-time metadata with `registerCli(..., { descriptors: [...] })`. The CLI module itself can load on first invocation.
+- A plugin with pending data migrations stays blocked until `openclaw doctor --fix` completes them. It can declare explicit recovery CLI subtrees in its Doctor contract.
+- A failed registration is rolled back and stays visible in plugin diagnostics. It does not block healthy plugins.
 
-- parse-time metadata comes from `registerCli(..., { descriptors: [...] })`
-- the real plugin CLI module can stay lazy and register on first invocation
+### Web provider ownership
 
-That keeps plugin-owned CLI code inside the plugin while still letting OpenClaw reserve root command names before parsing.
-
-The important design boundary:
-
-- manifest/config validation should work from **manifest/schema metadata** without executing plugin code
-- native capability discovery may load trusted plugin entry code to build a non-activating registry snapshot
-- native runtime behavior comes from the plugin module's `register(api)` path with `api.registrationMode === "full"`
-
-That split lets OpenClaw validate config, explain missing/disabled plugins, and build UI/schema hints before the full runtime is active.
+If several plugins declare the same web provider ID, the first permitted plugin in manifest order owns it. If that plugin fails or omits the provider, explicit requests fail; no other plugin takes over. Disabled plugins do not claim the ID.
 
 ### Plugin metadata snapshot and lookup table
 
-One `PluginCache` starts on the first plugin metadata access, including CLI preflight before Gateway startup, and fills progressively as metadata and artifacts are needed. Gateway startup retains that owner and builds its immutable `PluginMetadataSnapshot`. The snapshot includes plugin metadata from all configured agent workspaces, including disabled plugins, with source precedence and workspace provenance preserved. It stores the installed plugin index, manifest registry, manifest diagnostics, owner maps, and a plugin id normalizer. Package contents and lazily loaded module exports belong to other typed views of the same cache, not the snapshot itself.
+The Gateway reads its plugin inventory at startup and reuses it until you install, update, remove, or reload a plugin. See [Plugin cache boundary](/plugins/architecture-internals/load-pipeline#plugin-cache-boundary).
 
-Plugin-aware config validation, startup auto-enable, and Gateway plugin bootstrap consume that snapshot instead of rebuilding manifest/index metadata independently. `PluginLookUpTable` is derived from the same snapshot and adds the startup plugin plan for the current runtime config.
+- A plugin that fails to load is unavailable, but healthy plugins keep working. Inspect it with `openclaw plugins inspect <id> --runtime --json`. Run `openclaw doctor --fix` for supported installation repairs or fix the plugin code, then reload the plugin.
+- Gateway `plugins.list` answers without waiting for hosted catalog data and includes a pending diagnostic. Refresh the list to read the completed facts.
+- `resolveEffectiveEnableState` accepts `rootConfig`. An explicit normalized `config` takes precedence.
 
-Channel setup catalogs retain the requested workspace and load-path scope, including raw plugin shadows, so trust filtering can select the appropriate installed alternative.
+#### What a reload does
 
-After startup, runtime readers reuse that inventory without filesystem discovery, manifest rereads, or freshness checks. Narrow plugin selections are in-memory views of the same inventory. Changing an account or an agent's run workspace does not invalidate it. Explicit plugin lifecycle operations prepare a new inventory for installs, updates, removals, source or manifest edits, and discovery-root changes before publishing it to the running Gateway.
+[`openclaw plugins reload`](/cli/plugins/uninstall-and-update#reload) replaces the requested plugins and keeps unchanged ones running. A retained plugin keeps its registration and its original `api` object, so `api.pluginConfig` stays the registration-time snapshot. Plugins with hot or no-op config policies must read those settings from the current runtime config.
 
-Model-id normalization policies are prepared with each snapshot or narrowed view. Model selection, catalogs, and runtime normalization carry that view forward instead of rebuilding policies from its plugin list. An empty view remains authoritative and cannot inherit policies from a broader process snapshot.
+| Stage             | Behavior                                                                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Drain             | New agent runs wait while current runs finish, for up to 20 seconds, or ten minutes with `--wait`. If work does not finish, the reload fails and the previous version keeps serving. The deadline never cancels agent runs. |
+| Retry             | New plugin versions and config changes apply automatically after the work finishes, unless `gateway.reload.mode` is `off`. For same-version source edits, or with reload off, retry yourself or use `--wait`.               |
+| Start and cleanup | Candidate startup and service cleanup each have a five-second deadline.                                                                                                                                                     |
+| Failure           | If the replacement cannot start, OpenClaw tries to restore the previous code and config. If an error happens after the switch, the new version stays active and the error is reported.                                      |
+| Unsafe recovery   | Detailed readiness reports `failing: ["plugin-reload"]` with the plugin IDs and a reason. Retry `openclaw plugins reload <id>` after the work settles, or restart the Gateway.                                              |
+| Success           | The Gateway logs the replacement and emits `plugins.changed`. Connected clients refresh.                                                                                                                                    |
 
-The snapshot and lookup table keep repeated startup decisions on the fast path:
+While a reload is pending, `status` reports it with its drain deadline in JSON. Do not reload a plugin from its own active callback; that request fails. If plugins that call each other cannot finish, cancel `--wait` or restart the Gateway.
 
-- channel ownership
-- startup plugin planning
-- startup plugin ids
-- provider and CLI backend ownership
-- setup provider, command alias, model catalog provider, and manifest contract ownership
-- plugin config schema and channel config schema validation
-- startup auto-enable decisions
+When a config edit waits for a busy plugin, `config.set`, `config.patch`, `config.apply`, `agents.create`, `agents.update`, and `agents.delete` report it as not applied, with the saved revision, the reason, and when it can apply. The Control UI shows **Saved; waiting to apply**. The previous plugin configuration stays active until the automatic retry succeeds or the Gateway restarts.
 
-Startup and hot replacement share one prepared registry publisher. Replacement retains unchanged plugin instances, validates the candidate, drains affected services and channels, then publishes runtime methods and metadata together. Connected clients refresh their plugin capabilities after publication. A rejected candidate leaves the old generation selected when cleanup succeeds; a failure after publication reports the committed generation. Plugin runtime imports remain lazy; retaining metadata does not activate every discovered plugin.
-
-A provider or harness plugin load failure remains recorded in its runtime generation. It makes that plugin unavailable without superseding the generation or blocking models that use healthy plugins. Inspect the failing owner with `openclaw plugins inspect <id> --runtime --json`. Use `openclaw doctor --fix` for supported installation repairs, or fix the reported problem in plugin code, then request `plugins.reload` through the admin Gateway API to load the repaired plugin.
-
-Read-only model validation, effective tool inventory, and isolated model probes acquire their own registrations when they need executable provider or harness hooks. Concurrent callers share the prepared generation, and its lifecycle disposers run after the final borrower and any unfinished preparation or catalog work settle. Cancellation does not close a registration while its callback is still running. Process shutdown revokes these registry views before joining their remaining work and disposal. Catalog reads that need only metadata do not acquire these executable registrations.
-
-Each plugin service startup attempt owns one cleanup operation, including failed starts. Hot replacement observes candidate startup and service cleanup with five-second deadlines. Candidate startup failure rejects the replacement. Cleanup failures and deadlines produce warnings while replacement can proceed. A pending startup retains its resources until it finishes and its one stop operation settles. Replacement or rejection can report deferred cleanup; Gateway shutdown joins that work before releasing the plugin's resources. Disposal stops new registered calls and attempts explicit cleanup within its own bounded wait; other native work may finish later. A later reload can create a fresh instance without waiting for all old resources to disappear. Service cleanup is not invoked a second time merely because an observer timed out.
-
-Gateway shutdown also joins actual harness, MCP, LSP, embedding, and media cleanup after their initial grace periods. When clearing the active registry, plugin host cleanup can advance to later hooks after a timeout, but registry resets and shared database closure wait for its actual completion. These waits preserve resources for cleanup; they do not restore a retired plugin's runtime authority.
-
-Executable CLI cleanup reports each disposer that exceeds five seconds and proceeds with later cleanup without canceling the pending work. On macOS with Node's system CA support enabled, automatic exit after command completion waits for this pending cleanup to finish. Explicit command exit requests and the update exit watchdog retain their bounded behavior.
-
-Standalone plugin and Codex supervision MCP stdio services retain their discovered registrations through accepted tool work, harness cleanup, and nested SDK provider lookups. Terminal shutdown cancels and joins handlers before releasing these registrations and awaiting their resource disposers. Transport-close and registration-disposal failures reach the serving caller. Programmatic servers created from supplied tools leave those resources with the caller; closing and reconnecting the same server does not dispose them.
-
-Hot registry publication does not wait for retired host cleanup; terminal shutdown also joins cleanup already started by earlier registry replacements before resetting shared state. Activation and rollback apply only to their captured registry version. An activation superseded by a lifecycle callback reports an error.
-
-The cache rule is documented in [Plugin architecture internals](/plugins/architecture-internals#plugin-cache-boundary): Gateway retains one cache generation, while explicit management operations use isolated generations of the same cache. There are no wall-clock TTLs for Gateway metadata.
-
-Install, update, registry refresh, and doctor flows may read fresh package metadata to validate their changes. A management snapshot or installed-index write alone does not replace the running Gateway's inventory: the Gateway lifecycle owner must prepare and publish it. Runtime flows use their selected snapshot or lookup table instead of falling back to cold management paths.
+Queued replies keep their order and wait for the replacement. If the plugin stays disabled, saved messages are kept until you enable it again. A final reply is not delivered if its channel settings, owning-plugin settings, or Telegram bot credential changed during the reload.
 
 ### Runtime instance and source lifetime
 
-A managed runtime instance owns its module results, registered callables, and
-runtime-store slots. With Node's synchronous module hooks, it also owns a captured
-source artifact. Package plugins capture their package inputs when the instance
-is created. Standalone files and compiled setup artifacts
-capture their entry and statically known inputs without copying the surrounding
-workspace. Conditional package aliases retain their package metadata, and native
-Node conditions select the target from that captured metadata. Legacy packages
-without an exports map also prefetch their existing main or index entry as raw
-bytes; this can read a large native entry, but does not execute unselected code.
-The selected package's remaining body is captured before execution.
+Non-bundled plugins run from a captured copy of their source, so later edits apply only on the next reload.
 
-After the existing runtime, setup, or executable-discovery checks admit an entry,
-its instance captures imported shared files and dependency modules on demand.
-Relative, absolute, and file-URL imports use captured files; TypeScript dependency
-entries compile in their own package scope. Metadata and install inspection remain
-confined and do not acquire executable shared inputs.
+| Plugin source                            | What reload picks up                                                                                                                                                                                                                                           |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| External on-disk plugin                  | Updated source and dependencies.                                                                                                                                                                                                                               |
+| Bundled plugin, host, or SDK code        | Registrations only, with `restartRequired: true`. Rebuild if the installation loads compiled output, then restart the Gateway.                                                                                                                                 |
+| Bundled plugin code during development   | Its own package tree and the build chunks listed in `dist/runtime-dependency-ownership.json`, when `OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS=1` is set. See [reload edited bundled code](/cli/plugins/uninstall-and-update#development-reload-edited-bundled-code). |
+| Code embedded in a standalone executable | Nothing. Build a new executable. It ignores the development variable.                                                                                                                                                                                          |
 
-Executable loading can follow a shared-module link by capturing its selected
-module separately. Cold source snapshots still reject links outside the plugin
-root, so deferred install batches and install-digest settlement require those
-inputs to be packaged as dependencies. Linked non-module resources outside the
-plugin root are not captured by this module-loading path.
+What to know when you write or package a plugin:
 
-A first-demand `import()` or `require()` can observe later source edits; captured
-metadata and entry bytes remain unchanged. The initial source digest covers the
-creation-time capture; later inputs extend explicit source-current checks without
-changing that digest. Invalid optional package metadata fails only when selected.
-Module acquisition uses the instance's current admission, and disposal closes
-further capture.
+- Keep top-level await out of synchronous entrypoints. Start asynchronous work from lifecycle callbacks or a later dynamic import. Dynamic TypeScript imports support top-level await.
+- `import.meta.url`, `import.meta.filename`, `import.meta.dirname`, `__filename`, and `__dirname` point to the captured source, so relative asset reads work.
+- Package shared inputs as dependencies. Linked non-module resources outside the plugin root are not captured.
+- A first `import()` or `require()` after load can observe later source edits.
+- With Jiti TypeScript paths (`JITI_TSCONFIG_PATHS`), keep the tsconfig files available while the plugin is active.
+- Source hosts need a native TypeScript loader. On Bun, local package import and export targets must exist before loading.
+- Edit plugin sources between Doctor runs, not during one.
+- Stopping a plugin allows five seconds for ordinary calls and refuses late results. See [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup).
 
-Loading metadata alone does not execute every plugin, and registration remains
-synchronous. Synchronously loaded TypeScript entries and their synchronous
-TypeScript imports retain Jiti's CommonJS compilation behavior, including `.mts`
-and `.mtsx` entries. Node evaluates the captured output. Keep top-level await out
-of synchronous entrypoints; start asynchronous work through lifecycle callbacks
-or a later dynamic import.
+Errors you may need to act on:
 
-Dynamic TypeScript imports preserve asynchronous CommonJS execution, including
-top-level await and `module.exports`, while source loaded from native JavaScript
-follows Node's module format. The first evaluation fixes that mode for the
-instance; resolving a module alone does not evaluate it. Source
-`import.meta.resolve` retains Jiti's optional parent URL and resolution options,
-including custom conditions and `try`. The one-argument resolver uses the
-source's directory and package scope.
-Entries loaded from captured source retain evaluation failures for their instance
-instead of retrying through another loader. Core-shipped JavaScript and libraries
-loaded outside a captured plugin instance keep their existing native/Jiti loading
-behavior.
+| Symptom                                                | Action                                                                                                                                               |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A native dependency resolves a different OpenClaw host | The error names the peer path, resolved target, and selected host. Run `openclaw doctor --fix` with that host, then reload the plugin.               |
+| The plugin asks for file symlink support               | Enable file symlinks on that system. Other plugins keep loading.                                                                                     |
+| Less than 512 MiB free                                 | OpenClaw refuses a new capture on that volume. Free space and retry. Captures on the state volume fall back to the system temporary directory first. |
+| Native reference verification makes no progress        | After 180 seconds the model-catalog worker stops and names the plugin. Reload the plugin or restart the Gateway.                                     |
 
-Managed TypeScript filename metadata (`import.meta.url`, `import.meta.filename`,
-`import.meta.dirname`, `__filename`, and `__dirname`) identifies the captured
-source so relative asset reads stay within that generation. Node executes compiled
-JavaScript from a separate directory; its module URLs and CommonJS cache keys can
-differ from the source filenames.
+#### Captured files and cleanup
 
-Bun 1.4.2 uses its native/Jiti loader with a separate captured source artifact for
-each managed instance. Reload prepares fresh TypeScript entries and helpers while
-existing consumers retain their old instance. Disposal removes that instance's
-captured cache records and files without evicting its replacement or the host SDK.
-Native imports and Jiti imports retain their respective package conditions.
+Source copies live under `<stateDir>/tmp/plugin-captures/`. State backups exclude this directory because its contents can be rebuilt. There is no disk quota. The Gateway removes unused copies at startup and then hourly while it is idle; files that are in use are kept.
 
-Bun needs local package import/export targets to exist before native resolution.
-Selective captures therefore acquire existing files matched by those declarations,
-including conditional branches and wildcard targets, before evaluation. Unselected
-source remains raw bytes; its code and TypeScript configuration are not evaluated.
-This can read more files at startup than Node's demand-driven capture. Other
-deferred imports still acquire source on first use through the instance's current
-admission; already prepared modules need no new acquisition.
+`openclaw doctor` reports older untracked copies in the state temporary directory, `~/.openclaw/tmp`, the system temporary directory, `/tmp` on POSIX hosts, and recorded service `TMPDIR` locations. `openclaw doctor --fix` removes them only when it can confirm that no other OpenClaw process is running, and prints what it removed. Windows and container environments only report. For a container that shares the host's temporary directory, stop the OpenClaw containers and run Doctor on the host.
 
-When using Jiti's TypeScript path settings, keep the original tsconfig files and
-configuration dependencies available while the plugin is active. Loaded modules
-retain their selected path mappings; previously unvisited modules may read those
-configuration files on first use. Newly loaded instances select the current
-path settings.
+#### Model catalog workers
 
-Registry retirement revokes managed execution separately from physical resource
-release. An acquired inspection can release its execution authority while a
-borrower still holds the underlying registration resources; the last physical
-claim owns their disposal. Bare SDK provider results retain their own instance
-consumer, so their callbacks remain usable until the owning SDK host closes.
-That host joins admitted callback work before releasing consumers and resources;
-releasing the inspection still prevents new borrows. Gateway shutdown keeps shared dependencies
-until the owners that still need them have joined. These ownership rules do not
-make native plugins a sandbox or automatically close plugin-created resources.
-See [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup)
-for the plugin author's cleanup contract.
-
-An admitted agent turn keeps its original context engine through accepted commit
-and engine disposal. Reload can report deferred cleanup while that turn finishes.
-Starting engine disposal closes its normal callbacks immediately; the engine's
-cleanup remains owned until it settles.
+Provider discovery has a 180-second deadline and a 512 MiB heap limit, separate from the Gateway's heap flags. When it fails, the Gateway logs the reason, counts it in `status` as `workerPools.modelCatalog.workerFailures`, and normally retries.
 
 ### Activation planning
 
-Activation planning is part of the control plane. Callers can ask which plugins are relevant to a concrete command, provider, channel, route, agent harness, or capability before loading broader runtime registries.
-
-The planner keeps current manifest behavior compatible:
-
-- `activation.*` fields are explicit planner hints
-- `providers`, `channels`, `commandAliases`, `setup.providers`, `contracts.tools`, and hooks remain manifest ownership fallback
-- the ids-only planner API stays available for existing callers
-- the plan API reports reason labels so diagnostics can distinguish explicit hints from ownership fallback
+OpenClaw finds the plugins relevant to a command, provider, channel, route, agent harness, or capability before it loads any of them. It reads `activation.*` fields first, then falls back to `providers`, `channels`, `commandAliases`, `setup.providers`, `contracts.tools`, and hooks.
 
 <Warning>
-Do not treat `activation` as a lifecycle hook or a replacement for `register(...)`. It is metadata used to narrow loading. Prefer ownership fields when they already describe the relationship; use `activation` only for extra planner hints.
+Do not treat `activation` as a lifecycle hook or a replacement for `register(...)`. It is metadata used to narrow loading. Prefer ownership fields when they already describe the relationship.
 </Warning>
 
 ### Channel plugins and the shared message tool
 
-Channel plugins do not need to register a separate send/edit/react tool for normal chat actions. OpenClaw keeps one shared `message` tool in core, and channel plugins own the channel-specific discovery and execution behind it.
+Core owns one shared `message` tool, its prompt wiring, session and thread bookkeeping, and dispatch. Channel plugins do not register their own send, edit, or react tools. They own action discovery, capability discovery, channel-specific schema fragments, session conversation grammar (how conversation ids encode thread ids or inherit from parents), and the final action.
 
-The current boundary is:
+Implement `ChannelMessageActionAdapter.describeMessageTool(...)` to return visible actions, capabilities, and schema contributions together. Action names are a closed, core-owned vocabulary: add a name through a core PR, not at runtime.
 
-- core owns the shared `message` tool host, prompt wiring, session/thread bookkeeping, and execution dispatch
-- channel plugins own scoped action discovery, capability discovery, and any channel-specific schema fragments
-- channel plugins own provider-specific session conversation grammar, such as how conversation ids encode thread ids or inherit from parent conversations
-- channel plugins execute the final action through their action adapter
+When a parameter carries a local path or media URL, also return `mediaSourceParams`, scoped per action. Core uses it for sandbox path normalization and outbound media access.
 
-For channel plugins, the SDK surface is `ChannelMessageActionAdapter.describeMessageTool(...)`. That unified discovery call lets a plugin return its visible actions, capabilities, and schema contributions together so those pieces do not drift apart.
+Discovery receives this scope, so a plugin can show or hide actions by account, room, thread, or requester:
 
-Message action names use a deliberately closed, core-owned vocabulary so every transport can render every action. Plugins add action names through a core PR; runtime registration is intentionally unsupported.
-
-When a channel-specific message-tool param carries a media source such as a local path or remote media URL, the plugin should also return `mediaSourceParams` from `describeMessageTool(...)`. Core uses that explicit list to apply sandbox path normalization and outbound media-access hints without hardcoding plugin-owned param names. Prefer action-scoped maps there, not one channel-wide flat list, so a profile-only media param does not get normalized on unrelated actions like `send`.
-
-Core passes runtime scope into that discovery step. Important fields include:
-
-- `accountId`
-- `currentChannelId`
-- `chatType` (`direct`, `group`, or `channel` when the inbound route establishes it)
-- `currentThreadTs`
-- `currentMessageId`
-- `sessionKey`
-- `sessionId`
-- `agentId`
+- `accountId`, `agentId`, `sessionKey`, `sessionId`
+- `currentChannelId`, `currentThreadTs`, `currentMessageId`
+- `chatType` (`direct`, `group`, or `channel`); absent when the inbound route did not establish it, so do not infer it from a channel id
 - trusted inbound `requesterSenderId`
 
-That matters for context-sensitive plugins. A channel can hide or expose message actions based on the active account, current room/thread/message, authoritative conversation type, or trusted requester identity without hardcoding channel-specific branches in the core `message` tool. Treat `chatType` as discovery scope supplied by the current inbound route, not something to infer again from an opaque channel id; it is absent when that route did not establish the conversation type.
+Keep the execution runtime in your own plugin modules. There are no `plugin-sdk/*-action-runtime` subpaths. Bundled plugins must not re-export their own `openclaw/plugin-sdk/<plugin-id>` facade from `runtime-api.ts`. Use local exports and generic subpaths such as `openclaw/plugin-sdk/channel-policy`, `openclaw/plugin-sdk/runtime-store`, or `openclaw/plugin-sdk/webhook-ingress`.
 
-This is why embedded-runner routing changes are still plugin work: the runner is responsible for forwarding the current chat/session identity into the plugin discovery boundary so the shared `message` tool exposes the right channel-owned surface for the current turn.
+For polls:
 
-For channel-owned execution helpers, channel plugins should keep the execution runtime inside their own plugin modules. Core no longer owns the Discord, Slack, Telegram, or WhatsApp message-action runtimes under `src/agents/tools`. We do not publish separate `plugin-sdk/*-action-runtime` subpaths, and those plugins should import their own local runtime code directly from their plugin-owned modules.
-
-The same boundary applies to provider-named SDK seams in general: core should not import channel-specific convenience barrels for Discord, Signal, Slack, WhatsApp, or similar plugins. If core needs a behavior, either consume the bundled plugin's own `api.ts` / `runtime-api.ts` barrel or promote the need into a narrow generic capability in the shared SDK.
-
-Bundled plugins follow the same rule. A bundled plugin's `runtime-api.ts` should not re-export its own branded `openclaw/plugin-sdk/<plugin-id>` facade. Those branded facades remain compatibility shims for external plugins and older consumers, but bundled plugins should use local exports plus narrow generic SDK subpaths such as `openclaw/plugin-sdk/channel-policy`, `openclaw/plugin-sdk/runtime-store`, or `openclaw/plugin-sdk/webhook-ingress`. New code should not add plugin-id-specific SDK facades unless the compatibility boundary for an existing external ecosystem requires it.
-
-For polls specifically, there are two execution paths:
-
-- `outbound.sendPoll` is the shared baseline for channels that fit the common poll model
-- `actions.handleAction("poll")` is the preferred path for channel-specific poll semantics or extra poll parameters
-
-Core now defers shared poll parsing until after plugin poll dispatch declines the action, so plugin-owned poll handlers can accept channel-specific poll fields without being blocked by the generic poll parser first.
-
-See [Plugin architecture internals](/plugins/architecture-internals) for the full startup sequence.
+- `outbound.sendPoll` is the shared baseline for channels that fit the common poll model.
+- `actions.handleAction("poll")` is preferred for channel-specific poll semantics. It runs before the shared poll parser, so it can accept extra fields.
 
 ## Capability ownership model
 
-OpenClaw treats a native plugin as the ownership boundary for a **company** or a **feature**, not as a grab bag of unrelated integrations.
+A **plugin** is the ownership boundary for a company or a feature. A **capability** is a core contract that several plugins can implement or consume.
 
-That means:
+| Plugin kind              | Owns                                                                                        | Examples                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Vendor multi-capability  | All of that vendor's OpenClaw-facing surfaces                                               | `google`, `openai`, `minimax`                                                       |
+| Vendor single-capability | One surface, until it needs more                                                            | `arcee` and `chutes`: text inference. `microsoft`: speech.                          |
+| Feature                  | The full feature surface, consuming shared capabilities instead of importing vendor plugins | `voice-call`: call transport, tools, CLI, routes, and Twilio media-stream bridging. |
 
-- a company plugin should usually own all of that company's OpenClaw-facing surfaces
-- a feature plugin should usually own the full feature surface it introduces
-- channels should consume shared core capabilities instead of re-implementing provider behavior ad hoc
-
-<AccordionGroup>
-  <Accordion title="Vendor multi-capability">
-    `google` owns text inference, CLI backend, embeddings, speech, realtime voice, media understanding, image/music/video generation, and web search. `openai` owns text inference, embeddings, speech, realtime transcription, realtime voice, media understanding, image/video generation. `minimax` owns text inference plus media understanding, speech, image/music/video generation, and web search.
-  </Accordion>
-  <Accordion title="Vendor single-capability">
-    `arcee` and `chutes` own text inference only; `microsoft` owns speech only. A vendor plugin can stay this narrow until it needs to cover more of that vendor's surface.
-  </Accordion>
-  <Accordion title="Feature plugin">
-    `voice-call` owns call transport, tools, CLI, routes, and Twilio media-stream bridging, but consumes shared speech, realtime transcription, and realtime voice capabilities instead of importing vendor plugins directly.
-  </Accordion>
-</AccordionGroup>
-
-The intended end state is:
-
-- a vendor's OpenClaw-facing surface lives in one plugin even if it spans text models, speech, images, and video
-- other vendors can do the same for their own surface area
-- channels do not care which vendor plugin owns the provider; they consume the shared capability contract exposed by core
-
-This is the key distinction:
-
-- **plugin** = ownership boundary
-- **capability** = core contract that multiple plugins can implement or consume
-
-So if OpenClaw adds a new domain such as video, the first question is not "which provider should hardcode video handling?" The first question is "what is the core video capability contract?" Once that contract exists, vendor plugins can register against it and channel/feature plugins can consume it.
-
-If the capability does not exist yet, the right move is usually:
-
-<Steps>
-  <Step title="Define the capability">
-    Define the missing capability in core.
-  </Step>
-  <Step title="Expose through the SDK">
-    Expose it through the plugin API/runtime in a typed way.
-  </Step>
-  <Step title="Wire consumers">
-    Wire channels/features against that capability.
-  </Step>
-  <Step title="Vendor implementations">
-    Let vendor plugins register implementations.
-  </Step>
-</Steps>
-
-This keeps ownership explicit while avoiding core behavior that depends on a single vendor or a one-off plugin-specific code path.
+Channels consume shared capabilities and do not depend on which vendor provides them. To add a new domain, see [Adding capabilities](/plugins/adding-capabilities).
 
 ### Capability layering
 
-Use this mental model when deciding where code belongs:
+| Layer                  | Owns                                                                                                            |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Core capability        | Shared orchestration, policy, fallback, config merge rules, delivery semantics, typed contracts                 |
+| Vendor plugin          | Vendor APIs, auth, model catalogs, speech synthesis, image generation, video backends, usage endpoints          |
+| Channel/feature plugin | Integrations such as Discord, Slack, or voice-call that consume core capabilities and present them on a surface |
 
-<Tabs>
-  <Tab title="Core capability layer">
-    Shared orchestration, policy, fallback, config merge rules, delivery semantics, and typed contracts.
-  </Tab>
-  <Tab title="Vendor plugin layer">
-    Vendor-specific APIs, auth, model catalogs, speech synthesis, image generation, video backends, usage endpoints.
-  </Tab>
-  <Tab title="Channel/feature plugin layer">
-    Discord/Slack/voice-call/etc. integration that consumes core capabilities and presents them on a surface.
-  </Tab>
-</Tabs>
-
-For example, TTS follows this shape:
-
-- core owns reply-time TTS policy, fallback order, prefs, and channel delivery
-- `elevenlabs`, `google`, `microsoft`, and `openai` own synthesis implementations
-- `voice-call` consumes the telephony TTS runtime helper
-
-That same pattern should be preferred for future capabilities.
+For example, core owns reply-time TTS policy, fallback order, prefs, and channel delivery. `elevenlabs`, `google`, `microsoft`, and `openai` own synthesis. `voice-call` consumes the telephony TTS runtime helper.
 
 ### Multi-capability company plugin example
-
-A company plugin should feel cohesive from the outside. If OpenClaw has shared contracts for models, speech, realtime transcription, realtime voice, media understanding, image generation, video generation, web fetch, and web search, a vendor can own all of its surfaces in one place:
 
 ```ts
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -454,82 +247,25 @@ export default definePluginEntry({
 });
 ```
 
-What matters is not the exact helper names. The shape matters:
+Provider request translation and HTTP helpers stay in the vendor plugin. Channels and feature plugins call `api.runtime.*` helpers, not vendor code.
 
-- one plugin owns the vendor surface
-- core still owns the capability contracts
-- provider request translation and HTTP helpers stay in the vendor plugin
-- channels and feature plugins consume `api.runtime.*` helpers, not vendor code
-- contract tests can assert that the plugin registered the capabilities it claims to own
+<a id="capability-example-video-understanding" />
 
-### Capability example: video understanding
-
-OpenClaw already treats image/audio/video understanding as one shared capability. The same ownership model applies there:
-
-<Steps>
-  <Step title="Core defines the contract">
-    Core defines the media-understanding contract.
-  </Step>
-  <Step title="Vendor plugins register">
-    Vendor plugins register `describeImage`, `transcribeAudio`, and `describeVideo` as applicable.
-  </Step>
-  <Step title="Consumers use the shared behavior">
-    Channels and feature plugins consume the shared core behavior instead of wiring directly to vendor code.
-  </Step>
-</Steps>
-
-That avoids baking one provider's video assumptions into core. The plugin owns the vendor surface; core owns the capability contract and fallback behavior.
-
-Video generation already uses that same sequence: core owns the typed capability contract and runtime helper, and vendor plugins register `api.registerVideoGenerationProvider(...)` implementations against it.
-
-Need a concrete rollout checklist? See [Adding capabilities](/plugins/adding-capabilities).
+Media understanding follows the same model: core defines the contract and fallback behavior, vendor plugins register `describeImage`, `transcribeAudio`, and `describeVideo` as applicable, and channels consume the shared behavior. Video generation uses `api.registerVideoGenerationProvider(...)` in the same way.
 
 ## Contracts and enforcement
 
-The plugin API surface is intentionally typed and centralized in `OpenClawPluginApi`. That contract defines the supported registration points and the runtime helpers a plugin may rely on.
-
-Why this matters:
-
-- plugin authors get one stable internal standard
-- core can reject duplicate ownership such as two plugins registering the same provider id
-- startup can surface actionable diagnostics for malformed registration
-- contract tests can enforce bundled-plugin ownership and prevent silent drift
-
-There are two layers of enforcement:
-
-<AccordionGroup>
-  <Accordion title="Runtime registration enforcement">
-    The plugin registry validates registrations as plugins load. Examples: duplicate provider ids, duplicate speech provider ids, and malformed registrations produce plugin diagnostics instead of undefined behavior.
-  </Accordion>
-  <Accordion title="Contract tests">
-    Bundled plugins are captured in contract registries during test runs so OpenClaw can assert ownership explicitly. Today this is used for model providers, speech providers, web search providers, and bundled registration ownership.
-  </Accordion>
-</AccordionGroup>
-
-The practical effect is that OpenClaw knows, up front, which plugin owns which surface. That lets core and channels compose seamlessly because ownership is declared, typed, and testable rather than implicit.
+`OpenClawPluginApi` defines the supported registration points and runtime helpers. The registry validates registrations as plugins load. Duplicate provider ids, duplicate speech provider ids, and malformed registrations produce plugin diagnostics.
 
 ### What belongs in a contract
 
-<Tabs>
-  <Tab title="Good contracts">
-    - typed
-    - small
-    - capability-specific
-    - owned by core
-    - reusable by multiple plugins
-    - consumable by channels/features without vendor knowledge
+A good contract is typed, small, capability-specific, owned by core, reusable by several plugins, and usable by channels without vendor knowledge.
 
-  </Tab>
-  <Tab title="Bad contracts">
-    - vendor-specific policy hidden in core
-    - one-off plugin escape hatches that bypass the registry
-    - channel code reaching straight into a vendor implementation
-    - ad hoc runtime objects that are not part of `OpenClawPluginApi` or `api.runtime`
+Avoid vendor policy hidden in core, escape hatches that bypass the registry, channel code that reaches into a vendor implementation, and ad hoc runtime objects outside `OpenClawPluginApi` or `api.runtime`.
 
-  </Tab>
-</Tabs>
+## Skill previews
 
-When in doubt, raise the abstraction level: define the capability first, then let plugins plug into it.
+The Control UI previews a declared plugin skill without installing or executing it. Catalog previews are pinned to the selected package version and verify hashes. Installed previews stay inside the plugin root. Reopen the preview to see installed files edited in place.
 
 ## Execution model
 
@@ -539,38 +275,29 @@ Native OpenClaw plugins run **in-process** with the Gateway. They are not sandbo
 Native plugin implications: a plugin can register tools, network handlers, hooks, and services; a plugin bug can crash or destabilize the gateway; and a malicious native plugin is equivalent to arbitrary code execution inside the OpenClaw process.
 </Warning>
 
-Compatible bundles are safer by default because OpenClaw currently treats them as metadata/content packs. In current releases, that mostly means bundled skills.
+Plugin authors must handle asynchronous errors from their own clients and sockets; see [Handle native client errors](/plugins/sdk-runtime#handle-native-client-errors).
+
+Compatible bundles are safer by default because OpenClaw treats them as metadata and content packs, mostly bundled skills.
 
 Use allowlists and explicit install/load paths for non-bundled plugins. Treat workspace plugins as development-time code, not production defaults.
 
-For bundled workspace package names, keep the plugin id anchored in the npm name: `@openclaw/<id>` by default, or an approved typed suffix such as `-provider`, `-plugin`, `-speech`, `-sandbox`, or `-media-understanding` when the package intentionally exposes a narrower plugin role.
+Bundled workspace packages are named `@openclaw/<id>`, or use an approved typed suffix such as `-provider`, `-plugin`, `-speech`, `-sandbox`, or `-media-understanding` when the package exposes a narrower role.
 
 <Note>
-**Trust note:** `plugins.allow` permits **plugin ids** to load; it does not verify source provenance or choose which same-id copy loads. An auto-discovered workspace plugin does not shadow a bundled plugin merely because that id is enabled or allowlisted.
+`plugins.allow` permits **plugin ids** to load. It does not verify source provenance or choose which same-id copy loads.
 
-For intentional local overrides, use `plugins.load.paths` to select the plugin path. Tracked global installs can also override ordinary bundled copies. On source installs, plugins built with the host retain priority over tracked globals, including when `OPENCLAW_DEV_SOURCE_ROOT` is unset. Matching package versions alone do not prove that a registry plugin matches a source build's SDK. See [Discovery precedence](/plugins/manifest/package-json#discovery-precedence-duplicate-plugin-ids) for the full order.
+To override a plugin locally, set `plugins.load.paths`. Tracked global installs can also override ordinary bundled copies. On source installs, plugins built with the host take priority over tracked globals. See [Discovery precedence](/plugins/manifest/package-json#discovery-precedence-duplicate-plugin-ids) for the full order.
 
-A configured path or install record pointing to the host’s own bundled plugin tree retains bundled provenance, including source and compiled entries; a different local copy does not inherit trust from its name or allowlist entry. Checkout runners supply the development selector automatically, including for compiled plugins. See [development debugging](</help/debugging#dev-profile-%2B-dev-gateway-(--dev)>).
-
-Bundled-plugin trust is resolved from the source snapshot — the manifest and code on disk at load time — rather than from install metadata. A corrupted or substituted install record cannot silently widen a bundled plugin's trust surface beyond what the actual source claims.
+`openclaw plugins inspect <id>` shows a diagnostic when a plugin's source is unverified. A local copy does not inherit trust from its name or allowlist entry.
 </Note>
 
 ## Export boundary
 
-OpenClaw exports capabilities, not implementation convenience.
-
-Keep capability registration public. Trim non-contract helper exports:
-
-- bundled-plugin-specific helper subpaths
-- runtime plumbing subpaths not intended as public API
-- vendor-specific convenience helpers
-- setup/onboarding helpers that are implementation details
-
-Reserved bundled-plugin helper subpaths have been retired from the generated SDK export map. Keep owner-specific helpers inside the owning plugin package; promote only reusable host behavior to generic SDK contracts such as `plugin-sdk/gateway-runtime`, `plugin-sdk/security-runtime`, and injected plugin API capabilities.
+Keep capability registration public. Do not export bundled-plugin-specific helper subpaths, internal runtime plumbing, vendor convenience helpers, or setup and onboarding implementation details. Keep owner-specific helpers inside the owning plugin package.
 
 ## Internals and reference
 
-For the load pipeline, registry model, provider runtime hooks, Gateway HTTP routes, message tool schemas, channel target resolution, provider catalogs, context engine plugins, and the guide to adding a new capability, see [Plugin architecture internals](/plugins/architecture-internals).
+For the load pipeline, registry model, provider runtime hooks, Gateway HTTP routes, message tool schemas, channel target resolution, provider catalogs, and context engine plugins, see [Plugin architecture internals](/plugins/architecture-internals).
 
 ## Related
 

@@ -8,11 +8,15 @@ import XCTest
 
 private actor AttachmentSendCapture {
     private(set) var attachments: [OpenClawChatAttachmentPayload] = []
+    private(set) var message: String?
     private(set) var sends = 0
+    let sent = AttachmentGate()
 
-    func store(_ attachments: [OpenClawChatAttachmentPayload]) {
+    func store(_ attachments: [OpenClawChatAttachmentPayload], message: String) async {
         self.attachments = attachments
+        self.message = message
         self.sends += 1
+        await self.sent.signalEntered()
     }
 
     func count() -> Int {
@@ -49,21 +53,32 @@ private actor AttachmentRouteLeasePlan {
     }
 }
 
-private actor AttachmentHealthGate {
+private actor AttachmentGate {
     private var entered = false
     private var released = false
     private var continuation: CheckedContinuation<Void, Never>?
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
 
     func wait() async {
-        self.entered = true
+        self.signalEntered()
         guard !self.released else { return }
         await withCheckedContinuation { continuation in
             self.continuation = continuation
         }
     }
 
-    func hasEntered() -> Bool {
-        self.entered
+    func signalEntered() {
+        self.entered = true
+        let waiters = self.arrivalWaiters
+        self.arrivalWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    func waitUntilEntered() async {
+        guard !self.entered else { return }
+        await withCheckedContinuation { self.arrivalWaiters.append($0) }
     }
 
     func release() {
@@ -79,8 +94,14 @@ private final class AttachmentOwnerActivity {
 }
 
 private struct AttachmentProcessingTransport: OpenClawChatTransport {
+    var limits: GatewayAttachmentLimits?
+
+    func attachmentLimits() async -> GatewayAttachmentLimits? {
+        self.limits
+    }
+
     let capture: AttachmentSendCapture?
-    let healthGate: AttachmentHealthGate?
+    let healthGate: AttachmentGate?
     let failsAmbiguously: Bool
     let responseStatus: String
     let returnsEmptyHistory: Bool
@@ -89,7 +110,7 @@ private struct AttachmentProcessingTransport: OpenClawChatTransport {
 
     init(
         capture: AttachmentSendCapture? = nil,
-        healthGate: AttachmentHealthGate? = nil,
+        healthGate: AttachmentGate? = nil,
         failsAmbiguously: Bool = false,
         responseStatus: String = "started",
         returnsEmptyHistory: Bool = false,
@@ -118,12 +139,12 @@ private struct AttachmentProcessingTransport: OpenClawChatTransport {
 
     func sendMessage(
         sessionKey _: String,
-        message _: String,
+        message: String,
         thinking _: String,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
-        await self.capture?.store(attachments)
+        await self.capture?.store(attachments, message: message)
         if self.failsAmbiguously {
             throw NSError(
                 domain: "ChatViewModelAttachmentTests",
@@ -164,16 +185,17 @@ private struct AttachmentProcessingTransport: OpenClawChatTransport {
         }
         let transport = self
         return .available(OpenClawChatTransportRouteLease(
-            sendMessage: { sessionKey, message, thinking, idempotencyKey, attachments in
+            sendTargetedMessage: { sessionKey, target, message, thinking, idempotencyKey, attachments in
                 try await transport.sendMessage(
                     sessionKey: sessionKey,
+                    target: target,
                     message: message,
                     thinking: thinking,
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestHistory: { sessionKey in
-                try await transport.requestHistory(sessionKey: sessionKey)
+            requestHistoryWithReceipts: { sessionKey, _, ids in
+                try await transport.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: ids)
             }))
     }
 
@@ -200,7 +222,7 @@ private func makeDurableAttachmentViewModel(
         outbox: outbox)
 }
 
-private func makeChatAttachmentJPEG(width: Int, height: Int) throws -> Data {
+func makeChatAttachmentJPEG(width: Int, height: Int) throws -> Data {
     guard
         let context = CGContext(
             data: nil,
@@ -257,9 +279,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             viewModel.addImageAttachment(data: imageData, fileName: "camera.heic", mimeType: "image/jpeg")
         }
 
-        try await waitUntil("attachment processed") {
-            await MainActor.run { !viewModel.attachments.isEmpty || viewModel.errorText != nil }
-        }
+        await waitForObservedState { !viewModel.attachments.isEmpty || viewModel.errorText != nil }
 
         let attachment = try await MainActor.run {
             guard let attachment = viewModel.attachments.first else {
@@ -291,9 +311,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         }
 
         await MainActor.run { viewModel.addAttachments(urls: [fileURL]) }
-        try await waitUntil("video attachment staged") {
-            await MainActor.run { !viewModel.attachments.isEmpty || viewModel.errorText != nil }
-        }
+        await waitForObservedState { !viewModel.attachments.isEmpty || viewModel.errorText != nil }
 
         let staged = try await MainActor.run { () throws -> (Data, String, String) in
             let attachment = try XCTUnwrap(viewModel.attachments.first)
@@ -303,59 +321,15 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(staged.1, fileURL.lastPathComponent)
         XCTAssertEqual(staged.2, "video/mp4")
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("video attachment sent") {
-            await capture.count() == 1
-        }
+        await viewModel.send()?.value
+        let attachmentCount = await capture.count()
+        XCTAssertEqual(attachmentCount, 1)
         let capturedPayload = await capture.first()
         let payload = try XCTUnwrap(capturedPayload)
         XCTAssertEqual(payload.type, "file")
         XCTAssertEqual(payload.fileName, fileURL.lastPathComponent)
         XCTAssertEqual(payload.mimeType, "video/mp4")
         XCTAssertEqual(payload.content, data.base64EncodedString())
-    }
-
-    func testVideoFileUsesServerDefaultTwentyMiBCap() async throws {
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("composer-video-oversize-\(UUID().uuidString).mp4")
-        try Data(count: OpenClawChatViewModel.maxVideoAttachmentBytes + 1).write(to: fileURL)
-        defer { try? FileManager.default.removeItem(at: fileURL) }
-        let viewModel = await MainActor.run {
-            OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
-        }
-
-        await MainActor.run { viewModel.addAttachments(urls: [fileURL]) }
-        try await waitUntil("oversize video rejected") {
-            await MainActor.run { viewModel.errorText != nil }
-        }
-
-        let state = await MainActor.run { (viewModel.attachments.isEmpty, viewModel.errorText) }
-        XCTAssertTrue(state.0)
-        XCTAssertEqual(
-            state.1,
-            "Attachment \(fileURL.lastPathComponent) exceeds the 20 MB video limit")
-    }
-
-    func testUnsupportedAudioFileIsRejectedBeforeReadingItsPayload() async throws {
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("composer-audio-oversize-\(UUID().uuidString).mp3")
-        XCTAssertTrue(FileManager.default.createFile(atPath: fileURL.path, contents: nil))
-        let handle = try FileHandle(forWritingTo: fileURL)
-        try handle.truncate(atOffset: UInt64(OpenClawChatViewModel.maxVideoAttachmentBytes * 10))
-        try handle.close()
-        defer { try? FileManager.default.removeItem(at: fileURL) }
-        let viewModel = await MainActor.run {
-            OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
-        }
-
-        await MainActor.run { viewModel.addAttachments(urls: [fileURL]) }
-        try await waitUntil("unsupported audio rejected") {
-            await MainActor.run { viewModel.errorText != nil }
-        }
-
-        let state = await MainActor.run { (viewModel.attachments.isEmpty, viewModel.errorText) }
-        XCTAssertTrue(state.0)
-        XCTAssertEqual(state.1, "Only image and video attachments are supported right now")
     }
 
     func testVoiceNoteAttachmentStagesAudioAndDeletesTemporaryFile() async throws {
@@ -367,7 +341,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
         }
 
-        await viewModel.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 8.4)
+        await viewModel.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 3712.4)
 
         let attachment = try await MainActor.run { () throws -> (Data, String, String, String, Double?, Bool) in
             let attachment = try XCTUnwrap(viewModel.attachments.first)
@@ -383,24 +357,29 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(attachment.1, "voice-note-20260706-120000.m4a")
         XCTAssertEqual(attachment.2, "audio/mp4")
         XCTAssertEqual(attachment.3, "file")
-        XCTAssertEqual(attachment.4, 8.4)
+        XCTAssertEqual(attachment.4, 3712.4)
         XCTAssertTrue(attachment.5)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
-    func testOversizeVoiceNoteIsRejectedAndDeleted() async throws {
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voice-note-oversize.m4a")
-        try Data(repeating: 0x41, count: 5_000_001).write(to: fileURL)
-        let viewModel = await MainActor.run {
-            OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
-        }
-
-        await viewModel.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 180)
-
-        let result = await MainActor.run { (viewModel.attachments.count, viewModel.errorText) }
-        XCTAssertEqual(result.0, 0)
-        XCTAssertEqual(result.1, "Voice note exceeds the 5 MB attachment limit")
+    @MainActor
+    func testOversizeVoiceNoteStaysAvailableForRetry() async throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("voice-note-\(UUID()).m4a")
+        try Data([1, 2, 3]).write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        var transport = AttachmentProcessingTransport()
+        transport.limits = GatewayAttachmentLimits(maxBytes: 2, maxImageBytes: 2)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        let accepted = await model.sendVoiceNote(.init(fileURL: fileURL, durationSeconds: 240))
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(model.errorText?.contains("too large") == true)
+        let staged = await model.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 240)
+        XCTAssertFalse(staged)
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data([1, 2, 3]))
+        let retry = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
+        let recovered = await retry.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 240)
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(retry.attachments.first?.data, Data([1, 2, 3]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
@@ -569,23 +548,27 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             return viewModel
         }
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("live attachment sent without outbox") {
-            await capture.count() == 1
-        }
+        await viewModel.send()?.value
+        let attachmentCount = await capture.count()
+        XCTAssertEqual(attachmentCount, 1)
 
         let capturedPayload = await capture.first()
         let payload = try XCTUnwrap(capturedPayload)
         XCTAssertEqual(payload.content, Data("fixture-voice-note".utf8).base64EncodedString())
+        // An attachment-only send carries no text the person did not write, as the Control UI sends it.
+        let sentMessage = await capture.message
+        XCTAssertEqual(sentMessage, "")
         let state = await MainActor.run {
             (
                 viewModel.attachments.isEmpty,
                 viewModel.errorText,
-                viewModel.messages.last?.content.first { $0.mimeType == "audio/mp4" }?.durationSeconds)
+                viewModel.messages.last?.content.first { $0.mimeType == "audio/mp4" }?.durationSeconds,
+                viewModel.messages.last.map(ChatMessageVisibleText.visibleText(in:)))
         }
         XCTAssertTrue(state.0)
         XCTAssertNil(state.1)
         XCTAssertEqual(state.2, 4)
+        XCTAssertEqual(state.3, "")
     }
 
     func testHealthyLegacyGatewayUsesLiveAttachmentPath() async throws {
@@ -602,11 +585,11 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         await MainActor.run { viewModel.load() }
         // Wait for outbox restore too: until it completes, sends deliberately
         // route behind the outbox (FIFO gate), which is not the path under test.
-        try await waitUntil("legacy gateway bootstrap completed") {
-            await MainActor.run {
-                viewModel.healthOK && !viewModel.isLoading && viewModel.hasRestoredOutboxMessages
-            }
-        }
+        await viewModel.bootstrapTask?.value
+        await waitForObservedState { viewModel.hasRestoredOutboxMessages }
+        let bootstrapState = await MainActor.run { (viewModel.healthOK, viewModel.isLoading) }
+        XCTAssertTrue(bootstrapState.0)
+        XCTAssertFalse(bootstrapState.1)
         await MainActor.run {
             viewModel.attachments = [
                 OpenClawPendingAttachment(
@@ -617,11 +600,10 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                     preview: nil,
                     durationSeconds: 3),
             ]
-            viewModel.send()
         }
-        try await waitUntil("legacy attachment sent live") {
-            await capture.count() == 1
-        }
+        await viewModel.send()?.value
+        let attachmentCount = await capture.count()
+        XCTAssertEqual(attachmentCount, 1)
 
         let commands = await outbox.loadCommands()
         XCTAssertTrue(commands.isEmpty)
@@ -645,11 +627,11 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                 outbox: outbox)
         }
         await MainActor.run { viewModel.load() }
-        try await waitUntil("attachment outbox bootstrap completed") {
-            await MainActor.run {
-                viewModel.healthOK && !viewModel.isLoading && viewModel.hasRestoredOutboxMessages
-            }
-        }
+        await viewModel.bootstrapTask?.value
+        await waitForObservedState { viewModel.hasRestoredOutboxMessages }
+        let bootstrapState = await MainActor.run { (viewModel.healthOK, viewModel.isLoading) }
+        XCTAssertTrue(bootstrapState.0)
+        XCTAssertFalse(bootstrapState.1)
         let attachmentID = await MainActor.run {
             let attachment = OpenClawPendingAttachment(
                 url: nil,
@@ -659,15 +641,14 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                 preview: nil)
             viewModel.input = "retry caption"
             viewModel.attachments = [attachment]
-            viewModel.send()
             return attachment.id
         }
 
         let routeError =
-            "Could not verify this attachment's delivery route. Reconnect, then try again."
-        try await waitUntil("indeterminate attachment route is visible") {
-            await MainActor.run { viewModel.errorText == routeError }
-        }
+            "Couldn’t send this attachment. Reconnect, then try again."
+        await viewModel.send()?.value
+        let errorText = await MainActor.run { viewModel.errorText }
+        XCTAssertEqual(errorText, routeError)
         let retainedState = await MainActor.run {
             (viewModel.input, viewModel.attachments.map(\.id))
         }
@@ -678,11 +659,8 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertTrue(retainedCommands.isEmpty)
         XCTAssertEqual(initialSendCount, 0)
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("attachment retry sent") {
-            await capture.sendCount() == 1
-        }
-        try await Task.sleep(for: .milliseconds(100))
+        await viewModel.send()?.value
+        await capture.sent.waitUntilEntered()
 
         let capturedPayload = await capture.first()
         let payload = try XCTUnwrap(capturedPayload)
@@ -720,10 +698,9 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             return viewModel
         }
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("legacy draft held during restore") {
-            await MainActor.run { viewModel.errorText?.contains("Restoring queued messages") == true }
-        }
+        await viewModel.send()?.value
+        let errorText = await MainActor.run { viewModel.errorText }
+        XCTAssertTrue(errorText?.contains("Restoring queued messages") == true)
 
         let state = await MainActor.run { (viewModel.attachments.count, viewModel.input) }
         let sendCount = await capture.count()
@@ -734,7 +711,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertTrue(commands.isEmpty)
     }
 
-    func testFailedAttachmentSendWithoutOutboxRestoresDraft() async throws {
+    func testFailedAttachmentSendWithoutOutboxRestoresDraft() async {
         let capture = AttachmentSendCapture()
         let attachmentData = Data("retry-voice-note".utf8)
         let viewModel = await MainActor.run {
@@ -757,10 +734,9 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             return attachment.id
         }
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("failed live attachment restores draft") {
-            await MainActor.run { viewModel.errorText == "Connection lost" }
-        }
+        await viewModel.send()?.value
+        let errorText = await MainActor.run { viewModel.errorText }
+        XCTAssertEqual(errorText, "Couldn’t send your message.")
 
         let state = await MainActor.run {
             (
@@ -780,18 +756,34 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         let transport = AttachmentProcessingTransport(capture: capture)
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("voice-note-20260706-120001.m4a")
-        let data = Data("encoded-voice-note".utf8)
+        let data = Data(repeating: 0x41, count: 7_500_000)
         try data.write(to: fileURL)
         let outbox = try makeAttachmentOutbox()
         let viewModel = await MainActor.run {
             makeDurableAttachmentViewModel(transport: transport, outbox: outbox)
         }
 
-        await viewModel.addVoiceNoteAttachment(fileURL: fileURL, durationSeconds: 21.2)
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("voice note sent") {
-            await capture.count() == 1
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let pick = ChatMentionPick(profileID: "sam", name: "Sam", start: 10)
+        let other = await MainActor.run {
+            let attachment = OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "other.pdf", mimeType: "application/pdf", preview: nil)
+            viewModel.input = "Keep this @Sam"
+            viewModel.sessionPresence.mentionPicks = [pick]
+            viewModel.attachments = [attachment]
+            return attachment.id
         }
+        let accepted = await viewModel.sendVoiceNote(.init(fileURL: fileURL, durationSeconds: 1860))
+        guard accepted else { return XCTFail("Expected the long voice note to be queued") }
+        let draft = await MainActor.run {
+            (viewModel.input, viewModel.attachments.map(\.id), viewModel.composerMentionPicks)
+        }
+        XCTAssertEqual(draft.0, "Keep this @Sam")
+        XCTAssertEqual(draft.1, [other])
+        XCTAssertEqual(draft.2, [pick])
+        await capture.sent.waitUntilEntered()
+        let attachmentCount = await capture.count()
+        XCTAssertEqual(attachmentCount, 1)
 
         let capturedPayload = await capture.first()
         let payload = try XCTUnwrap(capturedPayload)
@@ -799,18 +791,20 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(payload.mimeType, "audio/mp4")
         XCTAssertEqual(payload.fileName, "voice-note-20260706-120001.m4a")
         XCTAssertEqual(payload.content, data.base64EncodedString())
+        let sentMessage = await capture.message
+        XCTAssertEqual(sentMessage, "")
 
         let optimisticAudio = await MainActor.run {
             viewModel.messages.last?.content.first { $0.mimeType == "audio/mp4" }
         }
         XCTAssertEqual(optimisticAudio?.type, "file")
         XCTAssertEqual(optimisticAudio?.mimeType, "audio/mp4")
-        XCTAssertEqual(optimisticAudio?.durationSeconds, 21.2)
+        XCTAssertEqual(optimisticAudio?.durationSeconds, 1860)
     }
 
-    func testVoiceNoteSendKeepsCapturedDurationWhenDraftChangesDuringHealthCheck() async throws {
+    func testVoiceNoteSendKeepsCapturedDurationWhenDraftChangesDuringHealthCheck() async {
         let capture = AttachmentSendCapture()
-        let healthGate = AttachmentHealthGate()
+        let healthGate = AttachmentGate()
         let transport = AttachmentProcessingTransport(capture: capture, healthGate: healthGate)
         let (viewModel, draftAttachmentID) = await MainActor.run {
             let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -825,10 +819,8 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             return (viewModel, draftAttachment.id)
         }
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("health check started") {
-            await healthGate.hasEntered()
-        }
+        let send = await viewModel.send()
+        await healthGate.waitUntilEntered()
         await MainActor.run {
             viewModel.removeAttachment(draftAttachmentID)
             viewModel.attachments.append(
@@ -841,9 +833,9 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                     durationSeconds: 99))
         }
         await healthGate.release()
-        try await waitUntil("voice note sent") {
-            await capture.count() == 1
-        }
+        await send?.value
+        let attachmentCount = await capture.count()
+        XCTAssertEqual(attachmentCount, 1)
 
         let optimisticAudio = await MainActor.run {
             viewModel.messages.last?.content.first { $0.mimeType == "audio/mp4" }
@@ -852,6 +844,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(optimisticAudio?.durationSeconds, 21.2)
     }
 
+    @MainActor
     func testAmbiguousVoiceNoteSurvivesViewModelRecreation() async throws {
         let outbox = try makeAttachmentOutbox()
         var firstViewModel: OpenClawChatViewModel? = await MainActor.run {
@@ -870,14 +863,14 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             return viewModel
         }
 
-        await MainActor.run { firstViewModel?.send() }
-        try await waitUntil("ambiguous voice note is durably parked") {
-            let command = await outbox.loadCommands().first
-            return command?.status == .failed &&
-                command?.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        await firstViewModel?.send()?.value
+        await waitForObservedState {
+            firstViewModel?.outboxStatesByMessageID.values.contains { $0.isFailed } == true
         }
         let persistedCommands = await outbox.loadCommands()
         let persisted = try XCTUnwrap(persistedCommands.first)
+        XCTAssertEqual(persisted.status, .failed)
+        XCTAssertEqual(persisted.lastError, OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
         XCTAssertEqual(persisted.attachments.first?.data, Data("durable-voice-note".utf8))
         XCTAssertEqual(persisted.attachments.first?.durationSeconds, 42)
 
@@ -888,13 +881,8 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                 outbox: outbox)
         }
         await MainActor.run { restoredViewModel.load() }
-        try await waitUntil("durable voice note bubble is restored") {
-            await MainActor.run {
-                restoredViewModel.messages.contains { message in
-                    message.content.contains { $0.mimeType == "audio/mp4" }
-                }
-            }
-        }
+        await restoredViewModel.bootstrapTask?.value
+        await waitForObservedState { restoredViewModel.hasRestoredOutboxMessages }
 
         let restored = try await MainActor.run { () throws -> (String?, Double?, Bool) in
             let message = try XCTUnwrap(restoredViewModel.messages.first)
@@ -927,12 +915,11 @@ final class ChatViewModelAttachmentTests: XCTestCase {
             return viewModel
         }
 
-        await MainActor.run { viewModel.send() }
-        try await waitUntil("voice note awaits canonical confirmation") {
-            await outbox.loadCommands().first?.status == .awaitingConfirmation
-        }
+        await viewModel.send()?.value
+        await waitForObservedState { viewModel.outboxStatesByMessageID.values.contains(.confirming) }
         let awaitingCommands = await outbox.loadCommands()
         let command = try XCTUnwrap(awaitingCommands.first)
+        XCTAssertEqual(command.status, .awaitingConfirmation)
         let canonical = try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: Data(
@@ -969,8 +956,13 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         let incoming = try JSONDecoder().decode(
             OpenClawChatMessage.self,
             from: Data(
-                #"{"role":"user","content":"See attached.","__openclaw":{"idempotencyKey":"run:user"},"MediaPaths":["media/inbound/media-1.m4a"],"MediaTypes":["audio/mp4"]}"#
-                    .utf8))
+                #"""
+                {"role":"user","content":[
+                    {"type":"text","text":"See attached."},
+                    {"type":"file","mimeType":"audio/mp4","fileName":"media-1.m4a",
+                     "runId":"voice-run","preview":{"title":"Voice transcript"}}
+                ],"__openclaw":{"idempotencyKey":"run:user"}}
+                """#.utf8))
 
         let adopted = OpenClawChatViewModel.adoptingCanonicalMessage(incoming, over: existing)
 
@@ -978,5 +970,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(audio.fileName, "media-1.m4a")
         XCTAssertNil(audio.content)
         XCTAssertEqual(audio.durationSeconds, 14.6)
+        XCTAssertEqual(audio.runId, "voice-run")
+        XCTAssertEqual(audio.preview?.title, "Voice transcript")
     }
 }

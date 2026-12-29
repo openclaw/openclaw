@@ -1,8 +1,10 @@
-// Plugin-provided node.invoke policy adapter.
-// Lets plugin policies gate dangerous node commands before transport dispatch.
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  normalizeOptionalThreadValue,
+} from "@openclaw/normalization-core/string-coerce";
+import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { recordRuntimeActionDecision } from "../audit/runtime-action-decision.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginGatewayNodePolicyRegistry } from "../plugins/runtime-state.js";
@@ -17,21 +19,15 @@ import { ApprovalObserverClosedError } from "./exec-approval-lifecycle.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "./node-command-policy.js";
 import {
   consumeNodeInvokePlacementGrant,
+  prepareNodeInvokePlacementGrant,
   type NodeInvokePlacementGrantAuthorization,
 } from "./node-invoke-placement-grant.js";
 import { createPluginNodeInvokeApprovalRuntime } from "./node-invoke-plugin-approval.js";
 import { invokeNodeWithReadinessRetry } from "./node-invoke-readiness.js";
+import type { OnDispatchContention } from "./node-invoke.types.js";
 import type { NodeInvokeResult, NodeSession } from "./node-registry.js";
 import type { GatewayNodeInvokeStream } from "./server-methods/shared-types.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
-
-// Plugin node.invoke policies are the last gateway-side guard before a
-// plugin-declared dangerous node command reaches the node transport.
-function parseScopes(client: GatewayClient | null): string[] {
-  return Array.isArray(client?.connect?.scopes)
-    ? client.connect.scopes.filter((scope): scope is string => typeof scope === "string")
-    : [];
-}
 
 function parsePayload(payloadJSON: string | null | undefined, payload: unknown): unknown {
   if (!payloadJSON) {
@@ -44,8 +40,6 @@ function parsePayload(payloadJSON: string | null | undefined, payload: unknown):
   }
 }
 
-// Dangerous commands must have an explicit policy. Without this check, a plugin
-// could mark a command dangerous but rely on the gateway default allow path.
 function findDangerousPluginNodeCommand(registry: PluginRegistry | null, command: string) {
   const normalizedCommand = command.trim();
   if (!normalizedCommand) {
@@ -81,7 +75,6 @@ function resolveStandingApprovalScope(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Host-owned dispatch binding; private endpoints supply a separately probed capability declaration. */
 export type PluginNodeInvokePrivateTransport = {
   commands?: readonly string[];
   isCurrent: () => boolean;
@@ -90,12 +83,12 @@ export type PluginNodeInvokePrivateTransport = {
     timeoutMs?: number;
     signal?: AbortSignal;
     idempotencyKey?: string;
+    authorizeDispatch?: () => Promise<boolean>;
     isDispatchAuthorized: () => boolean;
     onDispatchReady: (invokeId: string) => void;
   }) => Promise<NodeInvokeResult>;
 };
 
-/** Applies the registered plugin policy for a node.invoke command, if one exists. */
 export async function applyPluginNodeInvokePolicy(params: {
   context: GatewayRequestContext;
   client: GatewayClient | null;
@@ -119,16 +112,12 @@ export async function applyPluginNodeInvokePolicy(params: {
   isInvocationCurrent?: () => boolean | Promise<boolean>;
   isApprovalAuthorityActive?: () => boolean;
   privateTransport?: PluginNodeInvokePrivateTransport;
-  /** Internal callers carry an admitted run without inventing a client connection. */
   agentRuntimeIdentity?: AgentRuntimeIdentity;
 }): Promise<OpenClawPluginNodeInvokePolicyResult | null> {
   const registry = getActivePluginGatewayNodePolicyRegistry();
   const callerIdentity =
     params.agentRuntimeIdentity ?? params.client?.internal?.agentRuntimeIdentity;
   const token = callerIdentity?.executionIdentity;
-  const isCallerRuntimeAuthorityActive = () =>
-    !callerIdentity ||
-    params.context.validateAgentRuntimeApprovalAuthority?.(callerIdentity) === true;
   const decisionOccurrenceId = randomUUID();
   let receiptOrdinal = 0;
   const recordNodeDecision = (input: {
@@ -163,8 +152,15 @@ export async function applyPluginNodeInvokePolicy(params: {
       ]),
     });
   };
-  // Route metadata comes only from an authenticated or host-bound agent runtime.
-  const trustedTurnSource = callerIdentity ? params.turnSource : undefined;
+  const trustedTurnSource =
+    callerIdentity && params.turnSource
+      ? {
+          channel: normalizeOptionalString(params.turnSource.channel),
+          to: normalizeOptionalString(params.turnSource.to),
+          accountId: normalizeOptionalString(params.turnSource.accountId),
+          threadId: normalizeOptionalThreadValue(params.turnSource.threadId),
+        }
+      : undefined;
   const entry = registry?.nodeInvokePolicies?.find((candidate) =>
     candidate.policy.commands.includes(params.command),
   );
@@ -195,10 +191,7 @@ export async function applyPluginNodeInvokePolicy(params: {
         validateRiskClassification(
           entry.policy.classifyRisk({ command: params.command, params: params.params }),
         ) ?? undefined;
-    } catch {
-      // Argument classifiers run before the policy handler and transport. Do
-      // not expose rejected arguments or plugin exception text to the caller.
-    }
+    } catch {}
     if (!risk) {
       recordNodeDecision({
         pluginId: entry.pluginId,
@@ -237,7 +230,7 @@ export async function applyPluginNodeInvokePolicy(params: {
   ): Promise<OpenClawPluginNodeInvokeTransportResult> => {
     const deny = (
       reasonCode: string,
-      result: OpenClawPluginNodeInvokeTransportResult,
+      error: Omit<Extract<OpenClawPluginNodeInvokeTransportResult, { ok: false }>, "ok">,
     ): OpenClawPluginNodeInvokeTransportResult => {
       nodeGateDecisionRecorded = true;
       recordNodeDecision({
@@ -247,21 +240,11 @@ export async function applyPluginNodeInvokePolicy(params: {
         reasonCode,
         summary: "A plugin-owned node command was denied at the Gateway dispatch gate.",
       });
-      return result;
+      return { ok: false, ...error };
     };
     sessionAuthority?.assertCurrent();
-    if (!isCallerRuntimeAuthorityActive()) {
-      return deny("node_runtime_authority_closed", {
-        ok: false,
-        code: "APPROVAL_AUTHORITY_CLOSED",
-        message: "agent runtime approval authority closed before node dispatch",
-      });
-    }
-    // Policies invoke the real node through this narrowed transport wrapper so
-    // they can retry/override params without getting direct registry access.
     if (params.isInvocationCurrent && !(await params.isInvocationCurrent())) {
       return deny("node_pairing_changed", {
-        ok: false,
         code: "PAIRING_CHANGED",
         message: "node pairing changed before dispatch",
       });
@@ -274,20 +257,16 @@ export async function applyPluginNodeInvokePolicy(params: {
       : params.context.nodeRegistry.get(params.nodeSession.nodeId);
     if (!currentNode || currentNode.connId !== params.nodeSession.connId) {
       return deny("node_route_changed", {
-        ok: false,
         code: "ROUTE_CHANGED",
         message: "node connection changed before dispatch",
       });
     }
     if (currentNode.client.invalidated === true) {
       return deny("node_pairing_changed", {
-        ok: false,
         code: "PAIRING_CHANGED",
         message: "node pairing changed before dispatch",
       });
     }
-    // A private owner supplies only its probed capability declaration. The
-    // public node advertisement remains untouched, and config denies still win.
     const resolveCommandAuthorization = () => {
       const declaredCommands = params.privateTransport?.commands
         ? [...params.privateTransport.commands]
@@ -304,7 +283,6 @@ export async function applyPluginNodeInvokePolicy(params: {
     const allowed = resolveCommandAuthorization();
     if (!allowed.ok) {
       return deny("node_command_revoked", {
-        ok: false,
         code: "NODE_COMMAND_REVOKED",
         message: `node command not allowed at dispatch: ${allowed.reason}`,
         details: { command: params.command, reason: allowed.reason },
@@ -313,7 +291,6 @@ export async function applyPluginNodeInvokePolicy(params: {
     const remainingTimeoutMs = params.resolveRemainingTimeoutMs?.();
     if (remainingTimeoutMs === 0 && params.timeoutMs !== 0) {
       return deny("node_dispatch_timeout", {
-        ok: false,
         code: "TIMEOUT",
         message: "node invoke timed out",
       });
@@ -331,33 +308,21 @@ export async function applyPluginNodeInvokePolicy(params: {
         : typeof requestedTimeoutMs === "number" && requestedTimeoutMs > 0
           ? Math.min(params.deadlineAtMs, performance.now() + requestedTimeoutMs)
           : params.deadlineAtMs;
-    // Pairing and policy checks above may await. Revalidate the exact runtime
-    // capability at the final transport handoff so closure wins that race.
     sessionAuthority?.assertCurrent();
     if (params.privateTransport?.isCurrent() === false) {
       return deny("node_private_owner_closed", {
-        ok: false,
         code: "PRIVATE_OWNER_CLOSED",
         message: "private node invocation owner closed before dispatch",
       });
     }
     if (!isPluginCurrent()) {
       return deny("node_plugin_replaced", {
-        ok: false,
         code: "PLUGIN_POLICY_CHANGED",
         message: "node plugin policy changed before dispatch",
       });
     }
-    if (!isCallerRuntimeAuthorityActive()) {
-      return deny("node_runtime_authority_closed", {
-        ok: false,
-        code: "APPROVAL_AUTHORITY_CLOSED",
-        message: "agent runtime approval authority closed before node dispatch",
-      });
-    }
     if (params.isApprovalAuthorityActive?.() === false) {
       return deny("node_approval_authority_closed", {
-        ok: false,
         code: "APPROVAL_AUTHORITY_CLOSED",
         message: "approved runtime authority closed before node dispatch",
       });
@@ -379,6 +344,7 @@ export async function applyPluginNodeInvokePolicy(params: {
         : {}),
       command: params.command,
       params: override.params ?? params.params,
+      ...(trustedTurnSource ? { turnSource: trustedTurnSource } : {}),
       timeoutMs,
       ...(sessionAuthority
         ? {
@@ -395,7 +361,16 @@ export async function applyPluginNodeInvokePolicy(params: {
         onProgress: params.nodeInvokeStream.onProgress,
         idleTimeoutMs: params.nodeInvokeStream.idleTimeoutMs,
       }),
-      isDispatchAuthorized: () => {
+      ...(standingGrantAuthorization.binding
+        ? {
+            authorizeDispatch: () =>
+              prepareNodeInvokePlacementGrant({
+                runtime: params.context.placementStandingGrants,
+                authorization: standingGrantAuthorization,
+              }),
+          }
+        : {}),
+      isDispatchAuthorized: (onContention?: OnDispatchContention) => {
         try {
           sessionAuthority?.assertCurrent();
         } catch {
@@ -405,13 +380,13 @@ export async function applyPluginNodeInvokePolicy(params: {
           isPluginCurrent() &&
           params.privateTransport?.isCurrent() !== false &&
           (params.nodeInvokeStream?.isRuntimeCurrent() ?? true) &&
-          isCallerRuntimeAuthorityActive() &&
           params.isApprovalAuthorityActive?.() !== false &&
           resolveCommandAuthorization().ok;
         if (!current) {
           return false;
         }
         const grantOutcome = consumeNodeInvokePlacementGrant({
+          onContention,
           runtime: params.context.placementStandingGrants,
           authorization: standingGrantAuthorization,
         });
@@ -430,8 +405,6 @@ export async function applyPluginNodeInvokePolicy(params: {
         return true;
       },
       onDispatchReady: (invokeId: string) => {
-        // Only the registry knows that the transport send succeeded. Preserve
-        // pre-send failures as retry-safe while making later failures ambiguous.
         nodeCommandDispatched = true;
         params.onNodeCommandDispatched?.();
         params.nodeInvokeStream?.onDispatchReady(invokeId);
@@ -526,6 +499,10 @@ export async function applyPluginNodeInvokePolicy(params: {
   let result: OpenClawPluginNodeInvokePolicyResult;
   try {
     result = await entry.policy.handle({
+      ...(callerIdentity ? { runId: callerIdentity.operationalRunInstance.runId } : {}),
+      ...(callerIdentity?.nodeInvokeToolCallId
+        ? { toolCallId: callerIdentity.nodeInvokeToolCallId }
+        : {}),
       nodeId: params.nodeSession.nodeId,
       command: params.command,
       params: params.params,
@@ -538,12 +515,13 @@ export async function applyPluginNodeInvokePolicy(params: {
         displayName: params.nodeSession.displayName,
         platform: params.nodeSession.platform,
         deviceFamily: params.nodeSession.deviceFamily,
+        caps: params.nodeSession.caps,
         commands: params.nodeSession.commands,
       },
       client: params.client
         ? {
             connId: params.client.connId,
-            scopes: parseScopes(params.client),
+            scopes: filterStringEntries(params.client.connect?.scopes),
           }
         : null,
       ...(risk ? { risk } : {}),
@@ -561,11 +539,6 @@ export async function applyPluginNodeInvokePolicy(params: {
           ? { placementGrantAuthority: scope.nodePlacementGrantAuthority }
           : {}),
         turnSource: trustedTurnSource,
-        isCurrent: () =>
-          isPluginCurrent() &&
-          isCallerRuntimeAuthorityActive() &&
-          params.privateTransport?.isCurrent() !== false &&
-          params.isApprovalAuthorityActive?.() !== false,
       }),
       invokeNode,
       ...(ownedInvocation
@@ -576,10 +549,8 @@ export async function applyPluginNodeInvokePolicy(params: {
         : {}),
     });
   } catch (error) {
-    // Observer closure is not a denial. Do not attribute a late policy failure
-    // after the exact caller authority has closed.
     const policyFailed = !(error instanceof ApprovalObserverClosedError);
-    if (policyFailed && !nodeCommandDispatched && isCallerRuntimeAuthorityActive()) {
+    if (policyFailed && !nodeCommandDispatched) {
       recordNodeDecision({
         pluginId: entry.pluginId,
         outcome: "denied",
@@ -590,7 +561,9 @@ export async function applyPluginNodeInvokePolicy(params: {
     }
     throw error;
   }
-  if (!nodeCommandDispatched && !nodeGateDecisionRecorded && isCallerRuntimeAuthorityActive()) {
+  const policyDenied =
+    !result.ok && !result.unavailable && !nodeCommandDispatched && !nodeGateDecisionRecorded;
+  if (!nodeCommandDispatched && !nodeGateDecisionRecorded) {
     recordNodeDecision({
       pluginId: entry.pluginId,
       outcome: result.ok ? "unknown" : "denied",
@@ -614,8 +587,6 @@ export async function applyPluginNodeInvokePolicy(params: {
     ? result
     : {
         ...result,
-        // Core owns dispatch and must override a plugin-supplied claim. Callers may
-        // clear speculative state only when this value is definitively false.
-        details: { ...result.details, nodeCommandDispatched },
+        details: { ...result.details, nodeCommandDispatched, policyDenied },
       };
 }

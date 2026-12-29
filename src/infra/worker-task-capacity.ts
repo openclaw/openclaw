@@ -1,84 +1,96 @@
-import { availableParallelism } from "node:os";
+import { isMainThread } from "node:worker_threads";
+import { createWorkerComputeCapacity } from "@openclaw/worker-runtime";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { resolveWorkerComputeLimit } from "./worker-pool-sizing.js";
 
-export const DEFAULT_WORKER_PENDING_TASKS = 128;
-export const DEFAULT_WORKER_PENDING_BYTES = 256 * 1024 * 1024;
+type WorkerComputePermit = NonNullable<
+  ReturnType<ReturnType<typeof createWorkerComputeCapacity>["acquire"]>
+>;
 
-export type WorkerComputePermit = { requestCheckpoint: () => boolean };
+export type WorkerComputeSlotLease = {
+  parentPermitCount: number;
+  granted: number;
+  release: () => Promise<void>;
+};
 
-/** Shared compute admission; database and generation workers keep their own ordering. */
-export function getWorkerComputeCapacity() {
-  return resolveGlobalSingleton(Symbol.for("openclaw.workerComputeCapacity"), () => {
-    const limit = Math.max(1, availableParallelism() - 1);
-    const active = new Set<WorkerComputePermit>();
-    const waiting = new Set<() => void>();
-    let pendingTasks = 0;
-    let pendingBytes = 0;
-    let draining = false;
-    const requestCheckpoints = () => {
-      let demand = waiting.size;
-      if (demand) {
-        for (const permit of active) {
-          if (permit.requestCheckpoint() && --demand === 0) {
-            break;
-          }
-        }
-      }
+type WorkerComputeSlotAcquirer = (requested: number) => Promise<WorkerComputeSlotLease | undefined>;
+
+const slotAcquirers = resolveGlobalSingleton(
+  Symbol.for("openclaw.workerComputeSlotAcquirers"),
+  () => new Set<WorkerComputeSlotAcquirer>(),
+);
+
+export function registerWorkerComputeSlotAcquirer(acquirer: WorkerComputeSlotAcquirer): void {
+  slotAcquirers.add(acquirer);
+}
+
+export async function acquireWorkerComputeSlots(
+  desiredWorkers: number,
+): Promise<WorkerComputeSlotLease> {
+  if (desiredWorkers <= 0) {
+    return { parentPermitCount: 0, granted: 0, release: async () => {} };
+  }
+  for (const acquire of slotAcquirers) {
+    const lease = await acquire(desiredWorkers);
+    if (lease) {
+      return lease;
+    }
+  }
+  if (isMainThread) {
+    const grant = tryAcquireWorkerComputePermits(desiredWorkers);
+    return {
+      parentPermitCount: 0,
+      granted: grant.count,
+      async release() {
+        grant.release();
+      },
     };
-    const drain = () => {
-      if (draining) {
+  }
+  return { parentPermitCount: 0, granted: 0, release: async () => {} };
+}
+
+export {
+  DEFAULT_WORKER_PENDING_TASKS,
+  DEFAULT_WORKER_PENDING_BYTES,
+} from "@openclaw/worker-runtime";
+
+export function getWorkerComputeCapacity() {
+  return resolveGlobalSingleton(Symbol.for("openclaw.workerComputeCapacity"), () =>
+    createWorkerComputeCapacity(resolveWorkerComputeLimit()),
+  );
+}
+
+export function tryAcquireWorkerComputePermits(requested: number): {
+  count: number;
+  release: () => void;
+} {
+  const limit = Math.max(0, Math.floor(requested));
+  const capacity = getWorkerComputeCapacity();
+  const permits: WorkerComputePermit[] = [];
+  const noopResume = () => {};
+  for (let index = 0; index < limit; index++) {
+    const snapshot = capacity.getSnapshot();
+    if (snapshot.active >= snapshot.limit || snapshot.waitingPools > 0) {
+      break;
+    }
+    const permit = capacity.acquire(noopResume, () => false);
+    if (!permit) {
+      capacity.remove(noopResume);
+      break;
+    }
+    permits.push(permit);
+  }
+  let released = false;
+  return {
+    count: permits.length,
+    release() {
+      if (released) {
         return;
       }
-      draining = true;
-      try {
-        while (active.size < limit && waiting.size) {
-          const next = waiting.values().next().value!;
-          waiting.delete(next);
-          next();
-        }
-      } finally {
-        draining = false;
+      released = true;
+      for (const permit of permits) {
+        capacity.release(permit);
       }
-      requestCheckpoints();
-    };
-    return {
-      admit(bytes: number): boolean {
-        if (
-          pendingTasks >= DEFAULT_WORKER_PENDING_TASKS ||
-          pendingBytes + bytes > DEFAULT_WORKER_PENDING_BYTES
-        ) {
-          return false;
-        }
-        pendingTasks++;
-        pendingBytes += bytes;
-        return true;
-      },
-      finish(bytes: number) {
-        pendingTasks--;
-        pendingBytes -= bytes;
-      },
-      acquire(
-        resume: () => void,
-        requestCheckpoint: () => boolean,
-      ): WorkerComputePermit | undefined {
-        // A newly submitting pool must not overtake an already waiting pool.
-        if (active.size >= limit || (!draining && waiting.size)) {
-          waiting.add(resume);
-          requestCheckpoints();
-          return undefined;
-        }
-        const permit = { requestCheckpoint };
-        active.add(permit);
-        return permit;
-      },
-      release(permit: WorkerComputePermit) {
-        active.delete(permit);
-        drain();
-      },
-      remove(resume: () => void) {
-        waiting.delete(resume);
-      },
-      requestCheckpoints,
-    };
-  });
+    },
+  };
 }

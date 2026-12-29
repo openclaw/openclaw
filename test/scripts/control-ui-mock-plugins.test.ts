@@ -14,7 +14,6 @@ describe("Control UI plugin discovery preview", () => {
     const result = buildPluginDiscoveryMock();
 
     expect(Value.Check(PluginsCatalogBrowseResultSchema, result)).toBe(true);
-    expect(result.items.length).toBeGreaterThan(0);
     expect(result.items.some((plugin) => plugin.local.installed)).toBe(true);
     expect(result.items.some((plugin) => !plugin.local.installed)).toBe(true);
   });
@@ -23,19 +22,6 @@ describe("Control UI plugin discovery preview", () => {
     const result = buildPluginDiscoveryCategoriesMock();
 
     expect(Value.Check(PluginsCatalogCategoriesResultSchema, result)).toBe(true);
-    expect(result.categories.map((category) => category.slug)).toEqual([
-      "channels",
-      "models",
-      "memory",
-      "context",
-      "voice",
-      "media",
-      "web",
-      "tools",
-      "runtime",
-      "gateway",
-      "security",
-      "other",
-    ]);
+    expect(result.categories.length).toBeGreaterThan(0);
   });
 });

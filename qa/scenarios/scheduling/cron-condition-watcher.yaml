@@ -18,7 +18,7 @@ scenario:
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - src/cron/trigger-script.ts
-    - src/cron/service/timer.ts
+    - src/cron/service/scheduler-actor.ts
     - src/agents/code-mode.ts
   gatewayConfigPatch:
     cron:
@@ -79,10 +79,6 @@ flow:
                 expr: "(async () => { const job = await env.gateway.call('cron.get', { id: jobId }, { timeoutMs: 30000 }); const runs = await env.gateway.call('cron.runs', { id: jobId, limit: 10 }, { timeoutMs: 30000 }); return job.state?.triggerEvalCount === 2 && job.state?.triggerState?.count === 2 && runs.entries.length === 0 ? { job, runs } : undefined; })()"
             - 90000
             - 250
-        - assert:
-            expr: "quiet.job.state.triggerEvalCount === 2 && quiet.job.state.triggerState?.count === 2 && quiet.runs.entries.length === 0"
-            message:
-              expr: "`expected quiet state with no runs, got ${JSON.stringify(quiet)}`"
       detailsExpr: "`job=${jobId} quietEvals=${quiet.job.state.triggerEvalCount} runRows=${quiet.runs.entries.length}`"
 
     - name: natural fired tick runs once and disarms

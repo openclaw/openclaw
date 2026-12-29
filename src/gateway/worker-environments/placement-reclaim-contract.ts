@@ -1,10 +1,33 @@
-import type { WorkerSessionPlacementRecord } from "./placement-record.js";
+import type {
+  WorkerSessionPlacementIdentity,
+  WorkerSessionPlacementRecord,
+} from "./placement-record.js";
 import type {
   WorkerPlacementAuthorization,
-  WorkerPlacementCancellationTarget,
   WorkerPlacementReclaimRequest,
+  WorkerPlacementReclaimSource,
 } from "./service-contract.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
+import type { UnsavedWorkerWorkspace } from "./unsaved-device-workspace.js";
+import type {
+  WorkerWorkspaceConflictReport,
+  WorkspaceResultConflictLookup,
+} from "./workspace-conflicts.js";
+
+export type PreparedWorkerWorkspaceRecovery = {
+  readonly workspace: WorkerSessionWorkspace;
+  assertCurrent: () => void;
+  resolveConflict: () => Promise<WorkspaceResultConflictLookup>;
+  reportConflict: (report: WorkerWorkspaceConflictReport) => Promise<void>;
+  reportNote: (note: string) => Promise<void>;
+  reportFailure: (error: string, unsaved?: UnsavedWorkerWorkspace) => Promise<void>;
+};
+
+export type WithPreparedWorkerWorkspaceRecovery = <T>(
+  identity: WorkerSessionPlacementIdentity,
+  assertCurrent: () => void,
+  run: (recovery: PreparedWorkerWorkspaceRecovery) => Promise<T>,
+) => Promise<T>;
 
 type WorkerReclaimStartPlacement = Extract<
   WorkerSessionPlacementRecord,
@@ -15,23 +38,11 @@ export type WorkerReclaimPlacement = Extract<
   { state: "local" | "reclaimed" }
 >;
 
-export function matchesWorkerPlacementTarget(
-  current: WorkerPlacementCancellationTarget | undefined,
-  expected: WorkerPlacementCancellationTarget | undefined,
-): boolean {
-  return (
-    current?.state === expected?.state &&
-    current?.generation === expected?.generation &&
-    current?.environmentId === expected?.environmentId &&
-    current?.activeOwnerEpoch === expected?.activeOwnerEpoch
-  );
-}
-
 export type WorkerPlacementPendingOperations = {
   isCurrent: () => boolean;
   hasPendingDispatch: () => boolean;
-  currentPlacement: () => WorkerPlacementCancellationTarget | undefined;
-  completedPlacement: () => WorkerPlacementCancellationTarget | undefined;
+  currentPlacement: () => WorkerPlacementReclaimSource | undefined;
+  completedPlacement: () => WorkerPlacementReclaimSource | undefined;
   settled: Promise<unknown>;
 };
 
@@ -48,7 +59,7 @@ export type WorkerPlacementReclaimBarriers = {
     params: WorkerPlacementReclaimRequest & {
       authorize?: WorkerPlacementAuthorization;
       beforeDrain?: WorkerPlacementAuthorization;
-      begin: () => WorkerReclaimStartPlacement;
+      begin: (assertCurrent?: () => void) => Promise<WorkerReclaimStartPlacement>;
       reclaim: (
         workspace: WorkerSessionWorkspace,
         placement: WorkerReclaimStartPlacement,

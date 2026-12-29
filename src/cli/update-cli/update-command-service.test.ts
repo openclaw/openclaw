@@ -1,19 +1,33 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as gatewayService from "../../daemon/service.js";
+import {
+  createMockGatewayService,
+  mockSystemAccountHome,
+} from "../../daemon/service.test-helpers.js";
+import { gitReleaseForwardingEntry, gitReleaseSlot } from "../../infra/git-release-paths.js";
+import { createGitReleaseDirs, publishGitRelease } from "../../infra/git-release.js";
 import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
-import { createUpdateRun, recordUpdateRunStep } from "../../infra/update-run-ledger.js";
+import {
+  createUpdateRun,
+  getUpdateRun,
+  recordUpdateRunStep,
+} from "../../infra/update-run-ledger.js";
 import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { verifyUpdatedGateway } from "./update-command-verification.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeOpenClawStateDatabaseForTest());
 
-import type { UpdateRunResult } from "../../infra/update-runner.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { resultFixture } from "./update-command-fixtures.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   createUpdateConfigSnapshot: vi.fn(async () => undefined),
-  runRestartScript: vi.fn(async () => true),
   runUpdatedInstallGatewayCommand: vi.fn<
     typeof import("./update-command-service-command.js").runUpdatedInstallGatewayCommand
   >(async (_params, action) => (action === "restart" ? "accepted" : "unverified")),
@@ -27,9 +41,12 @@ vi.mock("./update-command-service-command.js", async (importOriginal) => ({
 }));
 vi.mock("../../infra/update-run-ledger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-run-ledger.js")>()),
-  recordUpdateRunPhase: vi.fn(),
   recordUpdateRunStep: vi.fn(),
   recordUpdateRunVerification: vi.fn(),
+}));
+vi.mock("../../infra/update-run-write.async.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-write.async.js")>()),
+  recordUpdateRunPhaseAsync: vi.fn(),
 }));
 vi.mock("../daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon-cli/restart-health-probe.js")>()),
@@ -48,23 +65,62 @@ vi.mock("../daemon-cli/restart-health.js", async (importOriginal) => ({
   inspectGatewayRestart: mocks.inspectGatewayRestart,
 }));
 
-vi.mock("./restart-helper.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./restart-helper.js")>()),
-  runRestartScript: mocks.runRestartScript,
-}));
-
 vi.mock("./update-command-config-snapshot.js", () => ({
   createUpdateConfigSnapshot: mocks.createUpdateConfigSnapshot,
 }));
 
+import { prepareUpdateServiceResult } from "./update-command-result.js";
 import { maybeRestartService } from "./update-command-service.js";
 
 const gateway = { bootId: "test-boot", version: "2026.9.1", buildId: "new-build" };
 const run = { runId: "00000000-0000-4000-8000-000000000001", env: {} };
+const restartDefaults = { gatewayPort: 18789, timeoutMs: 1_000 };
+function operatorRestart() {
+  return {
+    ...restartDefaults,
+    shouldRestart: true,
+    opts: { json: true, run },
+    serviceEnv: { HOME: "/home/operator" },
+    serviceInstallEnv: {},
+  };
+}
+function gitResult(buildId: string | undefined) {
+  return resultFixture("/tmp/openclaw-configured-ui-update", {
+    mode: "git",
+    after: { version: "2026.9.1", buildId },
+  });
+}
+async function serviceHistory(prefix: string, root?: string) {
+  const home = tempDirs.make(prefix);
+  const env = { HOME: home, OPENCLAW_STATE_DIR: home };
+  const { runId } = createUpdateRun({ trigger: "cli" }, { env });
+  const ledger = await vi.importActual<typeof import("../../infra/update-run-ledger.js")>(
+    "../../infra/update-run-ledger.js",
+  );
+  const result = resultFixture(root, {
+    after: { version: gateway.version, buildId: gateway.buildId },
+  });
+  return {
+    result,
+    read: () => getUpdateRun(runId, { env }),
+    restart: () =>
+      vi.mocked(recordUpdateRunStep).withImplementation(ledger.recordUpdateRunStep, async () => {
+        await expect(
+          maybeRestartService({
+            ...operatorRestart(),
+            result,
+            opts: { json: true, run: { runId, env } },
+            refreshServiceEnv: true,
+          }),
+        ).resolves.toBe("ok");
+      }),
+  };
+}
+
 describe("maybeRestartService", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.waitForGatewayHttpReadiness.mockResolvedValue({ healthz: 200, readyz: 200 });
+    mocks.waitForGatewayHttpReadiness.mockReset().mockResolvedValue({ healthz: 200, readyz: 200 });
     const healthy = {
       runtime: { status: "running", pid: 8000 },
       portUsage: {
@@ -83,6 +139,33 @@ describe("maybeRestartService", () => {
     mocks.inspectGatewayRestart.mockResolvedValue(healthy);
   });
 
+  it.each(["refresh inspection", "restart inspection", "restart command"] as const)(
+    "does not continue restart work after uncertain cleanup from %s",
+    async (source) => {
+      const failure = new CommandProcessCleanupError();
+      if (source === "restart command") {
+        mocks.runUpdatedInstallGatewayCommand.mockRejectedValueOnce(failure);
+      } else {
+        mocks.waitForGatewayHealthyRestart.mockRejectedValueOnce(failure);
+      }
+      const onVerified = vi.fn();
+      await expect(
+        maybeRestartService({
+          ...operatorRestart(),
+          result: resultFixture(undefined, {
+            before: { version: "2026.8.1" },
+            after: { version: gateway.version },
+          }),
+          refreshServiceEnv: source === "refresh inspection",
+          requireRunningServiceAfterRestart: true,
+          onVerified,
+        }),
+      ).rejects.toBe(failure);
+      expect(onVerified).not.toHaveBeenCalled();
+      expect(mocks.runUpdatedInstallGatewayCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     "current",
     "revoked",
@@ -91,7 +174,6 @@ describe("maybeRestartService", () => {
     "initial-stopped-reachable",
     "initial-plugin-error",
     "initial-plugin-unavailable",
-    "initial-channel-error",
     "initial-readyz-error",
     "initial-readyz-rollback",
     "initial-version-error",
@@ -158,9 +240,6 @@ describe("maybeRestartService", () => {
                 ],
               }
             : {}),
-          ...(change === "initial-channel-error"
-            ? { channelProbeErrors: [{ id: "fixture-channel", error: "connection failed" }] }
-            : {}),
         };
         mocks.waitForGatewayHealthyRestart.mockResolvedValue(observedHealth);
         mocks.inspectGatewayRestart.mockResolvedValue(observedHealth);
@@ -178,7 +257,7 @@ describe("maybeRestartService", () => {
         json: true,
         run: { runId: admitted.runId, env: options.env, executorFence: fence },
       };
-      const updateResult: UpdateRunResult = { status: "ok", mode: "npm", steps: [], durationMs: 0 };
+      const updateResult = resultFixture(undefined);
       const verification = verifyUpdatedGateway({
         opts,
         signal: controller.signal,
@@ -200,26 +279,15 @@ describe("maybeRestartService", () => {
         await expect(verification).resolves.toMatchObject({ ok: false });
         expect(onVerified).not.toHaveBeenCalled();
         const failingCheck =
-          change === "initial-readyz-error" || rollback
-            ? {
-                check: "readyz",
-                code: "readyz-unhealthy",
-                message: "Gateway readiness endpoint returned HTTP 503; expected HTTP 200.",
-              }
-            : change === "initial-version-error"
-              ? { check: "versionMatch", code: "version-mismatch" }
-              : change === "initial-build-error"
-                ? { check: "versionMatch", code: "build-id-mismatch" }
-                : change === "initial-channel-error"
-                  ? {
-                      check: "channelsReady",
-                      code: "channel-errors",
-                      pluginId: "fixture-channel",
-                      message: "connection failed",
-                    }
-                  : change === "initial-settle-error"
-                    ? { check: "settled", code: "timeout", message: "Gateway did not settle" }
-                    : { check: "service", code: "service-not-running" };
+          change === "initial-version-error"
+            ? { check: "versionMatch", code: "version-mismatch" }
+            : change === "initial-build-error"
+              ? { check: "versionMatch", code: "build-id-mismatch" }
+              : change === "initial-readyz-error" || rollback
+                ? { check: "readyz", code: "readyz-unhealthy" }
+                : change === "initial-settle-error"
+                  ? { check: "settled", code: "timeout" }
+                  : { check: "service", code: "service-not-running" };
         expect(updateResult.steps).toContainEqual(
           expect.objectContaining({
             name: "gateway verification",
@@ -259,8 +327,11 @@ describe("maybeRestartService", () => {
             expect.objectContaining({
               name: "gateway verification",
               exitCode: 1,
-              failureFacts: expect.arrayContaining([expect.objectContaining(failingCheck)]),
+              failureFacts: expect.arrayContaining([
+                expect.objectContaining({ code: "readyz-unhealthy" }),
+              ]),
             }),
+            expect.objectContaining({ name: "rollback gateway verification", exitCode: 0 }),
           ]);
         } else {
           expect(updateResult.steps).toEqual([
@@ -268,6 +339,8 @@ describe("maybeRestartService", () => {
           ]);
           expect(updateResult.steps[0]?.failureFacts).toBeUndefined();
         }
+        expect(updateResult.steps.at(-1)?.advisory).toBeUndefined();
+        expect(updateResult.steps.at(-1)?.termination).toBeUndefined();
         expect(recordUpdateRunStep).toHaveBeenLastCalledWith(
           admitted.runId,
           expect.objectContaining({
@@ -303,9 +376,6 @@ describe("maybeRestartService", () => {
             }),
           ]);
           expect(result.summary).toContain("plugin failures need a retry");
-          expect(mocks.waitForGatewayHealthyRestart).toHaveBeenCalledWith(
-            expect.objectContaining({ requirePluginHealth: false }),
-          );
         }
         expect(onVerified).toHaveBeenCalledOnce();
       }
@@ -335,7 +405,7 @@ describe("maybeRestartService", () => {
           run: { runId: admitted.runId, env: options.env },
           recovery: { getRecord: () => record },
         },
-        result: { status: "ok", mode: "npm", steps: [], durationMs: 0 },
+        result: resultFixture(undefined),
         serviceEnv: options.env,
         gatewayPort: 18789,
         onVerified,
@@ -347,82 +417,235 @@ describe("maybeRestartService", () => {
     expect(loadUpdateRecovery(record.runId, options)).toEqual(record);
   });
 
-  it.each(["seal refused", "target install failed", "missing entrypoint"])(
-    "never falls back to restart after gated install failure: %s",
-    async (reason) => {
-      const serviceLoadBoundary = { assertCurrent: vi.fn(), seal: vi.fn() };
-      if (reason === "missing entrypoint") {
-        const actual = await vi.importActual<typeof import("./update-command-service-command.js")>(
-          "./update-command-service-command.js",
+  it("records changed-key warnings before health verification and retains them in the outcome", async () => {
+    const { result, restart, read } = await serviceHistory("service-warning-history-");
+    const warning = "Reconciled Gateway service definition: Service.KillMode. Backup retained.";
+    mocks.runUpdatedInstallGatewayCommand.mockImplementationOnce(async (params) => {
+      params.onWarnings?.([warning]);
+      return "unverified";
+    });
+    const healthy = await mocks.waitForGatewayHealthyRestart();
+    let observedDuringHealth: ReturnType<typeof getUpdateRun>;
+    mocks.waitForGatewayHealthyRestart.mockImplementationOnce(async () => {
+      observedDuringHealth = read();
+      return healthy;
+    });
+    await restart();
+    expect(observedDuringHealth?.steps).toContainEqual(
+      expect.objectContaining({
+        step: "warning:managed-service-reconciliation",
+        status: "completed",
+        detail: warning,
+      }),
+    );
+    expect(result.steps).toContainEqual(expect.objectContaining({ warnings: [warning] }));
+  });
+  it("records measured reconciliation child timing in the outcome and run history", async () => {
+    const { result, restart, read } = await serviceHistory(
+      "service-timing-history-",
+      "/fixture/root",
+    );
+    const install = {
+      name: "managed-service-install",
+      command: "openclaw gateway install --force --port 18789 --json",
+      cwd: "/fixture/root",
+      durationMs: 24_000,
+      exitCode: 0,
+    };
+    mocks.runUpdatedInstallGatewayCommand.mockImplementationOnce(async (params) => {
+      params.onTimedStep?.(install);
+      return "unverified";
+    });
+    await restart();
+    expect(result.steps).toContainEqual(install);
+    const row = read()?.steps.find((step) => step.step === "managed-service-install");
+    expect(row).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      startedAtMs: expect.any(Number),
+      endedAtMs: expect.any(Number),
+    });
+    expect((row?.endedAtMs ?? 0) - (row?.startedAtMs ?? 0)).toBe(24_000);
+  });
+  it.for([
+    { outcome: "installed", profile: "default" },
+    { outcome: "registration rejected", profile: "default" },
+    { outcome: "activation uncertain", profile: "work" },
+    { outcome: "definition unchanged", profile: "work" },
+  ])(
+    "keeps a Windows two-prefix reconciliation available ($outcome, $profile)",
+    async ({ outcome, profile }, { onTestFinished }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "caller");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const platform = mockProcessPlatform("win32");
+      onTestFinished(() => platform.mockRestore());
+      const home = await fs.realpath(tempDirs.make("update-task-prefixes-"));
+      const roots = [path.join(home, "prefix-a"), path.join(home, "prefix-b")] as const;
+      for (const root of roots) {
+        await fs.mkdir(path.join(root, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(root, "package.json"),
+          JSON.stringify({ name: "openclaw", version: gateway.version }),
         );
-        mocks.runUpdatedInstallGatewayCommand.mockImplementationOnce(
-          actual.runUpdatedInstallGatewayCommand,
-        );
-      } else {
-        mocks.runUpdatedInstallGatewayCommand.mockRejectedValueOnce(new Error(reason));
+        await fs.writeFile(path.join(root, "dist/index.js"), "export {};\n");
       }
-      const onVerified = vi.fn();
-      await expect(
-        maybeRestartService({
-          shouldRestart: true,
-          result: { status: "ok", mode: "npm", steps: [], durationMs: 0 },
-          opts: { json: true, run },
-          refreshServiceEnv: true,
-          serviceEnv: { HOME: "/home/operator" },
-          serviceInstallEnv: {},
-          serviceLoadBoundary,
-          gatewayPort: 18789,
-          restartScriptPath: "/tmp/openclaw-sealed-restart.sh",
-          timeoutMs: 1_000,
-          onVerified,
+      let commandRoot = roots[0];
+      let servingRoot = roots[0];
+      const service = vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+        createMockGatewayService({
+          isLoaded: async () => true,
+          readRuntime: async () => ({ status: "running", pid: 8000 }),
+          readCommand: async () => ({
+            programArguments: [
+              process.execPath,
+              path.join(commandRoot, "dist/index.js"),
+              "gateway",
+            ],
+            sourcePath: path.join(home, "gateway.cmd"),
+          }),
         }),
-      ).rejects.toMatchObject({ name: "UpdateServiceLoadBoundaryError" });
-      expect(mocks.runUpdatedInstallGatewayCommand).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ serviceLoadBoundary }),
-        "install",
       );
-      expect(mocks.runRestartScript).not.toHaveBeenCalled();
-      expect(mocks.waitForGatewayHealthyRestart).not.toHaveBeenCalled();
-      expect(onVerified).not.toHaveBeenCalled();
+      onTestFinished(() => service.mockRestore());
+      mocks.runUpdatedInstallGatewayCommand.mockImplementation(async (params, action) => {
+        if (action === "install") {
+          if (outcome === "registration rejected" || outcome === "activation uncertain") {
+            if (outcome === "activation uncertain" && params.definitionRecovery) {
+              params.definitionRecovery.unverified = true;
+            }
+            throw new Error(outcome);
+          }
+          if (outcome === "installed") {
+            commandRoot = roots[1];
+          }
+          return "unverified";
+        }
+        servingRoot = commandRoot;
+        return "accepted";
+      });
+      onTestFinished(() => {
+        mocks.runUpdatedInstallGatewayCommand
+          .mockReset()
+          .mockImplementation(async (_params, action) =>
+            action === "restart" ? "accepted" : "unverified",
+          );
+      });
+      const result = resultFixture(roots[1], {
+        before: { version: gateway.version },
+        after: { version: gateway.version },
+      });
+      const actual = await maybeRestartService({
+        ...restartDefaults,
+        shouldRestart: true,
+        result,
+        opts: { json: true },
+        refreshServiceEnv: true,
+        definitionRecovery: {},
+        serviceEnv: { HOME: home, OPENCLAW_PROFILE: profile },
+        requireRunningServiceAfterRestart: true,
+        serviceUpdateVerdict: {
+          kind: "owned",
+          root: roots[0],
+          fingerprint: "original",
+          refreshDefinition: true,
+          requiresInstallRootRefresh: true,
+        },
+      });
+      expect(actual).toBe(
+        outcome === "installed"
+          ? "ok"
+          : outcome === "activation uncertain"
+            ? "failed"
+            : "reconciliation-pending",
+      );
+      expect(servingRoot).toBe(outcome === "installed" ? roots[1] : roots[0]);
+      expect(mocks.runUpdatedInstallGatewayCommand.mock.calls.map(([, action]) => action)).toEqual(
+        outcome === "installed" ? ["install", "restart"] : ["install"],
+      );
+      if (outcome !== "installed") {
+        if (outcome === "activation uncertain") {
+          expect(result.steps).toHaveLength(1);
+          expect(result.steps[0]?.advisory?.message).toContain(outcome);
+          return;
+        }
+        if (outcome !== "definition unchanged") {
+          expect(result.steps[0]?.advisory?.message).toContain(outcome);
+        }
+        const cli = profile === "default" ? "openclaw" : "openclaw --profile work";
+        expect(result.steps).toEqual([
+          expect.objectContaining({
+            command: `${cli} gateway install --force`,
+            advisory: expect.objectContaining({
+              message: expect.stringContaining(
+                `Run \`${cli} gateway install --force\`, then \`${cli} gateway restart\`.`,
+              ),
+            }),
+          }),
+          expect.objectContaining({
+            advisory: expect.objectContaining({
+              message: expect.stringContaining(`Inspect \`${cli} gateway status --deep\``),
+            }),
+          }),
+        ]);
+      }
     },
   );
 
-  it.each(["new-build", undefined])(
-    "enforces the available Git identity after restart: %s",
-    async (buildId) => {
-      const result = {
-        status: "ok",
-        mode: "git",
-        root: "/tmp/openclaw-configured-ui-update",
-        after: { version: "2026.9.1", buildId },
-        steps: [],
-        durationMs: 0,
-      } satisfies UpdateRunResult;
-
-      await expect(
-        maybeRestartService({
-          shouldRestart: true,
+  it.each(["default", "work"])(
+    "directs stopped-service drift to the selected native installer: %s",
+    (profile) => {
+      const home = tempDirs.make("stopped-service-guidance-");
+      vi.stubEnv("HOME", home);
+      mockSystemAccountHome();
+      const stateDir = path.join(home, profile === "default" ? ".openclaw" : ".openclaw-work");
+      const result = resultFixture(undefined);
+      expect(
+        prepareUpdateServiceResult({
+          opts: {},
           result,
-          opts: { json: true, run },
-          refreshServiceEnv: false,
-          serviceEnv: { HOME: "/home/operator" },
-          serviceInstallEnv: {},
-          gatewayPort: 18789,
-          restartScriptPath: "/tmp/openclaw-configured-ui-restart.sh",
-          timeoutMs: 1_000,
+          root: "/cli-install",
+          shouldRestart: true,
+          coreAlreadyCurrent: true,
+          preManagedServiceStop: {
+            stopped: false,
+            inspected: true,
+            runtimeInspected: true,
+            running: false,
+            serviceEnv: {
+              HOME: home,
+              OPENCLAW_PROFILE: profile,
+              OPENCLAW_STATE_DIR: stateDir,
+              OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+            },
+            servicePort: 19989,
+            serviceUpdateVerdict: {
+              kind: "owned",
+              root: "/service-install",
+              fingerprint: "original",
+              refreshDefinition: true,
+              requiresInstallRootRefresh: true,
+            },
+          },
         }),
-      ).resolves.toBe("ok");
-
-      expect(mocks.runRestartScript).toHaveBeenCalledWith(
-        "/tmp/openclaw-configured-ui-restart.sh",
-        1_000,
-      );
-      expect(mocks.waitForGatewayHealthyRestart.mock.lastCall?.[0].expectedBuildId).toBe(buildId);
+      ).toBe(false);
+      const cli = profile === "default" ? "openclaw" : "openclaw --profile work";
+      expect(result.steps).toEqual([
+        expect.objectContaining({
+          command: `${cli} gateway install --force --port 19989`,
+          advisory: expect.objectContaining({
+            message: expect.stringContaining(
+              `Stopped service definitions are preserved; run \`${cli} gateway install --force --port 19989\` from the active CLI.`,
+            ),
+          }),
+        }),
+      ]);
+      expect(result.steps[0]?.advisory?.message).not.toContain("doctor --fix");
     },
   );
 
-  it("does not infer activation from a detached script when the expected Git build is never observed", async () => {
-    mocks.runRestartScript.mockResolvedValueOnce(false);
+  it("does not infer activation from an unverified restart when the expected Git build is never observed", async () => {
+    mocks.runUpdatedInstallGatewayCommand.mockResolvedValueOnce("unverified");
     mocks.waitForGatewayHealthyRestart.mockResolvedValue({
       runtime: { status: "stopped" },
       portUsage: {
@@ -439,75 +662,52 @@ describe("maybeRestartService", () => {
 
     await expect(
       maybeRestartService({
-        shouldRestart: true,
-        result: {
-          status: "ok",
-          mode: "git",
-          root: "/tmp/openclaw-configured-ui-update",
-          after: { version: "2026.9.1", buildId: "new-build" },
-          steps: [],
-          durationMs: 0,
-        },
-        opts: { json: true, run },
+        ...operatorRestart(),
+        result: gitResult("new-build"),
         refreshServiceEnv: false,
-        serviceEnv: { HOME: "/home/operator" },
-        serviceInstallEnv: {},
-        gatewayPort: 18789,
-        restartScriptPath: "/tmp/openclaw-configured-ui-restart.sh",
-        timeoutMs: 1_000,
       }),
     ).resolves.toBe("failed");
   });
 
-  it.each(
-    [false, true].flatMap((refreshServiceEnv) => [
-      { refreshServiceEnv, readyz: 503, verified: false },
-      { refreshServiceEnv, readyz: 200, verified: true },
-    ]),
-  )(
+  it.each([
+    { refreshServiceEnv: false, readyz: 503, verified: false, buildId: "new-build" },
+    { refreshServiceEnv: false, readyz: 200, verified: true, buildId: "new-build" },
+    { refreshServiceEnv: false, readyz: 200, verified: true, buildId: undefined },
+    { refreshServiceEnv: true, readyz: 503, verified: false, buildId: "new-build" },
+    { refreshServiceEnv: true, readyz: 200, verified: true, buildId: "new-build" },
+  ])(
     "requires HTTP readiness (readyz=$readyz, refresh=$refreshServiceEnv)",
-    async ({ refreshServiceEnv, readyz, verified }) => {
+    async ({ refreshServiceEnv, readyz, verified, buildId }) => {
       mocks.waitForGatewayHttpReadiness.mockResolvedValue({ healthz: 200, readyz });
       const onVerified = vi.fn();
       const onVerificationFailure = vi.fn();
       const startedAtMs = Date.now();
+      const result = gitResult(buildId);
       const actual = await maybeRestartService({
-        shouldRestart: true,
-        result: {
-          status: "ok",
-          mode: "git",
-          after: { version: "2026.9.1", buildId: "new-build" },
-          steps: [],
-          durationMs: 0,
-        },
-        opts: { json: true, run },
+        ...operatorRestart(),
+        result,
         refreshServiceEnv,
-        serviceEnv: { HOME: "/home/operator" },
-        gatewayPort: 18789,
-        restartScriptPath: "/tmp/openclaw-verification.sh",
-        timeoutMs: 1_000,
         onVerified,
         onVerificationFailure,
       });
       expect(actual).toBe(verified ? "ok" : "restart-health-failed");
       expect(mocks.waitForGatewayHealthyRestart).toHaveBeenCalledTimes(1);
-      expect(mocks.runRestartScript).toHaveBeenCalledTimes(refreshServiceEnv ? 0 : 1);
-      expect(mocks.runUpdatedInstallGatewayCommand).toHaveBeenCalledTimes(
-        refreshServiceEnv ? 1 : 0,
+      expect(mocks.runUpdatedInstallGatewayCommand).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result, timeoutMs: 1_000 }),
+        refreshServiceEnv ? "install" : "restart",
       );
+      expect(mocks.waitForGatewayHealthyRestart.mock.lastCall?.[0].expectedBuildId).toBe(buildId);
       expect(onVerified).toHaveBeenCalledTimes(verified ? 1 : 0);
+      expect(onVerificationFailure).toHaveBeenCalledTimes(verified ? 0 : 1);
       if (verified) {
         const verifiedAtMs = onVerified.mock.calls[0]?.[0];
         expect(verifiedAtMs).toBeGreaterThanOrEqual(startedAtMs);
         expect(verifiedAtMs).toBeLessThanOrEqual(Date.now());
-        expect(onVerificationFailure).not.toHaveBeenCalled();
-      } else {
-        expect(onVerificationFailure).toHaveBeenCalledWith("readyz-unhealthy");
       }
     },
   );
 
-  it("rejects channel failures even when a Git target has no build identity", async () => {
+  it("rejects unverified Git readiness despite channel warnings", async () => {
     mocks.waitForGatewayHealthyRestart.mockResolvedValue({
       runtime: { status: "running", pid: 8000 },
       portUsage: { port: 18789, status: "busy", listeners: [], hints: [] },
@@ -519,40 +719,212 @@ describe("maybeRestartService", () => {
     const onVerificationFailure = vi.fn();
     await expect(
       maybeRestartService({
+        ...restartDefaults,
         shouldRestart: true,
-        result: { status: "ok", mode: "git", steps: [], durationMs: 0 },
+        result: resultFixture(undefined, { mode: "git" }),
         opts: { json: true, run },
         refreshServiceEnv: false,
         serviceEnv: { HOME: "/home/operator" },
-        gatewayPort: 18789,
-        restartScriptPath: "/tmp/openclaw-verification.sh",
-        timeoutMs: 1_000,
         onVerificationFailure,
       }),
     ).resolves.toBe("restart-health-failed");
-    expect(onVerificationFailure).toHaveBeenCalledWith("channel-errors");
+    expect(onVerificationFailure).toHaveBeenCalledWith("timeout");
   });
+
+  it.for([
+    "native refusal",
+    "install refusal",
+    "install root refusal",
+    "install health observation",
+    "health observation",
+    "unmasked",
+  ] as const)(
+    "keeps service-definition refusal separate from candidate health: %s",
+    async (scenario, { onTestFinished }) => {
+      const env = { HOME: tempDirs.make("update-service-hold-") };
+      const runtime = {
+        status: "stopped",
+        systemd: {
+          unit: "openclaw-gateway.service",
+          ...(scenario === "unmasked"
+            ? {}
+            : {
+                startRefusal: {
+                  reason: "masked" as const,
+                  message: "Run `systemctl --user unmask openclaw-gateway.service`, then retry.",
+                },
+              }),
+        },
+      };
+      const service = createMockGatewayService({ readRuntime: async () => runtime });
+      const serviceSpy = vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
+      onTestFinished(() => serviceSpy.mockRestore());
+      if (!scenario.endsWith("health observation")) {
+        mocks.runUpdatedInstallGatewayCommand.mockRejectedValueOnce(
+          new Error("systemctl restart failed: Unit openclaw-gateway.service is masked."),
+        );
+      } else {
+        mocks.waitForGatewayHealthyRestart.mockResolvedValueOnce({
+          runtime,
+          portUsage: { port: 18789, status: "free", listeners: [], hints: [] },
+          healthy: false,
+          staleGatewayPids: [],
+          waitOutcome: "service-definition-refused",
+        });
+      }
+      const result = resultFixture(undefined, {
+        mode: "git",
+        after: { version: gateway.version, buildId: gateway.buildId },
+      });
+      const onVerified = vi.fn();
+      const onVerificationFailure = vi.fn();
+      await expect(
+        maybeRestartService({
+          ...restartDefaults,
+          shouldRestart: true,
+          result,
+          opts: { json: true },
+          refreshServiceEnv: scenario.startsWith("install"),
+          ...(scenario === "install root refusal"
+            ? {
+                serviceUpdateVerdict: {
+                  kind: "owned" as const,
+                  root: env.HOME,
+                  fingerprint: "original",
+                  refreshDefinition: true,
+                  requiresInstallRootRefresh: true,
+                },
+              }
+            : {}),
+          serviceEnv: env,
+          onVerified,
+          onVerificationFailure,
+        }),
+      ).resolves.toBe(scenario === "unmasked" ? "failed" : "reconciliation-pending");
+      expect(onVerified).not.toHaveBeenCalled();
+      expect(onVerificationFailure).not.toHaveBeenCalled();
+      expect(result.status).toBe("ok");
+      if (scenario !== "unmasked") {
+        expect(result.steps).toContainEqual(
+          expect.objectContaining({
+            exitCode: 0,
+            advisory: expect.objectContaining({
+              message: expect.stringMatching(/SERVICE-DEFINITION.*unmask.*openclaw gateway start/),
+            }),
+          }),
+        );
+        expect(result.steps.some((step) => step.exitCode === 1)).toBe(false);
+        expect(
+          result.steps.flatMap((step) => step.advisory?.message ?? []).join("\n"),
+        ).not.toContain("gateway install --force");
+      }
+      if (scenario.startsWith("install")) {
+        expect(
+          mocks.runUpdatedInstallGatewayCommand.mock.calls.map(([, action]) => action),
+        ).toEqual(["install"]);
+      }
+    },
+  );
 
   it("reports service ownership skips to JSON callers", async () => {
     const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
 
     await expect(
       maybeRestartService({
+        ...restartDefaults,
         shouldRestart: false,
-        result: {
-          status: "ok",
-          mode: "npm",
-          steps: [],
-          durationMs: 0,
-        },
+        result: resultFixture(undefined),
         opts: { json: true, run },
         refreshServiceEnv: false,
-        gatewayPort: 18789,
         serviceMutationSkipMessage: "service management skipped: ownership conflict",
-        timeoutMs: 1_000,
       }),
     ).resolves.toBe("ok");
 
     expect(errorSpy).toHaveBeenCalledWith("service management skipped: ownership conflict");
   });
+
+  it.for(["checkout", "npm-fallback", "launcher", "stage-failed"] as const)(
+    "stages the release launcher without restarting when --no-restart leaves the service on the %s",
+    async (serviceStarts, { onTestFinished }) => {
+      const home = await fs.realpath(tempDirs.make("update-git-no-restart-"));
+      const prefix = path.join(home, ".openclaw", "git-install");
+      const { releaseRoot } = await createGitReleaseDirs(prefix);
+      const checkout = path.join(home, "checkout");
+      for (const root of [releaseRoot, checkout]) {
+        await fs.mkdir(path.join(root, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(root, "package.json"),
+          JSON.stringify({ name: "openclaw", version: gateway.version }),
+        );
+        await fs.writeFile(path.join(root, "dist", "index.js"), "export {};\n");
+      }
+      await publishGitRelease({ prefix, releaseRoot, trial: true, pending: true });
+      if (serviceStarts === "npm-fallback") {
+        await fs.rm(gitReleaseSlot(prefix));
+        await fs.symlink(checkout, gitReleaseSlot(prefix));
+        await fs.writeFile(
+          path.join(checkout, "openclaw.mjs"),
+          gitReleaseForwardingEntry(path.join(prefix, "openclaw-launcher.mjs")),
+        );
+      }
+      const entry =
+        serviceStarts === "launcher"
+          ? path.join(prefix, "openclaw-launcher.mjs")
+          : path.join(checkout, "dist", "index.js");
+      const managedService = createMockGatewayService({
+        isLoaded: async () => true,
+        readRuntime: async () => ({ status: "stopped", systemd: { managerUid: 1001 } }),
+        readCommand: async () => ({
+          programArguments: ["/usr/bin/node", entry, "gateway"],
+          environment: { OPENCLAW_SERVICE_MARKER: "openclaw", OPENCLAW_SERVICE_KIND: "gateway" },
+        }),
+        ...(serviceStarts === "stage-failed"
+          ? {
+              stage: vi.fn(async () => {
+                throw new Error("definition is read-only");
+              }),
+            }
+          : {}),
+      });
+      const service = vi
+        .spyOn(gatewayService, "resolveGatewayService")
+        .mockReturnValue(managedService);
+      onTestFinished(() => service.mockRestore());
+      const result = resultFixture(gitReleaseSlot(prefix), { mode: "git" });
+
+      await expect(
+        maybeRestartService({
+          ...restartDefaults,
+          shouldRestart: false,
+          result,
+          opts: { json: true },
+          refreshServiceEnv: false,
+          serviceEnv: { HOME: home },
+        }),
+      ).resolves.toBe("ok");
+
+      if (serviceStarts === "launcher") {
+        expect(managedService.stage).not.toHaveBeenCalled();
+      } else {
+        expect(managedService.stage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            programArguments: expect.arrayContaining([
+              path.join(prefix, "openclaw-launcher.mjs"),
+              "gateway",
+              "--port",
+              "18789",
+            ]),
+            preserveAutoStart: true,
+          }),
+        );
+      }
+      expect(managedService.install).not.toHaveBeenCalled();
+      expect(managedService.restart).not.toHaveBeenCalled();
+      expect(managedService.start).not.toHaveBeenCalled();
+      expect(mocks.runUpdatedInstallGatewayCommand).not.toHaveBeenCalled();
+      expect(JSON.stringify(result).includes("still points outside the updated install")).toBe(
+        serviceStarts === "stage-failed",
+      );
+    },
+  );
 });

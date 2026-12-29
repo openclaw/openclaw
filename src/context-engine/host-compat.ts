@@ -1,4 +1,3 @@
-// Context-engine host compatibility checks prevent engines from running on unsupported harnesses.
 import type {
   ContextEngine,
   ContextEngineHostCapability,
@@ -13,19 +12,12 @@ export type ContextEngineHostSupport = {
   capabilities: readonly ContextEngineHostCapability[];
 };
 
-/** Return whether an engine implements the durable method matching its declared contract. */
 export function supportsContextEngineDurableTurnAdvancement(engine: ContextEngine): boolean {
   return (
     engine.info.transcriptSemantics?.turnAdvancementIdempotency === "atomic-idempotent-v1" &&
     typeof engine.commitTurn === "function"
   );
 }
-
-const GENERIC_CLI_CONTEXT_ENGINE_HOST_CAPABILITIES = [
-  "bootstrap",
-  "after-turn",
-  "maintain",
-] as const satisfies readonly ContextEngineHostCapability[];
 
 export const OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST = {
   id: "openclaw-embedded",
@@ -66,7 +58,6 @@ type ContextEngineHostSupportEvaluation =
       missingCapabilities: ContextEngineHostCapability[];
     };
 
-/** Build the default host support advertised by the generic CLI runner. */
 export function buildGenericCliContextEngineHostSupport(params: {
   backendId: string;
   capabilities?: readonly ContextEngineHostCapability[];
@@ -74,11 +65,10 @@ export function buildGenericCliContextEngineHostSupport(params: {
   return {
     id: `cli:${params.backendId}`,
     label: `CLI backend "${params.backendId}"`,
-    capabilities: params.capabilities ?? GENERIC_CLI_CONTEXT_ENGINE_HOST_CAPABILITIES,
+    capabilities: params.capabilities ?? ["bootstrap", "after-turn", "maintain"],
   };
 }
 
-/** Evaluate whether a context-engine host can safely run the requested operation. */
 export function evaluateContextEngineHostSupport(params: {
   contextEngineInfo: ContextEngineInfo;
   operation: ContextEngineOperation;
@@ -90,7 +80,6 @@ export function evaluateContextEngineHostSupport(params: {
   }
 
   const supported = new Set(params.host.capabilities);
-  // Capabilities are host-advertised facts; requirements stay engine-authored per operation.
   const missingCapabilities = requirements.requiredCapabilities.filter(
     (capability) => !supported.has(capability),
   );
@@ -105,7 +94,6 @@ export function evaluateContextEngineHostSupport(params: {
   };
 }
 
-/** Assert that a context engine can safely run under the supplied host. */
 export function assertContextEngineHostSupport(params: {
   contextEngine: ContextEngine;
   operation: ContextEngineOperation;

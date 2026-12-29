@@ -10,7 +10,7 @@ export type MeetingNodeAudioConfig = {
   bargeInInputCommand?: string[];
 };
 
-type MeetingNodeAudioPreparation = {
+export type MeetingNodeAudioPreparation = {
   defaultAudioInputCommand: readonly string[];
   defaultAudioOutputCommand: readonly string[];
   defaultAudio?: {
@@ -65,7 +65,6 @@ function readAudioBufferBytes(value: unknown): number | undefined {
   throw new Error("audioBufferBytes must be a positive safe integer");
 }
 
-/** Resolves untrusted node params before any backend or command process starts. */
 export async function prepareMeetingNodeAudio(
   params: Record<string, unknown>,
   timeoutMs: number,

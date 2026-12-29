@@ -7,7 +7,10 @@
     "onStartup": false
   },
   "name": "Fish Audio",
-  "description": "Fish Audio S2.1 hosted text-to-speech with streaming, voice notes, and telephony output.",
+  "description": "Fish Audio hosted text-to-speech with streaming, voice notes, and telephony output.",
+  "homepage": "https://fish.audio/",
+  "privacyPolicyUrl": "https://fish.audio/privacy/",
+  "termsOfServiceUrl": "https://fish.audio/enterprise-terms/",
   "setup": {
     "providers": [
       {

@@ -3,8 +3,6 @@ import Testing
 @testable import OpenClaw
 @testable import OpenClawKit
 
-private struct GatewayRequestCancellationTimeout: Error {}
-
 private actor GatewayRequestProbe {
     private var value: String?
     private var waiter: CheckedContinuation<String, Never>?
@@ -25,6 +23,7 @@ private actor GatewayRequestProbe {
 
 private actor GatewayRequestStartGate {
     private var entered = false
+    private var released = false
     private var enteredWaiter: CheckedContinuation<Void, Never>?
     private var releaseWaiter: CheckedContinuation<Void, Never>?
 
@@ -32,6 +31,8 @@ private actor GatewayRequestStartGate {
         self.entered = true
         self.enteredWaiter?.resume()
         self.enteredWaiter = nil
+        // Reconnects after release pass through instead of replacing a parked waiter.
+        guard !self.released else { return }
         await withCheckedContinuation { self.releaseWaiter = $0 }
     }
 
@@ -43,6 +44,7 @@ private actor GatewayRequestStartGate {
     }
 
     func release() {
+        self.released = true
         self.releaseWaiter?.resume()
         self.releaseWaiter = nil
     }
@@ -57,7 +59,30 @@ private final class GatewayRequestChannelLifetime {
     }
 }
 
+@Suite(.testWaitLimit)
 struct GatewayChannelRequestTests {
+    private func requestRecordingSession(_ probe: GatewayRequestProbe) -> GatewayTestWebSocketSession {
+        GatewayTestWebSocketSession(
+            taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
+                    guard sendIndex == 1,
+                          let requestID = GatewayWebSocketTestSupport.requestID(from: message)
+                    else { return }
+                    await probe.record(requestID)
+                })
+            })
+    }
+
+    private func gatedConnectSession(_ connectGate: GatewayRequestStartGate) -> GatewayTestWebSocketSession {
+        GatewayTestWebSocketSession(
+            taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { _, _, sendIndex in
+                    guard sendIndex == 0 else { return }
+                    await connectGate.wait()
+                })
+            })
+    }
+
     enum RequestCompletion: CaseIterable, Sendable {
         case response, cancellation, disconnect, shutdown
     }
@@ -87,18 +112,16 @@ struct GatewayChannelRequestTests {
         socket.emitReceiveSuccess(.string("chat.history reply"))
         socket.emitReceiveFailure()
 
-        let received = try await AsyncTimeout.withTimeout(
-            seconds: 1,
-            onTimeout: { URLError(.timedOut) },
-            operation: {
-                var received: [String] = []
-                for await message in messages {
-                    received.append(message)
-                    if received.count == 3 { return received }
-                    receive(received.count + 1)
-                }
-                return received
-            })
+        var received: [String] = []
+        for await message in messages {
+            received.append(message)
+            if received.count == 3 { break }
+            receive(received.count + 1)
+        }
+        guard received.count == 3 else {
+            Issue.record("Still waiting for ordered websocket results")
+            throw CancellationError()
+        }
         #expect(received == ["1:agent.wait completed", "2:chat.history reply", "3:connection lost"])
         #expect(socket.snapshotCallbackReceiveCount() == 3)
     }
@@ -120,19 +143,8 @@ struct GatewayChannelRequestTests {
     @MainActor
     private func completeRequest(_ completion: RequestCompletion) async throws -> GatewayRequestChannelLifetime {
         let probe = GatewayRequestProbe()
-        let session = GatewayTestWebSocketSession(taskFactory: {
-            GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                guard sendIndex == 1,
-                      let requestID = GatewayWebSocketTestSupport.requestID(from: message)
-                else { return }
-                await probe.record(requestID)
-            })
-        })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.requestRecordingSession(probe)
+        let channel = try session.identityFreeOperatorChannel()
         let lifetime = GatewayRequestChannelLifetime(channel)
         let request = Task {
             try await channel.request(method: "release-deadline", params: nil, timeoutMs: 30000)
@@ -165,25 +177,55 @@ struct GatewayChannelRequestTests {
         return lifetime
     }
 
-    private func makeSession(requestSendDelayMs: Int) -> GatewayTestWebSocketSession {
-        GatewayTestWebSocketSession(
+    @Test(arguments: [false, true])
+    func `request error context retains its causal chain and metadata`(isURLError: Bool) async throws {
+        let cause = NSError(domain: "fixture.storage", code: 13)
+        let original = NSError(
+            domain: isURLError ? URLError.errorDomain : "fixture.identity",
+            code: isURLError ? URLError.Code.cannotConnectToHost.rawValue : 2,
+            userInfo: [
+                NSLocalizedDescriptionKey: "synthetic admission failure",
+                NSUnderlyingErrorKey: cause,
+                "fixture-marker": "synthetic",
+            ])
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { _, _, sendIndex in
+                if sendIndex == 1 { throw original }
+            })
+        })
+        let channel = try session.identityFreeOperatorChannel()
+        var received: NSError?
+        do {
+            _ = try await channel.request(method: "provenance", params: nil, timeoutMs: 5000)
+            Issue.record("Expected the synthetic send failure")
+        } catch {
+            received = error as NSError
+        }
+        await channel.shutdown()
+
+        let contextual = try #require(received)
+        #expect(contextual.domain == original.domain)
+        #expect(contextual.code == original.code)
+        #expect(contextual.localizedDescription == "gateway send provenance: synthetic admission failure")
+        #expect(contextual.userInfo["fixture-marker"] as? String == "synthetic")
+        let underlying = try #require(contextual.userInfo[NSUnderlyingErrorKey] as? NSError)
+        #expect(underlying === cause)
+    }
+
+    @Test func `request timeout then send failure does not double resume`() async throws {
+        let timedOut = AsyncTestGate()
+        let sendFailed = AsyncTestGate()
+        let session = GatewayTestWebSocketSession(
             taskFactory: {
                 GatewayTestWebSocketTask(
                     sendHook: { _, _, sendIndex in
                         guard sendIndex == 1 else { return }
-                        try await Task.sleep(nanoseconds: UInt64(requestSendDelayMs) * 1_000_000)
+                        await timedOut.wait()
+                        sendFailed.open()
                         throw URLError(.cannotConnectToHost)
                     })
             })
-    }
-
-    @Test func `request timeout then send failure does not double resume`() async throws {
-        let session = self.makeSession(requestSendDelayMs: 100)
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         do {
             _ = try await channel.request(method: "test", params: nil, timeoutMs: 10)
@@ -194,7 +236,9 @@ struct GatewayChannelRequestTests {
             #expect(ns.code == 5)
         }
 
-        // Give the delayed send failure task time to run; this used to crash due to a double-resume.
+        timedOut.open()
+        try await sendFailed.wait("late request send failure")
+        // Observe the late send failure for 250 ms; a double resume would crash during this absence window.
         try? await Task.sleep(nanoseconds: 250 * 1_000_000)
     }
 
@@ -211,11 +255,7 @@ struct GatewayChannelRequestTests {
                     task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: requestID)))
                 })
             })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         await #expect(throws: CancellationError.self) {
             try await channel.request(method: "cancelled-send", params: nil, timeoutMs: 5000)
@@ -229,20 +269,8 @@ struct GatewayChannelRequestTests {
 
     @Test func `request cancellation removes pending waiter and ignores late response`() async throws {
         let probe = GatewayRequestProbe()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                    guard sendIndex == 1,
-                          let requestID = GatewayWebSocketTestSupport.requestID(from: message)
-                    else { return }
-                    await probe.record(requestID)
-                })
-            })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.requestRecordingSession(probe)
+        let channel = try session.identityFreeOperatorChannel()
         let request = Task {
             try await channel.request(method: "cancel-me", params: nil, timeoutMs: 5000)
         }
@@ -252,10 +280,7 @@ struct GatewayChannelRequestTests {
         request.cancel()
 
         await #expect(throws: CancellationError.self) {
-            try await AsyncTimeout.withTimeout(
-                seconds: 1,
-                onTimeout: { GatewayRequestCancellationTimeout() },
-                operation: { try await request.value })
+            try await TestWait.value(of: request, "request cancellation")
         }
         #expect(await channel._test_pendingRequestCount() == 0)
 
@@ -267,20 +292,8 @@ struct GatewayChannelRequestTests {
 
     @Test func `request cancellation wins after response resumes`() async throws {
         let probe = GatewayRequestProbe()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                    guard sendIndex == 1,
-                          let requestID = GatewayWebSocketTestSupport.requestID(from: message)
-                    else { return }
-                    await probe.record(requestID)
-                })
-            })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.requestRecordingSession(probe)
+        let channel = try session.identityFreeOperatorChannel()
         let resumedGate = GatewayRequestStartGate()
         await channel._test_setRequestResumedHandler { await resumedGate.wait() }
         let request = Task {
@@ -302,20 +315,8 @@ struct GatewayChannelRequestTests {
 
     @Test func `request cancellation wins after disconnect resumes an error`() async throws {
         let probe = GatewayRequestProbe()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
-                    guard sendIndex == 1,
-                          let requestID = GatewayWebSocketTestSupport.requestID(from: message)
-                    else { return }
-                    await probe.record(requestID)
-                })
-            })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.requestRecordingSession(probe)
+        let channel = try session.identityFreeOperatorChannel()
         let resumedGate = GatewayRequestStartGate()
         await channel._test_setRequestResumedHandler { await resumedGate.wait() }
         let request = Task {
@@ -337,11 +338,7 @@ struct GatewayChannelRequestTests {
 
     @Test func `pre-cancelled request never dispatches`() async throws {
         let session = GatewayTestWebSocketSession()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
         try await channel.connect()
         let socket = try #require(session.latestTask())
         #expect(socket.snapshotSendCount() == 1)
@@ -365,11 +362,7 @@ struct GatewayChannelRequestTests {
 
     @Test func `pre-cancelled send never dispatches`() async throws {
         let session = GatewayTestWebSocketSession()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
         try await channel.connect()
         let socket = try #require(session.latestTask())
         #expect(socket.snapshotSendCount() == 1)
@@ -392,38 +385,32 @@ struct GatewayChannelRequestTests {
 
     @Test func `request cancellation leaves a shared connect promptly`() async throws {
         let connectGate = GatewayRequestStartGate()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(sendHook: { _, _, sendIndex in
-                    guard sendIndex == 0 else { return }
-                    await connectGate.wait()
-                })
-            })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.gatedConnectSession(connectGate)
+        let channel = try session.identityFreeOperatorChannel()
         let connecting = Task { try await channel.connect() }
         await connectGate.waitUntilEntered()
         let request = Task {
             try await channel.request(method: "cancel-during-connect", params: nil, timeoutMs: 5000)
         }
-        for _ in 0..<1000 {
-            if await channel._test_connectWaiterCount() == 2 {
-                break
+        do {
+            try await TestWait.state("two shared connect waiters") {
+                await channel._test_connectWaiterCount() == 2
             }
-            try? await Task.sleep(nanoseconds: 1_000_000)
+        } catch {
+            await connectGate.release()
+            request.cancel()
+            connecting.cancel()
+            _ = try? await request.value
+            _ = try? await connecting.value
+            await channel.shutdown()
+            throw error
         }
         #expect(await channel._test_connectWaiterCount() == 2)
 
         request.cancel()
 
         await #expect(throws: CancellationError.self) {
-            try await AsyncTimeout.withTimeout(
-                seconds: 1,
-                onTimeout: { GatewayRequestCancellationTimeout() },
-                operation: { try await request.value })
+            try await TestWait.value(of: request, "request cancellation")
         }
         #expect(await channel._test_connectWaiterCount() == 1)
         #expect(await channel._test_pendingRequestCount() == 0)
@@ -432,40 +419,35 @@ struct GatewayChannelRequestTests {
 
         await connectGate.release()
         try await connecting.value
+        await channel.shutdown()
     }
 
     @Test func `cancelling the initiating connect leaves the shared attempt alive`() async throws {
         let connectGate = GatewayRequestStartGate()
-        let session = GatewayTestWebSocketSession(
-            taskFactory: {
-                GatewayTestWebSocketTask(sendHook: { _, _, sendIndex in
-                    guard sendIndex == 0 else { return }
-                    await connectGate.wait()
-                })
-            })
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let session = self.gatedConnectSession(connectGate)
+        let channel = try session.identityFreeOperatorChannel()
         let initiator = Task { try await channel.connect() }
         await connectGate.waitUntilEntered()
         let peer = Task { try await channel.connect() }
-        for _ in 0..<1000 {
-            if await channel._test_connectWaiterCount() == 2 {
-                break
+        do {
+            try await TestWait.state("two shared connect waiters") {
+                await channel._test_connectWaiterCount() == 2
             }
-            try? await Task.sleep(nanoseconds: 1_000_000)
+        } catch {
+            await connectGate.release()
+            initiator.cancel()
+            peer.cancel()
+            _ = try? await initiator.value
+            _ = try? await peer.value
+            await channel.shutdown()
+            throw error
         }
         #expect(await channel._test_connectWaiterCount() == 2)
 
         initiator.cancel()
 
         await #expect(throws: CancellationError.self) {
-            try await AsyncTimeout.withTimeout(
-                seconds: 1,
-                onTimeout: { GatewayRequestCancellationTimeout() },
-                operation: { try await initiator.value })
+            try await TestWait.value(of: initiator, "initiating connect cancellation")
         }
         #expect(await channel._test_connectWaiterCount() == 1)
         let socket = try #require(session.latestTask())
@@ -475,5 +457,6 @@ struct GatewayChannelRequestTests {
         try await peer.value
         #expect(await channel._test_connectWaiterCount() == 0)
         #expect(socket.snapshotSendCount() == 1)
+        await channel.shutdown()
     }
 }

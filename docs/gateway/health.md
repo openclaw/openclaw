@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "Health check commands and gateway health monitoring"
 read_when:
   - Diagnosing channel connectivity or gateway health
@@ -6,162 +7,179 @@ read_when:
 title: "Health checks"
 ---
 
-Short guide to verify Gateway and channel health without guessing. It covers the
-CLI health checks, the HTTP probe endpoints, the dedicated `health` command, and
-uptime monitoring.
+Verify Gateway and channel health from the CLI, over HTTP, and with uptime monitors.
 
 ## Quick checks
 
-- `openclaw status` - local summary: gateway reachability/mode, update hint, linked channel auth age, sessions + recent activity.
-- `openclaw status --all` - full local diagnosis (read-only, color, safe to paste for debugging).
-- `openclaw status --deep` - asks the running gateway for a live probe (`health` with `probe:true`), including per-account channel probes when supported.
-- `openclaw status --usage` - show model provider usage/quota snapshots.
-- `openclaw health` - asks the running gateway for its health snapshot (WS-only; no direct channel sockets from the CLI).
-- `openclaw health --verbose` (alias `--debug`) - forces a live health probe and prints gateway connection details.
-- `openclaw health --json` - machine-readable health snapshot output.
-- Send `/status` as a standalone chat command in any channel to get a status reply without invoking the agent.
-- Logs: run `openclaw logs --follow` (or `openclaw --profile <profile> logs --follow`) and filter for `web-heartbeat`, `web-reconnect`, `web-auto-reply`, `web-inbound`.
+| Command                                       | What it does                                                                                                                                  |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openclaw status`                             | Local summary: gateway reachability/mode, update hint, linked channel auth age, sessions, recent activity.                                    |
+| `openclaw status --all`                       | Full local diagnosis (read-only, safe to paste for debugging).                                                                                |
+| `openclaw status --deep`                      | Live check from the running gateway (`health` with `probe:true`), including per-account channel checks when supported.                        |
+| `openclaw status --usage`                     | Model provider usage/quota snapshots.                                                                                                         |
+| `openclaw health`                             | The Gateway's latest health report.                                                                                                           |
+| `openclaw health --verbose` (alias `--debug`) | Forces a live check and prints gateway connection details.                                                                                    |
+| `openclaw health --json`                      | Machine-readable health snapshot.                                                                                                             |
+| `/status` as a standalone chat message        | Status reply without invoking the agent.                                                                                                      |
+| `openclaw logs --follow`                      | Filter for `web-heartbeat`, `web-reconnect`, `web-auto-reply`, `web-inbound`. Add `--profile <profile>` after `openclaw` for a named profile. |
 
-For Discord and other chat providers, session rows are not socket liveness.
-`openclaw sessions`, Gateway `sessions.list`, and the agent `sessions_list` tool
-read stored conversation state. A provider can reconnect and show healthy channel
-status before any new session row is materialized. Use the channel status and
-health commands above for live connectivity checks.
-
-Per-agent session counts and recent activity include only that agent's sessions,
-even when agents share a SQLite session store. Status counts each physical store
-once in its aggregate. The top-level health session summary represents the
-default agent, or the first configured agent when there is no default; it is not
-a fleet total.
+Session rows do not show whether a channel is connected. `openclaw sessions`,
+`sessions.list`, and the agent `sessions_list` tool read stored conversations, and
+a provider can reconnect before any new session row exists.
 
 ## Deep diagnostics
 
-- Creds on disk: `ls -l ~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (mtime should be recent).
-- Session store: `ls -l ~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. Count and recent recipients are surfaced via `status`.
-- Relink flow: `openclaw channels logout && openclaw channels login --verbose` when status codes 409-515 or `loggedOut` appear in logs. The QR login flow auto-restarts once for status 515 after pairing.
-- Diagnostics are enabled by default (`diagnostics.enabled: false` disables them). Memory events record RSS/heap byte counts and threshold/growth pressure. Liveness warnings record event-loop delay/utilization, CPU-core ratio, and active/waiting/queued session counts when the process is running but saturated. Oversized-payload events record what was rejected/truncated/chunked plus sizes and limits, never message text, attachment contents, webhook bodies, raw request/response bodies, tokens, cookies, or secret values.
-- The same heartbeat drives the bounded stability recorder: `openclaw gateway stability` (or the `diagnostics.stability` Gateway RPC). Fatal Gateway exits, shutdown timeouts, and restart startup failures persist the latest snapshot under `~/.openclaw/logs/stability/`. Inspect the newest bundle with `openclaw gateway stability --bundle latest`.
-- For bug reports, run `openclaw gateway diagnostics export` and attach the generated zip: a Markdown summary, the newest stability bundle, sanitized log metadata, sanitized Gateway status/health snapshots, and config shape. Chat text, webhook bodies, tool outputs, credentials, cookies, account/message identifiers, and secret values are omitted or redacted. See [Diagnostics Export](/gateway/diagnostics).
+- **Slow startup with many agents:** `openclaw health --json` reports `modelRuntime.degraded: true`. `pendingAgents` names the agents that are not ready yet. The other agents work. If an agent asks for a Gateway restart, restart it.
+- **Sample age:** `ts` is when the report was collected. `ts: 0` means the first one is not ready yet.
+- **WhatsApp creds on disk:** `ls -l ~/.openclaw/credentials/whatsapp/<accountId>/creds.json` (mtime should be recent).
+- **Session store:** `ls -l ~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
+- **Relink WhatsApp:** `openclaw channels logout --channel whatsapp && openclaw channels login --channel whatsapp --verbose` when status codes 409-515 or `loggedOut` appear in logs. For a named account, add `--account <id>` to both commands.
+- **Stability history:** `openclaw gateway stability` shows recent memory, CPU, and queue problems. After a crash, use `openclaw gateway stability --bundle latest`. See [Diagnostics export](/gateway/diagnostics#stability-recorder).
+- **Bug reports:** run `openclaw gateway diagnostics export` and attach the zip. See [Diagnostics Export](/gateway/diagnostics) for its contents and redaction.
 
 ## Health monitor config
 
-- `channels.<provider>.healthMonitor.enabled`: disable health-monitor restarts for a specific channel while leaving global monitoring enabled.
-- `channels.<provider>.accounts.<accountId>.healthMonitor.enabled`: multi-account override that wins over the channel-level setting.
-- These per-channel overrides apply to the channels that expose them today: Discord, Google Chat, iMessage, IRC, Microsoft Teams, Signal, Slack, Telegram, and WhatsApp.
-- A crashing channel is recovered by its own auto-restart backoff first (`auto-restart attempt N/10` in the logs). The health monitor stays out of the way until that ladder ends with `giving up after 10 restart attempts`, then takes over as the last restart owner.
+- `channels.<provider>.healthMonitor.enabled`: disables health-monitor restarts for one channel while global monitoring stays enabled.
+- `channels.<provider>.accounts.<accountId>.healthMonitor.enabled`: per-account override that wins over the channel setting.
+- Available for Discord, Google Chat, iMessage, IRC, Microsoft Teams, Signal, Slack, Telegram, and WhatsApp.
+- A crashing channel first uses its own auto-restart backoff (`auto-restart attempt N/10` in the logs). The health monitor takes over after `giving up after 10 restart attempts`.
 
 ## Inbound ingress health
 
-Channel connectivity and inbound admission are separate failure domains. A channel can hold a healthy transport connection — sending replies normally — while its durable ingress queue is unavailable, so not a single inbound message is admitted.
+A channel can sometimes send messages but not receive them. `openclaw channels status` then reports:
 
-- When a channel cannot open its durable ingress queue, its start fails and the gateway records the account as unable to receive. `openclaw channels status` reports `Channel cannot admit inbound events; its durable ingress queue is unavailable. Outbound may still work.`
-- Such an account is **unhealthy** regardless of transport state, and readiness reports it as failing. Previously it reported `health: healthy` and the health monitor never touched it.
-- Recovery stays automatic. The ingress verdict describes the account's last start attempt and is cleared by the next one, so the ordinary restart path is also how a transient queue-open failure recovers. Those restarts log as `health-monitor: restarting (reason: ingress-unavailable)` instead of the generic `stuck`.
-- If the restarts keep repeating, the cause is not transient. Check the logged ingress failure: a plugin denied the `openChannelIngressQueue` capability, for example, needs operator action rather than another restart.
-- Channels that never report ingress state are unaffected: absence means "no signal", never "broken". There is no traffic-staleness heuristic, so a genuinely quiet channel is never marked unhealthy for having received nothing.
+```text
+Channel cannot admit inbound events; its durable ingress queue is unavailable. Outbound may still work.
+```
 
-## HTTP probes
+The Gateway restarts the channel by itself and logs `health-monitor: restarting (reason: ingress-unavailable)`. If the restarts repeat, fix the queue error in the log, for example a plugin that is denied the `openChannelIngressQueue` capability. A quiet channel is not reported as unhealthy.
 
-The Gateway exposes three unauthenticated `GET`/`HEAD` probe pairs:
+<a id="http-probes" />
 
-| Endpoints               | Meaning                                                                                                       | Use                                                            |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `/health`, `/healthz`   | The HTTP server is live.                                                                                      | Process liveness and restart decisions.                        |
-| `/startup`, `/startupz` | Startup work is complete and the Gateway is not draining. Channel health is not consulted.                    | Orchestrator startup and traffic admission.                    |
-| `/ready`, `/readyz`     | Startup is complete, the Gateway is not draining, and configured channel accounts pass deep readiness checks. | Operator monitoring that should surface hard channel failures. |
+## HTTP checks
 
-`/startupz` returns `503` with `status: "starting"` while startup sidecars are pending, `503` with `status: "draining"` during drain, and `200` with `status: "started"` otherwise. Use it for Kubernetes, Fly, Render, and similar traffic admission. A broken Telegram or other channel account can make `/readyz` return `503` without taking a healthy Control UI out of service through `/startupz`.
+The Gateway exposes three unauthenticated `GET`/`HEAD` check pairs:
 
-Remote unauthenticated startup responses contain only `ok` and `status`. Local-direct and authenticated callers also receive `version`, `uptimeMs`, and `pendingReason` while startup is pending. Readiness details follow the same local-or-authenticated gate because they can name failing subsystems.
+| Endpoints               | Meaning                                                                            | Use                                               |
+| ----------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `/health`, `/healthz`   | The HTTP server is live.                                                           | Process liveness and restart decisions.           |
+| `/startup`, `/startupz` | Startup is complete and the Gateway is not shutting down. Does not check channels. | Startup-phase monitoring and update verification. |
+| `/ready`, `/readyz`     | The Gateway can accept new chats, and the configured channel accounts work.        | Sending traffic and alerting.                     |
+
+The checks use the Gateway port and stay at the server root even when `gateway.controlUi.basePath` is set. They need no login.
+
+The port is closed during startup, after shutdown, and briefly during a restart. Allow for this in your supervisor: one refused connection does not mean that the Gateway is stuck. Use `/readyz` to decide whether it can work; `/healthz` and `/startupz` do not prove it.
+
+If a reverse proxy serves an error page while the Gateway restarts, limit it to page requests. API and WebSocket requests must pass through.
+
+### Startup responses
+
+| `/startupz` | Body                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| `503`       | `status: "starting"`; `pendingReason: "agent-database-inspection"` while agent databases are being inspected |
+| `503`       | `status: "draining"`                                                                                         |
+| `200`       | `status: "started"`                                                                                          |
+
+To find out which process answered, send `GET /startupz` over loopback with the header `X-OpenClaw-Startup-Boot-Id: 1`, without credentials or an Origin header. The response includes `gatewayBootId`, the same ID as in the WebSocket `hello-ok`.
+
+### Readiness responses
+
+Details are shown only to local or authenticated callers. `coreReady` is the result without channel health.
+
+| Detail                                       | Meaning and action                                                                                                                     |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `failing: ["agent-database:<id>"]`           | The database of the default or system agent is not ready. `agentDatabases` gives the reason and the repair. Other agents keep running. |
+| `failing: ["child-runtime"]`                 | Node.js was upgraded or removed while the Gateway ran. See [Missing Node runtime](#missing-node-runtime).                              |
+| `failing: ["state-database"]`                | See [Shared-state integrity failure](#shared-state-integrity-failure).                                                                 |
+| `failing: ["plugin-reload"]`                 | See [Plugin replacement recovery](#plugin-replacement-recovery).                                                                       |
+| `failing: ["whatsapp"]` (or another channel) | An enabled account is disconnected, blocked, or cannot receive messages. Check `openclaw channels status --probe`.                     |
+| `degraded: ["discord"]` (or another channel) | The channel is reconnecting. Status stays `200` for two minutes, then readiness fails.                                                 |
+| `agentDeletions` (code `agent-deletion`)     | An agent is being deleted. This does not fail readiness.                                                                               |
+
+Accounts that are disabled or not set up do not fail readiness.
+
+While agents start, `sessions.list`, `sessions.resolve`, `sessions.describe`, and `models.list` can wait up to 20 seconds, then return `UNAVAILABLE` with `retryable: true` and `retryAfterMs: 250`.
+
+A proxy in `gateway.trustedProxies` can read the overall result. Details still need the client address and a login.
+
+### Missing Node runtime
+
+If you upgrade or remove Node.js while the Gateway runs, it may not be able to start new work. `openclaw health` reports `childRuntime.available: false`, and `/readyz` returns `503`.
+
+A Gateway that runs as a service restarts itself once if the new Node works. Otherwise the log says `report-only` with the reason. Repair the Node runtime of the service, then run `openclaw gateway restart`.
+
+### Shared-state integrity failure
+
+`failing: ["state-database"]` means that the shared database is damaged and the Gateway cannot work. `stateDatabase.reason` explains why. `/healthz` stays up, so monitor `/readyz` to detect this. Run `openclaw doctor`.
+
+### Plugin replacement recovery
+
+`/readyz` returns `503` while a plugin reloads. `pluginReload` names the `pluginIds`, the `phase` (`reloading`, `recovering`, or `failed`), and the `reason`. If the phase is `failed`, follow the reported repair. See [Config hot reload](/gateway/configuration/hot-reload#when-a-change-does-not-apply).
 
 ### CPU pressure and event-loop delay
 
-Detailed readiness can include the latest completed `eventLoop` diagnostic
-snapshot. The sampler owns observation windows; health reads do not reset a
-pending measurement. No snapshot is available until the first window completes. Its
-`cpuCoreRatio` measures user and system CPU time across the whole Gateway process,
-including worker and native threads, divided by elapsed wall time. The unit is
-core equivalents: `1` means one CPU core fully occupied over the interval, and
-parallel work can produce values above `1`. It is not a percentage of the host's
-total CPU capacity.
+Detailed readiness and the `health` RPC include an `eventLoop` sample. It does not change the readiness result by itself.
 
-The Control UI's **System busyness** overlay reads the same sampler through
-`status.eventLoop` on both Node and Bun. Its CPU percentage uses `100%` for one
-fully occupied core. CPU and delay show a dash until the first sample completes;
-a persistent dash means the telemetry is unavailable, not zero CPU usage.
+| Field                                | Meaning                                                               |
+| ------------------------------------ | --------------------------------------------------------------------- |
+| `cpuCoreRatio`                       | CPU use of the whole Gateway process, in cores. `1` is one full core. |
+| `cpuBreakdown.hostUtilization`       | How busy the host is, from `0` to `1`, including other processes.     |
+| `cpuBreakdown.mainThreadCoreRatio`   | CPU of the Gateway main thread.                                       |
+| `cpuBreakdown.workerCoreRatio`       | CPU of its workers. Not available on Bun.                             |
+| `cpuBreakdown.otherThreadsCoreRatio` | Estimate of the rest. Not available on Bun.                           |
 
-Event-loop delay and utilization describe the main thread separately. A `cpu`
-degradation reason reports process CPU pressure with delay co-evidence; it does
-not identify the thread consuming CPU or prove a main-thread hang. Inspect the
-delay measurements alongside CPU pressure. The `eventLoop` diagnostic does not
-change the readiness result by itself.
+A missing field means that the value is not available, not zero. The **Gateway CPU** box in the Control UI shows the same data. It excludes builds and tools that agents start.
+
+#### Main-thread stall logs
+
+The log line `main-thread stall` means that one operation blocked the Gateway for at least 250 ms. `task` names the operation when it is known, and `composition` lists the tasks that took the most time. A `main-thread stall profile` line can follow with stack samples.
+
+Occasional stalls are normal under load. If they repeat, run `openclaw gateway diagnostics export` and attach the file to a bug report. On Linux, the `kernel` field shows what the process waited for:
+
+| Evidence                                       | Points to                                |
+| ---------------------------------------------- | ---------------------------------------- |
+| `state=D` with `folio_wait` or `filemap_fault` | Slow disk reads, or memory paged to disk |
+| `compact_zone` or `try_to_compact_pages`       | Low or fragmented memory                 |
+| Writeback or fsync symbols                     | Slow disk writes                         |
+| `state=R`                                      | Running, or waiting for a free CPU       |
 
 ## Uptime monitoring
 
-External uptime monitoring services should use the dedicated `/health` endpoint, not `/v1/chat/completions`.
+Point external monitors at `GET /health`. It returns `200` with
+`{"ok":true,"status":"live"}` while the HTTP server is live, with no session or LLM call.
 
-- **DO use:** `GET /health` - instant response, no session created, no LLM call, returns `{"ok":true,"status":"live"}`
-- **DON'T use:** `/v1/chat/completions` for health checks - each request creates a full agent session with skill snapshot, context assembly, and LLM calls
-
-When no `x-openclaw-session-key` header or `user` field is provided, `/v1/chat/completions` generates a new random session for each request. Monitoring services that ping every 15 minutes create ~96 sessions/day, each consuming 4-22KB. Over time this causes session store bloat and can lead to context window overflow.
+Do not monitor `/v1/chat/completions`. Each request can create a session and call a model, which costs money.
 
 ### Monitoring service setup examples
 
-- **BetterStack:** Set health check URL to `https://<your-gateway-host>:<port>/health`
-- **UptimeRobot:** Add a new HTTP monitor with URL `https://<your-gateway-host>:<port>/health`
-- **Generic:** Any HTTP GET to `/health` returns 200 with `{"ok":true,"status":"live"}` while the gateway's HTTP server is live
+In BetterStack, UptimeRobot, or any HTTP monitor, set the URL to
+`https://<your-gateway-host>:<port>/health`.
 
 ## When something fails
 
-- `logged out` or status 409-515 -> relink with `openclaw channels logout` then `openclaw channels login`.
+- WhatsApp `logged out` or status 409-515 -> relink with `openclaw channels logout --channel whatsapp` then `openclaw channels login --channel whatsapp`. For a named account, add `--account <id>` to both commands.
 - Gateway unreachable -> start it: `openclaw gateway --port 18789` (use `--force` if the port is busy).
-- No inbound messages -> confirm linked phone is online and the sender is allowed (`channels.whatsapp.allowFrom`); for group chats, ensure allowlist + mention rules match (`channels.whatsapp.groups`, `agents.entries.*.groupChat.mentionPatterns`).
+- No inbound messages -> confirm the linked phone is online and the sender is allowed (`channels.whatsapp.allowFrom`); for group chats, check that allowlist + mention rules match (`channels.whatsapp.groups`, `agents.entries.*.groupChat.mentionPatterns`).
 
 ## Dedicated "health" command
 
-`openclaw health` asks the running gateway for its health snapshot (no direct channel
-sockets from the CLI). By default it returns a fresh cached gateway snapshot and the
-gateway refreshes that cache in the background; `--verbose` forces a live probe instead.
-Connections and cached health reads share a one-minute background refresh cadence, so
-repeated diagnostic connections do not each rebuild the health snapshot. Explicit live
-probes and refreshes for missing or stale health still run immediately.
-Snapshots describe loaded and configured channels. Stored credentials alone do not
-activate a channel or add it to Gateway health; use channel setup to enable it.
-The command reports linked creds/auth age when available, per-channel probe summaries,
-session-store summary, and probe duration. Live probes use bounded account concurrency
-and a Gateway-owned deadline, so one slow account returns a structured timeout while
-completed sibling results remain available. The command exits non-zero if the gateway is
-unreachable or the Gateway call itself times out.
+`openclaw health` returns a report that is at most about a minute old. It exits non-zero when the Gateway is unreachable or the call times out.
+
+- `--json`: machine-readable JSON output
+- `--timeout <ms>`: override the default 10s Gateway connection timeout
+- `--verbose`: force a live check and print gateway connection details
+- `--debug`: alias for `--verbose`
+
+The report includes `ok`, `ts`, `durationMs`, the status of each channel and agent, a session summary, and queue warnings.
+
+Clients also get a `health` event when health changes. Use `tick` to check that a connection is alive.
 
 ### Queue warnings
 
-A successful health RPC reports top-level `ok: true`. That value means the Gateway
-produced the snapshot; it does not mean every delivery queue is clear. Check
-`deliveryQueues.ingressPressure` for durable inbound lanes that may be blocking later
-events. The field is omitted when no pressured lanes are found.
+`ok: true` does not mean that all messages were delivered. Check these fields too:
 
-Ingress pressure uses conservative built-in diagnostic thresholds, not authoritative
-retry or claim policy for any plugin. A durable lane appears only when an active pending
-or claimed row has either reached at least eight attempts and has a recorded delivery
-error, or a claimed row has not refreshed its claim for 30 minutes. Ordinary retries
-1-7 are absent. Claim-recovery increments without a recorded error are also absent,
-while live claims stay absent because their claim timestamp is refreshed. Rows without
-a durable lane key are omitted because they cannot prove that later events are blocked;
-runtime persists a derived lane after a real derived-lane retry.
-
-Each result is grouped by channel account and reports pressured lane, pending, claimed,
-and blocked counts plus the oldest affected receive time. All active rows in a pressured
-lane contribute to those counts. The snapshot never includes lane IDs, event IDs,
-payloads, claim owners or tokens, recorded errors, or session and target identifiers.
-
-Options:
-
-- `--json`: machine-readable JSON output
-- `--timeout <ms>`: override the default 10s Gateway connection timeout; it does not widen the Gateway's internal live-probe deadline
-- `--verbose`: force a live probe and print gateway connection details
-- `--debug`: alias for `--verbose`
-
-The health snapshot includes: `ok` (boolean), `ts` (timestamp), `durationMs` (probe time), per-channel status, agent availability, session-store summary, and optional delivery-queue warnings.
+- `deliveryQueues.ingressPressure`: inbound messages that are stuck and may block later ones. It shows the channel account, the counts, and the age of the oldest message. It is missing when nothing is stuck.
+- `deliveryQueues.failed`: deliveries that failed, with the time of the oldest one. `retainedCount` of these are kept only as history. OpenClaw does not retry them, and a record does not prove that the message arrived.
 
 ## Related
 

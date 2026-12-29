@@ -1,17 +1,14 @@
-// QA Lab product proof for the Workboard-owned managed-worktree lifecycle.
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaLiveLaneGateway } from "../../../../extensions/qa-lab/runtime-api.js";
 import type { ManagedWorktreeRecord } from "../../../../src/agents/worktrees/types.js";
+import { withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
-
-const execFileAsync = promisify(execFile);
+import { git, initializeRepository } from "./managed-worktrees-product-proof-fixture.js";
 
 type WorkboardWorkspace = {
   kind: "worktree";
@@ -27,7 +24,6 @@ type WorkboardCard = {
   metadata?: { automation?: { workspace?: WorkboardWorkspace } };
 };
 type WorkboardCreateResult = { card: WorkboardCard };
-type WorkboardCompleteResult = { card: WorkboardCard };
 type WorkboardListResult = { cards: WorkboardCard[] };
 type WorkboardDispatchResult = {
   started: Array<{ cardId: string; runId: string; sessionKey: string; title: string }>;
@@ -49,35 +45,26 @@ afterEach(async () => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  return stdout.trimEnd();
-}
-
-async function initializeRepository(root: string): Promise<string> {
-  const repo = path.join(root, "source");
+async function initializeRepositoryWithOrigin(root: string): Promise<string> {
   const remote = path.join(root, "origin.git");
-  await fs.mkdir(repo, { recursive: true });
-  await git(repo, "init", "-b", "main");
-  await git(repo, "config", "user.name", "OpenClaw Test");
-  await git(repo, "config", "user.email", "openclaw-test@example.invalid");
-  await fs.writeFile(path.join(repo, "README.md"), "base\n");
-  await git(repo, "add", "README.md");
-  await git(repo, "commit", "-m", "initialize Workboard worktree fixture");
+  const { repo } = await initializeRepository(root, undefined, {
+    stagePath: "README.md",
+    commitMessage: "initialize Workboard worktree fixture",
+  });
   await git(root, "init", "--bare", remote);
   await git(repo, "remote", "add", "origin", remote);
   await git(repo, "push", "-u", "origin", "main");
   await git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
-  return await fs.realpath(repo);
+  return repo;
 }
 
-async function startHarness() {
+async function startHarness(provider: "mock-openai" | "aimock" = "mock-openai") {
   gatewayOwner = createQaLiveLaneGateway();
   harness = await gatewayOwner.start({
     repoRoot: process.cwd(),
-    providerMode: "mock-openai",
-    primaryModel: "mock-openai/gpt-5.6-luna",
-    alternateModel: "mock-openai/gpt-5.6-luna",
+    providerMode: provider,
+    primaryModel: `${provider}/gpt-5.6-luna`,
+    alternateModel: `${provider}/gpt-5.6-luna`,
     transport: {
       requiredPluginIds: [],
       createGatewayConfig: () => ({}),
@@ -125,6 +112,45 @@ async function createCard(params: {
   return created.card;
 }
 
+async function scriptWorkerCompletion(cardId: string, dirtyFile?: string) {
+  const baseUrl = harness?.mock?.baseUrl;
+  if (!baseUrl) {
+    throw new Error("QA provider is not running");
+  }
+  const url = `${baseUrl}/__aimock/fixtures`;
+  expect((await fetch(url, { method: "DELETE" })).ok).toBe(true);
+  const calls = [
+    ...(dirtyFile
+      ? [{ name: "write", args: { path: dirtyFile, content: "retain this worktree\n" } }]
+      : []),
+    { name: "workboard_complete", args: { id: cardId, summary: "Worktree lifecycle completed." } },
+  ];
+  const toolCallId = (index: number) => `call_worktree_${index}`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      fixtures: [
+        ...calls.map(({ name, args }, index) => ({
+          match: index ? { toolCallId: toolCallId(index - 1) } : { hasToolResult: false },
+          response: {
+            toolCalls: [{ id: toolCallId(index), name, arguments: JSON.stringify(args) }],
+          },
+        })),
+        { match: { toolCallId: toolCallId(calls.length - 1) }, response: { content: "Done." } },
+      ],
+    }),
+  });
+  expect(response.ok).toBe(true);
+}
+
+async function expectCompletedCard(boardId: string, id: string) {
+  const result = (await harness?.gateway.call("workboard.cards.list", { boardId })) as
+    | WorkboardListResult
+    | undefined;
+  expect(result?.cards.find((card) => card.id === id)?.status).toBe("done");
+}
+
 async function listWorktrees(): Promise<WorktreeListResult> {
   if (!harness) {
     throw new Error("QA gateway harness is not running");
@@ -135,11 +161,11 @@ async function listWorktrees(): Promise<WorktreeListResult> {
 async function waitForMaterializedWorktree(params: {
   name: string;
   stateDir: string;
-  timeoutMs?: number;
+  dispatch: PromiseLike<unknown>;
+  signal: AbortSignal;
 }): Promise<string> {
   const worktreesRoot = path.join(params.stateDir, "worktrees");
-  const deadline = Date.now() + (params.timeoutMs ?? 15_000);
-  while (Date.now() < deadline) {
+  const inspect = async () => {
     const fingerprints = await fs.readdir(worktreesRoot, { withFileTypes: true }).catch(() => []);
     for (const fingerprint of fingerprints) {
       if (!fingerprint.isDirectory()) {
@@ -148,13 +174,34 @@ async function waitForMaterializedWorktree(params: {
       const candidate = path.join(worktreesRoot, fingerprint.name, params.name);
       try {
         return await fs.realpath(candidate);
-      } catch {
-        // The dispatcher has not materialized this checkout yet.
+      } catch {}
+    }
+    return undefined;
+  };
+  const dispatched = Promise.resolve(params.dispatch).then(() => true);
+  void dispatched.catch(() => {});
+  const message = `timed out waiting for managed worktree ${params.name}`;
+  try {
+    for (;;) {
+      params.signal.throwIfAborted();
+      const materialized = await inspect();
+      if (materialized) {
+        return materialized;
+      }
+      if (await Promise.race([sleep(20, false, { signal: params.signal }), dispatched])) {
+        const finalPath = await inspect();
+        if (finalPath) {
+          return finalPath;
+        }
+        throw new Error(message);
       }
     }
-    await sleep(20);
+  } catch (error) {
+    if (params.signal.aborted) {
+      throw new Error(message, { cause: error });
+    }
+    throw error;
   }
-  throw new Error(`timed out waiting for managed worktree ${params.name}`);
 }
 
 async function dispatchCardAndWaitForWorktree(params: {
@@ -162,6 +209,7 @@ async function dispatchCardAndWaitForWorktree(params: {
   cardId: string;
   name: string;
   stateDir: string;
+  signal: AbortSignal;
 }): Promise<{ materializedPath: string; started: WorkboardDispatchResult["started"][number] }> {
   if (!harness) {
     throw new Error("QA gateway harness is not running");
@@ -169,19 +217,28 @@ async function dispatchCardAndWaitForWorktree(params: {
   const dispatchPromise = harness.gateway.call("workboard.cards.dispatch", {
     boardId: params.boardId,
   });
+  const observation = new AbortController();
   const materializedPromise = waitForMaterializedWorktree({
     name: params.name,
     stateDir: params.stateDir,
+    dispatch: dispatchPromise,
+    signal: AbortSignal.any([params.signal, observation.signal]),
   });
-  const dispatch = (await dispatchPromise) as WorkboardDispatchResult;
-  expect(dispatch.startFailures).toEqual([]);
-  expect(dispatch.started).toEqual([
-    expect.objectContaining({ cardId: params.cardId, runId: expect.any(String) }),
-  ]);
-  return {
-    materializedPath: await materializedPromise,
-    started: dispatch.started[0]!,
-  };
+  void materializedPromise.catch(() => {});
+  try {
+    const dispatch = (await withinTest(dispatchPromise, params.signal)) as WorkboardDispatchResult;
+    expect(dispatch.startFailures).toEqual([]);
+    expect(dispatch.started).toEqual([
+      expect.objectContaining({ cardId: params.cardId, runId: expect.any(String) }),
+    ]);
+    return {
+      materializedPath: await withinTest(materializedPromise, params.signal),
+      started: dispatch.started[0]!,
+    };
+  } finally {
+    observation.abort();
+    await materializedPromise.catch(() => {});
+  }
 }
 
 async function waitForWorktreeState(params: {
@@ -198,7 +255,9 @@ async function waitForWorktreeState(params: {
     }
     await sleep(50);
   }
-  throw new Error(`timed out waiting for managed worktree state ${params.id}`);
+  throw new Error(
+    `timed out waiting for managed worktree state ${params.id}; last=${JSON.stringify({ present: Boolean(record), removedAt: record?.removedAt, snapshotRef: record?.snapshotRef, runEndCleanup: record?.runEndCleanup })}`,
+  );
 }
 
 describe("managed worktrees Workboard-owner product proof", () => {
@@ -265,6 +324,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
         }
         await sleep(50);
       }
+      expect(lifecycleStatus).toBe("running");
       expect(entries, `card=${String(lifecycleStatus)}\n${activeHarness.gateway.logs()}`).toEqual([
         expect.objectContaining({ jobId: addResult.id, status: "ok" }),
       ]);
@@ -274,21 +334,24 @@ describe("managed worktrees Workboard-owner product proof", () => {
   it(
     "removes clean card worktrees and records dirty run-end retention",
     { timeout: 240_000 },
-    async () => {
+    async ({ signal }) => {
       const canonicalTmp = await fs.realpath(os.tmpdir());
       const fixtureRoot = tempDirs.make("openclaw-managed-worktree-workboard-", canonicalTmp);
-      const repo = await initializeRepository(fixtureRoot);
-      const activeHarness = await startHarness();
+      const repo = await initializeRepositoryWithOrigin(fixtureRoot);
+      const activeHarness = await startHarness("aimock");
       const stateDir = path.join(await fs.realpath(activeHarness.gateway.tempRoot), "state");
       const boardId = "qa-worktree-clean";
-      const card = await createCard({ boardId, repo, title: "Clean worktree lifecycle" });
+      const title = "Clean worktree lifecycle";
+      const card = await createCard({ boardId, repo, title });
       const name = managedWorktreeName(card.id);
+      await scriptWorkerCompletion(card.id);
 
       const { materializedPath, started } = await dispatchCardAndWaitForWorktree({
         boardId,
         cardId: card.id,
         name,
         stateDir,
+        signal,
       });
 
       const cards = (await activeHarness.gateway.call("workboard.cards.list", {
@@ -324,6 +387,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
       )) as GatewayRunResult;
       expect(terminal.status).toBe("ok");
 
+      await expectCompletedCard(boardId, card.id);
       const removed = await waitForWorktreeState({
         id: activeRecord?.id ?? "",
         predicate: (record) =>
@@ -332,7 +396,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
       });
       expect(removed).toMatchObject({
         id: activeRecord?.id,
-        snapshotRef: `refs/openclaw/snapshots/${activeRecord?.id}`,
+        snapshotRef: `refs/openclaw/snapshots/clean-v1/${activeRecord?.id}`,
         removedAt: expect.any(Number),
         runEndCleanup: {
           outcome: "removed-lossless",
@@ -341,30 +405,20 @@ describe("managed worktrees Workboard-owner product proof", () => {
       });
       await expect(fs.access(materializedPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-      // The mock provider reaches terminal without calling the Workboard worker protocol.
-      // Close the first card at the operator boundary so its agent-global owner slot is free.
-      const completed = (await activeHarness.gateway.call("workboard.cards.complete", {
-        id: card.id,
-        summary: "Clean worktree lifecycle completed.",
-      })) as WorkboardCompleteResult;
-      expect(completed.card).toMatchObject({ id: card.id, status: "done" });
-
       const dirtyBoardId = "qa-worktree-dirty";
-      const dirtyCard = await createCard({
-        boardId: dirtyBoardId,
-        repo,
-        title: "Dirty worktree retention",
-      });
+      const dirtyTitle = "Dirty worktree retention";
+      const dirtyCard = await createCard({ boardId: dirtyBoardId, repo, title: dirtyTitle });
       const dirtyName = managedWorktreeName(dirtyCard.id);
+      const dirtyFile = "untracked-note.txt";
+      await scriptWorkerCompletion(dirtyCard.id, dirtyFile);
       const { materializedPath: dirtyPath, started: dirtyStarted } =
         await dispatchCardAndWaitForWorktree({
           boardId: dirtyBoardId,
           cardId: dirtyCard.id,
           name: dirtyName,
           stateDir,
+          signal,
         });
-      const dirtyFile = path.join(dirtyPath, "untracked-note.txt");
-      await fs.writeFile(dirtyFile, "retain this worktree\n");
       const dirtyRecord = (await listWorktrees()).worktrees.find(
         (record) => record.ownerKind === "workboard" && record.ownerId === dirtyCard.id,
       );
@@ -382,6 +436,7 @@ describe("managed worktrees Workboard-owner product proof", () => {
       )) as GatewayRunResult;
       expect(dirtyTerminal.status).toBe("ok");
 
+      await expectCompletedCard(dirtyBoardId, dirtyCard.id);
       const retained = await waitForWorktreeState({
         id: dirtyRecord?.id ?? "",
         predicate: (record) => record?.runEndCleanup?.outcome === "retained-dirty",
@@ -395,7 +450,9 @@ describe("managed worktrees Workboard-owner product proof", () => {
         },
       });
       expect(retained?.removedAt).toBeUndefined();
-      await expect(fs.readFile(dirtyFile, "utf8")).resolves.toBe("retain this worktree\n");
+      await expect(fs.readFile(path.join(dirtyPath, dirtyFile), "utf8")).resolves.toBe(
+        "retain this worktree\n",
+      );
     },
   );
 });

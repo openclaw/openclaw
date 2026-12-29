@@ -1,155 +1,143 @@
 ---
-summary: "How OpenClaw rotates auth profiles and falls back across models"
+summary: "What OpenClaw does when a model or account fails, and how to set fallback models"
 read_when:
-  - Diagnosing auth-profile rotation, cooldowns, or model fallback behavior
-  - Updating failover rules for auth profiles or models
-  - Understanding how session model overrides interact with fallback retries
+  - You want to set fallback models or a backup account
+  - A model or account is in cooldown, disabled, or skipped
+  - You want to know which model answered and why
 title: "Model failover"
 sidebarTitle: "Model failover"
 ---
 
-OpenClaw handles failures in two stages:
+OpenClaw handles model failures in this order:
 
-1. **Auth-profile rotation** within the current provider.
-2. **Model fallback** to the next model in `agents.defaults.model.fallbacks`.
+1. **Tries the same model again** for temporary rate limits and provider failures. Completed work is kept, and you can cancel.
+2. **Tries another account** (auth profile) of the same provider.
+3. **Falls back** to the next model in `agents.defaults.model.fallbacks`.
 
-Before rotating profiles or changing models, the runner attempts bounded
-same-model recovery for temporary rate limits and provider failures. It continues
-the existing transcript, preserving partial output and completed work. The agent
-is instructed to inspect interrupted actions before deciding whether to repeat
-them. A retry status shows the wait and attempt count. Cancellation remains
-available. No additional configuration is required.
+To set a fallback chain:
 
-Thinking-level recovery applies only when the provider identifies a reasoning or
-thinking parameter. Model/account restrictions and unrelated unsupported options
-keep their original failure classification and follow the configured fallback
-policy. OpenClaw does not retry them with thinking disabled.
+```json5
+{
+  agents: {
+    defaults: {
+      model: {
+        primary: "openai/gpt-6-astra",
+        fallbacks: ["anthropic/claude-sonnet-4-6"],
+      },
+    },
+  },
+}
+```
 
-## Runtime flow
+`/status` shows the selected model and, when different, the model that answered. Fallback never changes the selected model.
 
-<Steps>
-  <Step title="Resolve session state">
-    Resolve the active session model and auth-profile preference.
-  </Step>
-  <Step title="Build candidate chain">
-    Build the model candidate chain from the current model selection and the fallback policy for that selection source. Configured defaults, cron job primaries, and auto-selected fallback models can use configured fallbacks. Explicit user session selections are strict.
-  </Step>
-  <Step title="Try the current provider">
-    Try the current provider with auth-profile rotation/cooldown rules. Runs apply bounded recovery to eligible transient failures before rotating profiles or advancing model fallback.
-  </Step>
-  <Step title="Advance on failover-worthy errors">
-    If that provider is exhausted with a failover-worthy error, move to the next model candidate.
-  </Step>
-  <Step title="Use fallback for the current turn">
-    Run the winning fallback candidate without changing the session's selected provider/model.
-  </Step>
-  <Step title="Report failure if exhausted">
-    If every candidate fails, surface the terminal failure. Thrown exhaustion summaries include structured per-attempt details and the soonest cooldown expiry when one is known.
-  </Step>
-</Steps>
+Some failures skip steps:
 
-Fallback execution is turn-local. The reply runner persists only fallback notice state so `/status` and transition notices can distinguish the selected model from the model that answered. It does not persist the fallback as the next turn's model selection.
+| Failure                                                 | What happens                                                                                                                                                                     |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unknown, missing, or retired model                      | Goes straight to the fallback. Without one, shows the error.                                                                                                                     |
+| Model server without enough memory                      | Uses a fallback, or asks you to choose a smaller model or free memory.                                                                                                           |
+| Output-token limit                                      | Continues once, then shows the unfinished result. For Responses, the limit includes reasoning; set it with `maxTokens`. Raw model runs and `promptMode: "none"` do not continue. |
+| Local worker, transcript, session, or MCP cleanup error | No fallback, because another provider cannot fix it. Check for completed work before trying again.                                                                               |
 
-When configured fallback stops because the agent run reaches a final timeout or
-the idle-timeout cost-runaway breaker returns a terminal error, the
-`model-fallback/decision` logger records `model_fallback_chain_stopped` with
-reason `agent_run_terminal_timeout` or `idle_timeout_circuit_breaker`. These are
-terminal stops, not provider failures or requests to try another model. The
-existing run deadline and cost limits still apply.
+Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
+
+After tools finish, if a usage limit blocks the next step before any output and a fallback remains, OpenClaw can try one more eligible account on the same model first.
+
+Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running.
+
+## Automatic cyber-policy escalation
+
+When OpenAI refuses a request under its cyber policy and no fallback answers ([safety refusal failover](#safety-refusal-failover)), OpenClaw can retry once on the same model and account with `access_programs: { cyber: "daybreak_blue" }`. This **Access configuration retry** is not model failover, so an exact model pin stays in force.
+
+It runs only when all of these are true:
+
+- `cyberFailover.mode` is `"auto"`, the default.
+- The turn had no side effects.
+- The account offers Blue for this model, runtime, and route.
+- The turn is not already using Blue or Red.
+
+The retry applies to one turn and saves no setting. If it fails, you see the original refusal. If the account is not authorized, OpenClaw waits `cooloffMs` before it tries Blue again for that session, model, and account. Native Codex uses its [own retry](/plugins/codex-harness/runtime-behavior#automatic-daybreak-escalation).
+
+To turn it off:
+
+```json5
+{
+  agents: {
+    defaults: {
+      embeddedAgent: {
+        cyberFailover: {
+          mode: "off", // "auto" is the default
+          cooloffMs: 600000,
+        },
+      },
+    },
+  },
+}
+```
+
+`"off"` also turns off [safety refusal failover](#safety-refusal-failover). `openclaw doctor --fix` removes the retired `cyberFailover.model` setting. For [deprecated Blue and Red aliases](/providers/openai/models#daybreak-alias-retirement), choose a specific model and Access program available to your account.
 
 ## Selection source policy
 
-The selection source controls whether the fallback chain is allowed:
+How a model was selected decides whether fallbacks apply:
 
-- **Configured default**: `agents.defaults.model.primary` uses `agents.defaults.model.fallbacks`.
-- **Agent primary**: `agents.entries.*.model` is strict unless that agent's model object includes its own `fallbacks`. Use `fallbacks: []` to make the strict behavior explicit, or a non-empty list to opt that agent into model fallback.
-- **Runtime fallback**: the fallback candidate applies only to the current turn. The next turn starts from the selected primary again. OpenClaw still recognizes `modelOverrideSource: "auto"` entries stored by v2026.4.26 through v2026.6.0. It probes their configured origin every 5 minutes, and clears them once the origin recovers. Automatic clearing shipped in v2026.6.1. `/new`, `/reset`, and `sessions.reset` also clear those entries.
-- **User session override**: selecting a specific model with `/model`, the model picker, `session_status(model=...)`, or `sessions.patch` writes `modelOverrideSource: "user"`. This is an exact session selection. If the selected provider/model fails before producing a reply, OpenClaw reports the failure instead of answering from an unrelated configured fallback.
-- **Explicit configured default**: choosing **Default** through the same surfaces writes `modelOverrideSource: "default"` without storing a provider/model override. This prevents a child session from inheriting a parent model pin while preserving the configured default's normal fallback policy.
-- **Legacy session override**: session entries written before v2026.4.26 may have `modelOverride` without `modelOverrideSource`. OpenClaw treats those as user overrides so an explicit old selection is not silently converted into fallback behavior.
-- **Cron payload model**: a cron job `payload.model` / `--model` is a job primary, not a user session override. It uses configured fallbacks unless the job provides `payload.fallbacks`. `payload.fallbacks: []` makes the cron run strict.
+| Selection                                                                                     | Fallbacks                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Default: `agents.defaults.model.primary`                                                      | `agents.defaults.model.fallbacks`.                                                                                                                                                                                                                       |
+| Agent primary: `agents.entries.*.model`                                                       | None, unless that agent's model object has its own `fallbacks`.                                                                                                                                                                                          |
+| Agent fallbacks only: `model: { fallbacks: [...] }`                                           | That list, with the shared primary. `[]` disables fallbacks.                                                                                                                                                                                             |
+| ACP agent primary (`runtime.type: "acp"`)                                                     | The primary selects the external harness model. Native calls use `agents.defaults.model`, unless the agent sets `model.fallbacks`. Commands such as `/btw` run only their selected model.                                                                |
+| API model chosen in chat: `/model`, the picker, `session_status(model=...)`, `sessions.patch` | The agent's configured fallbacks, which can route to another provider with different costs. The agent's primary is a backup only if it is in the list.                                                                                                   |
+| CLI chosen in chat, such as Claude CLI or Gemini CLI                                          | None. Stays on that CLI.                                                                                                                                                                                                                                 |
+| One-off CLI model override, or a model-selection lock                                         | None.                                                                                                                                                                                                                                                    |
+| Cron `payload.model` / `--model`                                                              | Configured fallbacks, unless the job sets `payload.fallbacks`. `payload.fallbacks: []` disables them.                                                                                                                                                    |
+| Model chosen when launching a hidden native subagent                                          | The first list set, in this order: child, default child, agent, then default model chain. An explicit list, including `[]`, is final. A choice saved by an older version has no fallbacks on system-started turns unless it matches the agent's primary. |
 
-An agent can override only its fallback chain with `model: { fallbacks: [...] }`
-and keep inheriting the shared primary. Setting `fallbacks: []` explicitly disables
-fallbacks without pinning that primary. In **Settings → Agents → Overview**, editing
-fallback chips preserves primary inheritance. Removing every chip saves an empty
-chain instead of restoring the shared fallbacks.
+Choosing **Default** clears the session's own choice, and child sessions do not inherit the parent's model. Over the API, call `sessions.patch` with `model: null`.
+
+If a wildcard policy excludes the primary and there are no fallbacks, the run fails instead of picking another model. In **Settings → Agents → Overview**, removing every fallback saves an empty list, which turns fallback off.
 
 ## Auth storage (keys + OAuth)
 
-OpenClaw uses **auth profiles** for both API keys and OAuth tokens.
+Each saved API key or sign-in is an **auth profile**. Several accounts for one provider can exist together. Their IDs look like `openai:user@example.com`, or `provider:default` without an email.
 
-- Secrets and runtime auth-routing state live in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
-- Config `auth.profiles` / `auth.order` are **metadata + routing only** (no secrets).
-- Legacy `credentials/oauth.json`, `auth-profiles.json`, `auth-state.json`, and
-  per-agent `auth.json` files are imported only by `openclaw doctor --fix`.
-  Runtime fails closed for the affected agent until credential-bearing legacy
-  files are migrated. It never silently imports or falls back to them.
+- Secrets are in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`.
+- `auth.profiles` and `auth.order` in config hold names and order only, not secrets.
+- `openclaw doctor --fix` imports older `auth-profiles.json`, `auth-state.json`, and per-agent `auth.json` files. An agent cannot run until its older credential files are imported.
 
-More detail: [OAuth](/concepts/oauth)
+| Credential type   | Fields                                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `type: "api_key"` | `{ provider, key }`                                                                                      |
+| `type: "oauth"`   | `{ provider, access, refresh, expires, email? }`, plus `projectId` or `enterpriseUrl` for some providers |
+| `type: "token"`   | A fixed token, which can expire. OpenClaw does not refresh it.                                           |
 
-Credential types:
-
-- `type: "api_key"` → `{ provider, key }`
-- `type: "oauth"` → `{ provider, access, refresh, expires, email? }` (+ `projectId`/`enterpriseUrl` for some providers)
-- `type: "token"` → static bearer-style token, optionally expiring. OpenClaw does not refresh it (used for `aws-sdk` and other credential-chain auth modes)
-
-## Profile IDs
-
-OAuth logins create distinct profiles so multiple accounts can coexist.
-
-- Default: `provider:default` when no email is available.
-- OAuth with email: `provider:<email>` (for example `openai:user@example.com`).
-
-Profiles live in the per-agent `openclaw-agent.sqlite` auth profile store.
+See [OAuth](/concepts/oauth).
 
 ## Rotation order
 
-When a provider has multiple profiles, OpenClaw chooses an order like this:
+OpenClaw uses the first source that applies:
 
-<Steps>
-  <Step title="Stored order override">
-    The per-agent order set with `openclaw models auth order set --provider <id> <profileIds...>`.
-  </Step>
-  <Step title="Explicit config">
-    `auth.order[provider]` (if set).
-  </Step>
-  <Step title="Configured profiles">
-    `auth.profiles` filtered by provider.
-  </Step>
-  <Step title="Stored profiles">
-    Per-agent SQLite auth profile entries for the provider.
-  </Step>
-</Steps>
+1. The per-agent order from `openclaw models auth order set --provider <id> <profileIds...>`.
+2. `auth.order[provider]` in config.
+3. `auth.profiles` for the provider.
+4. Stored profiles for the provider.
 
-If no explicit order is configured, OpenClaw uses a round-robin order:
+Without an explicit order, OpenClaw prefers OAuth, then static tokens, then API keys. Within a type, the least recently used account goes first. Accounts in cooldown go last.
 
-- **Primary key:** profile type (**OAuth, then static token, then API key**).
-- **Secondary key for OAuth:** profiles with a currently usable access token before
-  profiles whose access token is expired. Expired OAuth profiles stay eligible so
-  the runtime can refresh them when no usable peer is available.
-- **Next key:** `usageStats.lastUsed` (oldest first, within each type/state tier).
-- **Cooldown/disabled profiles** are moved to the end, ordered by soonest expiry.
+Signing in or saving an API key does not change an order you set, so add each new profile yourself. `openclaw models status --probe` reports one you left out as `excluded_by_auth_order`.
+
+With several Codex subscriptions, **Settings → Models → Provider access → OpenAI** shows what is left on each account. Drag a segment, or use the arrow keys, to change the agent's order.
 
 ### Session stickiness (cache-friendly)
 
-OpenClaw **pins the automatically chosen auth profile per session** to keep provider caches warm. It does **not** rotate on every request. An automatic pin may rotate or clear when:
+A session keeps the same account while it works, because switching loses the provider's prompt cache.
 
-- the session is reset (`/new` / `/reset`)
-- a compaction completes (compaction count increments)
-- the profile is in cooldown/disabled
-
-Manual selection via `/model …@<profileId> -s` sets a **user override**. A valid user pin survives `/new`, `/reset`, session rollover, compaction, and cooldown windows. It remains the first preference when eligible. While that exact profile is in cooldown or disabled, OpenClaw tries the next eligible same-provider profile without replacing the stored pin. OpenClaw clears the pin when the profile disappears, no longer matches the selected provider, or the user selects another explicit profile. `/model default -s` clears the model override while retaining a compatible auth pin and clearing an incompatible one.
-
-<Note>
-Auto-pinned and user-pinned auth profiles are both retry preferences. OpenClaw tries the selected profile first while it is eligible. It may then rotate to another same-provider profile on auth failures, rate limits, billing limits, or timeouts. A user pin stays persisted during that temporary rotation. New runs prefer it again after its cooldown expires, without changing the selected model or runtime. This auth rotation does not loosen model selection: an explicit user provider/model selection remains strict and reports failure after its same-provider auth profiles are exhausted.
-</Note>
+To choose an account yourself, use `/model …@<profileId> -s`. Your choice survives `/new`, `/reset`, and cooldowns. While it is unavailable, OpenClaw uses another account of the same provider, then a fallback, and returns to your choice later. Removing the credential or changing provider clears it. `/model default -s` clears the model choice and keeps a compatible account.
 
 ### OpenAI Codex subscription plus API-key backup
 
-For OpenAI agent models, auth and runtime are separate. `openai/gpt-*` stays on the Codex harness while auth can rotate between a Codex subscription profile and an OpenAI API-key backup.
-
-Use `auth.order.openai` for the user-facing order:
+To use a Codex subscription first and an OpenAI API key as backup, list both in `auth.order.openai`:
 
 ```json5
 {
@@ -161,253 +149,210 @@ Use `auth.order.openai` for the user-facing order:
 }
 ```
 
-Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it.
+When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
+[Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. Configure a fallback model to allow account rotation after tools finish. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
 
 ## Cooldowns
 
-When a profile fails due to auth or rate-limit errors, OpenClaw marks it in cooldown and moves to the next profile. A timeout that looks like rate limiting counts as such a failure.
+A failed profile is put in cooldown, and OpenClaw tries the next one.
 
-CLI-backed runtimes settle profile health only after their resume, fork, and fresh-session recovery attempts finish. A terminal credential failure cools down the exact selected profile before model fallback. A successful run clears stale failure state. Transcript, format, context, pre-provider timeout, and ambient CLI failures without a selected profile do not change shared profile health.
+| Failure                             | Cooldown                                                                                 |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| Rate limit                          | The time the provider gives. Without one, the profile stays available for the next turn. |
+| Usage window, such as a Codex limit | Until the provider's reset.                                                              |
+| Billing or permanent auth failure   | [Disabled for ten minutes](#billing-disables).                                           |
+| Other failures                      | 30 seconds, then 1 minute, then 5 minutes at most.                                       |
 
-<AccordionGroup>
-  <Accordion title="What lands in the rate-limit / timeout bucket">
-    That rate-limit bucket is broader than plain `429`: it also includes provider messages such as `Too many concurrent requests`, `ThrottlingException`, `concurrency limit reached`, `workers_ai ... quota limit exceeded`, `throttled`, `resource exhausted`, and periodic usage-window limits such as `weekly limit reached` or `monthly limit exhausted`.
+- A rate limit usually blocks only the affected model. Other models on the profile still work. Billing blocks cover the whole profile.
+- With an explicit `auth.order`, OpenClaw returns to an earlier profile as soon as it is usable.
+- Cooldowns survive a Gateway restart.
+- ClawRouter, OpenRouter, and Kilo Gateway do their own routing, so OpenClaw does not put them in cooldown for rate limits or overload.
 
-    Format/invalid-request errors are usually terminal because retrying the same payload would fail the same way, so OpenClaw surfaces them instead of rotating auth profiles. Known retry-repair paths can opt in explicitly: for example Cloud Code Assist tool call ID validation failures are sanitized and retried once through the `allowFormatRetry` policy.
+When every account of a provider is in cooldown, OpenClaw checks the primary model now and then, at most once every 30 seconds. After a temporary failure, it can also try other models of that provider.
 
-    OpenAI-compatible **provider-completed** stop/finish reasons such as `Unhandled stop reason: error`, `stop reason: error`, `reason: error`, and `Provider finish_reason: error` are classified as **`server_error`** (HTTP-like status 500), not timeout. They remain failover-worthy for model or auth-profile rotation, but diagnostics keep the provider finish-reason text instead of rewriting the user copy to "LLM request timed out." Transport-shaped finish reasons such as `Provider finish_reason: abort`, `network_error`, and `malformed_response` stay in the timeout/failover bucket (status 408).
+Retry waits inside the Anthropic and OpenAI SDKs are capped at 60 seconds so failover can run. Change or disable the cap with `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS`. See [Retry behavior](/concepts/retry).
 
-    Generic server text can also land in that timeout bucket when the source matches a known transient pattern. For example, the bare model runtime stream-wrapper message `An unknown error occurred` is treated as failover-worthy for every provider. The shared model runtime emits it when provider streams end with `stopReason: "aborted"` or `stopReason: "error"` without specific details. JSON `api_error` payloads with transient server text such as `internal server error`, `unknown error, 520`, `upstream error`, or `backend error` are also treated as failover-worthy timeouts.
+How errors are classified:
 
-    OpenRouter-specific generic upstream text such as bare `Provider returned error` is treated as timeout only when the provider context is actually OpenRouter. Generic internal fallback text such as `LLM request failed with an unknown error.` stays conservative and does not trigger failover by itself.
+| Reason         | Examples                                                                                                                                                                                                                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rate_limit`   | `429`, `Too many concurrent requests`, `ThrottlingException`, `concurrency limit reached`, `workers_ai ... quota limit exceeded`, `throttled`, `resource exhausted`, `weekly limit reached`, `monthly limit exhausted`, `You've hit your session limit · resets 3pm`                                     |
+| `overloaded`   | `529`, `ModelNotReadyException`                                                                                                                                                                                                                                                                          |
+| `server_error` | Other `5xx` such as `502` and `503`; `Unhandled stop reason: error`, `stop reason: error`, `reason: error`, `Provider finish_reason: error`                                                                                                                                                              |
+| `timeout`      | `408`, `499`, `504`, `522`, `524`; `Provider finish_reason: abort`, `network_error`, `malformed_response`; `An unknown error occurred`; `api_error` payloads such as `internal server error`, `unknown error, 520`, `upstream error`, or `backend error`; for OpenRouter only, `Provider returned error` |
 
-  </Accordion>
-  <Accordion title="SDK retry-after caps">
-    Some provider SDKs may otherwise sleep for a long `Retry-After` window before returning control to OpenClaw. For Stainless-based SDKs such as Anthropic and OpenAI, OpenClaw caps SDK-internal `retry-after-ms` and `retry-after` waits at 60 seconds by default. It surfaces longer retryable responses immediately, so this failover path can run. Tune or disable the cap with `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS`. See [Retry behavior](/concepts/retry).
-  </Accordion>
-  <Accordion title="Model-scoped cooldowns">
-    Rate-limit cooldowns can also be model-scoped:
+Invalid-request errors are usually shown to you and do not change accounts.
 
-    - OpenClaw records `cooldownModel` for rate-limit failures when the failing model id is known.
-    - A sibling model on the same provider can still be tried when the cooldown is scoped to a different model.
-    - Billing/disabled windows still block the whole profile across models.
+<a id="rate-limit-fallback-stickiness" />
 
-  </Accordion>
-</AccordionGroup>
+### Session fallback stickiness
 
-Regular (non-billing, non-auth-permanent) cooldowns scale with the profile's recent error count:
+Switching models loses the provider's prompt cache, so a session can stay on a fallback that worked:
 
-- 1st failure: 30 seconds
-- 2nd failure: 1 minute
-- 3rd+ failure: 5 minutes (cap)
+- **After a rate limit:** the fallback is tried first for 10 minutes after its last use, up to 30 minutes in total.
+- **After a [safety refusal](#safety-refusal-failover):** the model that answered stays first until `/new` or `/reset`.
 
-Counters reset once the profile's built-in failure window has passed.
-
-State is stored in the per-agent SQLite auth state under `usageStats`:
-
-```json
-{
-  "usageStats": {
-    "provider:profile": {
-      "lastUsed": 1736160000000,
-      "cooldownUntil": 1736160600000,
-      "errorCount": 2
-    }
-  }
-}
-```
+A Gateway restart, a fallback failure, or a change to the selected model or fallback list also ends this.
 
 ## Auth failure skip cache
 
-By default, every new turn keeps the existing fallback retry behavior. OpenClaw retries each configured fallback candidate again. This includes non-primary candidates that recently failed with `auth` or `auth_permanent`.
-
-Opt in to suppress repeat auth failures with:
+Every new turn retries each fallback, including ones that recently failed with `auth` or `auth_permanent`. To skip those for a while, set a time in milliseconds:
 
 ```bash
 OPENCLAW_FALLBACK_SKIP_TTL_MS=60000
 ```
 
-When enabled, OpenClaw records an in-memory, session-scoped skip marker for a non-primary fallback candidate after an auth-class failure. The key includes the session, provider, model, and selected automatic or explicit profile ID. Switching profiles does not inherit another profile's failure marker. Primary candidates are never skipped, so an explicit user model selection still surfaces the real auth error. The cache is process-local and clears on Gateway restart.
-
-The value is a TTL in milliseconds. `0` or unset disables the cache. Positive values are clamped between 1 second and 10 minutes.
+`0` or unset turns this off. Positive values are limited to between 1 second and 10 minutes. The primary model is never skipped, so you still see its auth error. The cache clears on Gateway restart.
 
 ## Billing disables
 
-Billing/credit failures (for example "insufficient credits" / "credit balance too low") are treated as failover-worthy. OpenClaw marks the credential as **disabled** for ten minutes initially and rotates to the next eligible profile/provider.
+Billing failures, such as "insufficient credits" or "credit balance too low", **disable** the credential for ten minutes, and OpenClaw moves to the next profile or provider. Another failure starts a new ten minutes. Revoked keys and deactivated workspaces do the same.
 
-Configured inline API keys cannot retry during an active disable window. After the window expires, they become eligible again. Another billing failure starts a new ten-minute window. Stored auth profiles can also recover through bounded primary-provider probes during a disable window. Recharging does not itself clear persisted state, and upgrading leaves an already-active window at its existing deadline.
+Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait.
 
-<Note>
-Not every billing-shaped response is `402`, and not every HTTP `402` lands here. OpenClaw keeps explicit billing text in the billing bucket, even when a provider returns `401` or `403` instead. Provider-specific matchers stay scoped to the provider that owns them, for example OpenRouter `403 Key limit exceeded`.
-
-Meanwhile temporary `402` usage-window and organization/workspace spend-limit errors are classified as `rate_limit` when the message looks retryable (for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`). Those stay on the short cooldown/failover path instead of the long billing-disable path.
-</Note>
-
-High-confidence permanent-auth failures (revoked/deactivated keys, deactivated workspaces) use the same ten-minute initial disable window because some providers surface auth-looking payloads transiently during incidents.
-
-State is stored in the per-agent SQLite auth state:
-
-```json
-{
-  "usageStats": {
-    "provider:profile": {
-      "disabledUntil": 1736178000000,
-      "disabledReason": "billing"
-    }
-  }
-}
-```
-
-Overloaded and rate-limit errors allow one same-provider auth-profile rotation by default before advancing to the next configured model fallback. The active runtime first uses its eligible same-model recovery budget. Auth-profile rotation and model fallback still require evidence that replaying the original attempt is safe.
+- Billing text counts as billing even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
+- A temporary `402` usage or spend limit counts as `rate_limit`, for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.
+- If a request needs more credits or fewer `max_tokens`, lower the maximum output tokens. The account may not be empty.
 
 ## Model fallback
 
-If all profiles for a provider fail, OpenClaw moves to the next model in `agents.defaults.model.fallbacks` when the failure matches one of the failover reasons listed below. This includes `model_not_found` for HTTP 404 responses. It does not include a 404 whose response body identifies a more specific condition, such as context overflow, session expiry, billing, authentication, or request format. Provider errors that do not expose enough detail are still labeled precisely in fallback state. `empty_response` means the provider returned no usable message or status. `no_error_details` means the provider explicitly returned `Unknown error (no error details in response)`. `unclassified` means OpenClaw preserved the raw preview but no classifier matched it yet.
+Before a fallback, OpenClaw retries the same model:
 
-Provider-busy signals such as `ModelNotReadyException` land in the overloaded bucket and follow the same one-rotation-then-fallback policy as rate limits.
+| Failure                                            | Same-model retries                          | Longest single wait |
+| -------------------------------------------------- | ------------------------------------------- | ------------------- |
+| Rate limit                                         | 15 (**16 total attempts**)                  | 60 seconds          |
+| Tokens-per-minute (TPM) limit with a safe fallback | 2, within 15 seconds                        |                     |
+| Other temporary failure                            | 8, within 90 seconds                        | 30 seconds          |
+| Temporary auth failure                             | One refresh, then the next account or model |                     |
 
-The failover controller owns OpenClaw's transient recovery budget. Rate limits receive up to **10 total attempts** before auth-profile rotation or model fallback. Jittered exponential waits cap at 30 seconds, while provider `retry-after` and `retry-after-ms` hints remain minimum waits even beyond that cap. Other transient failures retain eight retries and a 90-second retry window. Once that budget or window is exhausted, recovery proceeds to eligible auth-profile rotation, configured model fallback, or a visible error. Continuations preserve the transcript instead of replaying the original user request. Recovery and any fallback winner remain turn-local.
+**Waiting for a limit.** The status reads **Waiting for rate limit**. When the provider's wait is longer than `retry.provider.maxRetryDelayMs`, the turn fails at once and shows the model and reset time. Choose another model, or set `agents.defaults.model.fallbacks`.
 
-The embedded runtime's existing session setting `retry.provider.maxRetries` overrides its recovery retry budget. `0` disables retries, and rate limits remain capped at 10 total attempts. It is not an `openclaw.json` key and does not change a native harness's internal request retries. Native harnesses may finish their own request retries before OpenClaw starts continuation recovery. The reply runner does not add another whole-turn replay loop. See [Retry policy](/concepts/retry) for pacing and exclusions.
+**Change the retry count.** The session setting `retry.provider.maxRetries` applies to the embedded runtime and local Codex, Copilot, and Muse runs. `0` turns retries off, and rate limits stay capped at 16 attempts. It is not an `openclaw.json` key. `retry.provider.maxRetryDelayMs` and `timeoutMs` apply to the embedded runtime only. See [Retry policy](/concepts/retry).
 
-While waiting, the Control UI shows one transient **Retrying… n/10** indicator for rate limits. Retried failures do not become persisted assistant messages. Terminal failure retains one error. History hides recovered empty or reasoning-only errors without rewriting stored transcripts.
+**Timeouts.** `agents.defaults.timeoutSeconds` applies to each model separately, so a turn with fallbacks can take longer. Cancelling stops the whole chain. See [Agent timeouts](/concepts/agent-loop#timeouts).
 
-Visible failure messages preserve the provider's HTTP status independently of retry classification. A provider HTTP 500 remains a server error in the final reply, even when recovery groups it with timeout-shaped failures. Raw provider response details stay out of that reply.
+**Error details.** `messages.providerErrorDetails` controls who sees the provider's `Error details:` line:
 
-Provider overloads and HTTP 5xx failures use transient recovery guidance. A message saying only that a model is "not available" does not establish that it was retired or that your configuration needs to change. Configuration guidance requires a missing-model response or an explicit account/model restriction. Codex turn errors retain their overload and HTTP-status information even after Codex stops retrying the turn.
+| Key            | Default | Audience                                              |
+| -------------- | ------- | ----------------------------------------------------- |
+| `direct`       | `true`  | Direct replies and live Control UI                    |
+| `group`        | `false` | Groups and channels (first sentence, ≤200 characters) |
+| `history`      | `true`  | Newly saved failure notices                           |
+| `cronWebhooks` | `true`  | Cron completion and failure webhooks                  |
 
-When a run starts from the configured default primary, a cron job primary, an agent primary with explicit fallbacks, or an auto-selected fallback override, OpenClaw can walk the matching configured fallback chain. Agent primaries without explicit fallbacks are strict. Explicit user selections are also strict: `/model ollama/qwen3.5:27b`, the model picker, `sessions.patch`, and one-off CLI provider/model overrides. If that provider or model is unreachable, or fails before producing a reply, OpenClaw reports the failure instead of answering from an unrelated fallback.
+OpenClaw filters credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and paths. Outside groups and channels, it preserves the exact public address `claude.ai/settings/usage`. Patterns can miss private details.
+
+`group` overrides its alias `messages.groupChat.providerErrorDetails`. Disabling `history` leaves old notices intact. Disabling `cronWebhooks` leaves local cron history intact.
 
 ### Candidate chain rules
 
-OpenClaw builds the candidate list from the currently requested `provider/model` plus configured fallbacks.
-
-<AccordionGroup>
-  <Accordion title="Rules">
-    - The requested model is always first.
-    - Explicit configured fallbacks are deduplicated but not filtered by the model allowlist. They are treated as explicit operator intent.
-    - If the current run is already on a configured fallback in the same provider family, OpenClaw keeps using the full configured chain.
-    - When no explicit fallback override is supplied, configured fallbacks are tried before the configured primary even if the requested model uses a different provider.
-    - When no explicit fallback override is supplied to the fallback runner, the configured primary is appended at the end. The chain can then settle back onto the normal default once earlier candidates are exhausted.
-    - When a caller supplies `fallbacksOverride`, the runner uses exactly the requested model plus that override list. An empty list disables model fallback and prevents the configured primary from being appended as a hidden retry target.
-
-  </Accordion>
-</AccordionGroup>
+- Fallbacks do not have to be in the model allowlist.
+- The same model on another account, such as `anthropic/claude-sonnet-4-6@anthropic:backup`, can be a fallback.
+- With the default fallbacks, the configured primary is tried last.
+- Plugins can replace the list with `fallbacksOverride` from `before_model_resolve`. See [local model routing](/plugins/hooks/prompt-and-session#restrict-a-run-to-local-models).
+- When a conversation is too long, models with a larger context window are tried first.
 
 ### Which errors advance fallback
 
-<Tabs>
-  <Tab title="Continues on">
-    - auth failures
-    - rate limits and cooldown exhaustion
-    - overloaded/provider-busy errors
-    - timeout-shaped failover errors
-    - billing disables
-    - `model_not_found`, including eligible HTTP 404 responses
-    - `LiveSessionModelSwitchError` for a stale current or earlier candidate. Later configured targets redirect directly, while targets outside the chain return to the bounded session-model retry owner
-    - a provider request-size ceiling reaching the fallback boundary, which happens when a transport-owning plugin harness bypasses embedded recovery. The ceiling belongs to the refusing provider's quota rather than to any model's context window, so a differently provisioned candidate may still admit the request
-    - other unrecognized errors when there are still remaining candidates
+| Falls back                                                          | Does not fall back                                                         |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Auth failures, rate limits, billing, overload, and timeouts         | You cancelled                                                              |
+| `model_not_found`, including most HTTP 404 errors                   | An incomplete reply that ended normally                                    |
+| A conversation still too long after compaction, if safe to repeat   | A conversation too long after actions or replies that cannot be repeated   |
+| A [safety refusal](#safety-refusal-failover) that is safe to repeat | Refusals excluded from [safety refusal failover](#safety-refusal-failover) |
+| Other unrecognized errors                                           | A request larger than the provider accepts                                 |
 
-  </Tab>
-  <Tab title="Does not continue on">
-    - explicit aborts that are not timeout/failover-shaped
-    - context overflow errors that should stay inside compaction/retry logic (for example `request_too_large`, `input token count exceeds the maximum number of input tokens`, `input exceeds the maximum number of tokens`, `input too long for the model`, or `ollama error: context length exceeded`)
-    - context overflow inside an embedded run that has already been declared terminal, including a provider request-size ceiling (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which the runner stops on rather than compacting
-    - a final unknown error when there are no candidates left
-    - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5))
+A request that is too large looks like Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`. Use `/new` or `/reset` to clear the history. If the first turn is already too large, choose a model or provider with a higher limit.
 
-  </Tab>
-</Tabs>
+### Safety refusal failover
 
-A final provider refusal ends the current turn. OpenClaw surfaces it without automatic recovery turns, compaction retries, or switching to an unrelated model. A queued or later user message still starts its own turn.
+When a provider's safety classifier refuses a request, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal with ChatGPT login, OpenClaw tries the next fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). This works on the OpenClaw runtime. The fallback gets the [conversation history](#history-after-a-switch) and the refused request. If no model answers, the refusal ends the turn.
 
-### Cooldown skip vs probe behavior
+If tools that change something already finished, the fallback continues from their recorded results and does not run them again. Read-only tools may run again. Progress messages do not prevent this. The turn ends instead if the final answer was already sent, a tool or background command is still running, or a Code Mode program paused during the turn.
 
-When every auth profile for a provider is already in cooldown, OpenClaw does not automatically skip that provider forever. It makes a per-candidate decision:
+These always end the turn:
 
-<AccordionGroup>
-  <Accordion title="Per-candidate decisions">
-    - Persistent auth failures skip the whole provider immediately.
-    - Billing disables usually skip, but the primary candidate can still be probed on a throttle so recovery is possible without restarting.
-    - The primary candidate may be probed near cooldown expiry, with a per-provider throttle.
-    - Same-provider fallback siblings can be attempted despite cooldown when the failure looks transient (`rate_limit`, `overloaded`, or unknown). This is especially relevant when a rate limit is model-scoped and a sibling model may still recover immediately.
-    - Transient cooldown probes are limited to one per provider per fallback run so a single provider does not stall cross-provider fallback.
+- `reasoning_extraction`
+- [misalignment precautions](#misalignment-precautions)
+- a refusal the model wrote itself
+- every refusal, when `agents.defaults.embeddedAgent.cyberFailover.mode` is `"off"`
 
-  </Accordion>
-</AccordionGroup>
+An unanswered OpenAI cyber refusal can still use [Access escalation](#automatic-cyber-policy-escalation). Direct Anthropic API-key requests first try Anthropic's [in-request fallback](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5).
+
+### Misalignment precautions
+
+An OpenAI `misalignment_policy_violation` stops further work in the conversation. The agent's reading of the task needs review; it does not mean you broke a policy. Queued messages, sends, and Talk are held. Completed actions are not undone.
+
+1. In the Control UI, choose **Review findings**.
+2. If the runtime offers a continuation, read its exact message, then choose **Acknowledge findings and continue**. It is sent once as the next user turn, for this session and these findings only. Review queued messages one by one.
+3. To drop the task instead, choose **Reset chat**, or send `/reset` in a channel. This starts a fresh session and sends nothing to the provider.
+
+API-key Responses and incognito conversations do not offer continuation. See [OpenAI's misalignment monitoring guide](https://developers.openai.com/api/docs/guides/safety-checks/misalignment-monitoring).
 
 ## Session overrides and live model switching
 
-Session model changes are shared state. The active runner, `/model` command, compaction/session updates, and live-session reconciliation all read or write parts of the same session entry. Fallback execution does not write model-selection fields, so it cannot replace a newer manual selection while retrying.
+You can change the model during a run with `/model`, `session_status(model=...)`, or `sessions.patch`. Your choice wins over fallback and can finish the same turn. Fallback, heartbeats, and compaction never change the selected model.
 
-Live model switching follows these rules:
+### History after a switch
 
-- Only explicit user-driven model changes mark a pending live switch. That includes `/model`, `session_status(model=...)`, and `sessions.patch`.
-- System-driven model changes such as fallback rotation, heartbeat overrides, or compaction never mark a pending live switch on their own.
-- User-driven model overrides are treated as exact selections for fallback policy. An unreachable selected provider therefore surfaces as a failure, instead of being masked by `agents.defaults.model.fallbacks`.
-- Runtime fallback candidates remain turn-local. The next turn starts from the current selected model, including a manual selection that arrived during the previous run.
-- Previously stored auto fallback overrides remain supported: OpenClaw periodically probes their configured origin and clears the override when it recovers. `/new`, `/reset`, and `sessions.reset` clear auto-sourced overrides immediately.
-- Outside group and channel conversations, user replies announce fallback transitions and fallback-cleared recovery once per state change. Repeated turns with the same selected/active pair do not repeat the notice. Group and channel conversations retain the same fallback state and lifecycle events without posting it.
-- `/status` shows the selected model and, when fallback state differs, the active fallback model and reason.
-- Live-session reconciliation prefers persisted session overrides over stale runtime model fields.
-- If a live-switch error points at a later candidate in the active fallback chain, OpenClaw jumps directly to that selected model. It does not walk unrelated candidates first.
-- A live switch can select a model outside the active fallback chain. OpenClaw then returns the original switch to the agent, reply, or isolated-cron retry owner. The selected model can complete the same turn.
+When another model takes over a conversation, OpenClaw sends a shortened view of long history. Short history is sent whole. The full transcript stays in the session.
 
-The active run carries its chosen candidate directly. Live reconciliation changes that candidate only for an explicit pending user switch, so no temporary fallback override or rollback is needed.
+| Key                                                   | Default                                                                                      | Meaning                                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window: up to 64,000 bytes at 200k tokens, 320,000 bytes at 1M | Share of the window to use (`0 < share <= 1`).                                                           |
+| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                                                        | Fixed limit such as `"256kb"`. `0` removes the limit, and with `windowShare` unset turns shortening off. |
+| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                                              | A lower value shortens the view further.                                                                 |
 
-When a recorded fallback notice belongs to a different selected model, status and session lists skip its optional transcript lookup. That stale-notice path no longer surfaces transcript-only errors or starts projection reconciliation. Matching notices still use the canonical transcript reader, including its errors and reconciliation behavior.
+- The view starts with the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
+- Up to a quarter holds your other messages. A compaction summary is extra, except in ACP agents or when you set a limit.
+- After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them: OpenClaw skips these, or fails without another.
+- Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
+
+The Control UI shows a **Context handoff** divider and, when known, both prompt sizes (for example `182.4k → 24.1k tokens`).
+
+Claude CLI, Codex, and ACP agents get this view when starting a native session. Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
 
 ## User-visible fallback notices
 
-Outside group and channel conversations, OpenClaw sends a status notice in the same reply surface when a session moves onto an auto-selected fallback:
+When a session moves to a fallback, OpenClaw sends a notice in direct chats with the Gateway owner:
+
+| Key                             | Type                         | Default    | Meaning                                                                                                             |
+| ------------------------------- | ---------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| `messages.modelFallbackNotices` | `"direct"`, `"all"`, `"off"` | `"direct"` | Use `"all"` to include groups, channels, and non-owner members; use `"off"` to hide fallback and Ultrafast notices. |
+
+If `commands.ownerAllowFrom` names no owner, every direct chat gets the notice.
 
 ```text
 ↪️ Model Fallback: <fallback> (selected <primary>; <reason>)
-```
-
-When a later probe succeeds and the session returns to the selected primary, OpenClaw sends:
-
-```text
 ↪️ Model Fallback cleared: <primary> (was <fallback>)
 ```
 
-These notices are operational messages, not assistant content. They deliver once per state change outside group and channel conversations, including side-effect-only turns when feasible, but repeated turn-local fallback transitions do not repeat them. Group and channel conversations suppress the visible notices while retaining the same fallback state and lifecycle events. Delivery bypasses normal source-reply suppression, does not consume the first assistant reply slot for threaded channels, and is excluded from text-to-speech.
+The second line appears when the session returns to the selected model. Scheduled turns and room events send no notice. An expired sign-in shows **&lt;provider&gt; sign-in expired**. Group notices include provider error text only with `messages.providerErrorDetails.group`.
 
-Persisted notice state prevents repeated notices when consecutive turns use the same selected/active pair, while model selection itself remains unchanged.
-
-When a fallback answers, the Control UI shows the successful answer once and removes empty failed-attempt placeholders from that same run. The raw transcript retains the failed attempts for troubleshooting. Failed turns and attempts that produced partial visible output remain visible.
+The Control UI shows each fallback as a divider with both models and the reason. If the run fails, partial output stays visible. **Try again** continues and checks completed work before it repeats actions. **Change model** opens the model picker.
 
 ## Observability and failure summaries
 
-`runWithModelFallback(...)` records per-attempt details that feed logs and user-facing cooldown messaging:
+Look for `model_fallback_decision` events in the logs. When a model fails or is skipped, they include `fallbackStepFromModel`, `fallbackStepToModel`, `fallbackStepFromFailureReason`, `fallbackStepFromFailureDetail`, and `fallbackStepFinalOutcome`.
 
-- provider/model attempted
-- reason (`rate_limit`, `overloaded`, `billing`, `auth`, `model_not_found`, and similar failover reasons)
-- optional status/code
-- human-readable error summary
+In logs, `empty_response` means the provider returned no usable message, `no_error_details` means it returned `Unknown error (no error details in response)`, and `unclassified` means no rule matched.
 
-Structured `model_fallback_decision` logs also include flat `fallbackStep*` fields when a candidate fails, is skipped, or a later fallback succeeds. These fields make the attempted transition explicit: `fallbackStepFromModel`, `fallbackStepToModel`, `fallbackStepFromFailureReason`, `fallbackStepFromFailureDetail`, and `fallbackStepFinalOutcome`. Log and diagnostic exporters can reconstruct the primary failure even when the terminal fallback also fails.
+When fallback stops early, the log records `model_fallback_chain_stopped` with a reason:
 
-For a missing-model fallback, look for a `model_fallback_decision` event whose `reason` or `fallbackStepFromFailureReason` is `model_not_found`.
+| Reason                         | Meaning                                                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_run_terminal_timeout`   | The run reached its final timeout.                                                                                                          |
+| `idle_timeout_circuit_breaker` | Five attempts in a row timed out without output.                                                                                            |
+| `caller_signal_aborted`        | The run was stopped. `abortCause`, when known, is `user-stop`, `rpc`, `watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. |
+| `local_runtime_coordination`   | Session state changed.                                                                                                                      |
+| `transcript_not_continuable`   | The transcript cannot continue.                                                                                                             |
 
-Exhaustion summaries preserve the structured attempt records. The fallback runner can return a classified exhausted result or throw a `FailoverError`. The outer reply runner can use those details to build a more specific message, such as "all models are temporarily rate-limited". It can include the soonest cooldown expiry when one is known.
+When every account for a model is rate-limited, chat names the accounts by number, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers follow the order that `openclaw models auth list --provider <id>` shows.
 
-That cooldown summary is model-aware:
+## Related
 
-- unrelated model-scoped rate limits are ignored for the attempted provider/model chain
-- if the remaining block is a matching model-scoped rate limit, OpenClaw reports the last matching expiry that still blocks that model
-
-## Related config
-
-See [Gateway configuration](/gateway/configuration) for:
-
-- `auth.profiles` / `auth.order`
-- `agents.defaults.model.primary` / `agents.defaults.model.fallbacks`
-- `agents.defaults.imageModel` routing
-- [`openclaw models`](/cli/models) — inspect resolved defaults and fallbacks
-
-See [Models](/concepts/models) for the broader model selection and fallback overview.
-
-See [Model providers](/concepts/model-providers) for provider setup, credentials, and per-provider model catalogs.
+- [`openclaw models`](/cli/models): inspect defaults, fallbacks, and accounts
+- [Models](/concepts/models): model selection
+- [Model providers](/concepts/model-providers): provider setup and credentials
+- [Gateway configuration](/gateway/configuration): `auth.*` and `agents.defaults.*` keys

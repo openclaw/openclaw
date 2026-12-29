@@ -1,5 +1,5 @@
+import type { RealtimeVoiceAgentConsultTranscriptEntry } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { OpenAIQuicksilverInboundEvent } from "./realtime-quicksilver-events.js";
-import type { OpenAIQuicksilverTranscriptEntry } from "./realtime-quicksilver-instructions.js";
 import {
   boundOpenAIQuicksilverContextItems,
   chunkOpenAIQuicksilverAppendText,
@@ -13,12 +13,11 @@ type TranscriptEvent = Extract<
 type TranscriptCallback = (role: "user" | "assistant", text: string, final: boolean) => void;
 type PublicationTarget = { onTranscript?: TranscriptCallback; isCurrent?: () => boolean };
 
-/** Context eviction and immutable transcript publication have separate lifetimes. */
 export class OpenAIQuicksilverTranscript {
-  private entries: OpenAIQuicksilverTranscriptEntry[] = [];
+  private entries: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private pendingUserInput = "";
   private partialRole: "user" | "assistant" | undefined;
-  private publication: OpenAIQuicksilverTranscriptEntry[] = [];
+  private publication: RealtimeVoiceAgentConsultTranscriptEntry[] = [];
   private publicationBytes = 0;
 
   append(event: TranscriptEvent): void {
@@ -45,7 +44,6 @@ export class OpenAIQuicksilverTranscript {
       }
       const bytes = Buffer.byteLength(text, "utf8");
       if (this.publicationBytes + bytes > OPENAI_QUICKSILVER_CONTEXT_MAX_UTF8_BYTES) {
-        // Detach the whole old batch before callbacks can close or replace its owner.
         this.publish(this.consumePublication(), target);
         if (!target.canAppend()) {
           return;
@@ -96,16 +94,13 @@ export class OpenAIQuicksilverTranscript {
     this.partialRole = undefined;
   }
 
-  consume(): {
-    context: OpenAIQuicksilverTranscriptEntry[];
-    publication: OpenAIQuicksilverTranscriptEntry[];
-  } {
+  consume() {
     const snapshot = { context: this.entries, publication: this.consumePublication() };
     this.clear();
     return snapshot;
   }
 
-  private consumePublication(): OpenAIQuicksilverTranscriptEntry[] {
+  private consumePublication(): RealtimeVoiceAgentConsultTranscriptEntry[] {
     const publication = this.publication;
     this.publication = [];
     this.publicationBytes = 0;
@@ -113,7 +108,7 @@ export class OpenAIQuicksilverTranscript {
   }
 
   publish(
-    publication: readonly OpenAIQuicksilverTranscriptEntry[],
+    publication: readonly RealtimeVoiceAgentConsultTranscriptEntry[],
     target: PublicationTarget,
   ): void {
     for (const entry of publication) {

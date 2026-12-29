@@ -1,78 +1,192 @@
-/** Builds and revalidates system.run approval plans for cwd and executable paths. */
-import fs from "node:fs";
-import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeNullableString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
-import { resolveCommandResolutionFromArgv } from "../infra/exec-command-resolution.js";
-import { isBlockedShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
-import { resolveMutableFileOperandSnapshotSync } from "../infra/system-run-approval-binding.js";
+import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
+import {
+  buildCwdBoundHashedArgPattern,
+  isInstalledGitShell,
+  isPosixScriptShell,
+  isShellApplet,
+  isVerifiedShellApplet,
+  realpathForExec,
+  resolveCommandResolutionFromArgv,
+  resolveExternalLauncher,
+} from "../infra/exec-command-resolution.js";
+import {
+  extractEnvAssignmentKeysFromDispatchWrappers,
+  isBlockedShellWrapperCommand,
+  isShellWrapperInvocation,
+} from "../infra/exec-wrapper-resolution.js";
+import {
+  inspectHostExecEnvOverrides,
+  sanitizeHostExecEnv,
+  sanitizeSystemRunEnvOverrides,
+} from "../infra/host-env-security.js";
+import {
+  APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+  resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
+  revalidateSystemRunMutableFileBinding,
+  type SystemRunMutableFileBinding,
+} from "../infra/system-run-approval-binding.js";
 import { formatExecCommand, resolveSystemRunCommandRequest } from "../infra/system-run-command.js";
 import {
   type ApprovedCwdSnapshot,
-  captureApprovedCwdSnapshotSync,
+  captureApprovedCwdSnapshot,
+  APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
+  revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
+import {
+  APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
+  type SystemRunBindingFailure,
+  unwrapArgvForMutableOperand,
+} from "../infra/system-run-mutable-file-operand.js";
+import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
+import { isAmbiguousShellScriptPath } from "../infra/system-run-shell-file-operand.js";
 
-function shouldPinExecutableForApproval(params: {
-  shellCommand: string | null;
-  wrapperChain: string[] | undefined;
-}): boolean {
-  return params.shellCommand === null && (params.wrapperChain?.length ?? 0) === 0;
+type SystemRunPrepareEnv =
+  | {
+      ok: true;
+      env: Record<string, string>;
+    }
+  | {
+      ok: false;
+      message: string;
+    };
+export function buildEnvOverrideRejectionMessage(params: {
+  rejectedOverrideBlockedKeys: string[];
+  rejectedOverrideInvalidKeys: string[];
+}): string {
+  const details: string[] = [];
+  if (params.rejectedOverrideBlockedKeys.length > 0) {
+    details.push(`blocked override keys: ${params.rejectedOverrideBlockedKeys.join(", ")}`);
+  }
+  if (params.rejectedOverrideInvalidKeys.length > 0) {
+    details.push(
+      `invalid non-portable override keys: ${params.rejectedOverrideInvalidKeys.join(", ")}`,
+    );
+  }
+  return `SYSTEM_RUN_DENIED: environment override rejected (${details.join("; ")})`;
 }
 
-export function hardenApprovedExecutionPaths(params: {
+export function getEnvAssignmentError(argv: string[]): string | undefined {
+  const envAssignmentKeys = extractEnvAssignmentKeysFromDispatchWrappers(argv);
+  const envAssignmentOverrides =
+    envAssignmentKeys.length > 0
+      ? Object.fromEntries(envAssignmentKeys.map((key) => [key, "1"]))
+      : undefined;
+  const envAssignmentDiagnostics = inspectHostExecEnvOverrides({
+    overrides: envAssignmentOverrides,
+    blockPathOverrides: true,
+  });
+  if (envAssignmentDiagnostics.rejectedOverrideBlockedKeys.length > 0) {
+    const keys = envAssignmentDiagnostics.rejectedOverrideBlockedKeys;
+    const guidance = keys.some((key) => key.toUpperCase() === "PYTHONPLATLIBDIR")
+      ? " Remove the assignment and retry with a Python interpreter packaged for your library layout."
+      : " Remove the listed assignments and retry.";
+    return `SYSTEM_RUN_DENIED: command env assignment rejected (blocked env assignment keys: ${keys.join(", ")})${guidance}`;
+  }
+  return undefined;
+}
+
+function buildSystemRunPrepareCoverageEnv(params: {
+  argv: string[];
+  env?: Record<string, string> | null;
+}): SystemRunPrepareEnv {
+  const diagnostics = inspectHostExecEnvOverrides({
+    overrides: params.env ?? undefined,
+    blockPathOverrides: true,
+  });
+  if (
+    diagnostics.rejectedOverrideBlockedKeys.length > 0 ||
+    diagnostics.rejectedOverrideInvalidKeys.length > 0
+  ) {
+    return {
+      ok: false,
+      message: buildEnvOverrideRejectionMessage(diagnostics),
+    };
+  }
+  const envOverrides = sanitizeSystemRunEnvOverrides({
+    overrides: params.env ?? undefined,
+    shellWrapper: isShellWrapperInvocation(params.argv),
+  });
+  return {
+    ok: true,
+    env: sanitizeHostExecEnv({
+      overrides: envOverrides,
+      blockPathOverrides: true,
+    }),
+  };
+}
+
+export async function hardenApprovedExecutionPaths(params: {
   approvedByAsk: boolean;
   argv: string[];
   shellCommand: string | null;
   cwd: string | undefined;
-}):
+}): Promise<
   | {
       ok: true;
       argv: string[];
-      argvChanged: boolean;
       cwd: string | undefined;
       approvedCwdSnapshot: ApprovedCwdSnapshot | undefined;
     }
-  | { ok: false; message: string } {
+  | { ok: false; message: string }
+> {
   if (!params.approvedByAsk) {
     return {
       ok: true,
       argv: params.argv,
-      argvChanged: false,
       cwd: params.cwd,
       approvedCwdSnapshot: undefined,
     };
   }
 
-  // Capture an omitted cwd once on the execution host. Approval, persistence,
-  // revalidation, and process launch must all bind the same directory identity.
-  let hardenedCwd = params.cwd ?? process.cwd();
-  const canonicalCwd = captureApprovedCwdSnapshotSync(hardenedCwd);
+  const canonicalCwd = await captureApprovedCwdSnapshot(params.cwd ?? process.cwd());
   if (!canonicalCwd.ok) {
     return canonicalCwd;
   }
-  hardenedCwd = canonicalCwd.snapshot.cwd;
-  const approvedCwdSnapshot = canonicalCwd.snapshot;
+  const hardened = {
+    ok: true as const,
+    argv: params.argv,
+    cwd: canonicalCwd.snapshot.cwd,
+    approvedCwdSnapshot: canonicalCwd.snapshot,
+  };
 
-  const resolution = resolveCommandResolutionFromArgv(params.argv, hardenedCwd);
-  if (
-    params.argv.length === 0 ||
-    !shouldPinExecutableForApproval({
-      shellCommand: params.shellCommand,
-      wrapperChain: resolution?.wrapperChain,
-    })
-  ) {
-    // Wrapper argv must stay intact: replacing its effective executable can shift
-    // positional arguments and run a different command than the approved one.
+  if (await isAmbiguousShellScriptPath(params.argv[0] ?? "", hardened.cwd)) {
     return {
-      ok: true,
-      argv: params.argv,
-      argvChanged: false,
-      cwd: hardenedCwd,
-      approvedCwdSnapshot,
+      ok: false,
+      message:
+        "SYSTEM_RUN_DENIED: the executable path is ambiguous. Retry with the intended absolute executable path and an explicit working directory.",
     };
   }
+  const resolution = await resolveCommandResolutionFromArgv(
+    params.argv,
+    hardened.cwd,
+    undefined,
+    process.platform,
+    {
+      literalArgv: true,
+    },
+  );
+  if (
+    params.argv.length === 0 ||
+    params.shellCommand !== null ||
+    (resolution?.wrapperChain?.length ?? 0) !== 0
+  ) {
+    return hardened;
+  }
 
-  const pinnedExecutable =
-    resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
+  const execution = resolution?.execution;
+  const applet = execution && isShellApplet(execution);
+  if (applet && !(await isVerifiedShellApplet(execution))) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const pinnedExecutable = applet
+    ? execution.resolvedPath
+    : (execution?.resolvedRealPath ?? execution?.resolvedPath);
   if (!pinnedExecutable) {
     return {
       ok: false,
@@ -80,29 +194,27 @@ export function hardenApprovedExecutionPaths(params: {
     };
   }
   if (pinnedExecutable === params.argv[0]) {
-    return {
-      ok: true,
-      argv: params.argv,
-      argvChanged: false,
-      cwd: hardenedCwd,
-      approvedCwdSnapshot,
-    };
+    return hardened;
   }
   const argv = [...params.argv];
   argv[0] = pinnedExecutable;
-  return { ok: true, argv, argvChanged: true, cwd: hardenedCwd, approvedCwdSnapshot };
+  return { ...hardened, argv };
 }
 
-export function buildSystemRunApprovalPlan(
+export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
     rawCommand?: unknown;
+    env?: Record<string, string> | null;
     cwd?: unknown;
     agentId?: unknown;
     sessionKey?: unknown;
   },
   bindApproval = true,
-): { ok: true; plan: SystemRunApprovalPlan } | { ok: false; message: string } {
+  allowlist: readonly ExecAllowlistEntry[] = [],
+): Promise<
+  { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
+> {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
     rawCommand: params.rawCommand,
@@ -113,17 +225,21 @@ export function buildSystemRunApprovalPlan(
   if (command.argv.length === 0) {
     return { ok: false, message: "command required" };
   }
+  const assignmentError = getEnvAssignmentError(command.argv);
+  if (assignmentError) {
+    return { ok: false, message: assignmentError };
+  }
   if (bindApproval && command.shellPayload === null && isBlockedShellWrapperCommand(command.argv)) {
     return {
       ok: false,
+      reason: "unsupported-command-shape",
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
     };
   }
-  let cwd = normalizeNullableString(params.cwd) ?? undefined;
+  let cwd = readNonBlankString(params.cwd);
   if (!bindApproval) {
-    // Ordinary execution follows aliases once; approval binding keeps its stricter path checks.
     try {
-      cwd = fs.realpathSync(cwd ?? process.cwd());
+      cwd = await realpathForExec(cwd ?? process.cwd());
     } catch {
       return {
         ok: false,
@@ -131,7 +247,7 @@ export function buildSystemRunApprovalPlan(
       };
     }
   }
-  const hardening = hardenApprovedExecutionPaths({
+  const hardening = await hardenApprovedExecutionPaths({
     approvedByAsk: bindApproval,
     argv: command.argv,
     shellCommand: command.shellPayload,
@@ -140,14 +256,17 @@ export function buildSystemRunApprovalPlan(
   if (!hardening.ok) {
     return hardening;
   }
+  const preparedEnv = buildSystemRunPrepareCoverageEnv({ argv: hardening.argv, env: params.env });
+  if (!preparedEnv.ok) {
+    return preparedEnv;
+  }
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview =
-    command.previewText?.trim() && command.previewText.trim() !== commandText
-      ? command.previewText.trim()
-      : null;
+    command.previewText && command.previewText !== commandText ? command.previewText : null;
   const mutableFileOperand = bindApproval
-    ? resolveMutableFileOperandSnapshotSync({
+    ? await resolveMutableFileOperandSnapshot({
         argv: hardening.argv,
+        env: preparedEnv.env,
         cwd: hardening.cwd,
         shellCommand: command.shellPayload,
       })
@@ -155,8 +274,36 @@ export function buildSystemRunApprovalPlan(
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
   }
+  if (mutableFileOperand.snapshot && command.shellPayload === null) {
+    const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
+    if (isPosixScriptShell(argv[0] ?? "")) {
+      for (const name of [...launchers, argv[0] ?? ""]) {
+        const execution = await resolveExternalLauncher([name], {
+          cwd: hardening.cwd,
+          shellCommand: false,
+        });
+        const { resolvedPath } = execution;
+        if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+          continue;
+        }
+        if (!launchers.length && resolvedPath && hardening.cwd) {
+          if (await isInstalledGitShell(execution)) {
+            continue;
+          }
+          const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
+          if (
+            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+          ) {
+            continue;
+          }
+        }
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+    }
+  }
   return {
     ok: true,
+    env: preparedEnv.env,
     plan: {
       argv: hardening.argv,
       cwd: hardening.cwd ?? null,
@@ -167,4 +314,41 @@ export function buildSystemRunApprovalPlan(
       mutableFileOperand: mutableFileOperand.snapshot ?? undefined,
     },
   };
+}
+
+export async function revalidateApprovedExecutionPaths(params: {
+  argv: string[];
+  cwd?: string;
+  approvedCwdSnapshot?: ApprovedCwdSnapshot;
+  env?: NodeJS.ProcessEnv;
+  mutableFileOperand?: SystemRunApprovalPlan["mutableFileOperand"];
+  executableBinding?: SystemRunMutableFileBinding;
+}): Promise<{ kind: "cwd" | "script" | "executable"; message: string } | undefined> {
+  if (
+    params.approvedCwdSnapshot &&
+    !(await revalidateApprovedCwdSnapshot(params.approvedCwdSnapshot))
+  ) {
+    return { kind: "cwd", message: APPROVAL_CWD_DRIFT_DENIED_MESSAGE };
+  }
+  if (
+    params.mutableFileOperand &&
+    !(await revalidateApprovedMutableFileOperand({
+      snapshot: params.mutableFileOperand,
+      env: params.env,
+      argv: params.argv,
+      cwd: params.cwd,
+    }))
+  ) {
+    return { kind: "script", message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
+  }
+  if (params.executableBinding) {
+    const current = await revalidateSystemRunMutableFileBinding({
+      binding: params.executableBinding,
+      cwd: params.cwd,
+    });
+    if (!current.ok) {
+      return { kind: "executable", message: current.message };
+    }
+  }
+  return undefined;
 }

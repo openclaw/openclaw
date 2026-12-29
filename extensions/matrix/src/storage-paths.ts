@@ -1,4 +1,3 @@
-// Matrix plugin module implements storage paths behavior.
 import crypto from "node:crypto";
 import path from "node:path";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
@@ -11,8 +10,6 @@ export function isMatrixActiveTokenRootDirectory(name: string): boolean {
   return MATRIX_TOKEN_HASH_DIRECTORY_PATTERN.test(name);
 }
 
-// Layout position owns interpretation: account ids may resemble archives,
-// while only exact token hashes are active at the token-root depth.
 export function resolveMatrixStateLayoutChildDepth(depth: number, name: string): number | null {
   if (depth === 0) {
     return name === "accounts" ? 1 : null;
@@ -42,9 +39,7 @@ export function resolveMatrixHomeserverKey(homeserver: string): string {
     if (url.host) {
       return sanitizeMatrixPathSegment(url.host);
     }
-  } catch {
-    // fall through
-  }
+  } catch {}
   return sanitizeMatrixPathSegment(homeserver);
 }
 

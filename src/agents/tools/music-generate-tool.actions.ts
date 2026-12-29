@@ -1,12 +1,7 @@
-/**
- * music_generate action helpers.
- *
- * Handles provider listing, task status, and duplicate-guard output for the music generation tool.
- */
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { listMusicGenerationProviders } from "../../media-generation/registry.js";
 import { listSupportedMusicGenerationModes } from "../../music-generation/capabilities.js";
-import { listRuntimeMusicGenerationProviders } from "../../music-generation/runtime.js";
-import type { AuthProfileStore } from "../auth-profiles/types.js";
+import type { MusicGenerationProvider } from "../../music-generation/provider-types.js";
+import type { MusicGenerationModeCapabilities } from "../../music-generation/types.js";
 import {
   buildMusicGenerationTaskStatusDetails,
   buildMusicGenerationTaskStatusText,
@@ -14,74 +9,89 @@ import {
   findDuplicateGuardMusicGenerationTaskForSession,
 } from "../media-generation-task-status.js";
 import {
-  createMediaGenerateProviderListActionResult,
+  createMediaGenerateProviderListAction,
   createMediaGenerateTaskActions,
-  type MediaGenerateActionResult,
 } from "./media-generate-tool-actions-shared.js";
 
-type MusicGenerateActionResult = MediaGenerateActionResult;
+function summarizeOverrides<T>(
+  key: string,
+  values: Readonly<Record<string, T>> | undefined,
+  show: (value: T) => string = String,
+) {
+  if (!values) {
+    return undefined;
+  }
+  const entries = Object.keys(values)
+    .toSorted()
+    .map((id) => `${id}:${show(values[id]!)}`);
+  // Keep tool text bounded for long catalogs without splitting a model rule.
+  const text = entries.join("; ");
+  if (text.length > 256) {
+    return `${key}=varies by model`;
+  }
+  return text ? `${key}=${text}` : undefined;
+}
 
-/** Formats provider capability details for the music generation `list` action. */
-function summarizeMusicGenerationCapabilities(
-  provider: ReturnType<typeof listRuntimeMusicGenerationProviders>[number],
-): string {
-  const supportedModes = listSupportedMusicGenerationModes(provider);
-  const generate = provider.capabilities.generate;
-  const edit = provider.capabilities.edit;
-  const capabilities = [
-    supportedModes.length > 0 ? `modes=${supportedModes.join("/")}` : null,
-    generate?.maxTracks ? `maxTracks=${generate.maxTracks}` : null,
-    edit?.maxInputImages ? `maxInputImages=${edit.maxInputImages}` : null,
-    generate?.maxDurationSeconds ? `maxDurationSeconds=${generate.maxDurationSeconds}` : null,
-    generate?.supportsLyrics ? "lyrics" : null,
-    generate?.supportsLyricsByModel && Object.keys(generate.supportsLyricsByModel).length > 0
-      ? `supportsLyricsByModel=${Object.entries(generate.supportsLyricsByModel)
-          .map(([modelId, supported]) => `${modelId}:${supported}`)
-          .join("; ")}`
-      : null,
-    generate?.supportsInstrumental ? "instrumental" : null,
-    generate?.supportsInstrumentalByModel &&
-    Object.keys(generate.supportsInstrumentalByModel).length > 0
-      ? `supportsInstrumentalByModel=${Object.entries(generate.supportsInstrumentalByModel)
-          .map(([modelId, supported]) => `${modelId}:${supported}`)
-          .join("; ")}`
-      : null,
-    generate?.supportsDuration ? "duration" : null,
-    generate?.supportsFormat ? "format" : null,
-    generate?.supportedFormats?.length
-      ? `supportedFormats=${generate.supportedFormats.join("/")}`
-      : null,
-    generate?.supportedFormatsByModel && Object.keys(generate.supportedFormatsByModel).length > 0
-      ? `supportedFormatsByModel=${Object.entries(generate.supportedFormatsByModel)
-          .map(([modelId, formats]) => `${modelId}:${formats.join("/")}`)
-          .join("; ")}`
-      : null,
+function summarizeMusicMode(mode: MusicGenerationModeCapabilities) {
+  return [
+    mode.maxTracks ? `maxTracks=${mode.maxTracks}` : undefined,
+    mode.supportsLyrics && "lyrics",
+    summarizeOverrides("supportsLyricsByModel", mode.supportsLyricsByModel),
+    mode.supportsInstrumental && "instrumental",
+    summarizeOverrides("supportsInstrumentalByModel", mode.supportsInstrumentalByModel),
+    mode.supportsDuration && "duration",
+    mode.supportsDuration && mode.maxDurationSeconds
+      ? `maxDurationSeconds=${mode.maxDurationSeconds}`
+      : undefined,
+    // Exact model constraints override the mode's normal duration clamping, even when false.
+    summarizeOverrides("durationSecondsByModel", mode.durationConstraintsByModel, (rule) =>
+      rule === false
+        ? "unsupported"
+        : `${rule.minSeconds}-${rule.maxSeconds}${rule.integer ? " (integer)" : ""}`,
+    ),
+    mode.supportsFormat && "format",
+    mode.supportsFormat && mode.supportedFormats?.length
+      ? `supportedFormats=${mode.supportedFormats.join("/")}`
+      : undefined,
+    mode.supportsFormat &&
+      summarizeOverrides(
+        "supportedFormatsByModel",
+        mode.supportedFormatsByModel,
+        (formats) => formats.join("/") || "any",
+      ),
   ]
-    .filter((entry): entry is string => Boolean(entry))
+    .filter(Boolean)
     .join(", ");
-  return capabilities;
 }
 
-/** Builds the music-generation provider listing result shown to the agent. */
-export function createMusicGenerateListActionResult(
-  config?: OpenClawConfig,
-  options?: { workspaceDir?: string; agentDir?: string; authStore?: AuthProfileStore },
-): MusicGenerateActionResult {
-  const providers = listRuntimeMusicGenerationProviders({ config });
-  return createMediaGenerateProviderListActionResult({
-    kind: "music_generation",
-    providers,
-    emptyText: "No music-generation providers are registered.",
-    cfg: config,
-    workspaceDir: options?.workspaceDir,
-    agentDir: options?.agentDir,
-    authStore: options?.authStore,
-    listModes: listSupportedMusicGenerationModes,
-    summarizeCapabilities: summarizeMusicGenerationCapabilities,
-  });
+function summarizeMusicGenerationCapabilities(provider: MusicGenerationProvider): string {
+  const { generate, edit } = provider.capabilities;
+  const generating = generate && summarizeMusicMode(generate);
+  const editing =
+    edit?.enabled &&
+    [
+      edit.maxInputImages ? `maxInputImages=${edit.maxInputImages}` : undefined,
+      summarizeMusicMode(edit),
+    ]
+      .filter(Boolean)
+      .join(", ");
+  return [
+    `modes=${listSupportedMusicGenerationModes(provider).join("/")}`,
+    generating && (edit?.enabled ? `generate: ${generating}` : generating),
+    editing && `edit: ${editing}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
-/** Builds status and duplicate-guard output for music-generation tasks. */
+export const createMusicGenerateListActionResult = createMediaGenerateProviderListAction({
+  kind: "music_generation",
+  listProviders: (params) => listMusicGenerationProviders(params?.config),
+  emptyText: "No music-generation providers are registered.",
+  listModes: listSupportedMusicGenerationModes,
+  summarizeCapabilities: summarizeMusicGenerationCapabilities,
+});
+
 export const {
   createStatusActionResult: createMusicGenerateStatusActionResult,
   createDuplicateGuardResult: createMusicGenerateDuplicateGuardResult,
@@ -89,7 +99,6 @@ export const {
   inactiveText: "No active music generation task is currently running for this session.",
   findActiveTask: (sessionKey, agentId) =>
     findActiveMusicGenerationTaskForSession(sessionKey, { agentId }),
-  // Prompt-only imports must not resolve duplicate guards until an action runs.
   findDuplicateTask: (sessionKey, request) =>
     findDuplicateGuardMusicGenerationTaskForSession(sessionKey, request),
   buildStatusText: buildMusicGenerationTaskStatusText,

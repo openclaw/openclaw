@@ -1,76 +1,79 @@
 ---
-summary: "How OpenClaw handles local file access safely, and why optional fs-safe native acceleration is off by default"
+summary: "How OpenClaw limits file access to approved folders, the native helper setting, and Windows credential checks"
 read_when:
-  - Changing file access, archive extraction, workspace storage, or plugin filesystem helpers
+  - You see `helper-unavailable` or `permission-unverified`
+  - Windows refuses to read a secret file
+  - You want to require native file protections
+  - Writing plugin code that opens files
 title: "Secure file operations"
 ---
 
-OpenClaw uses [`@openclaw/fs-safe`](https://github.com/openclaw/fs-safe) for security-sensitive local file operations: root-bounded reads/writes, atomic replacement, archive extraction, temp workspaces, JSON state, and secret-file handling.
+OpenClaw uses [`@openclaw/fs-safe`](https://github.com/openclaw/fs-safe) when it opens files whose names come from a model, plugin, or channel. It keeps file access inside an approved folder.
 
-It is a **library guardrail** for trusted OpenClaw code that receives untrusted path names, not a sandbox. Host filesystem permissions, OS users, containers, and the agent/tool policy still define the real blast radius.
+It is not a sandbox. File permissions, OS users, containers, and tool policy still decide what an agent can damage. To isolate hostile users, run separate Gateways or use [sandboxing](/gateway/sandboxing).
 
-## Default: JavaScript fallback
+<a id="what-stays-protected-without-native-acceleration" />
 
-OpenClaw sets fs-safe's optional native helper to **off** by default:
+## What is protected
 
-- the guarded JavaScript paths support OpenClaw's normal filesystem operations.
-- disabling native loading keeps runtime behavior deterministic across desktop, Docker, CI, and bundled-app environments.
+- Paths that escape the folder, such as `..`, are rejected.
+- Symlinks and hardlinks are refused where the operation requires it, for example for secret files.
+- State and config files are replaced in one step, so readers never see half a file.
+- Secret and state files get private permissions.
+- File reads and archive extraction have size limits.
 
-fs-safe publishes prebuilt native helpers as optional platform packages for Linux x64/arm64 (glibc and musl), macOS x64/arm64, and Windows x64. A normal package install selects the matching package without a compiler. OpenClaw loads it through fs-safe's own dependency scope, including nested pnpm installs. Installs that omit optional dependencies retain the guarded JavaScript path. The `require` mode fails when the binding is unavailable.
+<a id="default-javascript-fallback" />
+<a id="platform-defaults" />
+<a id="what-native-acceleration-adds" />
 
-OpenClaw only changes the _default_. An explicit setting always wins:
+## Native helper
 
-```bash
-# Default OpenClaw behavior: guarded JavaScript fs-safe paths.
-OPENCLAW_FS_SAFE_NATIVE_MODE=off
+A native helper adds stronger protection against files changing during an operation. npm installs it as an optional package on:
 
-# Prefer native primitives when the installed platform helper loads.
-OPENCLAW_FS_SAFE_NATIVE_MODE=auto
+- Linux x64 and arm64 (glibc 2.28 or newer, and musl)
+- macOS x64 and arm64
+- Windows x64
 
-# Fail closed when an operation needs native support and the binding is unavailable.
-OPENCLAW_FS_SAFE_NATIVE_MODE=require
-```
+Set the mode in the Gateway's environment:
 
-The generic fs-safe environment name also works: `FS_SAFE_NATIVE_MODE`.
+| `OPENCLAW_FS_SAFE_NATIVE_MODE` | Behavior                                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------------------------- |
+| `auto` (default)               | Use the helper when it is available. Otherwise use a JavaScript fallback where there is one. |
+| `require`                      | Fail operations that cannot get the native protection.                                       |
+| `off`                          | Do not use the helper.                                                                       |
 
-fs-safe still maps the retired `FS_SAFE_PYTHON_MODE` and `OPENCLAW_FS_SAFE_PYTHON_MODE` values to native modes with a deprecation warning. Replace them with `FS_SAFE_NATIVE_MODE` or `OPENCLAW_FS_SAFE_NATIVE_MODE`. Python interpreter path settings are no longer used.
+`FS_SAFE_NATIVE_MODE` also works. Some operations need the helper in every mode: moves that must not overwrite a file, and secure credential reads on Windows.
 
-Use `require` (not `auto`) when native primitives are part of your security posture. `auto` uses the guarded JavaScript implementation when the platform binding is unavailable.
+`require` can also refuse deletes, new directories, and overwriting moves on some systems, such as Linux without `openat2`. See the upstream [platform matrix](https://github.com/openclaw/fs-safe/blob/v0.21.2/docs/security-model.md#native-root-mutation-capabilities) before you use it.
 
-## What stays protected without native acceleration
+The older `FS_SAFE_PYTHON_MODE` and `OPENCLAW_FS_SAFE_PYTHON_MODE` names still work but are deprecated. Remove `FS_SAFE_PYTHON`, `OPENCLAW_FS_SAFE_PYTHON`, `OPENCLAW_PINNED_PYTHON`, and `OPENCLAW_PINNED_WRITE_PYTHON`; they have no effect.
 
-With the helper off, OpenClaw still gets fs-safe's Node-only guardrails:
+### Errors
 
-- rejects relative-path escapes (`..`), absolute paths, and path separators where only bare names are allowed.
-- resolves operations through a trusted root handle instead of ad-hoc `path.resolve(...).startsWith(...)` checks.
-- refuses symlink and hardlink patterns on APIs that require that policy.
-- opens files with identity checks where the API returns or consumes file contents.
-- writes state/config files via atomic sibling-temp + rename.
-- enforces byte limits for reads and archive extraction.
-- applies private file modes for secrets and state files where the API requires them.
+| Error                                | Meaning and fix                                                                                                                                                                                    |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `helper-unavailable`                 | The operation needs the native helper. Reinstall OpenClaw with optional dependencies, and do not set the mode to `off`.                                                                            |
+| `permission-unverified`              | Windows could not verify who can read a secret file. The helper is missing, outdated, or turned off. Windows ARM64 is not supported. This affects file SecretRefs and GitHub identity credentials. |
+| Missing `GLIBC_2.33` or `GLIBC_2.34` | An older helper is installed. Update OpenClaw.                                                                                                                                                     |
 
-This covers OpenClaw's normal threat model: trusted gateway code handling untrusted model/plugin/channel path input inside a single trusted operator boundary.
+## Windows path boundaries
 
-## What native acceleration adds
-
-The native helper provides policy-free filesystem primitives. fs-safe uses them for create-only writes, guarded hard-link publication, asynchronous sidecar creation, and explicit no-replace rename publication. Linux uses `openat2` and `renameat2`. macOS uses descriptor-relative component checks and `renameatx_np`. Windows uses handle-relative operations and replacement-disabled rename.
-
-The TypeScript layer still owns policy, validation, retries, cleanup, and fallback decisions. Native support narrows filesystem race windows. It does not turn fs-safe into a sandbox.
-
-If your package deployment requires those native primitives, set:
-
-```bash
-OPENCLAW_FS_SAFE_NATIVE_MODE=require
-```
-
-In `require` mode, an unavailable or unloadable helper causes `helper-unavailable` instead of silently using the JavaScript path. Standalone sealed worker bundles have no dependency tree. They explicitly disable native loading, even when the host sets a mode override.
+- A network root such as `\\server\share\workspace` and long paths such as `\\?\C:\workspace` work.
+- A path inside a workspace, plugin folder, or extraction target must stay on that folder's own share. Use a relative path, or the same host and share spelling as the root.
+- Do not remove `\\?\` or `\\.\` to get past a rejection. That can point Windows at a different host or device.
 
 ## Plugin and core guidance
 
-- Plugin-facing file access should go through `openclaw/plugin-sdk/*` helpers, not raw `fs`. This applies when a path comes from a message, model output, config, or plugin input.
-- Core code should use the fs-safe wrappers under `src/infra/*` so OpenClaw's process policy applies consistently.
-- Archive extraction should use the fs-safe archive helpers with explicit size, entry-count, link, and destination limits.
-- Secrets should use OpenClaw secret helpers or fs-safe secret/private-state helpers. Do not hand-roll mode checks around `fs.writeFile`.
-- For hostile local-user isolation, do not rely on fs-safe alone. Run separate gateways under separate OS users/hosts, or use sandboxing.
+- Use the `openclaw/plugin-sdk/*` file helpers for any path that comes from a message, model, config, or plugin input.
+- Extract archives with the archive helpers, and set size, entry-count, and link limits.
+- Read and write secrets with the secret helpers. Do not check file modes yourself.
+- Replace files atomically when another process reads them.
+- `nonBlockingRead` and the adapter `chmod` member are deprecated and ignored.
+- If you use fs-safe directly, replace `configureFsSafePython` with `configureFsSafeNative` and omit `pythonPath`.
 
-Related: [Security](/gateway/security), [Sandboxing](/gateway/sandboxing), [Exec approvals](/tools/exec-approvals), [Secrets](/gateway/secrets).
+## Related
+
+- [Security](/gateway/security)
+- [Sandboxing](/gateway/sandboxing)
+- [Exec approvals](/tools/exec-approvals)
+- [Secrets](/gateway/secrets)

@@ -10,13 +10,10 @@ export type FeishuReplyDeliverySource = {
   receipt?: MessageReceipt;
 };
 
-export type FeishuReplyDeliveryResult = {
-  messageIds?: string[];
-  receipt?: MessageReceipt;
-  threadId?: string;
-  replyToId?: string;
-  visibleReplySent?: boolean;
-  content?: string;
+export type FeishuReplyDeliveryResult = NonNullable<
+  Parameters<typeof createAcceptedChannelDeliveryResult>[0]["deliveryResults"]
+>[number] & {
+  finalTextAccepted?: boolean;
 };
 
 export type FeishuReplyDeliveryResultWithFinalization = FeishuReplyDeliveryResult & {
@@ -26,6 +23,27 @@ export type FeishuReplyDeliveryResultWithFinalization = FeishuReplyDeliveryResul
 export const noVisibleFeishuReplyDelivery: FeishuReplyDeliveryResult = {
   visibleReplySent: false,
 };
+
+export function shouldSendNoVisibleReplyFallback(dispatchResult: {
+  settledReceipt?: {
+    anyVisibleDelivered: boolean;
+    counts: { final: { failedBeforeSend: number } };
+  };
+  noVisibleReplyFallbackEligible?: boolean;
+  sendPolicyDenied?: boolean;
+  sourceReplyDeliveryMode?: string;
+}): boolean {
+  const emptyEligibleDispatch =
+    dispatchResult.noVisibleReplyFallbackEligible === true &&
+    dispatchResult.settledReceipt?.anyVisibleDelivered !== true;
+  const finalFailedBeforeSend =
+    (dispatchResult.settledReceipt?.counts.final.failedBeforeSend ?? 0) > 0;
+  return (
+    dispatchResult.sendPolicyDenied !== true &&
+    dispatchResult.sourceReplyDeliveryMode !== "message_tool_only" &&
+    (emptyEligibleDispatch || finalFailedBeforeSend)
+  );
+}
 
 function hasProviderIdentity(
   result: FeishuReplyDeliverySource | null | undefined,
@@ -38,7 +56,6 @@ function hasProviderIdentity(
   );
 }
 
-/** Normalizes every physical Lark send behind one logical reply payload. */
 export function createFeishuReplyDeliveryResult(params: {
   results?: readonly (FeishuReplyDeliverySource | null | undefined)[];
   visibleReplySent: boolean;
@@ -59,7 +76,6 @@ export function createFeishuReplyDeliveryResult(params: {
   });
 }
 
-/** Preserves the first result's provider identity while retaining supplemental ids. */
 export function mergeFeishuReplyDeliveryResults(
   results: readonly FeishuReplyDeliveryResult[],
   content?: string,
@@ -71,16 +87,10 @@ export function mergeFeishuReplyDeliveryResults(
   return createFeishuReplyDeliveryResult({
     results: visible,
     visibleReplySent: visible.length > 0,
-    content:
-      content === undefined
-        ? acceptedContent.length > 0
-          ? acceptedContent.join("\n\n")
-          : undefined
-        : content,
+    content: content ?? (acceptedContent.length > 0 ? acceptedContent.join("\n\n") : undefined),
   });
 }
 
-/** Keeps a failed outcome while exposing the provider-visible subset to core lifecycle hooks. */
 export function createFeishuPartialReplyDeliveryError(
   cause: unknown,
   result: FeishuReplyDeliveryResult,

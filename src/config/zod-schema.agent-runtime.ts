@@ -1,16 +1,11 @@
-// Defines Zod schema fragments for per-agent runtime configuration.
 import { isRecord as isPlainRecord } from "@openclaw/normalization-core/record-coerce";
-import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { z } from "zod";
 import { getBlockedNetworkModeReason } from "../agents/sandbox/network-mode.js";
-import { parseDurationMs } from "../cli/parse-duration.js";
-import {
-  resolveExactExecModeFromPolicy,
-  type ExecAsk,
-  type ExecSecurity,
-} from "../infra/exec-approvals-core.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals-core.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import { MANAGED_GITHUB_PROFILE_ID_PATTERN } from "./github-identity-profile-id.js";
 import { LEGACY_WEB_SEARCH_PROVIDER_CONFIG_KEYS } from "./web-search-legacy-provider-keys.js";
 import { AgentEntryBaseSchema } from "./zod-schema.agent-entry-base.js";
 import { AgentModelSchema } from "./zod-schema.agent-model.js";
@@ -25,7 +20,12 @@ import {
   TypingModeSchema,
   TtsConfigSchema,
 } from "./zod-schema.core.js";
+import {
+  AgentGitHubToolIdentitySchema,
+  GitHubToolIdentitySchema,
+} from "./zod-schema.github-identity.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
+import { ExecMachineAccessSchema } from "./zod-schema.node-host.js";
 import {
   SandboxBrowserSchema,
   SandboxDockerSchema,
@@ -38,145 +38,49 @@ const AgentTtsConfigSchema = TtsConfigSchema.unwrap()
   .strict()
   .optional();
 
-export const HeartbeatSchema = z
-  .object({
-    every: z.string().optional(),
-    activeHours: z
-      .object({
-        start: z.string().optional(),
-        end: z.string().optional(),
-        timezone: z.string().optional(),
-      })
-      .strict()
-      .optional(),
-    model: z.string().optional(),
-    session: z.string().optional(),
-    target: z.string().optional(),
-    directPolicy: z.union([z.literal("allow"), z.literal("block")]).optional(),
-    to: z.string().optional(),
-    accountId: z.string().optional(),
-    prompt: z.string().optional(),
-    timeoutSeconds: z.number().int().positive().optional(),
-    lightContext: z.boolean().optional(),
-    isolatedSession: z.boolean().optional(),
-  })
-  .strict()
-  .superRefine((val, ctx) => {
-    if (val.every) {
-      try {
-        parseDurationMs(val.every, { defaultUnit: "m" });
-      } catch {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["every"],
-          message: "invalid duration (use ms, s, m, h)",
-        });
-      }
-    }
-
-    const active = val.activeHours;
-    if (!active) {
-      return;
-    }
-    const timePattern = /^([01]\d|2[0-3]|24):([0-5]\d)$/;
-    const validateTime = (raw: string | undefined, opts: { allow24: boolean }, path: string) => {
-      if (!raw) {
-        return;
-      }
-      if (!timePattern.test(raw)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["activeHours", path],
-          message: 'invalid time (use "HH:MM" 24h format)',
-        });
-        return;
-      }
-      const [hourStr, minuteStr] = raw.split(":");
-      const hour = Number(hourStr);
-      const minute = Number(minuteStr);
-      if (hour === 24 && minute !== 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["activeHours", path],
-          message: "invalid time (24:00 is the only allowed 24:xx value)",
-        });
-        return;
-      }
-      if (hour === 24 && !opts.allow24) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["activeHours", path],
-          message: "invalid time (start cannot be 24:00)",
-        });
-      }
-    };
-
-    validateTime(active.start, { allow24: false }, "start");
-    validateTime(active.end, { allow24: true }, "end");
-  })
-  .optional();
-
 export const AgentContextLimitsSchema = z
-  .object({
+  .strictObject({
     memoryGetMaxChars: z.number().int().min(1).max(250_000).optional(),
-    postCompactionMaxChars: z.number().int().min(1).max(50_000).optional(),
   })
-  .strict()
   .optional();
 
 const AgentSkillsLimitsSchema = z
-  .object({
+  .strictObject({
     maxSkillsPromptChars: z.number().int().min(0).optional(),
   })
-  .strict()
   .optional();
 
-const ToolPolicyBaseSchema = z
-  .object({
-    allow: z.array(z.string()).optional(),
-    alsoAllow: z.array(z.string()).optional(),
-    deny: z.array(z.string()).optional(),
-  })
-  .strict();
+const ToolPolicyBaseSchema = z.strictObject({
+  allow: z.array(z.string()).optional(),
+  alsoAllow: z.array(z.string()).optional(),
+  deny: z.array(z.string()).optional(),
+});
 
-export const ToolPolicySchema = ToolPolicyBaseSchema.superRefine((value, ctx) => {
-  if (value.allow && value.allow.length > 0 && value.alsoAllow && value.alsoAllow.length > 0) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message:
-        "tools policy cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
-    });
-  }
-}).optional();
+export const ToolPolicySchema = ToolPolicyBaseSchema.superRefine(
+  createAllowAlsoAllowConflictValidator(
+    "tools policy cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
+  ),
+).optional();
 
 const ToolPolicyBySenderSchema = z.record(z.string(), ToolPolicySchema).optional();
 
-const TrimmedOptionalConfigStringSchema = z
-  .string()
-  .transform((value) => {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-  })
-  .optional();
+const TrimmedOptionalConfigStringSchema = z.string().transform(normalizeOptionalString).optional();
 
 const CodexAllowedDomainsSchema = z
   .array(z.string())
   .transform((values) => {
-    const deduped = uniqueStrings(
-      values.map((value) => value.trim()).filter((value) => value.length > 0),
-    );
+    const deduped = normalizeUniqueStringEntries(values);
     return deduped.length > 0 ? deduped : undefined;
   })
   .optional();
 
 const CodexUserLocationSchema = z
-  .object({
+  .strictObject({
     country: TrimmedOptionalConfigStringSchema,
     region: TrimmedOptionalConfigStringSchema,
     city: TrimmedOptionalConfigStringSchema,
     timezone: TrimmedOptionalConfigStringSchema,
   })
-  .strict()
   .transform((value) => {
     return value.country || value.region || value.city || value.timezone ? value : undefined;
   })
@@ -209,7 +113,7 @@ const ToolsWebSearchSchema = z
         timeoutSeconds: z.number().int().positive().optional(),
         cacheTtlMinutes: z.number().nonnegative().optional(),
         openaiCodex: z
-          .object({
+          .strictObject({
             enabled: z.boolean().optional(),
             mode: z.union([z.literal("cached"), z.literal("live")]).optional(),
             allowedDomains: CodexAllowedDomainsSchema,
@@ -218,7 +122,6 @@ const ToolsWebSearchSchema = z
               .optional(),
             userLocation: CodexUserLocationSchema,
           })
-          .strict()
           .optional(),
       })
       .catchall(z.unknown())
@@ -257,7 +160,7 @@ const ToolsWebSearchSchema = z
   .optional();
 
 const ToolsWebFetchSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().optional(),
     provider: z.string().optional(),
     maxChars: z.number().int().positive().optional(),
@@ -267,92 +170,69 @@ const ToolsWebFetchSchema = z
     cacheTtlMinutes: z.number().nonnegative().optional(),
     maxRedirects: z.number().int().nonnegative().optional(),
     userAgent: z.string().optional(),
-    // Values are registered sensitive so exposed config redacts them. Names are
-    // validated at request time rather than here, because a fail-closed config
-    // error over one header typo would disable the whole surface.
     headers: z.record(z.string(), z.string().register(sensitive)).optional(),
     readability: z.boolean().optional(),
     useTrustedEnvProxy: z.boolean().optional(),
     ssrfPolicy: SsrFPolicyConfigSchema.optional(),
   })
-  .strict()
   .optional();
 
 const ToolsWebSchema = z
-  .object({
+  .strictObject({
     search: ToolsWebSearchSchema,
     fetch: ToolsWebFetchSchema,
   })
-  .strict()
   .optional();
 
 const ToolProfileSchema = z
   .union([z.literal("minimal"), z.literal("coding"), z.literal("messaging"), z.literal("full")])
   .optional();
 
-type AllowlistPolicy = {
-  allow?: string[];
-  alsoAllow?: string[];
-};
-
-function addAllowAlsoAllowConflictIssue(
-  value: AllowlistPolicy,
-  ctx: z.RefinementCtx,
-  message: string,
-): void {
-  if (value.allow && value.allow.length > 0 && value.alsoAllow && value.alsoAllow.length > 0) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message,
-    });
-  }
+function createAllowAlsoAllowConflictValidator(message: string) {
+  return (value: { allow?: string[]; alsoAllow?: string[] }, ctx: z.RefinementCtx): void => {
+    if (value.allow && value.allow.length > 0 && value.alsoAllow && value.alsoAllow.length > 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    }
+  };
 }
 
-const ToolPolicyWithProfileSchema = z
-  .object({
-    allow: z.array(z.string()).optional(),
-    alsoAllow: z.array(z.string()).optional(),
-    deny: z.array(z.string()).optional(),
-    profile: ToolProfileSchema,
-  })
-  .strict()
-  .superRefine((value, ctx) => {
-    addAllowAlsoAllowConflictIssue(
-      value,
-      ctx,
-      "tools.byProvider policy cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
-    );
-  });
+const ExecModeSchema = z.enum(["deny", "allowlist", "ask", "auto", "full"]);
 
-// Provider docking: allowlists keyed by provider id (no schema updates when adding providers).
+const ToolPolicyWithProfileSchema = ToolPolicyBaseSchema.extend({
+  profile: ToolProfileSchema,
+  exec: z.strictObject({ mode: ExecModeSchema.optional() }).optional(),
+}).superRefine(
+  createAllowAlsoAllowConflictValidator(
+    "tools.byProvider policy cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
+  ),
+);
+
 export const ElevatedAllowFromSchema = z
   .record(z.string(), z.array(z.union([z.string(), z.number()])))
   .optional();
 
 const ToolExecApplyPatchSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().optional(),
     workspaceOnly: z.boolean().optional(),
     allowModels: z.array(z.string()).optional(),
   })
-  .strict()
   .optional();
 
-const ToolExecSafeBinProfileSchema = z
-  .object({
-    minPositional: z.number().int().nonnegative().optional(),
-    maxPositional: z.number().int().nonnegative().optional(),
-    allowedValueFlags: z.array(z.string()).optional(),
-    deniedFlags: z.array(z.string()).optional(),
-  })
-  .strict();
+const ToolExecSafeBinProfileSchema = z.strictObject({
+  minPositional: z.number().int().nonnegative().optional(),
+  maxPositional: z.number().int().nonnegative().optional(),
+  allowedValueFlags: z.array(z.string()).optional(),
+  deniedFlags: z.array(z.string()).optional(),
+});
 
 const ToolExecBaseShape = {
   host: z.enum(["auto", "sandbox", "gateway", "node"]).optional(),
-  mode: z.enum(["deny", "allowlist", "ask", "auto", "full"]).optional(),
+  mode: ExecModeSchema.optional(),
   security: z.enum(["deny", "allowlist", "full"]).optional(),
   ask: z.enum(["off", "on-miss", "always"]).optional(),
   node: z.string().optional(),
+  allowMachines: z.array(ExecMachineAccessSchema).optional(),
   pathPrepend: z.array(z.string()).optional(),
   safeBins: z.array(z.string()).optional(),
   strictInlineEval: z.boolean().optional(),
@@ -361,14 +241,14 @@ const ToolExecBaseShape = {
   safeBinTrustedDirs: z.array(z.string()).optional(),
   safeBinProfiles: z.record(z.string(), ToolExecSafeBinProfileSchema).optional(),
   reviewer: z
-    .object({
+    .strictObject({
       model: AgentModelSchema.optional(),
+      thinking: z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
+      fastMode: z.boolean().optional(),
       timeoutMs: z.number().int().positive().optional(),
     })
-    .strict()
     .optional(),
   backgroundMs: z.number().int().positive().optional(),
-  // The documented global setting and per-agent override share one strict contract.
   approvalRunningNoticeMs: z.number().int().nonnegative().optional(),
   timeoutSeconds: z.number().int().positive().optional(),
   cleanupMs: z.number().int().positive().optional(),
@@ -378,62 +258,55 @@ const ToolExecBaseShape = {
 } as const;
 
 function addExecPolicyModeConflictIssue(
-  value: { mode?: unknown; security?: ExecSecurity; ask?: ExecAsk },
+  value: { mode?: ExecMode; security?: ExecSecurity; ask?: ExecAsk },
   ctx: z.RefinementCtx,
 ): void {
   if (value.mode === undefined || (value.security === undefined && value.ask === undefined)) {
     return;
   }
-  // The issue path identifies root or agent scope; repair that same object without
-  // inferring missing policy values or using the lossy display-mode projection.
-  const exactMode =
-    value.security !== undefined && value.ask !== undefined
-      ? resolveExactExecModeFromPolicy({ security: value.security, ask: value.ask })
-      : null;
-  const repair = exactMode
-    ? `Replace security/ask with mode="${exactMode}" (the equivalent of security="${value.security}" + ask="${value.ask}").`
-    : value.security !== undefined && value.ask !== undefined
-      ? "This security/ask pair has no exact mode equivalent. To keep this policy, retain both legacy fields and remove mode."
-      : "The legacy policy is incomplete. Choose the intended security and ask values before converting; no mode equivalent can be inferred.";
   ctx.addIssue({
     code: z.ZodIssueCode.custom,
     path: ["mode"],
-    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. ${repair} Doctor migrates supported legacy policies to mode; run "openclaw doctor --fix" only when the saved file still needs migration.`,
+    message: `mode cannot be combined with security or ask in the same exec object. Update the deploy script, template, or patch at this scope. Remove security/ask and keep mode="${value.mode}". Doctor migrates supported legacy policies to mode; run "${formatRecoveryCommand("openclaw doctor --fix")}" only when the saved file still needs migration.`,
   });
 }
 
 const ToolExecSchema = z
-  .object(ToolExecBaseShape)
-  .strict()
-  .superRefine(addExecPolicyModeConflictIssue)
-  .optional();
+  .strictObject(ToolExecBaseShape)
+  .superRefine(addExecPolicyModeConflictIssue);
 
 const ToolFsSchema = z
-  .object({
+  .strictObject({
     workspaceOnly: z.boolean().optional(),
   })
-  .strict()
   .optional();
 
 const ToolLoopDetectionSchema = z
-  .object({
+  .strictObject({
     enabled: z.boolean().optional(),
   })
-  .strict()
   .optional();
+
+const ToolSearchSelectorSchema = z
+  .strictObject({
+    source: z.enum(["openclaw", "mcp", "client"]).optional(),
+    name: z.string().trim().min(1).optional(),
+  })
+  .refine((selector) => selector.source !== undefined || selector.name !== undefined, {
+    message: "Tool Search selectors must specify source, name, or both.",
+  });
 
 const ToolSearchSchema = z
   .union([
     z.boolean(),
-    z
-      .object({
-        enabled: z.boolean().optional(),
-        mode: z.enum(["code", "tools", "directory"]).optional(),
-        codeTimeoutMs: z.number().int().positive().optional(),
-        searchDefaultLimit: z.number().int().positive().optional(),
-        maxSearchLimit: z.number().int().positive().optional(),
-      })
-      .strict(),
+    z.strictObject({
+      enabled: z.boolean().optional(),
+      mode: z.enum(["tools", "directory"]).optional(),
+      include: z.array(ToolSearchSelectorSchema).optional(),
+      exclude: z.array(ToolSearchSelectorSchema).optional(),
+      searchDefaultLimit: z.number().int().positive().optional(),
+      maxSearchLimit: z.number().int().positive().optional(),
+    }),
   ])
   .optional();
 
@@ -441,43 +314,38 @@ const CodeModeSchema = z
   .union([
     z.boolean(),
     z.literal("auto"),
-    z
-      .object({
-        enabled: z.union([z.boolean(), z.literal("auto")]).optional(),
-        runtime: z.literal("quickjs-wasi").optional(),
-        mode: z.literal("only").optional(),
-        languages: z.array(z.enum(["javascript", "typescript"])).optional(),
-        timeoutMs: z.number().int().positive().optional(),
-        memoryLimitBytes: z.number().int().positive().optional(),
-        maxOutputBytes: z.number().int().positive().optional(),
-        maxSnapshotBytes: z.number().int().positive().optional(),
-        maxPendingToolCalls: z.number().int().positive().optional(),
-        snapshotTtlSeconds: z.number().int().positive().optional(),
-        searchDefaultLimit: z.number().int().positive().optional(),
-        maxSearchLimit: z.number().int().positive().optional(),
-      })
-      .strict(),
+    z.strictObject({
+      enabled: z.union([z.boolean(), z.literal("auto")]).optional(),
+      executor: z.enum(["node", "quickjs"]).optional(),
+      mode: z.literal("only").optional(),
+      timeoutMs: z.number().int().positive().optional(),
+      memoryLimitBytes: z.number().int().positive().optional(),
+      maxOutputBytes: z.number().int().positive().optional(),
+      maxSnapshotBytes: z.number().int().positive().optional(),
+      maxPendingToolCalls: z.number().int().positive().optional(),
+      snapshotTtlSeconds: z.number().int().positive().optional(),
+      searchDefaultLimit: z.number().int().positive().optional(),
+      maxSearchLimit: z.number().int().positive().optional(),
+    }),
   ])
   .optional();
 
 const SwarmSchema = z
   .union([
     z.boolean(),
-    z
-      .object({
-        enabled: z.boolean().optional(),
-        maxConcurrent: z.number().int().positive().optional(),
-        maxChildrenPerGroup: z.number().int().positive().optional(),
-        maxTotalPerGroup: z.number().int().positive().optional(),
-        waitTimeoutSecondsMax: z.number().int().positive().optional(),
-        defaultAgentId: z.string().optional(),
-      })
-      .strict(),
+    z.strictObject({
+      enabled: z.boolean().optional(),
+      maxConcurrent: z.number().int().positive().optional(),
+      maxChildrenPerGroup: z.number().int().positive().optional(),
+      maxTotalPerGroup: z.number().int().positive().optional(),
+      waitTimeoutSecondsMax: z.number().int().positive().optional(),
+      defaultAgentId: z.string().optional(),
+    }),
   ])
   .optional();
 
 const SandboxSshSchema = z
-  .object({
+  .strictObject({
     target: z.string().min(1).optional(),
     command: z.string().min(1).optional(),
     workspaceRoot: z.string().min(1).optional(),
@@ -490,13 +358,13 @@ const SandboxSshSchema = z
     certificateData: SecretInputSchema.optional().register(sensitive),
     knownHostsData: SecretInputSchema.optional().register(sensitive),
   })
-  .strict()
   .optional();
 
 export const AgentSandboxSchema = z
-  .object({
+  .strictObject({
     mode: z.union([z.literal("off"), z.literal("non-main"), z.literal("all")]).optional(),
     backend: z.string().min(1).optional(),
+    dangerous_network_mode: z.boolean().optional(),
     workspaceAccess: z.union([z.literal("none"), z.literal("ro"), z.literal("rw")]).optional(),
     sessionToolsVisibility: z.union([z.literal("spawned"), z.literal("all")]).optional(),
     scope: z.union([z.literal("session"), z.literal("agent"), z.literal("shared")]).optional(),
@@ -506,7 +374,6 @@ export const AgentSandboxSchema = z
     browser: SandboxBrowserSchema,
     prune: SandboxPruneSchema,
   })
-  .strict()
   .superRefine((data, ctx) => {
     const blockedBrowserNetworkReason = getBlockedNetworkModeReason({
       network: data.browser?.network,
@@ -526,126 +393,168 @@ export const AgentSandboxSchema = z
 
 const CommonToolPolicyFields = {
   profile: ToolProfileSchema,
-  allow: z.array(z.string()).optional(),
-  alsoAllow: z.array(z.string()).optional(),
-  deny: z.array(z.string()).optional(),
+  ...ToolPolicyBaseSchema.shape,
   byProvider: z.record(z.string(), ToolPolicyWithProfileSchema).optional(),
   toolsBySender: ToolPolicyBySenderSchema,
 };
 
+const NestedToolPolicySchema = z.strictObject({ tools: ToolPolicySchema }).optional();
+
+const ElevatedToolsSchema = z
+  .strictObject({
+    enabled: z.boolean().optional(),
+    allowFrom: ElevatedAllowFromSchema,
+  })
+  .optional();
+
+const OpenClawToolConfigSchema = z
+  .strictObject({
+    autoApproveChanges: z.boolean().optional(),
+  })
+  .optional();
+
 const MessageToolConfigSchema = z
-  .object({
+  .strictObject({
     crossContext: z
-      .object({
+      .strictObject({
         allowWithinProvider: z.boolean().optional(),
         allowAcrossProviders: z.boolean().optional(),
         marker: z
-          .object({
+          .strictObject({
             enabled: z.boolean().optional(),
             prefix: z.string().optional(),
             suffix: z.string().optional(),
           })
-          .strict()
           .optional(),
       })
-      .strict()
       .optional(),
     actions: z
-      .object({
+      .strictObject({
         allow: z.array(z.string()).optional(),
       })
-      .strict()
       .optional(),
     broadcast: z
-      .object({
+      .strictObject({
         enabled: z.boolean().optional(),
       })
-      .strict()
       .optional(),
   })
-  .strict()
-  .optional();
-
-const GitHubToolIdentitySchema = z
-  .object({
-    profileId: z.string().regex(MANAGED_GITHUB_PROFILE_ID_PATTERN),
-    kind: z.literal("oauth").optional(),
-    gitAuthor: z
-      .object({
-        name: z.string().trim().min(1).optional(),
-        email: z.string().trim().min(1).optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict()
   .optional();
 
 const AgentToolsSchema = z
-  .object({
+  .strictObject({
     ...CommonToolPolicyFields,
+    toolSearch: z.boolean().optional(),
     codeMode: CodeModeSchema,
     swarm: SwarmSchema,
-    elevated: z
-      .object({
-        enabled: z.boolean().optional(),
-        allowFrom: ElevatedAllowFromSchema,
-      })
-      .strict()
-      .optional(),
-    exec: ToolExecSchema,
-    github: GitHubToolIdentitySchema,
+    elevated: ElevatedToolsSchema,
+    exec: ToolExecSchema.optional(),
+    openclaw: OpenClawToolConfigSchema,
+    github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,
     loopDetection: ToolLoopDetectionSchema,
-    message: MessageToolConfigSchema,
-    sandbox: z
-      .object({
-        tools: ToolPolicySchema,
+    agentToAgent: z
+      .strictObject({
+        send: z.array(z.string()).optional(),
       })
-      .strict()
       .optional(),
+    message: MessageToolConfigSchema,
+    sandbox: NestedToolPolicySchema,
   })
-  .strict()
-  .superRefine((value, ctx) => {
-    addAllowAlsoAllowConflictIssue(
-      value,
-      ctx,
+  .superRefine(
+    createAllowAlsoAllowConflictValidator(
       "agent tools cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
-    );
-  })
+    ),
+  )
   .optional();
 
+const PUBLIC_CARD_IMAGE_PREFIX = "data:image/png;base64,";
+const PUBLIC_CARD_IMAGE_BYTES = 256 * 1024;
+const PUBLIC_CARD_IMAGE_CHARS =
+  PUBLIC_CARD_IMAGE_PREFIX.length + Math.ceil(PUBLIC_CARD_IMAGE_BYTES / 3) * 4;
+const PublicCardImageSchema = z
+  .string()
+  .max(PUBLIC_CARD_IMAGE_CHARS)
+  .refine((value) => {
+    if (!value.startsWith(PUBLIC_CARD_IMAGE_PREFIX) || value.length > PUBLIC_CARD_IMAGE_CHARS) {
+      return false;
+    }
+    const encoded = value.slice(PUBLIC_CARD_IMAGE_PREFIX.length);
+    const image = Buffer.from(encoded, "base64");
+    if (
+      image.length < 45 ||
+      image.length > PUBLIC_CARD_IMAGE_BYTES ||
+      image.toString("hex", image.length - 12) !== "0000000049454e44ae426082" ||
+      image.toString("base64") !== encoded ||
+      image.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452"
+    ) {
+      return false;
+    }
+    const width = image.readUInt32BE(16);
+    const height = image.readUInt32BE(20);
+    return width > 0 && height > 0 && width <= 2048 && height <= 2048;
+  }, "Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side.");
+
 export const AgentEntrySchema = AgentEntryBaseSchema.extend({
+  nativeRuntimeConsent: z.array(z.string().trim().min(1)).optional(),
   memory: z
-    .object({
+    .strictObject({
       search: MemorySearchSchema,
     })
-    .strict()
     .optional(),
   humanDelay: HumanDelaySchema.optional(),
   typingMode: TypingModeSchema.optional(),
   tts: AgentTtsConfigSchema,
   skillsLimits: AgentSkillsLimitsSchema,
   contextLimits: AgentContextLimitsSchema,
-  heartbeat: HeartbeatSchema,
   identity: IdentitySchema,
-  groupChat: GroupChatSchema.unwrap().omit({ visibleReplies: true }).optional(),
+  publicCard: z
+    .strictObject({
+      backgroundColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+      artwork: PublicCardImageSchema.optional(),
+    })
+    .optional(),
+  groupChat: GroupChatSchema.unwrap()
+    .omit({ visibleReplies: true, providerErrorDetails: true })
+    .optional(),
   sandbox: AgentSandboxSchema,
   tools: AgentToolsSchema,
 }).strict();
 
-export const ToolsSchema = z
-  .object({
+const GatewayToolPolicyNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]*$/, "Use a concrete tool or action identity")
+  .refine((value) => !value.toLowerCase().startsWith("group:"), "Tool groups are not permitted");
+
+const GatewayToolPolicySchema = z.strictObject({
+  allow: z.array(GatewayToolPolicyNameSchema),
+  actions: z.record(GatewayToolPolicyNameSchema, z.array(GatewayToolPolicyNameSchema)).optional(),
+  automations: z
+    .strictObject({
+      scope: z.literal("caller").optional(),
+      allowCommandJobs: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+const ToolsObjectSchema = z
+  .strictObject({
     ...CommonToolPolicyFields,
+    gatewayPolicy: GatewayToolPolicySchema.optional(),
     web: ToolsWebSchema,
     github: GitHubToolIdentitySchema,
     media: ToolsMediaSchema,
     links: ToolsLinksSchema,
     sessions: z
-      .object({
+      .strictObject({
         visibility: z.enum(["self", "tree", "agent", "all"]).optional(),
+        allowThreadTargets: z.boolean().optional(),
       })
-      .strict()
       .optional(),
     loopDetection: ToolLoopDetectionSchema,
     toolSearch: ToolSearchSchema,
@@ -653,56 +562,37 @@ export const ToolsSchema = z
     swarm: SwarmSchema,
     message: MessageToolConfigSchema,
     agentToAgent: z
-      .object({
+      .strictObject({
         enabled: z.boolean().optional(),
         allow: z.array(z.string()).optional(),
       })
-      .strict()
       .optional(),
-    elevated: z
-      .object({
-        enabled: z.boolean().optional(),
-        allowFrom: ElevatedAllowFromSchema,
-      })
-      .strict()
-      .optional(),
-    exec: ToolExecSchema,
+    elevated: ElevatedToolsSchema,
+    exec: ToolExecSchema.optional(),
+    openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
-    subagents: z
-      .object({
-        tools: ToolPolicySchema,
-      })
-      .strict()
-      .optional(),
-    sandbox: z
-      .object({
-        tools: ToolPolicySchema,
-      })
-      .strict()
-      .optional(),
+    subagents: NestedToolPolicySchema,
+    sandbox: NestedToolPolicySchema,
     sessions_spawn: z
-      .object({
+      .strictObject({
         attachments: z
-          .object({
+          .strictObject({
             enabled: z.boolean().optional(),
             maxTotalBytes: z.number().optional(),
             maxFiles: z.number().optional(),
             maxFileBytes: z.number().optional(),
             retainOnSessionKeep: z.boolean().optional(),
           })
-          .strict()
           .optional(),
       })
-      .strict()
       .optional(),
     updatePlan: z.boolean().optional(),
   })
-  .strict()
-  .superRefine((value, ctx) => {
-    addAllowAlsoAllowConflictIssue(
-      value,
-      ctx,
+  .superRefine(
+    createAllowAlsoAllowConflictValidator(
       "tools cannot set both allow and alsoAllow in the same scope (merge alsoAllow into allow, or remove allow and use profile + alsoAllow)",
-    );
-  })
-  .optional();
+    ),
+  );
+
+export type OptionalToolsSchema = z.ZodOptional<typeof ToolsObjectSchema>;
+export const ToolsSchema: OptionalToolsSchema = ToolsObjectSchema.optional();

@@ -58,6 +58,25 @@ interface DeviceAuthTokenStore {
   )
 }
 
+private const val DEVICE_TOKEN_KEY_PREFIX = "gateway.deviceToken."
+private const val DEVICE_TOKEN_META_KEY_PREFIX = "gateway.deviceTokenMeta."
+
+private fun SecurePrefs.isGatewayRoleKey(
+  key: String,
+  prefix: String,
+  gatewayId: String,
+): Boolean {
+  val start = "$prefix${gatewayId.trim()}."
+  if (!key.startsWith(start)) return false
+  val suffix = key.removePrefix(start)
+  if (suffix.count { it == '.' } == 1) return true
+  return suffix.startsWith("browser.openclaw-proxy-") &&
+    gatewayRegistry.entries.value.none { it.stableId.startsWith(gatewayId.trim() + ".") && key.startsWith(prefix + it.stableId + ".") }
+}
+
+/** Whether any role token for [gatewayId] is stored, under any device identity. */
+internal fun SecurePrefs.hasGatewayDeviceTokens(gatewayId: String): Boolean = secureKeys().any { isGatewayRoleKey(it, DEVICE_TOKEN_KEY_PREFIX, gatewayId) }
+
 /** SecurePrefs-backed implementation of Android gateway device-token storage. */
 class DeviceAuthStore(
   private val prefs: SecurePrefs,
@@ -72,8 +91,7 @@ class DeviceAuthStore(
     deviceId: String,
     role: String,
   ): DeviceAuthEntry? {
-    val key = tokenKey(gatewayId, deviceId, role)
-    val token = prefs.getString(key)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val token = prefs.getString(tokenKey(gatewayId, deviceId, role))?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val normalizedRole = normalizeRole(role)
     val metadata =
       prefs
@@ -101,7 +119,12 @@ class DeviceAuthStore(
       if (replacesStoredToken != null && loadEntry(gatewayId, deviceId, role)?.token != replacesStoredToken.trim()) {
         return@synchronized false
       }
-      val normalizedScopes = normalizeScopes(scopes)
+      val normalizedScopes =
+        scopes
+          .map(String::trim)
+          .filter(String::isNotEmpty)
+          .distinct()
+          .sorted()
       val key = tokenKey(gatewayId, deviceId, role)
       prefs.commitSecureStrings(
         mapOf(
@@ -131,45 +154,41 @@ class DeviceAuthStore(
     prefs.remove(metadataKey(gatewayId, deviceId, role))
   }
 
+  fun clearGateway(
+    gatewayId: String,
+    keepScope: String? = null,
+  ) {
+    synchronized(lock) {
+      val keys =
+        prefs.secureKeys().filter { key ->
+          val prefix = if (key.startsWith(DEVICE_TOKEN_META_KEY_PREFIX)) DEVICE_TOKEN_META_KEY_PREFIX else DEVICE_TOKEN_KEY_PREFIX
+          prefs.isGatewayRoleKey(key, prefix, gatewayId) && (keepScope == null || !prefs.isGatewayRoleKey(key, prefix, keepScope))
+        }
+      prefs.removeSecureKeys(keys)
+    }
+  }
+
   private fun tokenKey(
     gatewayId: String,
     deviceId: String,
     role: String,
-  ): String {
-    val normalizedGateway = normalizeGatewayId(gatewayId)
-    val normalizedDevice = normalizeDeviceId(deviceId)
-    val normalizedRole = normalizeRole(role)
-    // Keep key normalization shared with metadata keys so token and metadata
-    // are added/removed as one logical auth entry.
-    return "gateway.deviceToken.$normalizedGateway.$normalizedDevice.$normalizedRole"
-  }
+  ): String = "$DEVICE_TOKEN_KEY_PREFIX${keySuffix(gatewayId, deviceId, role)}"
 
   private fun metadataKey(
     gatewayId: String,
     deviceId: String,
     role: String,
+  ): String = "$DEVICE_TOKEN_META_KEY_PREFIX${keySuffix(gatewayId, deviceId, role)}"
+
+  private fun keySuffix(
+    gatewayId: String,
+    deviceId: String,
+    role: String,
   ): String {
-    val normalizedGateway = normalizeGatewayId(gatewayId)
-    val normalizedDevice = normalizeDeviceId(deviceId)
-    val normalizedRole = normalizeRole(role)
-    return "gateway.deviceTokenMeta.$normalizedGateway.$normalizedDevice.$normalizedRole"
+    val gateway = gatewayId.trim().also { require(it.isNotEmpty()) }
+    return "$gateway.${deviceId.trim().lowercase()}.${normalizeRole(role)}"
   }
-
-  private fun normalizeGatewayId(gatewayId: String): String = gatewayId.trim().also { require(it.isNotEmpty()) }
-
-  /** Normalizes device ids before they become encrypted preference key segments. */
-  private fun normalizeDeviceId(deviceId: String): String = deviceId.trim().lowercase()
 
   /** Normalizes role names so node/operator token slots are stable across callers. */
   private fun normalizeRole(role: String): String = role.trim().lowercase()
-
-  /** Stores scopes in deterministic order for display and restart comparisons. */
-  private fun normalizeScopes(scopes: List<String>): List<String> =
-    scopes
-      .map { it.trim() }
-      .filter { it.isNotEmpty() }
-      // Persist deterministic scope lists because they are displayed and may be
-      // compared across process restarts.
-      .distinct()
-      .sorted()
 }

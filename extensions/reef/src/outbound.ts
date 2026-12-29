@@ -1,3 +1,4 @@
+import type { ChannelOutboundContext } from "openclaw/plugin-sdk/channel-contract";
 import {
   createMessageReceiptFromOutboundResults,
   defineChannelMessageAdapter,
@@ -8,9 +9,14 @@ import type {
 } from "openclaw/plugin-sdk/channel-send-result";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
-import { canonicalBytes, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
+import { canonicalBytes, PipelineError, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
 import { normalizeReefTarget } from "./config-schema.js";
-import { isPermanentReefOutboundRejection, prepareReefMessageId } from "./flow.js";
+import {
+  isPermanentReefOutboundRejection,
+  prepareReefMessageId,
+  type ReefMessageFlow,
+  ReefReviewPendingError,
+} from "./flow.js";
 import { getActiveReef } from "./runtime.js";
 
 const MAX_REEF_BODY_ID = "0".repeat(26);
@@ -33,7 +39,6 @@ function assertAtomicReefMessageFits(params: {
 }
 
 function reefChunkFits(text: string, maxBytes: number): boolean {
-  // Reserve both optional ids so the same chunk is valid with replies and threads.
   return (
     canonicalBytes({ text, replyTo: MAX_REEF_BODY_ID, thread: MAX_REEF_BODY_ID }).length <= maxBytes
   );
@@ -59,8 +64,6 @@ function chunkReefText(text: string, limit: number): string[] {
       break;
     }
     let low = startIndex + 1;
-    // Every complete code point costs at least one canonical byte, so no fitting
-    // chunk can extend past this bounded search window.
     let high = Math.min(boundaries.length - 1, startIndex + maxBytes);
     let bestIndex = startIndex;
     while (low <= high) {
@@ -83,27 +86,29 @@ function chunkReefText(text: string, limit: number): string[] {
   return chunks;
 }
 
-async function send(
-  to: string,
-  text: string,
-  threadId?: string | number | null,
-  replyToId?: string | null,
-  preparedMessageId?: string,
-  onPlatformSendDispatch?: () => Promise<void>,
-): Promise<OutboundDeliveryResult> {
+async function send({
+  to,
+  text,
+  threadId,
+  replyToId,
+  preparedMessageId,
+  onPlatformSendDispatch,
+}: Pick<
+  ChannelOutboundContext,
+  "to" | "text" | "threadId" | "replyToId" | "preparedMessageId" | "onPlatformSendDispatch"
+>): Promise<OutboundDeliveryResult> {
   const peer = normalizeReefTarget(to);
   if (!peer) {
     throw new Error("Reef target must be a handle");
   }
+  let flow: ReefMessageFlow | undefined;
   let platformDispatchMarked = false;
   let id: string;
   try {
     if (preparedMessageId) {
-      // Correlated turns cannot be split after reserving one transport id. Check
-      // here so response prefixes and other send-time transforms are included.
       assertAtomicReefMessageFits({ text, threadId, replyToId });
     }
-    const flow = getActiveReef().flow;
+    flow = getActiveReef().flow;
     id = await flow.send(peer, text, {
       ...(threadId != null ? { thread: String(threadId) } : {}),
       ...(replyToId ? { replyTo: replyToId } : {}),
@@ -117,19 +122,21 @@ async function send(
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
     }
-    if (isPermanentReefOutboundRejection(cause)) {
-      throw new PlatformMessageNotDispatchedError(
-        cause instanceof Error ? cause.message : String(cause),
-        {
-          cause,
-          retryable: false,
-        },
-      );
+    if (
+      cause instanceof ReefReviewPendingError ||
+      (cause instanceof PipelineError && cause.reviewOutcome === "pending")
+    ) {
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: preparedMessageId ? "after_review" : false,
+        pendingReview: cause instanceof PipelineError ? cause.approvalDigest : undefined,
+      });
     }
-    if (!platformDispatchMarked) {
+    const permanent = isPermanentReefOutboundRejection(cause);
+    if (permanent || !platformDispatchMarked) {
       throw new PlatformMessageNotDispatchedError(
         cause instanceof Error ? cause.message : String(cause),
-        { cause },
+        { cause, retryable: !flow && preparedMessageId ? "when_connected" : !permanent },
       );
     }
     throw cause;
@@ -143,13 +150,11 @@ async function send(
 }
 
 export const reefOutboundAdapter: ChannelOutboundAdapter = {
-  // The encrypted flow belongs to the Gateway account lifecycle; other processes must delegate.
   deliveryMode: "gateway",
   textChunkLimit: REEF_MAX_PLAINTEXT_BYTES,
   chunker: chunkReefText,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
   prepareConversationTurnMessageId: ({ text, threadId }) => {
-    // Runs in Gateway correlation setup before the operation and queue row exist.
     assertAtomicReefMessageFits({ text, threadId });
     return prepareReefMessageId();
   },
@@ -160,23 +165,23 @@ export const reefOutboundAdapter: ChannelOutboundAdapter = {
       ? { ok: true, to: peer }
       : { ok: false, error: new Error("Reef target must be a handle") };
   },
-  sendText: async ({ to, text, threadId, replyToId, preparedMessageId, onPlatformSendDispatch }) =>
-    await send(to, text, threadId, replyToId, preparedMessageId, onPlatformSendDispatch),
+  sendText: send,
 };
 
 export const reefMessageAdapter = defineChannelMessageAdapter({
   id: "reef",
-  durableFinal: { capabilities: { text: true, replyTo: true, thread: true } },
+  durableFinal: {
+    capabilities: { text: true, replyTo: true, thread: true },
+    admitDeferredDelivery: ({ priorFailure }) =>
+      priorFailure &&
+      !priorFailure.preparedMessageId &&
+      priorFailure.message.split(" | ", 1)[0] === "review approval pending"
+        ? { status: "permanent_rejection", reason: "Reef already held this message for review." }
+        : { status: "allowed" },
+  },
   send: {
     text: async (ctx) => {
-      const result = await send(
-        ctx.to,
-        ctx.text,
-        ctx.threadId,
-        ctx.replyToId,
-        ctx.preparedMessageId,
-        ctx.onPlatformSendDispatch,
-      );
+      const result = await send(ctx);
       const receipt = createMessageReceiptFromOutboundResults({
         results: [result],
         kind: "text",

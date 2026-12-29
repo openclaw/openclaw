@@ -1,14 +1,9 @@
-/**
- * Provider discovery descriptor for Anthropic Vertex. This variant is used by
- * catalog surfaces that need the provider contract without full plugin entry setup.
- */
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { hasAnthropicVertexAvailableAuth, resolveAnthropicVertexConfigApiKey } from "./region.js";
 
 const PROVIDER_ID = "anthropic-vertex";
 const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
-/** Anthropic Vertex provider discovery descriptor. */
 export const anthropicVertexProviderDiscovery = {
   id: PROVIDER_ID,
   label: "Anthropic Vertex",
@@ -16,7 +11,6 @@ export const anthropicVertexProviderDiscovery = {
   auth: [],
   catalog: {
     order: "simple",
-    // Descriptor reads need ADC facts; catalog execution owns model/runtime loading.
     run: async (ctx) => {
       const { runAnthropicVertexCatalog } = await import("./provider-catalog-runtime.js");
       return await runAnthropicVertexCatalog(ctx);

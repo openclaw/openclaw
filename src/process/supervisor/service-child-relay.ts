@@ -1,57 +1,172 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import childProcess, { type ChildProcess } from "node:child_process";
 import { closeSync, createWriteStream } from "node:fs";
-import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { stripNodeStartupHooks } from "../../../node-runtime-env.mjs";
+import {
+  registerSealedRuntimeProcessEntrypoints,
+  resolveRuntimeProcessEntrypointUrl,
+} from "../../infra/runtime-process-url.js";
 import {
   resolveRuntimeWorkerArgv,
-  resolveRuntimeWorkerUrl,
+  resolveRuntimeWorkerEnv,
 } from "../../infra/runtime-worker-url.js";
-import type { ServiceChildRelayMessage, ServiceChildStart } from "./service-child-protocol.js";
+import { resolveLaunchableNodePath } from "../../infra/stable-node-path.js";
+import type { SpawnStdioEntry } from "../spawn-secret-input.js";
+import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
+import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
+import type {
+  ServiceChildControlMessage,
+  ServiceChildRelayMessage,
+  ServiceChildRelayRelease,
+  ServiceChildStart,
+} from "./service-child-protocol.js";
+import { releaseInheritedStdin, reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
 
-type StdioEntry = "ignore" | "inherit" | "ipc" | number;
+declare const WORKER_DEPLOY_BUILD: boolean;
 
-function reserveIpcFd(stdio: StdioEntry[]): void {
-  let fd = 3;
-  while (stdio[fd] !== undefined && stdio[fd] !== "ignore") {
-    fd += 1;
-  }
-  while (stdio.length <= fd) {
-    stdio.push("ignore");
-  }
-  stdio[fd] = "ipc";
+if (typeof WORKER_DEPLOY_BUILD === "boolean" && WORKER_DEPLOY_BUILD) {
+  registerSealedRuntimeProcessEntrypoints("serviceChildRelay", import.meta.url);
 }
 
 function runServiceChildRelay(): void {
   let generation: string | undefined;
   let anchor: ChildProcess | undefined;
   let parentLost = false;
+  let forcedSequence: number | undefined;
+  let anchorExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  let parentLineageFds: number[] = [];
+  let parentLineageReleased = false;
+  let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
 
   const report = (message: ServiceChildRelayMessage) => {
     if (!process.connected) {
       return;
     }
     try {
-      process.send?.(message);
-    } catch {
-      // Direct host/anchor channel closure remains the fail-closed authority path.
+      process.send?.(message, () => {});
+    } catch {}
+  };
+  const settleAnchorExit = () => {
+    if (!anchorExit || !parentLineageReleased) {
+      return;
     }
+    process.exitCode = anchorExit.code === 0 || anchorExit.signal === "SIGKILL" ? 0 : 1;
+    if (process.connected) {
+      process.disconnect?.();
+    }
+  };
+  const releaseParentLineage = async () => {
+    if (subreaper) {
+      while (!subreaper.drain("SIGKILL")) {
+        await delay(10);
+      }
+      if (process.connected) {
+        await new Promise<void>((resolve) => {
+          process.send?.({ type: "custody-closed", generation }, () => resolve());
+        });
+      }
+    }
+    if (parentLineageFds.length > 0) {
+      let reportedFailure = false;
+      for (;;) {
+        try {
+          if (subreaper || isOwnedProcessGroupGone(anchor!.pid!)) {
+            break;
+          }
+        } catch (error) {
+          if (!reportedFailure) {
+            reportedFailure = true;
+            report({
+              type: "relay-error",
+              generation: generation!,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        await delay(100);
+      }
+      for (const fd of parentLineageFds) {
+        closeSync(fd);
+      }
+      parentLineageFds = [];
+    }
+    parentLineageReleased = true;
+    settleAnchorExit();
   };
   const notifyParentLoss = () => {
     if (parentLost) {
       return;
     }
     parentLost = true;
+    if (anchorExit) {
+      settleAnchorExit();
+      return;
+    }
     if (anchor?.connected) {
       anchor.send({ type: "parent-loss", generation });
     }
   };
 
   process.once("disconnect", notifyParentLoss);
-  process.once("SIGTERM", notifyParentLoss);
-  process.once("SIGINT", notifyParentLoss);
-  process.once("message", (raw: unknown) => {
+  process.on("SIGTERM", notifyParentLoss);
+  process.on("SIGINT", notifyParentLoss);
+  const forceAnchor = () => {
+    if (!anchor || anchorExit || anchor.killed) {
+      return;
+    }
+    try {
+      if (!anchor.kill("SIGKILL")) {
+        throw new Error("retained anchor SIGKILL was not delivered");
+      }
+    } catch (error) {
+      report({
+        type: "relay-error",
+        generation: generation!,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const onMessage = async (raw: unknown) => {
     // SAFETY: the spawned host is the sole sender on this private IPC channel.
-    const start = raw as ServiceChildStart;
-    if (!start || start.type !== "start" || !start.generation) {
+    const start = raw as ServiceChildStart | ServiceChildControlMessage | ServiceChildRelayRelease;
+    if (start?.type === "release") {
+      if (!generation || !anchor || start.generation !== generation) {
+        return;
+      }
+      for (const fd of parentLineageFds) {
+        closeSync(fd);
+      }
+      parentLineageFds = [];
+      parentLineageReleased = true;
+      anchor.unref();
+      if (anchor.connected) {
+        anchor.disconnect();
+      }
+      process.exitCode = 0;
+      if (process.connected) {
+        process.disconnect?.();
+      }
+      return;
+    }
+    if (start?.type === "cancel") {
+      if (
+        !generation ||
+        start.generation !== generation ||
+        start.signal !== "SIGKILL" ||
+        !Number.isSafeInteger(start.sequence) ||
+        start.sequence <= 0 ||
+        forcedSequence !== undefined
+      ) {
+        return;
+      }
+      forcedSequence = start.sequence;
+      forceAnchor();
+      return;
+    }
+    if (generation) {
+      return;
+    }
+    if (!start || (start.type !== "start" && start.type !== "prepare") || !start.generation) {
       process.exitCode = 1;
       return;
     }
@@ -61,32 +176,45 @@ function runServiceChildRelay(): void {
       process.exitCode = 1;
       return;
     }
-    const anchorUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor);
-    const stdio: StdioEntry[] = ["inherit", "inherit", "inherit"];
-    while (stdio.length <= start.controlFd) {
-      stdio.push("ignore");
-    }
-    stdio[start.controlFd] = start.controlFd;
-    if (start.lineageFd !== undefined) {
-      while (stdio.length <= start.lineageFd) {
-        stdio.push("ignore");
+    const anchorUrl = start.nativeProcessOwner
+      ? new URL(start.nativeProcessOwner)
+      : resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
+    const stdio: SpawnStdioEntry[] = ["inherit", "inherit", "inherit"];
+    parentLineageFds = start.parentLineageFds ?? [];
+    for (const fd of [start.controlFd, start.lineageFd, ...parentLineageFds, start.secretFd]) {
+      if (fd !== undefined) {
+        setStdioEntry(stdio, fd, fd);
       }
-      stdio[start.lineageFd] = start.lineageFd;
     }
-    if (start.secretFd !== undefined) {
-      while (stdio.length <= start.secretFd) {
-        stdio.push("ignore");
-      }
-      stdio[start.secretFd] = start.secretFd;
-    }
-    reserveIpcFd(stdio);
+    reserveStdioEntry(stdio, "ipc");
     try {
-      anchor = spawn(process.execPath, resolveRuntimeWorkerArgv(anchorUrl), {
+      if (start.retainNativeCustody) {
+        if (
+          start.treeOwnership !== "linux-subreaper" ||
+          start.releaseOnRootExit ||
+          start.ownedWorker
+        ) {
+          throw new Error("Retained native custody requires a strict Linux command scope");
+        }
+        subreaper = (await import("./linux-child-subreaper.js")).acquireLinuxChildSubreaper();
+      }
+      const executable = resolveLaunchableNodePath();
+      const env = resolveRuntimeWorkerEnv(anchorUrl, process.env);
+      if (env.NODE_OPTIONS !== undefined) {
+        env.NODE_OPTIONS = stripNodeStartupHooks(env.NODE_OPTIONS);
+      }
+      if (start.nativeProcessOwner) {
+        delete env.BUN_BE_BUN;
+      }
+      anchor = childProcess.spawn(executable, resolveRuntimeWorkerArgv(anchorUrl, executable), {
         stdio,
         detached: true,
         windowsHide: true,
-        env: process.env,
+        env,
       });
+      if (anchor.pid) {
+        subreaper?.retainSpawnedChild(anchor.pid, anchor);
+      }
     } catch (error) {
       report({
         type: "relay-error",
@@ -103,12 +231,11 @@ function runServiceChildRelay(): void {
       return;
     }
     anchor.once("spawn", () => {
-      // Only the anchor and command may retain the host's lineage writer.
+      releaseInheritedStdin(start);
+      closeSync(start.controlFd!);
       if (start.lineageFd !== undefined) {
         closeSync(start.lineageFd);
       }
-      // The anchor inherited these outputs. Close only the relay's duplicate writers
-      // so output EOF does not depend on either process giving up cleanup authority.
       if (process.versions.bun) {
         for (const fd of [1, 2]) {
           const output = createWriteStream("", { fd, autoClose: true });
@@ -122,6 +249,10 @@ function runServiceChildRelay(): void {
         process.stdout.destroy();
         process.stderr.destroy();
       }
+      if (forcedSequence !== undefined) {
+        forceAnchor();
+        return;
+      }
       anchor?.send(start);
       if (parentLost) {
         anchor?.send({ type: "parent-loss", generation });
@@ -131,7 +262,22 @@ function runServiceChildRelay(): void {
       report({ type: "relay-error", generation: generation!, error: error.message });
     });
     anchor.once("exit", (code, signal) => {
-      process.exit(code === 0 || signal === "SIGKILL" ? 0 : 1);
+      anchorExit = { code, signal };
+      void releaseParentLineage().catch((error: unknown) => {
+        report({
+          type: "relay-error",
+          generation: generation!,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    });
+  };
+  process.on("message", (raw: unknown) => {
+    void onMessage(raw).catch((error: unknown) => {
+      if (generation) {
+        report({ type: "relay-error", generation, error: String(error) });
+      }
+      notifyParentLoss();
     });
   });
 }

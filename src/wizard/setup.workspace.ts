@@ -3,24 +3,31 @@ import {
   type OnboardingWorkspaceConflict,
 } from "../commands/onboard-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveUserPath, shortenHomePath } from "../utils.js";
+import { inspectWorkspacePath } from "../infra/workspace-path.js";
+import { displayPath, resolveUserPath } from "../utils.js";
 import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 
-/** Resolves a proposed setup workspace without silently remapping an existing fleet. */
+export function validateSetupWorkspacePath(workspaceDir: string): string | undefined {
+  return inspectWorkspacePath(workspaceDir)?.message;
+}
+
 export async function resolveSetupWorkspaceSelection(params: {
   baseConfig: OpenClawConfig;
   requestedWorkspaceDir: string;
   prompter: WizardPrompter;
   canConfirmMove?: boolean;
   hasAuthoredRoster?: boolean;
-  /** Workspace already approved by the current setup receipt. */
   approvedWorkspaceDir?: string;
 }): Promise<{
   workspaceDir: string;
   allowWorkspaceChange: boolean;
   conflict?: OnboardingWorkspaceConflict;
 }> {
+  const workspaceError = validateSetupWorkspacePath(params.requestedWorkspaceDir);
+  if (workspaceError) {
+    throw new Error(workspaceError);
+  }
   if (
     params.approvedWorkspaceDir &&
     resolveUserPath(params.approvedWorkspaceDir) === resolveUserPath(params.requestedWorkspaceDir)
@@ -36,8 +43,8 @@ export async function resolveSetupWorkspaceSelection(params: {
   }
   await params.prompter.note(
     t("wizard.setup.workspaceConflictNotice", {
-      current: shortenHomePath(conflict.currentWorkspaceDir),
-      requested: shortenHomePath(conflict.requestedWorkspaceDir),
+      current: displayPath(conflict.currentWorkspaceDir),
+      requested: displayPath(conflict.requestedWorkspaceDir),
     }),
     t("wizard.setup.workspaceConflictTitle"),
   );

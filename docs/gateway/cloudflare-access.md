@@ -7,14 +7,9 @@ read_when:
 title: "Cloudflare Tunnel and Access"
 ---
 
-Run the Gateway on loopback, publish it through a Cloudflare Tunnel, and let Cloudflare
-Access authenticate every request before it reaches OpenClaw. The Gateway keeps
-`gateway.bind: "loopback"`, so no port is exposed and no inbound firewall rule is
-needed; `cloudflared` dials out from the host.
+Publish the Gateway through a Cloudflare Tunnel and let Cloudflare Access sign people in before they reach OpenClaw. The Gateway stays on loopback, so you open no ports.
 
-This is one supported remote-access topology alongside [Tailscale](/gateway/tailscale)
-and an [SSH tunnel](/gateway/remote). Choose it when you want a
-stable public HTTPS URL and identity-provider SSO in front of the Control UI.
+Choose this when you want a stable public HTTPS URL with single sign-on. Alternatives are [Tailscale](/gateway/tailscale) and an [SSH tunnel](/gateway/remote).
 
 ## Before you begin
 
@@ -29,11 +24,11 @@ stable public HTTPS URL and identity-provider SSO in front of the Control UI.
 browser / CLI / node  ->  Cloudflare Access (identity)  ->  Tunnel  ->  127.0.0.1:18789
 ```
 
-Access authenticates the request and injects identity headers. The Gateway does not
-re-authenticate the person or verify the Access JWT signature; it checks the trusted
-proxy source and configured header presence, then trusts the user header. Because
-`allowLoopback` also lets other local processes present those headers, keep the Gateway
-port private to the host and run only trusted workloads there.
+Access signs the user in and adds identity headers. The Gateway trusts those headers from the local tunnel.
+
+<Warning>
+Other programs on the Gateway host can also send those headers. Turn on [Access JWT verification](#verify-the-access-jwt), or run only trusted software on that host.
+</Warning>
 
 ## Step 1: Route the tunnel to loopback
 
@@ -53,24 +48,67 @@ See Cloudflare's own documentation for creating the tunnel and DNS record.
 
 ## Step 2: Protect the hostname with Access
 
-Create an Access application for `gateway.example` with a policy that allows your
-users. Note the two headers Access adds to authenticated requests, because the Gateway
-consumes them in the next step:
+Create an Access application for `gateway.example` with a policy that allows your users. Access adds two headers that the Gateway reads:
 
-- `cf-access-authenticated-user-email` — the authenticated identity.
-- `cf-access-jwt-assertion` — Access's signed assertion. OpenClaw checks only that this
-  header is present and non-blank; it does not verify the JWT signature.
+- `cf-access-authenticated-user-email` — the signed-in user.
+- `cf-access-jwt-assertion` — a signed proof of the sign-in.
+
+### Email-code sign-in
+
+One-time PIN sign-in matches a person by verified email. It does not give them GitHub credit. Limit the Access policy to the people you want, because Access decides who gets this far.
+
+### OIDC sign-in and existing people
+
+Configure an Access policy that admits your users through that identity provider, for example with a role claim. A GitHub organization policy does not admit people who sign in through another OIDC provider.
+
+OpenClaw checks the identity with Cloudflare and matches the person by email. The same email keeps the person's profile and role. A different email must already be linked to that person. The identity provider must verify email ownership.
+
+### Verified GitHub credit through OIDC
+
+An OIDC provider can also supply a verified GitHub account, so that people get public credit for their work. This is off by default:
+
+```json5
+{
+  gateway: {
+    auth: {
+      mode: "trusted-proxy",
+      trustedProxy: {
+        userHeader: "cf-access-authenticated-user-email",
+        requiredHeaders: ["cf-access-jwt-assertion"],
+        cloudflareAccessOidc: {
+          issuer: "https://example.cloudflareaccess.com",
+          providerId: "your-access-identity-provider-id",
+          githubAccountIdClaim: "https://openclaw.ai/github-account-id",
+        },
+      },
+    },
+  },
+}
+```
+
+| Key                    | Value                                                                              |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `issuer`               | Your Access team origin, without a trailing slash.                                 |
+| `providerId`           | The identity provider's ID in Access, not its name.                                |
+| `githubAccountIdClaim` | The claim that holds the numeric GitHub account ID as a string, such as `"12345"`. |
+
+1. Make sure the provider verifies that the person owns the GitHub account.
+2. Configure Access to forward the [custom OIDC claim](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/generic-oidc/#custom-oidc-claims).
+3. Sign in again and check that the claim appears under `oidc_fields` in `/cdn-cgi/access/get-identity`. OpenClaw reads `custom` only when `oidc_fields` is absent.
+
+If the claim is missing or invalid, or the GitHub lookup fails, the person still signs in by email, without GitHub credit. If your policy requires GitHub access, email sign-in does not satisfy it.
+
+If the GitHub account already belongs to another profile, an administrator must link the email with `users.linkEmail`. OpenClaw never merges profiles by itself. See [Gateway profiles and GitHub credit](/concepts/user-model#gateway-profile-and-github-credit).
 
 ## Step 3: Trust those headers in the Gateway
 
-Set `gateway.auth.mode` to `trusted-proxy` and name the Access headers. `allowLoopback`
-is required here: `cloudflared` connects from `127.0.0.1`, and trusted-proxy auth
-otherwise expects a non-loopback proxy.
+`allowLoopback` is required because `cloudflared` connects from `127.0.0.1`.
 
 ```json5
 {
   gateway: {
     bind: "loopback",
+    publicOrigin: "https://gateway.example",
     trustedProxies: ["127.0.0.1", "::1"],
     auth: {
       mode: "trusted-proxy",
@@ -84,18 +122,51 @@ otherwise expects a non-loopback proxy.
 }
 ```
 
-Requiring `cf-access-jwt-assertion` adds a second presence check, not cryptographic
-verification. A local process that can connect to the Gateway can submit both headers,
-so do not treat this setting as a defense against untrusted local code. The security
-boundary is the locked-down loopback port plus Cloudflare Access and the tunnel being
-the only path for external traffic.
+This checks only that both headers are present. It does not verify the signature.
+
+`publicOrigin` sets the address used in session links. It is also the allowed browser origin unless you set `controlUi.allowedOrigins`, which replaces it. For profiles, roles, and GitHub setup, see [Multiplayer: production deployment](/start/multiplayer#production-deployment).
+
+### Verify the Access JWT
+
+Add `cloudflareAccessJwt` to check the signature on every request. It is off by default.
+
+```json5
+{
+  gateway: {
+    auth: {
+      mode: "trusted-proxy",
+      trustedProxy: {
+        userHeader: "cf-access-authenticated-user-email",
+        requiredHeaders: ["cf-access-jwt-assertion"],
+        allowLoopback: true,
+        cloudflareAccessJwt: {
+          issuer: "https://example.cloudflareaccess.com",
+          audience: "your-application-aud-tag",
+        },
+      },
+    },
+  },
+}
+```
+
+| Key        | Value                                                                           |
+| ---------- | ------------------------------------------------------------------------------- |
+| `issuer`   | Your team domain, without a trailing slash.                                     |
+| `audience` | The Application Audience (AUD) tag from the Access application's overview page. |
+
+OpenClaw then takes the user from the signed `email` claim, and the user header must match it. Expiry allows 60 seconds of clock skew. The Gateway needs outbound access to `<issuer>/cdn-cgi/access/certs`; if that fails, the last signing keys work for up to 24 hours.
+
+| Error                                   | Meaning                                                       |
+| --------------------------------------- | ------------------------------------------------------------- |
+| `trusted_proxy_access_invalid`          | The assertion is forged, expired, or for another application. |
+| `trusted_proxy_access_user_mismatch`    | The user header does not match the signed email.              |
+| `trusted_proxy_access_keys_unavailable` | The Gateway cannot get the signing keys.                      |
+
+You cannot combine this with [enterprise browser delegation](/gateway/trusted-proxy-auth). Nodes that use an Access service token are not affected.
 
 ## Step 4: Decide how nodes and workers get in
 
-Access protects every route on the hostname, including the ones nodes use. A node can
-authenticate to Access on every leg it needs — the join request, the main Gateway
-WebSocket, the worker socket, and worker transfers — so the recommended path exposes
-nothing publicly.
+Access also protects the routes that nodes use. Choose one of these options.
 
 **Recommended: give the node an Access service token.** Add a Service Auth policy to the
 application, then on the node host:
@@ -106,31 +177,19 @@ export CF_ACCESS_CLIENT_SECRET="<client-secret>"
 openclaw connect https://gateway.example/j/<code> --service
 ```
 
-`openclaw connect` persists these as env SecretRefs under
-`gateway.cloudflareAccess.clientId` / `clientSecret`; see [Node CLI](/cli/node). The only
-cost is that the node needs those two values before the join command, so a join link is no
-longer paste-and-go on its own.
+`openclaw connect` saves these as env SecretRefs under `gateway.cloudflareAccess.clientId` and `clientSecret`. See [Node CLI](/cli/node). Each node needs both values before it can join.
 
-**Alternative: exempt the self-authenticating routes.** Allow `/j/*` and
-`/__openclaw__/worker` without Access identity, keeping WebSocket upgrade enabled on the
-worker route. Both enforce their own short-lived credentials — a join code is single-use
-with a TTL, rate-limited per IP, and answers failures with an opaque 404; worker admission
-carries its own expiring credential. This keeps join links paste-and-go, at the cost of
-making those two routes publicly reachable. Prefer the service token unless you need that
-onboarding flow. See [Nodes](/nodes/node-host#gateway-deployments-that-cannot-host-nodes).
+**Alternative: exempt two routes.** Allow `/j/*` and `/__openclaw__/worker` without Access, with WebSocket upgrades enabled on the worker route. Join links then work without extra values, but both routes are public. They are protected only by short-lived credentials. See [Nodes](/nodes/node-host#gateway-deployments-that-cannot-host-nodes).
 
-If you do neither, `openclaw connect` fails against the tunnel even though the browser
-works, because the join request is redirected to the Access login page.
+If you do neither, `openclaw connect` fails because the request is redirected to the Access login page.
 
 ## Step 5: Connect each client
 
-**Control UI.** Open `https://gateway.example` and sign in through Access. With
-trusted-proxy auth the Gateway maps your Access identity to an operator session.
+**Control UI.** Open `https://gateway.example` and sign in through Access.
 
-**CLI and TUI.** These do not carry browser cookies, so they present an Access token on
-the WebSocket upgrade. Configure `gateway.remote.edgeAuth` as described in
-[Remote access](/gateway/remote#gateway-behind-an-identity-aware-proxy), then run
-`cloudflared access login https://gateway.example` once to cache a token.
+If Access expires while a chat is open, new images and files may stop loading. The Control UI tries to renew access by itself. If it cannot, it shows **Sign in to continue loading content**. Choose **Sign in**, finish in the new tab, and return. Your conversation and draft stay open.
+
+**CLI and TUI.** Configure `gateway.remote.edgeAuth` as described in [Remote access](/gateway/remote#gateway-behind-an-identity-aware-proxy), then run `cloudflared access login https://gateway.example`. Run it again when the token expires.
 
 **Nodes.** Follow the choice made in step 4.
 
@@ -140,26 +199,13 @@ the WebSocket upgrade. Configure `gateway.remote.edgeAuth` as described in
 openclaw tui
 ```
 
-Expect the TUI to reach `wss://gateway.example` and show `connected`. A first
-connection may report `device pairing required`; approve it in the Control UI under
-Settings → Devices, or run `openclaw devices approve --latest` on the Gateway host
-to preview the request, then rerun the approval command it prints.
-
-Reaching the Gateway's own pairing prompt is itself the proof that Access was
-satisfied — an unauthenticated request never gets that far.
+The TUI should reach `wss://gateway.example` and show `connected`. If it reports `device pairing required`, Access worked. Approve the device in the Control UI under Settings → Devices, or run `openclaw devices approve --latest` on the Gateway host and then the command it prints.
 
 ## Production readiness
 
-- Keep `gateway.bind: "loopback"`. Binding wider re-exposes the Gateway beside the
-  tunnel and bypasses Access entirely.
-- Keep `trustedProxies` limited to loopback. It is the list of addresses whose identity
-  headers the Gateway will believe.
-- `trustedProxy.deviceAutoApprove` can pair devices automatically for
-  Access-authenticated identities. It removes a manual approval step; enable it only
-  when you accept that anyone who passes Access gets a paired device with the scopes you
-  list.
-- Access tokens expire on the application's session duration. Expect CLI users to re-run
-  `cloudflared access login` when their token lapses.
+- Keep `gateway.bind: "loopback"`. A wider bind lets people bypass Access.
+- Keep `trustedProxies` limited to loopback.
+- `trustedProxy.deviceAutoApprove` pairs devices automatically for anyone who passes Access, with the scopes you list. Enable it only if you accept that.
 
 ## Troubleshooting
 

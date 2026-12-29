@@ -1,4 +1,3 @@
-// Chokidar forwards native watch failures and directory-scan errors through the same event.
 export function getFileWatchCapacityCode(
   error: unknown,
 ): "EMFILE" | "ENFILE" | "ENOSPC" | undefined {

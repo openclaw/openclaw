@@ -1,21 +1,29 @@
 import type fs from "node:fs";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { snapshotConfigAuditProcessInfo, type ConfigObserveAuditRecord } from "./io.audit.js";
+import {
+  openRootFile,
+  openRootFileSync,
+  readFileDescriptorBounded,
+  readFileDescriptorBoundedSync,
+} from "../infra/boundary-file-read.js";
+import { CONFIG_BACKUP_COUNT } from "./backup-rotation.js";
+import { resolveConfigIoEffect, type ConfigIoOperation } from "./io.effects.js";
 import type {
   ConfigHealthEntry,
   ConfigHealthFingerprint,
   ConfigHealthState,
-} from "./io.health-state.js";
+} from "./io.health-state.types.js";
 import {
   hashConfigRaw,
   hasConfigMeta,
   parseConfigJson5,
   resolveGatewayMode,
 } from "./io.read-helpers.js";
-import type { NormalizedConfigIoDeps } from "./io.types.js";
+import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 import { resolveConfigStatMetadata } from "./io.write-safety.js";
 
-type ConfigFingerprintDeps = Pick<NormalizedConfigIoDeps, "fs" | "json5">;
+type ConfigFingerprintDeps = Pick<NormalizedConfigIoDeps, "fs">;
 
 export function readConfigHealthEntry(
   state: ConfigHealthState,
@@ -25,15 +33,62 @@ export function readConfigHealthEntry(
   return isRecord(entry) ? entry : {};
 }
 
-export function updateConfigHealthEntry(
-  state: ConfigHealthState,
+// A previous writer may have rotated the only matching copy. These files
+// provide comparison bytes only, never a replacement recovery target.
+const baselineSuffixes = [
+  ".last-good",
+  ...Array.from({ length: CONFIG_BACKUP_COUNT }, (_, i) => (i === 0 ? ".bak" : `.bak.${i}`)),
+];
+
+export function* readConfigBaselineContent(
+  deps: ConfigFingerprintDeps,
   configPath: string,
-  entry: ConfigHealthEntry,
-): ConfigHealthState {
-  return {
-    ...state,
-    entries: { ...state.entries, [configPath]: entry },
-  };
+  { hash, bytes }: { hash?: string; bytes: number },
+): ConfigIoOperation<Record<string, unknown> | null> {
+  if (!hash || !Number.isSafeInteger(bytes) || bytes < 1) {
+    return null;
+  }
+  for (const suffix of baselineSuffixes) {
+    try {
+      // Apply the writer's regular-file checks before opening a stale backup.
+      // Cap the descriptor read too, in case that file grows after the size check.
+      const options = {
+        absolutePath: `${configPath}${suffix}`,
+        rootPath: path.dirname(configPath),
+        boundaryLabel: "config backup directory",
+        maxBytes: bytes,
+        ioFs: deps.fs,
+      };
+      const opened = yield* resolveConfigIoEffect({
+        sync: () => openRootFileSync(options),
+        async: () => openRootFile(options),
+      });
+      if (!opened.ok) {
+        continue;
+      }
+      let buffer: Buffer;
+      try {
+        if (opened.stat.size !== bytes) {
+          continue;
+        }
+        buffer = yield* resolveConfigIoEffect({
+          sync: () => readFileDescriptorBoundedSync(opened.fd, bytes),
+          async: () => readFileDescriptorBounded(opened.fd, bytes),
+        });
+      } finally {
+        deps.fs.closeSync(opened.fd);
+      }
+      const raw = buffer.toString("utf8");
+      if (buffer.length !== bytes || hashConfigRaw(raw) !== hash) {
+        continue;
+      }
+      const parsed = parseConfigJson5(raw);
+      return parsed.ok && isRecord(parsed.parsed) ? parsed.parsed : null;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 export function createConfigHealthFingerprint(params: {
@@ -41,11 +96,10 @@ export function createConfigHealthFingerprint(params: {
   parsed: unknown;
   resolved?: unknown;
   stat: fs.Stats | null;
-  hash?: string;
   observedAt?: string;
 }): ConfigHealthFingerprint {
   return {
-    hash: params.hash ?? hashConfigRaw(params.raw),
+    hash: hashConfigRaw(params.raw),
     bytes: Buffer.byteLength(params.raw, "utf-8"),
     mtimeMs: params.stat?.mtimeMs ?? null,
     ctimeMs: params.stat?.ctimeMs ?? null,
@@ -57,16 +111,13 @@ export function createConfigHealthFingerprint(params: {
 }
 
 function createConfigFingerprintFromRead(params: {
-  deps: ConfigFingerprintDeps;
   raw: string;
   stat: fs.Stats | null;
-}): ConfigHealthFingerprint {
-  const parsed = parseConfigJson5(params.raw, params.deps.json5);
-  return createConfigHealthFingerprint({
-    raw: params.raw,
-    parsed: parsed.ok ? parsed.parsed : {},
-    stat: params.stat,
-  });
+}): ConfigHealthFingerprint | null {
+  const parsed = parseConfigJson5(params.raw);
+  return parsed.ok && isRecord(parsed.parsed)
+    ? createConfigHealthFingerprint({ raw: params.raw, parsed: parsed.parsed, stat: params.stat })
+    : null;
 }
 
 export async function readConfigFingerprintForPath(
@@ -76,7 +127,7 @@ export async function readConfigFingerprintForPath(
   try {
     const raw = await deps.fs.promises.readFile(configPath, "utf-8");
     const stat = await deps.fs.promises.stat(configPath).catch(() => null);
-    return createConfigFingerprintFromRead({ deps, raw, stat });
+    return createConfigFingerprintFromRead({ raw, stat });
   } catch {
     return null;
   }
@@ -91,77 +142,22 @@ export function readConfigFingerprintForPathSync(
     let stat: fs.Stats | null = null;
     try {
       stat = deps.fs.statSync(configPath, { throwIfNoEntry: false }) ?? null;
-    } catch {
-      // Metadata is diagnostic only; readable backup bytes remain authoritative.
-    }
-    return createConfigFingerprintFromRead({ deps, raw, stat });
+    } catch {}
+    return createConfigFingerprintFromRead({ raw, stat });
   } catch {
     return null;
   }
 }
 
-export function createConfigObserveAuditRecord(params: {
-  configPath: string;
-  valid: boolean;
-  current: ConfigHealthFingerprint;
-  suspicious: string[];
-  lastKnownGood: ConfigHealthFingerprint | undefined;
-  backup: ConfigHealthFingerprint | null | undefined;
-  clobberedPath?: string | null;
-  restoredFromBackup?: boolean;
-  restoredBackupPath?: string | null;
-  restoreErrorCode?: string | null;
-  restoreErrorMessage?: string | null;
-}): ConfigObserveAuditRecord {
-  const { current, lastKnownGood, backup } = params;
+export function extractRestoreErrorDetails(error: unknown): {
+  code: string | null;
+  message: string | null;
+} {
+  if (!error || typeof error !== "object") {
+    return { code: null, message: typeof error === "string" ? error : null };
+  }
   return {
-    ts: current.observedAt,
-    source: "config-io",
-    event: "config.observe",
-    phase: "read",
-    configPath: params.configPath,
-    ...snapshotConfigAuditProcessInfo(),
-    exists: true,
-    valid: params.valid,
-    hash: current.hash,
-    bytes: current.bytes,
-    mtimeMs: current.mtimeMs,
-    ctimeMs: current.ctimeMs,
-    dev: current.dev,
-    ino: current.ino,
-    mode: current.mode,
-    nlink: current.nlink,
-    uid: current.uid,
-    gid: current.gid,
-    hasMeta: current.hasMeta,
-    gatewayMode: current.gatewayMode,
-    suspicious: params.suspicious,
-    lastKnownGoodHash: lastKnownGood?.hash ?? null,
-    lastKnownGoodBytes: lastKnownGood?.bytes ?? null,
-    lastKnownGoodMtimeMs: lastKnownGood?.mtimeMs ?? null,
-    lastKnownGoodCtimeMs: lastKnownGood?.ctimeMs ?? null,
-    lastKnownGoodDev: lastKnownGood?.dev ?? null,
-    lastKnownGoodIno: lastKnownGood?.ino ?? null,
-    lastKnownGoodMode: lastKnownGood?.mode ?? null,
-    lastKnownGoodNlink: lastKnownGood?.nlink ?? null,
-    lastKnownGoodUid: lastKnownGood?.uid ?? null,
-    lastKnownGoodGid: lastKnownGood?.gid ?? null,
-    lastKnownGoodGatewayMode: lastKnownGood?.gatewayMode ?? null,
-    backupHash: backup?.hash ?? null,
-    backupBytes: backup?.bytes ?? null,
-    backupMtimeMs: backup?.mtimeMs ?? null,
-    backupCtimeMs: backup?.ctimeMs ?? null,
-    backupDev: backup?.dev ?? null,
-    backupIno: backup?.ino ?? null,
-    backupMode: backup?.mode ?? null,
-    backupNlink: backup?.nlink ?? null,
-    backupUid: backup?.uid ?? null,
-    backupGid: backup?.gid ?? null,
-    backupGatewayMode: backup?.gatewayMode ?? null,
-    clobberedPath: params.clobberedPath ?? null,
-    restoredFromBackup: params.restoredFromBackup ?? false,
-    restoredBackupPath: params.restoredBackupPath ?? null,
-    restoreErrorCode: params.restoreErrorCode ?? null,
-    restoreErrorMessage: params.restoreErrorMessage ?? null,
+    code: "code" in error && typeof error.code === "string" ? error.code : null,
+    message: "message" in error && typeof error.message === "string" ? error.message : null,
   };
 }

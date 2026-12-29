@@ -1,38 +1,36 @@
-// @vitest-environment node
-import { describe, expect, it } from "vitest";
-import {
-  buildUsageCostWindows,
-  buildUsageCostWindowSummary,
-  formatDayLabel,
-  formatFullDate,
-} from "./metrics.ts";
-
-function costDay(date: string, totalCost: number, totalTokens: number) {
-  return {
-    date,
-    input: totalTokens,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens,
-    totalCost,
-    inputCost: totalCost,
-    outputCost: 0,
-    cacheReadCost: 0,
-    cacheWriteCost: 0,
-    missingCostEntries: 0,
-  };
-}
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { i18n } from "../../i18n/index.ts";
+import { formatAnalysisCost, formatDayLabel, formatFullDate } from "./metrics.ts";
 
 describe("usage metrics date labels", () => {
-  it("formats YYYY-MM-DD values as local calendar dates", () => {
-    const date = new Date(2026, 1, 1);
-    expect(formatDayLabel("2026-02-01")).toBe(
-      date.toLocaleDateString(undefined, { month: "short", day: "numeric" }),
-    );
-    expect(formatFullDate("2026-02-01")).toBe(
-      date.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" }),
-    );
+  it("uses the active UI locale and UTC calendar date after locale switches", () => {
+    const localeSpy = vi.spyOn(i18n, "getLocale");
+    onTestFinished(() => localeSpy.mockRestore());
+    for (const locale of ["fr", "de", "en"] as const) {
+      localeSpy.mockReturnValue(locale);
+      const date = new Date("2026-01-01T00:00:00Z");
+      expect([formatDayLabel("2026-01-01"), formatFullDate("2026-01-01")]).toEqual([
+        date.toLocaleDateString(i18n.getLocale(), {
+          month: "short",
+          day: "numeric",
+          timeZone: "UTC",
+        }),
+        date.toLocaleDateString(i18n.getLocale(), {
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+          timeZone: "UTC",
+        }),
+      ]);
+      expect(formatAnalysisCost(1234.5678)).toBe(
+        new Intl.NumberFormat(i18n.getLocale(), {
+          style: "currency",
+          currency: "USD",
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }).format(1234.5678),
+      );
+    }
   });
 
   it("leaves invalid day labels unchanged", () => {
@@ -41,34 +39,17 @@ describe("usage metrics date labels", () => {
   });
 });
 
-describe("usage cost windows", () => {
-  const daily = [
-    costDay("2026-06-01", 1, 100),
-    costDay("2026-06-25", 4, 400),
-    costDay("2026-07-01", 5, 500),
-  ];
-
-  it("uses calendar windows instead of the last non-empty rows", () => {
-    const windows = buildUsageCostWindows(daily, "2026-06-01", "2026-07-01", [30, 7, 31, 7]);
-
-    expect(windows.map(({ days, startDate, endDate }) => ({ days, startDate, endDate }))).toEqual([
-      { days: 7, startDate: "2026-06-25", endDate: "2026-07-01" },
-      { days: 30, startDate: "2026-06-02", endDate: "2026-07-01" },
-    ]);
-    expect(windows.map((window) => window.totals.totalCost)).toEqual([9, 9]);
-    expect(windows.map((window) => window.totals.totalTokens)).toEqual([900, 900]);
-  });
-
-  it("keeps the selected-range total separate from shorter comparisons", () => {
-    const range = buildUsageCostWindowSummary(daily, "2026-06-01", "2026-07-01");
-
-    expect(range?.days).toBe(31);
-    expect(range?.totals.totalCost).toBe(10);
-    expect(range?.totals.totalTokens).toBe(1_000);
-  });
-
-  it("rejects malformed and reversed ranges", () => {
-    expect(buildUsageCostWindows(daily, "bad", "2026-07-01")).toEqual([]);
-    expect(buildUsageCostWindowSummary(daily, "2026-07-02", "2026-07-01")).toBeNull();
+describe("usage analysis costs", () => {
+  it("keeps analysis scale boundaries and small negative amounts", () => {
+    for (const [value, expected] of [
+      [0, "$0.00"],
+      [0.01, "$0.01"],
+      [-0.01, "-$0.01"],
+      [0.0001, "$0.0001"],
+      [-0.0001, "-$0.0001"],
+      [0.000001, "$0.000001"],
+    ] as const) {
+      expect(formatAnalysisCost(value)).toBe(expected);
+    }
   });
 });

@@ -17,12 +17,19 @@ final class UnusedPCMStreamingAudioPlayer: PCMStreamingAudioPlaying {
 final class DrainingPCMStreamingAudioPlayer: PCMStreamingAudioPlaying {
     private(set) var frames: [Data] = []
     private(set) var playCount = 0
+    private(set) var stopCount = 0
+    private let drainBarrier: RealtimeRelayStartupBarrier?
     private let playbackStarted = RealtimeRelayTestSignal<Int>()
     private let playbackFinished = RealtimeRelayTestSignal<Void>()
+
+    init(drainBarrier: RealtimeRelayStartupBarrier? = nil) {
+        self.drainBarrier = drainBarrier
+    }
 
     func play(stream: AsyncThrowingStream<Data, Error>, sampleRate _: Double) async -> StreamingPlaybackResult {
         self.playCount += 1
         self.playbackStarted.send(self.playCount)
+        await self.drainBarrier?.suspend()
         do {
             for try await frame in stream {
                 self.frames.append(frame)
@@ -33,7 +40,8 @@ final class DrainingPCMStreamingAudioPlayer: PCMStreamingAudioPlaying {
     }
 
     func stop() -> Double? {
-        nil
+        self.stopCount += 1
+        return nil
     }
 
     func waitUntilPlaybackFinished() async throws {
@@ -248,6 +256,7 @@ final class TestRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     private(set) var isStarted = false
     private(set) var startCount = 0
     private(set) var stopCount = 0
+    private var onAudio: (@Sendable (RealtimeTalkAudioFrame) -> Void)?
     private var onFailure: (@MainActor (String) -> Void)?
 
     func start(
@@ -257,18 +266,39 @@ final class TestRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
     {
         self.isStarted = true
         self.startCount += 1
+        self.onAudio = onAudio
         self.onFailure = onFailure
     }
 
     func stop() {
         self.isStarted = false
         self.stopCount += 1
+        self.onAudio = nil
         self.onFailure = nil
     }
 
     func fail(_ message: String) {
         self.onFailure?(message)
     }
+
+    func emit(_ frame: RealtimeTalkAudioFrame) {
+        self.onAudio?(frame)
+    }
+}
+
+func realtimeRelayCatalogData(supportsBargeIn: Bool = true) throws -> Data {
+    try JSONEncoder().encode(TalkCatalogResult(
+        modes: [],
+        transports: [],
+        brains: [],
+        speech: [:],
+        transcription: [:],
+        realtime: [
+            "activeProvider": AnyCodable("test-provider"),
+            "providers": AnyCodable([
+                ["id": AnyCodable("test-provider"), "supportsBargeIn": AnyCodable(supportsBargeIn)],
+            ]),
+        ]))
 }
 
 actor RealtimeRelayStartupBarrier {
@@ -447,6 +477,41 @@ actor RealtimeRelayEventSource {
     func finish() {
         self.continuation?.finish()
     }
+}
+
+@MainActor
+func makeTestRelaySession(
+    transport: RealtimeTalkRelayTransport = unusedRealtimeRelayTransport(),
+    options: RealtimeTalkRelaySession.Options = .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
+    audioCapture: any RealtimeTalkAudioCapturing = TestRealtimeTalkAudioCapture(),
+    pcmPlayer: any PCMStreamingAudioPlaying = UnusedPCMStreamingAudioPlayer(),
+    onStatus: @escaping (String) -> Void = { _ in },
+    onIssue: @escaping (RealtimeTalkRelayIssue) -> Void = { _ in },
+    onTermination: @escaping (RealtimeTalkRelayTermination) -> Void = { _ in },
+    onSpeakingChanged: @escaping (Bool) -> Void = { _ in },
+    onInputLevel: @escaping (Double) -> Void = { _ in },
+    onTranscript: @escaping (RealtimeTalkTranscript) -> Void = { _ in }) -> RealtimeTalkRelaySession
+{
+    RealtimeTalkRelaySession(
+        transport: transport,
+        options: options,
+        audioCapture: audioCapture,
+        pcmPlayer: pcmPlayer,
+        onStatus: onStatus,
+        onIssue: onIssue,
+        onTermination: onTermination,
+        onSpeakingChanged: onSpeakingChanged,
+        onInputLevel: onInputLevel,
+        onTranscript: onTranscript)
+}
+
+func recordingRelayTransport(_ requests: RealtimeRelayStartupRequestLog) -> RealtimeTalkRelayTransport {
+    RealtimeTalkRelayTransport(
+        subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
+        request: { method, params, _ in
+            await requests.record(method: method, params: params)
+            return Data("{\"ok\":true}".utf8)
+        })
 }
 
 func unusedRealtimeRelayTransport() -> RealtimeTalkRelayTransport {

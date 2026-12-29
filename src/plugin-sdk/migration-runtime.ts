@@ -1,12 +1,18 @@
-// Runtime helpers for migration providers that need filesystem side effects.
-
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { writeTextAtomic } from "@openclaw/fs-safe/atomic";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
-import { ensureAbsoluteDirectory, pathExists, root as openFsSafeRoot } from "../infra/fs-safe.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
+import {
+  ensureAbsoluteDirectory,
+  pathExists,
+  root as openFsSafeRoot,
+  statRegularFileSync,
+} from "../infra/fs-safe.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
 import {
   assertMemoryMigrationSourceRevision,
@@ -27,17 +33,12 @@ import type {
 
 export type { MigrationApplyResult, MigrationItem } from "./plugin-entry.js";
 
-/** Directories a migration provider writes imported agent data into. */
 export type PlannedMigrationTargets = {
   workspaceDir: string;
   stateDir: string;
   agentDir: string;
 };
 
-/**
- * Resolves default agent workspace/state/agent directories. Prefers the runtime resolver,
- * then configured agentDir (using effective-home resolution), then canonical state layout.
- */
 export function resolvePlannedMigrationTargets(
   ctx: MigrationProviderContext,
 ): PlannedMigrationTargets {
@@ -56,7 +57,6 @@ export function resolvePlannedMigrationTargets(
   };
 }
 
-/** Wrap migration runtime config access with a cached mutable snapshot during apply. */
 export function withCachedMigrationConfigRuntime(
   runtime: MigrationProviderContext["runtime"] | undefined,
   fallbackConfig: MigrationProviderContext["config"],
@@ -65,47 +65,42 @@ export function withCachedMigrationConfigRuntime(
     return undefined;
   }
   const configApi = runtime.config;
-  if (!configApi?.current || !configApi.mutateConfigFile) {
-    return runtime;
-  }
   let cachedConfig: MigrationProviderContext["config"] | undefined;
-  const current = (): ReturnType<typeof configApi.current> => {
-    cachedConfig ??= structuredClone(
-      (configApi.current() ?? fallbackConfig) as MigrationProviderContext["config"],
+  function current(options: { clone: true }): MigrationProviderContext["config"];
+  function current(): ReturnType<typeof configApi.current>;
+  function current(options?: { clone: true }) {
+    cachedConfig ??= cloneConfigWithResolutionFacts(
+      configApi.current({ clone: true }) ?? fallbackConfig,
     );
-    return cachedConfig;
-  };
+    return options?.clone ? cloneConfigWithResolutionFacts(cachedConfig) : cachedConfig;
+  }
   return {
     ...runtime,
     config: {
       ...runtime.config,
       current,
       mutateConfigFile: async (params) => {
-        const result = await configApi.mutateConfigFile({
-          ...params,
-          mutate: async (draft, context) => {
-            const mutationResult = await params.mutate(draft, context);
-            cachedConfig = structuredClone(draft);
-            return mutationResult;
-          },
-        });
-        cachedConfig = structuredClone(result.nextConfig);
+        const result = await configApi.mutateConfigFile(params);
+        cachedConfig = cloneConfigWithResolutionFacts(result.nextConfig);
         return result;
       },
-      ...(configApi.replaceConfigFile
-        ? {
-            replaceConfigFile: async (params) => {
-              const result = await configApi.replaceConfigFile(params);
-              cachedConfig = structuredClone(result.nextConfig);
-              return result;
-            },
-          }
-        : {}),
+      replaceConfigFile: async (params) => {
+        const result = await configApi.replaceConfigFile(params);
+        cachedConfig = cloneConfigWithResolutionFacts(result.nextConfig);
+        return result;
+      },
     },
   };
 }
 
-/** Back up an existing migration target within the report's item backup directory. */
+async function allocateMigrationBackupPath(target: string, reportDir: string): Promise<string> {
+  const backupRoot = path.join(reportDir, "item-backups");
+  await fs.mkdir(backupRoot, { recursive: true });
+  const targetHash = sha256HexPrefixCore(path.resolve(target), 12);
+  const backupDir = await fs.mkdtemp(path.join(backupRoot, `${Date.now()}-${targetHash}-`));
+  return path.join(backupDir, path.basename(target));
+}
+
 export async function backupMigrationItemTarget(
   target: string,
   reportDir: string,
@@ -114,15 +109,7 @@ export async function backupMigrationItemTarget(
   if (!(await pathExists(target))) {
     return undefined;
   }
-  const backupRoot = path.join(reportDir, "item-backups");
-  await fs.mkdir(backupRoot, { recursive: true });
-  const targetHash = crypto
-    .createHash("sha256")
-    .update(path.resolve(target))
-    .digest("hex")
-    .slice(0, 12);
-  const backupDir = await fs.mkdtemp(path.join(backupRoot, `${Date.now()}-${targetHash}-`));
-  const backupPath = path.join(backupDir, path.basename(target));
+  const backupPath = await allocateMigrationBackupPath(target, reportDir);
   await fs.cp(target, backupPath, {
     recursive: true,
     force: true,
@@ -136,15 +123,7 @@ async function backupMemoryMigrationTarget(
   contents: Buffer,
   reportDir: string,
 ): Promise<string> {
-  const backupRoot = path.join(reportDir, "item-backups");
-  await fs.mkdir(backupRoot, { recursive: true });
-  const targetHash = crypto
-    .createHash("sha256")
-    .update(path.resolve(target))
-    .digest("hex")
-    .slice(0, 12);
-  const backupDir = await fs.mkdtemp(path.join(backupRoot, `${Date.now()}-${targetHash}-`));
-  const backupPath = path.join(backupDir, path.basename(target));
+  const backupPath = await allocateMigrationBackupPath(target, reportDir);
   await fs.writeFile(backupPath, contents, { flag: "wx", mode: 0o600 });
   return backupPath;
 }
@@ -212,14 +191,33 @@ async function openMemoryMigrationRoot(workspaceDir: string) {
   return await openFsSafeRoot(ensured.path, options);
 }
 
+function moveMemoryMigrationFile(
+  root: Awaited<ReturnType<typeof openMemoryMigrationRoot>>,
+  source: string,
+  target: string,
+) {
+  return root.move(source, target, {
+    overwrite: false,
+    assertBeforeMutation: () => {
+      if (statRegularFileSync(path.join(root.rootReal, source)).missing) {
+        throw new Error("Memory migration file no longer exists");
+      }
+    },
+  });
+}
+
 function isFileAlreadyExistsError(err: unknown): boolean {
-  return Boolean(
-    err &&
-    typeof err === "object" &&
-    "code" in err &&
-    ((err as { code?: unknown }).code === "ERR_FS_CP_EEXIST" ||
-      (err as { code?: unknown }).code === "EEXIST"),
-  );
+  return hasNodeErrorCode(err, "ERR_FS_CP_EEXIST") || hasNodeErrorCode(err, "EEXIST");
+}
+
+function markMigrationItemFailure(
+  item: MigrationItem,
+  error: unknown,
+  conflict = isFileAlreadyExistsError(error),
+): MigrationItem {
+  return conflict
+    ? markMigrationItemConflict(item, MIGRATION_REASON_TARGET_EXISTS)
+    : markMigrationItemError(item, error instanceof Error ? error.message : String(error));
 }
 
 function readArchiveRelativePath(item: MigrationItem): string {
@@ -249,7 +247,6 @@ async function resolveUniqueArchivePath(
   return candidate;
 }
 
-/** Archive a migration item source into the report directory and mark the item migrated. */
 export async function archiveMigrationItem(
   item: MigrationItem,
   reportDir: string,
@@ -279,14 +276,10 @@ export async function archiveMigrationItem(
       details: { ...item.details, archivePath, archiveRelativePath: relativePath },
     };
   } catch (err) {
-    if (isFileAlreadyExistsError(err)) {
-      return markMigrationItemConflict(item, MIGRATION_REASON_TARGET_EXISTS);
-    }
-    return markMigrationItemError(item, err instanceof Error ? err.message : String(err));
+    return markMigrationItemFailure(item, err);
   }
 }
 
-/** Copy a migration item source to its target, optionally backing up an overwritten target. */
 export async function copyMigrationFileItem(
   item: MigrationItem,
   reportDir: string,
@@ -304,7 +297,6 @@ export async function copyMigrationFileItem(
     const backupPath = opts.overwrite
       ? await backupMigrationItemTarget(item.target, reportDir)
       : undefined;
-    // Keep the recovery path when a subsequent copy fails.
     result = {
       ...item,
       details: { ...item.details, ...(backupPath ? { backupPath } : {}) },
@@ -317,14 +309,10 @@ export async function copyMigrationFileItem(
     });
     return { ...result, status: "migrated" };
   } catch (err) {
-    if (isFileAlreadyExistsError(err)) {
-      return markMigrationItemConflict(result, MIGRATION_REASON_TARGET_EXISTS);
-    }
-    return markMigrationItemError(result, err instanceof Error ? err.message : String(err));
+    return markMigrationItemFailure(result, err);
   }
 }
 
-/** Copy one regular memory file through an fs-safe workspace root. */
 export async function copyMemoryMigrationFileItem(
   item: MigrationItem,
   reportDir: string,
@@ -342,73 +330,55 @@ export async function copyMemoryMigrationFileItem(
   let relativeTarget: string | undefined;
   let targetCreated = false;
   let safeRoot: Awaited<ReturnType<typeof openMemoryMigrationRoot>> | undefined;
+  const persistRecoveryStatus = async (status: MemoryMigrationRecoveryStatus, target: string) => {
+    if (recoveryRecordPath && backupPath && journalRecoveryPath) {
+      await persistMemoryMigrationRecoveryRecord(recoveryRecordPath, {
+        backupPath,
+        recoveryPath: journalRecoveryPath,
+        status,
+        target,
+      });
+    }
+  };
   try {
     const workspaceDir = path.resolve(opts.workspaceDir);
     relativeTarget = path.relative(workspaceDir, path.resolve(item.target));
     safeRoot = await openMemoryMigrationRoot(workspaceDir);
-    // A hardlink inside a source tree can alias sensitive bytes outside that tree.
     const sourceRoot = await openFsSafeRoot(path.dirname(item.source), {
       hardlinks: "reject",
       maxBytes: MAX_MEMORY_MIGRATION_FILE_BYTES,
       symlinks: "reject",
     });
-    const { buffer: sourceBuffer } = await sourceRoot.read(path.basename(item.source), {
-      hardlinks: "reject",
-      maxBytes: MAX_MEMORY_MIGRATION_FILE_BYTES,
-      symlinks: "reject",
-    });
+    const { buffer: sourceBuffer } = await sourceRoot.read(path.basename(item.source));
     assertMemoryMigrationSourceRevision(item, sourceBuffer);
     const replaceExisting = opts.overwrite === true && (await safeRoot.exists(relativeTarget));
     if (replaceExisting) {
-      const existing = await safeRoot.read(relativeTarget, {
-        hardlinks: "reject",
-        maxBytes: MAX_MEMORY_MIGRATION_FILE_BYTES,
-        symlinks: "reject",
-      });
+      const existing = await safeRoot.read(relativeTarget);
       backupPath = await backupMemoryMigrationTarget(item.target, existing.buffer, reportDir);
       stagingDir = path.join(".openclaw-memory-import-staging", crypto.randomUUID());
       stagedRelative = path.join(stagingDir, path.basename(relativeTarget));
       const plannedRecoveryPath = path.join(safeRoot.rootReal, stagedRelative);
       journalRecoveryPath = plannedRecoveryPath;
       await safeRoot.mkdir(stagingDir);
-      // Persist the exact staging location before moving the destination. A
-      // crash after the move can then be recovered without filesystem search.
       recoveryRecordPath = await writeMemoryMigrationRecoveryRecord({
         backupPath,
         recoveryPath: plannedRecoveryPath,
         target: item.target,
       });
       recoveryPath = plannedRecoveryPath;
-      await safeRoot.move(relativeTarget, stagedRelative, { overwrite: false });
-      const staged = await safeRoot.read(stagedRelative, {
-        hardlinks: "reject",
-        maxBytes: MAX_MEMORY_MIGRATION_FILE_BYTES,
-        symlinks: "reject",
-      });
+      await moveMemoryMigrationFile(safeRoot, relativeTarget, stagedRelative);
+      const staged = await safeRoot.read(stagedRelative);
       if (!staged.buffer.equals(existing.buffer)) {
         backupPath = await backupMemoryMigrationTarget(item.target, staged.buffer, reportDir);
-        await persistMemoryMigrationRecoveryRecord(recoveryRecordPath, {
-          backupPath,
-          recoveryPath: plannedRecoveryPath,
-          status: "prepared",
-          target: item.target,
-        });
+        await persistRecoveryStatus("prepared", item.target);
       }
     }
-    // Exclusive create keeps a destination that races the import user-owned.
     await safeRoot.create(relativeTarget, sourceBuffer, {
       mkdir: true,
       mode: 0o600,
     });
     targetCreated = true;
-    if (recoveryRecordPath && backupPath && journalRecoveryPath) {
-      await persistMemoryMigrationRecoveryRecord(recoveryRecordPath, {
-        backupPath,
-        recoveryPath: journalRecoveryPath,
-        status: "complete",
-        target: item.target,
-      });
-    }
+    await persistRecoveryStatus("complete", item.target);
     if (stagedRelative) {
       await safeRoot.remove(stagedRelative);
       stagedRelative = undefined;
@@ -422,9 +392,7 @@ export async function copyMemoryMigrationFileItem(
       try {
         await fs.unlink(recoveryRecordPath);
         recoveryRecordPath = undefined;
-      } catch {
-        // Retained records are already marked complete and returned below.
-      }
+      } catch {}
     }
     return {
       ...item,
@@ -441,42 +409,30 @@ export async function copyMemoryMigrationFileItem(
         if (!(await safeRoot.exists(stagedRelative))) {
           recoveryPath = undefined;
         } else if (!(await safeRoot.exists(relativeTarget))) {
-          await safeRoot.move(stagedRelative, relativeTarget, { overwrite: false });
+          await moveMemoryMigrationFile(safeRoot, stagedRelative, relativeTarget);
           stagedRelative = undefined;
           recoveryPath = undefined;
         }
-      } catch {
-        // Keep the journal and staged original for operator recovery.
-      }
+      } catch {}
     }
-    if (recoveryRecordPath && backupPath && journalRecoveryPath) {
-      await persistMemoryMigrationRecoveryRecord(recoveryRecordPath, {
-        backupPath,
-        recoveryPath: journalRecoveryPath,
-        status: targetCreated ? "complete" : recoveryPath ? "recovery-required" : "safe",
-        target: item.target,
-      }).catch(() => undefined);
-    }
+    await persistRecoveryStatus(
+      targetCreated ? "complete" : recoveryPath ? "recovery-required" : "safe",
+      item.target,
+    ).catch(() => undefined);
     const details = {
       ...item.details,
       ...(backupPath ? { backupPath } : {}),
       ...(recoveryPath ? { recoveryPath } : {}),
       ...(recoveryRecordPath ? { recoveryRecordPath } : {}),
     };
-    if (isFileAlreadyExistsError(error) || errorCode(error) === "already-exists") {
-      return {
-        ...markMigrationItemConflict(item, MIGRATION_REASON_TARGET_EXISTS),
-        details,
-      };
-    }
-    return {
-      ...markMigrationItemError(item, error instanceof Error ? error.message : String(error)),
-      details,
-    };
+    return markMigrationItemFailure(
+      { ...item, details },
+      error,
+      isFileAlreadyExistsError(error) || errorCode(error) === "already-exists",
+    );
   }
 }
 
-/** Write redacted JSON and Markdown migration reports into the apply report directory. */
 export async function writeMigrationReport(
   result: MigrationApplyResult,
   opts: { title?: string } = {},

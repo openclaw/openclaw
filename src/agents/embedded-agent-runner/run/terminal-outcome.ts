@@ -5,30 +5,22 @@ import {
   projectAgentRunAttemptTerminal,
   type AgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
-import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers.js";
+import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
-
-type EmbeddedRunAttemptTerminalInput = Pick<
-  EmbeddedRunAttemptResult,
-  "terminal" | "promptTimeoutOutcome"
->;
 
 export type EmbeddedRunTerminalState = {
   outcome: AgentRunTerminalOutcome;
   signalOwnedInterruption: boolean;
 };
 
-/** Projects private attempt metadata into the canonical agent terminal outcome. */
 export function resolveEmbeddedRunAttemptTerminalOutcome(params: {
-  attempt: EmbeddedRunAttemptTerminalInput;
+  attempt: Pick<EmbeddedRunAttemptResult, "terminal" | "promptTimeoutOutcome">;
   assistant: EmbeddedRunAttemptResult["lastAssistant"];
   abortSignal?: AbortSignal;
 }): AgentRunTerminalOutcome {
   return buildAgentRunTerminalOutcomeFromAttempt({
     terminal: params.attempt.terminal,
     promptTimeoutOutcome: params.attempt.promptTimeoutOutcome,
-    // Terminal metadata is displayed directly; keep the provider's raw diagnostics
-    // on the original message and project only safe refusal copy.
     assistant:
       params.assistant && isProviderRefusalAssistantError(params.assistant)
         ? {
@@ -40,7 +32,6 @@ export function resolveEmbeddedRunAttemptTerminalOutcome(params: {
   });
 }
 
-/** Owner-recorded timeout failure cannot be inferred away from partial or completed-looking output. */
 export function isEmbeddedRunTimeoutFinal(
   attempt: Pick<
     EmbeddedRunAttemptResult,
@@ -50,7 +41,6 @@ export function isEmbeddedRunTimeoutFinal(
   return (
     projectAgentRunAttemptTerminal(attempt.terminal).timedOut &&
     (attempt.promptTimeoutOutcome?.replayInvalid === true ||
-      // Published older harnesses reported this failure before the generic replay-invalid fact.
       attempt.codexAppServerFailure?.kind === "turn_completion_idle_timeout")
   );
 }
@@ -67,7 +57,6 @@ export function isEmbeddedRunTerminalInterrupted(outcome: AgentRunTerminalOutcom
   return isEmbeddedRunTerminalTimeout(outcome) || isEmbeddedRunTerminalAbort(outcome);
 }
 
-/** Captures signal ownership with the outcome before async recovery can change the signal. */
 export function resolveEmbeddedRunAttemptTerminalState(
   params: Parameters<typeof resolveEmbeddedRunAttemptTerminalOutcome>[0],
 ): EmbeddedRunTerminalState {

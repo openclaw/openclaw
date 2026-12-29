@@ -1,70 +1,103 @@
-// Backup create/verify tests cover archive creation, runtime output, and verification failure handling.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import type { RuntimeEnv } from "../runtime.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createInertRuntime } from "../cli/test-runtime-mock.js";
+import { makeBackupResult } from "../infra/backup-create.test-support.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { backupCreateCommand } from "./backup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-const createBackupArchiveMock = vi.hoisted(() => vi.fn());
-const backupVerifyCommandMock = vi.hoisted(() => vi.fn());
-const writeRuntimeJsonMock = vi.hoisted(() => vi.fn());
-const formatBackupCreateSummaryMock = vi.hoisted(() => vi.fn(() => ["backup ok"]));
-const recordBackupRunOutcomeMock = vi.hoisted(() => vi.fn());
+const {
+  createBackupArchiveMock,
+  createBackupArchiveWithIntegrityReceiptsMock,
+  verifyCreatedBackupArchiveMock,
+  recordBackupRunOutcomeMock,
+} = vi.hoisted(() => ({
+  createBackupArchiveMock: vi.fn(),
+  createBackupArchiveWithIntegrityReceiptsMock: vi.fn(),
+  verifyCreatedBackupArchiveMock: vi.fn(),
+  recordBackupRunOutcomeMock: vi.fn(),
+}));
 
-vi.mock("../infra/backup-create.js", () => ({
+vi.mock("../infra/backup-create.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/backup-create.js")>()),
   createBackupArchive: createBackupArchiveMock,
-  formatBackupCreateSummary: formatBackupCreateSummaryMock,
+  createBackupArchiveWithIntegrityReceipts: createBackupArchiveWithIntegrityReceiptsMock,
 }));
 
-vi.mock("./backup-verify.js", () => ({
-  backupVerifyCommand: backupVerifyCommandMock,
+vi.mock("./backup-verify.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./backup-verify.js")>()),
+  verifyCreatedBackupArchive: verifyCreatedBackupArchiveMock,
 }));
 
-vi.mock("../runtime.js", async () => {
-  const actual = await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
-  return {
-    ...actual,
-    writeRuntimeJson: writeRuntimeJsonMock,
-  };
-});
-
-vi.mock("../state/backup-run-records.js", () => ({
-  recordBackupRunOutcome: recordBackupRunOutcomeMock,
+// mock-isolation: Archive settlement uses a controlled outcome; routing has real-ledger coverage.
+vi.mock("../cli/local-state-owner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/local-state-owner.js")>()),
+  runWithLocalStateOwner: recordBackupRunOutcomeMock,
 }));
 
-function requireBackupVerifyCall(): [RuntimeEnv, Record<string, unknown>] {
-  const call = backupVerifyCommandMock.mock.calls[0];
-  if (!call) {
-    throw new Error("expected backup verify command call");
-  }
-  return call as [RuntimeEnv, Record<string, unknown>];
-}
-
-describe("backupCreateCommand verify wrapper", () => {
+describe("backupCreateCommand verification", () => {
+  const roots = useAutoCleanupTempDirTracker(afterEach);
   beforeEach(() => {
     createBackupArchiveMock.mockReset();
-    backupVerifyCommandMock.mockReset();
-    writeRuntimeJsonMock.mockReset();
-    formatBackupCreateSummaryMock.mockReset();
-    formatBackupCreateSummaryMock.mockReturnValue(["backup ok"]);
+    createBackupArchiveWithIntegrityReceiptsMock.mockReset();
+    verifyCreatedBackupArchiveMock.mockReset();
     recordBackupRunOutcomeMock.mockReset();
+    vi.stubEnv("OPENCLAW_STATE_DIR", roots.make("backup-verify-"));
+    const databasePath = resolveOpenClawStateSqlitePath();
+    mkdirSync(path.dirname(databasePath), { recursive: true });
+    writeFileSync(databasePath, "", { flag: "wx" });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("formats created archives with included and skipped paths", async () => {
+    createBackupArchiveMock.mockResolvedValue(
+      makeBackupResult({
+        verified: true,
+        skippedVolatileCount: 3,
+        assets: [
+          {
+            kind: "state",
+            sourcePath: "/state",
+            archivePath: "archive/state",
+            displayPath: "~/.openclaw",
+          },
+        ],
+        skipped: [
+          {
+            kind: "workspace",
+            sourcePath: "/workspace",
+            displayPath: "~/Projects/openclaw",
+            reason: "covered",
+            coveredBy: "~/.openclaw",
+          },
+        ],
+      }),
+    );
+    const runtime = createTestRuntime();
+    await backupCreateCommand(runtime);
+    expect(runtime.log).toHaveBeenCalledExactlyOnceWith(
+      [
+        "Backup archive: /tmp/openclaw-backup.tar.gz",
+        "Included 1 path:",
+        "- state: ~/.openclaw",
+        "Skipped 1 path:",
+        "- workspace: ~/Projects/openclaw (covered by ~/.openclaw)",
+        "Created /tmp/openclaw-backup.tar.gz",
+        "Skipped 3 volatile files (live sessions, cron logs, queues, managed runtime paths, sockets, pid/tmp).",
+        "Archive verification: passed",
+      ].join("\n"),
+    );
   });
 
   it("verifies the archive and settles outcome recording before reporting completion", async () => {
-    createBackupArchiveMock.mockResolvedValue({
-      archivePath: "/tmp/openclaw-backup.tar.gz",
-      archiveRoot: "openclaw-backup",
-      createdAt: "2026-04-07T00:00:00.000Z",
-      runtimeVersion: "test",
-      assetCount: 1,
-      entryCount: 2,
-      assets: [],
-      verified: false,
-      dryRun: false,
-      includeWorkspace: false,
-      onlyConfig: false,
+    createBackupArchiveWithIntegrityReceiptsMock.mockResolvedValue({
+      result: makeBackupResult({ verified: false }),
+      receipts: new Map(),
     });
-    backupVerifyCommandMock.mockResolvedValue({
+    verifyCreatedBackupArchiveMock.mockResolvedValue({
       ok: true,
       archivePath: "/tmp/openclaw-backup.tar.gz",
     });
@@ -81,35 +114,43 @@ describe("backupCreateCommand verify wrapper", () => {
     expect(runtime.log).not.toHaveBeenCalled();
     recording.resolve();
     const result = await pending;
-    expect(runtime.log).toHaveBeenCalledWith("backup ok");
+    expect(runtime.log).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("Archive verification: passed"),
+    );
 
     expect(result.verified).toBe(true);
-    expect(backupVerifyCommandMock).toHaveBeenCalledOnce();
-    const [verifyRuntime, verifyOptions] = requireBackupVerifyCall();
-    expect(verifyOptions).toStrictEqual({
-      archive: "/tmp/openclaw-backup.tar.gz",
-      json: false,
+    expect(verifyCreatedBackupArchiveMock).toHaveBeenCalledExactlyOnceWith(
+      "/tmp/openclaw-backup.tar.gz",
+      new Map(),
+      expect.any(Function),
+    );
+  });
+
+  it("logs JSON backup progress without reporting an error", async () => {
+    createBackupArchiveMock.mockImplementation(async (options) => {
+      options.onProgress({ stage: "sqlite-source-integrity", phase: "start", bytes: 4096 });
+      return makeBackupResult({ verified: true });
     });
-    const verifyLog = verifyRuntime?.log;
-    expect(verifyRuntime).toStrictEqual({
-      log: verifyLog,
-      error: runtime.error,
-      exit: runtime.exit,
-    });
-    expect(verifyLog).not.toBe(runtime.log);
-    expect(typeof verifyLog).toBe("function");
+    const runtime = createInertRuntime(vi);
+    await backupCreateCommand(runtime, { json: true });
+
+    expect(runtime.log).toHaveBeenCalledWith(
+      "Backup progress: stage=sqlite-source-integrity phase=start bytes=4096",
+    );
+    expect(runtime.error).not.toHaveBeenCalled();
+    expect(runtime.writeJson).toHaveBeenCalledOnce();
   });
 
   it("does not claim completion when both backup and outcome recording fail", async () => {
     const backupError = new Error("snapshot failed");
     createBackupArchiveMock.mockRejectedValue(backupError);
-    recordBackupRunOutcomeMock.mockRejectedValue(new Error("record failed"));
+    recordBackupRunOutcomeMock.mockRejectedValue(new Error("café\x1b[31m\nrecord failed"));
     const runtime = createTestRuntime();
 
     await expect(backupCreateCommand(runtime)).rejects.toBe(backupError);
 
     expect(runtime.error).toHaveBeenCalledWith(
-      "Warning: the backup outcome could not be recorded: record failed",
+      "Warning: the backup outcome could not be recorded: café\\nrecord failed",
     );
   });
 });

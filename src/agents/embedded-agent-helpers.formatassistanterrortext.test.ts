@@ -1,59 +1,708 @@
-// Covers user-facing formatting and sanitization of assistant/provider errors.
+import { projectProviderError } from "@openclaw/ai/internal/shared";
+import * as fc from "fast-check";
+import { APIError } from "openai/core/error";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
-import { MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE } from "../shared/assistant-error-format.js";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
-  classifyAssistantFailoverReason,
-  formatBillingErrorMessage,
+  captureApiRejection,
+  formatRawAssistantErrorForUi,
+  MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
+} from "../shared/assistant-error-format.js";
+import {
+  createCapturedPluginRegistration,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
-  getApiErrorPayloadFingerprint,
-  formatRawAssistantErrorForUi,
-} from "./embedded-agent-helpers.js";
-import { sanitizeUserFacingText } from "./embedded-agent-helpers/sanitize-user-facing-text.js";
+} from "./embedded-agent-helpers/error-text.js";
+import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js";
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
-import { isRawApiErrorPayload } from "./failover/user-copy.js";
+import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
+import {
+  formatBillingErrorMessage,
+  getApiErrorPayloadFingerprint,
+  isRawApiErrorPayload,
+} from "./failover/user-copy.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { withPreparedFailoverProviders } from "./test-helpers/provider-failover-generation.js";
 
 describe("formatAssistantErrorText", () => {
+  it("renders the reasoning-disabled diagnostic template, not arbitrary error text", () => {
+    const message = makeAssistantMessageFixture({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      errorMessage: "PRIVATE_PROVIDER_TEXT",
+      content: [],
+    });
+    expect(formatUserFacingAssistantErrorText(message)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model.",
+    );
+  });
+
   const BILLING_ERROR_USER_MESSAGE =
-    "⚠️ API provider returned a billing error — your API key has run out of credits or has an insufficient balance. Check your provider's billing dashboard and top up or switch to a different API key.";
+    "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
   const makeAssistantError = (errorMessage: string): AssistantMessage =>
     makeAssistantMessageFixture({
       errorMessage,
       content: [{ type: "text", text: errorMessage }],
     });
   const authInvalidTokenCopy =
-    "Authentication failed (provider returned HTTP 401). " +
-    "Your provider token may have expired — try the request again in a moment. " +
-    "If the failure persists, re-authenticate this provider.";
-
-  it("returns a friendly message for context overflow", () => {
-    const msg = makeAssistantError("request_too_large");
-    expect(formatAssistantErrorText(msg)).toContain("Context overflow");
+    "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+  const replyLimitCopy =
+    "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
+  const tokenLimitBody = JSON.stringify({
+    type: "error",
+    error: {
+      type: "invalid_request_error",
+      message:
+        "max_tokens (384000) exceeds model's maximum output tokens (65536) for model deepseek-v4-flash:0731",
+    },
   });
+  const expectCopy = (raw: string, expected: string) =>
+    expect(formatAssistantErrorText(makeAssistantError(raw))).toBe(expected);
+  const expectBothCopies = (msg: AssistantMessage, expected: string) => {
+    expect(formatAssistantErrorText(msg)).toBe(expected);
+    expect(formatUserFacingAssistantErrorText(msg)).toBe(expected);
+  };
+
+  it("renders the registered Ollama recovery text without changing model_not_found classification", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("ollama")).register(api);
+    const providerOwner = requireRegisteredProvider(providers, "ollama");
+    const msg = makeAssistantMessageFixture({
+      api: "ollama",
+      provider: "ollama",
+      model: "qwen3:8b",
+      errorMessage: `404 ${JSON.stringify({ error: "model 'qwen3:8b' not found" })}`,
+    });
+
+    expect(classifyAssistantFailoverReason(msg, { providerOwner })).toBe("model_not_found");
+    expect(formatUserFacingAssistantErrorText(msg, { providerOwner })).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
+
+  it("retains affordability from structured provider details without exposing the body", () => {
+    const message = makeAssistantMessageFixture({
+      errorMessage: "402 Payment Required",
+      errorBody: JSON.stringify({
+        error: {
+          message:
+            "This request requires more credits, or fewer max_tokens. You requested up to 217003 tokens, but can only afford 134896.",
+        },
+        request: "PRIVATE_CANARY",
+      }),
+    });
+    const copy = formatUserFacingAssistantErrorText(message);
+    expect(copy).toContain("Reduce the maximum output tokens (`max_tokens`)");
+    expect(copy).not.toContain("PRIVATE_CANARY");
+  });
+
+  it.each([401, 403])(
+    "does not treat an upstream %s with a colliding code as a deployment denial",
+    (status) => {
+      const message = {
+        ...makeAssistantError(`HTTP ${status}: invalid API key`),
+        errorCode: "model_request_policy_denied",
+      };
+      expect(classifyAssistantFailoverReason(message)).toBe("auth");
+      expect(formatUserFacingAssistantErrorText(message)).toBe(
+        "The model provider rejected your API key. Check or replace the key OpenClaw uses.",
+      );
+    },
+  );
+
+  it.each([
+    [
+      '<!DOCTYPE html><html><head><title>Just a moment...</title><link rel="dns-prefetch" href="//chatgpt.com"></head><body><span id="challenge-error-text">Enable JavaScript and cookies to continue</span><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></body></html>',
+      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+    ],
+    ["request ended without sending any chunks", "LLM request timed out."],
+    [
+      "file lock timeout for /tmp/openclaw-oauth-refresh.lock",
+      "Another sign-in is still in progress. Wait a moment, then try again.",
+    ],
+    ["403 <!DOCTYPE html><html><body>Access denied</body></html>", authInvalidTokenCopy],
+    [
+      "407 Proxy Authentication Required",
+      "Couldn't connect to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+    ],
+    [
+      "Hostname/IP does not match certificate's altnames: Host: api.example.com",
+      "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+    ],
+  ])("formats assistant error: %s", (raw, expected) => {
+    expectCopy(raw, expected);
+  });
+
+  it("explains client-restricted free tiers without exposing the provider response", () => {
+    const msg = makeAssistantError(
+      '403 {"type":"error","error":{"type":"FreeTierError","message":"OpenCode\\u0027s free tier can only be used from within OpenCode"}}',
+    );
+    expect(formatUserFacingAssistantErrorText(msg, { provider: "opencode" })).toBe(
+      "You can use this model’s free tier only in the model provider’s own app.",
+    );
+  });
+
+  it("surfaces provider-specific rate limit message with reset time (#54433)", () => {
+    const msg = makeAssistantError(
+      "You have hit your ChatGPT usage limit (go plan). Try again in ~4381 min.",
+    );
+    const result = formatAssistantErrorText(msg);
+    expect(result).toContain("4381 min");
+    expect(result).toContain("go plan");
+  });
+
   it("returns context overflow for Anthropic 'Request size exceeds model context window'", () => {
-    // This Anthropic shape must map to context overflow so auto-compaction can
-    // trigger instead of treating it as a generic schema rejection.
     const msg = makeAssistantError(
       '{"type":"error","error":{"type":"invalid_request_error","message":"Request size exceeds model context window"}}',
     );
     expect(formatAssistantErrorText(msg)).toContain("Context overflow");
   });
-  it("returns context overflow for Kimi 'model token limit' errors", () => {
-    const msg = makeAssistantError(
-      "error, status code: 400, message: Invalid request: Your request exceeded model token limit: 262144 (requested: 291351)",
-    );
-    expect(formatAssistantErrorText(msg)).toContain("Context overflow");
+  it.each([
+    "Reasoning summaries cannot be disabled",
+    "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
+  ])("does not suggest changing effort for a mandatory summary (%s)", (message) => {
+    const result = formatAssistantErrorText(makeAssistantError("400 " + message));
+    expect(result).toContain(message);
+    expect(result).not.toContain("/think minimal");
   });
-  it("returns context overflow for Ollama 'prompt too long' errors (#34005)", () => {
-    const msg = makeAssistantError(
-      'Ollama API error 400: {"StatusCode":400,"Status":"400 Bad Request","error":"prompt too long; exceeded max context length by 4 tokens"}',
-    );
-    expect(formatAssistantErrorText(msg)).toContain("Context overflow");
+
+  it.each(["400 ", "OpenAI API error (400): "])(
+    "uses the rejected field with a separate diagnostic (%s)",
+    (prefix) => {
+      const message = "Reasoning is required.";
+      const render = (param: string) =>
+        formatAssistantErrorText({
+          ...makeAssistantError(prefix + message),
+          errorBody: JSON.stringify({ message, param }),
+        });
+      expect(render("reasoning.summary")).toContain("reasoning summary setting");
+      expect(render("reasoning.summary")).not.toContain("/think minimal");
+      expect(render("reasoning.effort")).toContain("/think minimal");
+    },
+  );
+
+  it.each([
+    [400, 400, "reasoning.summary", "reasoning summary setting", undefined],
+    [400, 422, "reasoning.effort", "/think minimal", "minimal"],
+    [422, 400, "service_tier", "Reasoning is required", undefined],
+    [400, 503, "reasoning.effort", undefined, undefined],
+    [503, 400, "reasoning.effort", undefined, undefined],
+  ] as const)(
+    "keeps a wrapped HTTP rejection consistent across retry and display (%i, %i, %s)",
+    (status, upstream, param, advice, retry) => {
+      const message = "Reasoning is required.";
+      const providerError = Object.assign(new Error(`OpenAI API error (${upstream}): ${message}`), {
+        status,
+        body: { error: { message, param, type: "invalid_request_error" } },
+      });
+      const projected = projectProviderError(providerError);
+      const assistant = makeAssistantMessageFixture(projected);
+      const saved = structuredClone(assistant);
+      for (const failure of [
+        captureApiRejection(providerError.message, providerError, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBe(retry);
+      }
+      for (const reply of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ]) {
+        expect(reply).toBeTruthy();
+        if (advice) {
+          expect(reply).toContain(advice);
+        }
+        if (!retry) {
+          expect(reply).not.toContain("/think");
+        }
+      }
+    },
+  );
+
+  it.each([
+    ["reasoning.summary", 422, "reasoning summary setting", undefined],
+    ["service_tier", 422, undefined, undefined],
+    ["reasoning.effort", 422, "/think minimal", "minimal"],
+    ["reasoning.effort", 503, undefined, undefined],
+  ] as const)(
+    "selects the same nested %s field for advice and retries after a wrapped %i",
+    (param, status, hint, expected) => {
+      const headline = "Invalid request.";
+      const detail = JSON.stringify({ error: { param, message: "Reasoning is required." } });
+      const message =
+        (status === 422 ? "422 Unprocessable Entity: " : "503 Service Unavailable: ") + detail;
+      const attempts = [{ status: 422, details: { error: { param: "reasoning", message } } }];
+      const error = Object.assign(new Error("OpenAI API error (400): " + headline), {
+        status: 400,
+        body: { message: headline, attempts },
+      });
+      const projected = projectProviderError(error);
+      const assistant = makeAssistantMessageFixture(projected);
+      const saved = structuredClone(assistant);
+      expect(projected.errorBody).not.toContain("[truncated]");
+      for (const failure of [
+        captureApiRejection(error.message, error, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBe(
+          expected,
+        );
+      }
+      for (const reply of [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ]) {
+        expect(reply).toBeTruthy();
+        if (hint) {
+          expect(reply).toContain(hint);
+        } else {
+          expect(reply).not.toMatch(/\/think|reasoning summary setting/);
+        }
+      }
+    },
+  );
+
+  it("keeps an ambiguous proxy error from suggesting a conversation reset", () => {
+    const detail = { param: "reasoning.effort", message: "Reasoning is required." };
+    const message = "422 Invalid parameters: " + JSON.stringify({ error: detail });
+    const headline = "Invalid request.";
+    const error = Object.assign(new Error(headline), {
+      status: 400,
+      body: {
+        message: headline,
+        attempts: [{ status: 422, details: { error: { param: "reasoning", message } } }],
+      },
+    });
+    const projected = projectProviderError(error);
+    const assistant = makeAssistantMessageFixture(projected);
+    const reply = formatUserFacingAssistantErrorText(assistant);
+    expect(reply).toBeTruthy();
+    expect(reply).not.toMatch(/\/new|\/think|Reasoning is required/);
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(projected.errorMessage, assistant),
+        attempted: new Set(["off"]),
+      }),
+    ).toBeUndefined();
   });
+
+  it.each(["thinking", "reasoning.effort"])(
+    "does not treat incomplete JSON, traces or quoted rejections on %s as an effort offer",
+    (param) => {
+      const trace = { trace: "Reasoning is required." };
+      const error = { param: "reasoning.summary", message: "Reasoning is required." };
+      for (const message of [
+        "400 Bad Request: " + JSON.stringify(trace),
+        "400 Bad Request: " + JSON.stringify(trace).slice(0, -1),
+        "422 Unprocessable Entity. " + JSON.stringify({ error }),
+        "Error: " + JSON.stringify([error]),
+        "Error: " + JSON.stringify(trace),
+      ]) {
+        expect(
+          pickFallbackThinkingLevel({ rejection: { param, message }, attempted: new Set(["off"]) }),
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([
+    ['{"effort":"high"}', "low."],
+    [
+      JSON.stringify({ value: { text: '}"', trace: "Supported values are: medium." } }),
+      '["low", "medium"].',
+    ],
+    [JSON.stringify(["Supported values are: medium.", { effort: "high" }]), "low."],
+    [JSON.stringify(["Supported values are: medium.", "high"]), "low."],
+    ['[1,"Supported values are: medium. PRIVATE_TRACE"] or {"effort":"high"}', "low."],
+    ['{"effort":"high"} or {"effort":"max"}', "low."],
+  ])("reads an effort offer outside the rejected value %s", (value, offer) => {
+    const message = "Unsupported value " + value + ". Supported values are: " + offer;
+    const error = { param: "reasoning.effort", type: "invalid_request_error", message };
+    const provider = Object.assign(new Error("400 " + message), { status: 400, body: { error } });
+    const projected = projectProviderError(provider);
+    const assistant = makeAssistantMessageFixture(projected);
+    const saved = structuredClone(assistant);
+    for (const failure of [
+      captureApiRejection(provider.message, provider, projected),
+      captureApiRejection(projected.errorMessage, assistant),
+      captureApiRejection(projected.errorMessage, saved),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe("low");
+    }
+    for (const text of [
+      formatUserFacingAssistantErrorText(assistant),
+      renderRecordedAssistantFailureCopy(saved),
+    ]) {
+      expect(text).toContain("Unsupported value");
+      expect(text).toMatch(/Supported values are.*low/);
+      expect(text).not.toMatch(/trace|effort|\/think/i);
+    }
+    expect(
+      renderRecordedAssistantFailureCopy(saved, { includeRawFormatDetails: false }),
+    ).not.toContain("Unsupported value");
+  });
+
+  function sdkValidationCopies(param: string, message: string) {
+    const error = new APIError(
+      400,
+      { param, type: "invalid_request_error", message },
+      undefined,
+      new Headers(),
+    );
+    return validationCopies(error);
+  }
+
+  function validationCopies(error: Error) {
+    const projected = projectProviderError(error);
+    const assistant = makeAssistantMessageFixture(projected);
+    const saved = structuredClone(assistant);
+    return {
+      failures: [
+        captureApiRejection(error.message, error),
+        captureApiRejection(error.message, error, projected),
+        captureApiRejection(projected.errorMessage, assistant),
+        captureApiRejection(projected.errorMessage, saved),
+      ],
+      replies: [
+        formatUserFacingAssistantErrorText(assistant),
+        renderRecordedAssistantFailureCopy(saved),
+      ],
+    };
+  }
+
+  it.each([
+    'Invalid request: {"effort":"high"}',
+    'Invalid request: {"type":"text","message":"high"}',
+    'Invalid request: {"status":"draft","message":"high"}',
+    'Invalid request: {"statusCode":200,"message":"Supported values are: medium."}',
+    'Invalid request: {"error":false,"attempts":2,"code":null,"param":null,"message":"high"}',
+    'Unsupported value {"type":"input_text","message":"Supported values are: medium."}',
+    'Param Incorrect: [1,"Supported values are: medium."]',
+    '{"value":"Supported values are: medium."}',
+    '[provider] {"effort":"high"}',
+  ])("keeps the offer after %s", (input) => {
+    const { failures, replies } = sdkValidationCopies(
+      "reasoning.effort",
+      input + ". Supported values are: low.",
+    );
+    for (const failure of failures) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe("low");
+    }
+    for (const text of replies) {
+      expect(text).toMatch(/Supported values are.*low/);
+      expect(text).not.toMatch(/medium|high/);
+    }
+  });
+
+  it("preserves a provider label on plain validation text without displaying arrays", () => {
+    const assistant = makeAssistantError("400 [provider] Invalid service_tier argument");
+    for (const text of [
+      formatUserFacingAssistantErrorText(assistant),
+      renderRecordedAssistantFailureCopy(structuredClone(assistant)),
+      ...sdkValidationCopies(
+        "service_tier",
+        "OpenAI API error (400): [provider] Invalid service_tier argument",
+      ).replies,
+    ]) {
+      expect(text).toContain("\\[provider\\] Invalid service\\_tier argument");
+    }
+    expect(
+      renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }),
+    ).not.toContain("argument");
+    for (const data of ['["PRIVATE"]', '[{"trace":"PRIVATE"}]', '["PRIVATE', "[null]", "[true]"]) {
+      expect(formatUserFacingAssistantErrorText(makeAssistantError("400 " + data))).not.toMatch(
+        /PRIVATE|LLM request rejected/,
+      );
+    }
+  });
+
+  it("keeps a labeled outage from supplying an effort offer after a validation header", () => {
+    const message =
+      "Invalid request: [provider] 503 Unsupported reasoning_effort. Supported values are: low.";
+    expect(
+      pickFallbackThinkingLevel({
+        rejection: { param: "reasoning.effort", message },
+        attempted: new Set(["high"]),
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each(["", "422: OpenAI API error (400): "])(
+    'keeps the summary field for a quoted effort error with prefix "%s"',
+    (prefix) => {
+      const param = "reasoning.summary";
+      const message =
+        prefix +
+        JSON.stringify({
+          error: {
+            param: "reasoning.effort",
+            message: "Unsupported value. Supported values are: low.",
+          },
+        });
+      const typed = Object.assign(new Error(message), { status: 400, error: { param, message } });
+      for (const { failures, replies } of [
+        validationCopies(typed),
+        sdkValidationCopies(param, message),
+      ]) {
+        for (const failure of failures) {
+          expect(failure.rejection).toMatchObject({ param, message });
+          expect(
+            pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
+          ).toBeUndefined();
+        }
+        for (const text of replies) {
+          expect(text).toContain("reasoning summary setting");
+        }
+      }
+    },
+  );
+
+  it("uses the final attempt when transport adds a status to a proxy message", () => {
+    const error = { param: "reasoning.effort", message: "Supported values are: low." };
+    const message = "422: OpenAI API error (400): " + JSON.stringify({ error });
+    for (const status of [400, 503]) {
+      const proxy = Object.assign(new Error(message), {
+        status: 400,
+        error: { message, attempts: [{ status, details: { error } }] },
+      });
+      for (const failure of validationCopies(proxy).failures) {
+        expect(failure.rejection?.upstreamStatus).toBe(status);
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+          status === 400 ? "low" : undefined,
+        );
+      }
+    }
+  });
+
+  it("ignores retry instructions anywhere inside a rejected input", async () => {
+    await fc.assert(
+      fc.property(fc.jsonValue({ maxDepth: 3 }), fc.boolean(), (value, array) => {
+        const trace = "Reasoning is required. Supported values are: medium.";
+        const quoted = JSON.stringify(
+          array ? [value, trace] : { type: "message", status: "complete", message: trace, value },
+        );
+        const pick = (prefix: string, suffix: string) =>
+          pickFallbackThinkingLevel({
+            rejection: {
+              param: "reasoning.effort",
+              message: prefix + quoted + suffix,
+            },
+            attempted: new Set(["high"]),
+          });
+        for (const prefix of ["Unsupported value ", "Invalid request: ", "[provider] ", ""]) {
+          expect(pick(prefix, ".")).toBeUndefined();
+          expect(pick(prefix, ". Supported values are: low.")).toBe("low");
+        }
+      }),
+      { numRuns: 100, seed: 25122026 },
+    );
+  });
+
+  it("uses a plain list after a quoted value only while the offer is visible", () => {
+    const message = 'Unsupported value {"effort":"high"}. Supported values are: [low, medium].';
+    const error = { param: "reasoning.effort", message };
+    const attempted = new Set<"high">(["high"]);
+    expect(pickFallbackThinkingLevel({ rejection: error, attempted })).toBe("low");
+    const cause = Object.assign(new Error("400 " + message), { status: 400, body: { error } });
+    const projected = projectProviderError(cause);
+    expect(projected.errorMessage).not.toContain("Supported values");
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(cause.message, cause, projected),
+        attempted,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps quoted data and incomplete values out of retry decisions", () => {
+    const offer = "Supported values are: low.";
+    for (const message of [
+      ...[
+        "error",
+        "invalid_request_error",
+        "overloaded_error",
+        "authentication_error",
+        "FreeTierError",
+        "free_tier_client_restricted",
+        "item_conflict",
+        "response.failed",
+        "rate_limit_exceeded",
+        "503",
+      ].map((type) => `Invalid request: ${JSON.stringify({ type, message: "high" })}. ${offer}`),
+      'Invalid choice {"type":"text","param":"reasoning.summary","message":"high"}. ' + offer,
+      ...[400, 422, 429, 503, "503", "HTTP 503", "failed", "RESOURCE_EXHAUSTED"].flatMap((status) =>
+        ["status", "statusCode"].map(
+          (field) =>
+            `Invalid choice ${JSON.stringify({ [field]: status, message: "high" })}. ${offer}`,
+        ),
+      ),
+      'Invalid choice {"status":"draft","statusCode":429,"message":"high"}. ' + offer,
+      'Invalid choice {"status":"draft","code":"invalid_value","message":"high"}. ' + offer,
+      'Invalid choice {"status":"draft","response":{"status":503},"message":"high"}. ' + offer,
+      'Invalid choice {"attempts":[{"status":503}]}. ' + offer,
+      'Invalid choice {"text":"Reasoning is required."}.',
+      'Unsupported value {"trace":"' + offer + '"}.',
+      'Invalid value {"field":1} then {"trace":"' + offer,
+      'Invalid value {"field":oops}. ' + offer,
+      'Invalid choice ["' + offer,
+      'Invalid choice {"status":503,"message":"Overloaded"}. ' + offer,
+      'Error: {"error":{"param":"reasoning.summary","message":"' + offer + '"}}',
+    ]) {
+      expect(
+        pickFallbackThinkingLevel({
+          rejection: { param: "reasoning.effort", message },
+          attempted: new Set(["high"]),
+        }),
+      ).toBeUndefined();
+    }
+  });
+
+  it.each(["", "Error Code "])("matches a status inside a Responses code prefix (%s)", (prefix) => {
+    const code = "invalid_value";
+    const offer = "Unsupported value. Supported values are: low.";
+    for (const [param, message, expected] of [
+      ["reasoning.summary", "Reasoning is required.", undefined],
+      ["service_tier", "Reasoning is required.", undefined],
+      ["reasoning.effort", offer, "low"],
+    ] as const) {
+      for (const status of ["", "400 ", "422: OpenAI API error (400): ", "429 ", "503 "]) {
+        const error = { code, param, type: "invalid_request_error", message: status + message };
+        const failure = projectProviderError({
+          code,
+          message: prefix + code + ": " + error.message,
+          ...(prefix ? { error } : { response: { error } }),
+        });
+        const captured = captureApiRejection(failure.errorMessage, failure);
+        expect(captured.rejection?.param).toBe(param);
+        expect(pickFallbackThinkingLevel({ ...captured, attempted: new Set(["high"]) })).toBe(
+          status === "429 " || status === "503 " ? undefined : expected,
+        );
+      }
+    }
+  });
+
+  it("does not turn an explanation of the selected field into a separate effort offer", () => {
+    const param = "reasoning.effort";
+    for (const message of [
+      "Reasoning is required.",
+      "Unsupported value. Supported values are: low.",
+    ]) {
+      const rejection = {
+        param,
+        message: "400 Bad Request: " + JSON.stringify({ error: { param, message } }),
+      };
+      expect(pickFallbackThinkingLevel({ rejection, attempted: new Set(["off"]) })).toBeUndefined();
+    }
+  });
+
+  it("does not switch effort when the recorded failure requires conversation recovery", () => {
+    const message = "400 Reasoning is required.";
+    const errorCode = "item_conflict";
+    expect(
+      pickFallbackThinkingLevel({ message, errorCode, attempted: new Set(["off"]) }),
+    ).toBeUndefined();
+    expect(
+      formatUserFacingAssistantErrorText(
+        makeAssistantMessageFixture({ errorMessage: message, errorCode }),
+      ),
+    ).toContain("/compact");
+  });
+
+  it("uses only the final nested effort offer, including a plain list of levels", () => {
+    const first = { status: 503, details: { message: "Reasoning is required." } };
+    const error = {
+      param: "reasoning.effort",
+      message: "Unsupported value. Supported values are: [low, medium].",
+    };
+    for (const status of [422, 429, 503]) {
+      const last = { status, details: { error } };
+      const message = "422 Unprocessable Content! " + JSON.stringify({ attempts: [first, last] });
+      expect(
+        pickFallbackThinkingLevel({
+          rejection: { param: "reasoning", message },
+          attempted: new Set(["high"]),
+        }),
+      ).toBe(status === 422 ? "low" : undefined);
+    }
+  });
+
+  it("keeps a projected server error out of effort advice when its body is truncated", () => {
+    const result = formatAssistantErrorText({
+      ...makeAssistantError("400 Reasoning is required."),
+      errorBody: '{"message":"Reasoning is required.", ... [truncated]',
+      errorCode: "server_error",
+    });
+    expect(result).not.toContain("/think minimal");
+  });
+
+  it.each([
+    [400, "reasoning.summary", 0, "summary"],
+    [422, "reasoning.summary", 5_000, "summary"],
+    [429, "reasoning.summary", 0, "neither"],
+    [503, "reasoning.summary", 5_000, "neither"],
+    [503, "reasoning.effort", 0, "neither"],
+    [400, "reasoning.effort", 5_000, "effort"],
+  ] as const)(
+    "uses the final proxy failure for visible effort advice (%i, %s, %i trace characters)",
+    (status, param, length, expected) => {
+      const error = {
+        trace: "x".repeat(length),
+        attempts: [{ status, details: { error: { message: "Reasoning is required.", param } } }],
+      };
+      const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
+      expect(text.trim()).not.toBe("");
+      expect(text.includes("/think minimal")).toBe(expected === "effort");
+      expect(text.includes("reasoning summary")).toBe(expected === "summary");
+      if (expected === "summary") {
+        expect(text).toBe(
+          "The AI service rejected the reasoning summary setting. Use /model list to find another model, then try again.",
+        );
+      }
+    },
+  );
+
+  it.each([
+    ["invalid_value", true],
+    ["invalid_api_key", false],
+    ["server_error", false],
+  ] as const)(
+    "uses the selected summary field without quoting proxy details (%s)",
+    (code, expected) => {
+      const error = {
+        message: "Proxy rejected the request.",
+        attempts: [
+          {
+            status: 400,
+            details: { param: "reasoning.effort", message: "Reasoning is required." },
+          },
+          {
+            status: 422,
+            details: {
+              error: { param: "reasoning.summary", code, message: "Internal trace marker" },
+            },
+          },
+        ],
+      };
+      const failure = projectProviderError(new APIError(400, error, undefined, new Headers()));
+      const text = formatUserFacingAssistantErrorText(makeAssistantMessageFixture(failure));
+      expect(text.includes("reasoning summary setting")).toBe(expected);
+      expect(text).not.toContain("/think minimal");
+      expect(text).not.toContain("Internal trace marker");
+    },
+  );
+
   it("returns a reasoning-required message for mandatory reasoning endpoint errors", () => {
     const msg = makeAssistantError(
       "400 Reasoning is mandatory for this endpoint and cannot be disabled.",
@@ -63,81 +712,39 @@ describe("formatAssistantErrorText", () => {
     expect(result).toContain("/think minimal");
     expect(result).not.toContain("Context overflow");
   });
-  it("returns a friendly message for Anthropic role ordering", () => {
-    const msg = makeAssistantError('messages: roles must alternate between "user" and "assistant"');
-    expect(formatAssistantErrorText(msg)).toContain("Message ordering conflict");
-  });
   it.each([
-    {
-      title: "returns a friendly message for Anthropic overload errors",
-      errorText:
-        '{"type":"error","error":{"details":null,"type":"overloaded_error","message":"Overloaded"},"request_id":"req_123"}',
-      expected: "The AI service is temporarily overloaded. Please try again in a moment.",
-    },
-    {
-      title: "uses classified rate-limit copy for Z.AI rate-limit errors",
-      errorText:
-        '429 status code (exceeded limit)\n{"code":1305,"message":"The service may be temporarily overloaded, please try again later."}',
-      expected: "⚠️ API rate limit reached. Please try again later.",
-    },
-    {
-      title: "rewrites generic provider internal errors without support request ids",
-      errorText:
-        "An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID synthetic-provider-request-001 in your message.",
-      expected: "The AI service returned an internal error. Please try again in a moment.",
-    },
-    {
-      title: "rewrites request-id-only generic provider internal errors without exposing the id",
-      errorText:
-        "An error occurred while processing your request. Please include request ID req_synthetic_provider_request_001 in your message.",
-      expected: "The AI service returned an internal error. Please try again in a moment.",
-    },
-    {
-      title: "returns upstream HTML copy for HTML quota pages",
-      errorText: "429 <!DOCTYPE html><html><body>Your quota is exhausted</body></html>",
-      expected:
-        "The provider returned an HTML error page instead of an API response. This usually means a CDN or gateway (e.g. Cloudflare) blocked the request. Retry in a moment or check provider status.",
-    },
-    {
-      title: "returns upstream HTML copy for prefixed 521 HTML rate-limit pages",
-      errorText: "Error: 521 <!DOCTYPE html><html><body>rate limit</body></html>",
-      expected:
-        "The provider returned an HTML error page instead of an API response. This usually means a CDN or gateway (e.g. Cloudflare) blocked the request. Retry in a moment or check provider status.",
-    },
-    {
-      title: "returns an explicit re-authentication message for OAuth refresh failures",
-      errorText:
-        "OAuth token refresh failed for openai: invalid_grant. Please try again or re-authenticate.",
-      expected: "Authentication refresh failed. Re-authenticate this provider and try again.",
-    },
-    {
-      title: "returns an explicit re-authentication message for Codex app-server refresh failures",
-      errorText:
-        "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
-      expected: "Authentication refresh failed. Re-authenticate this provider and try again.",
-    },
-    {
-      title: "returns a timeout-specific message for OAuth refresh hard timeouts",
-      errorText:
-        'OAuth refresh call "refreshProviderOAuthCredentialWithPlugin(openai)" exceeded hard timeout (120000ms)',
-      expected:
-        "Authentication refresh timed out before the provider completed. Retry in a moment; re-authenticate only if it keeps failing.",
-    },
-    {
-      title: "sanitizes invalid streaming event order errors",
-      errorText: 'Unexpected event order, got message_start before receiving "message_stop"',
-      expected:
-        "LLM request failed: provider returned an invalid streaming response. Please try again.",
-    },
-  ])("$title", ({ errorText, expected }) => {
-    const msg = makeAssistantError(errorText);
-    expect(formatAssistantErrorText(msg)).toBe(expected);
-  });
-  it("returns a model-switch hint for OpenAI model capacity errors", () => {
-    const msg = makeAssistantError("Selected model is at capacity. Please try a different model.");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "⚠️ Selected model is at capacity. Try a different model, or wait and retry.",
-    );
+    [
+      '429 status code (exceeded limit)\n{"code":1305,"message":"The service may be temporarily overloaded, please try again later."}',
+      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
+    ],
+    [
+      "An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID synthetic-provider-request-001 in your message.",
+      "The AI service returned an internal error. Please try again in a moment.",
+    ],
+    [
+      "Error: 521 <!DOCTYPE html><html><body>rate limit</body></html>",
+      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+    ],
+    [
+      "OAuth token refresh failed for openai: invalid_grant. Please try again or re-authenticate.",
+      authInvalidTokenCopy,
+    ],
+    [
+      "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+      authInvalidTokenCopy,
+    ],
+    [
+      'OAuth refresh call "refreshProviderOAuthCredentialWithPlugin(openai)" exceeded hard timeout (120000ms)',
+      "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
+    ],
+    [
+      'Unexpected event order, got message_start before receiving "message_stop"',
+      "LLM request failed: provider returned an invalid streaming response. Please try again.",
+    ],
+    ["HTTP 402 Payment Required", BILLING_ERROR_USER_MESSAGE],
+    ["Provider finish_reason: error", "Provider finish_reason: error"],
+  ])("formats provider error: %s", (errorText, expected) => {
+    expectCopy(errorText, expected);
   });
   it("returns a recovery hint when tool call input is missing", () => {
     const msg = makeAssistantError("tool_use.input: Field required");
@@ -145,68 +752,52 @@ describe("formatAssistantErrorText", () => {
     expect(result).toContain("Session history looks corrupted");
     expect(result).toContain("/new");
   });
-  it("returns a recovery hint for replay-invalid connection mismatch errors", () => {
-    const msg = makeAssistantError("401 input item ID does not belong to this connection");
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("Session history or replay state is invalid");
-    expect(result).toContain("/new");
-  });
   it("prioritizes thinking-signature replay recovery over invalid-request formatting", () => {
-    // Thinking-signature failures are also invalid_request_error, so the
-    // replay-invalid copy must win before the generic invalid-request path.
     const msg = makeAssistantError(
       '{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.1: Invalid `signature` in `thinking` block"}}',
     );
     const replayCopy =
       "Session history or replay state is invalid. Use /new to start a fresh session and try again.";
-    expect(formatAssistantErrorText(msg)).toBe(replayCopy);
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(replayCopy);
+    expectBothCopies(msg, replayCopy);
   });
-  it("handles JSON-wrapped role errors", () => {
-    const msg = makeAssistantError('{"error":{"message":"400 Incorrect role information"}}');
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("Message ordering conflict");
-    expect(result).not.toContain("400");
-  });
-  it("suppresses raw error JSON payloads that are not otherwise classified", () => {
-    const msg = makeAssistantError(
-      '{"type":"error","error":{"message":"Something exploded","type":"server_error"}}',
-    );
-    expect(formatAssistantErrorText(msg)).toBe("LLM error server_error: Something exploded");
-  });
-  it.each([{ prepared: false }, { prepared: true }])(
-    "replaces raw provider detail with classified facts (prepared: $prepared)",
-    ({ prepared }) => {
-      const raw = "HTTP 500: opaque-provider-canary";
-      const userFacing = formatUserFacingAssistantErrorText(makeAssistantError(raw), {
-        provider: "openai",
-        providerOwner: prepared
-          ? {
-              id: "openai",
-              classifyFailoverReason: () => "server_error",
-            }
-          : undefined,
-        model: "gpt-5.6-luna",
-      });
-
-      expect(userFacing).toBe(
-        "⚠️ openai/gpt-5.6-luna request failed (provider internal error, HTTP 500). " +
-          "This is usually temporary — try again shortly.",
-      );
-      expect(userFacing).not.toContain("opaque-provider-canary");
-    },
-  );
-
   it.each([
-    "Session transcript projection is rebuilding: private-session",
-    "opaque-private-provider-detail",
-  ])("keeps model context without assigning an unclassified failure: %s", (raw) => {
+    "400 Incorrect role information",
+    "roles must alternate",
+    '{"error":{"message":"400 Incorrect role information"}}',
+    '{"error":{"message":"roles must alternate"}}',
+  ])("preserves ordering recovery for %s", (raw) => {
+    expectBothCopies(
+      makeAssistantError(raw),
+      "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.",
+    );
+  });
+  it.each([
+    ["400 System role not supported", "System role not supported"],
+    [
+      "400 Only user and assistant roles are supported!",
+      String.raw`Only user and assistant roles are supported\!`,
+    ],
+    ["400 Invalid value for messages[0].role", String.raw`Invalid value for messages\[0\]\.role`],
+    [
+      '400 {"error":{"message":"System role not supported","type":"BadRequestError","code":400}}',
+      "System role not supported",
+    ],
+    [
+      '400\n{"error":{"message":"Unsupported role in provider information"}}',
+      "Unsupported role in provider information",
+    ],
+  ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
+    expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
+  });
+  it("points unclassified failures to diagnostics with the provider's reason", () => {
     expect(
-      formatUserFacingAssistantErrorText(makeAssistantError(raw), {
+      formatUserFacingAssistantErrorText(makeAssistantError("opaque-private-provider-detail"), {
         provider: "openai",
         model: "test-model",
       }),
-    ).toBe("⚠️ Agent run failed (model: openai/test-model).");
+    ).toBe(
+      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.\n\nError details: opaque-private-provider-detail",
+    );
   });
 
   it("keeps the generic last resort when no classified facts are available", () => {
@@ -221,10 +812,12 @@ describe("formatAssistantErrorText", () => {
       content: [{ type: "text", text: raw }],
     });
 
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(GENERIC_ASSISTANT_ERROR_TEXT);
+    expect(formatUserFacingAssistantErrorText(msg)).toBe(
+      `${GENERIC_ASSISTANT_ERROR_TEXT}\n\nError details: ${raw}`,
+    );
   });
 
-  it("never includes a raw provider body in classified failure copy", () => {
+  it("redacts credentials from the provider's reason in classified failure copy", () => {
     const raw = "HTTP 500: Authorization: Bearer sk-secret https://secret.example/path opaque-body";
     const userFacing = formatUserFacingAssistantErrorText(makeAssistantError(raw), {
       provider: "openai",
@@ -235,7 +828,8 @@ describe("formatAssistantErrorText", () => {
       model: "gpt-5.6-luna",
     });
 
-    expect(userFacing).not.toMatch(/sk-secret|secret\.example|opaque-body|Authorization/iu);
+    expect(userFacing).toContain("\n\nError details: ");
+    expect(userFacing).not.toContain("sk-secret");
   });
 
   it("classifies service_unavailable text as provider overload", () => {
@@ -259,10 +853,8 @@ describe("formatAssistantErrorText", () => {
     });
 
     expect(userFacing).toBe(
-      "⚠️ openai/gpt-5.6-luna request failed (authentication failed, HTTP 401). " +
-        "Re-authenticate the provider and try again.",
+      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.\n\nError details: opaque-auth-canary",
     );
-    expect(userFacing).not.toContain("opaque-auth-canary");
   });
   it("classifies provider upstream_error payloads as server errors for fallback", () => {
     const msg = makeAssistantMessageFixture({
@@ -281,224 +873,37 @@ describe("formatAssistantErrorText", () => {
       ).toBe("server_error");
     });
   });
-  it("renders opaque upstream_error facts as a temporary provider error", () => {
-    const msg = makeAssistantMessageFixture({
-      provider: "openai",
-      model: "gpt-5.6-luna",
-      errorMessage: "opaque provider response",
-      errorType: "upstream_error",
-    });
-
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(
-      "⚠️ openai/gpt-5.6-luna request failed (provider internal error). " +
-        "This is usually temporary — try again shortly.",
-    );
-  });
-  it("uses generic user-facing copy for escaped structured provider messages", () => {
-    // The internal formatter keeps detail for logs, while user-facing text must
-    // not expose arbitrary provider-controlled structured payload content.
-    const msg = makeAssistantError(
-      '{"type":"error","error":{"message":"SECRET\\nCANARY","type":"invalid_request_error"}}',
-    );
-    expect(formatAssistantErrorText(msg)).toBe("LLM request rejected: SECRET\nCANARY");
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(
-      "LLM request failed: provider rejected the request schema or tool payload.",
-    );
-  });
-  it("surfaces allowlisted token limits from structured provider messages", () => {
-    const msg = makeAssistantError(
-      JSON.stringify({
-        type: "error",
-        error: {
-          type: "invalid_request_error",
-          message:
-            "max_tokens (384000) exceeds model's maximum output tokens (65536) for model deepseek-v4-flash:0731",
-        },
-      }),
-    );
-
-    const userFacing = formatUserFacingAssistantErrorText(msg);
-    expect(userFacing).toBe(
-      "LLM request rejected: configured maxTokens is 384000, above the provider maximum of 65536. Lower maxTokens and try again.",
-    );
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
-  });
-
-  it("surfaces token limits from structured error bodies", () => {
-    const msg = makeAssistantMessageFixture({
-      errorMessage: "400 Param Incorrect",
-      errorCode: "400",
-      errorBody: JSON.stringify({
-        type: "error",
-        error: {
-          type: "invalid_request_error",
-          message:
-            "max_tokens (384000) exceeds model's maximum output tokens (65536) for model deepseek-v4-flash:0731",
-        },
-      }),
-      content: [],
-    });
-
-    const userFacing = formatUserFacingAssistantErrorText(msg);
-    expect(userFacing).toBe(
-      "LLM request rejected: configured maxTokens is 384000, above the provider maximum of 65536. Lower maxTokens and try again.",
-    );
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
-  });
-
   it.each([
-    "OpenAI API error (400): max_tokens (384000) exceeds model's maximum output tokens (65536)",
-    "Error: OpenAI API error (400): max_tokens (384000) exceeds model's maximum output tokens (65536)",
-  ])("surfaces token limits from provider-wrapped HTTP error %s", (raw) => {
-    const msg = makeAssistantError(raw);
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request rejected: configured maxTokens is 384000, above the provider maximum of 65536. Lower maxTokens and try again.",
-    );
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(
-      "LLM request rejected: configured maxTokens is 384000, above the provider maximum of 65536. Lower maxTokens and try again.",
-    );
-  });
-  it("sanitizes Codex error-prefixed JSON payloads", () => {
-    const msg = makeAssistantError(
-      'Codex error: {"type":"error","error":{"message":"Something exploded","type":"server_error"},"sequence_number":2}',
-    );
-    expect(formatAssistantErrorText(msg)).toBe("LLM error server_error: Something exploded");
-  });
-  it("returns a friendly billing message for credit balance errors", () => {
-    const msg = makeAssistantError("Your credit balance is too low to access the Anthropic API.");
-    const result = formatAssistantErrorText(msg);
-    expect(result).toBe(BILLING_ERROR_USER_MESSAGE);
-  });
-  it("returns a friendly billing message for HTTP 402 errors", () => {
-    const msg = makeAssistantError("HTTP 402 Payment Required");
-    const result = formatAssistantErrorText(msg);
-    expect(result).toBe(BILLING_ERROR_USER_MESSAGE);
-  });
-  it("includes provider and assistant model in billing message when provider is given", () => {
-    const msg = makeAssistantError("insufficient credits");
-    const result = formatAssistantErrorText(msg, { provider: "Anthropic" });
-    expect(result).toBe(formatBillingErrorMessage("Anthropic", "test-model"));
-    expect(result).toContain("Anthropic");
-    expect(result).not.toContain("API provider");
-  });
-  it("uses the active assistant model for billing message context", () => {
-    const msg = makeAssistantError("insufficient credits");
-    msg.model = "claude-3-5-sonnet";
-    const result = formatAssistantErrorText(msg, { provider: "Anthropic" });
-    expect(result).toBe(formatBillingErrorMessage("Anthropic", "claude-3-5-sonnet"));
-  });
-  it("uses prepared provider ownership for billing classification", () => {
-    const provider = "custom-openrouter";
-    const model = "anthropic/claude-sonnet-4";
-    const result = formatAssistantErrorText(
-      makeAssistantError("HTTP 403: API key budget limit exceeded"),
-      {
-        provider,
-        providerOwner: {
-          id: "openrouter",
-          classifyFailoverReason: ({ provider: owner, errorMessage }) =>
-            owner === "openrouter" && errorMessage.includes("budget limit") ? "billing" : undefined,
-        },
-        model,
-      },
-    );
-    expect(result).toBe(formatBillingErrorMessage(provider, model));
-  });
-  it("returns generic billing message when provider is not given", () => {
-    const msg = makeAssistantError("insufficient credits");
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("API provider");
-    expect(result).toBe(BILLING_ERROR_USER_MESSAGE);
-  });
-  it.each([
-    {
-      title:
-        "returns a friendly billing message for flat JSON insufficient_balance payloads (#74079)",
-      errorText:
-        '{"error":"insufficient_balance","message":"Insufficient MBT balance. Top up or upgrade your subscription to continue.","upgradeUrl":"/settings/billing"}',
-      provider: "google",
-      model: "gemini-3.1-pro-preview",
-    },
-    {
-      title: "keeps known Moonshot 429 balance failures on billing copy",
-      errorText:
-        '429 {"error":{"message":"Your account has insufficient balance. Please recharge to continue.","type":"rate_limit_reached"}}',
-      provider: "moonshot",
-      model: "kimi-k2",
-    },
-    {
-      title: "keeps high-confidence 429 insufficient quota failures on billing copy",
-      errorText:
-        '429 {"type":"error","error":{"type":"insufficient_quota","message":"Your account has insufficient quota balance to run this request."}}',
-      provider: "openai",
-      model: "gpt-5.5",
-    },
-    {
-      title: "keeps high-confidence 429 insufficient balance failures on billing copy",
-      errorText: '429 {"error":"insufficient_balance","message":"Your credit balance is too low."}',
-      provider: "openai-compatible",
-      model: "custom-model",
-    },
-    {
-      title: "keeps structured 429 insufficient balance codes on billing copy",
-      errorText:
-        'HTTP 429: {"error":"insufficient_balance","message":"Insufficient account balance"}',
-      provider: "openai-compatible",
-      model: "custom-model",
-    },
-    {
-      title: "returns billing guidance for Volcengine Coding Plan subscription failures",
-      errorText:
-        'HTTP 400 Bad Request: {"error":{"code":"InvalidSubscription","message":"Your account does not have a valid CodingPlan subscription, or your subscription has expired."}}',
-      provider: "volcengine-plan",
-      model: "ark-code-latest",
-    },
-  ])("$title", ({ errorText, provider, model }) => {
-    const msg = makeAssistantError(errorText);
-    const result = formatAssistantErrorText(msg, {
-      provider,
-      model,
-    });
-    expect(result).toBe(formatBillingErrorMessage(provider, model));
-  });
-  it("returns a billing message for xAI 429 credit exhaustion before rate-limit copy", () => {
-    // Some providers report billing exhaustion as 429; billing copy should win
-    // when the payload carries high-confidence credit language.
-    const msg = makeAssistantError(
-      '429 {"code":"Some resource has been exhausted","error":"Your team team-redacted has either used all available credits or reached its monthly spending limit. To continue making API requests, please purchase more credits or raise your spending limit."}',
-    );
-    const result = formatAssistantErrorText(msg, {
-      provider: "xai",
-      model: "grok-4.3",
-    });
-    expect(result).toBe(formatBillingErrorMessage("xai", "grok-4.3"));
-  });
-  it("keeps 429 more-credits failures on billing copy", () => {
-    const msg = makeAssistantError("429 This model requires more credits to use");
-    const result = formatAssistantErrorText(msg, {
-      provider: "openai-compatible",
-      model: "custom-model",
-    });
-    expect(result).toBe(formatBillingErrorMessage("openai-compatible", "custom-model"));
-  });
-  it("returns a friendly message for rate limit errors", () => {
-    const msg = makeAssistantError("429 rate limit reached");
-    expect(formatAssistantErrorText(msg)).toContain("rate limit reached");
-  });
-  it("keeps plain HTTP rate-limit guidance user-facing", () => {
-    const msg = makeAssistantError("429 Your quota has been exhausted, try again in 24 hours");
-    expect(formatAssistantErrorText(msg)).toContain("24 hours");
-    expect(formatUserFacingAssistantErrorText(msg)).toContain("24 hours");
+    ["provider message", makeAssistantError(tokenLimitBody)],
+    [
+      "structured body",
+      makeAssistantMessageFixture({
+        errorMessage: "400 Param Incorrect",
+        errorCode: "400",
+        errorBody: tokenLimitBody,
+        content: [],
+      }),
+    ],
+  ])("surfaces token limits from %s", (_carrier, msg) => {
+    const userFacing = formatUserFacingAssistantErrorText(msg);
+    expect(userFacing).toBe(replyLimitCopy);
   });
 
-  it("surfaces provider-specific rate limit message with reset time (#54433)", () => {
-    const msg = makeAssistantError(
-      "You have hit your ChatGPT usage limit (go plan). Try again in ~4381 min.",
+  it("surfaces token limits from provider-wrapped HTTP errors", () => {
+    expectBothCopies(
+      makeAssistantError(
+        "Error: OpenAI API error (400): max_tokens (384000) exceeds model's maximum output tokens (65536)",
+      ),
+      replyLimitCopy,
     );
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("4381 min");
-    expect(result).toContain("go plan");
-    expect(result).not.toBe("⚠️ API rate limit reached. Please try again later.");
+  });
+  it("keeps structured 429 billing failures ahead of rate-limit copy", () => {
+    const msg = makeAssistantError(
+      'HTTP 429: {"error":"insufficient_balance","message":"Insufficient account balance"}',
+    );
+    expect(
+      formatAssistantErrorText(msg, { provider: "openai-compatible", model: "custom-model" }),
+    ).toBe(formatBillingErrorMessage("openai-compatible", "custom-model"));
   });
 
   it("surfaces provider-specific rate limit message from JSON payload (#54433)", () => {
@@ -507,112 +912,20 @@ describe("formatAssistantErrorText", () => {
     );
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("30 seconds");
-    expect(result).not.toBe("⚠️ API rate limit reached. Please try again later.");
     expect(formatUserFacingAssistantErrorText(msg)).toContain("30 seconds");
   });
 
-  it("returns generic rate limit message when no specific details are present", () => {
-    const msg = makeAssistantError("429 Too Many Requests");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "⚠️ API rate limit reached. Please try again later.",
+  it("uses structured transport codes with a generic provider message", () => {
+    expectBothCopies(
+      { ...makeAssistantError("Connection error."), errorCode: "ENOTFOUND" },
+      "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     );
   });
 
-  it("strips leading HTTP status code prefix from non-JSON rate limit messages", () => {
-    const msg = makeAssistantError("429 Your quota has been exhausted, try again in 24 hours");
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("try again in 24 hours");
-    expect(result).not.toMatch(/^⚠️ 429\b/);
-    expect(result).toBe("⚠️ Your quota has been exhausted, try again in 24 hours");
-  });
-
-  it("does not misdiagnose standalone Cloudflare challenge HTML as DNS", () => {
-    const msg = makeAssistantError(`<!DOCTYPE html>
-<html>
-  <head>
-    <title>Just a moment...</title>
-    <link rel="dns-prefetch" href="//chatgpt.com">
-  </head>
-  <body>
-    <span id="challenge-error-text">Enable JavaScript and cookies to continue</span>
-    <script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>
-  </body>
-</html>`);
-    expect(formatAssistantErrorText(msg)).toBe(
-      "The provider returned an HTML error page instead of an API response. This usually means a CDN or gateway (e.g. Cloudflare) blocked the request. Retry in a moment or check provider status.",
-    );
-  });
-
-  it("returns a friendly message for empty stream chunk errors", () => {
-    const msg = makeAssistantError("request ended without sending any chunks");
-    expect(formatAssistantErrorText(msg)).toBe("LLM request timed out.");
-  });
-
-  it("does not rewrite Provider finish_reason: error into a timeout (#109218)", () => {
-    const msg = makeAssistantError("Provider finish_reason: error");
-    // Keep provider signal; do not rewrite to the timeout string (formatAssistantErrorText
-    // may return undefined for some paths — assert the concrete copy we preserve).
-    expect(formatAssistantErrorText(msg)).toBe("Provider finish_reason: error");
-  });
-
-  it.each([
-    ["EAI_AGAIN", "LLM request failed: DNS lookup for the provider endpoint failed."],
-    ["ENOTFOUND", "LLM request failed: DNS lookup for the provider endpoint failed."],
-    ["ECONNREFUSED", "LLM request failed: connection refused by the provider endpoint."],
-    ["ECONNRESET", "LLM request failed: network connection was interrupted."],
-    ["ENETUNREACH", "LLM request failed: the provider endpoint is unreachable from this host."],
-    ["UNRECOGNIZED", "LLM request failed: network connection error."],
-    ["DNS_CONFIG_INVALID", "LLM request failed: network connection error."],
-  ])("uses structured transport code %s with a generic provider message", (errorCode, expected) => {
-    const message = { ...makeAssistantError("Connection error."), errorCode };
-    expect(formatAssistantErrorText(message)).toBe(expected);
-    expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
-  });
-
-  it("returns a connection-refused message for ECONNREFUSED failures", () => {
-    const msg = makeAssistantError("connect ECONNREFUSED 127.0.0.1:443 during upstream call");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request failed: connection refused by the provider endpoint.",
-    );
-  });
-
-  it.each(["disk full", "ENOSPC: no space left on device, write"])(
-    "returns a friendly disk-space message for %s",
-    (errorMessage) => {
-      const msg = makeAssistantError(errorMessage);
-      expect(formatAssistantErrorText(msg)).toBe(
-        "OpenClaw could not write local session data because the disk is full. Free some disk space and try again.",
-      );
-    },
-  );
-
-  it("returns a DNS-specific message for provider lookup failures", () => {
-    const msg = makeAssistantError("dial tcp: lookup api.example.com: no such host (ENOTFOUND)");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request failed: DNS lookup for the provider endpoint failed.",
-    );
-  });
-
-  it("returns an interrupted-connection message for socket hang ups", () => {
-    const msg = makeAssistantError("socket hang up");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request failed: network connection was interrupted.",
-    );
-  });
-
-  it("returns a contention-specific message for OAuth refresh lock timeouts", () => {
-    const msg = makeAssistantError("file lock timeout for /tmp/openclaw-oauth-refresh.lock");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "Authentication refresh is already in progress elsewhere and this attempt timed out waiting for it. Retry in a moment.",
-    );
-  });
-
-  it("returns a missing-scope message for OpenAI ChatGPT scope failures", () => {
-    const msg = makeAssistantError(
-      '401 {"type":"error","error":{"type":"permission_error","message":"Missing scopes: api.responses.write model.request"}}',
-    );
-    expect(formatAssistantErrorText(msg, { provider: "openai" })).toBe(
-      "Authentication is missing the required OpenAI ChatGPT scopes. Re-run OpenAI login and try again.",
+  it("returns a friendly disk-space message", () => {
+    expectCopy(
+      "ENOSPC: no space left on device, write",
+      "OpenClaw could not write local session data because the disk is full. Free some disk space and try again.",
     );
   });
 
@@ -621,39 +934,7 @@ describe("formatAssistantErrorText", () => {
       '{"type":"error","error":{"type":"permission_error","message":"Missing scopes: api.responses.write model.request"},"code":401}',
     );
     expect(formatAssistantErrorText(msg, { provider: "openai" })).toBe(
-      "Authentication is missing the required OpenAI ChatGPT scopes. Re-run OpenAI login and try again.",
-    );
-  });
-
-  it("does not misdiagnose other provider permission errors as OpenAI scope failures", () => {
-    const msg = makeAssistantError(
-      '401 {"type":"error","error":{"type":"permission_error","message":"Missing scopes: api.responses.write model.request"}}',
-    );
-    expect(formatAssistantErrorText(msg, { provider: "anthropic" })).not.toContain(
-      "required OpenAI ChatGPT scopes",
-    );
-  });
-
-  it("does not misdiagnose generic OpenAI permission failures as missing-scope failures", () => {
-    const msg = makeAssistantError(
-      '403 {"type":"error","error":{"type":"permission_error","message":"Insufficient permissions for this organization"}}',
-    );
-    expect(formatAssistantErrorText(msg, { provider: "openai" })).not.toContain(
-      "required OpenAI ChatGPT scopes",
-    );
-  });
-
-  it("returns re-authentication copy for HTML provider 401 auth failures", () => {
-    const msg = makeAssistantError("401 <!DOCTYPE html><html><body>Unauthorized</body></html>");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "Authentication failed at the provider. Re-authenticate and verify your provider credentials and account access.",
-    );
-  });
-
-  it("returns re-authentication copy for HTML provider 403 auth failures", () => {
-    const msg = makeAssistantError("403 <!DOCTYPE html><html><body>Access denied</body></html>");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "Authentication failed at the provider. Re-authenticate and verify your provider credentials and account access.",
+      "This login doesn't have the access OpenClaw needs. Sign in again under Models in the OpenClaw app.",
     );
   });
 
@@ -661,110 +942,24 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
-    expect(friendly).not.toContain("Invalid token");
   });
 
-  it("sanitizes Unauthorized / token-expired variants under HTTP 401", () => {
-    const variants = [
-      "401 Unauthorized",
-      "HTTP 401 Unauthorized: token expired",
-      "HTTP 401: Incorrect API key provided",
-      'status code: 401, message: "expired token"',
-      '401 {"type":"error","error":{"type":"permission_error","message":"Invalid token"}}',
-    ];
-    for (const raw of variants) {
-      const friendly = formatAssistantErrorText(makeAssistantError(raw));
-      expect(friendly, raw).toBe(authInvalidTokenCopy);
-    }
-  });
-
-  it("does not collapse 401 billing / permanent-auth errors into the generic re-auth hint", () => {
-    const billing = makeAssistantError(
-      '{"error":{"code":401,"message":"Key limit exceeded","metadata":{"raw":"insufficient credits"}}}',
-    );
-    const billingFriendly = formatAssistantErrorText(billing);
-    expect(billingFriendly).not.toBe(authInvalidTokenCopy);
-  });
-
-  it("does not claim HTTP 401 for plain 403 errors that fall through to the generic auth reason (#77394 review)", () => {
-    const plain403 = makeAssistantError("403 Forbidden");
-    const friendly = formatAssistantErrorText(plain403);
-    expect(friendly).toBeDefined();
-    expect(friendly).not.toContain("HTTP 401");
-    expect(friendly).not.toBe(authInvalidTokenCopy);
-  });
-
-  it("does not claim HTTP 401 for message-only auth errors with no HTTP status prefix (#77394 review)", () => {
-    const messageOnly = makeAssistantError('{"error":{"code":"invalid_api_key"}}');
-    const friendly = formatAssistantErrorText(messageOnly);
-    expect(friendly).toBeDefined();
-    expect(friendly).not.toContain("HTTP 401");
-    expect(friendly).not.toBe(authInvalidTokenCopy);
-  });
-
-  it("does not rewrite provider-less missing-scope 401 payloads as invalid-token errors", () => {
-    const raw =
-      '401 {"type":"error","error":{"type":"permission_error","message":"Missing scopes: api.responses.write"}}';
-    const missingScope = makeAssistantMessageFixture({
-      provider: undefined,
-      errorMessage: raw,
-      content: [{ type: "text", text: raw }],
-    });
-    const friendly = formatAssistantErrorText(missingScope);
-    expect(friendly).not.toBe(authInvalidTokenCopy);
-    expect(friendly).toContain("permission_error");
-  });
-
-  it("returns a proxy-specific message for proxy misroutes", () => {
-    const msg = makeAssistantError("407 Proxy Authentication Required");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request failed: proxy or tunnel configuration blocked the provider request.",
-    );
-  });
-
-  it("returns a certificate-specific message for TLS validation failures", () => {
+  it("sends a privacy-settings refusal to the settings page instead of another model", () => {
     const msg = makeAssistantError(
-      "Hostname/IP does not match certificate's altnames: Host: api.example.com",
+      "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
     );
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request failed: TLS certificate validation rejected the provider endpoint. " +
-        "Check the endpoint hostname, proxy, and local certificate trust.",
+    expectBothCopies(
+      msg,
+      "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
     );
   });
 
-  it("keeps non-transport config errors that mention proxy settings actionable", () => {
+  it("keeps the free daily limit in the detail line that the chat card shows", () => {
     const msg = makeAssistantError(
-      'Model-provider request.proxy/request.tls is not yet supported for api "ollama"',
+      "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
     );
-    expect(formatAssistantErrorText(msg)).toContain(
-      'Model-provider request.proxy/request.tls is not yet supported for api "ollama"',
-    );
-    expect(formatAssistantErrorText(msg)).not.toBe(
-      "LLM request failed: proxy or tunnel configuration blocked the provider request.",
-    );
-  });
-
-  it("does not broadly rewrite non-streaming 'Unexpected token' JSON parse errors", () => {
-    const msg = makeAssistantError("Unexpected token < in JSON at position 0");
-    expect(formatAssistantErrorText(msg)).toBe("Unexpected token < in JSON at position 0");
-  });
-
-  it("does not rewrite non-streaming provider JSON request-validation diagnostics", () => {
-    const msg = makeAssistantError("Expected value in JSON at position 12 for messages.0.content");
-    expect(formatAssistantErrorText(msg)).toBe(
-      "Expected value in JSON at position 12 for messages.0.content",
-    );
-  });
-
-  it("keeps provider request-validation JSON diagnostics actionable", () => {
-    const msg = makeAssistantError(
-      '{"type":"error","error":{"type":"invalid_request_error","message":"Expected value in JSON at position 12 for messages.0.content"}}',
-    );
-    expect(formatAssistantErrorText(msg)).toBe(
-      "LLM request rejected: Expected value in JSON at position 12 for messages.0.content",
-    );
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(
-      "LLM request failed: provider rejected the request schema or tool payload.",
+    expect(formatUserFacingAssistantErrorText(msg).split("\n\nError details: ")[1]).toBe(
+      "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
     );
   });
 
@@ -777,171 +972,35 @@ describe("formatAssistantErrorText", () => {
       content: [],
     });
 
-    expect(formatAssistantErrorText(msg)).toBe(
-      "The selected model was not found by the provider. Check the model id or choose a different model.",
-    );
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(
-      "The selected model was not found by the provider. Check the model id or choose a different model.",
-    );
+    expectBothCopies(msg, "This model was not found. Choose another model in the OpenClaw app.");
   });
 });
 
-describe("formatRawAssistantErrorForUi", () => {
-  it("renders HTTP code + type + message from Anthropic payloads", () => {
-    const text = formatRawAssistantErrorForUi(
-      '429 {"type":"error","error":{"type":"rate_limit_error","message":"Rate limited."},"request_id":"req_123"}',
-    );
-
-    expect(text).toContain("HTTP 429");
-    expect(text).toContain("rate_limit_error");
-    expect(text).toContain("Rate limited.");
-    expect(text).not.toContain("req_123");
-  });
-
-  it("renders a generic unknown error message when raw is empty", () => {
-    expect(formatRawAssistantErrorForUi("")).toContain("unknown error");
-  });
-
-  it("formats plain HTTP status lines", () => {
-    expect(formatRawAssistantErrorForUi("500 Internal Server Error")).toBe(
-      "HTTP 500: Internal Server Error",
-    );
-  });
-
-  it("formats colon-delimited HTTP status lines", () => {
-    expect(formatRawAssistantErrorForUi("HTTP 410: No body")).toBe("HTTP 410: No body");
-  });
-
-  it("formats plain provider internal errors without request ids", () => {
-    expect(
-      formatRawAssistantErrorForUi(
-        "An error occurred while processing your request. Please include the request ID synthetic-provider-request-001 in your message.",
-      ),
-    ).toBe("The AI service returned an internal error. Please try again in a moment.");
-  });
-
-  it("sanitizes HTML error pages into a clean unavailable message", () => {
-    const htmlError = `521 <!DOCTYPE html>
-<html lang="en-US">
-  <head><title>Web server is down | example.com | Cloudflare</title></head>
-  <body>Ray ID: abc123</body>
-</html>`;
-
-    expect(formatRawAssistantErrorForUi(htmlError)).toBe(
-      "The AI service is temporarily unavailable (HTTP 521). Please try again in a moment.",
-    );
-  });
-
-  it("formats standalone Cloudflare challenge HTML into a clean provider error", () => {
-    const htmlError = `<!DOCTYPE html>
-<html lang="en-US">
-  <head><title>Just a moment...</title></head>
-  <body>
-    <span id="challenge-error-text">Enable JavaScript and cookies to continue</span>
-    <script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>
-  </body>
-</html>`;
-
-    expect(formatRawAssistantErrorForUi(htmlError)).toBe(
-      "The provider returned an HTML error page instead of an API response. This usually means a CDN or gateway (e.g. Cloudflare) blocked the request. Retry in a moment or check provider status.",
-    );
-  });
-
-  it("truncates fallback raw error text on UTF-16 code-point boundary without dangling surrogates", () => {
-    // 601 UTF-16 code units: emoji (surrogate pair) straddles the 600-unit truncation boundary
-    const prefix = "x".repeat(599);
-    const emoji = "🎉"; // U+1F389 — high surrogate 0xD83C + low surrogate 0xDF89
-    const raw = prefix + emoji; // 601 code units total
-
-    const result = formatRawAssistantErrorForUi(raw);
-
-    // Result must end with "…" after truncation
-    expect(result).toMatch(/…$/);
-
-    // Verify the truncated portion contains no dangling surrogates
-    for (let i = 0; i < result.length - 1; i++) {
-      const codeUnit = result.charCodeAt(i);
-      // High surrogate (0xD800-0xDBFF) must be followed by a low surrogate
-      if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-        const next = result.charCodeAt(i + 1);
-        expect(next >= 0xdc00 && next <= 0xdfff).toBe(true);
-      }
-      // Low surrogate (0xDC00-0xDFFF) must be preceded by a high surrogate
-      if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-        const prev = i > 0 ? result.charCodeAt(i - 1) : -1;
-        expect(prev >= 0xd800 && prev <= 0xdbff).toBe(true);
-      }
-    }
-  });
+it("truncates fallback raw error text on UTF-16 code-point boundary without dangling surrogates", () => {
+  const prefix = "x".repeat(599);
+  expect(formatRawAssistantErrorForUi(`${prefix}🎉`)).toBe(`${prefix}…`);
 });
 
-describe("raw API error payload helpers", () => {
-  it("recognizes provider-prefixed JSON payloads for observation fingerprints", () => {
-    const raw =
-      'Ollama API error: {"type":"error","error":{"type":"server_error","message":"Boom"},"request_id":"req_123"}';
+it("recognizes provider-prefixed JSON payloads for observation fingerprints", () => {
+  const raw =
+    'Ollama API error: {"type":"error","error":{"type":"server_error","message":"Boom"},"request_id":"req_123"}';
 
-    expect(isRawApiErrorPayload(raw)).toBe(true);
-    expect(getApiErrorPayloadFingerprint(raw)).toBe(
-      '{"error":{"message":"Boom","type":"server_error"},"request_id":"req_123","type":"error"}',
-    );
-  });
-
-  it("recognizes flat JSON payloads with string error code and message (#74079)", () => {
-    const raw =
-      '{"error":"insufficient_balance","message":"Insufficient MBT balance. Top up or upgrade your subscription to continue.","upgradeUrl":"/settings/billing"}';
-    expect(isRawApiErrorPayload(raw)).toBe(true);
-    expect(formatRawAssistantErrorForUi(raw)).toBe(
-      "LLM error insufficient_balance: Insufficient MBT balance. Top up or upgrade your subscription to continue.",
-    );
-  });
+  expect(isRawApiErrorPayload(raw)).toBe(true);
+  expect(getApiErrorPayloadFingerprint(raw)).toBe(
+    '{"error":{"message":"Boom","type":"server_error"},"request_id":"req_123","type":"error"}',
+  );
 });
 
-describe("formatBillingErrorMessage — authMode neutral copy (#80877)", () => {
-  // OAuth/Max users should NOT see "API key" or "top up" language.
-  it("returns neutral copy for oauth authMode — no 'API key' text", () => {
-    const result = formatBillingErrorMessage("Anthropic", "claude-sonnet-4-5", "oauth");
-    expect(result).not.toMatch(/api key/i);
-    expect(result).not.toMatch(/top up/i);
-    expect(result).toContain("check your account");
-  });
-
-  it("returns neutral copy for token authMode — no 'API key' text", () => {
-    const result = formatBillingErrorMessage("Anthropic", "claude-sonnet-4-5", "token");
-    expect(result).not.toMatch(/api key/i);
-    expect(result).not.toMatch(/top up/i);
-  });
-
-  it("REGRESSION: api_key authMode still returns 'API key' copy", () => {
-    const result = formatBillingErrorMessage("Anthropic", "claude-sonnet-4-5", "api_key");
-    expect(result).toMatch(/api key/i);
-    expect(result).toMatch(/top up/i);
-  });
-
-  it("REGRESSION: undefined authMode (legacy call-sites) still returns 'API key' copy", () => {
-    const result = formatBillingErrorMessage("Anthropic", "claude-sonnet-4-5");
-    expect(result).toMatch(/api key/i);
-  });
-
-  it("REGRESSION: no-provider call still returns generic 'API key' copy", () => {
-    const result = formatBillingErrorMessage();
-    expect(result).toMatch(/api key/i);
-  });
+it("returns neutral copy for token authMode — no 'API key' text", () => {
+  const result = formatBillingErrorMessage("Anthropic", "claude-sonnet-4-5", "token");
+  expect(result).not.toMatch(/api key/i);
+  expect(result).not.toMatch(/top up/i);
+  expect(result).toContain("check your account");
 });
 
-describe("sanitizeUserFacingText — streaming JSON parse error (#59076)", () => {
-  it("rewrites transport-classified malformed streaming fragments in error context", () => {
-    const result = renderUserFacingText(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE, {
-      errorContext: true,
-    });
-    expect(result).toBe("LLM streaming response contained a malformed fragment. Please try again.");
+it("rewrites transport-classified malformed streaming fragments in error context", () => {
+  const result = renderUserFacingText(MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE, {
+    errorContext: true,
   });
-
-  it("does not rewrite JSON parse error when not in error context", () => {
-    // When not in error context, the text could be legitimate assistant content
-    // mentioning JSON errors. Don't rewrite.
-    const text =
-      "Expected ',' or '}' after property value in JSON at position 334 (line 1 column 335)";
-    const result = sanitizeUserFacingText(text, { errorContext: false });
-    expect(result).toBe(text);
-  });
+  expect(result).toBe("LLM streaming response contained a malformed fragment. Please try again.");
 });

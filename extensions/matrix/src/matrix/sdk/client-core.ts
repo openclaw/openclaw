@@ -1,19 +1,21 @@
-import { createHash } from "node:crypto";
-import {
-  EventType,
-  MatrixError,
-  MatrixEventEvent,
-  MsgType,
-  Preset,
-  type MatrixEvent,
-} from "matrix-js-sdk/lib/matrix.js";
+import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events.js";
+import { EventType, MatrixError, MsgType, Preset } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { MatrixSyncIngressHandler } from "../client/file-sync-store.js";
 import { formatMatrixErrorReason } from "../errors.js";
 import { MATRIX_REACTION_EVENT_TYPE } from "../reaction-common.js";
-import { MatrixClientBase, type MatrixMessageWireDispatch } from "./client-base.js";
+import { MatrixClientBase } from "./client-base.js";
 import { matrixEventToRaw, parseMxc } from "./event-helpers.js";
 import { noop } from "./logger.js";
+import type { MatrixMessageWireDispatch } from "./message-wire-dispatch.js";
+import {
+  captureMatrixSendContext,
+  MatrixUnsentPlaintextError,
+  withMatrixSendCurrentness,
+  withoutMatrixSendCurrentness,
+} from "./send-currentness.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
 import type { MatrixRawEvent, MatrixRelationsPage, MessageEventContent } from "./types.js";
 
@@ -60,12 +62,13 @@ export abstract class MatrixClientCore extends MatrixClientBase {
   }
 
   async getTransactionScopeId(): Promise<string> {
+    captureMatrixSendContext(this)?.assertCurrent();
     if (this.transactionScopeId) {
       return this.transactionScopeId;
     }
     const active =
       this.transactionScopePromise ??
-      (async () => {
+      withoutMatrixSendCurrentness(async () => {
         const configuredUserId = this.client.getUserId()?.trim() || this.selfUserId;
         const configuredDeviceId =
           this.transactionScopeDeviceId || this.client.getDeviceId()?.trim() || null;
@@ -86,18 +89,10 @@ export abstract class MatrixClientCore extends MatrixClientBase {
         }
         this.selfUserId = userId;
         this.transactionScopeDeviceId = deviceId;
-        // Include both device and token identities. This deliberately fails closed
-        // across credential rotation even where a homeserver could reuse a device txn scope.
-        return createHash("sha256")
-          .update(this.transactionScopeHomeserver)
-          .update("\0")
-          .update(userId)
-          .update("\0")
-          .update(deviceId ?? "")
-          .update("\0")
-          .update(this.transactionScopeAccessTokenHash)
-          .digest("hex");
-      })();
+        return sha256Hex(
+          `${this.transactionScopeHomeserver}\0${userId}\0${deviceId ?? ""}\0${this.transactionScopeAccessTokenHash}`,
+        );
+      });
     this.transactionScopePromise = active;
     try {
       const resolved = await active;
@@ -147,9 +142,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
   }
 
   async resolveRoom(aliasOrRoomId: string): Promise<string | null> {
-    if (aliasOrRoomId.startsWith("!")) {
-      return aliasOrRoomId;
-    }
     if (!aliasOrRoomId.startsWith("#")) {
       return aliasOrRoomId;
     }
@@ -191,14 +183,18 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     transactionId?: string,
     beforeWireDispatch?: (dispatch: MatrixMessageWireDispatch) => Promise<void>,
   ): Promise<string> {
-    return await this.runSerializedRoomSend(roomId, async () => {
-      return await this.withMessageWireDispatchGuard({
-        transactionId,
+    const assertCurrent = captureMatrixSendContext(this)?.assertCurrent;
+    const wireTransactionId =
+      transactionId ?? (beforeWireDispatch || assertCurrent ? this.client.makeTxnId() : undefined);
+    return await this.sendQueue.enqueue(roomId, () =>
+      this.messageWireDispatchGuards.run({
+        transactionId: wireTransactionId,
         guard: beforeWireDispatch,
+        assertCurrent,
         run: async () => {
-          if (transactionId) {
+          if (wireTransactionId) {
             const room = this.client.getRoom(roomId);
-            const existing = room?.getEventForTxnId?.(transactionId);
+            const existing = room?.getEventForTxnId?.(wireTransactionId);
             if (existing) {
               const existingId = existing.getId();
               if (
@@ -209,34 +205,87 @@ export abstract class MatrixClientCore extends MatrixClientBase {
                 return existingId;
               }
               if (existing.status === EventStatus.NOT_SENT && room) {
-                await this.prepareRoomForMessageSend(roomId, existing.getContent());
-                const resent = await this.client.resendEvent(existing, room);
+                // Reuse the SDK's transaction and local echo. Only a refused first
+                // preparation may switch to a freshly encrypted attachment.
+                const replace = existing.error instanceof MatrixUnsentPlaintextError;
+                const payload: MessageEventContent = replace ? content : existing.getContent();
+                const resent = await this.withPreparedRoom(roomId, payload, () => {
+                  if (replace) {
+                    const clear = existing.getOriginalContent();
+                    const fresh = Object.getOwnPropertyDescriptors(content);
+                    for (const key of Object.keys(clear)) {
+                      delete clear[key];
+                    }
+                    existing.event.type = existing.getType();
+                    existing.event.content = Object.defineProperties(clear, fresh);
+                  }
+                  return this.client.resendEvent(existing, room);
+                });
                 return resent.event_id;
               }
               throw new Error(
-                `Matrix transaction ${transactionId} is already active with status ${existing.status ?? "unknown"}`,
+                `Matrix transaction ${wireTransactionId} is already active with status ${existing.status ?? "unknown"}`,
               );
             }
           }
-          await this.prepareRoomForMessageSend(roomId, content);
-          const sent = await this.client.sendMessage(roomId, content as never, transactionId);
+          const sent = await this.withPreparedRoom(roomId, content, () =>
+            this.client.sendMessage(
+              roomId,
+              { ...content } as RoomMessageEventContent,
+              wireTransactionId,
+            ),
+          );
           return sent.event_id;
         },
-      });
-    });
+      }),
+    );
+  }
+
+  private async withPreparedRoom<T>(
+    roomId: string,
+    content: MessageEventContent,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    const context = captureMatrixSendContext(this);
+    if ((await this.prepareRoomForMessageSend(roomId, content)) === "m.room.encrypted") {
+      return await this.withLiveEncryptedRoom(roomId, send, context);
+    }
+    // SDK 45 chooses encryption at dequeue. A changed room needs fresh media
+    // and live sync preparation outside the SDK queue, even for unscoped sends.
+    const room = this.client.getRoom(roomId);
+    const crypto = this.client.getCrypto();
+    let encrypted = false;
+    return await withMatrixSendCurrentness(
+      this,
+      context?.assertCurrent ?? noop,
+      send,
+      context?.abortSignal,
+      {
+        // Sync updates the crypto store before it publishes the room state event.
+        refresh: async () => {
+          encrypted ||= await this.hasLocalRoomEncryption(roomId);
+        },
+        isCurrent: () =>
+          !encrypted &&
+          this.client.getRoom(roomId) === room &&
+          this.client.getCrypto() === crypto &&
+          !room?.hasEncryptionStateEvent(),
+      },
+    );
+  }
+
+  private async hasLocalRoomEncryption(roomId: string): Promise<boolean> {
+    return (
+      this.client.getRoom(roomId)?.hasEncryptionStateEvent() === true ||
+      (await this.client.getCrypto()?.isEncryptionEnabledInRoom(roomId)) === true
+    );
   }
 
   async getMessageWireEventType(roomId: string): Promise<"m.room.message" | "m.room.encrypted"> {
-    if (this.client.getRoom(roomId)?.hasEncryptionStateEvent() === true) {
-      return "m.room.encrypted";
-    }
-    const crypto = this.client.getCrypto();
-    if (crypto && (await crypto.isEncryptionEnabledInRoom(roomId))) {
+    if (await this.hasLocalRoomEncryption(roomId)) {
       return "m.room.encrypted";
     }
     try {
-      // A missing local room/state is unknown; only the homeserver can prove
-      // that encryption was never enabled before plaintext leaves the client.
       await this.getRoomStateEvent(roomId, "m.room.encryption", "");
       return "m.room.encrypted";
     } catch (error) {
@@ -263,8 +312,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       throw new Error("Encrypted Matrix room: enable encryption before sending messages");
     }
     const room = this.client.getRoom(roomId);
-    // matrix-js-sdk skips encryption for unknown rooms; authoritative state
-    // alone does not hydrate its Room or configure the crypto backend.
     if (
       !room ||
       (!room.hasEncryptionStateEvent() && !(await crypto.isEncryptionEnabledInRoom(roomId)))
@@ -282,8 +329,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
           "thumbnail_url" in content.info &&
           typeof content.info.thumbnail_url === "string"))
     ) {
-      // Room encryption can change after media uploads; never reference a
-      // plaintext primary or thumbnail from a newly encrypted room event.
       throw new Error("Encrypted Matrix room contains unencrypted media; retry the send");
     }
     return "m.room.encrypted";
@@ -294,9 +339,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     eventType: string,
     content: Record<string, unknown>,
   ): Promise<string> {
-    return await this.runSerializedRoomSend(roomId, async () => {
-      // SDK encryption trusts these wire event types without inspecting their
-      // payload; only SDK encryption and the dedicated redaction owner may emit them.
+    return await this.sendQueue.enqueue(roomId, async () => {
       if (
         eventType === EventType.RoomMessageEncrypted.toString() ||
         eventType === EventType.RoomRedaction.toString()
@@ -307,18 +350,13 @@ export abstract class MatrixClientCore extends MatrixClientBase {
             : "Matrix encrypted wire events must be generated by the SDK",
         );
       }
-      if (eventType !== MATRIX_REACTION_EVENT_TYPE) {
-        await this.prepareRoomForMessageSend(roomId, content);
-      }
-      const sent = await this.client.sendEvent(roomId, eventType as never, content as never);
+      const send = () => this.client.sendEvent(roomId, eventType as never, content as never);
+      const sent =
+        eventType === MATRIX_REACTION_EVENT_TYPE
+          ? await send()
+          : await this.withPreparedRoom(roomId, content, send);
       return sent.event_id;
     });
-  }
-
-  // Keep outbound room events ordered when multiple plugin paths emit
-  // messages/reactions/polls into the same Matrix room concurrently.
-  private async runSerializedRoomSend<T>(roomId: string, task: () => Promise<T>): Promise<T> {
-    return await this.sendQueue.enqueue(roomId, task);
   }
 
   async sendStateEvent(
@@ -379,10 +417,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     await this.client.joinRoom(roomId);
   }
 
-  mxcToHttp(mxcUrl: string): string | null {
-    return this.client.mxcUrlToHttp(mxcUrl, undefined, undefined, undefined, true, false, true);
-  }
-
   async downloadContent(
     mxcUrl: string,
     opts: {
@@ -429,25 +463,17 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     return uploaded.content_uri;
   }
 
-  async getEvent(roomId: string, eventId: string): Promise<Record<string, unknown>> {
-    const rawEvent = (await this.client.fetchRoomEvent(roomId, eventId)) as Record<string, unknown>;
+  async getEvent(roomId: string, eventId: string): Promise<MatrixRawEvent> {
+    const rawEvent = await this.client.fetchRoomEvent(roomId, eventId);
     if (rawEvent.type !== "m.room.encrypted") {
-      return rawEvent;
+      // SAFETY: This endpoint returns a complete room event despite the SDK Partial<IEvent> type.
+      return rawEvent as MatrixRawEvent;
     }
 
     const mapper = this.client.getEventMapper();
     const event = mapper(rawEvent);
-    let decryptedEvent: MatrixEvent | undefined;
-    const onDecrypted = (candidate: MatrixEvent) => {
-      decryptedEvent = candidate;
-    };
-    event.once(MatrixEventEvent.Decrypted, onDecrypted);
-    try {
-      await this.client.decryptEventIfNeeded(event);
-    } finally {
-      event.off(MatrixEventEvent.Decrypted, onDecrypted);
-    }
-    return matrixEventToRaw(decryptedEvent ?? event);
+    await this.client.decryptEventIfNeeded(event);
+    return matrixEventToRaw(event);
   }
 
   async getRelations(
@@ -462,8 +488,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     } = {},
   ): Promise<MatrixRelationsPage> {
     const result = await this.client.relations(roomId, eventId, relationType, eventType, opts);
-    // Untyped relation queries include ciphertext even without cached room state;
-    // the SDK only awaits decryption itself for an explicitly encrypted query.
     const events = result.originalEvent ? [result.originalEvent, ...result.events] : result.events;
     await Promise.all(events.map((event) => this.client.decryptEventIfNeeded(event)));
     return {
@@ -472,6 +496,21 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       nextBatch: result.nextBatch ?? null,
       prevBatch: result.prevBatch ?? null,
     };
+  }
+
+  async bindSyncIngress(handler: MatrixSyncIngressHandler): Promise<() => void> {
+    if (!this.syncStore) {
+      throw new Error("Matrix sync ingress requires a persistent sync store");
+    }
+    return await this.syncStore.bindSyncIngress(async (sync, context) => {
+      try {
+        await handler(sync, context);
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        this.emitter.emit("sync.unexpected_error", failure);
+        throw failure;
+      }
+    });
   }
 
   async hydrateEvents(

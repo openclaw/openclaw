@@ -1,118 +1,121 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { t } from "../../i18n/index.ts";
+import { chatMetadataCache } from "../../lib/chat/chat-metadata-cache.ts";
+import {
+  nativeHistoryMessageSourceId,
+  oldestNativeHistoryMessage,
+} from "../../lib/chat/history-message-identity.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
-  isRetryableStartupUnavailable,
-  resolveStartupRetryDelayMs,
-  sleep,
-} from "./chat-history-retry.ts";
+  chatHistoryRequestParams,
+  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+  CHAT_HISTORY_REQUEST_MAX_BYTES,
+  CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+} from "./chat-history-request-params.ts";
+import { CHAT_HISTORY_RETRY_WINDOW_MS, retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
   type ChatHistoryResult,
   type ChatHistoryObservation,
   type ObservedChatHistoryResponse,
-  type ChatHistoryDeltaResult,
-  type ChatHistoryResetResult,
   type ChatHistoryResponse,
   isHistoryCursor,
-  resolveChatHistoryPagination,
-  historySessionId,
+  attachHistoryActivity,
 } from "./chat-history-snapshot.ts";
-import {
-  chatHistoryRequests,
-  beginHistoryRequest,
-  acceptsHistoryResult,
-} from "./chat-history-state.ts";
+import { matchesChatHistoryTarget, type InitialChatHistoryReceipt } from "./chat-history-state.ts";
+import { currentPendingInputRevision } from "./chat-pending-inputs.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
-import type { ChatSessionSnapshot } from "./session-message-cache.ts";
+import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
+import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
+export { chatHistoryRequestParams } from "./chat-history-request-params.ts";
 
-export const CHAT_HISTORY_REQUEST_LIMIT = 80;
-const CHAT_HISTORY_REQUEST_MAX_BYTES = 256 * 1024;
-const CHAT_HISTORY_PREFETCH_BUDGET = { limit: 20, maxBytes: 64 * 1024 };
+export function startupCommandScope(state: ChatState) {
+  const { client, hello, selfUser } = state;
+  const auth = hello?.auth;
+  if (!state.connected || !client || client.offlineRecoveryRetired || !auth) {
+    return undefined;
+  }
+  return JSON.stringify([
+    client.connectionGeneration,
+    state.connectionEpoch,
+    auth.recoveryScope,
+    selfUser?.id,
+    auth.profileActivityViewerId,
+    auth.role,
+    auth.scopes?.toSorted(),
+    auth.sessionCap,
+    hello.features?.capabilities,
+    resolveUiSelectedSessionAgentId(state),
+  ]);
+}
 
-// Back-scroll pages are larger than the startup tail: session open stays cheap
-// while older-history reads amortize round trips and prepend/re-anchor cycles.
-// The gateway independently bounds each response (entry cap + byte budget).
-const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
+export function readStartupCommands(state: ChatState) {
+  const receipt = state.client && chatMetadataCache.get(state.client)?.startupCommands;
+  return receipt && receipt.scope === startupCommandScope(state) ? receipt : undefined;
+}
 
-const CHAT_HISTORY_STARTUP_RETRY_TIMEOUT_MS = 60_000;
+export function captureChatHistoryRun(
+  state: ChatState,
+  isCurrent: () => boolean,
+  completedRunId?: string,
+): ChatHistoryRunObservation | undefined {
+  const runId = state.chatRunId ?? completedRunId;
+  const sessionId = state.currentSessionId;
+  const generation = state.chatRunLifecycleGeneration ?? 0;
+  return isCurrent() && runId && sessionId
+    ? {
+        runId,
+        sessionId,
+        isCurrent: () =>
+          isCurrent() &&
+          state.chatRunId === runId &&
+          (state.chatRunLifecycleGeneration ?? 0) === generation &&
+          state.currentSessionId === sessionId,
+      }
+    : undefined;
+}
+
+export const CHAT_HISTORY_OLDER_PAGE_LIMIT = 1000;
+const CHAT_HISTORY_OLDER_PAGE_MAX_BYTES = 3 * 1024 * 1024;
+const COMPACT_FILL_TIMEOUT_MS = 18_000;
+
+export type ChatHistoryRecovery = Promise<
+  ChatHistoryResponse & { observation?: ChatHistoryObservation }
+>;
 
 type SharedChatHistoryResponse = ChatHistoryResponse & {
-  observation?: ChatHistoryObservation;
+  observation?: Omit<ChatHistoryObservation, "run">;
 };
 
 type SharedChatHistoryRequest = {
   controller: AbortController;
-  consumers: Set<SharedChatHistoryConsumer>;
+  deadline: AbortController;
+  retry?: "pending" | "retained";
+  subscribers: Set<SharedChatHistoryConsumer>;
   promise: Promise<SharedChatHistoryResponse>;
 };
 
-type SharedChatHistoryRegistry = {
-  ownerRequestCounts: WeakMap<object, Map<string, number>>;
-  requests: Map<string, SharedChatHistoryRequest>;
-};
-
 type SharedChatHistoryConsumer = {
+  owner: object;
   isCurrent: () => boolean;
-  retryDeadlineMs: number;
+  signal?: AbortSignal;
+  run?: ChatHistoryRunObservation;
+  onDispatch?: () => void;
+  captureRun?: (afterTimeout: boolean) => ChatHistoryRunObservation | undefined;
+  onRetry?: () => void;
 };
 
-// The capability owns roster observations; a shared socket alone cannot transfer them.
 const sharedChatHistoryRequests = new WeakMap<
   GatewayBrowserClient,
-  WeakMap<object, SharedChatHistoryRegistry>
+  WeakMap<object, Map<string, SharedChatHistoryRequest>>
 >();
-
-function updateChatHistoryOwnerRequestCount(
-  registry: SharedChatHistoryRegistry,
-  owner: object,
-  requestKey: string,
-  delta: 1 | -1,
-) {
-  let counts = registry.ownerRequestCounts.get(owner);
-  const nextCount = (counts?.get(requestKey) ?? 0) + delta;
-  if (nextCount <= 0) {
-    counts?.delete(requestKey);
-    if (counts?.size === 0) {
-      registry.ownerRequestCounts.delete(owner);
-    }
-    return;
-  }
-  if (!counts) {
-    counts = new Map();
-    registry.ownerRequestCounts.set(owner, counts);
-  }
-  counts.set(requestKey, nextCount);
-}
-
-async function requestChatHistory<T extends ChatHistoryResponse>(
-  method: "chat.history" | "chat.startup",
-  attempt: () => Promise<T>,
-  shouldContinue: () => boolean,
-  shouldRetry: () => boolean,
-): Promise<T> {
-  for (;;) {
-    try {
-      return await attempt();
-    } catch (err) {
-      if (!shouldContinue()) {
-        throw err;
-      }
-      if (shouldRetry() && isRetryableStartupUnavailable(err, method)) {
-        await sleep(resolveStartupRetryDelayMs(err));
-        if (!shouldContinue()) {
-          throw err;
-        }
-        continue;
-      }
-      throw err;
-    }
-  }
-}
 
 type SharedChatHistoryArgs = [
   client: GatewayBrowserClient,
@@ -121,10 +124,20 @@ type SharedChatHistoryArgs = [
   sessionKey: string,
   requestAgentId: string | undefined,
   consumerOwner: object,
-  isCurrentConsumer: () => boolean,
+  consumerObservation: Pick<
+    SharedChatHistoryConsumer,
+    "isCurrent" | "signal" | "onRetry" | "onDispatch"
+  > & {
+    captureRun?: (recovery?: ChatHistoryRecovery) => ChatHistoryRunObservation | undefined;
+    canReusePendingInputs?: () => boolean;
+  },
   cursor?: string,
   inputRunIds?: string[],
-  budget?: { limit: number; maxBytes: number },
+  historyState?: ChatHistoryState,
+  initialHistory?: InitialChatHistoryReceipt,
+  compactOpening?: boolean,
+  fresh?: boolean,
+  commandRevision?: string,
 ];
 
 export function requestSharedHistory(
@@ -139,260 +152,322 @@ export function requestSharedHistory(
   sessions: ChatHistorySessions | null,
   ...[
     client,
-    requestKey,
+    baseRequestKey,
     method,
     sessionKey,
     requestAgentId,
     consumerOwner,
-    isCurrentConsumer,
+    consumerObservation,
     cursor,
     inputRunIds = [],
-    budget = { limit: CHAT_HISTORY_REQUEST_LIMIT, maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES },
+    historyState,
+    initialHistory,
+    compactOpening,
+    fresh = false,
+    commandRevision,
   ]: SharedChatHistoryArgs
-): Promise<SharedChatHistoryResponse> {
+): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
+  consumerObservation.signal?.throwIfAborted();
+  const params = chatHistoryRequestParams(
+    method,
+    sessionKey,
+    requestAgentId,
+    cursor,
+    inputRunIds,
+    historyState,
+    compactOpening,
+    commandRevision,
+  );
+  const requestKey = baseRequestKey + JSON.stringify([params.limit, params.knownState]);
   let owners = sharedChatHistoryRequests.get(client);
   if (!owners) {
     owners = new WeakMap();
     sharedChatHistoryRequests.set(client, owners);
   }
-  // Snapshot-only readers share transport work without acquiring roster observations.
   const owner = sessions ?? client;
-  let registry = owners.get(owner);
-  if (!registry) {
-    registry = {
-      ownerRequestCounts: new WeakMap(),
-      requests: new Map(),
-    };
-    owners.set(owner, registry);
-  }
-  const requests = registry.requests;
+  const requests = owners.get(owner) ?? new Map<string, SharedChatHistoryRequest>();
+  owners.set(owner, requests);
   let shared = requests.get(requestKey);
-  const existingOwner = (registry.ownerRequestCounts.get(consumerOwner)?.get(requestKey) ?? 0) > 0;
-  const consumer = {
-    isCurrent: isCurrentConsumer,
-    retryDeadlineMs: Date.now() + CHAT_HISTORY_STARTUP_RETRY_TIMEOUT_MS,
+  const release = () => {
+    if (requests.get(requestKey) === shared) {
+      requests.delete(requestKey);
+    }
   };
-  if (!shared || existingOwner) {
-    const params = {
-      sessionKey,
-      ...(requestAgentId ? { agentId: requestAgentId } : {}),
-      ...(cursor !== undefined ? { cursor } : {}),
-      ...budget,
-      ...(inputRunIds.length ? { inputRunIds } : {}),
-    };
+  const consumer: SharedChatHistoryConsumer = {
+    owner: consumerOwner,
+    ...consumerObservation,
+    captureRun: (retry) => consumerObservation.captureRun?.(retry ? result : undefined),
+  };
+  if (
+    fresh ||
+    !shared ||
+    shared.deadline.signal.aborted ||
+    shared.controller.signal.aborted ||
+    [...shared.subscribers].some((entry) => entry.owner === consumerOwner)
+  ) {
+    let prepared =
+      !fresh &&
+      method === "chat.startup" &&
+      initialHistory?.isCurrent() &&
+      initialHistory.paramsKey === JSON.stringify(params)
+        ? initialHistory
+        : undefined;
     const controller = new AbortController();
-    const consumers = new Set([consumer]);
-    const shouldContinue = () => [...consumers].some((entry) => entry.isCurrent());
-    // A pane joining older shared work still owns a full retry window. Otherwise
-    // it could inherit the first consumer's nearly expired startup deadline.
-    const shouldRetry = () =>
-      [...consumers].some((entry) => entry.isCurrent() && Date.now() < entry.retryDeadlineMs);
-    const promise = requestChatHistory(
+    const deadline = new AbortController();
+    const subscribers = new Set([consumer]);
+    const attempt = async (signal: AbortSignal, afterTimeout: boolean) => {
+      const initial = prepared;
+      prepared = undefined;
+      let retain = false;
+      const retry = afterTimeout && method === "chat.history";
+      for (const entry of subscribers) {
+        if (!initial) {
+          entry.onDispatch?.();
+        }
+        entry.run = initial?.owner === entry.owner ? initial.run : entry.captureRun?.(retry);
+        retain ||= retry && Boolean(entry.run);
+      }
+      if (retain && shared) {
+        shared.retry = "retained";
+      }
+      const observation =
+        initial?.observation ??
+        (sessions
+          ? {
+              owner: sessions,
+              reconcile: sessions.captureReconcile(),
+              pendingInputRevision: currentPendingInputRevision(),
+            }
+          : undefined);
+      if (initial && !initial.result.ok) {
+        throw new GatewayRequestError(initial.result.error);
+      }
+      const response = attachHistoryActivity(
+        initial?.result.ok
+          ? (initial.result.payload as ChatHistoryResponse) // SAFETY: canonical chat.startup payload.
+          : await client.request<ChatHistoryResponse>(method, params, {
+              signal: retain ? controller.signal : signal,
+              timeoutMs: retain ? CHAT_HISTORY_RETRY_WINDOW_MS : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+            }),
+      );
+      if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {
+        const unchanged = (key: keyof ChatHistoryState["stateRevision"]) =>
+          response.stateRevision?.[key] &&
+          response.stateRevision[key] === historyState.stateRevision[key];
+        if (response.metadata && unchanged("commands")) {
+          response.metadata.commands ??= historyState.commands;
+        }
+        if (unchanged("sessionInfo") && !response.sessionInfo && historyState.sessionInfo) {
+          response.sessionInfo = {
+            ...historyState.sessionInfo,
+            snapshotAt: response.sessionInfoSnapshotAt,
+          };
+        }
+      }
+      return { ...response, observation };
+    };
+    const promise = retryChatHistoryRead({
       method,
-      async () => {
-        const observation = sessions
-          ? { owner: sessions, reconcile: sessions.captureReconcile() }
-          : undefined;
-        const response = await client.request<ChatHistoryResponse>(method, params, {
-          signal: controller.signal,
-        });
-        return observation ? { ...response, observation } : response;
+      controller: deadline,
+      signal: controller.signal,
+      isCurrent: () => [...subscribers].some((entry) => entry.isCurrent()),
+      request: attempt,
+      onRetry: () => {
+        if (shared) {
+          shared.retry = "pending";
+        }
+        for (const entry of subscribers) {
+          entry.onRetry?.();
+        }
       },
-      shouldContinue,
-      shouldRetry,
-    ).finally(() => {
-      if (requests?.get(requestKey)?.promise === promise) {
-        requests.delete(requestKey);
-      }
-    });
-    shared = { controller, consumers, promise };
+    }).finally(release);
+    shared = { controller, deadline, subscribers, promise };
     requests.set(requestKey, shared);
-  } else {
-    shared.consumers.add(consumer);
   }
-  updateChatHistoryOwnerRequestCount(registry, consumerOwner, requestKey, 1);
-  // The client owns this bounded in-flight map, while every pane remains responsible
-  // for applying the shared payload under its own session/version ownership checks.
-  // Owner counts outlive displaced map entries so overlapping refreshes never reuse stale work.
-  const deadline = new AbortController();
-  const timeout = setTimeout(
-    () => {
-      deadline.abort(new Error(t("chat.historyRequestTimedOut")));
-    },
-    Math.max(0, consumer.retryDeadlineMs - Date.now()),
-  );
-  // A shared producer can outlive its first reader, but each reader's loading
-  // state has its own deadline. The final departing reader cancels transport.
   const pending = shared;
-  return subscribeToSharedRequest(
-    { controller: pending.controller, promise: pending.promise, subscribers: pending.consumers },
-    consumer,
-    deadline.signal,
-    () => {
-      clearTimeout(timeout);
-      updateChatHistoryOwnerRequestCount(registry, consumerOwner, requestKey, -1);
-      if (pending.consumers.size === 0 && requests.get(requestKey) === pending) {
-        requests.delete(requestKey);
-      }
-    },
-  );
-}
-
-type ChatSessionSnapshotRequestResult =
-  | { kind: "snapshot"; snapshot: ChatSessionSnapshot }
-  | ChatHistoryDeltaResult
-  | ChatHistoryResetResult;
-
-export async function requestChatSessionSnapshot(
-  client: GatewayBrowserClient,
-  sessionKey: string,
-  consumerOwner: object,
-  isCurrentConsumer: () => boolean,
-  cursor?: string,
-): Promise<ChatSessionSnapshotRequestResult> {
-  const method = "chat.history";
-  const requestModeKey = cursor === undefined ? "page" : `cursor:${cursor}`;
-  const requestKey = `prefetch\u0000${method}\u0000${sessionKey}\u0000${requestModeKey}`;
-  const result = await requestSharedHistory(
-    null,
-    client,
-    requestKey,
-    method,
-    sessionKey,
-    undefined,
-    consumerOwner,
-    isCurrentConsumer,
-    cursor,
-    undefined,
-    CHAT_HISTORY_PREFETCH_BUDGET,
-  );
-  if (isHistoryCursor(result)) {
-    return result;
+  const result = subscribeToSharedRequest(pending, consumer, consumer.signal, () => {
+    if (pending.subscribers.size === 0) {
+      release();
+    }
+  }).then((response) => {
+    const payload =
+      historyState?.pendingInputs &&
+      !(isHistoryCursor(response) && response.kind === "reset") &&
+      !response.pendingInputs &&
+      response.stateRevision?.pendingInputs &&
+      response.stateRevision.pendingInputs === historyState.stateRevision.pendingInputs &&
+      consumerObservation.canReusePendingInputs?.() !== false
+        ? { ...response, pendingInputs: historyState.pendingInputs }
+        : response;
+    return payload.observation
+      ? { ...payload, observation: { ...payload.observation, run: consumer.run } }
+      : payload;
+  });
+  if (pending.retry === "retained") {
+    consumer.run = consumer.captureRun?.(true);
   }
-  const sessionInfo = result.sessionInfo;
-  return {
-    kind: "snapshot",
-    snapshot: {
-      ...(result.deltaCursor !== undefined ? { deltaCursor: result.deltaCursor } : {}),
-      ...(Object.hasOwn(sessionInfo ?? {}, "activeLeafEntryId")
-        ? { displayedLeafEntryId: sessionInfo?.activeLeafEntryId?.trim() || null }
-        : {}),
-      messages: visibleChatHistoryMessages(result.messages),
-      pagination: resolveChatHistoryPagination(result),
-      sessionId: historySessionId(result),
-    },
-  };
+  if (pending.retry) {
+    consumer.onRetry?.();
+  }
+  return racePromiseWithAbortSignal(result, pending.deadline.signal, (signal) => signal.reason);
 }
 
-async function requestOlderChatHistoryPage(
+type OlderHistorySelector = { cursor: string } | { messageId: string; sessionId: string };
+
+export function chatHistoryOlderSelector(state: ChatState): OlderHistorySelector | null {
+  const pagination = state.chatHistoryPagination;
+  if (!pagination.hasMore) {
+    return null;
+  }
+  if (pagination.olderCursor) {
+    return { cursor: pagination.olderCursor };
+  }
+  return chatHistoryBoundarySelector(state);
+}
+
+export function chatHistoryBoundarySelector(state: ChatState) {
+  const sessionId = state.currentSessionId?.trim();
+  const messageId = nativeHistoryMessageSourceId(oldestNativeHistoryMessage(state.chatMessages));
+  return messageId && sessionId ? { messageId, sessionId } : null;
+}
+
+export async function requestOlderChatHistoryPage(
   client: GatewayBrowserClient,
   sessionKey: string,
   requestAgentId: string | undefined,
-  offset: number,
+  selector: OlderHistorySelector,
+  isCurrent: () => boolean,
+  signal?: AbortSignal,
+  compactFill = false,
 ): Promise<ChatHistoryResult> {
-  const result = await client.request<ChatHistoryResult>("chat.history", {
-    sessionKey,
-    ...(requestAgentId ? { agentId: requestAgentId } : {}),
-    limit: CHAT_HISTORY_OLDER_PAGE_LIMIT,
-    offset,
-  });
+  const result = attachHistoryActivity(
+    await retryChatHistoryRead({
+      method: "chat.history",
+      controller: new AbortController(),
+      signal,
+      timeoutMs: compactFill ? COMPACT_FILL_TIMEOUT_MS : undefined,
+      isCurrent,
+      request: (readSignal) =>
+        client.request<ChatHistoryResult>(
+          "chat.history",
+          {
+            sessionKey,
+            toolResultMaxChars: compactFill
+              ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
+              : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+            ...(requestAgentId ? { agentId: requestAgentId } : {}),
+            limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
+            maxBytes: compactFill
+              ? CHAT_HISTORY_REQUEST_MAX_BYTES
+              : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
+            ...selector,
+          },
+          { signal: readSignal },
+        ),
+    }),
+  );
   return {
     ...result,
     messages: visibleChatHistoryMessages(result.messages),
   };
 }
 
-export async function loadOlderChatHistoryPage(
+// A recent-window refresh may replace the pagination object without replacing
+// the older edge. Both the viewport and composer bind to that edge at admission.
+export function captureOlderHistoryWindow(
   state: ChatState,
-  offset: number,
-): Promise<ChatHistoryResult | undefined> {
-  if (!state.client || !state.connected) {
-    return undefined;
-  }
-  const client = state.client;
-  const sessionKey = state.sessionKey;
-  const requestAgentId = isUiSelectedGlobalSessionKey(state, sessionKey)
+  edge = chatHistoryOlderSelector(state),
+) {
+  const { client, connected, sessions, sessionKey, currentSessionId, chatHistoryPagination } =
+    state;
+  const ownsConnection = captureChatConnectionOwner(state, connected);
+  const agentId = isUiSelectedGlobalSessionKey(state, sessionKey)
     ? resolveUiSelectedSessionAgentId(state)
     : undefined;
-  const ownership = beginHistoryRequest(
-    state,
-    client,
-    state.connectionEpoch,
+  const ownsChat = () =>
+    ownsConnection() &&
+    state.connected === connected &&
+    state.sessions === sessions &&
+    matchesChatHistoryTarget(state, sessionKey, agentId) &&
+    state.currentSessionId === currentSessionId;
+  return {
     sessionKey,
-    requestAgentId,
-  );
-  const result = await requestOlderChatHistoryPage(client, sessionKey, requestAgentId, offset);
-  if (!acceptsHistoryResult(state, ownership)) {
-    return undefined;
-  }
-  return result;
+    agentId,
+    client: connected ? client : null,
+    selector: connected && client ? edge : null,
+    ownsChat,
+    isCurrent(checkBoundary = false) {
+      return (
+        ownsChat() &&
+        (!checkBoundary ||
+          !this.selector ||
+          !("messageId" in this.selector) ||
+          this.selector.messageId === chatHistoryBoundarySelector(state)?.messageId) &&
+        (state.chatHistoryPagination === chatHistoryPagination ||
+          (edge !== null &&
+            ("cursor" in edge
+              ? state.chatHistoryPagination.hasMore &&
+                state.chatHistoryPagination.olderCursor === edge.cursor
+              : chatHistoryBoundarySelector(state)?.messageId === edge.messageId)))
+      );
+    },
+  };
 }
 
-export type StagedOlderHistoryPage = {
-  claim: {
-    client: GatewayBrowserClient;
-    connectionEpoch: number;
-    sessionKey: string;
-    agentId?: string;
-    /** Projection fence: any later history request or reset (tail reload,
-     * rewind, branch switch) advances the version and voids this page even
-     * when the replacement projection lands on the same cursor. */
-    historyVersion: number;
-  };
-  requestedOffset: number;
-  result: ChatHistoryResult;
+export async function readOlderHistoryWindow(
+  window: ReturnType<typeof captureOlderHistoryWindow>,
+  signal?: AbortSignal,
+  compactFill = false,
+) {
+  const { client, selector } = window;
+  if (!client || !selector) {
+    return undefined;
+  }
+  const isCurrent = () => !signal?.aborted && window.isCurrent();
+  const result = await requestOlderChatHistoryPage(
+    client,
+    window.sessionKey,
+    window.agentId,
+    selector,
+    isCurrent,
+    signal,
+    compactFill,
+  );
+  return isCurrent() ? { isCurrent, result } : undefined;
+}
+
+export type OlderHistoryPage = NonNullable<Awaited<ReturnType<typeof readOlderHistoryWindow>>>;
+
+export type StagedOlderHistory = {
+  controller: AbortController;
+  page: OlderHistoryPage | null;
+  failed?: ReturnType<typeof captureOlderHistoryWindow>;
+  load: Promise<void> | null;
 };
 
-// The staged prefetch deliberately skips beginHistoryRequest: request
-// ownership is last-writer-wins, so a background fetch bumping the version
-// could invalidate a concurrent tail load's apply. The claim below carries the
-// same facts and the pane validates it at consume time instead.
-export async function fetchStagedOlderHistoryPage(
-  state: ChatState,
-  offset: number,
-): Promise<StagedOlderHistoryPage | undefined> {
-  if (!state.client || !state.connected) {
-    return undefined;
-  }
-  const client = state.client;
-  const connectionEpoch = state.connectionEpoch;
-  const sessionKey = state.sessionKey;
-  const historyVersion = chatHistoryRequests(state).historyVersion;
-  const requestAgentId = isUiSelectedGlobalSessionKey(state, sessionKey)
-    ? resolveUiSelectedSessionAgentId(state)
-    : undefined;
-  const result = await requestOlderChatHistoryPage(client, sessionKey, requestAgentId, offset);
-  return {
-    claim: {
-      client,
-      connectionEpoch,
-      sessionKey,
-      historyVersion,
-      ...(requestAgentId ? { agentId: requestAgentId } : {}),
-    },
-    requestedOffset: offset,
-    result,
-  };
-}
-
-/** A staged page is valid only for the exact connection, session, and the
- * pagination cursor it was fetched at; any drift means the reactive path must
- * refetch (tail reloads rebase offsets, resets reuse session keys). */
-export function isStagedOlderHistoryPageCurrent(
-  state: ChatState,
-  staged: StagedOlderHistoryPage,
-): boolean {
-  const claim = staged.claim;
+export function stageNextOlderPage(state: ChatState, staged: StagedOlderHistory) {
   const pagination = state.chatHistoryPagination;
-  return (
-    state.client === claim.client &&
-    state.connected &&
-    state.connectionEpoch === claim.connectionEpoch &&
-    chatHistoryRequests(state).historyVersion === claim.historyVersion &&
-    state.sessionKey === claim.sessionKey &&
-    (!isUiSelectedGlobalSessionKey(state, claim.sessionKey) ||
-      resolveUiSelectedSessionAgentId(state) === claim.agentId) &&
-    pagination.hasMore &&
-    pagination.nextOffset === staged.requestedOffset
-  );
+  if (
+    staged.page ||
+    staged.load ||
+    staged.failed?.isCurrent() ||
+    !pagination.hasMore ||
+    !pagination.olderCursor
+  ) {
+    return;
+  }
+  const window = captureOlderHistoryWindow(state, { cursor: pagination.olderCursor });
+  staged.failed = undefined;
+  staged.load = (async () => {
+    try {
+      const page = await readOlderHistoryWindow(window, staged.controller.signal);
+      if (page && !staged.controller.signal.aborted) {
+        staged.page = page;
+      }
+    } catch {
+      staged.failed = window;
+    } finally {
+      staged.load = null;
+    }
+  })();
 }

@@ -1,6 +1,7 @@
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { afterEach, assert, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
@@ -10,11 +11,13 @@ import {
   readSessionTranscriptVisibleMessageDeltaCore,
   readSessionTranscriptWatermark,
   readTranscriptRawDelta,
-  replaceTranscriptEventsSync,
+  rewindSessionToMessage,
   SessionTranscriptProjectionUnavailableError,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
+import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
   SYNC_REBUILD_MAX_BYTES,
@@ -22,12 +25,31 @@ import {
 } from "../../config/sessions/session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
+import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
+import { useAgentDatabaseDirectories } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
   deferOpenClawAgentPostCommitPublication,
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import * as agentExecution from "../../state/openclaw-agent-execution.js";
+import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
+import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
+import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { sessionScope } from "./session-manager-fixtures.test-support.js";
+import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
+import * as reloads from "./session-manager-reload.js";
+import type { SessionEntry } from "./session-manager-types.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
+import {
+  withSessionManagerWrite,
+  withSessionManagerWriteAssertion,
+} from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
+import { toolResult } from "./session-message-fixtures.test-support.js";
 
 const { uuidQueue } = vi.hoisted(() => ({ uuidQueue: [] as string[] }));
 
@@ -41,7 +63,43 @@ vi.mock("node:crypto", async (importOriginal) => {
   };
 });
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
+
+async function createSessionScope(sessionId: string, filename = "sessions.json") {
+  const dir = tempDirs.make("openclaw-session-manager-");
+  const scope = sessionScope(path.join(dir, filename), sessionId);
+  await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
+  return {
+    dir,
+    scope,
+    openWindow: (maxEvents: number) =>
+      SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents }),
+    openDatabase: () =>
+      openOpenClawAgentDatabase({
+        agentId: scope.agentId,
+        path: resolveSessionTranscriptDatabasePath(scope),
+      }),
+    appendText: (
+      eventId: string,
+      role: "user" | "assistant",
+      content: string,
+      parentId?: string | null,
+    ) =>
+      appendTranscriptMessage(scope, {
+        cwd: dir,
+        eventId,
+        ...(parentId === undefined ? {} : { parentId }),
+        message: { role, content },
+      }),
+  };
+}
+
+function reconcile(scope: ReturnType<typeof sessionScope>) {
+  return waitForSessionTranscriptIndexReconcile({
+    agentId: scope.agentId,
+    path: resolveSessionTranscriptDatabasePath(scope),
+  });
+}
 
 function buildAssistantMessage(text: string) {
   return {
@@ -50,14 +108,7 @@ function buildAssistantMessage(text: string) {
     api: "messages" as const,
     provider: "anthropic" as const,
     model: "sonnet-4.6" as const,
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: createZeroUsageFixture(),
     stopReason: "stop" as const,
     timestamp: Date.now(),
   };
@@ -68,31 +119,11 @@ afterEach(() => {
 });
 
 it("keeps generated entry ids unique outside a bounded transcript tail", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-id-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-id-session",
-    sessionKey: "agent:main:bounded-id-session",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "deadbeef",
-    message: { role: "user", content: "omitted" },
-  });
-  await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "tail",
-    parentId: "deadbeef",
-    message: { role: "user", content: "retained" },
-  });
+  const { scope, openWindow, appendText } = await createSessionScope("bounded-id-session");
+  await appendText("deadbeef", "user", "omitted");
+  await appendText("tail", "user", "retained", "deadbeef");
 
-  const manager = SessionManager.openBounded(scope, {
-    cwd: dir,
-    maxBytes: 4096,
-    maxEvents: 1,
-  });
+  const manager = openWindow(1);
   expect(manager.getEntry("deadbeef")).toBeUndefined();
 
   const messageId = "deadbeef-0000-4000-8000-000000000000";
@@ -102,7 +133,7 @@ it("keeps generated entry ids unique outside a bounded transcript tail", async (
 
   expect(appended).toMatchObject({ entryId: messageId, anchor: { effectiveParentId: "tail" } });
   uuidQueue.push(thinkingId);
-  expect(manager.appendThinkingLevelChange("high")).toBe(thinkingId);
+  expect(await manager.appendThinkingLevelChange("high")).toBe(thinkingId);
   await expect(loadTranscriptEvents(scope)).resolves.toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: messageId, parentId: "tail" }),
@@ -112,45 +143,18 @@ it("keeps generated entry ids unique outside a bounded transcript tail", async (
 });
 
 it("retries a stale bounded append without parsing transcript rows outside the bounded context", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-stale-append-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-stale-append",
-    sessionKey: "agent:main:bounded-stale-append",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "excluded",
-    message: { role: "user", content: "excluded" },
-  });
-  await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "retained",
-    parentId: "excluded",
-    message: { role: "user", content: "retained" },
-  });
-  const manager = SessionManager.openBounded(scope, {
-    cwd: dir,
-    maxBytes: 4096,
-    maxEvents: 1,
-  });
-  const database = openOpenClawAgentDatabase({
-    agentId: scope.agentId,
-    path: resolveSessionTranscriptDatabasePath(scope),
-  });
+  const { scope, openWindow, openDatabase, appendText } =
+    await createSessionScope("bounded-stale-append");
+  await appendText("excluded", "user", "excluded");
+  await appendText("retained", "user", "retained", "excluded");
+  const manager = openWindow(1);
+  const database = openDatabase();
   database.db
     .prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 1")
     .run("{excluded-row-is-not-json", scope.sessionId);
-  await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "out-of-band",
-    parentId: "retained",
-    message: { role: "assistant", content: "late" },
-  });
+  await appendText("out-of-band", "assistant", "late", "retained");
 
-  const appendedId = manager.appendModelChange("openai", "gpt-5.6");
+  const appendedId = await manager.appendModelChange("openai", "gpt-5.6");
 
   expect(
     database.db
@@ -167,89 +171,111 @@ it("retries a stale bounded append without parsing transcript rows outside the b
 });
 
 it("accepts a prepared assistant whose parent is the admitted user", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-admitted-assistant-");
-  const scope = {
-    agentId: "main",
-    sessionId: "admitted-assistant",
-    sessionKey: "agent:main:admitted-assistant",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openDatabase } = await createSessionScope("admitted-assistant");
   const manager = SessionManager.open(scope, dir);
-  const admitted = manager.appendMessageWithTranscriptAnchor({
-    role: "user",
-    content: "current",
-    timestamp: 1,
-  });
+  const admitted = manager.appendMessageWithTranscriptAnchor(makeUserMessage("current", 1));
   if (!admitted.anchor) {
     throw new Error("missing admission anchor");
   }
 
-  runWithSessionTranscriptReadFence(
-    { ...admitted.anchor, logicalTurnId: "current", role: "user" },
-    () => expect(() => manager.appendMessage(buildAssistantMessage("reply"))).not.toThrow(),
+  const database = openDatabase();
+  const reads = trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(database.db),
+    ["identity"],
+    (sql) =>
+      /^select\b/iu.test(sql) &&
+      /from "transcript_event_identities" where/iu.test(sql) &&
+      /"event_id" = \?/u.test(sql)
+        ? "identity"
+        : null,
   );
-});
-
-it("keeps a fenced assistant after rebasing over a concurrent assistant", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-fenced-rebase-");
-  const scope = {
-    agentId: "main",
-    sessionId: "fenced-assistant-rebase",
-    sessionKey: "agent:main:fenced-assistant-rebase",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  const seed = SessionManager.open(scope, dir);
-  const admission = seed.appendMessageWithTranscriptAnchor({
-    role: "user",
-    content: "current",
-    timestamp: 1,
-  });
-  if (!admission.anchor) {
-    throw new Error("missing admission anchor");
+  const reply = buildAssistantMessage("reply");
+  let replyId: string;
+  try {
+    replyId = runWithSessionTranscriptReadFence(
+      { ...admitted.anchor, logicalTurnId: "current", role: "user" },
+      () => manager.appendMessage(reply),
+    );
+  } finally {
+    reads.restore();
   }
 
-  runWithSessionTranscriptReadFence(
-    { ...admission.anchor, logicalTurnId: "current", role: "user" },
-    () => {
-      const fenced = SessionManager.open(scope, dir);
-      expect(
-        appendTranscriptMessageSync(scope, {
-          eventId: "concurrent-assistant",
-          message: buildAssistantMessage("concurrent"),
-          now: 2,
-        }).ok,
-      ).toBe(true);
-      const replyId = fenced.appendMessage(buildAssistantMessage("reply"));
-      expect(fenced.getBranch().map((entry) => entry.id)).toEqual([
-        admission.entryId,
-        "concurrent-assistant",
-        replyId,
-      ]);
-      expect(fenced.buildSessionContext().messages.at(-1)).toMatchObject({
-        role: "assistant",
-        content: [{ text: "reply" }],
-      });
-    },
-  );
+  expect(manager.getBranch().map((entry) => entry.id)).toEqual([admitted.entryId, replyId]);
+  await closeOpenClawAgentDatabasesAsync(dir);
+  closeOpenClawAgentDatabasesForTest(dir);
+  const reopened = SessionManager.open(scope, dir);
+  expect(reopened.getBranch().map((entry) => entry.id)).toEqual([admitted.entryId, replyId]);
+  expect(reopened.getEntry(replyId)).toMatchObject({
+    type: "message",
+    parentId: admitted.entryId,
+    message: reply,
+  });
+  expect(reopened.buildSessionContext().messages).toMatchObject([
+    { role: "user", content: "current", timestamp: 1 },
+    reply,
+  ]);
+  expect(reads.counts.identity).toBeGreaterThan(0);
+  expect(reads.counts.identity).toBeLessThanOrEqual(2);
 });
 
+it.each(["sync", "async"] as const)(
+  "rebases a fenced %s append without reading the obsolete payloads",
+  async (mode) => {
+    const { dir, scope } = await createSessionScope("fenced-assistant-rebase");
+    const seed = SessionManager.open(scope, dir);
+    const earlierUserId = seed.appendMessage(makeUserMessage("earlier retained payload", 0));
+    const admission = seed.appendMessageWithTranscriptAnchor(makeUserMessage("current", 1));
+    if (!admission.anchor) {
+      throw new Error("missing admission anchor");
+    }
+
+    await runWithSessionTranscriptReadFence(
+      { ...admission.anchor, logicalTurnId: "current", role: "user" },
+      async () => {
+        const fenced = SessionManager.open(scope, dir);
+        expect(
+          appendTranscriptMessageSync(scope, {
+            eventId: "concurrent-assistant",
+            message: {
+              ...buildAssistantMessage("concurrent"),
+              details: JSON.parse(`${"[".repeat(1100)}1${"]".repeat(1100)}`),
+            },
+            now: 2,
+          }).ok,
+        ).toBe(true);
+        const retained = fenced.getEntry(earlierUserId);
+        if (retained?.type !== "message" || retained.message.role !== "user") {
+          throw new Error("missing retained user");
+        }
+        const content = retained.message.content;
+        const readObsoletePayload = vi.fn(() => content);
+        Object.defineProperty(retained.message, "content", {
+          enumerable: true,
+          get: readObsoletePayload,
+        });
+        const reply = buildAssistantMessage("reply");
+        const replyId =
+          mode === "sync" ? fenced.appendMessage(reply) : await fenced.appendMessageAsync(reply);
+        expect(readObsoletePayload).not.toHaveBeenCalled();
+        expect(fenced.getBranch().map((entry) => entry.id)).toEqual([
+          earlierUserId,
+          admission.entryId,
+          "concurrent-assistant",
+          replyId,
+        ]);
+        expect(fenced.buildSessionContext().messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ text: "reply" }],
+        });
+      },
+    );
+  },
+);
+
 it("adopts a fenced assistant when another append commits before its reload", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-post-commit-append-");
-  const scope = {
-    agentId: "main",
-    sessionId: "post-commit-append",
-    sessionKey: "agent:main:post-commit-append",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope } = await createSessionScope("post-commit-append");
   const seed = SessionManager.open(scope, dir);
-  const admission = seed.appendMessageWithTranscriptAnchor({
-    role: "user",
-    content: "current",
-    timestamp: 1,
-  });
+  const admission = seed.appendMessageWithTranscriptAnchor(makeUserMessage("current", 1));
   if (!admission.anchor) {
     throw new Error("missing admission anchor");
   }
@@ -286,16 +312,9 @@ it("adopts a fenced assistant when another append commits before its reload", as
 });
 
 it("adopts suffix cleanup before earlier-queued post-commit observers run", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-suffix-commit-order-");
-  const scope = {
-    agentId: "main",
-    sessionId: "suffix-commit-order",
-    sessionKey: "agent:main:suffix-commit-order",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope } = await createSessionScope("suffix-commit-order");
   const manager = SessionManager.open(scope, dir);
-  const retainedId = manager.appendMessage({ role: "user", content: "keep", timestamp: 1 });
+  const retainedId = manager.appendMessage(makeUserMessage("keep", 1));
   const removedId = manager.appendMessage(buildAssistantMessage("remove"));
   let observedIds: string[] | undefined;
 
@@ -313,16 +332,9 @@ it("adopts suffix cleanup before earlier-queued post-commit observers run", asyn
 });
 
 it("excludes interleaved display payloads without inventing events or losing fenced append ancestry", async () => {
-  const dir = tempDirs.make("openclaw-bounded-display-");
-  const scope = {
-    agentId: "main",
-    sessionId: "display",
-    sessionKey: "agent:main:display",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope } = await createSessionScope("display");
   const manager = SessionManager.open(scope, dir);
-  const userId = manager.appendMessage({ role: "user", content: "retained", timestamp: 1 });
+  const userId = manager.appendMessage(makeUserMessage("retained", 1));
   const display = () =>
     manager.appendMessage({
       role: "custom",
@@ -333,13 +345,13 @@ it("excludes interleaved display payloads without inventing events or losing fen
       timestamp: 1,
     });
   display();
-  manager.appendMessage({ role: "user", content: "also retained", timestamp: 1 });
+  manager.appendMessage(makeUserMessage("also retained", 1));
   manager.appendCompaction("summary", userId, 100);
   const tailId = display();
   const limits = { maxEvents: 3, maxBytes: 4096 };
   const read = () => readSessionTranscriptBoundedActiveContextCore(scope, limits);
   const context = read();
-  expect(context.events).toHaveLength(4); // Header plus the three real context events.
+  expect(context.events).toHaveLength(4);
   expect(context.serializedBytes).toBe(
     context.events.reduce<number>(
       (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1,
@@ -374,94 +386,106 @@ it("excludes interleaved display payloads without inventing events or losing fen
   expect(SessionManager.open(scope, dir).getBranch().at(-1)?.id).toBe(appended.entryId);
 });
 
-it("rejects a fenced assistant when a later hidden user has advanced the turn", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-fenced-assistant-");
-  const scope = {
-    agentId: "main",
-    sessionId: "fenced-assistant",
-    sessionKey: "agent:main:fenced-assistant",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  const manager = SessionManager.open(scope, dir);
-  manager.appendMessage({ role: "user", content: "previous", timestamp: 1 });
-  const admission = manager.appendMessageWithTranscriptAnchor({
-    role: "user",
-    content: "admitted",
-    timestamp: 2,
-  });
-  manager.appendMessage({ role: "user", content: "newer", timestamp: 3 });
-  if (!admission.anchor) {
-    throw new Error("missing current-turn anchor");
-  }
+it.each(["sync", "async"])(
+  "keeps appended display payloads out of a bounded view (%s)",
+  async (mode) => {
+    const { dir, scope } = await createSessionScope(`display-append-${mode}`);
+    const manager = await SessionManager.openBoundedAsync(scope, {
+      cwd: dir,
+      maxBytes: 4096,
+      maxEvents: 10,
+    });
+    const user = await manager.appendMessageWithTranscriptAnchorAsync(makeUserMessage("keep", 1));
+    const side = await manager.appendMessageWithTranscriptAnchorAsync(makeUserMessage("side", 2));
+    await manager.appendLeafControlAsync({
+      targetId: user.entryId,
+      appendParentId: side.entryId,
+      appendMode: "side",
+    });
+    const displayIds: string[] = [];
+    for (let index = 0; index < 3; index++) {
+      const message = {
+        role: "custom" as const,
+        customType: "display-test",
+        content: `display-${index}:` + "x".repeat(20_000),
+        display: true,
+        excludeFromContext: true as const,
+        timestamp: index + 2,
+      };
+      const appended =
+        mode === "async"
+          ? await manager.appendMessageWithTranscriptAnchorAsync(message)
+          : manager.appendMessageWithTranscriptAnchor(message);
+      displayIds.push(appended.entryId);
+      expect(manager.getEntry(appended.entryId)).toBeUndefined();
+      expect(manager.getAppendParentId()).toBe(appended.entryId);
+      expect(manager.getBranch().map((entry) => entry.id)).toEqual([user.entryId]);
+    }
+    const answer = await manager.appendMessageWithTranscriptAnchorAsync(
+      buildAssistantMessage("reply"),
+    );
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([user.entryId, answer.entryId]);
+    await reconcile(scope);
+    const reopened = await SessionManager.openBoundedAsync(scope, {
+      maxBytes: 4096,
+      maxEvents: 10,
+    });
+    expect(manager.getBranch()).toEqual(reopened.getBranch());
+    const events = await loadTranscriptEvents(scope);
+    expect(
+      events.filter((entry) => displayIds.includes((entry as { id: string }).id)),
+    ).toHaveLength(3);
+    expect(
+      [...displayIds, answer.entryId].map((id) =>
+        events.find((entry) => (entry as { id: string }).id === id),
+      ),
+    ).toEqual(
+      [side.entryId, ...displayIds].map((parentId) => expect.objectContaining({ parentId })),
+    );
+  },
+);
 
-  runWithSessionTranscriptReadFence(
-    { ...admission.anchor, logicalTurnId: "fenced-assistant", role: "user" },
-    () => {
-      const fenced = SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 8 });
-      expect(() => fenced.appendMessage(buildAssistantMessage("stale reply"))).toThrow(
-        "SQLite transcript changed while preparing rewrite",
-      );
-    },
-  );
-});
+it.each(["assistant", "toolResult"] as const)(
+  "rejects a fenced %s when a later hidden user has advanced the turn",
+  async (role) => {
+    const { dir, scope, openWindow } = await createSessionScope(`fenced-${role}`);
+    const manager = SessionManager.open(scope, dir);
+    manager.appendMessage(makeUserMessage("previous", 1));
+    const admission = manager.appendMessageWithTranscriptAnchor(makeUserMessage("admitted", 2));
+    manager.appendMessage(makeUserMessage("newer", 3));
+    if (!admission.anchor) {
+      throw new Error("missing current-turn anchor");
+    }
 
-it("rejects a fenced tool result when a later hidden user has advanced the turn", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-fenced-tool-result-");
-  const scope = {
-    agentId: "main",
-    sessionId: "fenced-tool-result",
-    sessionKey: "agent:main:fenced-tool-result",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  const manager = SessionManager.open(scope, dir);
-  manager.appendMessage({ role: "user", content: "previous", timestamp: 1 });
-  const admission = manager.appendMessageWithTranscriptAnchor({
-    role: "user",
-    content: "admitted",
-    timestamp: 2,
-  });
-  manager.appendMessage({ role: "user", content: "newer", timestamp: 3 });
-  if (!admission.anchor) {
-    throw new Error("missing current-turn anchor");
-  }
-
-  runWithSessionTranscriptReadFence(
-    { ...admission.anchor, logicalTurnId: "fenced-tool-result", role: "user" },
-    () => {
-      const fenced = SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 8 });
-      expect(() =>
-        fenced.appendMessage({
-          role: "toolResult",
-          toolCallId: "stale-tool-call",
-          toolName: "test_tool",
-          content: [{ type: "text", text: "stale result" }],
-          isError: false,
-          timestamp: 4,
-        }),
-      ).toThrow("SQLite transcript changed while preparing rewrite");
-    },
-  );
-});
+    runWithSessionTranscriptReadFence(
+      { ...admission.anchor, logicalTurnId: `fenced-${role}`, role: "user" },
+      () => {
+        const fenced = openWindow(8);
+        const reply =
+          role === "assistant"
+            ? buildAssistantMessage("stale reply")
+            : {
+                role,
+                toolCallId: "stale-tool-call",
+                toolName: "test_tool",
+                content: [{ type: "text" as const, text: "stale result" }],
+                isError: false,
+                timestamp: 4,
+              };
+        expect(() => fenced.appendMessage(reply)).toThrow(
+          "Transcript changed while preparing rewrite",
+        );
+      },
+    );
+  },
+);
 
 it("rejects suffix cleanup when the admission fence hides later transcript rows", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-fenced-cleanup-");
-  const scope = {
-    agentId: "main",
-    sessionId: "fenced-cleanup",
-    sessionKey: "agent:main:fenced-cleanup",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope } = await createSessionScope("fenced-cleanup");
   const manager = SessionManager.open(scope, dir);
-  manager.appendMessage({ role: "user", content: "retained", timestamp: 1 });
+  manager.appendMessage(makeUserMessage("retained", 1));
   const removableId = manager.appendMessage(buildAssistantMessage("temporary"));
-  const admission = manager.appendMessageWithTranscriptAnchor({
-    role: "user",
-    content: "current turn",
-    timestamp: 2,
-  });
+  const admission = manager.appendMessageWithTranscriptAnchor(makeUserMessage("current turn", 2));
   manager.appendMessage(buildAssistantMessage("hidden response"));
   const raw = await loadTranscriptEvents(scope);
   if (!admission.anchor) {
@@ -482,17 +506,11 @@ it("rejects suffix cleanup when the admission fence hides later transcript rows"
   await expect(loadTranscriptEvents(scope)).resolves.toEqual(raw);
 });
 
-it.each([1, 2])("retains the forward cut after %i excluded first-kept entries", async (count) => {
-  const dir = tempDirs.make("openclaw-bounded-excluded-cut-");
-  const scope = {
-    agentId: "main",
-    sessionId: "excluded-cut",
-    sessionKey: "agent:main:excluded-cut",
-    storePath: path.join(dir, "openclaw-agent.sqlite"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+it("retains the forward cut after consecutive excluded first-kept entries", async () => {
+  const count = 2;
+  const { dir, scope } = await createSessionScope("excluded-cut", "openclaw-agent.sqlite");
   const manager = SessionManager.open(scope, dir);
-  manager.appendMessage({ role: "user", content: "summarized away", timestamp: 1 });
+  manager.appendMessage(makeUserMessage("summarized away", 1));
   const excluded = Array.from({ length: count }, () =>
     manager.appendMessage({
       role: "custom",
@@ -507,7 +525,7 @@ it.each([1, 2])("retains the forward cut after %i excluded first-kept entries", 
   if (!firstKept) {
     throw new Error("missing first-kept fixture");
   }
-  manager.appendMessage({ role: "user", content: "retained", timestamp: 3 });
+  manager.appendMessage(makeUserMessage("retained", 3));
   manager.appendCompaction("summary", firstKept, 100);
   const expected = manager.buildSessionContext();
   expect(expected.messages).toMatchObject([
@@ -516,7 +534,7 @@ it.each([1, 2])("retains the forward cut after %i excluded first-kept entries", 
   ]);
   const bounded = SessionManager.openBounded(scope, { maxEvents: 4, maxBytes: 4096 });
   expect(bounded.buildSessionContext()).toEqual(expected);
-  bounded.appendMessage({ role: "user", content: "after reopen", timestamp: 4 });
+  bounded.appendMessage(makeUserMessage("after reopen", 4));
   expect(SessionManager.open(scope, dir).buildSessionContext().messages).toMatchObject([
     ...expected.messages,
     { role: "user", content: "after reopen" },
@@ -524,28 +542,18 @@ it.each([1, 2])("retains the forward cut after %i excluded first-kept entries", 
 });
 
 it("preserves the durable leaf when bounded cleanup removes the whole selected window", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-whole-window-");
-  const scope = {
-    agentId: "main",
-    sessionId: "whole-window-session",
-    sessionKey: "agent:main:whole-window-session",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow } = await createSessionScope("whole-window-session");
   const seed = SessionManager.open(scope, dir);
-  const durableId = seed.appendMessage({ role: "user", content: "durable", timestamp: 1 });
+  const durableId = seed.appendMessage(makeUserMessage("durable", 1));
   const removableId = seed.appendMessage(buildAssistantMessage("temporary"));
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
-  });
+  await reconcile(scope);
 
-  const bounded = SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 1 });
+  const bounded = openWindow(1);
   expect(bounded.removeTrailingEntries((entry) => entry.id === removableId)).toBe(1);
   const reopened = SessionManager.open(scope, dir);
   expect(reopened.getAppendParentId()).toBe(durableId);
   expect(reopened.buildSessionContext().messages).toMatchObject([{ content: "durable" }]);
-  reopened.appendMessage({ role: "user", content: "after cleanup", timestamp: 2 });
+  reopened.appendMessage(makeUserMessage("after cleanup", 2));
   expect(SessionManager.open(scope, dir).buildSessionContext().messages).toMatchObject([
     { content: "durable" },
     { content: "after cleanup" },
@@ -553,24 +561,12 @@ it("preserves the durable leaf when bounded cleanup removes the whole selected w
 });
 
 it("bounds runtime hydration while preserving older durable transcript rows on rewrites", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-");
-  const storePath = path.join(dir, "sessions.json");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-runtime-session",
-    sessionKey: "agent:main:bounded-runtime-session",
-    storePath,
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow } = await createSessionScope("bounded-runtime-session");
   for (const content of ["oldest", "middle", "latest"]) {
     await appendTranscriptMessage(scope, { cwd: dir, message: { role: "user", content } });
   }
 
-  const manager = SessionManager.openBounded(scope, {
-    cwd: dir,
-    maxBytes: 4096,
-    maxEvents: 2,
-  });
+  const manager = openWindow(2);
 
   expect(manager.buildSessionContext().messages).toMatchObject([
     { content: "middle" },
@@ -593,33 +589,21 @@ it("bounds runtime hydration while preserving older durable transcript rows on r
 });
 
 it("rejects bounded cleanup across opaque hydration-boundary rows", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-opaque-boundary-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-opaque-boundary",
-    sessionKey: "agent:main:bounded-opaque-boundary",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow, openDatabase } =
+    await createSessionScope("bounded-opaque-boundary");
   const seed = SessionManager.open(scope, dir);
-  seed.appendMessage({ role: "user", content: "retained", timestamp: 1 });
-  seed.appendMessage({ role: "user", content: "remove", timestamp: 2 });
+  seed.appendMessage(makeUserMessage("retained", 1));
+  seed.appendMessage(makeUserMessage("remove", 2));
   await appendTranscriptEvent(scope, {
     type: "future-metadata",
     id: "opaque-boundary",
     parentId: null,
   });
   seed.reloadPersistedTranscript();
-  seed.appendMessage({ role: "user", content: "remove", timestamp: 3 });
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: resolveSessionTranscriptDatabasePath(scope),
-  });
-  const manager = SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 1 });
-  openOpenClawAgentDatabase({
-    agentId: scope.agentId,
-    path: resolveSessionTranscriptDatabasePath(scope),
-  })
+  seed.appendMessage(makeUserMessage("remove", 3));
+  await reconcile(scope);
+  const manager = openWindow(1);
+  openDatabase()
     .db.prepare("UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 3")
     .run(scope.sessionId);
 
@@ -633,39 +617,230 @@ it("rejects bounded cleanup across opaque hydration-boundary rows", async () => 
   ).toThrow("Bounded transcript cleanup cannot cross the hydrated removal window");
 });
 
+it("trims a bounded reply when the row before the window is a pending result", async () => {
+  const { dir, scope, openWindow } = await createSessionScope("bounded-pending-result");
+  const seed = SessionManager.open(scope, dir);
+  const user = await seed.appendMessageAsync(makeUserMessage("Continue", 1));
+  const result = await seed.appendMessageAsync(
+    Object.assign(buildAssistantMessage("Finding"), {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  await seed.appendMessageAsync(buildAssistantMessage("remove"));
+  await reconcile(scope);
+
+  expect(
+    await openWindow(1).removeTrailingEntriesAsync(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+      { [keepPendingResults]: true },
+    ),
+  ).toBe(1);
+  const reopened = SessionManager.open(scope, dir);
+  expect(reopened.getBranch().map((entry) => entry.id)).toEqual([user, result]);
+  expect(reopened.getLeafId()).toBe(result);
+});
+
+it.each(
+  (["behind", "between"] as const).flatMap((older) =>
+    (["sync", "async", "keep results"] as const).map((mode) => ({ older, mode })),
+  ),
+)(
+  "refuses a bounded trim with an unloaded matching reply $older the pending result ($mode)",
+  async ({ older, mode }) => {
+    const { dir, scope, openWindow } = await createSessionScope(`gap-${older}-${mode}`);
+    const seed = SessionManager.open(scope, dir);
+    const names = new Map<string, string>();
+    const add = async (name: string, message: Parameters<typeof seed.appendMessageAsync>[0]) =>
+      names.set((await seed.appendMessageAsync(message))!, name);
+    const pending = () =>
+      Object.assign(buildAssistantMessage("Finding"), {
+        provider: "openclaw",
+        model: "automation-result",
+        excludeFromContext: true as const,
+        openclawModelPlacement: "pending" as const,
+      });
+    await add("user", makeUserMessage("Continue", 1));
+    if (older === "behind") {
+      await add("older", buildAssistantMessage("remove first"));
+      await add("result", pending());
+    } else {
+      await add("result", pending());
+      await add("older", buildAssistantMessage("remove first"));
+    }
+    await add("newer", buildAssistantMessage("remove last"));
+    await reconcile(scope);
+    const manager = openWindow(1);
+    const loaded = manager.getBranch().map((entry) => names.get(entry.id) ?? entry.type);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => names.get(entry.id) ?? entry.type);
+    expect({ loaded, outcome, stored }).toEqual({
+      loaded: ["result", "newer"],
+      outcome: "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+      stored: [
+        "user",
+        ...(older === "behind" ? ["older", "result"] : ["result", "older"]),
+        "newer",
+      ],
+    });
+  },
+);
+
+it.each(["sync", "async", "keep results"] as const)(
+  "never drops a pending result before an unloaded question ($0)",
+  async (mode) => {
+    const { dir, scope, openWindow } = await createSessionScope(`question-gap-${mode}`);
+    const seed = SessionManager.open(scope, dir);
+    const ids = [
+      await seed.appendMessageAsync(makeUserMessage("First", 1)),
+      await seed.appendMessageAsync(buildAssistantMessage("Reply")),
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage("Finding"), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      ),
+      await seed.appendMessageAsync(makeUserMessage("Second", 2)),
+      await seed.appendMessageAsync(buildAssistantMessage("remove")),
+    ];
+    await reconcile(scope);
+    const manager = openWindow(1);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([ids[2], ids[4]]);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id);
+    expect({ outcome, stored }).toEqual(
+      mode === "keep results"
+        ? { outcome: 1, stored: ids.slice(0, 4) }
+        : {
+            outcome:
+              "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+            stored: ids,
+          },
+    );
+  },
+);
+
+it.each([
+  { gap: "reply", mode: "sync" },
+  { gap: "reply", mode: "async" },
+  { gap: "reply", mode: "keep results" },
+  { gap: "question", mode: "keep results" },
+] as const)(
+  "checks for an unloaded $gap after the pending result when a model setting is loaded ($mode)",
+  async ({ gap, mode }) => {
+    const { dir, scope, openWindow } = await createSessionScope(
+      `setting-${gap}-${mode.replace(" ", "-")}`,
+    );
+    const seed = SessionManager.open(scope, dir);
+    const ids = [
+      await seed.appendModelChange("openai", "gpt-test"),
+      await seed.appendMessageAsync(makeUserMessage("First", 1)),
+      await seed.appendMessageAsync(
+        Object.assign(buildAssistantMessage("Finding"), {
+          provider: "openclaw",
+          model: "automation-result",
+          excludeFromContext: true as const,
+          openclawModelPlacement: "pending" as const,
+        }),
+      ),
+      await seed.appendMessageAsync(
+        gap === "reply" ? buildAssistantMessage("older") : makeUserMessage("Second", 2),
+      ),
+      await seed.appendMessageAsync(buildAssistantMessage("newer")),
+    ];
+    await reconcile(scope);
+    const manager = openWindow(1);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([ids[0], ids[2], ids[4]]);
+    const matches = (entry: SessionEntry) =>
+      entry.type === "message" && entry.message.role === "assistant";
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id);
+    expect({ outcome, stored }).toEqual(
+      gap === "question"
+        ? { outcome: 1, stored: ids.slice(0, 4) }
+        : {
+            outcome:
+              "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+            stored: ids,
+          },
+    );
+  },
+);
+
+it.each(
+  (["reply", "result"] as const).flatMap((matched) =>
+    (["sync", "async"] as const).map((mode) => ({ matched, mode })),
+  ),
+)("follows a plugin filter that matches only the $matched ($mode)", async ({ matched, mode }) => {
+  const { dir, scope } = await createSessionScope(`plugin-filter-${matched}-${mode}`);
+  const manager = SessionManager.open(scope, dir);
+  const user = await manager.appendMessageAsync(makeUserMessage("Continue", 1));
+  const reply = await manager.appendMessageAsync(buildAssistantMessage("Reply"));
+  const result = await manager.appendMessageAsync(
+    Object.assign(buildAssistantMessage("Finding"), {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  const matches = (entry: SessionEntry) => entry.id === (matched === "reply" ? reply : result);
+  const removed =
+    mode === "sync"
+      ? manager.removeTrailingEntries(matches)
+      : await manager.removeTrailingEntriesAsync(matches);
+  expect(removed).toBe(matched === "reply" ? 0 : 1);
+  expect(
+    SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id),
+  ).toEqual(matched === "reply" ? [user, reply, result] : [user, reply]);
+});
+
 it("ignores inactive matching rows before the bounded active cleanup window", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-inactive-boundary-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-inactive-boundary",
-    sessionKey: "agent:main:bounded-inactive-boundary",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  const root = await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "root",
-    message: { role: "user", content: "retained" },
-  });
-  await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "inactive-remove",
-    message: { role: "assistant", content: "remove" },
-    parentId: root.messageId,
-  });
+  const { dir, scope, openWindow, appendText } = await createSessionScope(
+    "bounded-inactive-boundary",
+  );
+  const root = await appendText("root", "user", "retained");
+  await appendText("inactive-remove", "assistant", "remove", root.messageId);
   const branchManager = SessionManager.open(scope, dir);
   branchManager.branch(root.messageId);
   const activeId = branchManager.appendMessage(buildAssistantMessage("remove"));
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: resolveSessionTranscriptDatabasePath(scope),
-  });
+  await reconcile(scope);
 
-  const manager = SessionManager.openBounded(scope, {
-    cwd: dir,
-    maxBytes: 4096,
-    maxEvents: 1,
-  });
+  const manager = openWindow(1);
   expect(manager.removeTrailingEntries((entry) => entry.id === activeId)).toBe(1);
   expect(SessionManager.open(scope, dir).buildSessionContext().messages).toMatchObject([
     { content: "retained" },
@@ -673,14 +848,7 @@ it("ignores inactive matching rows before the bounded active cleanup window", as
 });
 
 it("keeps the original hydration boundary after a partial bounded trim", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-partial-trim-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-partial-trim",
-    sessionKey: "agent:main:bounded-partial-trim",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope } = await createSessionScope("bounded-partial-trim");
   for (let index = 0; index < 12; index += 1) {
     await appendTranscriptMessage(scope, {
       eventId: `event-${index}`,
@@ -699,14 +867,7 @@ it("keeps the original hydration boundary after a partial bounded trim", async (
 });
 
 it("keeps an all-preserved bounded window as a no-op", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-preserved-noop-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-preserved-noop",
-    sessionKey: "agent:main:bounded-preserved-noop",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow } = await createSessionScope("bounded-preserved-noop");
   expect(
     replaceTranscriptEventsSync(scope, [
       {
@@ -726,11 +887,7 @@ it("keeps an all-preserved bounded window as a no-op", async () => {
       })),
     ]),
   ).toBe(true);
-  const manager = SessionManager.openBounded(scope, {
-    cwd: dir,
-    maxBytes: 4096,
-    maxEvents: 2,
-  });
+  const manager = openWindow(2);
 
   expect(
     manager.removeTrailingEntries(() => true, {
@@ -746,29 +903,18 @@ it.each([
   { corruptSeq: 1, name: "older raw prefix" },
   { corruptSeq: 2, name: "newly exposed bounded row" },
 ])("removes a bounded tail without parsing a $name", async ({ corruptSeq }) => {
-  const dir = tempDirs.make("openclaw-session-manager-unparsed-prefix-");
-  const scope = {
-    agentId: "main",
-    sessionId: `unparsed-prefix-session-${corruptSeq}`,
-    sessionKey: `agent:main:unparsed-prefix-session-${corruptSeq}`,
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow, openDatabase } = await createSessionScope(
+    `unparsed-prefix-session-${corruptSeq}`,
+  );
   const seed = SessionManager.open(scope, dir);
-  seed.appendMessage({ role: "user", content: "older", timestamp: 1 });
-  seed.appendMessage({ role: "user", content: "middle", timestamp: 2 });
-  seed.appendMessage({ role: "user", content: "retained", timestamp: 3 });
+  seed.appendMessage(makeUserMessage("older", 1));
+  seed.appendMessage(makeUserMessage("middle", 2));
+  seed.appendMessage(makeUserMessage("retained", 3));
   const removableId = seed.appendMessage(buildAssistantMessage("temporary"));
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
-  });
-  const manager = SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 2 });
+  await reconcile(scope);
+  const manager = openWindow(2);
 
-  const database = openOpenClawAgentDatabase({
-    agentId: scope.agentId,
-    path: resolveSessionTranscriptDatabasePath(scope),
-  });
+  const database = openDatabase();
   database.db
     .prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = ?")
     .run("{excluded-row-is-not-json", scope.sessionId, corruptSeq);
@@ -783,21 +929,11 @@ it.each([
 });
 
 it("invalidates raw and visible cursors while keeping the projection available", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-cursor-rewrite-");
-  const scope = {
-    agentId: "main",
-    sessionId: "cursor-rewrite-session",
-    sessionKey: "agent:main:cursor-rewrite-session",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow } = await createSessionScope("cursor-rewrite-session");
   const manager = SessionManager.open(scope, dir);
-  manager.appendMessage({ role: "user", content: "retained", timestamp: 1 });
+  manager.appendMessage(makeUserMessage("retained", 1));
   const removableId = manager.appendMessage(buildAssistantMessage("temporary"));
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
-  });
+  await reconcile(scope);
   const raw = readTranscriptRawDelta(scope);
   const visible = readSessionTranscriptVisibleMessageDeltaCore(scope);
   if (raw.kind !== "page" || visible.kind !== "page") {
@@ -814,20 +950,11 @@ it("invalidates raw and visible cursors while keeping the projection available",
   expect(
     readSessionTranscriptVisibleMessageDeltaCore(scope, { cursor: visible.cursor }),
   ).toMatchObject({ kind: "reset", reason: "generation_mismatch" });
-  expect(() =>
-    SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 4 }),
-  ).not.toThrow();
+  expect(() => openWindow(4)).not.toThrow();
 });
 
 it("keeps a long transcript projection available when removing a trailing entry", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-long-suffix-");
-  const scope = {
-    agentId: "main",
-    sessionId: "long-suffix-session",
-    sessionKey: "agent:main:long-suffix-session",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow } = await createSessionScope("long-suffix-session");
   const events = [
     {
       type: "session",
@@ -845,43 +972,23 @@ it("keeps a long transcript projection available when removing a trailing entry"
     })),
   ];
   expect(replaceTranscriptEventsSync(scope, events)).toBe(true);
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
-  });
+  await reconcile(scope);
   const generationBefore = readSessionTranscriptWatermark(scope)?.generation;
 
-  const manager = SessionManager.openBounded(scope, {
-    cwd: dir,
-    maxBytes: 4096,
-    maxEvents: 4,
-  });
+  const manager = openWindow(4);
   expect(
     manager.removeTrailingEntries((entry) => entry.id === `message-${SYNC_REBUILD_MAX_ROWS - 1}`),
   ).toBe(1);
 
   expect(readSessionTranscriptWatermark(scope)?.generation).not.toBe(generationBefore);
-  expect(() =>
-    SessionManager.openBounded(scope, {
-      cwd: dir,
-      maxBytes: 4096,
-      maxEvents: 4,
-    }),
-  ).not.toThrow();
+  expect(() => openWindow(4)).not.toThrow();
 });
 
 it.each([
   { oversized: "retained prefix", temporaryContent: "temporary" },
   { oversized: "removed suffix", temporaryContent: "x".repeat(SYNC_REBUILD_MAX_BYTES + 1) },
 ])("removes a trailing entry with an oversized $oversized", async ({ temporaryContent }) => {
-  const dir = tempDirs.make("openclaw-session-manager-large-byte-suffix-");
-  const scope = {
-    agentId: "main",
-    sessionId: "large-byte-suffix-session",
-    sessionKey: "agent:main:large-byte-suffix-session",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope, openWindow } = await createSessionScope("large-byte-suffix-session");
   const manager = SessionManager.open(scope, dir);
   manager.appendMessage({
     role: "user",
@@ -893,56 +1000,94 @@ it.each([
     content: temporaryContent,
     timestamp: 2,
   });
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
-  });
+  await reconcile(scope);
 
   expect(manager.removeTrailingEntries((entry) => entry.id === removableId)).toBe(1);
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
+  await reconcile(scope);
+  expect(() => openWindow(4)).not.toThrow();
+});
+
+it.each(["a revised answer", "rejected thinking"])(
+  "keeps a large chat readable after %s",
+  async (cause) => {
+    const { dir, scope, openDatabase } = await createSessionScope("large-go-back");
+    const manager = await SessionManager.openAsync(scope, dir);
+    const question = await manager.appendMessageAsync(
+      makeUserMessage("x".repeat(SYNC_REBUILD_MAX_BYTES + 1), 1),
+    );
+    assert(question);
+    await manager.appendMessageAsync({
+      ...buildAssistantMessage("answer"),
+      content: [
+        { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+        { type: "text", text: "answer" },
+      ],
+    });
+    if (cause === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: question, appendParentId: question });
+    }
+
+    expect(
+      openDatabase()
+        .db.prepare(
+          "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+        )
+        .get(scope.sessionId),
+    ).toEqual({ needs_rebuild: 0, leaf_event_id: manager.getLeafId() });
+    const context = readSessionTranscriptBoundedActiveContextCore(scope, {
+      maxBytes: 2 * SYNC_REBUILD_MAX_BYTES,
+      maxEvents: 4,
+    });
+    expect(
+      context.events.flatMap((event) => {
+        const { message } = event as { message?: { role: string; content: unknown } };
+        return message?.role === "assistant" ? [message.content] : [];
+      }),
+    ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
+    expect(context.activeLeafEntryId).toBe(manager.getLeafId());
+  },
+);
+
+it("rewinds a large chat that began with a captured reply without a rebuild", async () => {
+  const { scope, openDatabase, appendText } = await createSessionScope("captured-reply-first");
+  await appendTranscriptEvent(scope, {
+    type: "custom",
+    id: "captured",
+    appendMode: "side",
+    customType: "openclaw.conversation-turn-reply",
   });
-  expect(() =>
-    SessionManager.openBounded(scope, { cwd: dir, maxBytes: 4096, maxEvents: 4 }),
-  ).not.toThrow();
+  await appendText("question", "user", "x".repeat(SYNC_REBUILD_MAX_BYTES + 1));
+  await appendText("answer", "assistant", "kept answer");
+  await appendText("next", "user", "rewound question");
+  await reconcile(scope);
+
+  expect(await rewindSessionToMessage({ ...scope, entryId: "next" })).toMatchObject({
+    status: "created",
+  });
+  expect(
+    openDatabase()
+      .db.prepare(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      )
+      .get(scope.sessionId),
+  ).toEqual({ needs_rebuild: 0, leaf_event_id: "answer" });
 });
 
 it("preserves inactive siblings when the bounded active branch fits its limits", async () => {
-  const dir = tempDirs.make("openclaw-session-manager-bounded-branch-");
-  const scope = {
-    agentId: "main",
-    sessionId: "bounded-branch-session",
-    sessionKey: "agent:main:bounded-branch-session",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  const root = await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "root",
-    message: { role: "user", content: "root" },
-  });
-  const inactive = await appendTranscriptMessage(scope, {
-    cwd: dir,
-    eventId: "inactive",
-    message: { role: "assistant", content: "inactive" },
-    parentId: root.messageId,
-  });
+  const { dir, scope, openWindow, appendText } = await createSessionScope("bounded-branch-session");
+  const root = await appendText("root", "user", "root");
+  const inactive = await appendText("inactive", "assistant", "inactive", root.messageId);
   const branchManager = SessionManager.open(scope, dir);
   branchManager.branch(root.messageId);
-  const activeId = branchManager.appendMessage({ role: "user", content: "active", timestamp: 3 });
+  const activeId = branchManager.appendMessage(makeUserMessage("active", 3));
 
-  const openBounded = () =>
-    SessionManager.openBounded(scope, {
-      cwd: dir,
-      maxBytes: 4096,
-      maxEvents: 3,
-    });
+  const openBounded = () => openWindow(3);
   expect(openBounded).toThrow(SessionTranscriptProjectionUnavailableError);
-  await waitForSessionTranscriptIndexReconcile({
-    agentId: scope.agentId,
-    path: path.join(dir, "openclaw-agent.sqlite"),
-  });
+  await reconcile(scope);
   const manager = openBounded();
   const generationBefore = readSessionTranscriptWatermark(scope).generation;
 
@@ -964,16 +1109,9 @@ it("preserves inactive siblings when the bounded active branch fits its limits",
 });
 
 it("preserves explicit reset retention of excluded user input in a bounded reopen", async () => {
-  const dir = tempDirs.make("openclaw-bounded-reset-excluded-");
-  const scope = {
-    agentId: "main",
-    sessionId: "reset-excluded",
-    sessionKey: "agent:main:reset-excluded",
-    storePath: path.join(dir, "sessions.json"),
-  };
-  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const { dir, scope } = await createSessionScope("reset-excluded");
   const manager = SessionManager.open(scope, dir);
-  manager.appendMessage({ role: "user", content: "discarded", timestamp: 1 });
+  manager.appendMessage(makeUserMessage("discarded", 1));
   const retained = manager.appendMessage({
     role: "user",
     content: "explicitly retained",
@@ -1009,4 +1147,237 @@ it("preserves explicit reset retention of excluded user input in a bounded reope
       ).toMatchObject([{ content: "explicitly retained" }]);
     },
   );
+});
+
+async function prepareBoundedBranch() {
+  const { scope } = await createSessionScope("bounded-append-rebuild");
+  const writer = await SessionManager.openAsync(scope);
+  const root = await writer.appendMessageAsync(makeUserMessage("current", 1));
+  if (!root) {
+    throw new Error("Missing branch root");
+  }
+  await writer.appendMessageAsync(buildAssistantMessage("previous"));
+  const manager = await SessionManager.openBoundedAsync(scope, { maxBytes: 4096, maxEvents: 4 });
+  await manager.branchAsync(root);
+  await writer.appendMessageAsync(makeUserMessage("concurrent", 2));
+  return { manager, root, scope };
+}
+
+it.each(["worker", "actor"] as const)(
+  "adopts one committed %s message when the branch projection rebuilds",
+  async (owner) => {
+    const { manager, root, scope } = await prepareBoundedBranch();
+    const reply = owner === "actor" ? toolResult("result") : buildAssistantMessage("replacement");
+    const append = () => manager.appendMessageWithTranscriptAnchorAsync(reply);
+    const result =
+      owner === "actor" ? await withSelectedTranscriptReader(scope, append, true) : await append();
+    expect(result.appended).toBe(true);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([root, result.entryId]);
+    const stored = await SessionManager.openAsync(scope);
+    expect(stored.getBranch()).toEqual(manager.getBranch());
+    expect(stored.getEntries()).toHaveLength(4);
+    expect(stored.getEntry(result.entryId)).toMatchObject({ message: reply, parentId: root });
+  },
+);
+
+it("adopts a staged user message under its stored ID when the branch projection rebuilds", async () => {
+  const { manager, root, scope } = await prepareBoundedBranch();
+  const staged = await stageSessionPendingInput(scope, {
+    runId: "staged-steer",
+    message: { ...makeUserMessage("one more thing", 3), idempotencyKey: "staged-steer:user" },
+    assertCurrent() {},
+  });
+  if (!staged) {
+    throw new Error("Expected a staged input");
+  }
+  try {
+    const result = await staged.run(() =>
+      manager.appendMessageWithTranscriptAnchorAsync(staged.message),
+    );
+    expect(result.appended).toBe(true);
+    expect(manager.getBranch().map((entry) => entry.id)).toEqual([root, result.entryId]);
+    const stored = await SessionManager.openAsync(scope);
+    expect(stored.getEntry(result.entryId)).toMatchObject({
+      message: { content: "one more thing" },
+      parentId: root,
+    });
+  } finally {
+    staged.release();
+    await staged.settled?.();
+  }
+});
+
+it("preserves a newer published branch while recovering a committed message", async () => {
+  const { manager, scope } = await prepareBoundedBranch();
+  const read = reloads.readCommittedSessionManagerReload;
+  using _ = vi
+    .spyOn(reloads, "readCommittedSessionManagerReload")
+    .mockImplementationOnce(async (...args) => {
+      await manager.reloadPersistedTranscriptAsync();
+      await manager.appendMessageAsync(makeUserMessage("later", 3));
+      return read(...args);
+    });
+  const result = await manager.appendMessageWithTranscriptAnchorAsync(
+    buildAssistantMessage("replacement"),
+  );
+  expect(result.viewWasSuperseded).toBe(true);
+  const reopened = await SessionManager.openAsync(scope);
+  expect(reopened.getEntries()).toHaveLength(5);
+  expect(manager.getBranch()).toEqual(reopened.getBranch());
+});
+
+it.each([
+  ["writer", "current"],
+  ["writer", "replaced"],
+  ["owner", "current"],
+  ["owner", "replaced"],
+] as const)("checks a %s %s claim during committed recovery", async (mode, claim) => {
+  const { manager, scope } = await prepareBoundedBranch();
+  const authority = { assertCurrent() {}, authorize() {} };
+  const adopt = (runId: string) =>
+    withSelectedTranscriptReader(
+      scope,
+      async (actor) => {
+        const entry = actor?.snapshot(authority)?.entry;
+        if (!actor || !entry) {
+          throw new Error("Expected a durable actor and session");
+        }
+        const result = await actor.adoptRun(
+          {
+            commandId: `adopt-${runId}`,
+            phaseId: "turn",
+            sessionId: scope.sessionId,
+            expectedState: buildSessionTranscriptTurnExpectedState(entry),
+            lifecycle: {},
+            runId,
+          },
+          authority,
+        );
+        expect(result.kind).toBe("committed");
+        return actor.snapshot(authority)?.entry?.lifecycleRevision;
+      },
+      true,
+    );
+  const lifecycleRevision = await adopt("first");
+  const read = reloads.readCommittedSessionManagerReload;
+  using reload = vi
+    .spyOn(reloads, "readCommittedSessionManagerReload")
+    .mockImplementationOnce(async (...args) => {
+      if (claim === "replaced") {
+        await adopt("second");
+      }
+      return read(...args);
+    });
+  const target =
+    mode === "owner"
+      ? { ...scope, expectedOwner: { lifecycleRevision, activeWriterRunId: "first" } }
+      : { ...scope, expectedWriterRunId: "first" };
+  const append = withSelectedTranscriptReader(
+    target,
+    () => manager.appendMessageWithTranscriptAnchorAsync(toolResult("result")),
+    true,
+  );
+  if (claim === "replaced") {
+    await expect(append).rejects.toMatchObject({
+      name: "SessionMessageCommittedError",
+      cause: { name: "SessionTranscriptWriterClaimReboundError" },
+    });
+  } else {
+    await expect(append).resolves.toMatchObject({ appended: true });
+  }
+  expect(reload).toHaveBeenCalledOnce();
+  expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+});
+
+it.each(["stopped", "stale", "missing"] as const)(
+  "rejects a %s committed message reload without replay",
+  async (reason) => {
+    const { manager, scope } = await prepareBoundedBranch();
+    const read = reloads.readCommittedSessionManagerReload;
+    const controller = new AbortController();
+    const stop = new Error("Stopped during recovery");
+    const reload = vi
+      .spyOn(reloads, "readCommittedSessionManagerReload")
+      .mockImplementationOnce(async (...args) => {
+        const current = await read(...args);
+        if (reason === "stopped") {
+          controller.abort(stop);
+        } else if (reason === "stale") {
+          current.snapshot.version = { ...current.snapshot.version, generation: "other" };
+        } else {
+          current.snapshot.events = current.snapshot.events.slice(0, -1);
+        }
+        return current;
+      });
+    try {
+      const failure = await withSessionManagerWriteAssertion(
+        manager,
+        () => controller.signal.throwIfAborted(),
+        () => manager.appendMessageAsync(buildAssistantMessage("replacement")),
+      ).catch((error: unknown) => error);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(failure).toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause:
+          reason === "stopped" ? stop : expect.any(SessionTranscriptProjectionUnavailableError),
+      });
+      expect(isRecordedModelFallbackStop(failure)).toBe(true);
+      expect(() => manager.getEntries()).toThrow("Session entry committed");
+      expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
+    } finally {
+      reload.mockRestore();
+    }
+  },
+);
+
+it("releases captured database executions when queued write admission rejects before callback entry", async () => {
+  const { scope } = await createSessionScope("queued-write-rejection-release");
+  const manager = await SessionManager.openAsync(scope);
+  const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+  let acquired = 0;
+  let released = 0;
+  using _ = vi
+    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const handle = await capture(...args);
+      acquired += 1;
+      const release = handle.release.bind(handle);
+      return {
+        ...handle,
+        release: async () => {
+          released += 1;
+          return release();
+        },
+      };
+    });
+
+  const entered = createDeferred();
+  const unblock = createDeferred();
+  const first = withSessionManagerWrite(manager, async () => {
+    entered.resolve();
+    await unblock.promise;
+    return "first";
+  });
+  await entered.promise;
+
+  let revoked = false;
+  const revokedError = new Error("Queued writer revoked");
+  const secondCallback = vi.fn(async () => "second");
+  const second = withSessionManagerWriteAssertion(
+    manager,
+    () => {
+      if (revoked) {
+        throw revokedError;
+      }
+    },
+    () => withSessionManagerWrite(manager, secondCallback),
+  );
+  await vi.waitFor(() => expect(acquired).toBe(2));
+  revoked = true;
+  unblock.resolve();
+
+  await expect(first).resolves.toBe("first");
+  await expect(second).rejects.toBe(revokedError);
+  expect(secondCallback).not.toHaveBeenCalled();
+  expect(released).toBe(2);
 });

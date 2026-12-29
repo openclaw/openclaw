@@ -1,31 +1,39 @@
-/**
- * CLI-facing sandbox management helpers.
- *
- * Lists and removes registered runtime and browser containers using backend manager status.
- */
 import { getRuntimeConfig } from "../../config/config.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
-import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
+import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
+import {
+  stopCachedBrowserBridgesForContainer,
+  stopCachedBrowserBridge,
+  type BrowserBridgeKey,
+  type CachedBrowserBridge,
+} from "./browser-bridges.js";
+import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
+import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
+import {
+  execContainer,
+  validateSandboxContainerEngineTarget,
+  type SandboxContainerEngine,
+} from "./docker.js";
 import {
   readBrowserRegistry,
   readRegistry,
   removeBrowserRegistryEntry,
   removeRegistryEntry,
   removeSandboxRegistryRuntime,
+  removeSandboxRegistryGeneration,
   type SandboxBrowserRegistryEntry,
   type SandboxRegistryEntry,
 } from "./registry.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
-export type SandboxContainerInfo = SandboxRegistryEntry & {
-  running: boolean;
-  imageMatch: boolean;
-};
+type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
+export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
+export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
 
-export type SandboxBrowserInfo = SandboxBrowserRegistryEntry & {
-  running: boolean;
-  imageMatch: boolean;
+type ListOptions = {
+  matches?: (entry: SandboxRegistryEntry) => boolean;
+  requireLiveStatus?: boolean;
 };
 
 function toBrowserDockerRuntimeEntry(entry: SandboxBrowserRegistryEntry): SandboxRegistryEntry {
@@ -37,66 +45,151 @@ function toBrowserDockerRuntimeEntry(entry: SandboxBrowserRegistryEntry): Sandbo
   };
 }
 
-/** Lists registered sandbox containers with live backend status and config-label match state. */
-export async function listSandboxContainers(): Promise<SandboxContainerInfo[]> {
+async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
+  read: () => Promise<{ entries: T[] }>,
+  resolveRuntime: (entry: T) => {
+    manager: SandboxBackendManager | null;
+    entry: SandboxRegistryEntry;
+  },
+  { matches, requireLiveStatus }: ListOptions,
+): Promise<ListedRuntime<T>[]> {
   const config = getRuntimeConfig();
-  const registry = await readRegistry();
-  const results: SandboxContainerInfo[] = [];
-
+  const registry = await read();
+  const results: ListedRuntime<T>[] = [];
   for (const entry of registry.entries) {
-    const backendId = entry.backendId ?? "docker";
-    const manager = getSandboxBackendManager(backendId);
-    if (!manager) {
-      results.push({
-        ...entry,
-        running: false,
-        imageMatch: true,
-      });
+    if (matches && !matches(entry)) {
       continue;
     }
-    const agentId = resolveSandboxAgentId(entry.sessionKey);
-    const runtime = await manager.describeRuntime({
+    const selected = resolveRuntime(entry);
+    let runtime: SandboxBackendRuntimeInfo | null;
+    try {
+      runtime = selected.manager
+        ? await selected.manager.describeRuntime({
+            entry: selected.entry,
+            config,
+            agentId: resolveSandboxAgentId(entry.sessionKey),
+          })
+        : { running: false, configLabelMatch: true };
+    } catch (error) {
+      if (
+        requireLiveStatus ||
+        !(error instanceof SandboxContainerEngineNotFoundError) ||
+        error.engineId !== "docker"
+      ) {
+        throw error;
+      }
+      runtime = null;
+    }
+    results.push({
+      ...entry,
+      image: runtime?.actualConfigLabel ?? entry.image,
+      running: runtime?.running ?? null,
+      imageMatch: runtime?.configLabelMatch ?? null,
+    });
+  }
+  return results;
+}
+
+export async function listSandboxContainers(
+  options: ListOptions = {},
+): Promise<SandboxContainerInfo[]> {
+  return listSandboxRuntimes(
+    readRegistry,
+    (entry) => ({
+      manager: getSandboxBackendManager(entry.backendId ?? "docker"),
       entry,
-      config,
-      agentId,
-    });
-    results.push({
-      ...entry,
-      image: runtime.actualConfigLabel ?? entry.image,
-      running: runtime.running,
-      imageMatch: runtime.configLabelMatch,
-    });
-  }
-
-  return results;
+    }),
+    options,
+  );
 }
 
-/** Lists registered browser sandbox containers with live Docker status. */
-export async function listSandboxBrowsers(): Promise<SandboxBrowserInfo[]> {
-  const config = getRuntimeConfig();
-  const registry = await readBrowserRegistry();
-  const results: SandboxBrowserInfo[] = [];
-
-  for (const entry of registry.entries) {
-    const agentId = resolveSandboxAgentId(entry.sessionKey);
-    const runtime = await dockerSandboxBackendManager.describeRuntime({
+export async function listSandboxBrowsers(
+  options: ListOptions = {},
+): Promise<SandboxBrowserInfo[]> {
+  return listSandboxRuntimes(
+    readBrowserRegistry,
+    (entry) => ({
+      manager: dockerSandboxBackendManager,
       entry: toBrowserDockerRuntimeEntry(entry),
-      config,
-      agentId,
-    });
-    results.push({
-      ...entry,
-      image: runtime.actualConfigLabel ?? entry.image,
-      running: runtime.running,
-      imageMatch: runtime.configLabelMatch,
-    });
-  }
-
-  return results;
+    }),
+    options,
+  );
 }
 
-/** Removes one sandbox container from its backend and registry. */
-export async function removeSandboxContainer(containerName: string): Promise<void> {
+export async function removeSandboxRuntimeGeneration(params: {
+  runtime:
+    | { kind: "container"; entry: SandboxRegistryEntry }
+    | { kind: "browser"; entry: SandboxBrowserRegistryEntry };
+  database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
+  engine: SandboxContainerEngine;
+  id: string | null;
+  bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
+  assertCurrent: () => void;
+  assertGenerationCurrent?: () => void | Promise<void>;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { runtime, engine, id } = params;
+  const revalidateGeneration = async () => {
+    await params.assertGenerationCurrent?.();
+    params.assertCurrent();
+  };
+  const assertCurrent = () => {
+    params.database.assertCurrent();
+    params.assertCurrent();
+  };
+  if (id !== null && !/^[a-f0-9]{64}$/u.test(id)) {
+    throw new Error("Invalid sandbox runtime generation");
+  }
+  await revalidateGeneration();
+  assertCurrent();
+  await validateSandboxContainerEngineTarget(
+    engine,
+    runtime.kind === "container" ? runtime.entry.backendTarget : undefined,
+  );
+  await revalidateGeneration();
+  assertCurrent();
+  await removeSandboxContainerRuntime(engine, runtime.entry.containerName, {
+    id,
+    assertCurrent,
+    signal: params.signal,
+  });
+  const assertAbsent = async () => {
+    const named = await execContainer(
+      engine,
+      ["inspect", "-f", "{{.Id}}", runtime.entry.containerName],
+      { allowFailure: true, signal: AbortSignal.timeout(30_000) },
+    );
+    await revalidateGeneration();
+    assertCurrent();
+    if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
+      throw new Error(
+        "Sandbox runtime generation changed or removal is unconfirmed; custody retained",
+      );
+    }
+  };
+  await assertAbsent();
+  for (const [key, bridge] of params.bridges) {
+    assertCurrent();
+    await stopCachedBrowserBridge(key, bridge, assertCurrent);
+    await revalidateGeneration();
+    assertCurrent();
+  }
+  if (params.bridges.length) {
+    await assertAbsent();
+  }
+  await removeSandboxRegistryGeneration(
+    runtime.kind,
+    runtime.entry,
+    assertCurrent,
+    params.database,
+    engine.stateGuard,
+  );
+}
+
+export async function removeSandboxContainer(
+  containerName: string,
+  assertCurrent?: () => void,
+): Promise<void> {
   const config = getRuntimeConfig();
   const registry = await readRegistry();
   const entry = registry.entries.find((item) => item.containerName === containerName);
@@ -108,14 +201,17 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
         `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
       );
     }
+    assertCurrent?.();
     await removeSandboxRegistryRuntime(
       entry,
-      (current) =>
-        manager.removeRuntime({
+      (current) => {
+        assertCurrent?.();
+        return manager.removeRuntime({
           entry: current,
           config,
           agentId: resolveSandboxAgentId(current.sessionKey),
-        }),
+        });
+      },
       { reserveRuntime: usesSandboxRuntimeReservations(backendId) },
     );
     return;
@@ -123,7 +219,6 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
   await removeRegistryEntry(containerName);
 }
 
-/** Removes one browser sandbox container, registry entry, and any in-process bridge server. */
 export async function removeSandboxBrowserContainer(containerName: string): Promise<void> {
   const config = getRuntimeConfig();
   const registry = await readBrowserRegistry();

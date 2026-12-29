@@ -1,9 +1,11 @@
-import { runAfterReplyOperationClear, type ReplyOperation } from "./reply-run-registry.js";
+import {
+  runAfterReplyOperationClear,
+  type ReplyOperation,
+} from "../../sessions/session-controller.js";
 import type { TypingController } from "./typing.js";
 
 const typingByReplyOperation = new WeakMap<ReplyOperation, TypingController>();
 
-/** Keep one feedback controller attached to the task that owns a reply run. */
 export function bindReplyOperationTyping(
   operation: ReplyOperation,
   typing: TypingController,
@@ -13,15 +15,11 @@ export function bindReplyOperationTyping(
   }
   typingByReplyOperation.set(operation, typing);
   runAfterReplyOperationClear(operation, () => {
-    if (typingByReplyOperation.get(operation) !== typing) {
-      return;
-    }
     typingByReplyOperation.delete(operation);
     typing.cleanup();
   });
 }
 
-/** Refresh the continuing task's feedback after it adopts another inbound turn. */
 export async function refreshReplyOperationTyping(
   operation: ReplyOperation,
   options: { startIfIdle: boolean },

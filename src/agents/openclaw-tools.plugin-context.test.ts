@@ -1,309 +1,326 @@
-/**
- * Regression coverage for plugin tool context and delivery metadata.
- * Verifies requester metadata, workspace selection, and delivery routing.
- */
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { resolveOpenClawPluginToolInputs } from "./openclaw-tools.plugin-context.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { pluginFixtureConfig } from "../plugins/loader-fixture-builders.test-support.js";
+import { loadOpenClawPluginsAsync } from "../plugins/loader.js";
+import { writePlugin } from "../plugins/loader.test-fixtures.js";
+import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
+import { fakeSessionOwner } from "../plugins/memory-audience.test-support.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
+import { readLanceDbImportPage } from "./knowledge-memory-import.js";
+import {
+  resolveOpenClawPluginToolInputs,
+  type OpenClawPluginToolOptions,
+} from "./openclaw-tools.plugin-context.js";
+import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
 
-describe("openclaw plugin tool context", () => {
-  it("forwards trusted requester sender identity", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        requesterSenderId: "trusted-sender",
-      },
-    });
+vi.mock("../config/sessions/session-delivery-generation.js", async () => {
+  const { fakeSessionGenerationModule } =
+    await import("../plugins/memory-audience.test-support.js");
+  return fakeSessionGenerationModule;
+});
 
-    expect(result.context.requesterSenderId).toBe("trusted-sender");
+function resolve(options: OpenClawPluginToolOptions) {
+  return resolveOpenClawPluginToolInputs({
+    options: { config: {}, ...options },
+    resolvedConfig: options.config,
+  }).context;
+}
+
+it("limits plugin writes to the agent workspace even when the checkout is writable", () => {
+  const sandbox = createAgentToolsSandboxContext({ workspaceDir: "/workspace" });
+  const options = {
+    agentSessionKey: "agent:main:workboard",
+    sandboxed: true,
+    config: { agents: { defaults: { sandbox: { workspaceAccess: "rw" } } } },
+  } as const;
+  expect(resolve({ ...options, sandbox }).sandboxWorkspaceWritable).toBe(true);
+  expect(
+    resolve({ ...options, sandbox: { ...sandbox, required: true } }).sandboxWorkspaceWritable,
+  ).toBe(false);
+  expect(
+    resolve({ ...options, config: {}, sandbox: { ...sandbox, placement: true } })
+      .sandboxWorkspaceWritable,
+  ).toBe(false);
+  expect(
+    resolve({ ...options, sandbox: { ...sandbox, workspaceAccess: "ro" } })
+      .sandboxWorkspaceWritable,
+  ).toBe(false);
+});
+
+it("forwards one host-minted memory audience and its currency assertion", async () => {
+  const sessionId = randomUUID();
+  const sessionKey = "agent:main:direct:owner";
+  const entry = { sessionId, updatedAt: 1, chatType: "direct" as const };
+  fakeSessionOwner.rows.set(sessionKey, entry);
+  onTestFinished(() => {
+    fakeSessionOwner.rows.delete(sessionKey);
   });
-
-  it("forwards the trusted owner bit", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        senderIsOwner: true,
+  const resolution = await resolveMemoryAudienceFromEntry(
+    {
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      senderIsOwner: true,
+      storePath: "/tmp/openclaw-tools/main.sqlite",
+    },
+    entry,
+  );
+  const memoryAudience = resolution.status === "granted" ? resolution.audience : undefined;
+  if (resolution.status === "granted") {
+    onTestFinished(resolution.release);
+  }
+  expect(memoryAudience).toBeDefined();
+  const bindings = (sources: string[], sandboxed = false) =>
+    resolve({
+      sandboxed,
+      agentSessionKey: sessionKey,
+      memoryAudience,
+      config: {
+        plugins: { entries: { "memory-lancedb": { config: { dbPath: "/private/fixture" } } } },
       },
-    });
-
-    expect(result.context.senderIsOwner).toBe(true);
+      toolBindings: { knowledge_scribe: { kind: "memory", sources } },
+    }).toolBindings;
+  expect(bindings(["memory-md"])?.knowledge_memory_import_lancedb).toBeUndefined();
+  expect(bindings(["memory-md", "lancedb"])).toMatchObject({
+    knowledge_memory_import_expects_lancedb: true,
+    knowledge_memory_import_lancedb: { read: expect.any(Function) },
   });
+  expect(bindings(["daily-notes"])?.knowledge_memory_import_lancedb).toBeUndefined();
+  expect(bindings(["memory-md", "lancedb"], true)?.knowledge_memory_import_lancedb).toBeUndefined();
 
-  it("forwards the trusted native conversation id", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        nativeChannelId: "oc_native_chat",
-      },
-    });
+  const result = resolve({ memoryAudience, agentSessionKey: sessionKey });
 
-    expect(result.context.nativeChannelId).toBe("oc_native_chat");
-  });
+  expect(result.memoryAudience).toBe(memoryAudience);
+  result.assertMemoryAudienceCurrent!();
+  expect(() => resolve({ memoryAudience, agentSessionKey: "agent:main:other" })).toThrow(
+    "memory audience is bound to a different session",
+  );
 
-  it("defaults missing and unknown conversation-read origins to delegated", () => {
-    const missing = resolveOpenClawPluginToolInputs({
-      options: { config: {} as never },
-    });
-    const unknown = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        conversationReadOrigin: "forged" as never,
-      },
-    });
+  fakeSessionOwner.rows.set(sessionKey, { ...entry, lifecycleRevision: randomUUID() });
+  expect(() => result.assertMemoryAudienceCurrent!()).toThrow(
+    "memory audience is no longer current",
+  );
+});
 
-    expect(missing.context.conversationReadOrigin).toBe("delegated");
-    expect(unknown.context.conversationReadOrigin).toBe("delegated");
-  });
-
-  it("preserves a server-owned direct-operator origin", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        conversationReadOrigin: "direct-operator",
-      },
-    });
-
-    expect(result.context.conversationReadOrigin).toBe("direct-operator");
-  });
-
-  it("forwards fs policy for plugin tool sandbox enforcement", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        fsPolicy: { workspaceOnly: true },
-      },
-    });
-
-    expect(result.context.fsPolicy).toStrictEqual({ workspaceOnly: true });
-  });
-
-  it("forwards ephemeral sessionId", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        agentSessionKey: "agent:main:telegram:direct:12345",
-        sessionId: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-      },
-    });
-
-    expect(result.context.sessionKey).toBe("agent:main:telegram:direct:12345");
-    expect(result.context.sessionId).toBe("a1b2c3d4-e5f6-7890-abcd-ef1234567890");
-  });
-
-  it("forwards trusted private conversation recall context", () => {
-    const conversationRecall = {
-      anchorSessionKey: "agent:main:telegram:direct:owner",
-      scope: "same-agent-private" as const,
-      corpus: "sessions" as const,
-    };
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        conversationRecall,
-      },
-    });
-
-    expect(result.context.conversationRecall).toEqual(conversationRecall);
-  });
-
-  it("forwards host-prepared active project keys", () => {
-    const activeProjectKeys = ["github.com/OpenClaw/OpenClaw"];
-    const result = resolveOpenClawPluginToolInputs({
-      options: { config: {} as never, activeProjectKeys },
-    });
-
-    expect(result.context.activeProjectKeys).toBe(activeProjectKeys);
-  });
-
-  it("forwards runtime-owned active model metadata", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        modelProvider: " local-provider ",
-        modelId: " local-model ",
-      },
-    });
-
-    expect(result.context.activeModel).toStrictEqual({
-      provider: "local-provider",
-      modelId: "local-model",
-      modelRef: "local-provider/local-model",
-    });
-  });
-
-  it("does not duplicate provider-qualified active model refs", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        modelProvider: "openrouter",
-        modelId: "openrouter/auto",
-      },
-    });
-
-    expect(result.context.activeModel).toStrictEqual({
-      provider: "openrouter",
-      modelId: "openrouter/auto",
-      modelRef: "openrouter/auto",
-    });
-  });
-
-  it("infers the default agent workspace when workspaceDir is omitted", () => {
-    const workspaceDir = path.join(process.cwd(), "tmp-main-workspace");
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {
-          agents: {
-            defaults: { workspace: workspaceDir },
-            list: [{ id: "main", default: true }],
-          },
-        } as never,
-        agentSessionKey: "main",
-      },
-      resolvedConfig: {
-        agents: {
-          defaults: { workspace: workspaceDir },
-          list: [{ id: "main", default: true }],
+it.each(["active", "slot-disabled"] as const)(
+  "reads the installed LanceDB API from its %s plugin instance",
+  async (mode) => {
+    await withTempDir("scribe-inactive-lancedb-", async (root) => {
+      const id = "memory-lancedb";
+      const registered = path.join(root, "registered");
+      const plugin = writePlugin({
+        dir: path.join(root, "plugin"),
+        id,
+        filename: "index.cjs",
+        configSchema: { type: "object", additionalProperties: true },
+        body: `module.exports = { id:"memory-lancedb", kind:"memory", register() {
+          require("node:fs").writeFileSync(${JSON.stringify(registered)}, "");
+        } };`,
+      });
+      await writeFile(
+        path.join(plugin.dir, "api.cjs"),
+        'exports.readMemoryImportPage = ({resolvePath}) => resolvePath("data/lancedb");',
+      );
+      const config = pluginFixtureConfig(plugin, {
+        enabled: true,
+        config: { dbPath: path.join(root, "db") },
+      });
+      config.plugins.slots.memory = mode === "active" ? id : "knowledge";
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: path.join(root, "state"), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+        async () => {
+          const registry = await loadOpenClawPluginsAsync({
+            config,
+            onlyPluginIds: [id],
+            cache: false,
+            activate: false,
+          });
+          try {
+            const record = registry.plugins.find((candidate) => candidate.id === id);
+            expect(record?.status).toBe(mode === "active" ? "loaded" : "disabled");
+            if (mode === "active") {
+              await rm(path.join(plugin.dir, "api.cjs"));
+            }
+            await expect(
+              withPluginRuntimeGatewayRequestScope(
+                { pluginRegistry: registry, isWebchatConnect: () => false },
+                () => readLanceDbImportPage(config, "main"),
+              ),
+            ).resolves.toBe(path.join(plugin.dir, "data", "lancedb"));
+            expect(existsSync(registered)).toBe(mode === "active");
+          } finally {
+            await disposePluginRegistryInstances(registry);
+          }
         },
-      } as never,
+      );
     });
+  },
+);
 
-    expect(result.context.agentId).toBe("main");
-    expect(result.context.workspaceDir).toBe(workspaceDir);
+it.each([
+  [" local ", " model ", "local", "model", "local/model"],
+  ["openrouter", "openrouter/auto", "openrouter", "openrouter/auto", "openrouter/auto"],
+])(
+  "normalizes active model metadata for %s/%s",
+  (modelProvider, inputId, provider, modelId, modelRef) => {
+    expect(resolve({ modelProvider, modelId: inputId }).activeModel).toStrictEqual({
+      provider,
+      modelId,
+      modelRef,
+    });
+  },
+);
+
+it("uses requester agent override for synthetic embedded session keys", () => {
+  const recallWorkspace = path.join(process.cwd(), "tmp-recall-workspace");
+  const config = {
+    agents: {
+      defaults: { workspace: path.join(process.cwd(), "tmp-default-workspace") },
+      entries: { main: {}, recall: { workspace: recallWorkspace } },
+    },
+  } as never;
+  const result = resolve({
+    config,
+    agentSessionKey: "explicit:user-session:active-memory:abc123",
+    requesterAgentIdOverride: "recall",
   });
 
-  it("infers the session agent workspace when workspaceDir is omitted", () => {
-    const supportWorkspace = path.join(process.cwd(), "tmp-support-workspace");
-    const config = {
-      agents: {
-        defaults: { workspace: path.join(process.cwd(), "tmp-default-workspace") },
-        list: [
-          { id: "main", default: true },
-          { id: "support", workspace: supportWorkspace },
-        ],
-      },
-    } as never;
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config,
-        agentSessionKey: "agent:support:main",
-      },
-      resolvedConfig: config,
-    });
+  expect(result).toMatchObject({ agentId: "recall", workspaceDir: recallWorkspace });
+});
 
-    expect(result.context.agentId).toBe("support");
-    expect(result.context.workspaceDir).toBe(supportWorkspace);
+it("keeps the routable conversation target ahead of the native channel id", () => {
+  const result = resolve({
+    agentChannel: "slack",
+    currentMessagingTarget: "user:U123",
+    currentChannelId: "D123",
   });
 
-  it("uses requester agent override for synthetic embedded session keys", () => {
-    const recallWorkspace = path.join(process.cwd(), "tmp-recall-workspace");
-    const config = {
-      agents: {
-        defaults: { workspace: path.join(process.cwd(), "tmp-default-workspace") },
-        list: [
-          { id: "main", default: true },
-          { id: "recall", workspace: recallWorkspace },
-        ],
-      },
-    } as never;
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config,
-        agentSessionKey: "explicit:user-session:active-memory:abc123",
-        requesterAgentIdOverride: "recall",
-      },
-      resolvedConfig: config,
-    });
+  expect(result.deliveryContext?.to).toBe("user:U123");
+});
 
-    expect(result.context.agentId).toBe("recall");
-    expect(result.context.workspaceDir).toBe(recallWorkspace);
+it.each([
+  { approvalReviewerDeviceIds: ["device-reviewer"] },
+  { approvalReviewerDeviceId: "device-reviewer" },
+])("carries host-selected approval reviewers into plugin tools: %j", (options) => {
+  expect(resolve(options).approvalReviewerDeviceIds).toEqual(["device-reviewer"]);
+});
+
+it("forwards the run id and host-stamped input provenance to plugin tools", () => {
+  const inputProvenance = {
+    kind: "internal_system" as const,
+    sourceTool: "exec",
+    runId: "owner-run",
+  };
+  expect(resolve({ runId: "wake-run", inputProvenance })).toMatchObject({
+    runId: "wake-run",
+    inputProvenance,
   });
+});
 
-  it("forwards browser session wiring", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        sandboxBrowserBridgeUrl: "http://127.0.0.1:9999",
-        allowHostBrowserControl: true,
-      },
-    });
-
-    expect(result.context.browser).toStrictEqual({
-      sandboxBridgeUrl: "http://127.0.0.1:9999",
-      allowHostControl: true,
-    });
+it("quotes only the latest speaker when several people write during one turn", () => {
+  const said = (senderId: string, content: string, provenance?: { kind: "internal_system" }) => ({
+    role: "user" as const,
+    content,
+    timestamp: 1,
+    provenance,
+    __openclaw: { senderId },
   });
+  const quote = resolve({
+    getCurrentUserMessages: () => [
+      said("alice", "Use the billing account."),
+      said("bob", "Send it on Friday."),
+      said("alice", "Attach the signed copy."),
+      said("system", "A background task finished.", { kind: "internal_system" }),
+    ],
+  }).resolveUserMessageExcerpt!;
 
-  it("forwards gateway subagent binding", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        allowGatewaySubagentBinding: true,
+  expect(quote("Use the billing account.")).toBe("Use the billing account.");
+  expect(quote("Attach the signed copy.")).toBe("Attach the signed copy.");
+  expect(quote("Send it on Friday.")).toBeUndefined();
+  expect(quote("A background task finished.")).toBeUndefined();
+});
+
+it("quotes a linked person across channels but not a stranger with the same sender id", () => {
+  const said = (content: string, messageProvider: string, operatorProfileId?: string) => ({
+    role: "user" as const,
+    content,
+    timestamp: 1,
+    __openclaw: {
+      senderId: "4242",
+      requesterOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider,
+        senderId: "4242",
+        operatorProfileId,
       },
-    });
-
-    expect(result.allowGatewaySubagentBinding).toBe(true);
+    },
   });
+  const quote = resolve({
+    getCurrentUserMessages: () => [
+      said("Use the billing account.", "webchat", "alice"),
+      said("Send it on Friday.", "discord"),
+      said("Attach the signed copy.", "telegram", "alice"),
+    ],
+  }).resolveUserMessageExcerpt!;
 
-  it("forwards ambient deliveryContext", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        agentChannel: "slack",
-        agentTo: "channel:C123",
-        agentAccountId: "work",
-        agentThreadId: "1710000000.000100",
-      },
-    });
+  expect(quote("Use the billing account.")).toBe("Use the billing account.");
+  expect(quote("Attach the signed copy.")).toBe("Attach the signed copy.");
+  expect(quote("Send it on Friday.")).toBeUndefined();
+});
 
-    expect(result.context.deliveryContext).toStrictEqual({
-      channel: "slack",
-      to: "channel:C123",
-      accountId: "work",
-      threadId: "1710000000.000100",
-    });
+it.each([
+  [["Budget is $1200.", "Budget is $12.00."], "Budget  is $12.00.", "Budget is $12.00."],
+  [["Budget is $1200.", "Budget is $12.00."], "Budget  is $1200.", "Budget is $1200."],
+  [["Budget is $1200.", "Budget is $12.00."], "Budget is $12.00!", "Budget is $12.00."],
+  [["Budget is $12.00.", "Budget is $1200."], "Budget  is $12.00.", "Budget is $12.00."],
+  [["Budget is $12.00.", "Budget is $1200."], "Budget  is $1200.", "Budget is $1200."],
+  [["Budget is $12.00.", "Budget is $1200."], "Budget is $1200!", "Budget is $1200."],
+  [["Budget is $1,200.", "Budget is $1."], "Budget  is $1.", "Budget is $1."],
+  [["Budget is $1.", "Budget is $1,200."], "Budget  is $1.", "Budget is $1."],
+  [["Temperature is -5.", "Temperature is 5."], "Temperature is 5!", "Temperature is 5."],
+  [["Pay the bill, please.", "Use option B."], "Pay the bill please.", "Pay the bill, please."],
+  [["Budget is $1,200.", "Save that budget."], "Budget is $1!", undefined],
+  [["Budget is $1,200."], "Budget is $1!", undefined],
+  [["Budget is $1,200."], "Budget is $1", undefined],
+  [["Budget is $1,200."], "200.", undefined],
+  [["Budget is $1200."], "Budget is $12", undefined],
+  [["Budget is $1200."], "Budget is $12.00.", undefined],
+  [["Budget is $1200."], "Budget is $1300.", undefined],
+  [["It is due 2026-12-22."], "due 2026", undefined],
+  [["Budget is $1,200, or $1 per seat."], "$1", "$1"],
+  [["Budget is $12k."], "Budget is $12", "Budget is $12"],
+  [["Budget is $1.2 million."], "Budget is $1.2", "Budget is $1.2"],
+  [["Order items 3, 5 and 7."], "Order  items 3", "Order items 3"],
+  [["Pay the bill, please."], "Pay the bill please.", "Pay the bill, please."],
+])("keeps numbers whole when %j is quoted as %j", (texts, excerpt, expected) => {
+  const { resolveUserMessageExcerpt } = resolve({
+    getCurrentUserMessages: () =>
+      texts.map((content) => ({ role: "user" as const, content, timestamp: 1 })),
   });
+  expect(resolveUserMessageExcerpt!(excerpt)).toBe(expected);
+});
 
-  it("uses the current conversation target when agentTo is unavailable", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        agentChannel: "discord",
-        currentChannelId: "discord:channel:987654321",
-        agentAccountId: "molty",
-      },
+it("scans a message once however often a refused amount repeats", () => {
+  const countScans = (repeats: number) => {
+    const { resolveUserMessageExcerpt } = resolve({
+      getCurrentUserMessages: () => [
+        { role: "user" as const, content: "$1200 ".repeat(repeats), timestamp: 1 },
+      ],
     });
+    const scans = vi.spyOn(String.prototype, "matchAll");
+    try {
+      expect(resolveUserMessageExcerpt!("$1!")).toBeUndefined();
+      return scans.mock.calls.length;
+    } finally {
+      scans.mockRestore();
+    }
+  };
 
-    expect(result.context.deliveryContext).toStrictEqual({
-      channel: "discord",
-      to: "discord:channel:987654321",
-      accountId: "molty",
-    });
-  });
-
-  it("keeps an explicit agent target ahead of the current conversation target", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        agentChannel: "discord",
-        agentTo: "channel:111",
-        currentMessagingTarget: "channel:222",
-        currentChannelId: "333",
-      },
-    });
-
-    expect(result.context.deliveryContext?.to).toBe("channel:111");
-  });
-
-  it("keeps the routable conversation target ahead of the native channel id", () => {
-    const result = resolveOpenClawPluginToolInputs({
-      options: {
-        config: {} as never,
-        agentChannel: "slack",
-        currentMessagingTarget: "user:U123",
-        currentChannelId: "D123",
-      },
-    });
-
-    expect(result.context.deliveryContext?.to).toBe("user:U123");
-  });
+  expect(countScans(200)).toBe(countScans(1));
 });

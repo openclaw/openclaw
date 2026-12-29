@@ -1,0 +1,15 @@
+import { configFailureHeading } from "../config/io.invalid-config.js";
+import { normalizeConfigIssues } from "../config/issue-format.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
+import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
+import { shortenHomePath } from "../utils.js";
+import { formatInvalidConfigRepairHint } from "./config-recovery-hints.js";
+import { formatCliJsonFailure } from "./failure-output.js";
+
+export function writeInvalidConfigCliJson(runtime: RuntimeEnv, snapshot: ConfigFileSnapshot): void {
+  writeRuntimeJson(runtime, {
+    ...formatCliJsonFailure(`${configFailureHeading(snapshot)}: ${shortenHomePath(snapshot.path)}`),
+    repairHint: formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),
+    issues: normalizeConfigIssues(snapshot.issues),
+  });
+}

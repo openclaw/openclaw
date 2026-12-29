@@ -2,11 +2,21 @@
   "id": "amazon-bedrock-mantle",
   "categories": ["models"],
   "name": "Amazon Bedrock Mantle",
-  "description": "OpenClaw Amazon Bedrock Mantle provider plugin for OpenAI-compatible model routing.",
+  "description": "OpenClaw Amazon Bedrock Mantle provider plugin for OpenAI Responses, Chat Completions, and Anthropic Messages routing.",
+  "homepage": "https://aws.amazon.com/bedrock/",
+  "termsOfServiceUrl": "https://aws.amazon.com/service-terms/",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
+  "configGroups": [
+    {
+      "id": "model-discovery",
+      "title": "Model discovery",
+      "order": 10,
+      "properties": ["discovery"]
+    }
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -34,6 +44,9 @@
     }
   },
   "providers": ["amazon-bedrock-mantle"],
+  "providerNames": {
+    "amazon-bedrock-mantle": "Amazon Bedrock Mantle"
+  },
   "modelCatalog": {
     "discovery": {
       "amazon-bedrock-mantle": "refreshable"

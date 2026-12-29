@@ -1,6 +1,18 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SqliteSchemaIssue } from "../infra/sqlite-schema-contract.js";
+import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
 import type { AgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
+import type { OpenClawSchemaVersions } from "./openclaw-schema-versions.js";
+import type { OpenClawStateSchemaReadAdmission } from "./openclaw-state-db-contract.js";
 import type { OpenClawExternalStateOwnership } from "./openclaw-state-ownership.js";
+
+export type AgentDatabasePreflightStats = {
+  schemaProcessCount: number;
+  schemaInspectionCount: number;
+  schemaSnapshotCount: number;
+  statePreflightMs?: number;
+  agentPreflightMs?: number;
+};
 
 export type IncompatibleOpenClawDatabase = {
   kind: "agent" | "state";
@@ -9,12 +21,14 @@ export type IncompatibleOpenClawDatabase = {
   foundVersion: number;
   supportedVersion: number;
   writerAppVersion?: string;
+  readerFloor?: number;
 };
 
 export type IndeterminateOpenClawDatabase = {
   kind: "agent" | "state";
   path: string;
   reason: string;
+  agentId?: string;
 };
 
 export type DeferredStateSchemaPublication = {
@@ -32,6 +46,7 @@ export type OpenClawDatabaseSchemaPreflight = {
   indeterminate: IndeterminateOpenClawDatabase[];
   agentRefusals?: AgentDatabaseAdmissionRefusal[];
   pendingMigrations?: Omit<IncompatibleOpenClawDatabase, "writerAppVersion">[];
+  readReadyAgentPaths?: string[];
   deferredSchemaPublications?: DeferredStateSchemaPublication[];
 };
 
@@ -62,3 +77,55 @@ export type OpenClawDatabaseSchemaPreflightOperation =
   | "doctor"
   | "gateway-restart"
   | "gateway-startup";
+
+export type StartupStateSchemaReader = () =>
+  | ReturnType<
+      typeof import("./openclaw-agent-schema-inspection-worker.js").createAgentSchemaInspectionWorker
+    >
+  | undefined;
+
+export type OpenClawDatabasePreflightOptions = {
+  takeStateSchemaReader?: StartupStateSchemaReader;
+  env: NodeJS.ProcessEnv;
+  onAgentDatabaseChecked?: (candidates: number) => Promise<void>;
+  onAgentDatabaseDiscovery?: (prepared: PreparedAgentDatabaseMigrationDiscovery) => void;
+  onAgentInspection?: (stats: AgentDatabasePreflightStats) => void;
+  onRegisteredAgentDatabases?: (targets: readonly { agentId: string; path: string }[]) => void;
+  scope?: "state";
+  inspectStateInPlace?: true;
+  preferStateWalRead?: boolean;
+  signal?: AbortSignal;
+  preserveSourceArtifacts?: boolean;
+  skipCorruptAgentStores?: boolean;
+  supportedVersions?: OpenClawSchemaVersions;
+  verifyCurrentSchemaShape?: boolean;
+  requireStartupMigrationReadiness?: boolean;
+  reuseStartupSchemaPreparation?: boolean;
+  configuredAgentDatabaseTargets?:
+    | readonly { agentId: string; path: string }[]
+    | ((
+        registeredDatabases: readonly { agentId: string; path: string }[],
+      ) => readonly { agentId: string; path: string }[]);
+  configuredAgentDatabaseCandidatePaths?: readonly string[];
+  nativeAgentDatabaseOwners?: ReadonlyMap<string, string | undefined>;
+  inspectHeldAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
+  agentAdmissionConfig?: OpenClawConfig;
+  openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;
+};
+
+export type OpenClawDatabaseReadinessOptions = {
+  takeStateSchemaReader?: StartupStateSchemaReader;
+  env: NodeJS.ProcessEnv;
+  onAgentInspection?: (stats: AgentDatabasePreflightStats) => void;
+  onRegisteredAgentDatabases?: OpenClawDatabasePreflightOptions["onRegisteredAgentDatabases"];
+} & (
+  | {
+      operation: "doctor";
+      configuredAgentDatabaseTargets: readonly { agentId: string; path: string }[];
+      config?: OpenClawConfig;
+      onDeferredSchemaPublication?: (publication: DeferredStateSchemaPublication) => void;
+      onVerified?: (schemas: OpenClawDatabaseSchemaPreflight) => void;
+    }
+  | { operation: "gateway-restart"; config?: OpenClawConfig }
+  | { operation: "gateway-startup"; config: OpenClawConfig }
+);

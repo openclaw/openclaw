@@ -1,4 +1,3 @@
-/** Doctor repair for Telegram General-topic conversation identities written before #113063. */
 import {
   readExactSessionEntryRow,
   writeSessionEntry,
@@ -10,71 +9,50 @@ import {
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { resolveAllAgentSessionStoreTargetsSync } from "../config/sessions/targets.js";
+import { canonicalTelegramGeneralTopicAddress } from "../config/sessions/telegram-general-topic-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { projectExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import { buildConversationRef } from "../routing/conversation-ref.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+import type { Conversations } from "../state/openclaw-agent-db.generated.js";
 import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { runDoctorAgentDatabaseOperation } from "./doctor-agent-database-operation.js";
+import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 
 const GENERAL_TOPIC_ID = "1";
-const LEGACY_GENERAL_TARGET = /^telegram:(-?\d+):topic:1$/u;
 
-type ConversationRow = {
-  account_id: string;
-  channel: string;
-  conversation_id: string;
-  created_at: number;
-  delivery_target: string;
-  kind: string;
-  label: string | null;
-  metadata_json: string | null;
-  native_channel_id: string | null;
-  native_direct_user_id: string | null;
-  parent_conversation_id: string | null;
-  peer_id: string;
-  thread_id: string | null;
-  updated_at: number;
-};
-
-type TelegramGeneralTopicConversationRepair = {
-  agentId: string;
-  canonicalConversationId: string;
-  legacyConversationId: string;
-  storePath: string;
-};
-
-function canonicalIdentity(row: ConversationRow) {
-  const targetMatch = LEGACY_GENERAL_TARGET.exec(row.delivery_target);
-  if (
-    row.channel !== "telegram" ||
-    row.kind !== "group" ||
-    row.thread_id !== GENERAL_TOPIC_ID ||
-    row.parent_conversation_id !== null ||
-    !targetMatch ||
-    row.peer_id !== `${targetMatch[1]}:topic:${GENERAL_TOPIC_ID}`
-  ) {
+function canonicalIdentity(row: Conversations) {
+  const address = canonicalTelegramGeneralTopicAddress({
+    channel: row.channel,
+    kind: row.kind,
+    threadId: row.thread_id,
+    parentConversationRef: row.parent_conversation_id,
+    peerId: row.peer_id,
+    deliveryTarget: row.delivery_target,
+  });
+  if (!address) {
     return null;
   }
-  const peerId = targetMatch[1]!;
   return {
+    ...address,
     conversationId: buildConversationRef({
       channel: row.channel,
       accountId: row.account_id,
       kind: "group",
-      peerId,
+      peerId: address.peerId,
       threadId: GENERAL_TOPIC_ID,
     }),
-    deliveryTarget: `telegram:${peerId}`,
-    peerId,
   };
 }
 
-function listLegacyRows(database: import("node:sqlite").DatabaseSync): ConversationRow[] {
+function listLegacyRows(database: EngineConnection): Conversations[] {
   const db = getSessionKysely(database);
   return executeSqliteQuerySync(
     database,
@@ -85,11 +63,18 @@ function listLegacyRows(database: import("node:sqlite").DatabaseSync): Conversat
       .where("kind", "=", "group")
       .where("thread_id", "=", GENERAL_TOPIC_ID)
       .where("parent_conversation_id", "is", null),
-  ).rows.filter((row) => canonicalIdentity(row) !== null);
+  ).rows.filter((row) => {
+    const canonical = canonicalIdentity(row);
+    return canonical && canonical.conversationId !== row.conversation_id;
+  });
 }
 
 function resolveRepairScopes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  return resolveAllAgentSessionStoreTargetsSync(cfg, { env }).map((target) => {
+  return projectExistingAgentDatabaseTargets(
+    resolveAllAgentSessionStoreTargetsSync(cfg, { env }),
+    env,
+    cfg,
+  ).map((target) => {
     const scope = resolveSqliteReadScope({
       agentId: target.agentId,
       env,
@@ -99,38 +84,42 @@ function resolveRepairScopes(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   });
 }
 
-/** Finds stale General-topic rows without creating or migrating agent databases. */
-export function detectTelegramGeneralTopicConversationRepairs(params: {
+export function listTelegramGeneralTopicConversationDatabasePaths(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return resolveRepairScopes(cfg, env).map(
+    ({ scope, storePath }) => toDatabaseOptions(scope).path ?? storePath,
+  );
+}
+
+export async function detectTelegramGeneralTopicConversationRepairs(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-}): TelegramGeneralTopicConversationRepair[] {
+}) {
   const env = params.env ?? process.env;
-  return resolveRepairScopes(params.cfg, env).flatMap(({ scope, storePath }) => {
+  const signal = resolveSqliteInspectionSignal();
+  const repairs: { agentId: string }[] = [];
+  for (const { scope, storePath } of resolveRepairScopes(params.cfg, env)) {
+    signal?.throwIfAborted();
     const databaseOptions = toDatabaseOptions(scope);
-    const inspected = runDoctorAgentDatabaseOperation({
+    const inspected = await runDoctorAgentDatabaseOperationAsync({
       agentId: scope.agentId,
       path: databaseOptions.path ?? storePath,
-      run: () =>
-        withOpenClawAgentDatabaseReadOnly(
-          (database) =>
-            listLegacyRows(database.db).flatMap((row) => {
-              const canonical = canonicalIdentity(row);
-              return canonical && canonical.conversationId !== row.conversation_id
-                ? [
-                    {
-                      agentId: scope.agentId,
-                      canonicalConversationId: canonical.conversationId,
-                      legacyConversationId: row.conversation_id,
-                      storePath,
-                    },
-                  ]
-                : [];
-            }),
+      run: async () => {
+        await prepareArtifactPreservingSqliteRead(databaseOptions.path ?? storePath, signal);
+        return withOpenClawAgentDatabaseReadOnly(
+          (database) => listLegacyRows(database.db).map(() => ({ agentId: scope.agentId })),
           databaseOptions,
-        ),
+        );
+      },
     });
-    return inspected.ok && inspected.value.found ? inspected.value.value : [];
-  });
+    signal?.throwIfAborted();
+    if (inspected.ok && inspected.value.found) {
+      repairs.push(...inspected.value.value);
+    }
+  }
+  return repairs;
 }
 
 const roleRank = { related: 0, participant: 1, primary: 2 } as const;
@@ -196,36 +185,29 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
       existing.thread_id !== GENERAL_TOPIC_ID ||
       existing.parent_conversation_id !== null)
   ) {
-    throw new Error(`canonical Telegram conversation id collision: ${canonical.conversationId}`);
+    throw new Error(`normalized Telegram conversation ID collision: ${canonical.conversationId}`);
   }
 
-  const merged = existing ?? legacy;
+  const merged = {
+    created_at: Math.min(existing?.created_at ?? legacy.created_at, legacy.created_at),
+    updated_at: Math.max(existing?.updated_at ?? legacy.updated_at, legacy.updated_at),
+    native_channel_id: existing?.native_channel_id ?? legacy.native_channel_id,
+    native_direct_user_id: existing?.native_direct_user_id ?? legacy.native_direct_user_id,
+    label: existing?.label ?? legacy.label,
+    metadata_json: existing?.metadata_json ?? legacy.metadata_json,
+  };
   executeSqliteQuerySync(
     database.db,
     db
       .insertInto("conversations")
       .values({
+        ...(existing ?? legacy),
         ...merged,
         conversation_id: canonical.conversationId,
         peer_id: canonical.peerId,
         delivery_target: canonical.deliveryTarget,
-        created_at: Math.min(existing?.created_at ?? legacy.created_at, legacy.created_at),
-        updated_at: Math.max(existing?.updated_at ?? legacy.updated_at, legacy.updated_at),
-        native_channel_id: existing?.native_channel_id ?? legacy.native_channel_id,
-        native_direct_user_id: existing?.native_direct_user_id ?? legacy.native_direct_user_id,
-        label: existing?.label ?? legacy.label,
-        metadata_json: existing?.metadata_json ?? legacy.metadata_json,
       })
-      .onConflict((conflict) =>
-        conflict.column("conversation_id").doUpdateSet({
-          created_at: Math.min(existing?.created_at ?? legacy.created_at, legacy.created_at),
-          updated_at: Math.max(existing?.updated_at ?? legacy.updated_at, legacy.updated_at),
-          native_channel_id: existing?.native_channel_id ?? legacy.native_channel_id,
-          native_direct_user_id: existing?.native_direct_user_id ?? legacy.native_direct_user_id,
-          label: existing?.label ?? legacy.label,
-          metadata_json: existing?.metadata_json ?? legacy.metadata_json,
-        }),
-      ),
+      .onConflict((conflict) => conflict.column("conversation_id").doUpdateSet(merged)),
   );
 
   const boundWindows = executeSqliteQuerySync(
@@ -243,7 +225,7 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
     }
     const normalized = canonicalizeLegacySessionEntry(
       current.entry,
-      legacy.delivery_target,
+      `telegram:${legacy.peer_id}`,
       canonical.deliveryTarget,
     );
     if (normalized) {
@@ -285,27 +267,22 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
       db.insertInto("session_conversations").values([...mergedBindings.values()]),
     );
   }
-  executeSqliteQuerySync(
-    database.db,
+  for (const query of [
     db
       .updateTable("session_windows")
       .set({ primary_conversation_id: canonical.conversationId })
       .where("primary_conversation_id", "=", legacy.conversation_id),
-  );
-  executeSqliteQuerySync(
-    database.db,
     db
       .updateTable("conversation_deliveries")
       .set({ conversation_id: canonical.conversationId })
       .where("conversation_id", "=", legacy.conversation_id),
-  );
-  executeSqliteQuerySync(
-    database.db,
     db
       .updateTable("conversations")
       .set({ parent_conversation_id: canonical.conversationId })
       .where("parent_conversation_id", "=", legacy.conversation_id),
-  );
+  ]) {
+    executeSqliteQuerySync(database.db, query);
+  }
   executeSqliteQuerySync(
     database.db,
     db.deleteFrom("conversations").where("conversation_id", "=", legacy.conversation_id),
@@ -313,7 +290,6 @@ function repairLegacyRow(database: OpenClawAgentDatabase, legacyConversationId: 
   return true;
 }
 
-/** Canonicalizes stale rows and merges every durable reference in one transaction per agent DB. */
 export async function repairTelegramGeneralTopicConversations(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -326,8 +302,6 @@ export async function repairTelegramGeneralTopicConversations(params: {
       async () => {
         repaired += runOpenClawAgentWriteTransaction(
           (database) => {
-            // Detection is advisory. Re-read every candidate after BEGIN so a live
-            // session write cannot turn the doctor repair into a stale merge.
             let databaseRepairs = 0;
             for (const row of listLegacyRows(database.db)) {
               if (repairLegacyRow(database, row.conversation_id)) {

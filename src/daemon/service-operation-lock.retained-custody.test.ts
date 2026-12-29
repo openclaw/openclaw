@@ -9,6 +9,7 @@ import { captureManagedUpdateLeaseDatabaseIdentity } from "../infra/update-manag
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import {
   heldServiceLockCoordinate,
+  readManagedHandoffRowsJson,
   seedRetainedBorrower,
   type RetainedBorrowerSource,
 } from "../infra/update-retained-custody.test-support.js";
@@ -100,18 +101,7 @@ function seedRetained(
   return result.lease;
 }
 
-function rowBytes() {
-  const db = new DatabaseSync(path.join(fixture.root, "managed-update-handoffs.sqlite"), {
-    readOnly: true,
-  });
-  try {
-    return JSON.stringify(
-      db.prepare("SELECT * FROM managed_update_handoffs ORDER BY install_root").all(),
-    );
-  } finally {
-    db.close();
-  }
-}
+const rowBytes = () => readManagedHandoffRowsJson(fixture.root);
 function sidecar(file = source.serviceKey) {
   const lockPath = file + ".lock";
   const stat = fs.lstatSync(lockPath);
@@ -291,7 +281,6 @@ it.each(["reserved", "admitted"] as const)(
       await entered.promise;
       fixture.dead = true;
       const mutate = vi.fn(async () => undefined);
-      // Called outside the original AsyncLocalStorage context, not reentrantly.
       await expect(withGatewayServiceOperationLock(env, mutate)).rejects.toThrow("native custody");
       expect(mutate).not.toHaveBeenCalled();
       expect(sidecar()).toEqual(before);
@@ -336,7 +325,6 @@ it("joins previously admitted work before reporting unresolved release", async (
   );
   try {
     await entered.promise;
-    // Let the outer callback return while the admitted nested work is blocked.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -393,7 +381,10 @@ it.each(["missing", "unknown-phase", "unknown-version", "relative-source"] as co
       rows = rowBytes();
     fixture.dead = true;
     const mutate = vi.fn(async () => undefined);
-    expect(store.read(installRoot)).toEqual({ kind: "unreadable" });
+    expect(store.read(installRoot)).toEqual({
+      kind: "unreadable",
+      error: expect.objectContaining({ message: expect.stringContaining("incompatible") }),
+    });
     await expect(withGatewayServiceOperationLock(env, mutate)).rejects.toThrow(/incompatible/);
     expect(mutate).not.toHaveBeenCalled();
     expect(store.release(lease)).toBe(false);
@@ -416,12 +407,6 @@ function seedDatabase(sql: string) {
 
 const unix = process.platform === "win32" ? it.skip : it;
 
-// An interrupted first write leaves the store readable, because `open` creates it
-// under the caller's umask before the store chmods it. Refusing that forever locked
-// every install root out of config and service mutation on the host.
-// chmod cannot revoke a descriptor another user may already hold, so these bytes
-// are never adopted. Refusing them outright used to brick config and service
-// mutation for the whole host, so retain them for diagnosis and start clean.
 unix("recovers writable-mode storage by retaining it instead of adopting it", async () => {
   const file = seedDatabase("CREATE TABLE fixture_marker (id INTEGER PRIMARY KEY) STRICT");
   const config = source.configPaths[0]!;

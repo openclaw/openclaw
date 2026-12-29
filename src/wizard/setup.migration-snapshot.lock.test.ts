@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { withSetupMigrationTargetLock } from "./setup.migration-snapshot.js";
+import {
+  SetupTargetLockedError,
+  withSetupMigrationTargetLock,
+} from "./setup.migration-snapshot.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -10,13 +13,9 @@ describe("setup migration target lock", () => {
   it("rejects a concurrent profile operation with the active holder", async () => {
     await withEnvAsync({ OPENCLAW_PROFILE: "lock-test" }, async () => {
       const stateDir = tempDirs.make("openclaw-setup-target-lock-");
-      const firstAcquired = createDeferred();
-      const releaseFirst = createDeferred();
-      const first = withSetupMigrationTargetLock(stateDir, async () => {
-        firstAcquired.resolve();
-        await releaseFirst.promise;
-      });
-      await firstAcquired.promise;
+      const firstAcquiredGate = createEnteredGate();
+      const first = withSetupMigrationTargetLock(stateDir, firstAcquiredGate.wait);
+      await firstAcquiredGate.entered;
 
       let secondRan = false;
       const second = withSetupMigrationTargetLock(stateDir, async () => {
@@ -34,7 +33,7 @@ describe("setup migration target lock", () => {
       ]);
       clearTimeout(waitTimer);
 
-      releaseFirst.resolve();
+      firstAcquiredGate.release();
       await first;
       if (outcome.kind === "waiting") {
         await second;
@@ -44,11 +43,7 @@ describe("setup migration target lock", () => {
       if (outcome.kind !== "rejected") {
         return;
       }
-      expect(outcome.error).toMatchObject({
-        name: "SetupTargetLockedError",
-        code: "setup_target_locked",
-        holderPid: process.pid,
-      });
+      expect(outcome.error).toBeInstanceOf(SetupTargetLockedError);
       expect((outcome.error as Error).message).toBe(
         `Another onboarding/config operation is running for profile lock-test (pid ${process.pid}). Finish or abort it, then re-run.`,
       );

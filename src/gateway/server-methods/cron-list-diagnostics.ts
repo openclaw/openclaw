@@ -5,11 +5,11 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
+import { SLOW_GATEWAY_REQUEST_MS } from "../slow-request-diagnostics.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 type Phase = "setup" | "listing" | "projection" | "previews" | "response" | "handlerExit";
 type RequestMode = { compact: boolean; previewsRequested: boolean; scopeApplied: boolean };
-export type CronListDiagnostics = NonNullable<ReturnType<typeof startCronListDiagnostics>>;
 
 export function startCronListDiagnostics(
   log: Pick<GatewayRequestContext["logGateway"], "warn">,
@@ -20,7 +20,6 @@ export function startCronListDiagnostics(
   }
   let checkpoint = performance.now();
   const startedAt = checkpoint;
-  // Share each raw checkpoint with the tracker before its display-only rounding.
   const timing = createStageTimingTracker(() => checkpoint);
   const trace = getActiveDiagnosticTraceContext();
   let phase: Phase = "setup";
@@ -82,7 +81,7 @@ export function startCronListDiagnostics(
       mark("handlerExit");
       finished = true;
       const elapsedMs = checkpoint - startedAt;
-      if (elapsedMs < 1_000 || !areDiagnosticsEnabledForProcess()) {
+      if (elapsedMs < SLOW_GATEWAY_REQUEST_MS || !areDiagnosticsEnabledForProcess()) {
         return;
       }
       try {
@@ -105,9 +104,7 @@ export function startCronListDiagnostics(
             responseOutcome,
           }),
         );
-      } catch {
-        // Diagnostic failures cannot replace the handler's response or original error.
-      }
+      } catch {}
     },
   };
 }

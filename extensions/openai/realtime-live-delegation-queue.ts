@@ -2,7 +2,6 @@ const INPUT_WAIT_MS = 15_000;
 const MAX_PENDING_DELEGATIONS = 32;
 const MAX_SESSION_DELEGATIONS = 4_096;
 
-/** Claims public delegation notices until their transcript is available or the call retires. */
 export class OpenAILiveDelegationQueue {
   private readonly claimed = new Set<string>();
   private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
@@ -18,9 +17,9 @@ export class OpenAILiveDelegationQueue {
     },
   ) {}
 
-  enqueue(id: string): void {
+  claim(id: string): boolean {
     if (this.stopped || !this.options.isActive() || this.claimed.has(id)) {
-      return;
+      return false;
     }
     if (
       id.length > 512 ||
@@ -29,10 +28,16 @@ export class OpenAILiveDelegationQueue {
     ) {
       this.stop();
       this.options.onError(new Error("GPT-Live delegation notice limit exceeded"));
+      return false;
+    }
+    this.claimed.add(id);
+    return true;
+  }
+
+  enqueue(id: string): void {
+    if (!this.claim(id)) {
       return;
     }
-    // Claim before any callback can deliver the same notice reentrantly.
-    this.claimed.add(id);
     const timeout = setTimeout(() => {
       this.pending.delete(id);
       if (this.stopped || !this.options.isActive()) {
@@ -44,8 +49,7 @@ export class OpenAILiveDelegationQueue {
         this.stop();
         this.options.onError(new Error("GPT-Live could not request missing delegation input"));
       }
-    }, INPUT_WAIT_MS);
-    timeout.unref?.();
+    }, INPUT_WAIT_MS).unref();
     this.pending.set(id, timeout);
     this.resume();
   }
@@ -61,7 +65,6 @@ export class OpenAILiveDelegationQueue {
       }
       this.pending.delete(id);
       clearTimeout(timeout);
-      // Dispatch owns consumption; a later notice must reread the remaining context.
       this.options.dispatch(id, input);
     }
   }

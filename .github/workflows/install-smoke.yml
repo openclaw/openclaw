@@ -10,6 +10,11 @@ on:
         required: false
         default: false
         type: boolean
+      published_prebuilt_only:
+        description: Only test the published npm install and forward upgrade on native Linux x64 and arm64
+        required: false
+        default: false
+        type: boolean
       update_baseline_version:
         description: Baseline openclaw version or dist-tag for installer update smoke
         required: false
@@ -27,6 +32,7 @@ concurrency:
 
 jobs:
   install_smoke:
+    if: github.repository == 'openclaw/openclaw' && !inputs.published_prebuilt_only
     permissions:
       actions: read
       contents: read
@@ -37,3 +43,46 @@ jobs:
       ref: ${{ github.sha }}
       run_bun_global_install_smoke: ${{ github.event_name == 'schedule' || inputs.run_bun_global_install_smoke }}
       update_baseline_version: ${{ inputs.update_baseline_version || 'latest' }}
+
+  published_prebuilt:
+    if: github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && inputs.published_prebuilt_only
+    name: Published npm install and upgrade (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Build the native prebuilt install fixture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          docker build -f scripts/docker/install-sh-prebuilt/Dockerfile -t openclaw-install-prebuilt:local scripts/docker
+          test "$(docker image inspect --format '{{.Architecture}}' openclaw-install-prebuilt:local)" = "$EXPECTED_ARCH"
+      - name: Install and upgrade published packages without a build toolchain
+        env:
+          OPENCLAW_INSTALL_URL: file:///tmp/openclaw-install.sh
+          OPENCLAW_INSTALL_SMOKE_GROUP: update
+          OPENCLAW_INSTALL_SMOKE_IMAGE: openclaw-install-prebuilt:local
+          OPENCLAW_INSTALL_SMOKE_SKIP_IMAGE_BUILD: "1"
+          OPENCLAW_INSTALL_SMOKE_SKIP_FRESHNESS: "1"
+          OPENCLAW_INSTALL_SMOKE_SKIP_NPM_GLOBAL: "1"
+          OPENCLAW_INSTALL_SMOKE_SKIP_PREVIOUS: "1"
+          OPENCLAW_INSTALL_SMOKE_UPDATE_BASELINE: 2026.12.21
+          OPENCLAW_INSTALL_SMOKE_UPDATE_PACKAGE_SPEC: openclaw@2026.12.22
+          OPENCLAW_INSTALL_SMOKE_UPDATE_EXPECT_VERSION: 2026.12.22
+        run: bash scripts/test-install-sh-docker.sh

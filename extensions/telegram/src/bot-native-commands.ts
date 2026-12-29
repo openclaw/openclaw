@@ -1,36 +1,27 @@
-// Telegram plugin module implements native command registration behavior.
-import type { Bot, Context } from "grammy";
+import type { Context } from "grammy";
 import {
   findCommandByNativeName,
   listNativeCommandSpecs,
   listNativeCommandSpecsForConfig,
 } from "openclaw/plugin-sdk/command-auth-native";
-import type {
-  ChannelGroupPolicy,
-  OpenClawConfig,
-  TelegramAccountConfig,
-} from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createPluginCommandRuntime } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
-import { danger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { danger } from "openclaw/plugin-sdk/runtime-env";
+import { prepareSkillCommandsForAgents } from "openclaw/plugin-sdk/skill-commands-runtime";
 import type {
   TelegramNativeCommandCallbackDispatcher,
-  TelegramPendingInboundTarget,
-  TelegramResolvedGroupConfig,
+  TelegramPluginCommandContinuation,
 } from "./bot-handlers.types.js";
-import {
-  defaultTelegramNativeCommandDeps,
-  type TelegramNativeCommandDeps,
-} from "./bot-native-command-deps.runtime.js";
+import type { TelegramBuiltinCommandResult } from "./bot-native-command-builtins.js";
+import type { TelegramCommandExecutorParams } from "./bot-native-command-dispatch.js";
 import {
   buildCappedTelegramMenuCommands,
   buildPluginTelegramMenuCommands,
-  syncTelegramMenuCommands as syncTelegramMenuCommandsRuntime,
-  type TelegramMenuCommand,
+  syncTelegramMenuCommands,
 } from "./bot-native-command-menu.js";
 import type { TelegramUpdateKeyContext } from "./bot-updates.js";
-import type { TelegramBotOptions } from "./bot.types.js";
 import {
   normalizeTelegramCommandName,
   resolveTelegramCustomCommands,
@@ -44,55 +35,35 @@ const loadTelegramPluginCommandExecutor = createLazyRuntimeModule(
   () => import("./bot-native-command-plugins.js"),
 );
 
+const TELEGRAM_MENU_COMMANDS = ["new", "stop", "status", "model", "skill", "commands", "help"];
+
 type TelegramNativeCommandContext = Context & { match?: string };
 
-type RegisterTelegramNativeCommandsParams = {
-  cancelPendingInbound: (target: TelegramPendingInboundTarget) => void;
-  bot: Bot;
+type RegisterTelegramNativeCommandsParams = Omit<
+  TelegramCommandExecutorParams,
+  "botUser" | "msg" | "rawText"
+> & {
   cfg: OpenClawConfig;
-  runtime: RuntimeEnv;
-  accountId: string;
   telegramCfg: TelegramAccountConfig;
-  mediaMaxBytes?: number;
   nativeEnabled: boolean;
   nativeSkillsEnabled: boolean;
-  resolveGroupPolicy: (chatId: string | number, cfg: OpenClawConfig) => ChannelGroupPolicy;
-  resolveTelegramGroupConfig: (
-    chatId: string | number,
-    messageThreadId: number | undefined,
-    cfg: OpenClawConfig,
-  ) => TelegramResolvedGroupConfig;
   shouldSkipUpdate: (ctx: TelegramUpdateKeyContext) => boolean;
-  telegramDeps?: TelegramNativeCommandDeps;
-  opts: Pick<
-    TelegramBotOptions,
-    | "token"
-    | "ownerAgentId"
-    | "botInfo"
-    | "allowFrom"
-    | "groupAllowFrom"
-    | "replyToMode"
-    | "accountAbortSignal"
-    | "dispatchReplyFromConfig"
-  >;
+  continuePluginCommandTurn: TelegramPluginCommandContinuation;
 };
 
-export const registerTelegramNativeCommands = ({
-  cancelPendingInbound,
-  bot,
+export const registerTelegramNativeCommands = async ({
   cfg,
-  runtime,
-  accountId,
   telegramCfg,
-  mediaMaxBytes,
   nativeEnabled,
   nativeSkillsEnabled,
-  resolveGroupPolicy,
-  resolveTelegramGroupConfig,
   shouldSkipUpdate,
-  telegramDeps = defaultTelegramNativeCommandDeps,
-  opts,
-}: RegisterTelegramNativeCommandsParams): TelegramNativeCommandCallbackDispatcher | undefined => {
+  continuePluginCommandTurn,
+  ...executorParams
+}: RegisterTelegramNativeCommandsParams): Promise<{
+  nativeCommandNames: ReadonlyMap<string, string>;
+  nativeCommandCallbackDispatcher?: TelegramNativeCommandCallbackDispatcher;
+}> => {
+  const { bot, runtime, accountId, opts } = executorParams;
   const boundRoute =
     nativeEnabled && nativeSkillsEnabled
       ? resolveAgentRoute({ cfg, channel: "telegram", accountId })
@@ -104,13 +75,10 @@ export const registerTelegramNativeCommands = ({
   }
   const skillCommands =
     nativeEnabled && nativeSkillsEnabled && boundRoute
-      ? telegramDeps.listSkillCommandsForAgents({ cfg, agentIds: [boundRoute.agentId] })
+      ? await prepareSkillCommandsForAgents({ cfg, agentIds: [boundRoute.agentId] })
       : [];
   const pluginCommandRuntime = createPluginCommandRuntime();
   const pluginCommandSpecs = pluginCommandRuntime.listNativeCandidates("telegram");
-  // Telegram is the channel here: resolve native names from the loaded registry
-  // only. The bundled fallback would jiti-load this whole plugin from source in
-  // dev/test checkouts (minutes of transpile) to call a hook Telegram never defines.
   const nativeCommands = nativeEnabled
     ? listNativeCommandSpecsForConfig(cfg, {
         skillCommands,
@@ -123,9 +91,6 @@ export const registerTelegramNativeCommands = ({
       (command) => normalizeTelegramCommandName(command.name),
     ),
   );
-  for (const command of skillCommands) {
-    reservedCommands.add(normalizeTelegramCommandName(command.name));
-  }
   const customResolution = resolveTelegramCustomCommands({
     commands: telegramCfg.customCommands,
     reservedCommands,
@@ -133,7 +98,9 @@ export const registerTelegramNativeCommands = ({
   for (const issue of customResolution.issues) {
     runtime.error?.(danger(issue.message));
   }
-  const customCommands = customResolution.commands;
+  for (const command of skillCommands) {
+    reservedCommands.add(normalizeTelegramCommandName(command.name));
+  }
   const pluginCatalog = buildPluginTelegramMenuCommands({
     specs: pluginCommandSpecs,
     existingCommands: new Set(reservedCommands),
@@ -141,63 +108,36 @@ export const registerTelegramNativeCommands = ({
   for (const issue of pluginCatalog.issues) {
     runtime.error?.(danger(issue));
   }
-  const firstSkillCommandIndex = nativeEnabled
-    ? listNativeCommandSpecsForConfig(cfg, {
-        provider: "telegram",
-        includeBundledChannelFallback: false,
-      }).length
-    : 0;
-  const nativeMenuCommands = nativeCommands
-    .map((command, index): TelegramMenuCommand | null => {
-      const normalized = normalizeTelegramCommandName(command.name);
-      if (!TELEGRAM_COMMAND_NAME_PATTERN.test(normalized)) {
-        runtime.error?.(
-          danger(
-            `Native command "${command.name}" is invalid for Telegram (resolved to "${normalized}"). Skipping.`,
-          ),
-        );
-        return null;
-      }
-      return {
-        command: normalized,
-        description: command.description,
-        ...(command.isAlias ? { isAlias: true } : {}),
-        ...(index >= firstSkillCommandIndex ? { isSkill: true } : {}),
-        ...(command.descriptionLocalizations
-          ? { descriptionLocalizations: command.descriptionLocalizations }
-          : {}),
-      };
-    })
-    .filter((command) => command !== null);
-  const customCommandNames = new Set(customCommands.map((command) => command.command));
-  const fullCommandCatalog = buildCappedTelegramMenuCommands({
-    allCommands: [
-      ...customCommands,
-      ...nativeMenuCommands.filter((command) => !command.isAlias),
-      ...(nativeEnabled
-        ? pluginCatalog.commands.filter((command) => !customCommandNames.has(command.command))
-        : []),
-      ...nativeMenuCommands.filter((command) => command.isAlias),
-    ],
-  });
-  if (fullCommandCatalog.skillCommandsOmitted) {
-    runtime.log?.(
-      "Telegram menu pressure omitted per-skill commands; removing per-skill commands and keeping /skill.",
-    );
-  }
-  const loginCommand = listNativeCommandSpecsForConfig(cfg, {
+  const builtinCommands = listNativeCommandSpecsForConfig(cfg, {
     provider: "telegram",
     includeBundledChannelFallback: false,
-  }).find(
+  });
+  for (const command of nativeCommands) {
+    const normalized = normalizeTelegramCommandName(command.name);
+    if (!TELEGRAM_COMMAND_NAME_PATTERN.test(normalized)) {
+      runtime.error?.(
+        danger(
+          `Native command "${command.name}" is invalid for Telegram (resolved to "${normalized}"). Skipping.`,
+        ),
+      );
+    }
+  }
+  const builtinMenuCommands = TELEGRAM_MENU_COMMANDS.flatMap((name) => {
+    const command = nativeCommands.find((candidate) => candidate.name === name);
+    return command ? [{ command: name, description: command.description }] : [];
+  });
+  const menuCatalog = buildCappedTelegramMenuCommands(
+    customResolution.commands,
+    builtinMenuCommands,
+  );
+  const loginCommand = builtinCommands.find(
     (command) =>
       findCommandByNativeName(command.name, "telegram", { includeBundledChannelFallback: false })
         ?.key === "login",
   );
-  const nativeCommandsToHandle = nativeEnabled
-    ? nativeCommands
-    : loginCommand
-      ? [loginCommand]
-      : [];
+  const nativeCommandNames = new Map<string, string>(
+    nativeCommands.map((command) => [normalizeTelegramCommandName(command.name), command.name]),
+  );
   const {
     commandsToRegister,
     totalCommands,
@@ -206,12 +146,12 @@ export const registerTelegramNativeCommands = ({
     maxTotalChars,
     descriptionTrimmed,
     textBudgetDropCount,
-  } = fullCommandCatalog;
+  } = menuCatalog;
   if (overflowCount > 0) {
     runtime.log?.(
       `Telegram limits bots to ${maxCommands} commands. ` +
         `${totalCommands} configured; registering first ${maxCommands}. ` +
-        `Use channels.telegram.commands.native: false to disable, or reduce plugin/skill/custom commands.`,
+        `Use channels.telegram.commands.native: false to disable, or reduce custom commands.`,
     );
   }
   if (descriptionTrimmed) {
@@ -224,10 +164,7 @@ export const registerTelegramNativeCommands = ({
       `Telegram menu text still exceeded the conservative ${maxTotalChars}-character payload budget after shortening descriptions; registering first ${commandsToRegister.length} commands.`,
     );
   }
-  const syncTelegramMenuCommands =
-    telegramDeps.syncTelegramMenuCommands ?? syncTelegramMenuCommandsRuntime;
-  // Telegram only limits menu entries; hidden commands remain callable.
-  syncTelegramMenuCommands({
+  void syncTelegramMenuCommands({
     bot,
     runtime,
     commandsToRegister,
@@ -236,84 +173,78 @@ export const registerTelegramNativeCommands = ({
     botToken: opts.token,
   });
 
-  const buildExecutorParams = (params: {
-    botUser: Context["me"];
-    msg: NonNullable<Context["message"]>;
-    rawText: string;
-  }) => ({
-    ...params,
-    bot,
-    runtime,
-    accountId,
-    mediaMaxBytes,
-    resolveGroupPolicy,
-    resolveTelegramGroupConfig,
-    telegramDeps,
-    opts,
-  });
-  let handleLoginCallback:
-    | ((
-        botUser: Context["me"],
-        msg: NonNullable<Context["message"]>,
-        rawText: string,
-      ) => Promise<boolean>)
-    | undefined;
-  for (const command of nativeCommandsToHandle) {
-    const normalizedCommandName = normalizeTelegramCommandName(command.name);
-    const handleNativeCommand = async (
-      botUser: Context["me"],
-      msg: NonNullable<Context["message"]>,
-      rawText: string,
-    ): Promise<boolean> => {
-      const { executeTelegramBuiltinCommand } = await loadTelegramBuiltinCommandExecutor();
-      return await executeTelegramBuiltinCommand({
-        ...buildExecutorParams({ botUser, msg, rawText }),
-        commandName: command.name,
-        cancelPendingInbound,
-      });
-    };
-    if (nativeEnabled) {
-      bot.command(normalizedCommandName, async (ctx) => {
-        if (shouldSkipUpdate(ctx) || !ctx.message) {
-          return;
-        }
-        await handleNativeCommand(
-          ctx.me,
-          ctx.message,
-          typeof ctx.match === "string" ? ctx.match.trim() : "",
-        );
-      });
-    }
-    if (
-      findCommandByNativeName(command.name, "telegram", { includeBundledChannelFallback: false })
-        ?.key === "login"
-    ) {
-      handleLoginCallback = handleNativeCommand;
-    }
+  const handleNativeCommand = async (
+    commandName: string,
+    botUser: Context["me"],
+    msg: NonNullable<Context["message"]>,
+    rawText: string,
+    shouldSkip?: () => boolean,
+  ): Promise<TelegramBuiltinCommandResult> => {
+    const { executeTelegramBuiltinCommand } = await loadTelegramBuiltinCommandExecutor();
+    return await executeTelegramBuiltinCommand({
+      ...executorParams,
+      botUser,
+      msg,
+      rawText,
+      commandName,
+      shouldSkip,
+    });
+  };
+  for (const command of nativeCommands) {
+    bot.command(normalizeTelegramCommandName(command.name), async (ctx, next) => {
+      // A forwarded command is someone else's text; the message path keeps it as ordinary content.
+      if (!ctx.message || ctx.message.forward_origin) {
+        await next();
+        return;
+      }
+      const result = await handleNativeCommand(
+        command.name,
+        ctx.me,
+        ctx.message,
+        typeof ctx.match === "string" ? ctx.match.trim() : "",
+        () => shouldSkipUpdate(ctx),
+      );
+      if (result === "fall-through") {
+        await next();
+      }
+    });
   }
 
   for (const pluginCommand of pluginCatalog.selectedCommands) {
-    bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext) => {
+    bot.command(pluginCommand.command, async (ctx: TelegramNativeCommandContext, next) => {
+      if (ctx.message?.forward_origin) {
+        await next();
+        return;
+      }
       if (shouldSkipUpdate(ctx) || !ctx.message) {
         return;
       }
       const { executeTelegramPluginCommand } = await loadTelegramPluginCommandExecutor();
+      const message = ctx.message;
       await executeTelegramPluginCommand({
-        ...buildExecutorParams({
-          botUser: ctx.me,
-          msg: ctx.message,
-          rawText: ctx.match?.trim() ?? "",
-        }),
+        ...executorParams,
+        botUser: ctx.me,
+        msg: message,
+        rawText: ctx.match?.trim() ?? "",
         commandName: pluginCommand.command,
         candidate: pluginCommand.spec,
+        continueAgentTurn: (turn) =>
+          continuePluginCommandTurn({
+            ...turn,
+            ctx: { message, update: ctx.update, me: ctx.me, getFile: ctx.getFile.bind(ctx) },
+          }),
       });
     });
   }
 
-  if (!handleLoginCallback) {
-    return undefined;
+  if (!loginCommand) {
+    return { nativeCommandNames };
   }
-  return async ({ botUser, callbackQuery, commandText }) => {
+  const nativeCommandCallbackDispatcher: TelegramNativeCommandCallbackDispatcher = async ({
+    botUser,
+    callbackQuery,
+    commandText,
+  }) => {
     const commandBody = commandText.slice(1).trim();
     const separatorIndex = commandBody.search(/\s/u);
     const commandName = (separatorIndex === -1 ? commandBody : commandBody.slice(0, separatorIndex))
@@ -326,14 +257,12 @@ export const registerTelegramNativeCommands = ({
       return { handled: false, clearButtons: false };
     }
     const callbackMessage = callbackQuery.message;
-    if (!callbackMessage || callbackMessage.date <= 0) {
-      return { handled: true, clearButtons: false };
-    }
-    if (callbackMessage.chat.type === "channel") {
+    if (!callbackMessage || callbackMessage.date <= 0 || callbackMessage.chat.type === "channel") {
       return { handled: true, clearButtons: false };
     }
     const rawText = separatorIndex === -1 ? "" : commandBody.slice(separatorIndex + 1).trim();
-    const clearButtons = await handleLoginCallback(
+    const result = await handleNativeCommand(
+      loginCommand.name,
       botUser,
       {
         ...callbackMessage,
@@ -343,6 +272,7 @@ export const registerTelegramNativeCommands = ({
       },
       rawText,
     );
-    return { handled: true, clearButtons };
+    return { handled: true, clearButtons: result === "handled-clear-buttons" };
   };
+  return { nativeCommandNames, nativeCommandCallbackDispatcher };
 };

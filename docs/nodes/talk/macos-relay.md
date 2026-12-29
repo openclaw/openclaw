@@ -10,18 +10,15 @@ sidebarTitle: "macOS and Gateway relay"
 
 ## Behavior (macOS)
 
-- Always-on overlay while Talk mode is enabled.
-- **Listening &rarr; Thinking &rarr; Speaking** phase transitions.
-- Phase notifications are best-effort: a failed update does not start the local Gateway or restart its tunnel. Starting Talk retains normal connection recovery.
-- On a short pause (silence window), the current transcript is sent.
-- Replies are written to WebChat (same as typing).
-- **Interrupt on speech** (default on): if the user talks while the assistant is speaking, playback stops and the interruption timestamp is noted for the next prompt.
+- An overlay shows **Listening**, **Thinking**, or **Speaking** while Talk is on.
+- After a short pause, Talk sends what you said. Replies also appear in WebChat.
+- Talk waits for the agent run to finish, then speaks the complete reply.
+- **Interrupt on speech** (on by default): talking while the assistant speaks stops playback.
 
 ## Realtime Talk over the Gateway relay (macOS)
 
-macOS defaults to the native path above: Apple Speech recognition, Gateway chat, and `talk.speak`
-playback. It switches to a streamed realtime session only when `talk.realtime` selects all three
-of these together:
+macOS uses the native path above by default. It uses a streamed realtime session only when
+`talk.realtime` sets all three of these:
 
 | Key         | Required value  |
 | ----------- | --------------- |
@@ -29,7 +26,7 @@ of these together:
 | `transport` | `gateway-relay` |
 | `brain`     | `agent-consult` |
 
-Any other combination — including a partially set one — keeps the native path.
+Any other combination keeps the native path.
 
 ```json5
 {
@@ -50,34 +47,30 @@ Any other combination — including a partially set one — keeps the native pat
 }
 ```
 
-The Mac must also opt in locally with **Settings > Voice & Talk > Use realtime Gateway relay**.
-This preference defaults off and stays on that Mac; Gateway config alone never activates the
-streamed path. Keep `transport: "webrtc"` for browser or iOS client-owned sessions; macOS uses
-the relay only when the config explicitly selects `gateway-relay`.
+The Mac must also opt in with **Settings > Voice & Talk > Use realtime Gateway relay**. It is off
+by default and applies only to that Mac. For browser or iOS WebRTC sessions, keep
+`transport: "webrtc"`.
 
-The Gateway must also advertise `gateway-relay` and `agent-consult` for the selected provider in
-`talk.catalog`. Realtime requires macOS 26 or newer, matching Voice Wake; on older versions the
-Talk and Voice Wake controls are unavailable.
+The selected provider must list `gateway-relay` and `agent-consult` in `talk.catalog`. Realtime
+requires macOS 26 or newer. On older versions, the Talk and Voice Wake controls are unavailable.
 
-On Apple clients, relay playback stays active until the device finishes the queued audio, not
-until an estimated duration expires. Playback acknowledgments and microphone echo suppression
-follow that completion; pause, barge-in, and cancellation can still stop playback earlier.
+Continuous providers such as GPT-Live keep the microphone open during playback, so use headphones
+to avoid feedback. Stopping GPT-Live output ends the voice session; start Talk again to continue.
 
 ### When realtime cannot start
 
-Talk never silently sits idle. If the relay fails to start — no Gateway route, rejected
-credentials, or an unsupported model — the failure is logged, the overlay shows the reason, and
-Talk falls back to the native speech path for that session.
+If the relay cannot start, the overlay shows the reason and Talk uses native speech for that
+session. Common causes are no Gateway route, rejected credentials, or an unsupported model.
 
-Once a session is running, a dropped relay reconnects on a bounded retry schedule (roughly 0.5 s
-then 2 s). If those attempts are exhausted, the overlay reports
-`Realtime disconnected repeatedly — using native speech` and the next start bypasses realtime.
-Losing the microphone mid-session closes the relay and takes the same route.
+If a running session drops, Talk reconnects twice within a few seconds. If that fails, the overlay
+shows `Realtime disconnected repeatedly — using native speech`. Losing the microphone has the same
+result.
 
-Relay output cancellation is turn-scoped. Clients copy the current `turnId` from the
-`talk.event` audio envelope. Matching ids return `applied`, stale ids return `stale`, and
-sessions without an active turn return `idle`. Older clients that omit `turnId` still cancel
-the current turn:
+## Cancel relay output
+
+Clients can stop the current speech with `talk.session.cancelOutput`. Pass the `turnId` from the
+`talk.event` audio envelope, or omit it to cancel the current turn. The result is `applied`,
+`stale` (the ID is for an older turn), or `idle` (nothing is active):
 
 ```json
 {

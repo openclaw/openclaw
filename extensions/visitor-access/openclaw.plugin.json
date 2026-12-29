@@ -3,6 +3,9 @@
   "categories": ["security"],
   "name": "Visitor Access",
   "description": "Manage expiring visitor grants through one Cloudflare Access email policy.",
+  "homepage": "https://www.cloudflare.com/products/access/",
+  "privacyPolicyUrl": "https://www.cloudflare.com/privacypolicy/",
+  "termsOfServiceUrl": "https://www.cloudflare.com/service-specific-terms-zero-trust-services/",
   "activation": {
     "onStartup": true
   },
@@ -15,6 +18,20 @@
       "sensitive": true
     }
   },
+  "configGroups": [
+    {
+      "id": "cloudflare-access",
+      "title": "Cloudflare Access",
+      "order": 10,
+      "properties": ["accountId", "appId", "apiToken", "policyName"]
+    },
+    {
+      "id": "visitor-grants",
+      "title": "Visitor grants",
+      "order": 20,
+      "properties": ["defaultTtlDays", "maxVisitors"]
+    }
+  ],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

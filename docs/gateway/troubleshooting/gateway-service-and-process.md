@@ -30,7 +30,7 @@ Look for:
 
 <AccordionGroup>
   <Accordion title="Common signatures">
-    - `Gateway start blocked: set gateway.mode=local` or `existing config is missing gateway.mode` → local gateway mode is not enabled, or the config file was clobbered and lost `gateway.mode`. Fix: set `gateway.mode="local"` in your config, or re-run `openclaw onboard --mode local` / `openclaw setup` to restamp the expected local-mode config. If you are running OpenClaw via Podman, the default config path is `~/.openclaw/openclaw.json`.
+    - `Gateway start blocked: set gateway.mode=local` or `existing config is missing gateway.mode` → set `gateway.mode="local"` in your config, or run `openclaw onboard --mode local`. If the key disappeared, the config file may have been overwritten.
     - `refusing to bind gateway ... without auth` → non-loopback bind without a valid gateway auth path (token/password, or trusted-proxy where configured).
     - `another gateway instance is already listening` / `EADDRINUSE` → port conflict.
     - `Other gateway-like services detected (best effort)` → stale or parallel launchd/systemd/schtasks units exist. Most setups should keep one gateway per machine; if you do need more than one, isolate ports + config/state/workspace. See [/gateway#multiple-gateways-same-host](/gateway#multiple-gateways-same-host).
@@ -46,9 +46,28 @@ Related:
 - [Configuration](/gateway/configuration)
 - [Doctor](/gateway/doctor)
 
+## Older Gateway still running after an npm upgrade
+
+If an older Gateway is still running after you install a newer package, `openclaw gateway restart` can ask you to stop and start it instead. Use the same account and profile as usual:
+
+```bash
+openclaw gateway stop --force
+openclaw gateway start
+```
+
+The Gateway is offline briefly. `--force` lets the command run in a non-interactive shell. If start reports a config problem, follow its repair hint.
+
+## Unexpected Gateway exits
+
+The service can restart a crashed Gateway so fast that everything looks normal. To see past crashes, run `openclaw gateway status` (the last ten) or `openclaw doctor`. The next startup also logs `previous Gateway run ended unexpectedly`, with the signal or exit code if known.
+
+Compare the crash time with your system journal and the Gateway logs. `cause unknown` means that no evidence was found.
+
+systemd, launchd, and Windows Scheduled Tasks restart the Gateway, but stop trying after repeated fast crashes. A Gateway you started in a terminal does not restart. See [unexpected exit records](/gateway/restart-recovery#unexpected-exits).
+
 ## macOS gateway silently stops responding, then resumes when you touch the dashboard
 
-Use when channels (Telegram, WhatsApp, etc.) on a macOS host go quiet for minutes to hours at a time, and the gateway appears to come back the moment you open the Control UI, SSH in, or otherwise interact with the host. There is usually no obvious symptom in `openclaw status` because by the time you look the gateway is alive again.
+Channels on a Mac go quiet for minutes or hours, then come back when you open the Control UI or connect with SSH. This happens when the network drops during sleep, the Gateway crashes, and macOS stops restarting it until someone uses the machine.
 
 ```bash
 ls ~/.openclaw/logs/stability/ | tail -5
@@ -59,56 +78,43 @@ launchctl print gui/$UID/ai.openclaw.gateway | grep -E "state|last exit|runs"
 
 Look for:
 
-- One or more `*-uncaught_exception.json` bundles in `~/.openclaw/logs/stability/` with `error.code` set to a transient network code such as `ENETDOWN`, `ENETUNREACH`, `EHOSTUNREACH`, or `ECONNREFUSED`.
-- `pmset -g log` lines like `Entering Sleep state due to 'Maintenance Sleep'` or `en0 driver is slow (msg: WillChangeState to 0)` aligned with the crash timestamps. Power Nap / Maintenance Sleep briefly puts the Wi-Fi driver into state 0; any outbound `connect()` that lands in that window can fail with `ENETDOWN` even on a host that otherwise has full network connectivity.
-- `launchctl print` output showing `state = not running` with multiple recent `runs` and an exit code, especially when the gap between crash and the next launch is on the order of an hour rather than seconds. macOS launchd applies an undocumented respawn-protection gate after a crash burst that can stop honoring `KeepAlive=true` until an external trigger such as interactive login, dashboard connection, or `launchctl kickstart` re-arms it.
-
-Common signatures:
-
-- A stability bundle whose `error.code` is `ENETDOWN` or a sibling code, with the call stack pointing into Node `net` `lookupAndConnect` / `Socket.connect`. OpenClaw `2026.5.26` and newer classify these as benign transient network errors so they no longer propagate to the top-level uncaught handler; if you are on an older release, upgrade first.
-- Long quiet periods that end the instant you connect to the Control UI or SSH into the host: the user-visible activity is what re-arms launchd's respawn gate, not anything the dashboard does to the gateway.
-- `runs` count incrementing across the day with no corresponding `received SIG*; shutting down` line in `~/Library/Logs/openclaw/gateway.log`: clean shutdowns log a signal; transient crashes do not.
+- `*-uncaught_exception.json` files in `~/.openclaw/logs/stability/` with an `error.code` such as `ENETDOWN`, `ENETUNREACH`, `EHOSTUNREACH`, or `ECONNREFUSED`.
+- `Entering Sleep state due to 'Maintenance Sleep'` in the `pmset` log at the time of the crash.
+- `state = not running` in the `launchctl` output, with a high `runs` count.
 
 What to do:
 
-1. **Upgrade the gateway** if you are running a release before `2026.5.26`. After upgrading, future `ENETDOWN` errors are logged as warnings instead of terminating the process.
-2. **Reduce maintenance sleep activity** on Mac mini / desktop hosts meant to run as always-on servers:
+1. **Upgrade** if your version is older than `2026.5.26`. Newer versions log these network errors and keep running.
+2. **Reduce sleep** on a Mac that is always on:
 
    ```bash
    sudo pmset -a sleep 0 disksleep 0 standby 0 powernap 0
    ```
 
-   This significantly reduces, but does not entirely eliminate, the underlying driver flap. The system can still perform some maintenance sleeps for TCP keepalive and mDNS upkeep regardless of these flags.
+   macOS can still sleep briefly for maintenance.
 
-3. **Add a liveness watchdog** so a future crash burst that gets parked by launchd is caught quickly:
+3. **Add a check** that starts the Gateway if macOS stopped it. Run this every 5 minutes from cron or a LaunchAgent:
 
    ```bash
-   # Example launchd-aware liveness check, suitable for a 5-minute cron or LaunchAgent
    state=$(launchctl print gui/$UID/ai.openclaw.gateway 2>/dev/null | awk -F'= ' '/state =/ {print $2; exit}')
    if [ "$state" != "running" ]; then
      launchctl kickstart -k gui/$UID/ai.openclaw.gateway
    fi
    ```
 
-   The point is to externally re-arm the respawn gate; `KeepAlive=true` alone is not sufficient on macOS after a crash burst.
-
 Related:
 
 - [macOS platform notes](/platforms/macos)
-- [Logging](/logging)
+- [Logging](/gateway/logging)
 - [Doctor](/gateway/doctor)
+
+## macOS LAN commands fail with No route to host
+
+If LAN commands fail with `EHOSTUNREACH` from the Gateway but work in Terminal, the Gateway may not have the macOS **Local Network** permission. Doctor does not check this. See [Local Network access for the Gateway](/platforms/mac/permissions#local-network-access-for-the-gateway). Routing, firewall, and device problems can give the same error.
 
 ## macOS launchd supervisor loop with duplicate gateway/node LaunchAgents
 
-Use this when a macOS install keeps restarting every few seconds, `openclaw`
-health checks flap between healthy and unavailable, and channel dispatch stalls
-even though the service appears to be running.
-
-This happens when both `ai.openclaw.gateway` and
-`ai.openclaw.node` LaunchAgents are active and each injects
-`OPENCLAW_LAUNCHD_LABEL`. In that state OpenClaw can detect launchd
-supervision, try to hand restart back to launchd, and fall into a fast
-`EADDRINUSE`/respawn loop instead of one stable gateway process.
+The Gateway restarts every few seconds, health checks switch between healthy and unavailable, and messages stop. This can happen when both the `ai.openclaw.gateway` and `ai.openclaw.node` LaunchAgents are active.
 
 ```bash
 for i in 1 2 3 4; do
@@ -124,29 +130,19 @@ tail -n 80 ~/Library/Logs/openclaw/gateway.log
 
 Look for:
 
-- More than one gateway PID across the 30-second sample instead of one stable
-  process.
-- `EADDRINUSE`, `another gateway instance is already listening`, or repeated
-  restart/handoff lines in `gateway.log`.
-- Both `~/Library/LaunchAgents/ai.openclaw.gateway.plist` and
-  `~/Library/LaunchAgents/ai.openclaw.node.plist` loaded at the same time on a
-  host that should only run one managed gateway service.
+- The Gateway process ID changes during the 30-second check.
+- `EADDRINUSE`, `another gateway instance is already listening`, or repeated restart lines in `gateway.log`.
+- Both `ai.openclaw.gateway.plist` and `ai.openclaw.node.plist` in `~/Library/LaunchAgents/`.
 
 What to do:
 
-1. If this host should only run the Gateway service, remove the managed node
-   service through OpenClaw. **Skip this step** if you actively rely on the node
-   service for remote node features; uninstalling it stops those features on
-   this host:
+1. If this Mac does not need node features, remove the node service. **Skip this step** if you use them:
 
    ```bash
    openclaw node uninstall
    ```
 
-2. Install a persistent Gateway wrapper that clears the inherited launchd
-   markers before starting OpenClaw. Use the supported `--wrapper` option; do
-   not edit the generated file under `~/.openclaw/service-env/`, because service
-   reinstall, update, and doctor repair regenerate that file:
+2. Install a wrapper that clears the launchd variables. Do not edit files in `~/.openclaw/service-env/`; OpenClaw overwrites them:
 
    ```bash
    mkdir -p ~/.local/bin
@@ -163,10 +159,9 @@ What to do:
      --force
    ```
 
-   `gateway install` persists the wrapper path across forced reinstalls,
-   updates, and doctor repairs.
+   OpenClaw keeps the wrapper through reinstalls, updates, and Doctor repairs.
 
-3. Verify that the Gateway is stable and serving RPC, not merely listening:
+3. Check that the Gateway is stable. The process ID should stay the same:
 
    ```bash
    openclaw gateway status --deep --require-rpc
@@ -177,11 +172,7 @@ What to do:
    done
    ```
 
-   The PID sample should show one stable process instead of a rotating set of
-   PIDs, and inbound channel dispatch should resume.
-
-4. After upgrading to a release where the underlying dual-LaunchAgent loop is
-   fixed, remove the workaround and reinstall the normal managed service:
+4. To remove the wrapper later:
 
    ```bash
    OPENCLAW_WRAPPER= openclaw gateway install --force
@@ -194,9 +185,43 @@ Related:
 - [Doctor](/gateway/doctor)
 - [Gateway CLI](/cli/gateway)
 
+## Native aborts on Linux (SIGABRT)
+
+`malloc(): invalid next->prev_inuse (unsorted)` with systemd `status=6/ABRT` means memory corruption in native code. It is not an out-of-memory kill. To find the cause, set up a core dump **before** the next crash.
+
+<Warning>
+Core files contain process memory, including credentials and messages. Keep them private.
+</Warning>
+
+1. Allow core files. For a user service, use `systemctl --user` without `sudo`:
+
+   ```bash
+   sudo systemctl edit openclaw-gateway.service
+   # Add:
+   # [Service]
+   # LimitCORE=infinity
+   sudo systemctl daemon-reload
+   ```
+
+2. Restart the Gateway when convenient, then check `Max core file size` in `/proc/<gateway-pid>/limits`.
+3. Run `sysctl kernel.core_pattern` to see which tool saves core files:
+
+   - **systemd-coredump:** check the size limits in `coredump.conf`, because a Gateway core can be several gigabytes. After a crash, run `sudo coredumpctl info <crashed-pid>`.
+   - **Apport:** check `/var/log/apport.log` and `/var/crash`. An old report for the same program can block a new one. Move it to a private directory.
+   - **Neither:** save core files to a private directory. This affects every process on the host, so restore the old value afterwards:
+
+     ```bash
+     sudo install -d -m 0700 -o <gateway-user> -g <gateway-group> /var/lib/openclaw-cores
+     sudo sysctl -w 'kernel.core_pattern=/var/lib/openclaw-cores/core.%e.%p.%t'
+     ```
+
+4. After a crash, open the core with the same Node binary (`gdb /path/to/node /path/to/core`) and run `thread apply all bt`.
+
+In a bug report, include the stack traces, crash time, OpenClaw version, and the `native runtime` and `worker startup state` lines from the startup log. Remove private data first. Do not test this by aborting the live Gateway.
+
 ## Gateway exits during high memory use
 
-Use when the Gateway disappears under load, the supervisor reports an OOM-style restart, or logs mention `critical memory pressure bundle written`.
+The Gateway disappears under load, or the service reports an out-of-memory restart.
 
 ```bash
 openclaw gateway status --deep
@@ -207,34 +232,36 @@ openclaw gateway diagnostics export
 
 Look for:
 
-- `Reason: diagnostic.memory.pressure.critical` in the latest stability bundle.
-- `Memory pressure:` with `critical/rss_threshold`, `critical/heap_threshold`, or `critical/rss_growth`.
-- `V8 heap:` values near the heap limit.
-- `Largest session files:` entries such as `agents/<agent>/sessions/<session>.jsonl` or `sessions/<session>.jsonl`.
-- Linux cgroup memory counters when the gateway runs inside a container or memory-limited service.
+`memory pressure: level=critical` in the logs. Its `reason` tells you where to look:
 
-Common signatures:
+| Reason           | Meaning and fix                                                                                                                                    |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heap_threshold` | JavaScript memory is nearly full. Run less work at once or shorten sessions. Then compare the `Gateway heap:` values in `openclaw gateway status`. |
+| `rss_growth`     | Memory keeps growing. Look for a large import, very large tool output, repeated retries, or many queued runs.                                      |
+| `rss_threshold`  | The whole process uses too much memory for this machine.                                                                                           |
 
-- `critical memory pressure bundle written` appears shortly before restart → OpenClaw captured a pre-OOM stability bundle. Inspect it with `openclaw gateway stability --bundle latest`.
-- `memory pressure: level=critical` appears in gateway logs → OpenClaw detected critical memory pressure and recorded the available in-process memory facts.
-- `Largest session files:` points at a very large redacted transcript path → reduce retained session history, inspect session growth, or move old transcripts out of the active store before restarting.
-- `V8 heap:` used bytes are close to the heap limit → lower prompt/session pressure or reduce concurrent work first. For a managed service, compare the configured controls and install-time recommendation in `Gateway heap:` from `openclaw gateway status` with the runtime measurement. Reinstalling preserves existing stored heap settings; it does not automatically replace an older value with the current recommendation.
-- `Memory pressure: critical/rss_growth` → memory grew quickly inside one sampling window. Check the latest logs for a large import, runaway tool output, repeated retries, or a batch of queued agent work.
-- Critical memory pressure appears in logs but no bundle exists → capture `openclaw gateway diagnostics export` after the event for the available operational evidence.
+These warnings do not restart the Gateway or save a bundle. After an event, run `openclaw gateway diagnostics export`, and review the file before you share it.
 
-The stability bundle is payload-free. It includes operational memory evidence and redacted relative file paths, not message text, webhook bodies, credentials, tokens, cookies, or raw session ids. Attach the diagnostics export to bug reports instead of copying raw logs.
+To see what is using memory right now, an administrator can run `openclaw gateway call diagnostics.heapProfile --timeout 30000`. See [Sampling heap profile](/gateway/diagnostics#sampling-heap-profile).
 
-Node's automatic heap ceiling can be roughly 4 GiB on a large host. That is a default sizing decision, not a general 64-bit address-space ceiling. `--max-old-space-size` controls V8 old space; the measured total V8 heap ceiling also includes other heap spaces. RSS additionally includes native allocations, buffers, and other process memory. A higher heap ceiling does not preallocate the ceiling, but it still needs enough real capacity and headroom under sustained load.
+### Raise the heap limit
 
-For a foreground Node Gateway, set a native heap flag before Node starts, for example on a host with sufficient capacity:
+Node's default limit can be about 4 GiB, even on a large host. Make sure the machine has enough memory before you raise it.
 
-```bash
-NODE_OPTIONS="--max-old-space-size=16384" openclaw gateway run
-```
+- **Managed service:** see [managed Gateway heap policy](/cli/gateway#manage-the-gateway-service). Reinstalling keeps a stored heap value.
+- **Foreground:**
 
-For a custom supervisor or Docker runtime command, place `--max-old-space-size=16384` immediately after `node`, before the OpenClaw entry script, or set `NODE_OPTIONS` in that process or container's launch environment. Docker image build-time heap options do not configure the runtime Gateway. An OpenClaw config or dotenv value loaded after Node starts cannot resize its heap. `NODE_OPTIONS` can also reach spawned Node children, so prefer a direct Node argument when only the Gateway should receive the budget.
+  ```bash
+  NODE_OPTIONS="--max-old-space-size=16384" openclaw gateway run
+  ```
 
-For managed Node services, use the [managed Gateway heap policy](/cli/gateway#manage-the-gateway-service) and inspect both managed launch arguments and operator-owned environment overrides before changing them. Native argv overrides the same option in `NODE_OPTIONS`; percentage old-space sizing takes precedence over absolute old-space sizing. Regeneration preserves stored argv but does not add an automatic heap flag when an operator override owns `NODE_OPTIONS`. Installer-shell `NODE_OPTIONS` does not become a service override. Runtime pressure diagnostics use the effective V8 heap ceiling and physical/reported constraint headroom; an oversized explicit heap setting does not raise the RSS alert threshold above physical capacity. Pressure warnings are diagnostic evidence, not heap limits or automatic restart triggers.
+- **Docker or your own supervisor:** put `--max-old-space-size=16384` right after `node`, or set `NODE_OPTIONS` in the container or process environment. Processes started by the Gateway also inherit `NODE_OPTIONS`.
+
+Setting it in OpenClaw config or a `.env` file has no effect on a foreground Gateway, because Node has already started.
+
+### Linux memory fragmentation
+
+On Linux with glibc, managed services and the Docker image set `MALLOC_ARENA_MAX=2` to reduce memory use. To change it, set the variable in the service or container environment, for example `docker run -e MALLOC_ARENA_MAX=4 ...`, and restart the Gateway.
 
 Related:
 

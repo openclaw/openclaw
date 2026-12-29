@@ -1,17 +1,18 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import fs from "node:fs";
-import {
-  createServer as createHttpServer,
-  type ServerResponse,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-} from "node:http";
-import { Agent as HttpsAgent, createServer as createHttpsServer } from "node:https";
+import type { ServerResponse, IncomingHttpHeaders, IncomingMessage } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
 import net, { type Socket } from "node:net";
 import path from "node:path";
-import type { Duplex, Readable, Writable } from "node:stream";
-import { rootCertificates } from "node:tls";
+import { Readable, type Duplex, type Writable } from "node:stream";
+import { createSecureContext, createServer as createTlsServer, getCACertificates } from "node:tls";
 import { URL } from "node:url";
+import {
+  createNodeProxyAgent,
+  resolveEnvNodeProxyUrlForTarget,
+} from "../../infra/net/node-proxy-agent.js";
+import { resolveActiveManagedProxyTlsOptions } from "../../infra/net/proxy/active-managed-proxy-tls.js";
+import { loadProxyline } from "../../infra/net/proxyline-runtime.js";
 import { normalizeExactAllowedHost as normalizeHostname } from "../exact-hostname.js";
 import {
   containsSecretSentinel,
@@ -25,8 +26,15 @@ import {
   type SecretEgressTlsContext,
 } from "./certificates.js";
 import {
+  connectTargetOrigin,
+  isLiteralLoopbackHost,
+  startsWithTlsHandshake,
+} from "./connect-tunnel.js";
+import { createSecretEgressProxyEnvironment } from "./environment.js";
+import {
+  createRequestServer,
+  createSecretEgressBodyBudget,
   forwardSecretEgressRequest,
-  handleUpgradeRequest,
   REFUSAL_BODY,
   sendHttpRefusal,
   type RequestHandler,
@@ -39,8 +47,11 @@ import {
 
 const PROXY_AUTH_USERNAME = "openclaw";
 const PROXY_AUTH_REALM = "OpenClaw secret egress";
+const MAX_ENDED_TOKENS = 1024;
+const ACCESS_ENDED_BODY =
+  "Secret egress proxy access ended with the command that started this program. Start the program again.\n";
 
-type SecretEgressProxyAuditEvent = {
+export type SecretEgressProxyAuditEvent = {
   kind: "forwarded" | "refused";
   host: string;
   substituted: boolean;
@@ -53,26 +64,33 @@ export type SecretEgressSentinelBinding = Readonly<{
   allowedHosts: readonly string[];
 }>;
 
+export type SecretEgressProcessGrant = {
+  env: Record<string, string>;
+  revoke: () => void;
+};
+
 export type SecretEgressProxyHandle = {
   caCertPath: string;
   proxyOrigin: string;
+  restrictsTraffic: boolean;
   getCertificateStatus: () => SecretEgressCertificateStatus;
-  registerRun: (
-    run: Readonly<{ instanceId: string; runId: string }>,
+  registerProcess: (
     bindings?: readonly SecretEgressSentinelBinding[],
-  ) => Record<string, string>;
-  revokeRun: (run: Readonly<{ instanceId: string; runId: string }>) => void;
+    isActive?: () => boolean,
+  ) => SecretEgressProcessGrant;
   stop: () => Promise<void>;
 };
 
 type ConnectTarget = { hostname: string; port: number };
-type RegisteredRun = {
-  key: string;
+type RegisteredProcess = {
   sentinelBindings: Map<string, { allowedHosts: Set<string>; name: string }>;
   token: Buffer;
   isActive: () => boolean;
+  resolveSentinel: (sentinel: string) => string | undefined;
   resources: Set<Readable | Writable>;
   tlsServers: Map<string, SecretEgressTlsContext>;
+  upstreamTlsAgent: HttpsAgent;
+  upstreamHttpAgent: HttpsAgent | undefined;
 };
 
 function parseConnectTarget(rawTarget: string | undefined): ConnectTarget {
@@ -97,19 +115,11 @@ function parseConnectTarget(rawTarget: string | undefined): ConnectTarget {
   return { hostname: normalizeHostname(target.hostname), port };
 }
 
-function runKey(run: Readonly<{ instanceId: string; runId: string }>): string {
-  return `${run.runId}\0${run.instanceId}`;
+function hashToken(token: Buffer): string {
+  return createHash("sha256").update(token).digest("base64");
 }
 
-function parseProxyToken(token: string): Buffer | undefined {
-  if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) {
-    return undefined;
-  }
-  const bytes = Buffer.from(token, "base64url");
-  return bytes.length === 32 && bytes.toString("base64url") === token ? bytes : undefined;
-}
-
-function parseBasicProxyPassword(header: string | string[] | undefined): string | undefined {
+function parseBasicProxyToken(header: string | string[] | undefined): Buffer | undefined {
   if (typeof header !== "string") {
     return undefined;
   }
@@ -127,19 +137,24 @@ function parseBasicProxyPassword(header: string | string[] | undefined): string 
   if (colon === -1 || decoded.slice(0, colon) !== PROXY_AUTH_USERNAME) {
     return undefined;
   }
-  return decoded.slice(colon + 1);
+  const token = decoded.slice(colon + 1);
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(token)) {
+    return undefined;
+  }
+  const bytes = Buffer.from(token, "base64url");
+  return bytes.length === 32 && bytes.toString("base64url") === token ? bytes : undefined;
 }
 
-function sendProxyAuthRequired(socket: Duplex): void {
+function sendProxyAuthRequired(socket: Duplex, body: string): void {
   socket.end(
-    `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="${PROXY_AUTH_REALM}"\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(REFUSAL_BODY)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${REFUSAL_BODY}`,
+    `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="${PROXY_AUTH_REALM}"\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`,
   );
 }
 
 function resolveRegisteredSentinel(params: {
   sentinel: string;
   host: string;
-  registered: RegisteredRun;
+  registered: RegisteredProcess;
 }): string | undefined {
   if (!params.registered.isActive()) {
     return undefined;
@@ -154,117 +169,132 @@ function resolveRegisteredSentinel(params: {
       secretName: binding.name,
     });
   }
-  return resolveSecretSentinel(params.sentinel);
+  return params.registered.resolveSentinel(params.sentinel);
 }
 
-function swapRequestText(params: {
-  value: string;
-  urlMode: boolean;
-  host: string;
-  registered: RegisteredRun;
-}): { value: string; substituted: boolean } {
-  if (!containsSecretSentinel(params.value)) {
-    return { value: params.value, substituted: false };
-  }
+function substituteRequest(params: {
+  target: URL;
+  headers: IncomingHttpHeaders;
+  resolveSentinel: (sentinel: string) => string | undefined;
+}): { target: URL; headers: IncomingHttpHeaders; substituted: boolean } {
   let substituted = false;
-  const swapped = params.value.replace(
-    new RegExp(SECRET_SENTINEL_PATTERN.source, "g"),
-    (sentinel) => {
-      const resolved = resolveRegisteredSentinel({
-        sentinel,
-        host: params.host,
-        registered: params.registered,
-      });
+  const swap = (value: string, urlMode = false) => {
+    if (!containsSecretSentinel(value)) {
+      return value;
+    }
+    const swapped = value.replace(new RegExp(SECRET_SENTINEL_PATTERN.source, "g"), (sentinel) => {
+      const resolved = params.resolveSentinel(sentinel);
       if (resolved === undefined) {
         return sentinel;
       }
       substituted = true;
-      return params.urlMode ? encodeURIComponent(resolved) : resolved;
-    },
-  );
-  if (containsSecretSentinel(swapped)) {
-    throw new SecretEgressSubstitutionError("unresolved-sentinel");
-  }
-  return { value: swapped, substituted };
-}
-
-function swapRequestHeaders(params: {
-  headers: IncomingHttpHeaders;
-  host: string;
-  registered: RegisteredRun;
-}): {
-  headers: IncomingHttpHeaders;
-  substituted: boolean;
-} {
+      return urlMode ? encodeURIComponent(resolved) : resolved;
+    });
+    if (containsSecretSentinel(swapped)) {
+      throw new SecretEgressSubstitutionError("unresolved-sentinel");
+    }
+    return swapped;
+  };
+  const target = new URL(swap(params.target.toString(), true));
+  const swapHeader = (name: string, value: string) => {
+    if (name !== "authorization" || !/^Basic(?:\s|$)/iu.test(value)) {
+      return swap(value);
+    }
+    const basic = /^(Basic)\s+([A-Za-z0-9+/]+={0,2})$/iu.exec(value);
+    if (!basic?.[2]) {
+      if (containsSecretSentinel(value)) {
+        throw new SecretEgressSubstitutionError("unresolved-sentinel");
+      }
+      return value;
+    }
+    const bytes = Buffer.from(basic[2], "base64");
+    const credentials = bytes.toString("utf8");
+    if (!containsSecretSentinel(credentials)) {
+      return value;
+    }
+    const canonical = bytes.toString("base64");
+    if (
+      (basic[2].includes("=") ? canonical : canonical.replace(/[=]+$/u, "")) !== basic[2] ||
+      !Buffer.from(credentials, "utf8").equals(bytes) ||
+      !credentials.includes(":") ||
+      // oxlint-disable-next-line no-control-regex -- Basic credentials prohibit C0 controls and DEL.
+      /[\u0000-\u001f\u007f]/u.test(credentials)
+    ) {
+      throw new SecretEgressSubstitutionError("unresolved-sentinel");
+    }
+    return `${basic[1]} ${Buffer.from(swap(credentials), "utf8").toString("base64")}`;
+  };
   const output: IncomingHttpHeaders = {};
-  let substituted = false;
   for (const [name, rawValue] of Object.entries(params.headers)) {
     const lowerName = name.toLowerCase();
     if (lowerName === "proxy-authorization" || lowerName === "proxy-connection") {
       continue;
     }
     if (Array.isArray(rawValue)) {
-      output[name] = rawValue.map((value) => {
-        const swapped = swapRequestText({
-          value,
-          urlMode: false,
-          host: params.host,
-          registered: params.registered,
-        });
-        substituted ||= swapped.substituted;
-        return swapped.value;
-      });
-      continue;
-    }
-    if (rawValue !== undefined) {
-      const swapped = swapRequestText({
-        value: rawValue,
-        urlMode: false,
-        host: params.host,
-        registered: params.registered,
-      });
-      substituted ||= swapped.substituted;
-      output[name] = swapped.value;
+      output[name] = rawValue.map((value) => swapHeader(lowerName, value));
+    } else if (rawValue !== undefined) {
+      output[name] = swapHeader(lowerName, rawValue);
     }
   }
-  delete output["content-length"];
-  delete output["transfer-encoding"];
-  return { headers: output, substituted };
+  output.host = target.host;
+  return { target, headers: output, substituted };
 }
 
-/** Starts one authenticated, loopback-only substitution proxy. */
 export async function startSecretEgressProxyServer(params: {
   caDir: string;
   allowedHosts?: readonly string[];
   bypassHosts?: readonly string[];
   onAudit: (event: SecretEgressProxyAuditEvent) => void;
+  resolveSentinel?: (sentinel: string) => string | undefined;
 }): Promise<SecretEgressProxyHandle> {
   const certificates = await createSecretEgressCertificates(params.caDir);
   const { caPem } = certificates;
+  const trustedCertificates = [
+    caPem,
+    ...[...new Set([...getCACertificates("bundled"), ...getCACertificates("default")])].filter(
+      (pem) =>
+        new X509Certificate(pem).fingerprint256 !==
+        "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
+    ),
+  ];
   const trustBundlePath = path.join(params.caDir, "trust-bundle.pem");
-  fs.writeFileSync(trustBundlePath, `${rootCertificates.join("\n")}\n${caPem}`, { mode: 0o644 });
-  const upstreamTlsAgent = new HttpsAgent({
-    ca: [...rootCertificates, caPem],
-  });
+  fs.writeFileSync(trustBundlePath, trustedCertificates.join("\n"), { mode: 0o644 });
+  const upstreamTlsOptions = {
+    secureContext: createSecureContext({ ca: trustedCertificates }),
+    keepAlive: true,
+    maxSockets: 64,
+    maxTotalSockets: 64,
+    maxFreeSockets: 4,
+    timeout: 30_000,
+  };
   const bypassHosts = new Set((params.bypassHosts ?? []).map(normalizeHostname));
   const allowedHosts =
     params.allowedHosts === undefined
       ? undefined
       : new Set(params.allowedHosts.map(normalizeHostname));
-  const registrations = new Map<string, RegisteredRun>();
+  const registrations = new Set<RegisteredProcess>();
+  const endedTokens = new Set<string>();
+  const acquireBody = createSecretEgressBodyBudget();
   const sockets = new Set<Socket>();
   let stopped = false;
   let stopPromise: Promise<void> | undefined;
 
   const ownResource = <T extends Readable | Writable>(
-    registered: RegisteredRun,
+    registered: RegisteredProcess,
     resource: T,
   ): T => {
     if (!registered.resources.has(resource)) {
       registered.resources.add(resource);
       resource.once("close", () => registered.resources.delete(resource));
-      // Revocation aborts HTTP/TLS streams as well as raw sockets. Their expected
-      // reset errors must stay local instead of becoming uncaught Gateway errors.
+      const wasFlowing = resource instanceof Readable && resource.readableFlowing === true;
+      resource.prependListener("data", () => {
+        if (!registered.isActive()) {
+          revokeRegistration(registered);
+        }
+      });
+      if (resource instanceof Readable && !wasFlowing) {
+        resource.pause();
+      }
       resource.on("error", () => resource.destroy());
     }
     if (!registered.isActive()) {
@@ -272,9 +302,15 @@ export async function startSecretEgressProxyServer(params: {
     }
     return resource;
   };
-  const revokeRegistration = (registered: RegisteredRun) => {
-    registrations.delete(registered.key);
+  const revokeRegistration = (registered: RegisteredProcess) => {
+    registrations.delete(registered);
+    endedTokens.add(hashToken(registered.token));
+    if (endedTokens.size > MAX_ENDED_TOKENS) {
+      endedTokens.delete(endedTokens.values().next().value!);
+    }
     registered.sentinelBindings.clear();
+    registered.upstreamTlsAgent.destroy();
+    registered.upstreamHttpAgent?.destroy();
     for (const resource of registered.resources) {
       resource.destroy();
     }
@@ -286,7 +322,12 @@ export async function startSecretEgressProxyServer(params: {
   };
 
   const audit = (event: SecretEgressProxyAuditEvent) => params.onAudit(event);
-  const hostAllowed = (host: string, registered: RegisteredRun): boolean => {
+  const auditUnsubstitutedRequest = (
+    host: string,
+    reason: NonNullable<SecretEgressProxyAuditEvent["reason"]>,
+    kind: SecretEgressProxyAuditEvent["kind"] = "refused",
+  ) => audit({ kind, host, substituted: false, reason });
+  const hostAllowed = (host: string, registered: RegisteredProcess): boolean => {
     if (allowedHosts === undefined || allowedHosts.has(host) || bypassHosts.has(host)) {
       return true;
     }
@@ -301,39 +342,51 @@ export async function startSecretEgressProxyServer(params: {
     `Host "${host}" is not in the secret egress proxy traffic allowlist. Add it to secrets.egressProxy.allowedHosts or bind a store secret to it with: openclaw secrets store set <NAME> --allow-host ${host}, then restart the Gateway.\n`;
   const authorize = (
     headers: IncomingHttpHeaders,
-  ): RegisteredRun | Exclude<SecretEgressRefusalReason, "destination-not-allowed"> => {
+  ): RegisteredProcess | Exclude<SecretEgressRefusalReason, "destination-not-allowed"> => {
     const rawHeader = headers["proxy-authorization"];
     if (rawHeader === undefined) {
       return "missing-proxy-auth";
     }
-    const password = parseBasicProxyPassword(rawHeader);
-    if (!password) {
-      return "invalid-proxy-auth";
-    }
-    const candidate = parseProxyToken(password);
+    const candidate = parseBasicProxyToken(rawHeader);
     if (!candidate) {
       return "invalid-proxy-auth";
     }
     for (const registered of registrations.values()) {
-      if (timingSafeEqual(candidate, registered.token)) {
+      if (registered.isActive() && timingSafeEqual(candidate, registered.token)) {
         return registered;
       }
     }
     return "invalid-proxy-auth";
   };
 
+  const authRefusalBody = (headers: IncomingHttpHeaders): string => {
+    const candidate = parseBasicProxyToken(headers["proxy-authorization"]);
+    const ended =
+      candidate &&
+      (endedTokens.has(hashToken(candidate)) ||
+        [...registrations].some(
+          (registered) => !registered.isActive() && timingSafeEqual(candidate, registered.token),
+        ));
+    return ended ? ACCESS_ENDED_BODY : REFUSAL_BODY;
+  };
+
   const parseRequestTarget = (
     request: IncomingMessage,
     response: ServerResponse,
-    base?: string,
+    base?: URL,
   ): { target: URL; host: string } | undefined => {
     try {
-      const target = new URL(request.url ?? "/", base);
+      const requestTarget = request.url ?? "/";
+      const target = new URL(
+        base && requestTarget.startsWith("/") ? `${base.origin}${requestTarget}` : requestTarget,
+        base,
+      );
+      if (base && target.origin !== base.origin) {
+        throw new Error("Request target differs from CONNECT origin");
+      }
       return { target, host: normalizeHostname(target.hostname) };
     } catch {
-      // URL accepts hostnames our exact-host policy rejects. Both checks must
-      // stay inside refusal handling for direct requests and decrypted tunnels.
-      audit({ kind: "refused", host: "unknown", substituted: false, reason: "upstream-error" });
+      auditUnsubstitutedRequest("unknown", "upstream-error");
       sendHttpRefusal(response, 400);
       request.resume();
       return undefined;
@@ -345,8 +398,9 @@ export async function startSecretEgressProxyServer(params: {
     response: ServerResponse;
     target: URL;
     host: string;
-    registered: RegisteredRun;
+    registered: RegisteredProcess;
     upgrade?: UpgradeRequest;
+    allowLoopbackHttp?: boolean;
   }) => {
     ownResource(forward.registered, forward.request);
     ownResource(forward.registered, forward.response);
@@ -365,76 +419,83 @@ export async function startSecretEgressProxyServer(params: {
       return;
     }
     const { host } = forward;
-    if (forward.target.protocol !== "https:") {
-      audit({
-        kind: "refused",
-        host,
-        substituted: false,
-        reason: "non-https-request",
-      });
+    const loopbackHttp =
+      forward.allowLoopbackHttp &&
+      forward.target.protocol === "http:" &&
+      isLiteralLoopbackHost(host);
+    if (forward.target.protocol !== "https:" && !loopbackHttp) {
+      auditUnsubstitutedRequest(host, "non-https-request");
       sendHttpRefusal(forward.response);
       forward.request.resume();
       return;
     }
     if (!hostAllowed(host, forward.registered)) {
-      audit({ kind: "refused", host, substituted: false, reason: "host-not-allowed" });
+      auditUnsubstitutedRequest(host, "host-not-allowed");
       sendHttpRefusal(forward.response, 403, hostNotAllowedBody(host));
       forward.request.resume();
       return;
     }
-    let substituted = false;
-    let target: URL;
-    let headers: IncomingHttpHeaders;
-    try {
-      const swappedUrl = swapRequestText({
-        value: forward.target.toString(),
-        urlMode: true,
-        host,
-        registered: forward.registered,
-      });
-      target = new URL(swappedUrl.value);
-      const swappedHeaders = swapRequestHeaders({
-        headers: forward.request.headers,
-        host,
-        registered: forward.registered,
-      });
-      headers = swappedHeaders.headers;
-      headers.host = target.host;
-      substituted = swappedUrl.substituted || swappedHeaders.substituted;
-    } catch (error) {
-      const reason =
-        error instanceof SecretEgressSubstitutionError ? error.reason : "unresolved-sentinel";
-      audit({ kind: "refused", host, substituted, reason });
-      sendHttpRefusal(
-        forward.response,
-        502,
-        error instanceof SecretEgressSubstitutionError ? `${error.message}\n` : REFUSAL_BODY,
-      );
-      forward.request.resume();
-      return;
-    }
 
+    const resolveSentinel = (sentinel: string) => {
+      if (loopbackHttp) {
+        const error = new SecretEgressSubstitutionError("non-https-request");
+        error.message = REFUSAL_BODY.trimEnd();
+        throw error;
+      }
+      return resolveRegisteredSentinel({ sentinel, host, registered: forward.registered });
+    };
     forwardSecretEgressRequest({
       request: forward.request,
       response: forward.response,
       upgrade: forward.upgrade,
-      target,
-      headers,
       host,
-      substituted,
-      upstreamTlsAgent,
+      acquireBody,
+      prepareRequest: () => {
+        if (!hostAllowed(host, forward.registered)) {
+          const error = new SecretEgressSubstitutionError("host-not-allowed");
+          error.message = hostNotAllowedBody(host).trimEnd();
+          throw error;
+        }
+        return substituteRequest({
+          target: forward.target,
+          headers: forward.request.headers,
+          resolveSentinel,
+        });
+      },
+      upstreamTlsAgent: forward.registered.upstreamTlsAgent,
+      upstreamHttpAgent: forward.registered.upstreamHttpAgent,
       isActive: forward.registered.isActive,
       ownResource: (resource) => ownResource(forward.registered, resource),
       releaseResponse: () => {
         forward.registered.resources.delete(forward.response);
       },
-      resolveSentinel: (sentinel) =>
-        resolveRegisteredSentinel({ sentinel, host, registered: forward.registered }),
+      resolveSentinel,
       audit,
     });
   };
 
-  const tlsServerFor = (target: ConnectTarget, registered: RegisteredRun) => {
+  const tunnelRequestHandler = (
+    scheme: "http" | "https",
+    target: ConnectTarget,
+    registered: RegisteredProcess,
+  ): RequestHandler => {
+    const origin = new URL(connectTargetOrigin(scheme, target));
+    return (request, response, upgrade) => {
+      const parsed = parseRequestTarget(request, response, origin);
+      if (parsed) {
+        forwardRequest({
+          request,
+          response,
+          ...parsed,
+          registered,
+          upgrade,
+          allowLoopbackHttp: scheme === "http" && !upgrade,
+        });
+      }
+    };
+  };
+
+  const tlsServerFor = (target: ConnectTarget, registered: RegisteredProcess) => {
     const key = `${target.hostname}:${target.port}`;
     let context = registered.tlsServers.get(key);
     if (!context) {
@@ -442,21 +503,21 @@ export async function startSecretEgressProxyServer(params: {
         hostname: target.hostname,
         isActive: registered.isActive,
         createServer: (leaf) => {
-          const handleRequest: RequestHandler = (request, response, upgrade) => {
-            const parsed = parseRequestTarget(
-              request,
-              response,
-              `https://${target.hostname}${target.port === 443 ? "" : `:${target.port}`}`,
-            );
-            if (parsed) {
-              forwardRequest({ request, response, ...parsed, registered, upgrade });
-            }
+          const httpServer = createRequestServer(tunnelRequestHandler("https", target, registered));
+          const tlsServer = createTlsServer(leaf).on("secureConnection", (socket) => {
+            ownResource(registered, socket);
+            httpServer.emit("connection", socket);
+            socket.resume();
+          });
+          tlsServer.on("tlsClientError", (_error, socket) => socket.destroy());
+          return {
+            acceptConnection: (socket) => tlsServer.emit("connection", socket),
+            close: () => {
+              tlsServer.close();
+              httpServer.close();
+            },
+            setSecureContext: (options) => tlsServer.setSecureContext(options),
           };
-          return createHttpsServer(leaf, handleRequest)
-            .on("upgrade", (request, _socket, head) =>
-              handleUpgradeRequest(handleRequest, request, head),
-            )
-            .on("secureConnection", (socket) => ownResource(registered, socket));
         },
       });
       registered.tlsServers.set(key, context);
@@ -472,29 +533,32 @@ export async function startSecretEgressProxyServer(params: {
     const { host } = parsed;
     const authorization = authorize(request.headers);
     if (typeof authorization === "string") {
-      audit({ kind: "refused", host, substituted: false, reason: authorization });
+      auditUnsubstitutedRequest(host, authorization);
+      const body = authRefusalBody(request.headers);
       response.writeHead(407, {
         "Proxy-Authenticate": `Basic realm="${PROXY_AUTH_REALM}"`,
         Connection: "close",
-        "Content-Length": Buffer.byteLength(REFUSAL_BODY),
+        "Content-Length": Buffer.byteLength(body),
         "Content-Type": "text/plain; charset=utf-8",
       });
-      response.end(REFUSAL_BODY);
+      response.end(body);
       request.resume();
       return;
     }
-    forwardRequest({ request, response, ...parsed, registered: authorization, upgrade });
+    forwardRequest({
+      request,
+      response,
+      ...parsed,
+      registered: authorization,
+      upgrade,
+      allowLoopbackHttp: !upgrade,
+    });
   };
-  const proxy = createHttpServer(handleProxyRequest).on("upgrade", (request, _socket, head) =>
-    handleUpgradeRequest(handleProxyRequest, request, head),
-  );
+  const proxy = createRequestServer(handleProxyRequest);
 
   proxy.on("connection", (socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    // The proxy runs inside the Gateway process, so an unhandled socket 'error' would
-    // take the Gateway down. Clients legitimately reset refused tunnels (curl does this
-    // after a 407), so peer resets are expected and must stay local to the socket.
     socket.on("error", () => {
       socket.destroy();
     });
@@ -505,26 +569,39 @@ export async function startSecretEgressProxyServer(params: {
       try {
         target = parseConnectTarget(request.url);
       } catch {
-        audit({ kind: "refused", host: "unknown", substituted: false, reason: "upstream-error" });
+        auditUnsubstitutedRequest("unknown", "upstream-error");
         clientSocket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return;
       }
       const authorization = authorize(request.headers);
       if (typeof authorization === "string") {
-        audit({
-          kind: "refused",
-          host: target.hostname,
-          substituted: false,
-          reason: authorization,
-        });
-        sendProxyAuthRequired(clientSocket);
+        auditUnsubstitutedRequest(target.hostname, authorization);
+        sendProxyAuthRequired(clientSocket, authRefusalBody(request.headers));
         return;
       }
       ownResource(authorization, clientSocket);
+      if (!authorization.isActive() || clientSocket.destroyed) {
+        return;
+      }
       if (bypassHosts.has(target.hostname)) {
-        const upstream = ownResource(
-          authorization,
-          net.connect(target.port, target.hostname, () => {
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        clientSocket.once("close", abort);
+        try {
+          const proxyUrl = resolveEnvNodeProxyUrlForTarget(connectTargetOrigin("https", target));
+          const upstream = ownResource(
+            authorization,
+            proxyUrl
+              ? await loadProxyline().openProxyConnectTunnel({
+                  proxyUrl,
+                  proxyTls: resolveActiveManagedProxyTlsOptions({ proxyUrl: proxyUrl.href }),
+                  targetHost: target.hostname,
+                  targetPort: target.port,
+                  signal: controller.signal,
+                })
+              : net.connect(target.port, target.hostname),
+          );
+          const connected = () => {
             if (!authorization.isActive() || clientSocket.destroyed) {
               upstream.destroy();
               return;
@@ -534,27 +611,29 @@ export async function startSecretEgressProxyServer(params: {
               upstream.write(head);
             }
             clientSocket.pipe(upstream).pipe(clientSocket);
-            audit({
-              kind: "forwarded",
-              host: target.hostname,
-              substituted: false,
-              reason: "bypass",
-            });
-          }),
-        );
-        clientSocket.once("close", () => upstream.destroy());
-        upstream.once("close", () => clientSocket.destroy());
-        upstream.once("error", () => clientSocket.destroy());
+            auditUnsubstitutedRequest(target.hostname, "bypass", "forwarded");
+          };
+          clientSocket.once("close", () => upstream.destroy());
+          upstream.once("close", () => clientSocket.destroy());
+          upstream.once("error", () => clientSocket.destroy());
+          if (proxyUrl) {
+            connected();
+          } else {
+            upstream.once("connect", connected);
+          }
+        } catch {
+          if (authorization.isActive() && !clientSocket.destroyed) {
+            auditUnsubstitutedRequest(target.hostname, "upstream-error");
+            clientSocket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+          }
+        } finally {
+          clientSocket.off("close", abort);
+        }
         return;
       }
       if (!hostAllowed(target.hostname, authorization)) {
         const body = hostNotAllowedBody(target.hostname);
-        audit({
-          kind: "refused",
-          host: target.hostname,
-          substituted: false,
-          reason: "host-not-allowed",
-        });
+        auditUnsubstitutedRequest(target.hostname, "host-not-allowed");
         clientSocket.end(
           `HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`,
         );
@@ -570,17 +649,26 @@ export async function startSecretEgressProxyServer(params: {
         if (head.length > 0) {
           clientSocket.unshift(head);
         }
-        tlsServer.emit("connection", clientSocket);
+        const tls =
+          !isLiteralLoopbackHost(target.hostname) || (await startsWithTlsHandshake(clientSocket));
+        if (tls === null || !authorization.isActive() || clientSocket.destroyed) {
+          clientSocket.destroy();
+          return;
+        }
+        if (!tls) {
+          createRequestServer(tunnelRequestHandler("http", target, authorization)).emit(
+            "connection",
+            clientSocket,
+          );
+          clientSocket.resume();
+        } else {
+          tlsServer.acceptConnection(clientSocket);
+        }
       } catch (error) {
         if (!authorization.isActive() || clientSocket.destroyed) {
           return;
         }
-        audit({
-          kind: "refused",
-          host: target.hostname,
-          substituted: false,
-          reason: "certificate-error",
-        });
+        auditUnsubstitutedRequest(target.hostname, "certificate-error");
         const body = `${error instanceof SecretEgressCertificateError ? error.message : "Secret egress TLS certificate unavailable. Check Gateway logs, then retry."}\n`;
         clientSocket.end(
           `HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
@@ -604,54 +692,42 @@ export async function startSecretEgressProxyServer(params: {
   return {
     caCertPath: certificates.caCertPath,
     proxyOrigin,
+    restrictsTraffic: allowedHosts !== undefined,
     getCertificateStatus: certificates.getStatus,
-    registerRun: (run, bindings = []) => {
+    registerProcess: (bindings = [], isActive = () => true) => {
       if (stopped) {
         throw new Error("Secret egress proxy has stopped");
       }
-      const key = runKey(run);
-      let registered = registrations.get(key);
-      if (!registered) {
-        registered = {
-          key,
-          sentinelBindings: new Map(),
-          token: randomBytes(32),
-          isActive: () => !stopped && registrations.get(key) === registered,
-          resources: new Set(),
-          tlsServers: new Map(),
-        };
-        registrations.set(key, registered);
-      }
-      registered.sentinelBindings = new Map(
-        bindings.map((binding) => [
-          binding.sentinel,
-          {
-            allowedHosts: new Set(binding.allowedHosts.map(normalizeHostname)),
-            name: binding.name,
-          },
-        ]),
-      );
-      // Basic is deliberately used because curl and Go net/http derive it from
-      // proxy-URL credentials. Base64 is acceptable here: loopback is the only
-      // listener, the token is run-scoped, and a process that can read it from
-      // this env can already read the sentinels that authorize substitution.
+      const registered: RegisteredProcess = {
+        sentinelBindings: new Map(
+          bindings.map((binding) => [
+            binding.sentinel,
+            {
+              allowedHosts: new Set(binding.allowedHosts.map(normalizeHostname)),
+              name: binding.name,
+            },
+          ]),
+        ),
+        token: randomBytes(32),
+        isActive: () => !stopped && registrations.has(registered) && isActive(),
+        resolveSentinel: params.resolveSentinel ?? resolveSecretSentinel,
+        resources: new Set(),
+        tlsServers: new Map(),
+        upstreamTlsAgent:
+          createNodeProxyAgent({
+            mode: "env",
+            protocol: "https",
+            agentOptions: upstreamTlsOptions,
+          }) ?? new HttpsAgent(upstreamTlsOptions),
+        upstreamHttpAgent: createNodeProxyAgent({ mode: "env", protocol: "http" }),
+      };
+      registrations.add(registered);
       const token = registered.token.toString("base64url");
       const proxyUrl = `http://${PROXY_AUTH_USERNAME}:${token}@127.0.0.1:${address.port}`;
       return {
-        HTTPS_PROXY: proxyUrl,
-        HTTP_PROXY: proxyUrl,
-        NODE_USE_ENV_PROXY: "1",
-        NODE_EXTRA_CA_CERTS: trustBundlePath,
-        SSL_CERT_FILE: trustBundlePath,
-        CURL_CA_BUNDLE: trustBundlePath,
-        REQUESTS_CA_BUNDLE: trustBundlePath,
+        env: createSecretEgressProxyEnvironment(proxyUrl, trustBundlePath),
+        revoke: () => revokeRegistration(registered),
       };
-    },
-    revokeRun: (run) => {
-      const registered = registrations.get(runKey(run));
-      if (registered) {
-        revokeRegistration(registered);
-      }
     },
     stop: () => {
       if (stopPromise) {
@@ -661,18 +737,15 @@ export async function startSecretEgressProxyServer(params: {
       for (const registered of registrations.values()) {
         revokeRegistration(registered);
       }
-      upstreamTlsAgent.destroy();
       for (const socket of sockets) {
         socket.destroy();
       }
       sockets.clear();
-      // The runtime removes the CA directory after stop; let already-started
-      // leaf jobs finish without ever admitting their revoked connections.
       stopPromise = Promise.all([
         new Promise<void>((resolve) => {
           proxy.close(() => resolve());
         }),
-        certificates.waitForPreparations(),
+        certificates.close(),
       ]).then(() => {});
       return stopPromise;
     },

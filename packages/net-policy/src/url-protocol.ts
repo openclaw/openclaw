@@ -1,14 +1,7 @@
 const HTTP_URL_PREFIX_RE = /^https?:\/\//i;
 
 function parseUrl(value: string | URL): URL | null {
-  if (value instanceof URL) {
-    return value;
-  }
-  try {
-    return new URL(value);
-  } catch {
-    return null;
-  }
+  return value instanceof URL ? value : URL.parse(value);
 }
 
 export function hasHttpUrlPrefix(value: string): boolean {
@@ -31,4 +24,14 @@ export function isWebSocketUrl(value: string | URL): boolean {
 
 export function isWssUrl(value: string | URL): boolean {
   return parseUrl(value)?.protocol === "wss:";
+}
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function isHttpLoopback(url: URL): boolean {
+  return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+export function isHttpsOrHttpLoopback(url: URL): boolean {
+  return url.protocol === "https:" || isHttpLoopback(url);
 }

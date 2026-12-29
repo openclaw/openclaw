@@ -2,6 +2,8 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { isImmutableGitCommitRef } from "./git-commit-ref.js";
+import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 
 type GitSourceFailure = {
   action: "clone" | "checkout" | "resolve ref" | "resolve commit for";
@@ -9,7 +11,6 @@ type GitSourceFailure = {
   stderr: string;
 };
 
-/** Acquires a tree; callers retain source policy and ownership of its staging directory. */
 export async function acquireGitSource(params: {
   url: string;
   label: string;
@@ -17,17 +18,21 @@ export async function acquireGitSource(params: {
   ref?: string;
   refMode: "detached" | "resolve-remote" | "shallow-branch";
   timeoutMs?: number;
+  workTimeoutMs?: number | null;
   commandEnv?: () => { baseEnv?: NodeJS.ProcessEnv; env?: NodeJS.ProcessEnv };
   cloneSeparator?: boolean;
+  cloneNoHardlinks?: boolean;
   recordCommit?: boolean;
   formatFailure?: (failure: GitSourceFailure) => string;
   cleanupOnFailure?: () => Promise<void>;
 }): Promise<{ ok: true; commit?: string } | { ok: false; error: string }> {
-  const run = (argv: string[], cwd?: string) =>
+  const run = (argv: string[], cwd?: string, work = false) =>
     runCommandWithTimeout(argv, {
       ...params.commandEnv?.(),
       ...(cwd ? { cwd } : {}),
-      timeoutMs: params.timeoutMs ?? 120_000,
+      timeoutMs: work
+        ? resolveInstallWorkTimeoutMs(params.workTimeoutMs, params.timeoutMs ?? 120_000)
+        : (params.timeoutMs ?? 120_000),
     });
   const failure = async (details: GitSourceFailure) => {
     await params.cleanupOnFailure?.();
@@ -43,11 +48,14 @@ export async function acquireGitSource(params: {
       error:
         details.action === "resolve ref"
           ? `failed to resolve ref ${ref} in ${label}`
-          : `failed to ${details.action}${details.action === "checkout" ? ` ${params.ref}` : ""} ${label}: ${detail}`,
+          : `failed to ${details.action}${details.action === "checkout" ? ` ${ref}` : ""} ${label}: ${detail}`,
     };
   };
 
   const argv = ["git", "clone"];
+  if (params.cloneNoHardlinks) {
+    argv.push("--no-hardlinks");
+  }
   if (!params.ref || params.refMode === "shallow-branch") {
     argv.push("--depth", "1");
   }
@@ -58,7 +66,7 @@ export async function acquireGitSource(params: {
     argv.push("--");
   }
   argv.push(params.url, params.repoDir);
-  const clone = await run(argv);
+  const clone = await run(argv, undefined, true);
   if (clone.code !== 0) {
     return await failure({ action: "clone", ...clone });
   }
@@ -86,18 +94,32 @@ export async function acquireGitSource(params: {
       }
       checkoutRef = commitish;
     }
-    const checkout = await run(["git", "switch", "--detach", "--", checkoutRef], params.repoDir);
+    const checkout = await run(
+      ["git", "switch", "--detach", "--", checkoutRef],
+      params.repoDir,
+      true,
+    );
     if (checkout.code !== 0) {
       return await failure({ action: "checkout", ...checkout });
     }
   }
 
-  if (params.recordCommit === false) {
+  const pin = isImmutableGitCommitRef(params.ref) ? params.ref?.toLowerCase() : undefined;
+  if (params.recordCommit === false && !pin) {
     return { ok: true };
   }
   const rev = await run(["git", "rev-parse", "HEAD"], params.repoDir);
   if (rev.code !== 0) {
     return await failure({ action: "resolve commit for", ...rev });
   }
-  return { ok: true, commit: normalizeOptionalString(rev.stdout) };
+  const commit = normalizeOptionalString(rev.stdout);
+  if (pin && commit?.toLowerCase() !== pin) {
+    return await failure({
+      action: "checkout",
+      stdout: "",
+      stderr:
+        "HEAD does not match the requested commit. Verify the repository URL and pinned commit before retrying.",
+    });
+  }
+  return params.recordCommit === false ? { ok: true } : { ok: true, commit };
 }

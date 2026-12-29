@@ -1,7 +1,3 @@
-/**
- * Test-only helpers for producing Codex app-server prompt snapshots and dynamic
- * tool specs without starting a live app-server.
- */
 import {
   isSubagentSessionKey,
   type AnyAgentTool,
@@ -10,58 +6,190 @@ import {
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   type CodexAppServerRuntimeOptions,
+  readCodexPluginConfig,
   resolveCodexAppServerRuntimeOptions,
   type CodexPluginConfig,
 } from "./src/app-server/config.js";
-import { filterCodexDynamicTools } from "./src/app-server/dynamic-tool-profile.js";
+import { joinPresentSections } from "./src/app-server/developer-instruction-sections.js";
 import { createCodexDynamicToolBridge } from "./src/app-server/dynamic-tools.js";
+import { filterCodexDynamicTools } from "./src/app-server/filter-dynamic-tools.js";
 import {
   flattenCodexDynamicToolFunctions,
   type CodexDynamicToolSpec,
   type JsonObject,
 } from "./src/app-server/protocol.js";
+import { buildDeveloperInstructions } from "./src/app-server/thread-prompt.js";
 import {
-  buildDeveloperInstructions,
   buildThreadResumeParams,
   buildThreadStartParams,
+} from "./src/app-server/thread-requests.js";
+import {
+  buildCodexParentLocalInstructions,
   buildTurnStartParams,
-} from "./src/app-server/thread-lifecycle.js";
-import { buildCodexParentLocalInstructions } from "./src/app-server/turn-params.js";
+} from "./src/app-server/turn-params.js";
 
 export { CODEX_APP_SERVER_VERSION } from "./src/app-server/version.js";
+export { createCodexDynamicToolBridge };
+export { codexDynamicToolsFingerprint } from "./src/app-server/thread-fingerprints.js";
+export type { JsonObject };
 
-/** Keeps host integration tests on the plugin's test boundary without exposing runtime internals. */
 export async function createCodexSessionInitializationFixtureForTest(params: {
   runtime: PluginRuntime;
   workspaceDir: string;
 }) {
-  // Snapshot scripts also load this barrel outside Vitest; load its test fixture only on demand.
   const { createCodexSessionInitializationFixture } =
     await import("./src/app-server/session-initialization.test-support.js");
   return await createCodexSessionInitializationFixture(params);
 }
 
+export async function playLateCodexCommentaryForTest(
+  folder: string,
+  runId: string,
+  sessionKey: string,
+  calls: readonly [string] | readonly [string, string],
+  flush: () => Promise<void>,
+  beforePreview: (round: number) => () => void,
+  resetBeforeEqualPreview = false,
+) {
+  const { join } = await import("node:path");
+  const { createContractToolTerminalObserver } =
+    await import("openclaw/plugin-sdk/agent-runtime-test-contracts");
+  const { createParams, resetThreadLifecycleTestFixtures } =
+    await import("./src/app-server/thread-lifecycle.test-fixtures.js");
+  const { THREAD_ID, TURN_ID } = await import("./src/app-server/event-projector.test-harness.js");
+  const { prepareCodexServerNotification } =
+    await import("./src/app-server/protocol-validators.js");
+  const { createProjection } =
+    await import("./src/app-server/event-projector-projection.test-support.js");
+  const params = createParams(join(folder, "session.jsonl"), folder);
+  Object.assign(params, {
+    runId,
+    sessionKey,
+    observeToolTerminal: createContractToolTerminalObserver(runId),
+  });
+  try {
+    const { projector, events } = await createProjection(params);
+    const deliver = async (notification: Promise<unknown>) => {
+      await notification;
+      await flush();
+    };
+    const item = (id: string, text: string, phase: "commentary" | "final_answer" | null) => ({
+      type: "agentMessage",
+      id,
+      text,
+      phase,
+      memoryCitation: null,
+      delivery: null,
+      questions: null,
+    });
+    const answer = item("answer", "WREN: GOLD.", "final_answer");
+    const notes = new Map([
+      ["note", "MINT."],
+      ["other", "JADE."],
+    ]);
+    const items: JsonObject[] = [];
+    let clock = 0;
+    try {
+      for (const [index, callId] of calls.entries()) {
+        const preview = resetBeforeEqualPreview ? "Checking." : index === 0 ? "PLUM." : "LARK.";
+        const progress = item(
+          index === 0 ? "progress" : "next-progress",
+          resetBeforeEqualPreview && index === 0 ? "" : preview,
+          "commentary",
+        );
+        const read = {
+          type: "mcpToolCall",
+          id: callId,
+          server: "notes",
+          tool: "read",
+          arguments: { key: index === 0 ? "note" : "other" },
+          appContext: null,
+          mcpAppUi: null,
+          pluginId: null,
+          readOnlyHint: true,
+        };
+        await deliver(events.started(item(progress.id, "", null), { startedAtMs: ++clock }));
+        const checkPreview = beforePreview(index);
+        await deliver(events.delta(preview, progress.id));
+        checkPreview();
+        await deliver(events.completed(progress, { completedAtMs: ++clock }));
+        await deliver(
+          events.started(
+            { ...read, status: "inProgress", result: null, error: null, durationMs: null },
+            { startedAtMs: ++clock },
+          ),
+        );
+        const text = notes.get(read.arguments.key);
+        if (text === undefined) {
+          throw new Error("Missing synthetic note");
+        }
+        const result = {
+          ...read,
+          status: "completed",
+          error: null,
+          durationMs: 1,
+          result: { content: [{ type: "text", text }], structuredContent: null, _meta: null },
+        };
+        await deliver(events.completed(result, { completedAtMs: ++clock }));
+        items.push(progress, result);
+      }
+      await deliver(events.started(item(answer.id, "", "final_answer"), { startedAtMs: ++clock }));
+      await deliver(events.delta(answer.text, answer.id));
+      await deliver(events.completed(answer, { completedAtMs: ++clock }));
+      await deliver(
+        projector.handleNotification(
+          prepareCodexServerNotification({
+            method: "turn/completed",
+            params: {
+              threadId: THREAD_ID,
+              turn: {
+                id: TURN_ID,
+                status: "completed",
+                items: [...items, answer],
+                itemsView: "full",
+                error: null,
+                startedAt: null,
+                completedAt: null,
+                durationMs: null,
+              },
+            },
+          }),
+        ),
+      );
+      return events.result().assistantTexts;
+    } finally {
+      await projector.closeProjection();
+    }
+  } finally {
+    resetThreadLifecycleTestFixtures();
+  }
+}
+
+export const loadCodexSettledFinalizerTestFixture = () =>
+  import("./src/app-server/settled-turn-finalizer.test-support.js");
+
+export const loadCodexAbortTranscriptTestFixture = () =>
+  import("./src/app-server/transcript-abort.test-support.js");
+
 type CodexHarnessPromptSnapshot = {
   developerInstructions: string;
   parentLocalInstructions: string | null;
-  threadStartParams: ReturnType<typeof buildThreadStartParams>;
-  threadResumeParams: ReturnType<typeof buildThreadResumeParams>;
-  turnStartParams: ReturnType<typeof buildTurnStartParams>;
+  threadStartParams: Awaited<ReturnType<typeof buildThreadStartParams>>;
+  threadResumeParams: Awaited<ReturnType<typeof buildThreadResumeParams>>;
+  turnStartParams: Awaited<ReturnType<typeof buildTurnStartParams>>;
 };
 
-/** Resolves deterministic app-server options for prompt snapshot tests. */
 export function resolveCodexPromptSnapshotAppServerOptions(
   pluginConfig?: unknown,
 ): CodexAppServerRuntimeOptions {
   return resolveCodexAppServerRuntimeOptions({
-    pluginConfig,
+    pluginConfig: readCodexPluginConfig(pluginConfig),
     env: {},
     requirementsToml: null,
   });
 }
 
-/** Builds thread/resume/turn prompt payload snapshots for a Codex harness attempt. */
-export function buildCodexHarnessPromptSnapshot(params: {
+export async function buildCodexHarnessPromptSnapshot(params: {
   attempt: EmbeddedRunAttemptParams;
   cwd: string;
   threadId: string;
@@ -69,39 +197,46 @@ export function buildCodexHarnessPromptSnapshot(params: {
   appServer: CodexAppServerRuntimeOptions;
   config?: JsonObject;
   promptText?: string;
+  nativeCodeModeEnabled?: boolean;
   developerInstructionAdditions?: string;
-  turnScopedDeveloperInstructions?: string;
-}): CodexHarnessPromptSnapshot {
+  refreshableInstructions?: string;
+}): Promise<CodexHarnessPromptSnapshot> {
   const developerInstructions = joinPresentSections(
     buildDeveloperInstructions(params.attempt, {
       dynamicTools: params.dynamicTools,
+      nativeCodeModeEnabled: params.nativeCodeModeEnabled !== false,
+      nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
     }),
     params.developerInstructionAdditions,
   );
-  return {
+  const threadStartParams = await buildThreadStartParams(params.attempt, {
+    cwd: params.cwd,
+    dynamicTools: params.dynamicTools,
+    appServer: params.appServer,
+    nativeCodeModeEnabled: params.nativeCodeModeEnabled,
+    nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
     developerInstructions,
-    parentLocalInstructions: buildCodexParentLocalInstructions(params.attempt, {
-      turnScopedDeveloperInstructions: params.turnScopedDeveloperInstructions,
-    }),
-    threadStartParams: buildThreadStartParams(params.attempt, {
-      cwd: params.cwd,
-      dynamicTools: params.dynamicTools,
-      appServer: params.appServer,
-      developerInstructions,
-      config: params.config,
-    }),
-    threadResumeParams: buildThreadResumeParams(params.attempt, {
+    refreshableInstructions: params.refreshableInstructions,
+    config: params.config,
+  });
+  return {
+    developerInstructions: threadStartParams.developerInstructions,
+    parentLocalInstructions: buildCodexParentLocalInstructions(params.attempt),
+    threadStartParams,
+    threadResumeParams: await buildThreadResumeParams(params.attempt, {
       threadId: params.threadId,
       appServer: params.appServer,
+      nativeCodeModeEnabled: params.nativeCodeModeEnabled,
+      nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
       developerInstructions,
+      refreshableInstructions: params.refreshableInstructions,
       config: params.config,
     }),
-    turnStartParams: buildTurnStartParams(params.attempt, {
+    turnStartParams: await buildTurnStartParams(params.attempt, {
       threadId: params.threadId,
       cwd: params.cwd,
       appServer: params.appServer,
       promptText: params.promptText,
-      turnScopedDeveloperInstructions: params.turnScopedDeveloperInstructions,
       parentLocalEgress: true,
       messageToolAvailable: flattenCodexDynamicToolFunctions(params.dynamicTools).some(
         (tool) => tool.name === "message",
@@ -116,11 +251,6 @@ export function buildCodexHarnessPromptSnapshot(params: {
   };
 }
 
-function joinPresentSections(...sections: Array<string | undefined>): string {
-  return sections.filter((section): section is string => Boolean(section?.trim())).join("\n\n");
-}
-
-/** Converts harness tools into Codex dynamic-tool specs for prompt snapshot tests. */
 export function createCodexDynamicToolSpecsForPromptSnapshot(params: {
   tools: AnyAgentTool[];
   pluginConfig?: Pick<CodexPluginConfig, "codexDynamicToolsLoading" | "codexDynamicToolsExclude">;
@@ -135,3 +265,31 @@ export function createCodexDynamicToolSpecsForPromptSnapshot(params: {
   }).specs;
 }
 export { createCanonicalForkFixture as createCanonicalForkFixtureForTest } from "./src/app-server/canonical-fork.test-support.js";
+
+export {
+  CODEX_NATIVE_TOOL_REQUIREMENTS,
+  CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
+} from "./native-tool-policy.js";
+export { buildCodexRuntimeThreadConfigForRun } from "./src/app-server/thread-requests.js";
+
+export const loadCodexDynamicToolBuildTestFixture = () =>
+  import("./src/app-server/dynamic-tool-build.test-support.js");
+
+export const loadCodexNativeWebSearchTestFixture = () => import("./native-web-search.test-api.js");
+
+export const loadCodexNativeSearchAuthorityTestFixture = () =>
+  import("./src/app-server/native-search-authority.test-support.js");
+
+export const loadCodexAccountUsageTestFixture = () => import("./src/account-usage.test-support.js");
+
+export const loadCodexSubscriptionRoutingTestFixture = () =>
+  import("./src/app-server/subscription-routing.test-support.js");
+
+export const loadNativeCommandGatewayTestFixture = () =>
+  import("./src/app-server/native-command-auth.test-support.js");
+
+export const loadCodexSharedClientShutdownTestFixture = () =>
+  import("./src/app-server/shared-client-shutdown.test-support.js");
+
+export const loadCodexResetIsolationTestFixture = () =>
+  import("./native-reset-isolation.test-api.js");

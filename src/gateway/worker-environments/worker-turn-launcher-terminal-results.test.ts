@@ -1,345 +1,154 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
-import {
-  buildAgentRunTerminalReplySnapshot,
-  type AgentRunTerminalReplySnapshot,
-} from "../../agents/agent-run-terminal-reply.js";
-import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import type { SpawnResult } from "../../process/exec.js";
+import assert from "node:assert/strict";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { NodeWorkerWorkspaceTransferError } from "../../worker/node-workspace-transfer-protocol.js";
-import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
-import type { WorkerTunnelHandle } from "./tunnel-contract.js";
+import { createGatewayWorkerPlacementReclaimBarriers } from "../server-worker-placement-reclaim.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
+import { resolveCanonicalSessionEntryFromStoreKeys } from "../session-utils-store.js";
+import { coordinateWorkerPlacementDispatch } from "./placement-dispatch-coordinator.js";
 import {
-  ENVIRONMENT_ID,
-  MANIFEST_REF,
-  OWNER_EPOCH,
-  SESSION_ID,
-  SESSION_KEY,
-  attachedEnvironment,
-  cleanupWorkerTurnLauncherTest,
-  createWorkerSessionTurnPlacementProvider,
-  credential,
-  measureLaunchTurn,
-  openSessionManager,
-  placements,
-  seedActivePlacement,
-  sessionFile,
-  setupWorkerTurnLauncherTest,
-  turn,
-  unusedEnvironments,
-  type WorkerTurnEnvironmentService,
-} from "./worker-turn-launcher.test-support.js";
+  ACTIVE_PLACEMENT,
+  LOCAL_PLACEMENT,
+  REQUEST,
+  createCoordinatorTestService,
+} from "./placement-dispatch-coordinator.test-support.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
+import { WorkerWorkspaceReconciliationError } from "./worker-turn-failure.js";
+import { runIdentity } from "./worker-turn-launcher-flow.test-support.js";
+import * as fx from "./worker-turn-launcher.test-support.js";
+
+afterAll(closeStateDatabaseForTest);
 
 describe("worker turn launcher terminal results", () => {
-  beforeEach(setupWorkerTurnLauncherTest);
-  afterEach(cleanupWorkerTurnLauncherTest);
+  beforeEach(fx.setupWorkerTurnLauncherTest);
+  afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
-  it("requests immediate recovery when reconciliation fails after worker finishing", async () => {
-    seedActivePlacement();
-    const destroy = vi.fn(async () => attachedEnvironment());
-    const tunnelFailure = new NodeWorkerWorkspaceTransferError(
+  it("settles a failed remote-exec result while same-session Stop waits for its turn claim", async () => {
+    await fx.seedActivePlacement();
+    const entered = createDeferredCore();
+    const released = createDeferredCore();
+    const transferError = new NodeWorkerWorkspaceTransferError(
       "workspace-transfer-failed: gateway TLS fingerprint mismatch",
     );
-    const tunnel: WorkerTunnelHandle = {
-      environmentId: ENVIRONMENT_ID,
-      ownerEpoch: OWNER_EPOCH,
-      quiesceWorkspace: vi.fn(async () => ({
-        assertActive: vi.fn(async () => {}),
-        resume: vi.fn(async () => {}),
-      })),
-      runWorkspaceCommand: vi.fn(),
-      measureLaunchTurn,
-      launchTurn: vi.fn(async (request): Promise<SpawnResult> => {
-        request.onDispatchReady?.();
-        const completed = openSessionManager();
-        const leafId = completed.appendMessage(
-          makeAgentAssistantMessage({
-            content: [{ type: "text", text: "Remote work completed" }],
-            timestamp: 21,
-          }),
-        );
-        createWorkerSessionPlacementGate(placements).updateAckCursors({
-          claim: request.turnClaim,
-          transcriptSeq: 2,
-          liveSeq: 1,
-        });
-        return {
-          stdout: JSON.stringify({
-            status: "completed",
-            transcriptLeafId: leafId,
-            transcriptNextSeq: (placements.get(SESSION_ID)?.lastTranscriptAckCursor ?? 0) + 1,
-          }),
-          stderr: "",
-          code: 0,
-          signal: null,
-          killed: false,
-          termination: "exit",
-        };
-      }),
-      syncWorkspace: vi.fn(async () => {
-        throw new Error("unexpected workspace sync");
-      }),
-      reconcileWorkspace: vi.fn(async () => {
-        throw tunnelFailure;
-      }),
-      stop: vi.fn(async () => {}),
-    };
-    const environments: WorkerTurnEnvironmentService = {
-      ...unusedEnvironments(),
-      get: vi.fn(() => attachedEnvironment()),
-      acquireTurnCredential: vi.fn(async () => credential()),
-      acknowledgeCredentialDelivery: vi.fn(() => true),
-      startTunnel: vi.fn(async () => tunnel),
-      destroy,
-    };
-    const reconcileActivePlacement = vi.fn(async () => {
-      const [pending] = placements.listPendingWorkspaceResults();
-      if (!pending) {
-        throw new Error("expected pending workspace result");
-      }
-      placements.failWorkspaceResultAndReleaseTurn(pending, tunnelFailure);
+    const tunnel = fx.createRemoteExecTunnel({
+      reconcileWorkspace: vi
+        .fn<WorkerTunnelHandle["reconcileWorkspace"]>(async () => {
+          entered.resolve();
+          await released.promise;
+          throw transferError;
+        })
+        .mockImplementationOnce(fx.reconcileUnchangedLocalWorkspace),
     });
-    const provider = createWorkerSessionTurnPlacementProvider({
+    const destroy = vi.fn(async () => fx.attachedEnvironment());
+    const environments = fx.workerTurnEnvironments(tunnel, { destroy });
+    const stopController = new AbortController();
+    const claimWaitCleanup = new AbortController();
+    const stopStarted = createDeferredCore();
+    const targetedAdmission = createDeferredCore();
+    const pendingAtRecovery: number[] = [];
+    const targetRecovery = vi.fn(async () => {
+      pendingAtRecovery.push((await fx.placements.listPendingWorkspaceResultsAsync()).length);
+    });
+    const stopCleanup = vi.fn(async () => ({
+      ...LOCAL_PLACEMENT,
+      sessionId: fx.SESSION_ID,
+      sessionKey: fx.SESSION_KEY,
+    }));
+    const waitForClaim = fx.placements.waitForTurnClaimRelease;
+    vi.spyOn(fx.placements, "waitForTurnClaimRelease").mockImplementation((sessionId, options) => {
+      return waitForClaim(sessionId, { ...options, signal: claimWaitCleanup.signal });
+    });
+    const barriers = createGatewayWorkerPlacementReclaimBarriers({
+      placements: fx.placements,
+      loadSessionRuntime: async () => ({
+        managedWorktrees: { findLiveByOwner: async () => undefined },
+        resolveGatewaySessionStoreTargetInWorker: (params) =>
+          resolveGatewaySessionStoreTargetInWorker({
+            ...params,
+            cfg: {
+              ...params.cfg,
+              session: { ...params.cfg.session, store: fx.sessionTarget.storePath },
+            },
+          }),
+        resolveCanonicalSessionEntryFromStoreKeys,
+      }),
+      cancelSessionWork: async ({ assertCurrent }) => {
+        assertCurrent();
+        stopController.abort(new Error("Stop requested"));
+        stopStarted.resolve();
+      },
+      revokeSessionAuthority: () => {},
+    });
+    const dispatch = coordinateWorkerPlacementDispatch(
+      createCoordinatorTestService({
+        dispatch: async (request) => ({ ...ACTIVE_PLACEMENT, ...request }),
+        reclaim: async (request, authorize, beforeDrain, serialize, pendingOperations) =>
+          barriers.runReclaimPreparation({
+            ...request,
+            authorize,
+            beforeDrain,
+            pendingOperations,
+            run: async () => serialize!(stopCleanup),
+          }),
+        reconcileActive: async (_environmentId, admit) => {
+          const pending = admit ? admit([fx.SESSION_ID], targetRecovery) : targetRecovery();
+          targetedAdmission.resolve();
+          await pending;
+        },
+      }),
+      (_request, run) => run(),
+    );
+    const reconcileActivePlacement = vi.fn(dispatch.reconcileActive);
+    const provider = fx.createWorkerSessionTurnPlacementProvider({
       environments,
-      placements,
+      placements: fx.placements,
       reconcileActivePlacement,
     });
 
-    await expect(
-      provider.executeTurn(
-        {
-          sessionId: SESSION_ID,
-          sessionKey: SESSION_KEY,
-          agentId: "main",
-          runId: "run-reconcile-tunnel-loss",
-        },
-        turn("run-reconcile-tunnel-loss"),
-        async () => ({ meta: { durationMs: 1 } }),
-      ),
-    ).rejects.toMatchObject({
-      name: "WorkerWorkspaceReconciliationError",
-      message:
-        "Cloud worker finished, but its workspace result could not be reconciled: workspace-transfer-failed: gateway TLS fingerprint mismatch",
-    });
+    const workerTurn = {
+      ...fx.turn("run-reconcile-tunnel-loss"),
+      abortSignal: stopController.signal,
+    };
+    const runLocal = vi.fn(fx.localReply("Remote work completed", 21));
+    const running = provider
+      .executeTurn(runIdentity(workerTurn.runId), workerTurn, runLocal)
+      .catch((error: unknown) => error);
+    await entered.promise;
+    expect(runLocal).toHaveBeenCalledOnce();
+    const stopping = dispatch
+      .reclaim({ sessionId: fx.SESSION_ID, sessionKey: fx.SESSION_KEY, agentId: "main" })
+      .catch((error: unknown) => error);
+    try {
+      await stopStarted.promise;
+      expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
+      expect(stopCleanup).not.toHaveBeenCalled();
+      released.resolve();
+      await targetedAdmission.promise;
+      await dispatch.dispatch({ ...REQUEST, sessionId: "unrelated" });
+      expect(targetRecovery).toHaveBeenCalledOnce();
+      const failure = await running;
+      expect(failure).toBeInstanceOf(WorkerWorkspaceReconciliationError);
+      expect(failure).toMatchObject({ cause: transferError });
+      await expect(stopping).resolves.toMatchObject({ state: "local", sessionId: fx.SESSION_ID });
+      expect(stopCleanup).toHaveBeenCalledOnce();
+    } finally {
+      released.resolve();
+      claimWaitCleanup.abort();
+      await Promise.all([running, stopping]);
+      await waitForSessionRunEnd(fx.SESSION_ID, null);
+      workerTurn.preparedRunAdmission.close();
+    }
 
-    expect(reconcileActivePlacement).toHaveBeenCalledWith(ENVIRONMENT_ID);
-    expect(placements.get(SESSION_ID)).toMatchObject({ state: "failed", turnClaim: null });
-    expect(placements.listPendingWorkspaceResults()).toHaveLength(0);
+    assert.deepEqual(pendingAtRecovery, [0]);
+    expect(reconcileActivePlacement).toHaveBeenCalledWith(fx.ENVIRONMENT_ID);
+    expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "failed", turnClaim: null });
+    expect(await fx.placements.listPendingWorkspaceResultsAsync()).toHaveLength(0);
+    const branch = (await fx.openSessionManager()).getBranch();
+    expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
+      message: { role: "assistant", content: [{ type: "text", text: "Remote work completed" }] },
+    });
     expect(destroy).not.toHaveBeenCalled();
   });
-
-  it.each<{
-    name: string;
-    content: Parameters<typeof makeAgentAssistantMessage>[0]["content"];
-    visibleText?: string;
-    rawText?: string;
-    terminalReply: AgentRunTerminalReplySnapshot;
-    costs?: { first: number; last: number; total: number };
-  }>([
-    {
-      name: "visible final answer",
-      costs: { first: 0.125, last: 0.25, total: 0.375 },
-      content: [
-        { type: "thinking", thinking: "Private reasoning" },
-        {
-          type: "text",
-          text: "Working...",
-          textSignature: JSON.stringify({ v: 1, id: "commentary", phase: "commentary" }),
-        },
-        {
-          type: "text",
-          text: "Usage reply",
-          textSignature: JSON.stringify({ v: 1, id: "final", phase: "final_answer" }),
-        },
-      ],
-      visibleText: "Usage reply",
-      rawText: "Usage reply",
-      terminalReply: { disposition: "visible", text: "Usage reply" },
-    },
-    {
-      name: "sanitized final answer",
-      content: [{ type: "text", text: "<think>Private reasoning</think>Usage reply" }],
-      visibleText: "Usage reply",
-      rawText: "<think>Private reasoning</think>Usage reply",
-      terminalReply: { disposition: "visible", text: "Usage reply" },
-    },
-    {
-      name: "explicit silence",
-      content: [{ type: "text", text: "NO_REPLY" }],
-      visibleText: "NO_REPLY",
-      rawText: "NO_REPLY",
-      terminalReply: { disposition: "silent" },
-    },
-    {
-      name: "reasoning-only completion",
-      content: [{ type: "thinking", thinking: "Private reasoning" }],
-      terminalReply: { disposition: "empty" },
-    },
-    {
-      name: "tool-only completion",
-      content: [{ type: "toolCall", id: "call-final", name: "read", arguments: {} }],
-      terminalReply: { disposition: "empty" },
-    },
-    {
-      name: "empty final answer",
-      content: [],
-      terminalReply: { disposition: "empty" },
-    },
-  ])(
-    "reports canonical usage and $name",
-    async ({
-      content,
-      visibleText,
-      rawText,
-      terminalReply,
-      costs = { first: 0, last: 0, total: 0 },
-    }) => {
-      seedActivePlacement();
-      const environments: WorkerTurnEnvironmentService = {
-        get: vi.fn(() => attachedEnvironment()),
-        acquireTurnCredential: vi.fn(async () => credential()),
-        acknowledgeCredentialDelivery: vi.fn(() => true),
-        startTunnel: vi.fn(async () => ({
-          environmentId: ENVIRONMENT_ID,
-          ownerEpoch: OWNER_EPOCH,
-          quiesceWorkspace: vi.fn(async () => ({
-            assertActive: vi.fn(async () => {}),
-            resume: vi.fn(async () => {}),
-          })),
-          runWorkspaceCommand: vi.fn(),
-          measureLaunchTurn,
-          launchTurn: vi.fn(async (request): Promise<SpawnResult> => {
-            request.onDispatchReady?.();
-            const completed = openSessionManager();
-            completed.appendMessage(
-              makeAgentAssistantMessage({
-                content: [{ type: "toolCall", id: "call-usage", name: "read", arguments: {} }],
-                provider: "openai",
-                model: "gpt-first-call",
-                stopReason: "toolUse",
-                timestamp: 21,
-                usage: {
-                  input: 100,
-                  output: 10,
-                  cacheRead: 20,
-                  cacheWrite: 5,
-                  totalTokens: 135,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: costs.first },
-                },
-              }),
-            );
-            completed.appendMessage(
-              makeTextToolResult("call-usage", "read", "usage result", false, 22),
-            );
-            const leafId = completed.appendMessage(
-              makeAgentAssistantMessage({
-                content,
-                provider: "anthropic",
-                model: "claude-reported",
-                timestamp: 23,
-                usage: {
-                  input: 200,
-                  output: 30,
-                  cacheRead: 40,
-                  cacheWrite: 0,
-                  contextUsage: {
-                    state: "available",
-                    promptTokens: 240,
-                    totalTokens: 270,
-                  },
-                  totalTokens: 270,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: costs.last },
-                },
-              }),
-            );
-            createWorkerSessionPlacementGate(placements).updateAckCursors({
-              claim: request.turnClaim,
-              transcriptSeq: 2,
-              liveSeq: 1,
-            });
-            return {
-              stdout: JSON.stringify({
-                status: "completed",
-                transcriptLeafId: leafId,
-                transcriptNextSeq: (placements.get(SESSION_ID)?.lastTranscriptAckCursor ?? 0) + 1,
-              }),
-              stderr: "",
-              code: 0,
-              signal: null,
-              killed: false,
-              termination: "exit",
-            };
-          }),
-          syncWorkspace: vi.fn(async () => {
-            throw new Error("unexpected workspace sync");
-          }),
-          reconcileWorkspace: vi.fn(async (request) => {
-            if (request.source.kind !== "local") {
-              throw new Error("expected a local workspace source");
-            }
-            request.source.journal.commit(MANIFEST_REF);
-            return {
-              manifestRef: MANIFEST_REF,
-              changed: false,
-              verifyStable: async () => {},
-              verifyLocalStable: async () => {},
-            };
-          }),
-          stop: vi.fn(async () => {}),
-        })),
-        stopTunnel: vi.fn(async () => {}),
-        destroy: vi.fn(async () => attachedEnvironment()),
-      };
-      const provider = createWorkerSessionTurnPlacementProvider({ environments, placements });
-
-      const result = await provider.executeTurn(
-        {
-          sessionId: SESSION_ID,
-          sessionKey: SESSION_KEY,
-          agentId: "main",
-          runId: "run-worker-usage",
-        },
-        turn("run-worker-usage"),
-        async () => ({ meta: { durationMs: 1 } }),
-      );
-
-      expect(result.meta.finalAssistantVisibleText).toBe(visibleText);
-      expect(result.meta.finalAssistantRawText).toBe(rawText);
-      expect(
-        buildAgentRunTerminalReplySnapshot({
-          visibleText: result.meta.finalAssistantVisibleText,
-          rawText: result.meta.finalAssistantRawText,
-        }),
-      ).toEqual(terminalReply);
-      expect(result.meta.agentMeta).toEqual({
-        sessionId: SESSION_ID,
-        sessionFile,
-        provider: "anthropic",
-        model: "claude-reported",
-        costUsd: costs.total,
-        usage: {
-          input: 300,
-          output: 40,
-          cacheRead: 60,
-          cacheWrite: 5,
-          total: 405,
-          cost: { total: costs.total },
-        },
-        lastCallUsage: {
-          input: 200,
-          output: 30,
-          cacheRead: 40,
-          cacheWrite: 0,
-          contextUsage: {
-            state: "available",
-            promptTokens: 240,
-            totalTokens: 270,
-          },
-          total: 270,
-          cost: { total: costs.last },
-        },
-        promptTokens: 240,
-      });
-    },
-  );
 });

@@ -1,50 +1,43 @@
-// Wizard session helpers track onboarding session ids and state.
 import { randomUUID } from "node:crypto";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
   WizardNextResult as ProtocolWizardNextResult,
   WizardStep as ProtocolWizardStep,
 } from "../../packages/gateway-protocol/src/index.js";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
+import {
+  readProviderAuthFailure,
+  type ProviderAuthFailureReason,
+} from "../plugins/provider-auth-failure.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import {
   DEVICE_CODE_PHISHING_WARNING,
   WizardCancelledError,
   type WizardProgress,
   type WizardPrompter,
+  type WizardSelectParams,
+  type WizardMultiSelectParams,
 } from "./prompts.js";
 
-// WizardSession exposes interactive setup as a step/answer protocol for remote
-// clients while reusing the same WizardPrompter contract as the local CLI.
 export type WizardStep = ProtocolWizardStep;
 
-type WizardStepInputRequirement = "always" | "never" | "client-executor";
-
-const WIZARD_STEP_INPUT_REQUIREMENT_BY_TYPE = {
-  note: "never",
-  select: "always",
-  text: "always",
-  confirm: "always",
-  multiselect: "always",
-  progress: "never",
-  action: "client-executor",
-} as const satisfies Record<WizardStep["type"], WizardStepInputRequirement>;
-
-/** Whether a step needs a user answer instead of client or gateway acknowledgement. */
 export function wizardStepAwaitsInput(step: WizardStep): boolean {
-  const requirement = WIZARD_STEP_INPUT_REQUIREMENT_BY_TYPE[step.type];
-  switch (requirement) {
-    case "always":
+  switch (step.type) {
+    case "select":
+    case "text":
+    case "confirm":
+    case "multiselect":
       return true;
-    case "never":
+    case "note":
+    case "progress":
       return false;
-    case "client-executor":
+    case "action":
       return step.executor === "client";
   }
-  const unhandledRequirement: never = requirement;
-  return unhandledRequirement;
+  const unhandledType: never = step.type;
+  return unhandledType;
 }
 
-/** Remove secret prefill before a wizard step crosses a client boundary. */
 export function sanitizeWizardStepForClient(step: WizardStep): WizardStep {
   if (step.sensitive !== true || step.initialValue === undefined) {
     return step;
@@ -70,97 +63,81 @@ function normalizeTextAnswer(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Own enumerable, closure-bound methods survive the runtime installer's note adapter. */
 function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
-  async function prompt(step: Omit<WizardStep, "id">): Promise<unknown> {
-    return await session.awaitAnswer(createStep(step));
+  async function prompt(step: Omit<WizardStep, "id">, optional?: boolean): Promise<unknown> {
+    return await session.awaitAnswer(createStep(step), undefined, undefined, optional);
   }
 
   function createStep(step: Omit<WizardStep, "id">): WizardStep {
-    // Each emitted step receives an id so remote clients can answer the exact
-    // pending prompt and stale answers can be rejected. Explicit browser
-    // destinations bind to the very next step regardless of its input type.
-    const externalUrl = session.consumeExternalUrl();
+    const externalUrl = session.consumeExternalUrl(step.type === "note");
     return {
       ...step,
       ...(externalUrl ? { externalUrl } : {}),
       id: randomUUID(),
     };
   }
+
+  async function note(message: string, title?: string): Promise<void> {
+    await prompt({
+      type: "note",
+      title,
+      message,
+      executor: "client",
+    });
+  }
+
+  async function text(params: Parameters<WizardPrompter["text"]>[0], optional = false) {
+    const answer = await session.awaitAnswer(
+      createStep({
+        type: "text",
+        message: params.message,
+        initialValue: params.initialValue,
+        placeholder: params.placeholder,
+        sensitive: params.sensitive,
+        executor: "client",
+      }),
+      params.validate,
+      params.signal,
+      optional,
+    );
+    return normalizeTextAnswer(answer) ?? "";
+  }
+
   return {
     cancel(message) {
       throw new WizardCancelledError(message);
     },
-    async intro(title: string): Promise<void> {
-      await prompt({
-        type: "note",
-        title,
-        message: "",
-        executor: "client",
-      });
-    },
+    intro: (title) => note("", title),
+    outro: (message) => note(message, "Done"),
+    note,
 
-    async outro(message: string): Promise<void> {
-      await prompt({
-        type: "note",
-        title: "Done",
-        message,
-        executor: "client",
-      });
-    },
-
-    async note(message: string, title?: string): Promise<void> {
-      await prompt({
-        type: "note",
-        title,
-        message,
-        executor: "client",
-      });
-    },
-
-    async deviceCode(params: {
-      title: string;
-      code: string;
-      expiresInMinutes?: number;
-      message?: string;
-    }): Promise<void> {
+    async deviceCode(params): Promise<void> {
+      const externalUrl = session.consumeExternalUrl(true);
       const fallbackMessage = [
         params.message ?? "Enter this one-time code on the provider's sign-in page.",
+        ...(externalUrl ? [externalUrl] : []),
         `Code: ${params.code}`,
         ...(params.expiresInMinutes ? [`Code expires in ${params.expiresInMinutes} minutes.`] : []),
-        // Device-code phishing works by getting the victim to enter the attacker's
-        // code, so the warning has to cover received codes, not just shared ones.
-        // Unconditional: codes delivered over a chat channel are the risky case and
-        // carry no expiry hint. Matches the Codex CLI prompt.
         DEVICE_CODE_PHISHING_WARNING,
       ].join("\n");
-      await prompt({
-        type: "note",
+      session.pushProgress(fallbackMessage, {
         title: params.title,
-        message: fallbackMessage,
         deviceCode: {
           code: params.code,
           ...(params.expiresInMinutes ? { expiresInMinutes: params.expiresInMinutes } : {}),
           ...(params.message ? { message: params.message } : {}),
         },
-        executor: "client",
       });
     },
 
-    async plain(message: string): Promise<void> {
-      await prompt({
-        type: "note",
-        message,
-        format: "plain",
-        executor: "client",
-      });
+    async plain(message, options): Promise<void> {
+      await prompt(
+        { type: "note", message, format: "plain", executor: "client" },
+        options?.optional,
+      );
     },
 
-    async select<T>(params: {
-      message: string;
-      options: Array<{ value: T; label: string; hint?: string }>;
-      initialValue?: T;
-    }): Promise<T> {
+    async select<T>(params: WizardSelectParams<T>): Promise<T> {
       const res = await prompt({
         type: "select",
         message: params.message,
@@ -175,11 +152,7 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
       return res as T;
     },
 
-    async multiselect<T>(params: {
-      message: string;
-      options: Array<{ value: T; label: string; hint?: string }>;
-      initialValues?: T[];
-    }): Promise<T[]> {
+    async multiselect<T>(params: WizardMultiSelectParams<T>): Promise<T[]> {
       const res = await prompt({
         type: "multiselect",
         message: params.message,
@@ -194,29 +167,8 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
       return (Array.isArray(res) ? res : []) as T[];
     },
 
-    async text(params: Parameters<WizardPrompter["text"]>[0]): Promise<string> {
-      const res = await session.awaitAnswer(
-        createStep({
-          type: "text",
-          message: params.message,
-          initialValue: params.initialValue,
-          placeholder: params.placeholder,
-          sensitive: params.sensitive,
-          executor: "client",
-        }),
-        params.validate,
-        params.signal,
-      );
-      const value =
-        res === null || res === undefined
-          ? ""
-          : typeof res === "string"
-            ? res
-            : typeof res === "number" || typeof res === "boolean" || typeof res === "bigint"
-              ? String(res)
-              : "";
-      return value;
-    },
+    text,
+    optionalText: (params) => text(params, true),
 
     async confirm(params: Parameters<WizardPrompter["confirm"]>[0]): Promise<boolean> {
       const res = await prompt({
@@ -225,17 +177,16 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
         initialValue: params.initialValue,
         executor: "client",
       });
-      // Answers cross the wire as unknown values; truthy strings are not consent.
       return res === true;
     },
 
     progress(label: string): WizardProgress {
       let stopped = false;
-      session.pushProgress(label);
+      session.pushProgress(label, undefined, label);
       return {
-        update: (message) => {
-          if (!stopped) {
-            session.pushProgress(message);
+        update: (message, reason) => {
+          if (!stopped || reason) {
+            session.pushProgress(message, undefined, message, reason);
           }
         },
         stop: (message) => {
@@ -244,7 +195,7 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
           }
           stopped = true;
           if (message) {
-            session.pushProgress(message);
+            session.pushProgress(message, undefined, message);
           }
         },
       };
@@ -270,21 +221,27 @@ export class WizardSession {
   private expiryPending = false;
   private settled = false;
   private pendingExternalUrl: string | undefined;
+  private devicePresentation: Pick<WizardStep, "title" | "deviceCode" | "message"> = {};
   private externalUrlImmediate: ReturnType<typeof setImmediate> | undefined;
   private answerDeferred = new Map<
     string,
     {
       deferred: Deferred<unknown>;
       text: boolean;
+      optional: boolean;
       validate?: (value: string) => string | undefined;
     }
   >();
   private status: WizardSessionStatus = "running";
   private error: string | undefined;
+  private failureReason: ProviderAuthFailureReason | undefined;
   private configuredAccounts: Array<{ channel: string; accountId: string }> | undefined;
   private preparedModelRef: string | undefined;
   private modelActivation: ProtocolWizardNextResult["modelActivation"];
-  private activationRejection: ProtocolWizardNextResult["activationRejection"];
+  private activationFailure?: Pick<
+    ProtocolWizardNextResult,
+    "activationRejection" | "activationRecovery"
+  >;
 
   constructor(
     private runner: (
@@ -306,8 +263,6 @@ export class WizardSession {
   }
 
   async next(): Promise<WizardNextResult> {
-    // Retired progress must not hide the terminal outcome or bypass the Gateway's
-    // done-result settlement barrier before clients decide whether setup may retry.
     if (this.status !== "running") {
       return this.terminalResult();
     }
@@ -329,7 +284,6 @@ export class WizardSession {
     return this.terminalResult();
   }
 
-  /** A non-consuming view for polling clients; retired prompts are never replayed. */
   getCurrentStep(): WizardStep | undefined {
     return this.status === "running" ? (this.currentStep ?? this.progressSteps.at(-1)) : undefined;
   }
@@ -339,6 +293,7 @@ export class WizardSession {
       done: true,
       status: this.status,
       error: this.error,
+      ...(this.failureReason ? { reason: this.failureReason } : {}),
       ...(this.configuredAccounts
         ? {
             channels: [...new Set(this.configuredAccounts.map((entry) => entry.channel))],
@@ -351,38 +306,35 @@ export class WizardSession {
       ...(this.status === "done" && this.modelActivation
         ? { modelActivation: this.modelActivation }
         : {}),
-      ...(this.status === "error" && this.activationRejection
-        ? { activationRejection: this.activationRejection }
-        : {}),
+      ...(this.status === "error" ? this.activationFailure : {}),
     };
   }
 
-  /** Record what the channels flow actually configured (channels flow only). */
   setConfiguredAccounts(accounts: ReadonlyArray<{ channel: string; accountId: string }>) {
     this.configuredAccounts = accounts.map((entry) => ({ ...entry }));
   }
 
-  /** Record the exact provider-owned model prepared by a setup flow. */
   setPreparedModelRef(modelRef: string) {
     this.preparedModelRef = modelRef;
   }
 
-  /** Record the live activation result, distinct from provider preparation. */
   setModelActivation(activation: NonNullable<ProtocolWizardNextResult["modelActivation"]>) {
     this.modelActivation = activation;
   }
 
-  /** Only the activation owner can distinguish rejection from possibly committed failure. */
-  setActivationRejection(rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>) {
-    this.activationRejection = rejection;
+  setActivationRejection(
+    rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>,
+    recovery?: ProtocolWizardNextResult["activationRecovery"],
+  ) {
+    this.activationFailure = {
+      activationRejection: rejection,
+      ...(recovery ? { activationRecovery: recovery } : {}),
+    };
   }
 
   async answer(stepId: string, value: unknown): Promise<string | undefined> {
     const pending = this.answerDeferred.get(stepId);
     if (!pending) {
-      // Gateway-owned progress steps never block the provider run. Older
-      // clients still acknowledge every rendered step, so accept that stale
-      // acknowledgement while newer clients poll without an answer.
       if (this.deliveredProgressStepIds.delete(stepId)) {
         return undefined;
       }
@@ -403,6 +355,11 @@ export class WizardSession {
   }
 
   cancel(): boolean {
+    if (this.currentStep && this.answerDeferred.get(this.currentStep.id)?.optional) {
+      // A cosmetic follow-up can be dismissed without cancelling the saved operation.
+      this.rejectPendingAnswers();
+      return false;
+    }
     if (
       this.status !== "running" ||
       this.cancellationLocked ||
@@ -414,6 +371,7 @@ export class WizardSession {
     this.status = "cancelled";
     this.error = "cancelled";
     this.abortController.abort(new WizardCancelledError());
+    materializeErrorStack(this.abortController.signal.reason);
     this.rejectPendingAnswers();
     this.consumeExternalUrl();
     this.progressSteps = [];
@@ -422,20 +380,22 @@ export class WizardSession {
     return true;
   }
 
-  /** Close client input without interrupting an operation past its commit point. */
   close(error: Error): void {
     if (this.status !== "running") {
       return;
     }
-    this.inputClosedError ??= error;
+    const optional = this.currentStep && this.answerDeferred.get(this.currentStep.id)?.optional;
+    if (!this.inputClosedError) {
+      materializeErrorStack(error);
+      this.inputClosedError = error;
+    }
     this.consumeExternalUrl();
-    if (!this.cancellationLocked && !this.preparationCancellationLocked) {
+    if (!optional && !this.cancellationLocked && !this.preparationCancellationLocked) {
       this.abortController.abort(this.inputClosedError);
     }
-    this.rejectPendingAnswers(this.inputClosedError);
+    this.rejectPendingAnswers(optional ? undefined : this.inputClosedError);
   }
 
-  /** The underlying mutation crossed its durable commit point and must finish. */
   lockCancellation() {
     this.signal.throwIfAborted();
     if (!this.cancellationLocked) {
@@ -444,20 +404,29 @@ export class WizardSession {
     this.cancellationLocked = true;
   }
 
-  /** Protect preparation until the next client checkpoint or final commit. */
+  assertPersistentEffectCurrent(): void {
+    this.signal.throwIfAborted();
+    if (this.status !== "running" || this.settled) {
+      throw new Error("Setup session is no longer active");
+    }
+  }
+
   lockCancellationForPreparation() {
     this.signal.throwIfAborted();
     this.preparationCancellationLocked = true;
+    if (this.pendingExternalUrl || this.devicePresentation.deviceCode) {
+      this.consumeExternalUrl();
+      const message = "Signed in. Finishing setup…";
+      this.pushProgress(message, undefined, message);
+    }
   }
 
-  /** Resume cancellation after preparation, before more input or verification. */
   finishPreparation() {
     this.preparationCancellationLocked = false;
     if (this.inputClosedError && !this.cancellationLocked) {
       this.abortController.abort(this.inputClosedError);
       throw this.inputClosedError;
     }
-    // Expiry during an artifact commit remains due at the next safe checkpoint.
     if (this.expiryPending) {
       this.cancel();
       this.signal.throwIfAborted();
@@ -473,17 +442,36 @@ export class WizardSession {
     this.resolveStep(step);
   }
 
-  pushProgress(message: string) {
+  pushProgress(
+    message: string,
+    presentation?: Pick<WizardStep, "title" | "deviceCode">,
+    progressMessage?: string,
+    reason?: ProviderAuthFailureReason,
+  ) {
     if (this.status !== "running") {
+      return;
+    }
+    if (reason && this.currentStep && wizardStepAwaitsInput(this.currentStep)) {
+      this.currentStep = { ...this.currentStep, progressMessage: message, reason };
       return;
     }
     clearImmediate(this.externalUrlImmediate);
     this.externalUrlImmediate = undefined;
+    if (presentation) {
+      this.devicePresentation = { ...presentation, message };
+      this.progressSteps = [];
+    }
     const step: WizardStep = {
+      ...this.devicePresentation,
       id: randomUUID(),
       type: "progress",
-      message,
+      message:
+        !presentation && this.devicePresentation.message
+          ? `${this.devicePresentation.message}\n\n${message}`
+          : message,
       executor: "gateway",
+      ...(progressMessage !== undefined ? { progressMessage } : {}),
+      ...(reason ? { reason } : {}),
       ...(this.pendingExternalUrl ? { externalUrl: this.pendingExternalUrl } : {}),
     };
     if (this.stepDeferred) {
@@ -491,8 +479,6 @@ export class WizardSession {
       this.resolveStep(step);
       return;
     }
-    // Keep the oldest unread event and the newest snapshot. This preserves the
-    // initial label while bounding bursty pull updates between client polls.
     if (this.progressSteps.length >= 2) {
       this.progressSteps[this.progressSteps.length - 1] = step;
       return;
@@ -515,20 +501,21 @@ export class WizardSession {
     if (this.status !== "running" || this.inputClosedError) {
       return;
     }
-    this.consumeExternalUrl();
+    clearImmediate(this.externalUrlImmediate);
     this.pendingExternalUrl = url;
-    // Let same-turn prompts consume the URL first; callback waits have no next prompt.
-    // Publish progress afterward so browser sign-in never needs an extra answer.
     this.externalUrlImmediate = setImmediate(() => {
       this.pushProgress("Complete sign-in in your browser.");
     });
   }
 
-  consumeExternalUrl(): string | undefined {
+  consumeExternalUrl(retain = false): string | undefined {
     clearImmediate(this.externalUrlImmediate);
     this.externalUrlImmediate = undefined;
     const url = this.pendingExternalUrl;
-    this.pendingExternalUrl = undefined;
+    if (!retain) {
+      this.pendingExternalUrl = undefined;
+      this.devicePresentation = {};
+    }
     return url;
   }
 
@@ -542,8 +529,6 @@ export class WizardSession {
       if (this.status !== "running") {
         return;
       }
-      // A provider may translate an aborted prompt into user cancellation.
-      // The recorded host closure still owns that outcome, including after writes.
       const error = err instanceof WizardCancelledError ? (this.inputClosedError ?? err) : err;
       if (error instanceof WizardCancelledError) {
         this.status = "cancelled";
@@ -551,6 +536,7 @@ export class WizardSession {
       } else {
         this.status = "error";
         this.error = coerceErrorMessage(error);
+        this.failureReason = readProviderAuthFailure(error)?.reason;
       }
     } finally {
       this.settled = true;
@@ -558,8 +544,6 @@ export class WizardSession {
       if (this.expiryTimer) {
         clearTimeout(this.expiryTimer);
       }
-      // Browser completion can win while manual input is pending. Terminal
-      // sessions must retire that prompt and reject retained answer handles.
       this.rejectPendingAnswers();
       this.resolveStep(null);
     }
@@ -577,6 +561,7 @@ export class WizardSession {
     step: WizardStep,
     validate?: (value: string) => string | undefined,
     signal?: AbortSignal,
+    optional = false,
   ): Promise<unknown> {
     if (this.status !== "running") {
       throw new Error("wizard: session not running");
@@ -594,7 +579,7 @@ export class WizardSession {
       this.finishPreparation();
     }
     const deferred = createDeferredCore<unknown>();
-    this.answerDeferred.set(step.id, { deferred, text: step.type === "text", validate });
+    this.answerDeferred.set(step.id, { deferred, text: step.type === "text", optional, validate });
     const abort = () => {
       this.answerDeferred.delete(step.id);
       if (this.currentStep?.id === step.id) {
@@ -624,12 +609,10 @@ export class WizardSession {
     return this.status;
   }
 
-  /** Whether the runner has stopped and can no longer mutate setup state. */
   isSettled(): boolean {
     return this.settled;
   }
 
-  /** Resolves after the runner can no longer mutate setup state. */
   whenSettled(): Promise<void> {
     return this.runnerPromise;
   }

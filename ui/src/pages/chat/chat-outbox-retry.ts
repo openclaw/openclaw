@@ -1,12 +1,19 @@
 import { computeBackoff } from "@openclaw/retry";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+
+export type RetryGuard = {
+  resolveOwner?: () => ChatHost | undefined;
+  awaitingIdle?: boolean;
+  matchesSession?: (sessionKey: string) => boolean;
+};
 
 type RetryTimer = {
   timer: ReturnType<typeof setTimeout>;
-  suppressGenericWake: boolean;
   connectionEpoch: number | undefined;
   host: ChatHost;
+  guard?: RetryGuard;
 };
 
 type RetryState = {
@@ -14,7 +21,7 @@ type RetryState = {
   timers: Map<string, RetryTimer>;
 };
 
-const RETRY_DEFAULT_MS = 500;
+export const CHAT_OUTBOX_RETRY_DEFAULT_MS = 500;
 const RETRY_MAX_MS = 30_000;
 const retryStates = new WeakMap<GatewayBrowserClient, RetryState>();
 
@@ -36,7 +43,7 @@ export function retryableGatewayDelayMs(err: unknown): number | null {
   if (!(err instanceof GatewayRequestError) || !err.retryable) {
     return null;
   }
-  return Math.min(Math.max(err.retryAfterMs ?? RETRY_DEFAULT_MS, 100), RETRY_MAX_MS);
+  return Math.min(Math.max(err.retryAfterMs ?? CHAT_OUTBOX_RETRY_DEFAULT_MS, 100), RETRY_MAX_MS);
 }
 
 export function scheduleChatOutboxRetry(
@@ -44,7 +51,7 @@ export function scheduleChatOutboxRetry(
   key: string,
   delayMs: number,
   wake: (host: ChatHost) => void,
-  suppressGenericWake: boolean,
+  guard?: RetryGuard,
 ): void {
   const client = host.client;
   if (!host.connected || !client) {
@@ -55,24 +62,28 @@ export function scheduleChatOutboxRetry(
     return;
   }
   const attempt = (state.attempts.get(key) ?? 0) + 1;
-  const retryDelayMs = suppressGenericWake
-    ? computeBackoff({ initialMs: delayMs, maxMs: RETRY_MAX_MS, factor: 2, jitter: 0 }, attempt)
-    : delayMs;
-  if (suppressGenericWake) {
-    state.attempts.set(key, attempt);
-  } else {
-    state.attempts.delete(key);
-  }
+  const retryDelayMs = computeBackoff(
+    { initialMs: delayMs, maxMs: RETRY_MAX_MS, factor: 2, jitter: 0 },
+    attempt,
+  );
+  state.attempts.set(key, attempt);
   const retry: RetryTimer = {
     timer: setTimeout(() => {
       state.timers.delete(key);
-      if (!retryOwnerStale(client, retry)) {
+      if (guard?.resolveOwner) {
+        const owner = guard.resolveOwner();
+        if (owner) {
+          wake(owner);
+        } else {
+          state.attempts.delete(key);
+        }
+      } else if (!retryOwnerStale(client, retry)) {
         wake(retry.host);
       }
     }, retryDelayMs),
-    suppressGenericWake,
     connectionEpoch: host.connectionEpoch,
     host,
+    guard,
   };
   state.timers.set(key, retry);
 }
@@ -92,20 +103,43 @@ export function consumeChatOutboxRetry(
   if (!retry) {
     return false;
   }
+  if (retry.guard?.resolveOwner && !itemId) {
+    return true;
+  }
   const ownerStale = retryOwnerStale(client, retry);
   if (!ownerStale && candidateOwnsScope) {
     retry.connectionEpoch = host.connectionEpoch;
     retry.host = host;
   }
-  if (!itemId && !ownerStale && retry.suppressGenericWake) {
+  if (!itemId && !ownerStale) {
     return true;
   }
   clearTimeout(retry.timer);
   state.timers.delete(key);
-  if (itemId || ownerStale) {
-    state.attempts.delete(key);
-  }
+  state.attempts.delete(key);
   return false;
+}
+
+export function releaseIdleChatOutboxRetry(
+  client: GatewayBrowserClient,
+  key: string,
+  sessionKey: string,
+): ChatHost | undefined {
+  const state = retryState(client);
+  const retry = state.timers.get(key);
+  if (!retry?.guard?.awaitingIdle || !retry.guard.matchesSession?.(sessionKey)) {
+    return undefined;
+  }
+  const owner = retry.guard.resolveOwner
+    ? retry.guard.resolveOwner()
+    : retryOwnerStale(client, retry)
+      ? undefined
+      : retry.host;
+  if (owner) {
+    clearTimeout(retry.timer);
+    state.timers.delete(key);
+  }
+  return owner;
 }
 
 export function settleChatOutboxRetry(client: GatewayBrowserClient, key: string): void {

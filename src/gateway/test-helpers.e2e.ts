@@ -1,12 +1,16 @@
-// Gateway E2E test helpers.
-// Starts gateway servers, connects test clients, and handles device-auth fixtures.
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
-import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import {
+  collectNestedErrorCandidates,
+  toErrorObject,
+} from "@openclaw/normalization-core/error-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { WebSocket } from "ws";
+import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
+import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
+import { WebSocket, type RawData } from "../../packages/gateway-client/src/websocket.js";
 import {
   type HelloOk,
   type ModelCatalogTarget,
@@ -18,7 +22,7 @@ import {
   closeGatewayTestWebSocket,
 } from "../../test/helpers/gateway-websocket.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import {
   type DeviceIdentity,
@@ -27,29 +31,27 @@ import {
   signDevicePayload,
 } from "../infra/device-identity.js";
 import { captureEnv } from "../test-utils/env.js";
-import { getDeterministicFreePortBlock } from "../test-utils/ports.js";
+import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
   type GatewayClientMode,
   type GatewayClientName,
 } from "../utils/message-channel.js";
-import type { GatewayClient } from "./client.js";
-import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
-import { startGatewayServer, type GatewayServerOptions } from "./server.js";
+import type { GatewayClient, GatewayClientOptions } from "./client.js";
+import { GatewayStartupCleanupError } from "./server-shutdown.js";
+import { startGatewayServer, type GatewayServer, type GatewayServerOptions } from "./server.js";
+import { withDefaultCatalogRefreshDisabled } from "./test-helpers.catalog-refresh.js";
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
+import { reserveGatewayTestListener, startClaimedGateway } from "./test-helpers.listener.js";
 
-/** Reserve a deterministic free port block for Gateway E2E tests. */
-export async function getGatewayE2ePortBlock(): Promise<number> {
-  return await getDeterministicFreePortBlock({ offsets: [0, 1, 2, 3, 4] });
-}
-
-/** Connect a GatewayClient with test defaults and resolve after hello-ok. */
 export async function connectGatewayClient(params: {
   url: string;
   token?: string;
   deviceToken?: string;
   origin?: string;
+  edgeAuthHeaders?: Readonly<Record<string, string>>;
+  tlsFingerprint?: string;
   clientName?: GatewayClientName;
   modelCatalog?: ModelCatalogTarget;
   clientDisplayName?: string;
@@ -66,6 +68,7 @@ export async function connectGatewayClient(params: {
   deviceIdentity?: DeviceIdentity;
   onEvent?: (evt: { event?: string; payload?: unknown }) => void;
   onHelloOk?: (hello: HelloOk) => void;
+  onClose?: GatewayClientOptions["onClose"];
   connectChallengeTimeoutMs?: number;
   preauthHandshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -73,7 +76,10 @@ export async function connectGatewayClient(params: {
   maxProtocol?: number;
   timeoutMs?: number;
   timeoutMessage?: string;
+  signal?: AbortSignal;
+  verifyCleanup?: (cleanup: () => Promise<void>) => Promise<void>;
 }) {
+  params.signal?.throwIfAborted();
   const role = params.role ?? "operator";
   const scopes = params.scopes ?? (role === "node" ? [] : undefined);
   const platform = params.platform ?? process.platform;
@@ -88,7 +94,13 @@ export async function connectGatewayClient(params: {
             "_",
           ),
         );
-        return path.join(identityRoot, "test-device-identities", `${safe}.sqlite`);
+        return path.join(
+          identityRoot,
+          "test-device-identities",
+          safe,
+          "client",
+          "credentials.sqlite",
+        );
       })(),
     });
   return await acquireGatewayTestClient(
@@ -97,6 +109,8 @@ export async function connectGatewayClient(params: {
       token: params.token,
       deviceToken: params.deviceToken,
       origin: params.origin,
+      edgeAuthHeaders: params.edgeAuthHeaders,
+      tlsFingerprint: params.tlsFingerprint,
       ...(params.connectChallengeTimeoutMs !== undefined
         ? { connectChallengeTimeoutMs: params.connectChallengeTimeoutMs }
         : {}),
@@ -122,19 +136,40 @@ export async function connectGatewayClient(params: {
       deviceIdentity,
       onEvent: params.onEvent,
       onHelloOk: params.onHelloOk,
+      onClose: params.onClose,
     },
     {
-      timeoutMs: params.timeoutMs ?? 10_000,
+      timeoutMs:
+        params.timeoutMs ??
+        (params.signal ? undefined : resolvePreauthHandshakeTimeoutMs() + 5_000),
       timeoutMessage: params.timeoutMessage ?? "gateway connect timeout",
       closeMessage: "gateway closed during connect",
       unrefTimeout: true,
+      signal: params.signal,
+      verifyCleanup: params.verifyCleanup,
     },
   );
 }
 
-/** Join a connected GatewayClient's bounded stop contract. */
 export async function disconnectGatewayClient(client: GatewayClient): Promise<void> {
   await client.stopAndWait();
+}
+
+export async function waitForTestChatRun(
+  client: GatewayClient,
+  runId: string,
+  signal: AbortSignal,
+) {
+  for (;;) {
+    const result = await client.request<{ runId: string; status: string; error?: string }>(
+      "agent.wait",
+      { runId, timeoutMs: 30_000 },
+      { timeoutMs: null, signal },
+    );
+    if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
+      return result;
+    }
+  }
 }
 
 type DeviceAuthConnectResponse = {
@@ -146,7 +181,7 @@ type DeviceAuthConnectResponse = {
 
 function waitForDeviceAuthMessage<T>(
   ws: WebSocket,
-  read: (data: WebSocket.RawData) => T | undefined,
+  read: (data: RawData) => T | undefined,
   timeoutMessage: string,
 ): Promise<T> {
   const message = new Promise<T>((resolve, reject) => {
@@ -162,7 +197,7 @@ function waitForDeviceAuthMessage<T>(
     };
     const onClose = (code: number, reason: Buffer) =>
       onError(new Error(`closed ${code}: ${rawDataToString(reason)}`));
-    const onMessage = (data: WebSocket.RawData) => {
+    const onMessage = (data: RawData) => {
       try {
         const value = read(data);
         if (value !== undefined) {
@@ -178,8 +213,6 @@ function waitForDeviceAuthMessage<T>(
     ws.once("close", onClose);
     ws.once("error", onError);
   });
-  // The challenge starts before open; retain the original waiter even when
-  // another acquisition fails first, then join it during socket cleanup.
   void message.catch(() => {});
   return message;
 }
@@ -209,7 +242,6 @@ export async function connectDeviceAuthReq(params: { url: string; token?: string
   const opening = acquireGatewayTestWebSocket(ws, 5_000);
   let connectResponsePromise: Promise<DeviceAuthConnectResponse> | undefined;
   const response = (async () => {
-    // The challenge budget starts at construction, including time spent opening.
     const [, connectNonce] = await Promise.all([opening, connectNoncePromise]);
     const identity = loadOrCreateDeviceIdentity();
     const signedAtMs = Date.now();
@@ -277,50 +309,83 @@ export async function connectDeviceAuthReq(params: { url: string; token?: string
   return await response;
 }
 
-export async function startGatewayWithClient(params: {
-  port?: number;
-  cfg: unknown;
-  configPath: string;
-  token: string;
-  clientName?: GatewayClientName;
-  modelCatalog?: ModelCatalogTarget;
-  mode?: GatewayClientMode;
-  origin?: string;
-  clientDisplayName?: string;
-  scopes?: string[];
-  onEvent?: (evt: { event?: string; payload?: unknown }) => void;
-  hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
-}) {
+export async function startGatewayWithClient(
+  params: {
+    cfg: unknown;
+    configPath: string;
+    token?: string;
+    auth?: GatewayServerOptions["auth"];
+    edgeAuthHeaders?: Readonly<Record<string, string>>;
+    secure?: boolean;
+    tlsFingerprint?: string;
+    clientName?: GatewayClientName;
+    modelCatalog?: ModelCatalogTarget;
+    mode?: GatewayClientMode;
+    origin?: string;
+    clientDisplayName?: string;
+    scopes?: string[];
+    caps?: string[];
+    onEvent?: (evt: { event?: string; payload?: unknown }) => void;
+    beforeConnect?: (server: GatewayServer) => void | Promise<void>;
+    connectSignal?: AbortSignal;
+    sidecarStartup?: GatewayServerOptions["sidecarStartup"];
+    dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
+    hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
+    channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
+    tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
+  } & ({ port?: number; portClaim?: never } | { port?: never; portClaim: TestPortClaim }),
+) {
   const gatewayStartupEnv = captureEnv([
     ...GATEWAY_STARTUP_MUTATED_ENV_KEYS,
     "OPENCLAW_CONFIG_PATH",
   ]);
   let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
+  let listener: Awaited<ReturnType<typeof reserveGatewayTestListener>> | undefined;
   try {
-    await writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
+    const config = withDefaultCatalogRefreshDisabled(params.cfg);
+    await writeFile(params.configPath, `${JSON.stringify(config, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
-    const port = params.port ?? (await getGatewayE2ePortBlock());
-    const startedServer = await startGatewayServer(port, {
-      bind: "loopback",
-      auth: { mode: "token", token: params.token },
-      controlUiEnabled: false,
-      hotReloadRecovery: params.hotReloadRecovery,
-    });
+    const secureClaim = params.secure
+      ? (params.portClaim ??
+        (await acquireTestPortBlock({ port: params.port, offsets: [0, 1, 2, 3, 4] })))
+      : undefined;
+    listener = secureClaim
+      ? undefined
+      : await reserveGatewayTestListener(params.portClaim ?? params.port);
+    const port = secureClaim?.port ?? listener!.port;
+    const start = () =>
+      startGatewayServer(port, {
+        bind: "loopback",
+        auth: params.auth ?? { mode: "token", token: params.token },
+        controlUiEnabled: false,
+        sidecarStartup: params.sidecarStartup,
+        dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
+        hotReloadRecovery: params.hotReloadRecovery,
+        channelAutostartSuppression: params.channelAutostartSuppression,
+        tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,
+      });
+    const startedServer = secureClaim
+      ? await startClaimedGateway(secureClaim, start)
+      : await listener!.start(start);
     server = startedServer;
+    await params.beforeConnect?.(startedServer);
     const client = await connectGatewayClient({
-      url: `ws://127.0.0.1:${port}`,
+      url: `${params.secure ? "wss" : "ws"}://127.0.0.1:${port}`,
       token: params.token,
+      edgeAuthHeaders: params.edgeAuthHeaders,
+      tlsFingerprint: params.tlsFingerprint,
       clientName: params.clientName,
       modelCatalog: params.modelCatalog,
       mode: params.mode,
       origin: params.origin,
       clientDisplayName: params.clientDisplayName,
       scopes: params.scopes,
+      caps: params.caps,
       onEvent: params.onEvent,
+      signal: params.connectSignal,
     });
 
     return {
@@ -329,8 +394,9 @@ export async function startGatewayWithClient(params: {
       server: {
         startupSettled: startedServer.startupSettled,
         close: async (...args: Parameters<typeof startedServer.close>) => {
-          // Failed shutdown retains selectors needed by the still-owned server.
           await startedServer.close(...args);
+          await listener?.closeUnadopted();
+          await params.portClaim?.release();
           gatewayStartupEnv.restore();
         },
       },
@@ -341,7 +407,18 @@ export async function startGatewayWithClient(params: {
         throw error;
       },
       async () => {
+        if (
+          !server &&
+          collectNestedErrorCandidates(error).some(
+            (candidate) => candidate instanceof GatewayStartupCleanupError,
+          )
+        ) {
+          await listener?.closeUnadopted();
+          return;
+        }
         await server?.close({ reason: "gateway E2E client setup failed" });
+        await listener?.closeUnadopted();
+        await params.portClaim?.release();
         gatewayStartupEnv.restore();
       },
     );

@@ -1,557 +1,440 @@
-/**
- * Persistent sandbox registry storage.
- *
- * Tracks runtime and browser containers in the shared state DB.
- */
-import { createHash } from "node:crypto";
-import type { Insertable, Selectable, Updateable } from "kysely";
-import { withFileLock } from "../../infra/file-lock.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-import { withExistingOpenClawStateDatabaseReadOnly } from "../../state/openclaw-state-db-readonly.js";
-import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
-import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
-import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
-import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import type { SandboxContainerEngineTarget } from "./container-engine.js";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { settleWithCleanup } from "../../infra/error-graph-internal.js";
+import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
+import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import {
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "../../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import {
+  assertSandboxRegistryFactsCurrent,
+  captureSandboxRegistryFacts,
+} from "./registry-currentness.js";
+import { settleSandboxRegistryWrite, withSandboxRegistrySettlement } from "./registry-lifecycle.js";
+import { withSandboxRegistryPublication } from "./registry-publication.js";
+import {
+  shouldPruneSandboxRegistryEntry,
+  type SandboxRegistryOperations,
+  type SandboxRegistryPrune,
+  type SandboxRegistryWrite,
+} from "./registry.kernel.js";
+import type {
+  SandboxBrowserRegistry,
+  SandboxBrowserRegistryEntry,
+  SandboxRegistry,
+  SandboxRegistryEntry,
+} from "./registry.types.js";
 
-export type SandboxRegistryEntry = {
-  containerName: string;
-  backendId?: string;
-  backendTarget?: SandboxContainerEngineTarget;
-  runtimeLabel?: string;
-  sessionKey: string;
-  createdAtMs: number;
-  lastUsedAtMs: number;
-  image: string;
-  configLabelKind?: string;
-  configHash?: string;
-  /** Original provider workspace, retained so pending cleanup can replay the same request. */
-  workspaceDir?: string;
-  /** Present only for backends that reserve their generation before provisioning. */
-  runtimeState?: "pending" | "ready" | "removing" | "removing-pending";
-};
+export type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
+export { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
 
-type SandboxRegistry = {
-  entries: SandboxRegistryEntry[];
-};
-
-export type SandboxBrowserRegistryEntry = {
-  containerName: string;
-  sessionKey: string;
-  createdAtMs: number;
-  lastUsedAtMs: number;
-  image: string;
-  configHash?: string;
-  cdpPort: number;
-  noVncPort?: number;
-};
-
-type SandboxBrowserRegistry = {
-  entries: SandboxBrowserRegistryEntry[];
-};
-
-type RegistryEntryPayload = { containerName: string } & Record<string, unknown>;
 type SandboxRegistryKind = "container" | "browser";
-type SandboxRegistryTable = OpenClawStateKyselyDatabase["sandbox_registry_entries"];
-type SandboxRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "sandbox_registry_entries">;
-type SandboxRegistryRow = Selectable<SandboxRegistryTable>;
-type SandboxRegistryInsert = Insertable<SandboxRegistryTable>;
-type SandboxRegistryUpdate = Updateable<SandboxRegistryTable>;
-
-function getSandboxRegistryKysely(db: import("node:sqlite").DatabaseSync) {
-  return getNodeSqliteKysely<SandboxRegistryDatabase>(db);
-}
-
-function parseRegistryEntryJson(row: SandboxRegistryRow): RegistryEntryPayload | null {
-  try {
-    const parsed = JSON.parse(row.entry_json) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as RegistryEntryPayload)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function optionalPayloadString(value: unknown): string {
-  return typeof value === "string" ? value : "";
-}
-
-function rowToContainerEntry(row: SandboxRegistryRow): SandboxRegistryEntry | null {
-  if (row.registry_kind !== "container") {
-    return null;
-  }
-  const payload = parseRegistryEntryJson(row);
-  if (!payload) {
-    return null;
-  }
-  return normalizeSandboxRegistryEntry({
-    ...payload,
-    containerName: row.container_name,
-    sessionKey: row.session_key ?? optionalPayloadString(payload.sessionKey),
-    createdAtMs: row.created_at_ms ?? Number(payload.createdAtMs ?? 0),
-    lastUsedAtMs: row.last_used_at_ms ?? Number(payload.lastUsedAtMs ?? 0),
-    image: row.image ?? optionalPayloadString(payload.image),
-    ...(row.backend_id != null ? { backendId: row.backend_id } : {}),
-    ...(row.runtime_label != null ? { runtimeLabel: row.runtime_label } : {}),
-    ...(row.config_label_kind != null ? { configLabelKind: row.config_label_kind } : {}),
-    ...(row.config_hash != null ? { configHash: row.config_hash } : {}),
-  } as SandboxRegistryEntry);
-}
-
-function rowToBrowserEntry(row: SandboxRegistryRow): SandboxBrowserRegistryEntry | null {
-  if (row.registry_kind !== "browser") {
-    return null;
-  }
-  const payload = parseRegistryEntryJson(row);
-  if (!payload) {
-    return null;
-  }
-  return {
-    ...payload,
-    containerName: row.container_name,
-    sessionKey: row.session_key ?? optionalPayloadString(payload.sessionKey),
-    createdAtMs: row.created_at_ms ?? Number(payload.createdAtMs ?? 0),
-    lastUsedAtMs: row.last_used_at_ms ?? Number(payload.lastUsedAtMs ?? 0),
-    image: row.image ?? optionalPayloadString(payload.image),
-    cdpPort: row.cdp_port ?? Number(payload.cdpPort ?? 0),
-    ...(row.no_vnc_port != null ? { noVncPort: row.no_vnc_port } : {}),
-    ...(row.config_hash != null ? { configHash: row.config_hash } : {}),
-  } as SandboxBrowserRegistryEntry;
-}
-
-function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegistryEntry | null) {
-  const next: SandboxRegistryEntry = {
-    ...entry,
-    backendId: entry.backendId ?? existing?.backendId,
-    backendTarget: entry.backendTarget ?? existing?.backendTarget,
-    runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
-    createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
-    image: existing?.image ?? entry.image,
-    configLabelKind: entry.configLabelKind ?? existing?.configLabelKind,
-    configHash: entry.configHash ?? existing?.configHash,
-    runtimeState: entry.runtimeState ?? existing?.runtimeState,
-    workspaceDir: existing?.workspaceDir ?? entry.workspaceDir,
+async function executeRegistry<Key extends keyof SandboxRegistryOperations>(
+  command: { type: Key; input: SandboxRegistryOperations[Key]["input"] },
+  guard?: WorkspaceStateGuard,
+  assertCallerCurrent?: () => void,
+  context = captureOpenClawStateWorkerContext(),
+): Promise<SandboxRegistryOperations[Key]["output"]> {
+  guard?.assertHost?.();
+  guard?.beforeLegacyApply?.();
+  const assertCurrent = () => {
+    guard?.assertHost?.();
+    context.admission.assertCurrent();
+    context.maintenanceScope?.assertAdmission();
+    assertCallerCurrent?.();
   };
-  return {
-    registry_kind: "container",
-    container_name: next.containerName,
-    session_key: next.sessionKey,
-    backend_id: next.backendId ?? null,
-    runtime_label: next.runtimeLabel ?? null,
-    image: next.image,
-    created_at_ms: next.createdAtMs,
-    last_used_at_ms: next.lastUsedAtMs,
-    config_label_kind: next.configLabelKind ?? null,
-    config_hash: next.configHash ?? null,
-    cdp_port: null,
-    no_vnc_port: null,
-    entry_json: JSON.stringify(next),
-    updated_at: Date.now(),
-  } satisfies SandboxRegistryInsert;
-}
-
-function browserEntryToRow(
-  entry: SandboxBrowserRegistryEntry,
-  existing?: SandboxBrowserRegistryEntry | null,
-) {
-  const next: SandboxBrowserRegistryEntry = {
-    ...entry,
-    createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
-    image: existing?.image ?? entry.image,
-    configHash: entry.configHash ?? existing?.configHash,
-  };
-  return {
-    registry_kind: "browser",
-    container_name: next.containerName,
-    session_key: next.sessionKey,
-    backend_id: null,
-    runtime_label: null,
-    image: next.image,
-    created_at_ms: next.createdAtMs,
-    last_used_at_ms: next.lastUsedAtMs,
-    config_label_kind: null,
-    config_hash: next.configHash ?? null,
-    cdp_port: next.cdpPort,
-    no_vnc_port: next.noVncPort ?? null,
-    entry_json: JSON.stringify(next),
-    updated_at: Date.now(),
-  } satisfies SandboxRegistryInsert;
-}
-
-function rowToUpdate(row: SandboxRegistryInsert): SandboxRegistryUpdate {
-  const { registry_kind: _registryKind, container_name: _containerName, ...update } = row;
-  return update;
-}
-
-function readRegistryRows(
-  kind: SandboxRegistryKind,
-  filter?: { backendId: string; scopeKey: string },
-): SandboxRegistryRow[] {
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
-  return (
-    withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
-      if (!tableExists(db, "sandbox_registry_entries")) {
-        return [];
-      }
-      const stateDb = getSandboxRegistryKysely(db);
-      let query = stateDb
-        .selectFrom("sandbox_registry_entries")
-        .selectAll()
-        .where("registry_kind", "=", kind);
-      if (filter) {
-        query = query
-          .where("session_key", "=", filter.scopeKey)
-          .where("backend_id", "=", filter.backendId);
-      }
-      return executeSqliteQuerySync(
-        db,
-        filter
-          ? query.orderBy("last_used_at_ms", "desc").orderBy("container_name", "asc")
-          : query.orderBy("container_name", "asc"),
-      ).rows;
-    }) ?? []
-  );
-}
-
-function readRegistryRow(
-  kind: SandboxRegistryKind,
-  containerName: string,
-): SandboxRegistryRow | null {
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
-  return (
-    withExistingOpenClawStateDatabaseReadOnly(({ db }) => {
-      if (!tableExists(db, "sandbox_registry_entries")) {
-        return null;
-      }
-      const stateDb = getSandboxRegistryKysely(db);
-      return (
-        executeSqliteQuerySync(
-          db,
-          stateDb
-            .selectFrom("sandbox_registry_entries")
-            .selectAll()
-            .where("registry_kind", "=", kind)
-            .where("container_name", "=", containerName)
-            .limit(1),
-        ).rows[0] ?? null
-      );
-    }) ?? null
-  );
-}
-
-function insertRegistryRowIfMissing(row: SandboxRegistryInsert): void {
-  runOpenClawStateWriteTransaction(({ db }) => {
-    const stateDb = getSandboxRegistryKysely(db);
-    executeSqliteQuerySync(
-      db,
-      stateDb
-        .insertInto("sandbox_registry_entries")
-        .values(row)
-        .onConflict((conflict) =>
-          conflict.columns(["registry_kind", "container_name"]).doNothing(),
-        ),
-    );
-  });
-}
-
-function insertRegistryRow(
-  db: import("node:sqlite").DatabaseSync,
-  row: SandboxRegistryInsert,
-): void {
-  const stateDb = getSandboxRegistryKysely(db);
-  executeSqliteQuerySync(
-    db,
-    stateDb
-      .insertInto("sandbox_registry_entries")
-      .values(row)
-      .onConflict((conflict) =>
-        conflict.columns(["registry_kind", "container_name"]).doUpdateSet(rowToUpdate(row)),
+  const { runOpenClawStateWorkerOperation } =
+    await import("../../state/openclaw-state-worker-store.js");
+  guard?.beforeLegacyApply?.();
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        ...command,
+        input: { ...command.input, stateOwnerPath: guard?.stateOwnerPath },
+      }),
+    {
+      assertCurrent,
+      createAdmission: withSandboxRegistryPublication(
+        createSqliteWorkerWriteAdmission(assertCurrent, [context.admission.databasePath]),
+        () => context.admission.identity.key,
+        () => context.admission.assertCurrent(),
       ),
+    },
   );
 }
 
-function readRegistryRowFromDb(
-  db: import("node:sqlite").DatabaseSync,
-  kind: SandboxRegistryKind,
-  containerName: string,
-): SandboxRegistryRow | null {
-  const stateDb = getSandboxRegistryKysely(db);
-  return (
-    executeSqliteQuerySync(
-      db,
-      stateDb
-        .selectFrom("sandbox_registry_entries")
-        .selectAll()
-        .where("registry_kind", "=", kind)
-        .where("container_name", "=", containerName)
-        .limit(1),
-    ).rows[0] ?? null
+function writeRegistry(
+  write: SandboxRegistryWrite,
+  guard?: WorkspaceStateGuard,
+  assertCallerCurrent?: () => void,
+  context?: OpenClawStateWorkerContext,
+): Promise<void> {
+  return executeRegistry(
+    { type: "sandboxRegistry.write", input: write },
+    guard,
+    assertCallerCurrent,
+    context,
   );
 }
 
-function removeRegistryRow(kind: SandboxRegistryKind, containerName: string): void {
-  runOpenClawStateWriteTransaction(({ db }) => {
-    const stateDb = getSandboxRegistryKysely(db);
-    executeSqliteQuerySync(
-      db,
-      stateDb
-        .deleteFrom("sandbox_registry_entries")
-        .where("registry_kind", "=", kind)
-        .where("container_name", "=", containerName),
-    );
-  });
+export async function readRegistry(
+  options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
+): Promise<SandboxRegistry> {
+  const context = captureOpenClawStateReadWorkerContext(options);
+  const install = captureSandboxRegistryFacts(context);
+  const reply = await executeExistingOpenClawStateRead(
+    options,
+    { type: "sandboxRegistry.list", input: { workspaceDir: options.workspaceDir } },
+    { context },
+  );
+  if (!reply) {
+    return { entries: [] };
+  }
+  return { entries: install("container", reply.entries) };
 }
 
-function normalizeSandboxRegistryEntry(entry: SandboxRegistryEntry): SandboxRegistryEntry {
-  return {
-    ...entry,
-    backendId: entry.backendId?.trim() || "docker",
-    runtimeLabel: entry.runtimeLabel?.trim() || entry.containerName,
-    configLabelKind: entry.configLabelKind?.trim() || "Image",
-  };
-}
-
-/** Reads all registered sandbox runtime containers from SQLite. */
-export async function readRegistry(): Promise<SandboxRegistry> {
-  const entries = readRegistryRows("container")
-    .map((row) => rowToContainerEntry(row))
-    .filter((entry): entry is SandboxRegistryEntry => entry != null);
-  return {
-    entries: entries.map((entry) => normalizeSandboxRegistryEntry(entry)),
-  };
-}
-
-/** Reads one registered sandbox runtime container by container name. */
 export async function readRegistryEntry(
   containerName: string,
+  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<SandboxRegistryEntry | null> {
-  const row = readRegistryRow("container", containerName);
-  const entry = row ? rowToContainerEntry(row) : null;
-  return entry ? normalizeSandboxRegistryEntry(entry) : null;
+  const context = captureOpenClawStateReadWorkerContext(options);
+  const install = captureSandboxRegistryFacts(context);
+  const reply = await executeExistingOpenClawStateRead(
+    options,
+    { type: "sandboxRegistry.get", input: { containerName } },
+    { context },
+  );
+  if (!reply) {
+    return null;
+  }
+  return reply.entry ? install("container", [reply.entry])[0]! : null;
 }
 
-/** Reads registered runtime IDs for one backend-owned sandbox scope, newest first. */
 export async function readRegisteredSandboxRuntimeIds(params: {
   backendId: string;
   scopeKey: string;
 }): Promise<string[]> {
-  return readRegistryRows("container", params)
-    .map((row) => rowToContainerEntry(row))
-    .filter((entry): entry is SandboxRegistryEntry => entry != null)
-    .map((entry) => entry.containerName);
-}
-
-/** Inserts one sandbox runtime registry entry without replacing an existing entry. */
-export function insertSandboxRegistryEntryIfMissing(entry: SandboxRegistryEntry): void {
-  insertRegistryRowIfMissing(containerEntryToRow(entry));
-}
-
-/** Creates or updates one sandbox runtime registry entry, preserving immutable creation fields. */
-export async function updateRegistry(entry: SandboxRegistryEntry) {
-  runOpenClawStateWriteTransaction(({ db }) => {
-    const existingRow = readRegistryRowFromDb(db, "container", entry.containerName);
-    const existing = existingRow ? rowToContainerEntry(existingRow) : null;
-    insertRegistryRow(db, containerEntryToRow(entry, existing));
-  });
-}
-
-/** Removes one sandbox runtime registry entry by container name. */
-export async function removeRegistryEntry(containerName: string) {
-  removeRegistryRow("container", containerName);
-}
-
-/** Atomically select one generation for a backend/scope before provider allocation. */
-export function reserveSandboxRegistryEntry(candidate: SandboxRegistryEntry): SandboxRegistryEntry {
-  return runOpenClawStateWriteTransaction(({ db }) => {
-    const stateDb = getSandboxRegistryKysely(db);
-    const rows = executeSqliteQuerySync(
-      db,
-      stateDb
-        .selectFrom("sandbox_registry_entries")
-        .selectAll()
-        .where("registry_kind", "=", "container")
-        .where("backend_id", "=", candidate.backendId ?? "docker")
-        .where("session_key", "=", candidate.sessionKey)
-        .orderBy("last_used_at_ms", "desc")
-        .orderBy("container_name", "asc"),
-    ).rows;
-    const existing = rows.map(rowToContainerEntry).find((entry) => entry !== null);
-    if (existing) {
-      assertReservationCurrent(existing, candidate);
-      if (!existing.runtimeState || !existing.workspaceDir) {
-        existing.runtimeState ??= "pending";
-        existing.workspaceDir ??= candidate.workspaceDir;
-        insertRegistryRow(db, containerEntryToRow(existing));
-      }
-      return existing;
-    }
-    if (readRegistryRowFromDb(db, "container", candidate.containerName)) {
-      throw new Error(`Sandbox runtime ID "${candidate.containerName}" is already registered.`);
-    }
-    const entry = { ...candidate, runtimeState: "pending" as const };
-    insertRegistryRow(db, containerEntryToRow(entry));
-    return entry;
-  });
-}
-
-function assertReservationCurrent(
-  current: SandboxRegistryEntry | null,
-  expected: Pick<SandboxRegistryEntry, "backendId" | "sessionKey">,
-): asserts current is SandboxRegistryEntry {
-  if (
-    !current ||
-    current.runtimeState === "removing" ||
-    current.runtimeState === "removing-pending" ||
-    current.backendId !== expected.backendId ||
-    current.sessionKey !== expected.sessionKey
-  ) {
-    throw new Error(
-      "Sandbox runtime was removed or is being removed; retry after sandbox recreate completes.",
-    );
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.runtimeIds", input: { ...params } },
+  );
+  if (!reply) {
+    return [];
   }
+  return reply.runtimeIds;
 }
 
-/** Validate the exact generation; retained handles cannot outlive removal intent. */
-export function assertSandboxRegistryEntryCurrent(entry: SandboxRegistryEntry): void {
-  const row = readRegistryRow("container", entry.containerName);
-  assertReservationCurrent(row ? rowToContainerEntry(row) : null, entry);
+export async function updateRegistry(entry: SandboxRegistryEntry, guard?: WorkspaceStateGuard) {
+  await writeRegistry({ operation: "update", entry }, guard);
 }
 
-/** Publish only a still-current reservation, or forget a provider-confirmed terminal generation. */
-export function completeSandboxRegistryReservation(
-  entry: SandboxRegistryEntry,
-  retired = false,
-): void {
-  runOpenClawStateWriteTransaction(({ db }) => {
-    const row = readRegistryRowFromDb(db, "container", entry.containerName);
-    const existing = row ? rowToContainerEntry(row) : null;
-    assertReservationCurrent(existing, entry);
-    if (retired) {
-      const stateDb = getSandboxRegistryKysely(db);
-      executeSqliteQuerySync(
-        db,
-        stateDb
-          .deleteFrom("sandbox_registry_entries")
-          .where("registry_kind", "=", "container")
-          .where("container_name", "=", entry.containerName),
-      );
-    } else {
-      insertRegistryRow(
-        db,
-        containerEntryToRow(
-          { ...entry, runtimeState: "ready" },
-          {
-            ...existing,
-            image: existing.runtimeState === "pending" ? entry.image : existing.image,
-          },
-        ),
-      );
-    }
-  });
-}
-
-/** Serialize provider operations across Gateway/CLI; only dead owners permit lock recovery. */
-export async function withSandboxRegistryEntryLock<T>(
-  entry: SandboxRegistryEntry,
-  operation: () => Promise<T>,
-): Promise<T> {
-  const key = createHash("sha256").update(entry.containerName).digest("hex");
-  return await withFileLock(
-    `${resolveOpenClawStateSqlitePath()}.sandbox-${key}`,
+export async function removeRegistryEntry(
+  containerName: string,
+  options: { preserveRemovalIntent?: boolean } = {},
+  guard?: WorkspaceStateGuard,
+) {
+  await writeRegistry(
     {
-      // Cover provider warmup (10 minutes), inspection, and cleanup contention.
-      retries: { retries: 9000, factor: 1, minTimeout: 100, maxTimeout: 100 },
-      stale: 0,
-      staleRecovery: "remove-if-definitely-stale",
+      operation: "remove",
+      containerName,
+      preserveRemovalIntent: options.preserveRemovalIntent,
     },
-    operation,
+    guard,
   );
 }
 
-/** Persist removal intent before waiting for provisioning, and retain failed cleanup for retry. */
+export async function reserveSandboxRegistryEntry(
+  candidate: SandboxRegistryEntry,
+  guard?: WorkspaceStateGuard,
+): Promise<SandboxRegistryEntry> {
+  const context = captureOpenClawStateWorkerContext();
+  const install = captureSandboxRegistryFacts(context);
+  const entry = await executeRegistry(
+    { type: "sandboxRegistry.reserve", input: candidate },
+    guard,
+    undefined,
+    context,
+  );
+  return install("container", [entry])[0]!;
+}
+
+export function assertSandboxRegistryEntryCurrent(entry: SandboxRegistryEntry): void {
+  assertSandboxRegistryFactsCurrent(entry, "container");
+}
+
+export async function completeSandboxRegistryReservation(
+  entry: SandboxRegistryEntry,
+  retired = false,
+  guard?: WorkspaceStateGuard,
+): Promise<void> {
+  await writeRegistry({ operation: "complete", entry, retired }, guard);
+}
+
+const registryLockTails = new Map<string, Promise<void>>();
+const REGISTRY_LOCK_RETRIES = 9_000;
+const REGISTRY_LOCK_RETRY_MS = 100;
+
+export async function withSandboxRegistryEntryLock<T>(
+  entry: SandboxRegistryEntry,
+  operation: () => Promise<T>,
+  context = captureOpenClawStateWorkerContext(),
+): Promise<T> {
+  const { containerName } = entry;
+  const identity = { ...context.admission.identity };
+  const key = JSON.stringify([identity.canonicalPath, containerName]);
+  const timeout = Object.assign(
+    new Error(`Timed out waiting for the sandbox registry lock for "${containerName}"`),
+    { code: FILE_LOCK_TIMEOUT_ERROR_CODE },
+  );
+  const waiting = new AbortController();
+  const timer = setTimeout(
+    () => waiting.abort(timeout),
+    REGISTRY_LOCK_RETRIES * REGISTRY_LOCK_RETRY_MS,
+  ).unref();
+  try {
+    return await withSandboxRegistrySettlement(context, () =>
+      enqueueKeyedTask({
+        tails: registryLockTails,
+        key,
+        signal: waiting.signal,
+        task: async () => {
+          const { runOpenClawStateWorkerOperation } =
+            await import("../../state/openclaw-state-worker-store.js");
+          const run = <Key extends "sandboxRegistry.acquireLock" | "sandboxRegistry.releaseLock">(
+            type: Key,
+          ) =>
+            runOpenClawStateWorkerOperation(context, (scope) => scope.execute({ type, input }), {
+              createAdmission: createSqliteWorkerWriteAdmission(context.admission.assertCurrent, [
+                context.admission.databasePath,
+              ]),
+            });
+          const input = { containerName, owner: randomUUID() };
+          const release = { type: "sandboxRegistry.releaseLock" as const, input };
+          const settle = () => settleSandboxRegistryWrite(context, identity, release);
+          let acquired = false;
+          try {
+            for (let retry = 0; retry <= REGISTRY_LOCK_RETRIES; retry++) {
+              waiting.signal.throwIfAborted();
+              acquired = await run("sandboxRegistry.acquireLock");
+              if (acquired) {
+                break;
+              }
+              if (retry < REGISTRY_LOCK_RETRIES) {
+                await sleep(REGISTRY_LOCK_RETRY_MS);
+              }
+            }
+          } catch (error) {
+            if (hasSqliteWorkerOutcomeUnknown(error)) {
+              try {
+                await settle();
+              } catch (cleanupError) {
+                throw new AggregateError(
+                  [error, cleanupError],
+                  "Sandbox registry lock acquisition and cleanup failed",
+                  { cause: cleanupError },
+                );
+              }
+            }
+            throw error;
+          }
+          if (!acquired) {
+            throw timeout;
+          }
+          clearTimeout(timer);
+          return await settleWithCleanup(
+            Promise.resolve().then(operation),
+            async () => {
+              try {
+                await run("sandboxRegistry.releaseLock");
+              } catch {
+                await settle();
+              }
+            },
+            "Sandbox registry operation failed and lock release is unresolved",
+          );
+        },
+      }),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function beginSandboxRegistryRemoval(
+  entry: SandboxRegistryEntry,
+  guard: WorkspaceStateGuard,
+): Promise<SandboxRegistryEntry | null> {
+  return executeRegistry(
+    { type: "sandboxRegistry.beginRemoval", input: { entry, reserveRuntime: true } },
+    guard,
+  );
+}
+
 export async function removeSandboxRegistryRuntime(
   entry: SandboxRegistryEntry,
   removeRuntime: (entry: SandboxRegistryEntry) => Promise<void>,
   options: {
     reserveRuntime?: boolean;
-    shouldRemove?: (current: SandboxRegistryEntry) => boolean;
+    prune?: SandboxRegistryPrune;
+    preservePersistentExecs?: boolean;
+    guard?: WorkspaceStateGuard;
   } = {},
 ): Promise<void> {
-  const selected = runOpenClawStateWriteTransaction(({ db }) => {
-    const row = readRegistryRowFromDb(db, "container", entry.containerName);
-    const current = row ? rowToContainerEntry(row) : null;
-    if (
-      !current ||
-      current.backendId !== entry.backendId ||
-      current.sessionKey !== entry.sessionKey ||
-      (options.shouldRemove && !options.shouldRemove(current))
-    ) {
-      return null;
-    }
-    if (!current.runtimeState && !options.reserveRuntime) {
-      return current;
-    }
-    const next: SandboxRegistryEntry = {
-      ...current,
-      runtimeState:
-        current.runtimeState === "pending" || current.runtimeState === "removing-pending"
-          ? "removing-pending"
-          : "removing",
-    };
-    insertRegistryRow(db, containerEntryToRow(next, current));
-    return next;
-  });
-  if (!selected) {
-    return;
-  }
-  if (!selected.runtimeState) {
-    await removeRuntime(selected);
-    await removeRegistryEntry(selected.containerName);
-    return;
-  }
-  const removing = selected;
-  await withSandboxRegistryEntryLock(removing, async () => {
-    const current = await readRegistryEntry(removing.containerName);
-    if (
-      !current ||
-      (current.runtimeState !== "removing" && current.runtimeState !== "removing-pending") ||
-      current.backendId !== removing.backendId ||
-      current.sessionKey !== removing.sessionKey
-    ) {
+  const context = captureOpenClawStateWorkerContext();
+  const assertCurrent = () => {
+    context.admission.assertCurrent();
+    options.guard?.assertHost?.();
+    options.guard?.beforeLegacyApply?.();
+  };
+  assertCurrent();
+  const input = {
+    entry,
+    reserveRuntime: options.reserveRuntime || (entry.backendId ?? "docker") === "docker",
+    preservePersistentExecs: options.preservePersistentExecs,
+    prune: options.prune,
+  };
+  return withSandboxRegistrySettlement(context, async () => {
+    const selected = await executeRegistry(
+      { type: "sandboxRegistry.beginRemoval", input },
+      options.guard,
+      undefined,
+      context,
+    );
+    assertCurrent();
+    if (!selected) {
       return;
     }
-    await removeRuntime(current);
-    await removeRegistryEntry(current.containerName);
+    const remove = async (current: SandboxRegistryEntry) => {
+      assertCurrent();
+      const identity = { ...context.admission.identity };
+      const generation = structuredClone(current);
+      const finish = async () => {
+        await removeRuntime(current);
+        await settleSandboxRegistryWrite(
+          context,
+          identity,
+          { type: "sandboxRegistry.finishRemoval", input: generation },
+          options.guard,
+        );
+      };
+      if ((current.backendId ?? "docker") !== "docker") {
+        await finish();
+        return;
+      }
+      const { prepareSandboxPersistentExecRetirement } =
+        await import("./persistent-exec-retirement.js");
+      const retirement = await prepareSandboxPersistentExecRetirement({
+        containerName: current.containerName,
+        assertCurrent,
+        env: context.environment,
+      });
+      const settle = async () => {
+        await retirement.finish();
+        await finish();
+      };
+      if (retirement.requiresCheckpoint) {
+        if (!current.workspaceDir) {
+          throw new Error(
+            "Stopped sandbox streams lost their workspace binding; preserve custody before recreating this runtime.",
+          );
+        }
+        const { withSettledLocalWorkspaceProjectionPath } =
+          await import("../../gateway/worker-environments/local-workspace-settlement.js");
+        await withSettledLocalWorkspaceProjectionPath(
+          {
+            projectionPath: current.workspaceDir,
+            requireProjection: current.workspaceSource === "managed-worktree",
+            assertCurrent,
+            env: context.environment,
+          },
+          settle,
+        );
+      } else {
+        await settle();
+      }
+    };
+    if (!selected.runtimeState) {
+      await remove(selected);
+      return;
+    }
+    await withSandboxRegistryEntryLock(
+      selected,
+      async () => {
+        assertCurrent();
+        const reply = await executeExistingOpenClawStateRead(
+          { path: context.admission.databasePath, env: context.environment },
+          { type: "sandboxRegistry.get", input: { containerName: selected.containerName } },
+          { context, current: true },
+        );
+        assertCurrent();
+        const current = reply?.entry;
+        if (
+          !current ||
+          (current.runtimeState !== "removing" && current.runtimeState !== "removing-pending") ||
+          current.backendId !== selected.backendId ||
+          current.sessionKey !== selected.sessionKey ||
+          current.createdAtMs !== selected.createdAtMs ||
+          (input.prune && !shouldPruneSandboxRegistryEntry(current, input.prune))
+        ) {
+          return;
+        }
+        await remove(current);
+      },
+      context,
+    );
   });
 }
 
-/** Reads all registered browser sandbox containers from SQLite. */
-export async function readBrowserRegistry(): Promise<SandboxBrowserRegistry> {
-  return {
-    entries: readRegistryRows("browser")
-      .map((row) => rowToBrowserEntry(row))
-      .filter((entry): entry is SandboxBrowserRegistryEntry => entry != null),
-  };
+export async function readBrowserRegistry(
+  options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
+): Promise<SandboxBrowserRegistry> {
+  const context = captureOpenClawStateReadWorkerContext(options);
+  const install = captureSandboxRegistryFacts(context);
+  const reply = await executeExistingOpenClawStateRead(
+    options,
+    { type: "sandboxRegistry.browsers", input: { workspaceDir: options.workspaceDir } },
+    { context },
+  );
+  if (!reply) {
+    return { entries: [] };
+  }
+  return { entries: install("browser", reply.entries) };
 }
 
-/** Inserts one browser sandbox registry entry without replacing an existing entry. */
-export function insertSandboxBrowserRegistryEntryIfMissing(
+export function assertSandboxBrowserRegistryEntryCurrent(entry: SandboxBrowserRegistryEntry): void {
+  assertSandboxRegistryFactsCurrent(entry, "browser");
+}
+
+export async function updateBrowserRegistry(
   entry: SandboxBrowserRegistryEntry,
-): void {
-  insertRegistryRowIfMissing(browserEntryToRow(entry));
+  assertCurrent?: () => void,
+  guard?: WorkspaceStateGuard,
+) {
+  await writeRegistry({ operation: "updateBrowser", entry }, guard, assertCurrent);
 }
 
-/** Creates or updates one browser sandbox registry entry, preserving immutable creation fields. */
-export async function updateBrowserRegistry(entry: SandboxBrowserRegistryEntry) {
-  runOpenClawStateWriteTransaction(({ db }) => {
-    const existingRow = readRegistryRowFromDb(db, "browser", entry.containerName);
-    const existing = existingRow ? rowToBrowserEntry(existingRow) : null;
-    insertRegistryRow(db, browserEntryToRow(entry, existing));
-  });
+export async function removeSandboxRegistryGeneration(
+  kind: SandboxRegistryKind,
+  entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
+  assertCurrent?: () => void,
+  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  guard?: WorkspaceStateGuard,
+): Promise<void> {
+  await writeRegistry(
+    { operation: "removeGeneration", kind, entry },
+    guard,
+    assertCurrent,
+    captureOpenClawStateWorkerContext(options),
+  );
 }
 
-/** Removes one browser sandbox registry entry by container name. */
 export async function removeBrowserRegistryEntry(containerName: string) {
-  removeRegistryRow("browser", containerName);
+  await writeRegistry({ operation: "removeBrowser", containerName });
 }

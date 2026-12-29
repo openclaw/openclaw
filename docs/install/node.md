@@ -7,7 +7,9 @@ read_when:
   - "npm install -g fails with permissions or PATH issues"
 ---
 
-OpenClaw requires **Node 24.16+ or Node 26.1+** with a WAL-reset-safe linked SQLite library. **Node 26 is the recommended runtime** — it starts the Gateway noticeably faster and uses less memory than Node 24. The installer provisions Node 26 on macOS and the supported Node 24 LTS line on Linux when Node is missing; CI and release workflows also pin Node 24. On RPM-based Linux, the installer preserves a supported distro-owned Node package that links unsafe SQLite and uses a user-space Node runtime for OpenClaw instead. Node 22, 23, and 25 are unsupported. The [installer script](/install#recommended-installer-script) detects and installs Node automatically — use this page when you want to set up Node yourself (versions, PATH, global installs).
+OpenClaw requires **Node 24.16.0+ on the 24.x line, or Node 26.1.0+**. **Use Node 26**: it starts the Gateway faster and uses less memory. Node 22, 23, and 25 are unsupported.
+
+The [installer script](/install#recommended-installer-script) installs Node for you when it is missing: Node 26 on macOS, Node 24 LTS on Linux. Use this page to set up Node yourself or fix a PATH problem.
 
 ## Check your version
 
@@ -15,55 +17,56 @@ OpenClaw requires **Node 24.16+ or Node 26.1+** with a WAL-reset-safe linked SQL
 node -v
 ```
 
-`v26.1.0` or newer is the recommended default. `v24.16.0` or newer 24.x is also supported and is the LTS line used by CI. Node 22, 23, 25, Node 24 before 24.16.0, and Node 26 before 26.1.0 are unsupported. If Node is missing or outside this range, pick an install method below.
+| Version                                     | Status                                         |
+| ------------------------------------------- | ---------------------------------------------- |
+| `v26.15.1` or newer                         | Recommended                                    |
+| `v24.24.0` or newer 24.x                    | Supported LTS                                  |
+| `v26.1.0`–`v26.15.0`, `v24.16.0`–`v24.23.x` | Accepted, but missing security fixes. Upgrade. |
+| Node 27, including development builds       | Accepted                                       |
+| Node 22, 23, 25, and 24/26 prereleases      | Unsupported                                    |
+
+Node 26 before 26.15.1 is affected by CVE-2026-143945, a critical `JSON.parse` memory corruption. Startup, Doctor, updates, and the security audit warn about it.
+
+In the Control UI, admins can open **Notifications → System** to see a security warning
+for the Node.js version running the Gateway. Updating Node in your shell does not
+change a running service: restart the Gateway with the patched runtime, then reconnect
+to verify the fix.
 
 Upgrade Node before updating OpenClaw to avoid SQLite TEXT truncation. See [Node.js compatibility](/install/node-compatibility) for the SQLite safety floors and macOS/ARMv7 support limits.
 
 ### Update from the CLI
 
-If you run `openclaw` with an incompatible Node.js, startup first checks for an
-already available compatible runtime: the private OpenClaw runtime, the Node
-recorded in the managed Gateway service, Node on PATH, then nvm, fnm, Volta, and
-Homebrew defaults. Each candidate must pass the same SQLite capability checks as
-normal startup. The first passing runtime retries the original command without
-prompting, including non-interactive Doctor commands launched by older updaters.
-Arguments, working directory, environment, standard streams, and exit status are
-preserved. Commands with an exact process-identity requirement cannot use this
-recovery.
+If you run `openclaw` with an incompatible Node.js, it looks for a compatible one
+and retries your command with it. It checks OpenClaw's private runtime, the managed
+Gateway service, PATH, nvm, fnm, Volta, and Homebrew.
 
-Runtime discovery uses the environment inherited when the CLI starts, before
-OpenClaw loads any `.env` file. Configure version-manager roots in your shell environment;
-workspace `.env` values cannot select a Node executable for recovery.
+Set version-manager roots in your shell environment. `.env` values are not used for
+this search. Relative PATH entries and runtimes inside the current directory are
+skipped.
 
-Home-relative service and version-manager paths expand `~` against inherited
-`HOME` or `USERPROFILE`. Service paths use that home even when `OPENCLAW_HOME`
-selects a different private-runtime home. Bare relative paths and service or
-manager metadata inside the current working directory are rejected.
-
-Recovery ignores relative PATH entries and runtimes that resolve inside the
-current working directory, unless an absolute PATH entry explicitly names their
-directory. OpenClaw's own private recovery directory is also allowed, so cached
-runtime reuse and the installation offer work when you launch from your home
-directory. This exception does not extend to other in-home executables or manager
-roots. On Windows, the service reader honors recorded code pages and Unicode
-byte-order marks. If the current Node build cannot decode a service script safely,
-OpenClaw prints the code page and continues searching other sources. Unsupported
-OEM pages such as CP850 are skipped rather than guessed. CP949 is also skipped:
-Node's ICU `euc-kr` decoder silently misdecodes UHC extension characters. Neither
-case probes the service executable; recovery continues with PATH and the other
-available runtime sources.
-
-If none is available and you are in an interactive terminal, the CLI offers:
+If none is found and you are in an interactive terminal, the CLI offers:
 
 ```text
 Update NodeJS: Y/N [N]:
 ```
 
-Enter **Y** to download a compatible Node.js for OpenClaw and retry the same command. The download is checksum-verified and stored under `~/.openclaw/tools/cli-node` (or the home selected by `OPENCLAW_HOME`). The Node.js installation does not replace system Node.js, change shell settings, reinstall OpenClaw, or repair/restart Gateway services. The retried command keeps its normal behavior.
+- **Y** downloads a checksum-verified Node.js to `~/.openclaw/tools/cli-node` (or under `OPENCLAW_HOME`) and retries the command. It does not change your system Node.js or shell settings. Later commands reuse it whenever the active Node.js is incompatible.
+- **N** or Enter changes nothing and shows manual upgrade steps.
 
-Later CLI invocations reuse that runtime when the active Node.js is incompatible. A supported active Node.js still takes precedence. Enter **N**, press Enter, or cancel to leave your installation unchanged and see manual upgrade instructions.
+The download supports macOS, Windows, and glibc-based Linux on x64/ARM64. Install Node yourself on Alpine/musl and other architectures. Non-interactive, CI, JSON, and `--yes` runs never prompt or install Node at startup. `hooks relay` and `webhooks gmail run` always need a compatible Node.js on PATH.
 
-Automatic installation supports macOS, Windows, and glibc-based Linux on x64/ARM64. Alpine/musl and other architectures need manual installation. Non-interactive, CI, JSON, and `--yes` invocations never prompt or install Node.js. Commands that require an exact process identity, such as `hooks relay` and `webhooks gmail run`, also require a compatible Node.js on their existing execution path.
+### Node requirements during an update
+
+`openclaw update` checks the new release's Node requirements before replacing
+anything. If the current Node cannot run it, the updater uses a compatible installed
+Node or downloads a private one on the platforms above. This also works with `--yes`
+and `--json`.
+
+After you switch Node versions with a version manager, `openclaw update` updates the
+installation you ran it from and points its Gateway service there. On Windows, with
+`--no-restart`, or when the service definition cannot be changed, it updates the
+service's own installation instead and does not repoint the service. Update pinned crontab paths and external schedulers
+yourself.
 
 ## Install Node
 
@@ -92,7 +95,7 @@ Automatic installation supports macOS, Windows, and glibc-based Linux on x64/ARM
     sudo dnf install nodejs
     ```
 
-    Some distro Node packages link the system SQLite library. The recommended OpenClaw installer checks the effective Node and SQLite combination and automatically uses a user-space Node runtime when the distro build is unsafe; it does not remove the distro package.
+    Some distro Node packages use an unsafe system SQLite library. The OpenClaw installer detects this and uses its own Node runtime without removing the distro package.
 
     Or use a version manager (see below).
 
@@ -130,11 +133,15 @@ fnm use 26
 ```
 
   <Warning>
-  Initialize your version manager in your shell startup file (`~/.zshrc` or `~/.bashrc`). If you skip this, `openclaw` may not be found in new terminal sessions because PATH won't include Node's bin directory.
+  Initialize your version manager in your shell startup file (`${ZDOTDIR:-$HOME}/.zshrc` for zsh or `~/.bashrc` for Bash). If you skip this, `openclaw` may not be found in new terminal sessions because PATH won't include Node's bin directory.
   </Warning>
 </Accordion>
 
 ## Troubleshooting
+
+### Homebrew upgrades while the Gateway is running
+
+Restart the Gateway after upgrading Node with Homebrew. Until then it keeps running on the old version, and some tasks can fail and ask you to restart.
 
 ### `openclaw: command not found`
 
@@ -157,7 +164,7 @@ This almost always means npm's global bin directory isn't on your PATH.
   <Step title="Add it to your shell startup file">
     <Tabs>
       <Tab title="macOS / Linux">
-        Add to `~/.zshrc` or `~/.bashrc`:
+        Add to `${ZDOTDIR:-$HOME}/.zshrc` for zsh or `~/.bashrc` for Bash:
 
         ```bash
         export PATH="$(npm prefix -g)/bin:$PATH"
@@ -183,7 +190,7 @@ npm config set prefix "$HOME/.npm-global"
 export PATH="$HOME/.npm-global/bin:$PATH"
 ```
 
-Add the `export PATH=...` line to your `~/.bashrc` or `~/.zshrc` to make it permanent.
+Add the `export PATH=...` line to `~/.bashrc` for Bash or `${ZDOTDIR:-$HOME}/.zshrc` for zsh to make it permanent.
 
 ## Related
 
