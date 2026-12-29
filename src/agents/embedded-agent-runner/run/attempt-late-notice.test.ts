@@ -133,3 +133,9 @@ it.each(
   "keeps a command exit stored behind the failed reply ($caller, bounded=$bounded, exit=$exit)",
   cleanUpAfterExit,
 );
+
+it.each([{ exit: "none" as const }, { exit: "after" as const }])(
+  "shows an edit made before the failed reply (exit=$exit)",
+  async ({ exit }) =>
+    cleanUpAfterExit({ caller: "recovery", bounded: false, exit, editedBeforeReply: true }),
+);

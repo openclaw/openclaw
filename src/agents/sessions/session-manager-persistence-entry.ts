@@ -46,7 +46,9 @@ export function transcriptAppendNeedsReload(
 ): boolean {
   return (
     loaded !== undefined &&
-    (before.generation !== loaded.generation || before.rawSeq !== loaded.rawSeq)
+    (before.generation !== loaded.generation ||
+      before.rawSeq !== loaded.rawSeq ||
+      before.updatedAt !== loaded.updatedAt)
   );
 }
 
