@@ -16,9 +16,12 @@ import {
   createDispatchEnvironmentFixtures,
   REQUEST,
   seedActivePlacement,
-  seedAttachedActivePlacement,
 } from "./placement-dispatch-test-fixtures.js";
-import { createHarness, createRecoveryService } from "./placement-dispatch-test-harness.js";
+import {
+  createHarness,
+  createRecoveryService,
+  seedAttachedActivePlacement,
+} from "./placement-dispatch-test-harness.js";
 import {
   expectPlacement,
   makeClaimInput,

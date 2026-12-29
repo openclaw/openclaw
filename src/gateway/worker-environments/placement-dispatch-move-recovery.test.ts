@@ -19,9 +19,8 @@ import {
   createDispatchEnvironmentFixtures,
   REQUEST,
   seedActivePlacement,
-  seedAttachedActivePlacement,
 } from "./placement-dispatch-test-fixtures.js";
-import { createHarness } from "./placement-dispatch-test-harness.js";
+import { createHarness, seedAttachedActivePlacement } from "./placement-dispatch-test-harness.js";
 import type { createWorkerPlacementDispatchService } from "./placement-dispatch.js";
 import { makeClaimInput } from "./placement-lifecycle.test-support.js";
 import type { WorkerPlacementMoveTarget } from "./placement-move-intent.types.js";

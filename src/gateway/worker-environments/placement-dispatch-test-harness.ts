@@ -13,7 +13,7 @@ import {
   MANIFEST_REF,
   type PlacementStore,
   REQUEST,
-  seedAttachedActivePlacement,
+  seedActivePlacement,
   seedProvisioningPlacement,
   seedStartingPlacement,
 } from "./placement-dispatch-test-fixtures.js";
@@ -46,6 +46,20 @@ import {
 } from "./workspace-recovery.test-support.js";
 
 type DispatchOptions = Parameters<typeof createWorkerPlacementDispatchService>[0];
+
+export function seedAttachedActivePlacement(
+  database: OpenClawStateDatabase,
+  store: PlacementStore,
+  params: Parameters<typeof seedActivePlacement>[1],
+) {
+  const { environmentId, ownerEpoch } = params;
+  seedAttachedPlacementEnvironment(database, {
+    environmentId,
+    sessionId: REQUEST.sessionId,
+    ownerEpoch,
+  });
+  return seedActivePlacement(store, params);
+}
 
 export async function createHarness(
   database: OpenClawStateDatabase,
