@@ -178,7 +178,8 @@ export function readShellView(host: ShellViewHost) {
       settingsRoute ||
       activeRoute === "skills" ||
       activeRoute === "cron");
-  const settingsTakeover = settingsRoute && !host.onboardingMode && !nativeEmbed;
+  const settingsPage = settingsRoute && !host.onboardingMode;
+  const settingsTakeover = settingsPage && !nativeEmbed;
   const onboarding = host.onboardingMode;
   const navDrawerOpen = () => {
     host.navigationRevision();
@@ -461,6 +462,8 @@ export function readShellView(host: ShellViewHost) {
     nativeEmbed,
     embedSettings,
     settingsTakeover,
+    // Embedded Settings has no takeover chrome, so setting links need their own owner.
+    embedSettingsTargets: settingsPage && nativeEmbed,
     onboarding,
     get navDrawerOpen() {
       return navDrawerOpen();

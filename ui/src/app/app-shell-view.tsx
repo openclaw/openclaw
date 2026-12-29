@@ -2,7 +2,11 @@ import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { registerModalSurface } from "../components/overlay-registry.ts";
-import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
+import {
+  LazySettingsFeedback,
+  LazySettingsSidebar,
+  LazySettingsTargetArrival,
+} from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
 import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-status.tsx";
 import { Icon } from "../components/solid/icon.tsx";
@@ -548,6 +552,12 @@ export function ApplicationShell(props: {
           <div class="settings-save-status" inert={settingsSaveStatusInert()}>
             <LazySettingsFeedback host={props.host} />
           </div>
+        </Show>
+        <Show when={view().embedSettingsTargets}>
+          <LazySettingsTargetArrival
+            router={view().runtime.router}
+            host={() => props.host.routeOutlet}
+          />
         </Show>
         <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {connectionAnnouncement()}

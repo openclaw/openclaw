@@ -11,6 +11,7 @@ import {
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createIosNativeDeviceSettingsSnapshot } from "../test-helpers/native-device-settings.ts";
 import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -115,6 +116,36 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
 }
 
 suite.define(() => {
+  it("marks the linked setting after a jump inside the iOS app", async () => {
+    const context = await suite.newBrowserContext({
+      viewport: viewports[1],
+      hasTouch: true,
+      locale: "en-US",
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    await installNativeEmbed(page, { platform: "ios", formFactor: "phone" });
+    await page.addInitScript((snapshot) => {
+      Object.assign(window, {
+        __OPENCLAW_NATIVE_DEVICE_SETTINGS__: snapshot,
+        webkit: {
+          messageHandlers: {
+            openclawDeviceSettings: { postMessage: () => Promise.resolve(snapshot) },
+          },
+        },
+      });
+    }, createIosNativeDeviceSettingsSnapshot());
+    await installMockGateway(page);
+    await page.goto(new URL(pathForRoute("notifications"), suite.server.baseUrl).toString());
+
+    await page.getByRole("button", { name: "Open This iPhone", exact: true }).click();
+
+    await waitForControlUiRoute(page, { routeId: "device" });
+    const row = page.locator('[id="device.app.notificationsEnabled"]');
+    await expect.poll(() => row.getAttribute("data-settings-arrival"), { timeout: 5000 }).toBe("");
+    expect(await row.evaluate((element) => element === document.activeElement)).toBe(true);
+  });
+
   for (const destination of [
     { from: "memory", route: "memory-import", title: "Import memory", tab: "Settings" },
     { from: "skills", route: "plugins", title: "Customize", tab: "Plugins" },
