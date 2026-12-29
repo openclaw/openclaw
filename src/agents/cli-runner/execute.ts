@@ -271,7 +271,7 @@ export async function executePreparedCliRun(
     imageOrder: params.imageOrder,
     mediaImageLayout: params.mediaImageLayout,
     media: params.media,
-    structuredImages: Boolean(backendResolved.encodeInput),
+    structuredImages: Boolean(backendResolved.encodeInput || backendResolved.openInputSession),
     ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
   };
   let imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
@@ -304,7 +304,7 @@ export async function executePreparedCliRun(
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {
       notice = "[Some requester images exceeded the fork image budget.]";
     }
-    if (localProcess && !backendResolved.encodeInput) {
+    if (localProcess && !backendResolved.encodeInput && !backendResolved.openInputSession) {
       if (notice || inherited.length) {
         imagePayload = await prepareCliPromptImagePayload({
           ...imagePayloadInput,
@@ -315,7 +315,9 @@ export async function executePreparedCliRun(
         prompt = imagePayload.prompt;
       }
     } else {
-      if (notice) {
+      if (notice && localProcess) {
+        prompt = composeCliPromptContext(prompt, { appendContext: notice });
+      } else if (notice) {
         promptContext.appendContext = [promptContext.appendContext, notice]
           .filter(Boolean)
           .join("\n\n");
@@ -344,16 +346,39 @@ export async function executePreparedCliRun(
   if (params.beforePrompt && !nodePlacement && !manualCompaction && backendResolved.encodeInput) {
     await params.beforePrompt();
   }
+  const inputSession =
+    localProcess && !manualCompaction
+      ? backendResolved.openInputSession?.({ prompt, images: inputImages, cwd })
+      : undefined;
   const encodedInput =
-    !nodePlacement && !manualCompaction
+    !nodePlacement && !manualCompaction && !inputSession
       ? backendResolved.encodeInput?.({ prompt, images: inputImages })
       : undefined;
+  if (
+    localProcess &&
+    backendResolved.openInputSession &&
+    !inputSession &&
+    !encodedInput &&
+    inputImages.length > 0
+  ) {
+    imagePayload = await prepareCliPromptImagePayload({
+      ...imagePayloadInput,
+      prompt,
+      preparedImages: inputImages.map((image) => ({
+        type: "image" as const,
+        data: image.data,
+        mimeType: image.mimeType,
+      })),
+      structuredImages: false,
+    });
+    prompt = imagePayload.prompt;
+  }
   // The node accepts only flags in argv. Even native commands like /compact
   // travel through its stdin field, regardless of the local backend's input mode.
   const { argsPrompt, stdin } = nodePlacement
     ? { argsPrompt: undefined, stdin: prompt }
-    : encodedInput
-      ? { argsPrompt: undefined, stdin: encodedInput.stdin }
+    : encodedInput || inputSession
+      ? { argsPrompt: undefined, stdin: encodedInput?.stdin }
       : resolvePromptInput({ backend: invocationBackend, prompt });
   const resolvedArgs = resumeArgs ?? backend.args ?? [];
   const baseArgsWithSkills =
@@ -447,7 +472,10 @@ export async function executePreparedCliRun(
     try {
       const logOutputText = isTruthyEnvValue(process.env[CLI_BACKEND_LOG_OUTPUT_ENV]);
       const outputMode =
-        encodedInput?.output ?? (useResume ? backend.resumeOutput : undefined) ?? backend.output;
+        inputSession?.output ??
+        encodedInput?.output ??
+        (useResume ? backend.resumeOutput : undefined) ??
+        backend.output;
       const initialGatewayCaptureKey =
         nodePlacement || !context.mcpDeliveryCapture ? undefined : crypto.randomUUID();
       const mcpCaptureAttempt = nodePlacement
@@ -657,7 +685,7 @@ export async function executePreparedCliRun(
           );
         }
         const args = resolvedExecutionArgs ?? baseArgsWithSkills;
-        return buildCliArgs({
+        const cliArgs = buildCliArgs({
           backend: invocationBackend,
           baseArgs: [
             ...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args),
@@ -674,6 +702,7 @@ export async function executePreparedCliRun(
           resumeAt: params.cliSessionResumeAt,
           sendSystemPromptOnResume: resendSystemPromptForSoftResume,
         });
+        return inputSession ? [...inputSession.args(cliArgs)] : cliArgs;
       };
       const runTimeoutOverrideMs = resolveCliRunTimeoutOverrideMs(params);
       const noOutputTimeoutMs = resolveCliNoOutputTimeoutMs({
@@ -730,6 +759,7 @@ export async function executePreparedCliRun(
         ...(promptContext ? { promptContext } : {}),
         argsPrompt,
         stdin,
+        ...(inputSession ? { inputSession } : {}),
         noOutputTimeoutMs,
         outputMode,
         logOutputText,
