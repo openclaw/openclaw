@@ -1222,15 +1222,14 @@ function releaseDeadMirrorSlot(syncRoot: string, key: string) {
       ) {
         return false;
       }
-      if (!receipt.mirror.detached) {
-        const detached: Receipt = {
-          ...receipt,
-          identityRecordedAtNs: receiptDeadline(receipt)?.toString(),
-          mirror: { ...receipt.mirror, detached: true },
-        };
-        if (!writeAtomic(root, receiptName, JSON.stringify(receiptSchema.parse(detached)) + "\n")) {
-          return false;
-        }
+      const detached: Receipt = {
+        ...receipt,
+        identityRecordedAtNs: receiptDeadline(receipt)?.toString(),
+        mirror: { ...receipt.mirror, detached: true },
+      };
+      const bytes = JSON.stringify(receiptSchema.parse(detached)) + "\n";
+      if (Buffer.byteLength(bytes) > headerLimit || !writeAtomic(root, receiptName, bytes)) {
+        return false;
       }
       release.assertOwned();
       rmSync(join(slot, "stage"));

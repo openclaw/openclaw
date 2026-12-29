@@ -1350,6 +1350,25 @@ console.log(JSON.stringify(reused));`);
       });
     }));
 
+  it("keeps a slot until its released receipt is durable", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+      const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
+      const failSync = `fs.fsyncSync=()=>{throw Object.assign(new Error('fixture sync'),{code:'EINVAL'});};`;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const refused = await f.program(trim, failSync);
+        expect(refused.status, refused.stderr).toBe(0);
+        expect(existsSync(join(slot, "stage"))).toBe(true);
+      }
+      const freed = await f.program(trim);
+      expect(freed.status, freed.stderr).toBe(0);
+      expect(existsSync(slot)).toBe(false);
+    }));
+
   it.each(["receipt", "stage", "lock"])(
     "finishes freeing a slot after a crash following the %s write",
     async (step) =>
