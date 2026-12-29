@@ -623,6 +623,7 @@ async function requestSessionTitle(
     entry: SessionEntry,
     modelTitle: string | null,
     signal = native ? getAsyncWorkSignal() : undefined,
+    canAdmitFallback?: () => boolean,
   ) => {
     if (!modelTitle && !native && entry.titleFallbackReady) {
       return false;
@@ -643,7 +644,7 @@ async function requestSessionTitle(
         return false;
       }
       const guards = sessionEntryCommitGuardOptions(assertCommitAllowed);
-      let awaitingModelAdmission = false;
+      let awaitingAdmission = false;
       let refusal: Error | undefined;
       let persisted: "title" | "fallback" | false = false;
       try {
@@ -654,7 +655,7 @@ async function requestSessionTitle(
               return null;
             }
             const timelyTitle = modelTitle && !budget.expired ? modelTitle : null;
-            awaitingModelAdmission = Boolean(timelyTitle);
+            awaitingAdmission = Boolean(timelyTitle || canAdmitFallback);
             const displayName = timelyTitle ?? (native ? createCrustaceanSlug() : null);
             if (displayName) {
               persisted = "title";
@@ -674,12 +675,12 @@ async function requestSessionTitle(
             workerGuard: {
               ...guards.workerGuard,
               assertMutationAllowed: () => {
-                if (awaitingModelAdmission) {
-                  if (budget.expired) {
-                    refusal = new Error("Session title expired before writer admission");
+                if (awaitingAdmission) {
+                  if (canAdmitFallback ? !canAdmitFallback() : budget.expired) {
+                    refusal = new Error("Session title no longer eligible at writer admission");
                     throw refusal;
                   }
-                  awaitingModelAdmission = false;
+                  awaitingAdmission = false;
                 }
               },
             },
@@ -688,7 +689,7 @@ async function requestSessionTitle(
         return committed ? persisted : false;
       } catch (error) {
         if (refusal && error === refusal) {
-          return "expired";
+          return canAdmitFallback ? false : "expired";
         }
         throw error;
       }
@@ -761,10 +762,16 @@ async function requestSessionTitle(
     };
     const startFallback = async () => {
       const owner = sessionTitleRequests.get(requestTarget);
+      const canAdmitFallback = native
+        ? () => {
+            const current = sessionTitleRequests.get(requestTarget);
+            return !current || current === owner;
+          }
+        : undefined;
       const write = trackAsyncWork(() =>
         runWithRetainedGatewayRootWork(async () => {
           const target = entry === ABSOLUTE_DEADLINE_EXPIRED ? await initialRead : entry;
-          if (!target || !canFallBack(target)) {
+          if (!target || !canFallBack(target) || canAdmitFallback?.() === false) {
             return;
           }
           if (dashboard && target.titleFallbackReady) {
@@ -777,7 +784,7 @@ async function requestSessionTitle(
           signal?.throwIfAborted();
           assertCurrent();
           assertMemoryCurrent();
-          const stored = await persistTitle(target, null, signal);
+          const stored = await persistTitle(target, null, signal, canAdmitFallback);
           if (
             sessionTitleRequests.get(requestTarget) === owner &&
             sessionTitleRequests.isPending(requestTarget)

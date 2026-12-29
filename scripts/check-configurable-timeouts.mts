@@ -19,6 +19,7 @@ type TimeoutHit = {
   label: string;
   amount?: string;
   api?: string;
+  consumers?: ReadonlySet<string>;
   line: number;
   advisory?: boolean;
 };
@@ -66,6 +67,7 @@ const bunSpawn = /^bun\.spawn(?:Sync)?$/u;
 type OptionMode = "request" | "spawn" | "execFile" | "firstBag" | "fetch" | "undici.fetch";
 type TransportOptions = {
   slots: readonly number[] | "overload";
+  consumer?: string;
   signal?: boolean;
   mode?: OptionMode;
   fields?: readonly string[];
@@ -1201,12 +1203,16 @@ function isObjectForm(form: OptionsForm) {
 
 type SpreadResult = ts.Expression | boolean | null | undefined;
 type OptionClaim = {
+  fixed?: ReadonlySet<ts.Node>;
   value?: ts.Expression;
   signalValues?: ReadonlySet<ts.Expression>;
   optional: boolean;
   configurable: boolean;
   noPositiveLiteral?: boolean;
 };
+function union<T>(a?: ReadonlySet<T>, b?: ReadonlySet<T>) {
+  return a && b && a !== b ? new Set([...a, ...b]) : (a ?? b);
+}
 function signalValues(claim?: OptionClaim) {
   return claim?.signalValues ?? (claim?.value ? [claim.value] : []);
 }
@@ -1684,7 +1690,15 @@ function fixedTimeouts(
     return changes?.has(member) || changes?.has(undefined);
   }
   const observedOptions = new Map<ts.Node, string>();
-  const blockingOptions = new Set<ts.Node>();
+  const optionConsumers = new Map<ts.Node, { blocking: Set<string>; advisory: Set<string> }>();
+  function acceptOption(node: ts.Node, consumer: string, blocking: boolean) {
+    const uses = optionConsumers.get(node) ?? {
+      blocking: new Set<string>(),
+      advisory: new Set<string>(),
+    };
+    uses[blocking ? "blocking" : "advisory"].add(consumer);
+    optionConsumers.set(node, uses);
+  }
   function blockOf(node: ts.Node) {
     let parent = node.parent;
     while (!ts.isSourceFile(parent) && !ts.isBlock(parent)) {
@@ -1984,6 +1998,59 @@ function fixedTimeouts(
     }
     return [node, false, null];
   }
+  function inputs(expression: ts.Expression) {
+    const reads = new Set<string>();
+    const seen = new Set<ts.Node>();
+    function collectReads(node: ts.Node, suffix = "") {
+      if (ts.isPropertyAccessExpression(node)) {
+        collectReads(node.expression, "." + node.name.text + suffix);
+      } else if (ts.isPropertyAssignment(node)) {
+        collectReads(node.initializer);
+      } else if (ts.isIdentifier(node)) {
+        const value = boundValue(node);
+        reads.add(node.text + suffix);
+        if (value !== node && !seen.has(value)) {
+          seen.add(value);
+          collectReads(value, suffix);
+        }
+      } else {
+        node.forEachChild((child) => collectReads(child));
+      }
+    }
+    collectReads(expression);
+    return reads;
+  }
+  function independentChoice(condition: ts.Expression, alternative: ts.Expression) {
+    const configured = inputs(alternative);
+    return ![...inputs(condition)].some((a) =>
+      [...configured].some((b) => a === b || a.startsWith(b + ".") || b.startsWith(a + ".")),
+    );
+  }
+  const choiceAmounts = new Map<ts.ConditionalExpression, Map<ts.Expression, boolean>>();
+  function optionAmounts(value: ts.Expression): ReadonlyMap<ts.Expression, boolean> {
+    const choice = boundValue(value);
+    if (!ts.isConditionalExpression(choice)) {
+      return new Map([[value, true]]);
+    }
+    const cached = choiceAmounts.get(choice);
+    if (cached) {
+      return cached;
+    }
+    const amounts = new Map<ts.Expression, boolean>();
+    choiceAmounts.set(choice, amounts);
+    const branches = branchResults(choice, (branch) => [branch])!;
+    for (const branch of [choice.whenTrue, choice.whenFalse]) {
+      if (!branches.includes(branch)) {
+        continue;
+      }
+      const other = branch === choice.whenTrue ? choice.whenFalse : choice.whenTrue;
+      const independent = !branches.includes(other) || independentChoice(choice.condition, other);
+      for (const [amount, blocking] of optionAmounts(branch)) {
+        amounts.set(amount, amounts.get(amount) === true || (independent && blocking));
+      }
+    }
+    return amounts;
+  }
   function collectOptions(
     value: ts.Expression,
     keys: Map<string, OptionClaim>,
@@ -2007,6 +2074,10 @@ function fixedTimeouts(
       } else if (later.optional) {
         keys.set(key, {
           value: later.value === next.value ? later.value : undefined,
+          fixed: union(
+            next.configurable ? undefined : later.fixed,
+            later.noPositiveLiteral ? next.fixed : undefined,
+          ),
           signalValues: mergedSignalValues(key, later, next),
           configurable: later.configurable || next.configurable,
           noPositiveLiteral: later.noPositiveLiteral && next.noPositiveLiteral,
@@ -2017,7 +2088,12 @@ function fixedTimeouts(
     function noPositiveLiteral(literal: EntryLiteral | typeof unknownEntry) {
       return literal !== unknownEntry && !(typeof literal === "number" && literal > 0);
     }
-    function claim(key: string, propertyValue?: ts.Expression, materialized?: OptionClaim) {
+    function claim(
+      key: string,
+      propertyValue?: ts.Expression,
+      materialized?: OptionClaim,
+      property?: ts.Node,
+    ) {
       const later = keys.get(key);
       if (later && !later.optional) {
         return false;
@@ -2027,21 +2103,21 @@ function fixedTimeouts(
         return later ? false : undefined;
       }
       const literal = deadlineKeys.possible.includes(key) ? entryLiteral(propertyValue) : undefined;
+      const blocking = retained === true && deadlineKeys.blocking(key, propertyValue) === true;
       supply(key, {
+        fixed: blocking
+          ? (materialized?.fixed ?? (property ? new Set([property]) : undefined))
+          : undefined,
         value: retained && !(key === "signal" && deadlineKeys.dataOnly) ? propertyValue : undefined,
         signalValues: retained && !deadlineKeys.dataOnly ? materialized?.signalValues : undefined,
         configurable: materialized?.configurable ?? literal === unknownEntry,
         noPositiveLiteral: materialized?.noPositiveLiteral ?? noPositiveLiteral(literal),
         optional: retained === true ? Boolean(materialized?.optional) : key !== "signal",
       });
-      return (
-        (!later || later.noPositiveLiteral === true) &&
-        retained === true &&
-        deadlineKeys.blocking(key, propertyValue) === true
-      );
+      return (!later || later.noPositiveLiteral === true) && blocking;
     }
     function collectProperty(key: string, property: ts.Node) {
-      const blocking = claim(key, optionValue(property));
+      const blocking = claim(key, optionValue(property), undefined, property);
       if (blocking !== undefined && deadlineField.test(key)) {
         observedOptions.set(property, key);
         if (blocking) {
@@ -2062,12 +2138,12 @@ function fixedTimeouts(
     seen.add(node);
     const signalBag = isObjectForm(form) && deadlineKeys.possible.includes("signal");
     const results =
-      ((signalBag || form === "overload") && branchResults(node, (branch) => [branch])) ||
-      (form === "spread" && !(signalBag && (ts.isIdentifier(node) || ts.isCallExpression(node)))
-        ? spreadResults(node)
-        : ts.isConditionalExpression(node)
-          ? [node.whenTrue, node.whenFalse]
-          : undefined);
+      ((signalBag || form === "overload" || ts.isConditionalExpression(node)) &&
+        branchResults(node, (branch) => [branch])) ||
+      (form === "spread" &&
+        !ts.isIdentifier(node) &&
+        !ts.isCallExpression(node) &&
+        spreadResults(node));
     if (results && !results.includes(node)) {
       const branches = [
         ...new Set(results.map((result) => (typeof result === "object" ? result : null))),
@@ -2088,7 +2164,22 @@ function fixedTimeouts(
         for (const key of new Set([...state.keys(), ...keys.keys()])) {
           const left = state.get(key);
           const right = keys.get(key);
+          const keep = (
+            field: OptionClaim | undefined,
+            other: OptionClaim | undefined,
+            whenTrue: boolean,
+          ) =>
+            !other?.configurable ||
+            (field?.fixed &&
+              ts.isConditionalExpression(node) &&
+              independentChoice(
+                node.condition,
+                other.value ?? (whenTrue ? node.whenFalse : node.whenTrue),
+              ))
+              ? field?.fixed
+              : undefined;
           keys.set(key, {
+            fixed: union(keep(left, right, true), keep(right, left, false)),
             value: left?.value === right?.value ? left?.value : undefined,
             signalValues: mergedSignalValues(key, left, right),
             configurable: Boolean(left?.configurable || right?.configurable),
@@ -2129,7 +2220,7 @@ function fixedTimeouts(
                 noPositiveLiteral: values.every(noPositiveLiteral),
                 optional: true,
               })
-            : claim(key, last.value);
+            : claim(key, last.value, undefined, last.node);
           if (direct && blocking) {
             observedOptions.set(last.node, key);
             deadlineKeys.candidates.set(last.node, key);
@@ -3319,7 +3410,7 @@ function fixedTimeouts(
     return receiver
       .getSymbol()
       ?.declarations.some((handle) => handle.resolve() === declaration.parent)
-      ? declaration
+      ? { declaration, owner: declaration.parent.name.text }
       : undefined;
   }
   function httpOptions(node: ts.CallExpression | ts.NewExpression, api: string): TransportOptions {
@@ -3345,9 +3436,11 @@ function fixedTimeouts(
       optionalBag: url && node.arguments?.length === 2,
     };
   }
-  function optionsFor(node: ts.CallExpression | ts.NewExpression): TransportOptions | undefined {
+  function optionsFor(
+    node: ts.CallExpression | ts.NewExpression,
+    api = signalApi(node.expression, optionMember(node.expression)?.api),
+  ): TransportOptions | undefined {
     const callee = unwrapExpression(node.expression);
-    const api = signalApi(callee, optionMember(callee)?.api);
     if (isNodeRequest(node, api)) {
       return httpOptions(node, api);
     }
@@ -3432,7 +3525,8 @@ function fixedTimeouts(
       return undefined;
     }
     const method = callee.name.text;
-    const signature = playwrightMethod(node, callee);
+    const methodOwner = playwrightMethod(node, callee);
+    const signature = methodOwner?.declaration;
     if (signature && playwright && method !== "isVisible" && method !== "isHidden") {
       const slot = signature.parameters.length - 1;
       const param = signature.parameters[slot];
@@ -3451,7 +3545,10 @@ function fixedTimeouts(
         if (
           (isUnionType(type) ? type.getTypes() : [type]).some((part) => part.getProperty("timeout"))
         ) {
-          return { slots: [slot] };
+          return {
+            slots: [slot],
+            consumer: "playwright." + methodOwner.owner + "." + method,
+          };
         }
       }
     }
@@ -3710,10 +3807,12 @@ function fixedTimeouts(
       }
     }
   }
-  const requestOptions: [ts.CallExpression | ts.NewExpression, ts.Node][] = [];
+  const requestOptions: [ts.CallExpression | ts.NewExpression, ts.Node, string][] = [];
   function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const signature = optionsFor(node);
+      const api = signalApi(node.expression, optionMember(node.expression)?.api);
+      const signature = optionsFor(node, api);
+      const consumer = signature?.consumer ?? api;
       const slots = signature?.slots ?? [];
       const { mode, fields = ["timeout"] } = signature ?? {};
       const request = mode === "request";
@@ -3765,12 +3864,11 @@ function fixedTimeouts(
           }
         }
         for (const [candidate, key] of candidates) {
-          if (!claimed.get(key)?.configurable) {
-            if (request) {
-              requestOptions.push([node, candidate]);
-            } else {
-              blockingOptions.add(candidate);
-            }
+          const fixed = claimed.get(key)?.fixed?.has(candidate) === true;
+          if (request && fixed) {
+            requestOptions.push([node, candidate, consumer]);
+          } else {
+            acceptOption(candidate, consumer, fixed);
           }
         }
       }
@@ -3808,10 +3906,8 @@ function fixedTimeouts(
     }
   }
   collectRequestObjects(source);
-  for (const [request, field] of requestOptions) {
-    if (enforcesDeadline(request, request)) {
-      blockingOptions.add(field);
-    }
+  for (const [request, field, consumer] of requestOptions) {
+    acceptOption(field, consumer, enforcesDeadline(request, request));
   }
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
@@ -3830,20 +3926,33 @@ function fixedTimeouts(
     return undefined;
   }
   const hits: TimeoutHit[] = [];
-  function check(label: string, value: ts.Expression | undefined, advisory = false, api?: string) {
+  function check(
+    label: string,
+    value: ts.Expression | undefined,
+    advisory = false,
+    api?: string,
+    consumers?: ReadonlySet<string>,
+  ) {
     const fixed = value && fixedValue(value);
     if (value && fixed) {
-      hits.push({ label, amount: fixed, api, line: toLine(source, value), advisory });
+      hits.push({ label, amount: fixed, api, consumers, line: toLine(source, value), advisory });
     }
   }
   function visit(node: ts.Node) {
     const key = observedOptions.get(node);
     if (key) {
-      check(
-        key,
-        ts.isBinaryExpression(node) ? node.right : optionValue(node),
-        !blockingOptions.has(node),
-      );
+      const field = ts.isBinaryExpression(node) ? node.right : optionValue(node);
+      const uses = optionConsumers.get(node);
+      for (const [value, independent] of field ? optionAmounts(field) : []) {
+        const blocking = independent && Boolean(uses?.blocking.size);
+        check(
+          key,
+          value,
+          !blocking,
+          undefined,
+          blocking ? uses?.blocking : union(uses?.advisory, uses?.blocking),
+        );
+      }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
       const api = importedMember(node.expression) ?? "";
@@ -4089,14 +4198,29 @@ export async function findNewFixedTimeouts(
     }
     const prior = previous && before.get(previous);
     const existing = previous && prior ? await scan(previous, prior) : [];
-    for (const hit of hits) {
-      const index = existing.findIndex(
-        (old) =>
-          old.advisory === hit.advisory &&
-          old.amount === hit.amount &&
-          (old.api || hit.api ? old.api === hit.api : old.label === hit.label),
+    const allowances = new Map<string, number>();
+    function identities(hit: TimeoutHit) {
+      const owners = hit.consumers?.size ? [...hit.consumers] : [undefined];
+      return owners.map((owner) =>
+        JSON.stringify([hit.advisory, hit.amount, hit.api, hit.api ? undefined : hit.label, owner]),
       );
-      if (index === -1) {
+    }
+    for (const priorHit of existing) {
+      for (const key of identities(priorHit)) {
+        allowances.set(key, (allowances.get(key) ?? 0) + 1);
+      }
+    }
+    for (const hit of hits) {
+      let added = false;
+      for (const key of identities(hit)) {
+        const remaining = allowances.get(key) ?? 0;
+        if (remaining) {
+          allowances.set(key, remaining - 1);
+        } else {
+          added = true;
+        }
+      }
+      if (added) {
         const value = hit.amount === undefined ? hit.label : hit.label + ": " + hit.amount;
         const message = file + ":" + hit.line + " fixed " + value;
         if (hit.advisory) {
@@ -4104,8 +4228,6 @@ export async function findNewFixedTimeouts(
         } else {
           findings.push(message);
         }
-      } else {
-        existing.splice(index, 1);
       }
     }
   }

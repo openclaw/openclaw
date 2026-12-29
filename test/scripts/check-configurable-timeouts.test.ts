@@ -223,6 +223,69 @@ it("compares imported deadline calls by owner, amount and severity, not local sp
   expect(advisories).toEqual(["src/promise-amount.ts:2 fixed sleep: 6000"]);
 });
 
+it("compares options by the operations that consume each fixed field", async () => {
+  const { root, write, git } = timeoutFixture();
+  const imports = 'import axios from "axios"; import {execFileSync} from "node:child_process";';
+  const setup = imports + "\nconst opts = {timeout: 5000};\n";
+  const exec = "execFileSync(cmd, args, opts);";
+  const get = "axios.get(url, opts);";
+  const post = "axios.post(url, body, opts);";
+  const request = 'import http from "node:http";\nconst r = http.request({timeout: 5000});';
+  const cases = [
+    ["amount", setup + get, setup.replace("5000", "6000") + get, ["2 fixed timeout: 6000"]],
+    ["owner", setup + exec, setup + get, ["2 fixed timeout: 5000"]],
+    ["method", setup + get, setup + post, ["2 fixed timeout: 5000"]],
+    ["shared", setup + get, setup + get + post + post, ["2 fixed timeout: 5000"]],
+    ["removed", setup + get + post, setup + post, []],
+    [
+      "same",
+      setup + exec,
+      setup.replace("import {execFileSync}", "import {execFileSync as run}") +
+        "run(cmd, args, opts);",
+      [],
+    ],
+    [
+      "occurrences",
+      setup + get,
+      setup + get + get + "\naxios.get(url, {timeout: 5000});",
+      ["4 fixed timeout: 5000"],
+    ],
+    [
+      "severity",
+      request + 'r.once("timeout", notify);',
+      request + 'r.once("timeout", () => r.destroy());',
+      ["2 fixed timeout: 5000"],
+    ],
+    [
+      "field",
+      'import {GatewayClient} from "openclaw/plugin-sdk/gateway-runtime"; new GatewayClient({requestTimeoutMs: 5000})',
+      'import {GatewayClient} from "openclaw/plugin-sdk/gateway-runtime"; new GatewayClient({connectChallengeTimeoutMs: 5000})',
+      ["1 fixed connectChallengeTimeoutMs: 5000"],
+    ],
+    [
+      "page",
+      'import type {Page, Frame} from "playwright-core"; function go(p: Page){p.goto(url,{timeout:5000})}',
+      'import type {Page, Frame} from "playwright-core"; function go(p: Frame){p.goto(url,{timeout:5000})}',
+      ["1 fixed timeout: 5000"],
+    ],
+  ] as const;
+  for (const [name, before] of cases) {
+    write(`src/${name}.ts`, before);
+  }
+  git("add", ".");
+  git("commit", "-m", "base");
+  for (const [name, , after] of cases) {
+    write(`src/${name}.ts`, after);
+  }
+  git("add", ".");
+  git("commit", "-m", "head");
+  const warnings: string[] = [];
+  expect(
+    await findNewFixedTimeouts(root, ["--base", "HEAD^"], (message) => warnings.push(message)),
+  ).toEqual(cases.flatMap((row) => row[3].map((hit) => `src/${row[0]}.ts:${hit}`)).toSorted());
+  expect(warnings).toEqual([]);
+});
+
 it("checks registered deadline consumers even without a timeout keyword", async () => {
   const { root, write, git } = timeoutFixture();
   const existing = [
@@ -3854,11 +3917,52 @@ it("only blocks final timeout options after ordered spreads", async () => {
     ],
     ["axios.get(url, { ...(requestOptions ?? { timeout: 7000 }) });", [], [inner]],
     [afterFixed("overrides || { timeout: 7000 }"), [], [outer, inner]],
-    [afterFixed("flag ? { timeout: 7000 } : { timeout: configured }"), [], [outer, inner]],
+    [afterFixed("flag ? { timeout: 7000 } : { timeout: configured }"), [inner], [outer]],
+    ["axios.get(url, fast ? {timeout: 5000} : {timeout: configuredMs});", [outer], []],
+    [
+      "const opts = fast ? {timeout: configuredMs} : {timeout: 5000}; axios.get(url, opts);",
+      [outer],
+      [],
+    ],
+    [
+      "const duration = fast ? 5000 : configuredMs; axios.get(url, {timeout: duration});",
+      [outer],
+      [],
+    ],
+    ["axios.get(url, {timeout: fast ? configuredMs : 5000});", [outer], []],
+    [
+      "const choice = fast ? {requestTimeoutMs: 6000} : {requestTimeoutMs: configured}; new GatewayClient({...choice});",
+      ["requestTimeoutMs: 6000"],
+      [],
+    ],
+    ["axios.get(url, {timeout: cfg.fast ? 5000 : cfg.timeout});", [outer], []],
+    [
+      "const picked = cfg.timeout; axios.get(url, {timeout: cfg.timeout != null ? picked : 5000});",
+      [],
+      [outer],
+    ],
+    ["axios.get(url, {timeout: false ? 5000 : configuredMs});", [], []],
+    [
+      "axios.get(url, configuredMs != null ? {timeout: configuredMs} : {timeout: 5000});",
+      [],
+      [outer],
+    ],
+    ["axios.get(url, {timeout: configuredMs != null ? configuredMs : 5000});", [], [outer]],
+    [
+      "axios.get(url, { ...(userOpts ?? (fast ? {timeout: 5000} : {timeout: configuredMs})) });",
+      [],
+      [outer],
+    ],
+    [
+      "axios.get(url, { ...(fast ? {timeout: 5000} : {timeout: configuredMs}), ...userOpts });",
+      [],
+      [outer],
+    ],
+    ["axios.get(url, fast ? {timeout: 5000, ...userOpts} : {timeout: 7000});", [inner], [outer]],
     [
       "const selectedOptions = {}; selectedOptions.timeout = configured; axios.get(url, { ...(flag ? selectedOptions : { timeout: 7000 }) });",
-      [],
       [inner],
+      [],
     ],
     ["axios.get(url, { ...overrides, ...(flag && { timeout: 7000 }) });", [], [inner]],
     ["axios.get(url, { ...(overrides ?? { timeout: 7000 }), timeout: 5000 });", [outer], [inner]],
@@ -3869,8 +3973,8 @@ it("only blocks final timeout options after ordered spreads", async () => {
     ],
     [
       "new GatewayClient({ ...(flag ? { requestTimeoutMs: configured } : { requestTimeoutMs: 6000, connectChallengeTimeoutMs: 6100 }) });",
-      ["connectChallengeTimeoutMs: 6100"],
-      ["requestTimeoutMs: 6000"],
+      ["requestTimeoutMs: 6000", "connectChallengeTimeoutMs: 6100"],
+      [],
     ],
     [afterFixed("flag ? { timeout: 0 } : {}"), [outer], []],
     [afterFixed("flag && { timeout: undefined }"), [outer], []],

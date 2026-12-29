@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { join as joinPath } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
@@ -750,6 +751,144 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         await owner.drain();
         warn.mockRestore();
       }
+    },
+  );
+
+  it.each([
+    ["first read", "same target", false],
+    ["writer admission", "equivalent store", false],
+    ["first read", "other session", true],
+    ["first read", "other store", true],
+  ] as const)(
+    "reconciles a late native %s with a new title request for %s",
+    async (stage, target, keepsSlug) => {
+      const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+      const { loadSessionEntry, patchSessionEntryCore, replaceSessionEntry } =
+        await import("../config/sessions/session-accessor.entry.js");
+      await withOpenClawTestState({ label: "native-title-owner" }, async (state) => {
+        const entry = { ...baseEntry, lifecycleRevision: "opening" };
+        const original = {
+          agentId: "main",
+          sessionKey: "agent:main:ios-release",
+          sessionId: entry.sessionId,
+          storePath: joinPath(state.sessionsDir(), "sessions.json"),
+        };
+        const replacement = {
+          ...original,
+          sessionKey: target === "other session" ? "agent:main:node-other" : original.sessionKey,
+          storePath:
+            target === "other store"
+              ? state.statePath("other.sqlite")
+              : target === "equivalent store"
+                ? joinPath(state.agentDir(), "openclaw-agent.sqlite")
+                : original.storePath,
+        };
+        await replaceSessionEntry(original, entry);
+        if (keepsSlug) {
+          await replaceSessionEntry(replacement, entry);
+        }
+        const read = createDeferredCore();
+        const held = createDeferredCore();
+        const release = createDeferredCore();
+        const nextRead = createDeferredCore();
+        mocks.patch.mockImplementation(patchSessionEntryCore);
+        if (stage === "writer admission") {
+          const holdPreparedPatch: typeof patchSessionEntryCore = (scope, update, options) =>
+            patchSessionEntryCore(
+              scope,
+              async (...args) => {
+                const patch = await update(...args);
+                held.resolve();
+                await release.promise;
+                return patch;
+              },
+              options,
+            );
+          mocks.patch.mockImplementationOnce(holdPreparedPatch);
+        }
+        mocks.load.mockImplementation(loadSessionEntry).mockImplementationOnce(async (scope) => {
+          const row = loadSessionEntry(scope);
+          await read.promise;
+          return row;
+        });
+        const label = pendingLabel();
+        const userMessage = "Help plan the next release";
+        const owner = new AsyncWorkScope();
+        const waitForFallback = () =>
+          AsyncWorkScope.runWhenAllIdle(
+            () => [owner],
+            () => {},
+          );
+        const notify = vi.fn();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const expired = owner.run(() =>
+          maybeGenerateDashboardSessionTitle({
+            ...original,
+            cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+            expectedOccurrence: entry,
+            userMessage,
+            onTitleStateChanged: notify,
+          }),
+        );
+        let next: Promise<boolean> | undefined;
+        try {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await expect(expired).resolves.toBe(false);
+          expect(sessionTitleRequests.get(original)).toBeUndefined();
+          vi.useRealTimers();
+          if (stage === "writer admission") {
+            read.resolve();
+            await awaitGateBeforeSettlement(
+              held.promise,
+              waitForFallback(),
+              "fallback was not prepared",
+            );
+            mocks.load.mockImplementationOnce(async (scope) => {
+              const row = loadSessionEntry(scope);
+              await nextRead.promise;
+              return row;
+            });
+          }
+          next = maybeGenerateDashboardSessionTitle({ ...replacement, cfg, userMessage });
+          if (stage === "first read") {
+            await awaitGateBeforeSettlement(label.started, next, "replacement model never started");
+          }
+          const current = sessionTitleRequests.get(replacement);
+          expect(current).toBeDefined();
+          expect(sessionTitleRequests.isPending(replacement)).toBe(stage === "first read");
+          read.resolve();
+          release.resolve();
+          await waitForFallback();
+          expect(sessionTitleRequests.get(replacement)).toBe(current);
+          const beforeModel = loadSessionEntry(original);
+          nextRead.resolve();
+          await awaitGateBeforeSettlement(label.started, next, "replacement model never started");
+          expect(sessionTitleRequests.isPending(replacement)).toBe(true);
+          label.resolve("Release checklist");
+          const named = await next;
+          expect({
+            slugBeforeModel: isCrustaceanSlug(beforeModel?.displayName ?? ""),
+            fallbackChanges: notify.mock.calls.length,
+            named,
+            saved: loadSessionEntry(replacement)?.displayName,
+          }).toEqual({
+            slugBeforeModel: keepsSlug,
+            fallbackChanges: keepsSlug ? 1 : 0,
+            named: true,
+            saved: "Release checklist",
+          });
+          expect(sessionTitleRequests.isPending(replacement)).toBe(false);
+          expect(mocks.generate).toHaveBeenCalledOnce();
+        } finally {
+          vi.useRealTimers();
+          read.resolve();
+          release.resolve();
+          nextRead.resolve();
+          label.resolve("Release checklist");
+          await Promise.allSettled([expired, next]);
+          await owner.drain();
+        }
+      });
     },
   );
 
