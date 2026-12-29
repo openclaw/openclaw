@@ -3813,6 +3813,10 @@ class ChatController internal constructor(
       } else {
         null
       }
+    return updateRunRetry(runId, sequence, retry)
+  }
+
+  private fun updateRunRetry(runId: String, sequence: Long, retry: ChatRunRetry?): Boolean {
     return synchronized(liveRunTelemetryLock) {
       val current = liveRunTelemetryByRunId[runId] ?: LiveRunTelemetryState(highestSequence = 0L)
       if (current.terminal || sequence <= current.highestSequence) return@synchronized false
@@ -7614,6 +7618,10 @@ class ChatController internal constructor(
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
+        val sequence = payload["seq"].asPositiveJsonLongOrNull()
+        if (runId != null && sequence != null && (!text.isNullOrEmpty() || !data?.get("delta").asStringOrNull().isNullOrEmpty())) {
+          if (updateRunRetry(runId, sequence, null)) publishRunPresentation()
+        }
         if (text != null) {
           updateStreamingAssistantText(runId, text)
         }
@@ -8096,6 +8104,11 @@ class ChatController internal constructor(
     }
     runLifecycleOwner = currentChatComposerRoutingOwner()?.let { RunLifecycleOwner(ChatRunOwner(it, runId)) }
     armPendingRunTimeout(runId)
+    for (event in run.statusEvents) {
+      val sequence = event["seq"].asPositiveJsonLongOrNull() ?: continue
+      val data = event["data"].asObjectOrNull() ?: continue
+      if (recordLiveRunStatus(runId, sequence, data)) publishRunPresentation()
+    }
     if (run.text.isNotEmpty()) {
       updateStreamingAssistantText(runId, run.text)
     }
@@ -8887,6 +8900,10 @@ class ChatController internal constructor(
     return ChatInFlightRun(
       runId = runId,
       text = obj["text"].asStringOrNull().orEmpty(),
+      statusEvents =
+        obj["events"].asArrayOrNull().orEmpty().filterIsInstance<JsonObject>().filter {
+          it.nonBlankString("stream") == "run_status" && it.nonBlankString("runId") == runId
+        },
     )
   }
 

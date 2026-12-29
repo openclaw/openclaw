@@ -69,8 +69,7 @@ class ChatControllerUsageStreamTest {
 
       val counted = """{"phase":"retrying","attempt":2,"maxAttempts":4}"""
       val resumed = """{"phase":"starting_model"}"""
-      status("foreign", 1L, counted)
-      assertNull(presentation.value.retry)
+
       controller.handleGatewayEvent("agent", usagePayload(runId, 1L, "12"))
       val working = presentation.value
       status(runId, 3L, counted)
@@ -82,9 +81,49 @@ class ChatControllerUsageStreamTest {
       controller.handleGatewayEvent("agent", usagePayload(runId, 5L, "15"))
       assertEquals(working.copy(outputTokens = 15L, retry = ChatRunRetry(null, null, message)), presentation.value)
 
-      status(runId, 6L, resumed)
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"$runId","seq":6,"ts":13,"stream":"assistant","data":{"delta":"ok"}}""")
       status(runId, 6L, counted)
       assertEquals(working.copy(outputTokens = 15L), presentation.value)
+      status(runId, 7L, counted)
+      status(runId, 8L, resumed)
+      assertEquals(working.copy(outputTokens = 15L), presentation.value)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun unownedRetryIsNotReplayedWhenTheRunIsAdvertisedLater() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = ChatController(scope = backgroundScope, commandOutbox = backgroundScope.createChatCommandOutbox(), cacheScope = { ChatCacheScope("gateway-test", 1L) }, json = json, requestGateway = gateway::request)
+      val event = """{"sessionKey":"main","runId":"foreign","seq":2,"ts":12,"stream":"run_status","data":{"phase":"retrying","attempt":1,"maxAttempts":4}}"""
+      controller.handleGatewayEvent("agent", event)
+      controller.handleGatewayEvent("sessions.changed", advertise("foreign"))
+      val presentation = controller.selectedActiveRunPresentation
+      assertEquals("foreign", presentation.value.runId)
+      assertNull(presentation.value.retry)
+      controller.handleGatewayEvent("agent", event)
+      assertEquals(ChatRunRetry(1L, 4L, null), presentation.value.retry)
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun reconnectRestoresOnlyTheOwnedRetryAndIgnoresOlderEvents() =
+    runTest {
+      val (controller, gateway, runId) = startRun()
+      val event = """{"runId":"$runId","seq":4,"stream":"run_status","data":{"phase":"retrying","attempt":2,"maxAttempts":4}}"""
+      val foreign = """{"runId":"another-run","seq":5,"stream":"run_status","data":{"phase":"retrying","attempt":3,"maxAttempts":4}}"""
+      gateway.respondWith(
+        "chat.history",
+        """{"sessionId":"session-1","messages":[],"inFlightRun":{"runId":"$runId","text":"","events":[$event,$foreign]}}""",
+      )
+      controller.handleGatewayEvent("seqGap", null)
+      runCurrent()
+      val presentation = controller.selectedActiveRunPresentation
+      assertEquals(ChatRunRetry(2L, 4L, null), presentation.value.retry)
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"$runId","seq":3,"ts":14,"stream":"assistant","data":{"text":"old"}}""")
+      assertEquals(ChatRunRetry(2L, 4L, null), presentation.value.retry)
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"$runId","seq":5,"ts":15,"stream":"assistant","data":{"text":"ok"}}""")
+      assertNull(presentation.value.retry)
     }
 
   private fun advertise(vararg runIds: String): String = """{"reason":"patch","session":{"key":"main","agentId":"main","hasActiveRun":${runIds.isNotEmpty()},"activeRunIds":[${runIds.joinToString(",") { "\"$it\"" }}]}}"""

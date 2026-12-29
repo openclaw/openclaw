@@ -623,6 +623,7 @@ data class ChatCommandEntry(
 data class ChatInFlightRun(
   val runId: String,
   val text: String,
+  val statusEvents: List<JsonObject> = emptyList(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */

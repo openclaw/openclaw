@@ -90,6 +90,26 @@ class ChatMessageViewsTest {
   val composeRule = createComposeRule()
 
   @Test
+  @Config(sdk = [36], qualifiers = "en-rUS")
+  fun rateLimitWaitHasStableAccessibleWording() {
+    val message = "Waiting for rate limit. Retrying in 12s."
+    val resolver = RuntimeEnvironment.getApplication().contentResolver
+    val originalScale = Settings.Global.getString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE)
+    Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+    try {
+      composeRule.setContent {
+        ClawDesignTheme {
+          ChatTypingIndicatorBubble("waiting", 0L, retry = ai.openclaw.app.chat.ChatRunRetry(null, null, message))
+        }
+      }
+      composeRule.onNodeWithContentDescription("Rate Limit").assertExists()
+      composeRule.onNodeWithText(message).assertDoesNotExist()
+    } finally {
+      Settings.Global.putString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale)
+    }
+  }
+
+  @Test
   fun sentPhotoAndVoiceNoteKeepTheirRowsWhenTranscriptionArrives() {
     val photo = ChatMessageContent(type = "image", mimeType = "image/jpeg", fileName = "photo.jpg", url = "media://inbound/photo.jpg")
     val voice = ChatMessageContent(type = "audio", fileName = "voice-note-b9526ed8-69ef-44d1-ad36-0123456789ab.m4a", durationMs = 5_000)
