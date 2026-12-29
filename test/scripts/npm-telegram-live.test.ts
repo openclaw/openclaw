@@ -70,6 +70,31 @@ function writeFixture(
   return file;
 }
 
+function captureNpmDispatch(packageSpec: string) {
+  const { result, containers } = captureDocker({
+    OPENCLAW_CURRENT_PACKAGE_TGZ: "",
+    OPENCLAW_NPM_TELEGRAM_PACKAGE_TGZ: "",
+    OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: packageSpec,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(containers).toHaveLength(2);
+  const [install, suite] = containers;
+  function setting(args: string[], name: string) {
+    const values = args.filter(
+      (arg, index) => args[index - 1] === "-e" && arg.startsWith(name + "="),
+    );
+    expect(values).toHaveLength(1);
+    return values[0]!.slice(name.length + 1);
+  }
+  return {
+    installBody: install!.input,
+    suiteBody: suite!.input,
+    installSource: setting(install!.args, "OPENCLAW_NPM_TELEGRAM_INSTALL_SOURCE"),
+    requested: setting(suite!.args, "OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC"),
+    kind: setting(suite!.args, "OPENCLAW_QA_PACKAGE_SOURCE_KIND"),
+  };
+}
+
 function runHotpathCandidate({
   consentSupported = true,
   skipHotpath = false,
@@ -86,24 +111,42 @@ function runHotpathCandidate({
   candidateVersion?: string;
 }) {
   const root = mkTempRoot();
-  const installStart = script.indexOf('npm_install_timeout="');
-  const install = script.slice(installStart, script.indexOf("\nEOF", installStart));
-  const manifest = script
+  // Replay the scripts and package settings in the order Docker received them.
+  // Mounted sources have their own outer tests and use synthetic registry inputs here.
+  const { installBody, suiteBody, installSource, requested, kind } =
+    sourceKind === "npm-package" && !candidateVersion
+      ? captureNpmDispatch(packageSpec)
+      : {
+          installBody: script,
+          suiteBody: script,
+          installSource: packageSpec,
+          requested: packageSpec,
+          kind: sourceKind,
+        };
+  expect(requested).toBe(packageSpec);
+  expect(kind).toBe(sourceKind);
+  const installStart = installBody.indexOf('npm_install_timeout="');
+  const install = installBody.slice(installStart).split("\nEOF")[0]!;
+  const installSourceLine = installBody
+    .split("\n")
+    .find((line) => line.startsWith("install_source="));
+  assert(installSourceLine);
+  const manifest = suiteBody
     .slice(
-      script.indexOf("export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="),
-      script.indexOf('\nsut_command="/npm-global/bin/openclaw"'),
+      suiteBody.indexOf("export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="),
+      suiteBody.indexOf('\nsut_command="/npm-global/bin/openclaw"'),
     )
     .replace('"/npm-global/', 'process.env.FIXTURE_ROOT + "/');
-  const smoke = script.slice(
-    script.indexOf('test -x "$sut_command"'),
-    script.indexOf("\nmkdir -p /app/node_modules"),
+  const smoke = suiteBody.slice(
+    suiteBody.indexOf('test -x "$sut_command"'),
+    suiteBody.indexOf("\nmkdir -p /app/node_modules"),
   );
   writeFixture(root, "lib/node_modules/openclaw/package.json", { version: installedVersion });
   writeFileSync(path.join(root, "argv.log"), "");
-  const hotpath = script
+  const hotpath = suiteBody
     .slice(
-      script.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
-      script.indexOf('\nexport OPENCLAW_NPM_TELEGRAM_SUT_COMMAND="$sut_command"'),
+      suiteBody.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
+      suiteBody.indexOf('\nexport OPENCLAW_NPM_TELEGRAM_SUT_COMMAND="$sut_command"'),
     )
     .replaceAll('"/tmp/openclaw-npm-telegram-', '"$FIXTURE_ROOT/openclaw-npm-telegram-')
     .replaceAll(">/tmp/openclaw-npm-telegram-", '>"$FIXTURE_ROOT"/openclaw-npm-telegram-');
@@ -128,7 +171,7 @@ source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_run_command() { "$@"; }
 export PATH="$FIXTURE_ROOT:$PATH"
 (
-  install_source="$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC"
+  ${installSourceLine}
   OPENCLAW_E2E_NPM_INSTALL_TIMEOUT=0
   OPENCLAW_NPM_TELEGRAM_INSTALL_PUBLISHED_BASELINE=0
   ${install}
@@ -150,8 +193,9 @@ ${hotpath}`,
         FIXTURE_ROOT: root,
         OPENAI_API_KEY: "",
         OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: skipHotpath ? "1" : "0",
-        OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: packageSpec,
-        OPENCLAW_QA_PACKAGE_SOURCE_KIND: sourceKind,
+        OPENCLAW_NPM_TELEGRAM_INSTALL_SOURCE: installSource,
+        OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested,
+        OPENCLAW_QA_PACKAGE_SOURCE_KIND: kind,
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
       },
@@ -748,13 +792,13 @@ function captureDocker(env: NodeJS.ProcessEnv = {}) {
     `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args[0] === 'run' && args.includes('-i')) fs.readFileSync(0);
+const input = args[0] === 'run' && args.includes('-i') ? fs.readFileSync(0, 'utf8') : '';
 if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFIX === '1') {
   const mount = args.find(arg => arg.endsWith(':/npm-global'));
   const mode = fs.statSync(mount.slice(0, -':/npm-global'.length)).mode & 0o007;
   if (mode !== 0o007) throw new Error('npm prefix is inaccessible to the container user: ' + mode);
 }
-fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
+fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify({ args, input }) + '\\n');
 if (args.includes('appuser:appuser')) process.exit(Number(process.env.OUTPUT_SETUP_EXIT_CODE || 0));
 if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
 if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
@@ -774,17 +818,19 @@ if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE
     OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "",
     ...env,
   });
-  const runs = existsSync(callsPath)
+  const calls = existsSync(callsPath)
     ? readFileSync(callsPath, "utf8")
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as string[])
-        .filter((args) => args[0] === "run")
+        .map((line) => JSON.parse(line) as { args: string[]; input: string })
+        .filter(({ args }) => args[0] === "run")
     : [];
+  const runs = calls.map(({ args }) => args);
   return {
     root,
     candidate,
     result,
+    containers: calls.filter(({ args }) => args.includes("-i")),
     allRuns: runs,
     runs: runs.filter((args) => !args.includes("appuser:appuser")),
   };
