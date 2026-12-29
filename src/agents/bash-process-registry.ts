@@ -595,7 +595,12 @@ function pendingStreamCap(session: ProcessSession) {
   );
 }
 
-export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
+export function appendOutput(
+  session: ProcessSession,
+  stream: "stdout" | "stderr",
+  chunk: string,
+  alreadyRead = false,
+) {
   if (!chunk || typeof session.pendingOutput === "string") {
     return;
   }
@@ -606,31 +611,31 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
       "utf16le",
     ),
   };
-  const pending = session.pendingOutput[stream];
-  pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
-  const pendingChars = pending.length;
-  if (pending.dropped) {
-    session.truncated = true;
-    session.pendingOutputDropped = true;
-  }
-  if (stream === "stdout") {
-    session.pendingStdoutChars = pendingChars;
-  } else {
-    session.pendingStderrChars = pendingChars;
+  if (!alreadyRead) {
+    const pending = session.pendingOutput[stream];
+    pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
+    const pendingChars = pending.length;
+    if (pending.dropped) {
+      session.truncated = true;
+      session.pendingOutputDropped = true;
+    }
+    if (stream === "stdout") {
+      session.pendingStdoutChars = pendingChars;
+    } else {
+      session.pendingStderrChars = pendingChars;
+    }
   }
   session.totalOutputChars += chunk.length;
   session.hasNonWhitespaceOutput ||= chunk.trimStart().length > 0;
   session.outputFile?.write(chunk);
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
   session.truncated ||= session.output.dropped;
-  wakeSessionPolls(session);
+  if (!alreadyRead) {
+    wakeSessionPolls(session);
+  }
   if (session.backgrounded) {
     queueProcessChange(session);
   }
-}
-
-export function discardPendingOutput(session: ProcessSession) {
-  drainSession(session);
 }
 
 function drainSession(session: ProcessSession) {
@@ -651,7 +656,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
     if (delivery && typeof session.pendingOutput === "string") {
       delivery.recovery = undefined;
     }
-    const markRead = session.durable?.markRead?.();
+    const markRead = delivery ? undefined : session.durable?.markRead?.();
     const drained = drainSession(session);
     markRead?.();
     return { ...drained, acknowledge() {} };
@@ -666,7 +671,7 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       delivery.recovery = undefined;
       drainSession(session);
       session.truncated ||= recovery.outputDropped;
-      delivery = { ...recovery, scope };
+      delivery = { ...recovery, scope, markRead: session.durable?.markRead?.() };
       session.pendingPollDelivery = delivery;
     }
   } else {

@@ -79,6 +79,7 @@ import {
   markProcessAwaitedByYield,
   retireExecYieldWake,
   settleNotifyOnExit,
+  prepareSessionPoll,
   processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
@@ -937,28 +938,33 @@ void it(
   },
 );
 
-void it("does not return output a poll already read as new after restart", async () => {
+void it("returns only unacknowledged output on the first poll after restart", async () => {
   await scenario(async (state) => {
+    const restart = async () => {
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      await initializeDurableProcesses();
+    };
     await initializeDurableProcesses();
     const { id } = await launch(state, false);
-    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-    const first = await tool.execute("first", { action: "poll", sessionId: id });
-    assert.match(JSON.stringify(first.content), /worker ready/);
+    await getSession(id)!.durable!.observe();
+    assert.match(prepareSessionPoll(getSession(id)!, {}).output, /worker ready/);
+    await restart();
+    await getSession(id)!.durable!.observe();
+    const delivery = prepareSessionPoll(getSession(id)!, {});
+    assert.match(delivery.output, /worker ready/);
+    delivery.acknowledge();
     const [record] = await createDurableProcessStore().list();
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     await fs.appendFile(record!.logPath, "while down\n");
     await initializeDurableProcesses();
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
     const restored = await tool.execute("restored", { action: "poll", sessionId: id });
     assert.match(JSON.stringify(restored.content), /while down/);
     assert.doesNotMatch(JSON.stringify(restored.content), /worker ready/);
     const log = await tool.execute("log", { action: "log", sessionId: id });
     assert.match(JSON.stringify(log.content), /worker ready\\nwhile down/);
-    await disposeDurableProcesses();
-    resetProcessRegistryForTests();
-    await initializeDurableProcesses();
-    const again = await tool.execute("again", { action: "poll", sessionId: id });
-    assert.match(JSON.stringify(again.content), /no new output/);
   });
 });
 

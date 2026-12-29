@@ -42,7 +42,6 @@ import {
   appendOutput,
   createProcessSession,
   deleteSession,
-  discardPendingOutput,
   listExecSessionsForCancellation,
   setDurableProcessObserver,
   setExitWakeRecorder,
@@ -660,8 +659,7 @@ function bind(
         offset = start + bytesRead;
         const read = Math.max(0, Math.min(record.readOffset ?? 0, offset) - start);
         if (read > 0) {
-          appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, read))));
-          discardPendingOutput(session);
+          appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(0, read))), true);
         }
         appendOutput(session, "stdout", sanitize(decoder.write(bytes.subarray(read, bytesRead))));
       } finally {
