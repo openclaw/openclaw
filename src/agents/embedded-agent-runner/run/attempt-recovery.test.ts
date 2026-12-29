@@ -1150,11 +1150,27 @@ describe("recoverEmbeddedRunAttempt", () => {
       fallbackConfigured: true,
       isFinalFallbackAttempt: false,
     } satisfies TransportDropScenario;
+    const nvidiaRejection = (detail: string): TransportDropScenario => {
+      const errorBody = JSON.stringify({ detail });
+      return {
+        assistant: buildEmbeddedRunnerAssistant({
+          provider: "nvidia",
+          stopReason: "error",
+          errorMessage: `400 ${errorBody}`,
+          errorBody,
+        }),
+      };
+    };
     beforeEach(() => registerAgentRunContext(runId, {}));
     afterEach(() => clearAgentRunContext(runId));
 
     it.each<[string, TransportDropScenario, string]>([
       ["an overload with a long stated wait", {}, "overloaded"],
+      [
+        "an outage the provider reports as HTTP 400",
+        nvidiaRejection("Function id 'sample': DEGRADED function cannot be invoked"),
+        "server_error",
+      ],
       [
         "a server error without retries",
         { errorMessage: "500 internal server error", retryAvailable: false },
@@ -1246,6 +1262,10 @@ describe("recoverEmbeddedRunAttempt", () => {
       ["no model fallback is configured", { fallbackConfigured: false }],
       ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
       ["the request is malformed", { errorMessage: "400 invalid request: bad schema" }],
+      [
+        "the same provider rejects a malformed request",
+        nvidiaRejection("Invalid schema for function 'lookup': parameters must be an object"),
+      ],
     ])("keeps the surfaced error when %s", async (_name, scenario) => {
       const fixture = await recoverAfterTransportDrop({ ...overloaded, ...scenario });
       expect(fixture.recovery).not.toHaveProperty("settledToolContinuation", "model_fallback");

@@ -9,7 +9,10 @@ import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../.
 import { isDroppedProviderConnection, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
-import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   FailoverError,
   describeFailoverError,
@@ -677,7 +680,12 @@ export async function recoverEmbeddedRunAttempt(input: {
     !promptError &&
     isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant));
   const replaySafe = currentAttemptReplaySafe && attempt.replayMetadata.replaySafe;
-  const temporaryFailure = !modelWentSilent && isTemporaryProviderFailure(failureReason);
+  const providerFailureReason = promptError
+    ? failureReason
+    : (classifyAssistantFailoverReason(attemptAssistant, {
+        providerOwner: runtime.providerRuntimeHandle?.plugin,
+      }) ?? failureReason);
+  const temporaryFailure = !modelWentSilent && isTemporaryProviderFailure(providerFailureReason);
   const commandStillRunning =
     canFallback &&
     (modelWentSilent || failoverRefusal || temporaryFailure) &&
