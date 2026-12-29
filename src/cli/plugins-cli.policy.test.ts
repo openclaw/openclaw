@@ -294,10 +294,17 @@ it.each<[unknown, boolean]>([
 ])("rejects malformed plugin reload reply %j (json=%s) before output", async (reply, json) => {
   resolveGateway.mockResolvedValue(gateway);
   gateway.mockResolvedValue(reply);
-  await expect(runPluginCli("reload", "alpha", ...(json ? ["--json"] : []))).rejects.toMatchObject({
-    name: "ExpectedCliError",
-    humanOutput: "Couldn’t confirm the reload. Run `openclaw plugins list` before retrying.",
-  });
+  await withEnvAsync(
+    { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+    async () => {
+      await expect(
+        runPluginCli("reload", "alpha", ...(json ? ["--json"] : [])),
+      ).rejects.toMatchObject({
+        name: "ExpectedCliError",
+        humanOutput: "Couldn’t confirm the reload. Run `openclaw plugins list` before retrying.",
+      });
+    },
+  );
   expect(logs).toEqual([]);
 });
 
