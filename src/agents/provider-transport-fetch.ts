@@ -436,6 +436,7 @@ export function buildGuardedModelFetch(
         log,
         "model-fetch",
         `provider=${model.provider} api=${model.api} model=${model.id} ` +
+          `origin=${URL.parse(rawUrl)?.origin ?? "<invalid-url>"} ` +
           `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(remediatedError)}${diagnosticContext}`,
         baseSignal,
       );

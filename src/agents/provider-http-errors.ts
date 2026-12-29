@@ -148,6 +148,26 @@ class ProviderErrorBodyTimeout extends Error {
   }
 }
 
+function transportCauseCode(cause: Record<string, unknown> | undefined) {
+  let current = cause;
+  for (let depth = 0; current && depth < 8; depth++) {
+    if (current.message === "bad port") {
+      return "blocked_port";
+    }
+    const code = current.code;
+    if (
+      typeof code === "string" &&
+      /^(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE)$/.test(
+        code,
+      )
+    ) {
+      return code;
+    }
+    current = asOptionalObjectRecord(current.cause);
+  }
+  return readTransportDiagnosticLabel(cause?.code);
+}
+
 export function summarizeProviderTransportError(error: unknown): string {
   const record = asOptionalObjectRecord(error);
   if (!record) {
@@ -158,7 +178,7 @@ export function summarizeProviderTransportError(error: unknown): string {
     name: readTransportDiagnosticLabel(record.name),
     code: readTransportDiagnosticLabel(record.code),
     causeName: readTransportDiagnosticLabel(cause?.name),
-    causeCode: readTransportDiagnosticLabel(cause?.code),
+    causeCode: transportCauseCode(cause),
   })
     .flatMap(([key, value]) => (value === undefined ? [] : [`${key}=${value}`]))
     .join(" ");
