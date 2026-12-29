@@ -992,6 +992,7 @@ console.log(JSON.stringify(projectDependencyInputs([
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       inputs: ["100644 blob fixture\tpnpm-lock.yaml"],
+      audited: false,
       presence: [true],
       hasDist: false,
     });

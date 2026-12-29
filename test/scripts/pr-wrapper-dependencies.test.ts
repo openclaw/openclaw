@@ -1082,6 +1082,12 @@ closeSync(fd);
           directories: [],
           presence: ["scripts"],
           runtime: JSON.parse(runtime.stdout),
+          manifestMetadata: {
+            "package.json": {
+              blob: fixture.gitText(["rev-parse", "HEAD:package.json"]),
+              field: "testCommands",
+            },
+          },
           auditSha256: createHash("sha256").update(inputs.join("\0")).digest("hex"),
         }),
       );
@@ -1160,10 +1166,13 @@ closeSync(fd);
       const entries = prCacheEntries(cache);
       expect(entries).toHaveLength(1);
       const installation = realpathSync(join(cache, entries[0]!));
-      fixture.write(sourceOnly, "second source revision\n");
-      fixture.commit([sourceOnly], true);
-      fixture.git(fixture.canonical, ["fetch", "origin", "main"]);
-      const secondRevision = fixture.gitText(["rev-parse", "HEAD"]);
+      const publish = (name: string, contents: string) => {
+        fixture.write(name, contents);
+        fixture.commit([name], true);
+        fixture.git(fixture.canonical, ["fetch", "origin", "main"]);
+        return fixture.gitText(["rev-parse", "HEAD"]);
+      };
+      const secondRevision = publish(sourceOnly, "second source revision\n");
       expect(secondRevision).not.toBe(firstRevision);
       expect(fixture.gitText(["rev-parse", `${secondRevision}^{tree}`])).not.toBe(
         fixture.gitText(["rev-parse", `${firstRevision}^{tree}`]),
@@ -1203,6 +1212,17 @@ closeSync(fd);
         expect(result.status, result.stderr).toBe(0);
         expect(existsSync(anchor)).toBe(false);
       };
+      const manifest = JSON.parse(fixture.gitText(["show", "HEAD:package.json"]));
+      manifest.scripts.test = "node --test updated.test.mjs";
+      const changed = materialize(
+        publish("package.json", `${JSON.stringify(manifest, null, 2)}\n`),
+        true,
+      );
+      const next = materialize(publish(sourceOnly, "another source change\n"), false);
+      expect(prCacheEntries(cache)).toHaveLength(2);
+      expect(consumers()).toEqual([first, second].toSorted());
+      retire(changed);
+      retire(next);
       utimesSync(installation, new Date(0), new Date(0));
       retire(first);
       expect(consumers()).toEqual([second]);
@@ -1226,7 +1246,7 @@ closeSync(fd);
       expect(readPrCacheState(installation).settled).toBe(true);
       sweep();
       expect(existsSync(installation)).toBe(false);
-      expect(jsonLines(fixture.calls)).toHaveLength(1);
+      expect(jsonLines(fixture.calls)).toHaveLength(2);
     },
   );
 
