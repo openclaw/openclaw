@@ -78,6 +78,7 @@ type LiveAppend = {
   end: number;
   releaseEnd?: number;
   project?: () => TextProjection;
+  unverifiedText?: true;
   buffered?: boolean;
   possibleEnd?: number;
   snapshotsSeen?: number;
@@ -99,6 +100,7 @@ type AssistantEventTiming = {
   order: number;
   lastOrder?: number;
   firstTextLength?: number;
+  unverifiedText?: true;
   singleLiveTail?: boolean;
   trackTextAppends?: boolean;
   liveAppend?: LiveAppend;
@@ -118,6 +120,7 @@ function textArrivals(times: AssistantEventTiming, length: number, buffered?: bo
     order: times.order,
     buffered,
     end,
+    unverifiedText: times.unverifiedText,
     snapshotsSeen: times.snapshotsSeen,
   };
   return end < length
@@ -160,16 +163,25 @@ export function getAssistantEventTimes(event: object) {
   return assistantEventTimes.get(event);
 }
 
-export function prepareAssistantTextProjection(event: Record<string, unknown>) {
+export function prepareAssistantTextProjection(
+  event: Record<string, unknown>,
+  observeTiming = true,
+) {
   const times = assistantEventTimes.get(event);
+  if (times?.liveAppend) {
+    return times;
+  }
   if (
     !times?.firstTextLength ||
-    times.liveAppend ||
     times.pendingOutput ||
     typeof event.delta !== "string" ||
     times.firstTextLength >= event.delta.length
   ) {
-    return times;
+    return observeTiming ? times : undefined;
+  }
+  if (!observeTiming) {
+    assistantEventTimes.set(event, { ...replayTiming(times), unverifiedText: true });
+    return undefined;
   }
   const tracked = {
     ...times,
@@ -279,6 +291,7 @@ export function updateAssistantTextPrefix(
         first: unproven ? times.last : part.first,
         order: unproven ? (times.lastOrder ?? times.order) : part.order,
         buffered: unproven || part.buffered,
+        unverifiedText: part.unverifiedText,
         snapshotsSeen: part.snapshotsSeen,
         end,
         possibleEnd: latestEnd,
@@ -304,6 +317,7 @@ export function updateAssistantTextPrefix(
         order: length === 0 && first ? first.order : times.order,
         pendingOutput: length ? times.pendingOutput : undefined,
         firstTextLength: length,
+        unverifiedText: length === 0 ? first?.unverifiedText : times.unverifiedText,
         liveAppend: live,
       });
     }
@@ -643,6 +657,7 @@ export class AssistantMessageEventStream
                   first: end.first,
                   order: end.order,
                   end: end.firstTextLength,
+                  unverifiedText: end.unverifiedText,
                   buffered: event.buffered,
                   snapshotsSeen: end.snapshotsSeen,
                 });
@@ -674,6 +689,7 @@ export class AssistantMessageEventStream
                 first: end.first,
                 order: end.order,
                 buffered: event.buffered,
+                unverifiedText: end.unverifiedText,
                 end: combined.delta.length,
                 snapshotsSeen: end.snapshotsSeen,
                 previous: liveAppend,
@@ -689,7 +705,9 @@ export class AssistantMessageEventStream
               !liveAppend &&
               start.firstTextLength === undefined &&
               end.firstTextLength === undefined &&
+              !end.unverifiedText &&
               !event.buffered,
+            unverifiedText: start.unverifiedText,
             firstTextLength:
               liveAppend && !start.liveAppend
                 ? firstTracked

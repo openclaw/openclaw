@@ -50,6 +50,7 @@ export const measuredRequestPressure = {
 type ToolAdmission = (contentIndex: number, pendingId?: string) => boolean;
 
 export type ProviderRequestObservation = {
+  observeOutputTiming?: boolean;
   observeToolStream?: (stream: object) => void;
   onEndpoint?: (endpoint: string) => void;
   onDispatch?: (origin: string) => void;

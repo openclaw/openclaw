@@ -3963,7 +3963,7 @@ it.each(
 );
 
 it.each(
-  ["direct", "disabled", "traced"].flatMap((mode) =>
+  ["direct", "disabled", "endpoint", "traced"].flatMap((mode) =>
     [false, true].map((stacked) => ({ mode, stacked })),
   ),
 )("queued Completions transformation work: $mode / stacked=$stacked", async ({ mode, stacked }) => {
@@ -3972,7 +3972,7 @@ it.each(
   const model = makeCompletionsModel();
   const source = createAssistantMessageEventStream();
   const output = createAssistantOutput(model);
-  if (mode === "disabled") {
+  if (mode === "disabled" || mode === "endpoint") {
     setDiagnosticsEnabledForProcess(false);
   }
   async function* wire() {
@@ -3984,6 +3984,9 @@ it.each(
     yield makeCompletionsChunk({}, "stop");
   }
   const produce: StreamFn = async (_model, _context, options) => {
+    if (mode === "endpoint") {
+      expect(providerRequestObservation.get(options)?.onEndpoint).toBeTypeOf("function");
+    }
     const terminalAt = await processCompletionsStream(wire(), output, model, source, {
       mode: "managed",
       trackTextAppends: providerRequestObservation.tracksTextAppends(options),
@@ -4004,6 +4007,15 @@ it.each(
       ? wrapped
       : wrapStreamFnWithDiagnosticModelCallEvents(wrapped, {
           runId: "rewrite",
+          config:
+            mode === "endpoint"
+              ? {
+                  diagnostics: {
+                    enabled: true,
+                    otel: { enabled: true, captureModelServerAddress: true },
+                  },
+                }
+              : undefined,
           provider: model.provider,
           model: model.id,
           api: model.api,
@@ -4037,6 +4049,66 @@ it.each(
     expect(count).toBe(0);
   }
 });
+
+it.each([false, true].flatMap((tracked) => [false, true].map((suffix) => ({ tracked, suffix }))))(
+  "forwarded rewrite keeps delivery independent of timing: tracked=$tracked suffix=$suffix",
+  async ({ tracked, suffix }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const downstream = await wrapStreamFnWithDiagnosticModelCallEvents(() => queue, {
+      runId: "forward",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "forward",
+    })(model, { messages: [] });
+    const unobserved = await wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [suffix ? { from: /fix$/u, to: "view" } : { from: /^pre(?!fix)/u, to: "" }],
+    })(model, { messages: [] });
+    for (const [ms, delta] of [
+      [20, "pre"],
+      [40, "fix"],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      source.push(
+        { type: "text_delta", contentIndex: 0, delta },
+        tracked ? { trackTextAppends: true } : undefined,
+      );
+    }
+    const event = await unobserved[Symbol.asyncIterator]().next();
+    if (event.done || event.value.type !== "text_delta") {
+      throw new Error("missing queued rewrite");
+    }
+    const expected = suffix ? "preview" : "prefix";
+    expect(event.value.delta).toBe(expected);
+    if (!tracked || suffix) {
+      expect(event.value).not.toHaveProperty("buffered");
+    }
+    queue.push(event.value);
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: expected }];
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const received = [];
+    for await (const chunk of downstream) {
+      if (chunk.type === "text_delta") {
+        received.push(chunk.delta);
+      }
+    }
+    expect(received).toEqual([expected]);
+    expect((await downstream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual(
+      tracked && suffix
+        ? { first: 20, bound: undefined, generation: 80 }
+        : { first: undefined, bound: 40, generation: undefined },
+    );
+  },
+);
 
 it.each([
   {

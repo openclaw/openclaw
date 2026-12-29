@@ -1,7 +1,6 @@
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import {
   copyAssistantEventTimes,
-  getAssistantEventTimes,
   prepareAssistantTextProjection,
   updateAssistantTextPrefix,
 } from "@openclaw/llm-core/event-stream";
@@ -363,10 +362,8 @@ function transformAssistantEventText(
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    const timing = observeTiming
-      ? prepareAssistantTextProjection(next)
-      : getAssistantEventTimes(next);
-    const length = observeTiming || timing?.liveAppend ? timing?.firstTextLength : undefined;
+    const timing = prepareAssistantTextProjection(next, observeTiming);
+    const length = timing?.firstTextLength;
     let liveRange: number[] | undefined;
     if (timing?.liveAppend && length !== undefined) {
       liveRange = [];
@@ -389,9 +386,6 @@ function transformAssistantEventText(
         : undefined;
     const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
     next.delta = rewritten;
-    if (!prefix && timing?.firstTextLength !== undefined && rewritten !== source) {
-      copyAssistantEventTimes(event, next, true);
-    }
     if (prefix) {
       updateAssistantTextPrefix(
         next,
@@ -647,7 +641,7 @@ export function wrapStreamFnTextTransforms(params: {
         } as Parameters<StreamFn>[1])
       : context;
     const output = params.output;
-    const observeTiming = Boolean(providerRequestObservation.get(options));
+    const observeTiming = providerRequestObservation.get(options)?.observeOutputTiming === true;
     const nextOptions =
       output?.length && observeTiming
         ? providerSnapshotText.withProjection(options ?? {}, (text, partEnds, phase) =>

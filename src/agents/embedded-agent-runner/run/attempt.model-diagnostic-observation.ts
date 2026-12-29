@@ -665,7 +665,9 @@ export function createModelObserver(params: {
         elapsed: live ? Math.max(0, live.first - startedAt) : elapsed,
         order: live?.order ?? timing?.order,
         delivery: state.delivery,
-        buffered: timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true,
+        buffered:
+          timing?.unverifiedText === true ||
+          (timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true),
         snapshotsSeen: live?.snapshotsSeen ?? timing?.snapshotsSeen,
         pendingSnapshotAtMs:
           timing?.provisional &&

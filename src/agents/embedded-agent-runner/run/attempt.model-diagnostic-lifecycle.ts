@@ -402,6 +402,7 @@ export function createModelLifecycle(params: {
     observer.request.snapshot ??= { kind: "buffered", timestamp: Date.now() };
   };
   if (observeCompletion || observer.request.onEndpoint) {
+    observer.request.observeOutputTiming = observeCompletion;
     providerRequestObservation.attach(requestOptions, observer.request);
   }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
