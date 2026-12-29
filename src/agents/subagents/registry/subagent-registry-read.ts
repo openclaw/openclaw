@@ -111,7 +111,10 @@ export async function resolveRootSubagentRequester(
       ...root,
       projection: "list",
     });
-    if (!matchesSubagentChildSessionIdentity(entry, session ?? null)) {
+    if (
+      session?.createdIndependently ||
+      !matchesSubagentChildSessionIdentity(entry, session ?? null)
+    ) {
       return root;
     }
     const spawnedBy = normalizeOptionalString(session?.spawnedBy);

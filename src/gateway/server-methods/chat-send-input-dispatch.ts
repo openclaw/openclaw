@@ -454,6 +454,7 @@ export async function handleChatSendWithStorage(
         admission.sourceRef.adapter.sessionLifecycleState = "started";
       }
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
+      const recoveryEntry = admission.initialSessionEntry ?? entry;
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn
           ? undefined
@@ -464,11 +465,14 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              ...((!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
+              ...((!systemInputProvenance ||
+                systemInputProvenance.kind === "external_user" ||
+                (systemInputProvenance.kind === "inter_session" &&
+                  recoveryEntry?.createdIndependently)) &&
                 captureChatRunRecoveryStart({
                   runId: clientRunId,
                   sessionKey,
-                  entry: admission.initialSessionEntry ?? entry,
+                  entry: recoveryEntry,
                   authority: admission.operatorAuthority,
                   originatingChannel: ctx.OriginatingChannel,
                   memoryImport: request.toolBindings?.knowledge_scribe,

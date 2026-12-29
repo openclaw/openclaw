@@ -205,6 +205,65 @@ it("records a refusal when a saved Gateway requester has no snapshot", () =>
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
 
+it.each(["interrupted", "earlier"] as const)(
+  "resumes a crashed independent session beside an older registry row of its %s run",
+  (rowRun) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const worker = { agentId: "main", sessionKey: "agent:main:dashboard:independent" };
+      const runId = "interrupted-follow-up";
+      const rowRunId = rowRun === "interrupted" ? runId : "earlier-follow-up";
+      const ownSource = { ...recordedRestartSource, permissionCeiling: "read-only" as const };
+      replaceSessionEntrySync(worker, {
+        sessionId: "independent",
+        updatedAt: 110,
+        startedAt: 110,
+        lifecycleRunId: runId,
+        createdVia: "spawn",
+        createdIndependently: true,
+        spawnedBy: "agent:main:dashboard:creator",
+      });
+      if (rowRun === "earlier") {
+        replaceSessionEntrySync(worker, {
+          ...loadExactSessionEntry(worker)!.entry,
+          resumeAfterRestart: { sourceRunId: runId, admittedSource: ownSource },
+        });
+      }
+      subagentRuns.set(
+        rowRunId,
+        createSubagentRunRecord({
+          runId: rowRunId,
+          childSessionKey: worker.sessionKey,
+          childAgentId: "main",
+          childSessionIdentity: { sessionId: "independent" },
+          requesterSessionKey: "agent:main:dashboard:creator",
+          requesterAgentId: "main",
+          requesterOperatorSource: recordedRestartSource,
+        }),
+      );
+      const { resume, resumedSources } = spyOnResumeSources("older-registry-resume");
+      const warn = vi.fn();
+      try {
+        const context = createContext([], () => cfg);
+        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+        expect(resumedSources).toEqual([recordedRestartSource]);
+        expect(
+          readSessionEventTargetPermissionCeiling(resume.mock.calls[0]![1].expectedTarget!),
+        ).toBe(rowRun === "earlier" ? "read-only" : undefined);
+      } finally {
+        resume.mockRestore();
+        subagentRuns.delete(rowRunId);
+      }
+    }),
+);
+
 it("recovers an interrupted run after one transient discovery worker exit", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();

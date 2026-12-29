@@ -753,6 +753,67 @@ it("lets the trusted agent create and message workers as the owner however its t
   expect(refusal).not.toHaveProperty("sessionKey");
 }, 60_000);
 
+it.for(["opening", "followup"] as const)(
+  "saves the sender's access for a crash while an independent session works (%s)",
+  async (kind, { signal }) => {
+    const marker = `PROVENANCE_SOURCE_crash_access_${kind}`;
+    const sender = `agent:main:dashboard:crash-access-${kind}`;
+    const work = `${marker}_WORK`;
+    const created = Promise.withResolvers<string>();
+    const checked = Promise.withResolvers<ReturnType<typeof loadSessionEntry>>();
+    let requested = false;
+    let sent = false;
+    registerProofModelScript(marker, async ({ prompt, tools, result }) => {
+      if (!tools.length) {
+        return { text: "Crash access" };
+      }
+      if (prompt.includes(work)) {
+        checked.resolve(loadSessionEntry({ agentId: "main", sessionKey: await created.promise }));
+        return { text: "Worked" };
+      }
+      if (!requested) {
+        requested = true;
+        const args = kind === "opening" ? { message: work } : { label: marker };
+        return { tool: { name: "sessions_create", args } };
+      }
+      if (typeof result?.sessionKey === "string") {
+        created.resolve(result.sessionKey);
+        if (kind === "followup" && !sent) {
+          sent = true;
+          await updateSessionEntry({ agentId: "main", sessionKey: result.sessionKey }, () => ({
+            permissionMode: "full",
+          }));
+          return proofSend(result.sessionKey, work, "followup");
+        }
+      }
+      return { text: "Sent" };
+    });
+    await gateway.client.request("sessions.create", {
+      key: sender,
+      agentId: "main",
+      permissionMode: "guarded",
+    });
+    await start(sender, `${marker}_START`, signal);
+    const running = await checked.promise;
+    // A new session keeps its creator's limit in its own settings.
+    expect(running).toMatchObject({
+      createdIndependently: true,
+      permissionMode: kind === "opening" ? "guarded" : "full",
+    });
+    expect(running?.resumeAfterRestart).toMatchObject({
+      sourceRunId: running?.lifecycleRunId,
+      admittedSource: {
+        kind: "gateway",
+        // The follow-up reaches a wider session, so its sender's limit is saved with it.
+        ...(kind === "followup" ? { permissionCeiling: "guarded" } : {}),
+      },
+    });
+    await expectProofIdle();
+    const sessionKey = await created.promise;
+    expect(loadSessionEntry({ agentId: "main", sessionKey })).toMatchObject({ status: "done" });
+  },
+);
+
 it("shows independent session reports while keeping supervised coordination private", async ({
   signal,
 }) => {

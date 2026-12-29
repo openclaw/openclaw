@@ -343,6 +343,51 @@ it.each(["nested-hidden", "direct-visible"] as const)(
     }),
 );
 
+it("resumes an independent session itself, not the creator of its earlier follow-up", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const creator = { agentId: "main", sessionKey: "agent:main:dashboard:creator" };
+    const worker = { agentId: "main", sessionKey: "agent:main:dashboard:independent" };
+    replaceSessionEntrySync(creator, { sessionId: "creator", updatedAt: 1, status: "done" });
+    replaceSessionEntrySync(worker, {
+      sessionId: "independent",
+      updatedAt: 1,
+      createdVia: "spawn",
+      createdIndependently: true,
+      spawnedBy: creator.sessionKey,
+      parentSessionKey: creator.sessionKey,
+      spawnDepth: 1,
+    });
+    const earlierRunId = "earlier-follow-up";
+    subagentRuns.set(
+      earlierRunId,
+      createSubagentRunRecord({
+        runId: earlierRunId,
+        childSessionKey: worker.sessionKey,
+        childAgentId: "main",
+        childSessionIdentity: { sessionId: "independent" },
+        requesterSessionKey: creator.sessionKey,
+        requesterAgentId: "main",
+        endedAt: 1,
+      }),
+    );
+    const runId = "running-follow-up";
+    const claim = claimAgentRunContext(
+      runId,
+      { ...worker, sessionId: "independent" },
+      { trackOwner: true, ownsContext: true },
+    );
+    try {
+      await persistRunningSessionsForRestart({ cfg });
+      expect(loadExactSessionEntry(worker)?.entry.resumeAfterRestart).toBeDefined();
+      expect(loadExactSessionEntry(creator)?.entry.resumeAfterRestart).toBeUndefined();
+    } finally {
+      releaseAgentRunContext(runId, claim);
+      subagentRuns.delete(earlierRunId);
+    }
+  }));
+
 it.each(["delegated", "ordinary"] as const)(
   "keeps chat recovery in its physical store when the same key in another store is %s",
   (kind) =>

@@ -758,19 +758,21 @@ export function resolveSessionPendingInputAppend(
     row?.message_json ?? owner.messageJson,
     owner.redeliveredMedia,
   );
-  const requesterSettleRecovery =
+  const sourceTool =
+    input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
+  const requesterRecovery =
     row?.origin_source_json &&
-    row.run_id.startsWith("announce:requester-settle:") &&
     idempotencyKey === `${row.run_id}:user` &&
-    input.provenance?.kind === "inter_session" &&
-    input.provenance.sourceTool === "subagent_settle"
+    (sourceTool === "subagent_settle"
+      ? row.run_id.startsWith("announce:requester-settle:")
+      : sourceTool === "sessions_send")
       ? { runId: row.run_id, originSourceJson: row.origin_source_json }
       : undefined;
   return {
     inputId: transcriptInputId,
     message: input,
     alreadyPromoted: !row,
-    requesterSettleRecovery,
+    requesterRecovery,
     ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),
   };

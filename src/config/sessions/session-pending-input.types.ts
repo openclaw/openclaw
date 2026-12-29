@@ -53,7 +53,7 @@ export type SessionPendingInputAppend = {
   inputId: string;
   message: PersistedUserTurnMessage;
   alreadyPromoted: boolean;
-  requesterSettleRecovery?: {
+  requesterRecovery?: {
     runId: string;
     originSourceJson: string;
   };

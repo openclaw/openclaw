@@ -418,15 +418,26 @@ export async function prepareAgentRunUserTurn(params: {
           );
         },
       });
+      // Independent sessions have no child registry row to keep the sender's access for a crash.
+      const recoveryEntry = settleWakeReplay
+        ? completionTarget?.sessionEntry
+        : params.sessionEntry?.createdIndependently &&
+            params.inputProvenance?.kind === "inter_session" &&
+            params.inputProvenance.sourceTool === "sessions_send" &&
+            !caller?.workerMessageOwner
+          ? params.sessionEntry
+          : undefined;
+      const recoverySource =
+        recoveryEntry && !restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry)
+          ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
+          : undefined;
       if (
         !(await recorder.stageApproved!({
           runId: params.runId,
           recoverySource:
-            settleWakeReplay &&
-            completionTarget?.sessionEntry &&
-            !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
-              ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
-              : undefined,
+            recoverySource && caller?.senderPermissionMode
+              ? { ...recoverySource, permissionCeiling: caller.senderPermissionMode }
+              : recoverySource,
           retryCancelled: trackRequesterCompletion,
           storageTarget: params.freshChildStorePath
             ? {
