@@ -124,106 +124,105 @@ async function runLocalCapability(argv: string[], agent = "ops"): Promise<void> 
   await capability.parseAsync(args, { from: "user" });
 }
 
-it.each(["model", "image", "header", "separate", "key", "image-key"])(
-  "uses %s auth",
-  async (scope) =>
-    withOpenClawTestState({ env: { [envKey]: apiKey, UNSET_VISION: undefined } }, async (state) => {
-      const named = scope.endsWith("key");
-      const imageDefault = scope === "image" || scope === "image-key";
-      vi.mocked(media.describeImageFile).mockRestore();
-      const requests: Parameters<typeof imageRuntime.describeImageWithModel>[0][] = [];
-      vi.spyOn(imageRuntime, "describeImageWithModel").mockImplementation(async (request) => {
-        requests.push({
-          ...request,
-          requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
-        });
-        return { text: "image received", model: "vision" };
+const imageAuthScopes = ["model", "image", "header", "separate", "key", "image-key"];
+it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
+  withOpenClawTestState({ env: { [envKey]: apiKey, UNSET_VISION: undefined } }, async (state) => {
+    const named = scope.endsWith("key");
+    const imageDefault = scope === "image" || scope === "image-key";
+    vi.mocked(media.describeImageFile).mockRestore();
+    const requests: Parameters<typeof imageRuntime.describeImageWithModel>[0][] = [];
+    vi.spyOn(imageRuntime, "describeImageWithModel").mockImplementation(async (request) => {
+      requests.push({
+        ...request,
+        requestEndpoint: (await request.resolveRequestEndpoint?.()) ?? request.requestEndpoint,
       });
-      const model = (id: string, secretId: string) => ({
-        provider: "ollama",
-        model: id,
-        capabilities: ["image" as const],
-        baseUrl: "http://127.0.0.1:11434",
-        request: {
-          headers: {
-            "X-Vision": { source: "env" as const, provider: "default", id: secretId },
-            ...(named ? { Authorization: "Bearer vision-front-proxy" } : {}),
-          },
-          auth: named
-            ? {
-                mode: "header" as const,
-                headerName: "X-API-Key",
-                value: { source: "env" as const, provider: "default", id: secretId },
-              }
-            : {
-                mode: "authorization-bearer" as const,
-                token: { source: "env" as const, provider: "default", id: secretId },
-              },
+      return { text: "image received", model: "vision" };
+    });
+    const model = (id: string, secretId: string) => ({
+      provider: "ollama",
+      model: id,
+      capabilities: ["image" as const],
+      baseUrl: "http://127.0.0.1:11434",
+      request: {
+        headers: {
+          "X-Vision": { source: "env" as const, provider: "default", id: secretId },
+          ...(named ? { Authorization: "Bearer vision-front-proxy" } : {}),
         },
-      });
-      const vision = model("vision", envKey);
-      const { baseUrl, request, ...entry } = vision;
-      const selected = imageDefault
-        ? entry
-        : scope === "header"
+        auth: named
           ? {
-              ...vision,
-              request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
+              mode: "header" as const,
+              headerName: "X-API-Key",
+              value: { source: "env" as const, provider: "default", id: secretId },
             }
-          : vision;
-      const cfg: OpenClawConfig = {
-        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-        tools: {
-          media: {
-            models: [selected, model("unused", "UNSET_IMAGE_TEST_HEADER")],
-            image: {
-              baseUrl: scope === "separate" ? "http://127.0.0.1:11435" : baseUrl,
-              request: imageDefault
-                ? request
-                : {
-                    headers: {
-                      [named ? "x-api-key" : "Authorization"]: {
-                        source: "env",
-                        provider: "default",
-                        id: "UNSET_VISION",
-                      },
-                      "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
+          : {
+              mode: "authorization-bearer" as const,
+              token: { source: "env" as const, provider: "default", id: secretId },
+            },
+      },
+    });
+    const vision = model("vision", envKey);
+    const { baseUrl, request, ...entry } = vision;
+    const selected = imageDefault
+      ? entry
+      : scope === "header"
+        ? {
+            ...vision,
+            request: { headers: { ...request.headers, Authorization: `Bearer ${apiKey}` } },
+          }
+        : vision;
+    const cfg: OpenClawConfig = {
+      agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+      tools: {
+        media: {
+          models: [selected, model("unused", "UNSET_IMAGE_TEST_HEADER")],
+          image: {
+            baseUrl: scope === "separate" ? "http://127.0.0.1:11435" : baseUrl,
+            request: imageDefault
+              ? request
+              : {
+                  headers: {
+                    [named ? "x-api-key" : "Authorization"]: {
+                      source: "env",
+                      provider: "default",
+                      id: "UNSET_VISION",
                     },
-                    auth: {
-                      mode: "authorization-bearer",
-                      token: {
-                        source: "env",
-                        provider: "default",
-                        id: "UNSET_VISION",
-                      },
+                    "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
+                  },
+                  auth: {
+                    mode: "authorization-bearer",
+                    token: {
+                      source: "env",
+                      provider: "default",
+                      id: "UNSET_VISION",
                     },
                   },
-            },
+                },
           },
         },
-      };
-      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
-      const file = path.join(state.workspaceDir, "input.png");
-      await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-      for (const requested of [undefined, "vision", "vision:latest"]) {
-        const override = requested ? ["--model", `ollama/${requested}`] : [];
-        await runLocalCapability(["image", "describe", "--file", file, ...override]);
-        expect(requests.at(-1)).toEqual(
-          expect.objectContaining({
-            model: requested ?? "vision",
-            requestEndpoint: {
-              baseUrl: "http://127.0.0.1:11434",
-              headers: {
-                ...(named
-                  ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }
-                  : { Authorization: `Bearer ${apiKey}` }),
-                "X-Vision": apiKey,
-              },
+      },
+    };
+    setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+    const file = path.join(state.workspaceDir, "input.png");
+    await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
+    for (const requested of [undefined, "vision", "vision:latest"]) {
+      const override = requested ? ["--model", `ollama/${requested}`] : [];
+      await runLocalCapability(["image", "describe", "--file", file, ...override]);
+      expect(requests.at(-1)).toEqual(
+        expect.objectContaining({
+          model: requested ?? "vision",
+          requestEndpoint: {
+            baseUrl: "http://127.0.0.1:11434",
+            headers: {
+              ...(named
+                ? { "X-API-Key": apiKey, Authorization: "Bearer vision-front-proxy" }
+                : { Authorization: `Bearer ${apiKey}` }),
+              "X-Vision": apiKey,
             },
-          }),
-        );
-      }
-    }),
+          },
+        }),
+      );
+    }
+  }),
 );
 
 it.each(["openai", "image-proxy"])(
@@ -282,9 +281,7 @@ it.each(["openai", "image-proxy"])(
               capabilities: ["image"],
               ...(providerId === "openai"
                 ? {
-                    describeImage: (
-                      request: Parameters<typeof imageRuntime.describeImageWithModel>[0],
-                    ) => imageRuntime.describeImageWithModel(request),
+                    describeImage: imageRuntime.describeImageWithModel,
                   }
                 : {}),
             },

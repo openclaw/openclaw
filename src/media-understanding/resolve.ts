@@ -13,7 +13,7 @@ import { normalizeMediaExecutionProviderId } from "../../packages/media-understa
 import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
-  resolveProviderRequestAuthHeaders,
+  resolveProviderRequestConfig,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
@@ -162,7 +162,12 @@ export async function resolveImageRequestEndpoint(
     image?.headers,
     imageRequest?.headers,
     modelHeaders,
-    resolveProviderRequestAuthHeaders(auth),
+    auth
+      ? resolveProviderRequestConfig({
+          provider: entry?.provider ?? "",
+          request: { auth },
+        }).headers
+      : undefined,
   );
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(selected ?? {})) {

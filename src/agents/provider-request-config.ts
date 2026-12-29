@@ -530,10 +530,6 @@ function applyResolvedAuthHeader(
   return next;
 }
 
-export function resolveProviderRequestAuthHeaders(auth: ProviderRequestAuthOverride | undefined) {
-  return applyResolvedAuthHeader(undefined, resolveAuthOverride({ request: { auth } }));
-}
-
 function toTlsConnectOptions(
   tls: ResolvedProviderRequestTlsConfig,
 ): Record<string, unknown> | undefined {
