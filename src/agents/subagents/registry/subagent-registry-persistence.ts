@@ -147,6 +147,8 @@ export class SubagentRegistryMutationRejectedError extends Error {
 }
 
 export class SubagentRegistryWriteError extends Error {
+  readback?: Promise<void>;
+
   constructor(
     readonly outcome: SubagentRegistryWriteFailure["outcome"],
     cause: unknown,
@@ -717,6 +719,11 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
         : error;
     if (isSubagentRegistryReadbackPending(failure)) {
       pending.uncertain = failure;
+      if (!failure.readback) {
+        const readback = createDeferredCore<void>();
+        failure.readback = readback.promise;
+        pending.finishReadback = readback.resolve;
+      }
       try {
         options.onUncertain?.();
       } finally {
@@ -951,6 +958,7 @@ function installRestoredSubagentRegistryRows(
       );
       for (const write of pending) {
         pendingWrites.delete(write);
+        write.finishReadback?.();
       }
       notify();
     },

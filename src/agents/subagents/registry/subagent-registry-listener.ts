@@ -39,6 +39,7 @@ import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lif
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
+  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
   hasRestartResumeCustody,
@@ -251,7 +252,30 @@ export function createSubagentRegistryListener(config: {
             }
           }
         } else {
-          observed = await observe();
+          try {
+            observed = await observe();
+          } catch (error) {
+            if (!(error instanceof SubagentRegistryWriteError && error.readback)) {
+              throw error;
+            }
+            void error.readback
+              .then(() => {
+                assertCurrent();
+                const current = runs.get(runId);
+                if (
+                  current?.execution.status === "running" &&
+                  !current.killIntent &&
+                  !current.killReconciliation
+                ) {
+                  return handleLifecycleEvent(evt, original);
+                }
+                return undefined;
+              })
+              .catch((err: unknown) => {
+                subagentRegistryLog.warn("lifecycle event recovery failed", { err, runId });
+              });
+            return;
+          }
         }
         if (!observed) {
           return;

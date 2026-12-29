@@ -28,7 +28,7 @@ type SubagentRecoveryCurrent = {
   prepare(): Promise<boolean>;
   isHostCurrent(): boolean;
   onPublished?(entry: SubagentRunRecord): void;
-  retryUncommitted?(stillRunning: () => boolean): void;
+  onReadback?(ready: Promise<void>, canResume: (current: SubagentRunRecord) => boolean): void;
 };
 
 export type SubagentCompletionRequest = {

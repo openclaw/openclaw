@@ -1469,31 +1469,35 @@ describe("killSubagentRunAdmin", () => {
       }),
     );
     const terminalReply = { disposition: "visible", text: "Research complete." } as const;
-    await expect(
-      subagentRegistry.completeSubagentRunWithRecovery(
-        {
-          runId: run.runId,
-          outcome: { status: "ok" },
-          reason: SUBAGENT_ENDED_REASON_COMPLETE,
-          terminalReply,
-          triggerCleanup: false,
-          suppressSessionEffects: true,
-        },
-        "subagent-wait",
-      ),
-    ).rejects.toMatchObject({ cause: failure, outcome: "unknown" });
-    await expect(fixture.settle()).rejects.toSatisfy(
-      (error: AggregateError) =>
-        error.errors.length > 0 && error.errors.every((item) => item.cause === failure),
-    );
-    await vi.waitFor(
-      () =>
-        expect(subagentRuns.get(run.runId)).toMatchObject({
-          execution: { status: "terminal", outcome: { status: "ok" } },
-          completion: { terminalReply },
-        }),
-      { timeout: 5_000 },
-    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await expect(
+        subagentRegistry.completeSubagentRunWithRecovery(
+          {
+            runId: run.runId,
+            outcome: { status: "ok" },
+            reason: SUBAGENT_ENDED_REASON_COMPLETE,
+            terminalReply,
+            triggerCleanup: false,
+            suppressSessionEffects: true,
+          },
+          "subagent-wait",
+        ),
+      ).rejects.toMatchObject({ cause: failure, outcome: "unknown" });
+      await expect(fixture.settle()).rejects.toSatisfy(
+        (error: AggregateError) =>
+          error.errors.length > 0 && error.errors.every((item) => item.cause === failure),
+      );
+      await registryPersistence.restoreUncertainSubagentWrites(subagentRuns);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await fixture.settle();
+      expect(subagentRuns.get(run.runId)).toMatchObject({
+        execution: { status: "terminal", outcome: { status: "ok" } },
+        completion: { terminalReply },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["unknown", "unpublished"] as const)(

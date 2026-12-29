@@ -331,7 +331,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
     }
     const generation = entry.generation;
     const stateContext = captureOpenClawStateWorkerContext();
-    let readbackGuard: (() => boolean) | undefined;
+    let readbackGuard: ((current: SubagentRunRecord) => boolean) | undefined;
     let settledYielded: SubagentRunRecord | undefined;
     const isHostCurrent = () => {
       try {
@@ -343,7 +343,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
       return (
         current !== undefined &&
         entry.generation === generation &&
-        readbackGuard?.() !== false &&
+        readbackGuard?.(current) !== false &&
         params.recoveryCurrent?.isHostCurrent() !== false &&
         (!settledYielded ||
           (current.execution.status === "terminal" &&
@@ -364,9 +364,35 @@ export function createSubagentRegistryCompletionRuntime(config: {
       recoveryCurrent: {
         prepare: isCurrent,
         isHostCurrent,
-        retryUncommitted: (stillRunning) => {
-          readbackGuard = stillRunning;
-          scheduleSubagentCompletionRetry(ownedParams, source, entry, runCompletion);
+        onReadback: (ready, canResume) => {
+          void ready
+            .then(() => {
+              readbackGuard = undefined;
+              const current = currentEntry(ownedParams);
+              if (!current || !isHostCurrent() || !canResume(current)) {
+                return;
+              }
+              if (current.execution.status === "running") {
+                readbackGuard = (row) => row.execution.status === "running" && canResume(row);
+                scheduleSubagentCompletionRetry(ownedParams, source, current, runCompletion);
+              } else if (
+                current.execution.status === "terminal" &&
+                ownedParams.triggerCleanup &&
+                !isSubagentPausedByYield(current) &&
+                !current.cleanupHandled &&
+                current.delivery?.status === "pending"
+              ) {
+                resumed.delete(getSubagentRunRuntimeKey(current));
+                resumeRun(current.runId);
+              }
+            })
+            .catch((error: unknown) => {
+              subagentRegistryLog.warn("subagent completion readback failed", {
+                source,
+                runId: params.runId,
+                error,
+              });
+            });
         },
         onPublished: (published: SubagentRunRecord) => {
           readbackGuard = undefined;

@@ -23,6 +23,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
+  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import { completeTerminalEffects } from "./subagent-registry-terminal-effects.js";
@@ -178,24 +179,6 @@ export async function completeSubagentRunAttempt(
           {
             runs: params.runs,
             context: stateContext,
-            onReconciled: (rows) => {
-              const restored = rows.get(selected.runId);
-              if (
-                restored?.execution.status !== "running" ||
-                !isSameSubagentRunOwner(restored, selected)
-              ) {
-                return;
-              }
-              completeParams.recoveryCurrent?.retryUncommitted?.(() => {
-                const current = getCurrentSubagentRunOwner(params.runs, selected);
-                return (
-                  isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
-                  current?.execution.status === "running" &&
-                  !current.killIntent &&
-                  !context.newerGenerationOwnsSession(current)
-                );
-              });
-            },
             onPublished: (postimages, planned) => {
               if (planned) {
                 const published = postimages.get(planned.entry.runId) ?? planned.entry;
@@ -221,7 +204,23 @@ export async function completeSubagentRunAttempt(
             },
           },
         );
-      settled = collectorSession ? await collectorSession.withPublication(commit) : await commit();
+      try {
+        settled = collectorSession
+          ? await collectorSession.withPublication(commit)
+          : await commit();
+      } catch (error) {
+        if (error instanceof SubagentRegistryWriteError && error.readback) {
+          completeParams.recoveryCurrent?.onReadback?.(
+            error.readback,
+            (current) =>
+              isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+              !current.killIntent &&
+              !current.killReconciliation &&
+              !context.newerGenerationOwnsSession(current),
+          );
+        }
+        throw error;
+      }
       if (settled) {
         context.bindTerminalSessionEffects(settled.entry, completeParams.sessionEffects);
         if (settled.replacedProvisionalKill) {
