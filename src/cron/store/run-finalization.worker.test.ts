@@ -137,9 +137,13 @@ it("commits execution, delivery, and history once despite an owner edit and a du
   });
 });
 
-it.each([true, false])(
-  "resolves the failure alert without a channel plugin lookup when the Gateway decided it (decided: %s)",
-  async (decided) => {
+it.each([
+  { gateway: "bundled plugin", origin: "bundled", workerLooksUp: false },
+  { gateway: "installed plugin", origin: "global", workerLooksUp: true },
+  { gateway: "no decision", origin: undefined, workerLooksUp: true },
+] as const)(
+  "resolves the failure alert in the worker after the Gateway prepared it with $gateway",
+  async ({ origin, workerLooksUp }) => {
     await withOpenClawTestState({ label: "cron-gateway-alert-match" }, async (fixture) => {
       const startedAt = Date.now();
       const storePath = fixture.statePath("cron", "jobs.json");
@@ -158,6 +162,7 @@ it.each([true, false])(
           {
             pluginId: "whatsapp",
             source: "test",
+            ...(origin ? { origin } : {}),
             plugin: createOutboundTestPlugin({
               id: "whatsapp",
               outbound: createDirectOutboundTestAdapter({ channel: "whatsapp" }),
@@ -166,7 +171,7 @@ it.each([true, false])(
           },
         ]),
       );
-      const failureAlertTargetMatches = decided
+      const failureAlertTargetMatches = origin
         ? decideFailureAlertTargets({ defaultAgentId: "main" }, [job])
         : undefined;
       resetPluginRuntimeStateForTest();
@@ -206,10 +211,10 @@ it.each([true, false])(
         expect(outcome.notifications).toMatchObject([
           { kind: "failure-alert", route: { channel: "whatsapp", to: "owner" } },
         ]);
-        if (decided) {
-          expect(lookup).not.toHaveBeenCalled();
-        } else {
+        if (workerLooksUp) {
           expect(lookup).toHaveBeenCalledWith("whatsapp");
+        } else {
+          expect(lookup).not.toHaveBeenCalled();
         }
       } finally {
         lookup.mockRestore();

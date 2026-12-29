@@ -14,7 +14,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
-import { getLoadedChannelPlugin } from "../../channels/plugins/registry.js";
+import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
@@ -127,7 +127,10 @@ function matchFailureAlertTarget(
   if (decided && Object.hasOwn(decided, key)) {
     return decided[key] ?? undefined;
   }
-  if (loadedChannelsOnly && !getLoadedChannelPlugin(channel)) {
+  if (
+    loadedChannelsOnly &&
+    resolveChannelPluginRegistration(channel, { loadedOnly: true })?.origin !== "bundled"
+  ) {
     return undefined;
   }
   const match = decideFailureAlertTarget(channel, primary, to, threadId);

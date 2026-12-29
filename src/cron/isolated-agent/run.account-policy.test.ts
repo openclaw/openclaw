@@ -135,7 +135,7 @@ it.each<AccountCase>([
     if (options.privateTopic) {
       const plugin = expectDefined(getBundledChannelPlugin("whatsapp"), "WhatsApp channel plugin");
       setActivePluginRegistry(
-        createTestRegistry([{ pluginId: plugin.id, plugin, source: "bundled" }]),
+        createTestRegistry([{ pluginId: plugin.id, plugin, origin: "bundled", source: "bundled" }]),
       );
     }
     resolveCronSessionMock.mockReturnValue(makeCronSession({ storePath: sessionStorePath }));
