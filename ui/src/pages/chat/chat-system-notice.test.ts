@@ -328,6 +328,22 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
     { kind: "notice", failure: true, text: "“Daily digest” couldn’t finish all its checks" },
   ]);
   expect(JSON.stringify(items)).not.toContain("replies_internal");
+  for (const [detail, guidance] of [
+    ["Cause: automation script failed internally", "Open Automations to review the run."],
+    ["Check automation history for details.", "Check automation history for details."],
+  ]) {
+    expect(
+      render(
+        [
+          {
+            ...alert,
+            content: `Automation "Inventory check" failed\n${detail}\nThe failure alert couldn't be sent.`,
+          },
+        ],
+        [],
+      ),
+    ).toMatchObject([{ description: `${guidance} The failure alert couldn't be sent.` }]);
+  }
 });
 
 it("recognizes saved restart and automation notices in delivery mirrors", () => {

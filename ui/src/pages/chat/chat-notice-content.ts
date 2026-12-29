@@ -79,10 +79,15 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
             : "chat.systemNotice.automationFailed",
         );
   const guidance = new Set<string>();
+  let deliveryFailure: string | undefined;
   if (signIn) {
     guidance.add(t("chat.systemNotice.modelSignIn"));
   }
   for (const line of details) {
+    if (line === "The failure alert couldn't be sent.") {
+      deliveryFailure = line;
+      continue;
+    }
     if (/^(?:Cause|Last error|Skip reason|Run started):/u.test(line)) {
       continue;
     }
@@ -100,7 +105,8 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
       guidance.add(line);
     }
   }
-  return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));
+  const description = [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation");
+  return failure(title, deliveryFailure ? `${description} ${deliveryFailure}` : description);
 }
 
 function skippedFileNames(text: string) {
