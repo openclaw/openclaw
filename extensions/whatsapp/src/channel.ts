@@ -11,6 +11,7 @@ import {
   createChatChannelPlugin,
   type ChannelPlugin,
 } from "openclaw/plugin-sdk/channel-core";
+import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
@@ -436,9 +437,10 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&
             !normalizeOptionalAccountId(accountId)
           ) {
-            throw new Error(
-              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Use an account ID from channels.whatsapp.accounts.`,
+            runtime.error(
+              `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`${formatCliCommand("openclaw channels status --channel whatsapp --json")}\` to list account IDs.`,
             );
+            return { cleared: false };
           }
           const cleared = await (
             await loadWhatsAppChannelRuntime()

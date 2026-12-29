@@ -109,6 +109,7 @@ describe("whatsapp plugin logout", () => {
   beforeEach(async () => {
     oauthDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "openclaw-test-wa-plugin-logout-"));
     vi.stubEnv("OPENCLAW_OAUTH_DIR", oauthDir);
+    vi.clearAllMocks();
     for (const dir of ["default", "work", "gongzuo"]) {
       await fsPromises.mkdir(path.join(oauthDir, "whatsapp", dir), { recursive: true });
       await fsPromises.writeFile(path.join(oauthDir, "whatsapp", dir, "creds.json"), "{}");
@@ -138,7 +139,7 @@ describe("whatsapp plugin logout", () => {
       accountId,
       account,
       runtime,
-    }).catch((error: unknown) => (error as Error).message);
+    });
     const remaining = ["default", "work", "gongzuo"].filter((dir) =>
       fs.existsSync(path.join(oauthDir, "whatsapp", dir, "creds.json")),
     );
@@ -154,9 +155,12 @@ describe("whatsapp plugin logout", () => {
     "keeps the default account's credentials for unlisted account %j (default listed: %s)",
     async (accountId, listDefault) => {
       expect(await logout(accountId, listDefault)).toEqual({
-        result: `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Use an account ID from channels.whatsapp.accounts.`,
+        result: { cleared: false },
         remaining: ["default", "work", "gongzuo"],
       });
+      expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+        `No WhatsApp account ${JSON.stringify(accountId)} is configured, so no saved auth was cleared. Run \`openclaw channels status --channel whatsapp --json\` to list account IDs.`,
+      );
     },
   );
 
