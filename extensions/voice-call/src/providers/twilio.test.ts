@@ -856,6 +856,10 @@ describe("TwilioProvider", () => {
     const { provider, apiRequest } = configureTelephonyTwiMlFallback({
       providerCallId: "CA-dtmf",
     });
+    getTwilioPrivateCallState(provider).callWebhookUrls.set(
+      "CA-dtmf",
+      "https://example.ngrok.app/voice/twilio?callId=call-dtmf",
+    );
 
     await expect(
       provider.sendDtmf({
@@ -879,18 +883,32 @@ describe("TwilioProvider", () => {
     expect(params.Twiml).toContain('<Play digits="ww123#"');
     expect(params.Twiml).toContain("<Redirect");
     const redirectUrls = [params, secondParams].map((callParams) => {
-      const match = String(callParams.Twiml).match(
-        /<Redirect method="POST">([^<]+)<\/Redirect>/,
-      );
-      return new URL(expectDefined(match?.[1], "DTMF redirect URL"));
+      const match = String(callParams.Twiml).match(/<Redirect method="POST">([^<]+)<\/Redirect>/);
+      return new URL(expectDefined(match?.[1], "DTMF redirect URL").replaceAll("&amp;", "&"));
     });
     expect(redirectUrls[0]?.origin).toBe("https://example.ngrok.app");
     expect(redirectUrls[0]?.pathname).toBe("/voice/twilio");
+    expect(redirectUrls[0]?.searchParams.get("callId")).toBe("call-dtmf");
+    expect(redirectUrls[1]?.searchParams.get("callId")).toBe("call-dtmf");
     expect(redirectUrls[0]?.searchParams.get("dtmfToken")).toBeTruthy();
     expect(redirectUrls[1]?.searchParams.get("dtmfToken")).toBeTruthy();
     expect(redirectUrls[1]?.searchParams.get("dtmfToken")).not.toBe(
       redirectUrls[0]?.searchParams.get("dtmfToken"),
     );
+  });
+
+  it("does not re-emit call.answered for a DTMF redirect continuation", () => {
+    const provider = createProvider();
+    const rawBody =
+      "CallSid=CA-dtmf&CallStatus=in-progress&Direction=outbound-api&From=%2B14155550100&To=%2B14155550123";
+
+    const answered = provider.parseWebhookEvent(createContext(rawBody, { callId: "call-dtmf" }));
+    expect(answered.events.map((event) => event.type)).toEqual(["call.answered"]);
+
+    const continuation = provider.parseWebhookEvent(
+      createContext(rawBody, { callId: "call-dtmf", dtmfToken: "token-1" }),
+    );
+    expect(continuation.events).toEqual([]);
   });
 
   it("ignores stale stream unregister requests that do not match current stream SID", () => {

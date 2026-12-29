@@ -249,7 +249,10 @@ export class TwilioProvider implements VoiceCallProvider {
         turnToken: turnTokenFromQuery,
         amdCallback: normalizeOptionalString(ctx.query?.type) === "amd",
       });
-      if (ctx.query?.flow === "listen" && event?.type === "call.answered") {
+      if (
+        (ctx.query?.flow === "listen" || ctx.query?.dtmfToken) &&
+        event?.type === "call.answered"
+      ) {
         event = null;
       }
 
