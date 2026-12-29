@@ -39,6 +39,7 @@ import time
 
 ENV_CREDENTIAL = "OPENCLAW_SMOKE_REMOTE_CREDENTIAL"
 FIXTURE_PATH = "/fixture/"
+STARTUP_TIMEOUT = 15
 CHECK_LABELS = {
     "bootstrap_received": "Native dashboard bridge installed",
     "credential_matches": "Native connection used the current credential",
@@ -166,15 +167,20 @@ def config_checks(config_path, original, credential, values):
 def verify_reconnect(launch, payload, connected):
     checks = {
         "bootstrap_received": payload.get("nativeConnectAuth") is True,
-        "credential_matches": connected,
         "gateway_matches": payload.get("gatewayMatches") is True,
         "url_has_no_credentials": payload.get("cleanUrl") is True,
     }
     saved = launch.config_checks()
-    if saved is None:
+    if connected is not None:
+        checks["credential_matches"] = connected
+    if connected is None:
+        code = "NATIVE_STARTUP_TIMEOUT"
+    elif saved is None:
         code = "SAVED_CONFIG_UNREADABLE"
-    elif not all(checks.values()):
+    elif not connected:
         code = "NATIVE_AUTH_MISMATCH"
+    elif not all(checks.values()):
+        code = "DASHBOARD_MISMATCH"
     elif not saved["reference_retained"]:
         code = "SECRET_REF_REPLACED"
     elif not saved["resolved_bytes_absent"]:
@@ -247,7 +253,7 @@ class ReconnectLaunch:
         self.credential = credential
         self.values = values[:]
         self.connected = threading.Event()
-        self.matched = False
+        self.matched = None
         self.lock = threading.Lock()
         self.page_number = 0
         self.page = PAGE.replace("__FIXTURE_LABEL__", label).replace(
@@ -272,7 +278,10 @@ class ReconnectLaunch:
                 return self.result
         first = self.first_failure
         if first:
-            label = f"FAIL: {first['code']} on page {first['page']}. Current check {outcome['code']}"
+            origin = f"page {first['page']}" if "page" in first else "native sign-in"
+            label = f"FAIL: {first['code']} at {origin}"
+            if outcome["code"] != first["code"]:
+                label += f". Current check {outcome['code']}"
             outcome.update(
                 first_failure=first, page_code=outcome["code"], code=first["code"], passed=False,
             )
@@ -293,6 +302,11 @@ class ReconnectLaunch:
         with self.lock:
             if not self.connected.is_set():
                 self.matched = matched
+                if not matched and not self.first_failure:
+                    self.first_failure = {
+                        "phase": self.phase, "passed": False, "code": "NATIVE_AUTH_MISMATCH",
+                        "checks": {"credential_matches": False},
+                    }
                 self.connected.set()
 
 
@@ -330,11 +344,11 @@ def fixture_handler():
             if launch is None or payload.get("phase") != launch.phase:
                 self.reply(400)
                 return
-            connected = launch.connected.wait(15) and launch.matched
+            launch.connected.wait(STARTUP_TIMEOUT)
             result = None
             with launch.lock:
                 if launch is self.server.launch and payload.get("page") == launch.page_number:
-                    result = launch.verify_page(payload, connected)
+                    result = launch.verify_page(payload, launch.matched)
             if result is None:
                 self.reply(410)
                 return
@@ -370,6 +384,8 @@ def wait_heading(app, launch, Atspi, GLib, deadline):
                         states = node.get_state_set()
                         if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
                             if name == f"FAIL: fixture verification unavailable (page {page})":
+                                remaining = max(0, deadline - time.monotonic())
+                                launch.connected.wait(min(STARTUP_TIMEOUT, remaining))
                                 raise SmokeFailure("Dashboard verification request failed")
                             if (
                                 result and result["page"] == page
@@ -513,7 +529,7 @@ def drive(binary, source, credential, label, artifacts):
                 raise SmokeFailure("Cannot read saved config after native shutdown")
             captured["config_after_shutdown"] = final
             if not all(final.values()):
-                raise SmokeFailure("Saved config changed during native shutdown")
+                raise SmokeFailure("Saved config failed verification after native shutdown")
             if not latest["passed"]:
                 raise SmokeFailure(latest["code"])
         report["passed"] = True
