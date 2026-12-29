@@ -269,12 +269,14 @@ class ReconnectLaunch:
             "__GATEWAY_URL__", json.dumps(original["gateway"]["remote"]["url"])
         ).replace("__PHASE__", json.dumps(phase)).encode()
         self.result = None
+        self.result_client = None
         self.first_failure = None
 
     def next_page(self):
         with self.lock:
             self.page_number += 1
             self.result = None
+            self.result_client = None
             self.lock.notify_all()
             return self.page.replace(b"__PAGE__", str(self.page_number).encode())
 
@@ -282,7 +284,7 @@ class ReconnectLaunch:
         outcome = verify_reconnect(self, payload, connected)
         if self.result:
             page_code = self.result.get("page_code", self.result["code"])
-            if page_code != "PASS" or outcome["passed"]:
+            if page_code != "PASS" or (outcome["passed"] and self.result_client is self.ready_client):
                 return self.result
         first = self.first_failure
         if first:
@@ -295,6 +297,7 @@ class ReconnectLaunch:
             )
         else:
             label = f"PASS: {self.phase} reconnect" if outcome["passed"] else f"FAIL: {outcome['code']}"
+        self.result_client = self.ready_client
         self.result = {
             **outcome, "page": self.page_number,
             "heading": f"{label} (page {self.page_number})",
@@ -413,7 +416,7 @@ def wait_heading(app, launch, Atspi, GLib, deadline):
                             if result and name == result["heading"]:
                                 with launch.lock:
                                     if result is launch.result and (
-                                        not result["passed"] or launch.matched is not None
+                                        not result["passed"] or launch.result_client is launch.ready_client
                                     ):
                                         return result
                     pending.extend(
