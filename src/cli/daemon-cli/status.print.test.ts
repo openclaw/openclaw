@@ -408,6 +408,17 @@ describe("printDaemonStatus", () => {
     });
     expect(output(runtime.error)).not.toContain("Start it with");
   });
+  it("keeps the inspected LAN bind without hiding a verified loopback service start", () => {
+    printDaemonStatus({
+      gateway: { ...gateway, bindMode: "lan", bindHost: "0.0.0.0" },
+      service: { targetRole: "target", runtime: { status: "stopped" } },
+      port: emptyPort("free"),
+      rpc: refusedRpc,
+    });
+    expect(output()).toContain("bind=lan");
+    expect(output(runtime.error)).toContain("Start it with `openclaw gateway start`.");
+  });
+
   it("reports the service refusal instead of a blocked start command", () => {
     printDaemonStatus({
       gateway,
@@ -475,12 +486,12 @@ describe("printDaemonStatus", () => {
     expect(output(runtime.error)).not.toContain("Start it with");
   });
 
-  it("shows recovery instead of a service command blocked by a newer config", () => {
+  it("renders the service version refusal even with a caller downgrade override", () => {
     withEnv({ OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1" }, () => {
       printDaemonStatus({
         gateway,
         service: { targetRole: "target", runtime: { status: "stopped" } },
-        rpc: { ...refusedRpc, startupVersion: "2099.1.1" },
+        rpc: { ...refusedRpc, startupRecovery: "Run the newer openclaw binary on PATH." },
       });
       expect(output(runtime.error)).toContain("Run the newer openclaw binary");
       expect(output(runtime.error)).not.toContain("Start it with");

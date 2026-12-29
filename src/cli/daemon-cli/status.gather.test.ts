@@ -451,6 +451,8 @@ describe("gatherDaemonStatus", () => {
     envSnapshot = captureEnv([
       "GATEWAY_MODE",
       "TEST_TELEGRAM_POLICY",
+      "TEST_TOUCHED_VERSION",
+      "OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS",
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_CONFIG_PATH",
       "OPENCLAW_GATEWAY_PORT",
@@ -717,6 +719,33 @@ describe("gatherDaemonStatus", () => {
       recovery: expect.stringContaining("channels.telegram.dmPolicy"),
     });
   });
+
+  it.each([
+    { deep: false, callerVersion: "2099.1.1", serviceVersion: "2025.1.1" },
+    { deep: true, callerVersion: "2099.1.1", serviceVersion: "2025.1.1" },
+    { deep: false, callerVersion: "2025.1.1", serviceVersion: "2099.1.1" },
+  ])(
+    "checks caller $callerVersion and service $serviceVersion independently (deep=$deep)",
+    async ({ deep, callerVersion, serviceVersion }) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      setTestEnvValue("TEST_TOUCHED_VERSION", callerVersion);
+      deleteTestEnvValue("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS");
+      daemonLoadedConfig = {
+        gateway: { mode: "local", bind: "loopback" },
+        meta: { lastTouchedVersion: "${TEST_TOUCHED_VERSION}" },
+      };
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      serviceReadCommand.mockResolvedValueOnce({
+        programArguments: ["gateway", "--port", "18789"],
+        environment: { ...daemonEnvironment, TEST_TOUCHED_VERSION: serviceVersion },
+      });
+      await gatherStatus({ probe: true, deep });
+      expect(await probeInput().checkLocalStartup?.()).toEqual({
+        recovery: expect.stringContaining("2099.1.1"),
+      });
+    },
+  );
 
   it("withholds startup for a different service state directory sharing the config", async () => {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);

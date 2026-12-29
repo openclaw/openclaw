@@ -10,6 +10,7 @@ import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.j
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { assertGatewayAuthNotKnownWeak } from "../gateway/known-weak-gateway-secrets.js";
 import { defaultGatewayBindMode } from "../gateway/net.js";
+import type { GatewayProbeAuth } from "../gateway/probe.js";
 import {
   formatExternalSupervisorActionRequired,
   isGatewayExternallySupervised,
@@ -18,9 +19,12 @@ import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { isBuiltInDefaultSecretProviderRef } from "../secrets/ref-contract.js";
 import { isUnsafeGatewayTailscaleNoAuth } from "../shared/gateway-tailscale-auth-policy.js";
-import { VERSION } from "../version.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { createGatewayRestartDeadline } from "./daemon-cli/restart-health-deadline.js";
+
+export function hasGatewayReadinessAuth(config: OpenClawConfig, auth?: GatewayProbeAuth) {
+  return Boolean(auth?.token || auth?.password || config.gateway?.auth?.mode === "none");
+}
 
 export function isStoppedGatewayServiceTarget(params: {
   target: boolean;
@@ -43,6 +47,7 @@ async function readLaunchConfig(
   env: NodeJS.ProcessEnv,
   configPath: string,
   signal?: AbortSignal,
+  source: "caller" | "service" = "caller",
 ): Promise<{ cfg: OpenClawConfig } | { recovery: string }> {
   const { readDaemonStatusConfig } = await import("./daemon-cli/status.config.js");
   signal?.throwIfAborted();
@@ -57,6 +62,14 @@ async function readLaunchConfig(
     const detail = issue
       ? " (" + formatConfigIssueLine(issue, "", { normalizeRoot: true }) + ")"
       : "";
+    if (source === "service") {
+      return {
+        recovery:
+          "Invalid Gateway configuration" +
+          detail +
+          ". Check this setting and its environment variables in the installed Gateway service definition.",
+      };
+    }
     const validate = formatRecoveryCommand("openclaw config validate");
     return {
       recovery: "Invalid Gateway configuration" + detail + ". Run `" + validate + "` for details.",
@@ -85,7 +98,7 @@ export async function checkGatewayServiceStartup(params: {
   configPath: string;
   port: number;
   serviceVersion?: string;
-  callerValidated?: boolean;
+  callerConfig?: OpenClawConfig;
   signal?: AbortSignal;
 }): Promise<GatewayStartupCheck> {
   const { command, configPath, port } = params;
@@ -99,13 +112,24 @@ export async function checkGatewayServiceStartup(params: {
   ) {
     return false;
   }
-  if (!params.callerValidated) {
-    const caller = await readLaunchConfig(process.env, configPath, params.signal);
-    if ("recovery" in caller) {
-      return caller;
-    }
+  // The CLI validates its own config before the service manager launches the installed binary.
+  const caller = params.callerConfig
+    ? { cfg: params.callerConfig }
+    : await readLaunchConfig(process.env, configPath, params.signal);
+  if ("recovery" in caller) {
+    return caller;
   }
-  const result = await readLaunchConfig(command.environment ?? {}, configPath, params.signal);
+  const action = "start the gateway service";
+  const callerBlock = resolveFutureConfigActionBlock({ config: caller.cfg, action });
+  if (callerBlock) {
+    return { recovery: [callerBlock.message, callerBlock.hints[0]].join(" ") };
+  }
+  const result = await readLaunchConfig(
+    command.environment ?? {},
+    configPath,
+    params.signal,
+    "service",
+  );
   if ("recovery" in result) {
     return result;
   }
@@ -114,21 +138,21 @@ export async function checkGatewayServiceStartup(params: {
     let serviceVersion = params.serviceVersion;
     if (!serviceVersion) {
       const { summarizeGatewayServiceLayout } = await import("../daemon/service-layout.js");
+      params.signal?.throwIfAborted();
       serviceVersion = (await summarizeGatewayServiceLayout(command))?.packageVersion;
     }
-    if (serviceVersion && serviceVersion !== VERSION) {
-      const block = resolveFutureConfigActionBlock({
-        currentVersion: serviceVersion,
-        config: cfg,
-        action: "start the gateway service",
-        env: {},
-        serviceMode: true,
-      });
-      if (block) {
-        return {
-          recovery: `The installed Gateway (${block.currentVersion}) is older than the config written by OpenClaw ${block.touchedVersion}. ${block.hints[0]}`,
-        };
-      }
+    const block = resolveFutureConfigActionBlock({
+      currentVersion: serviceVersion,
+      config: cfg,
+      action,
+      env: {},
+      serviceMode: true,
+    });
+    if (block) {
+      const message = serviceVersion
+        ? `The installed Gateway (${block.currentVersion}) is older than the config last written by OpenClaw ${block.touchedVersion}.`
+        : block.message;
+      return { recovery: [message, block.hints[0]].join(" ") };
     }
   }
   const env = createConfigRuntimeEnv(cfg, command.environment ?? {});
@@ -248,15 +272,17 @@ export function formatLocalGatewayStartHint(params: {
   if (isGatewayExternallySupervised()) {
     return formatExternalSupervisorActionRequired("start the Gateway");
   }
-  const serviceMode = Boolean(stoppedService || process.env.OPENCLAW_SERVICE_MARKER?.trim());
-  const block = resolveFutureConfigActionBlock({
-    action: serviceMode ? "start the gateway service" : "run gateway state preparation",
-    config: { meta: { lastTouchedVersion } },
-    env: serviceMode ? {} : process.env,
-    serviceMode,
-  });
-  if (block) {
-    return [block.message, block.hints[0]].join(" ");
+  if (!stoppedService && lastTouchedVersion) {
+    const serviceMode = Boolean(process.env.OPENCLAW_SERVICE_MARKER?.trim());
+    const block = resolveFutureConfigActionBlock({
+      action: serviceMode ? "start the gateway service" : "run gateway state preparation",
+      config: { meta: { lastTouchedVersion } },
+      env: serviceMode ? {} : process.env,
+      serviceMode,
+    });
+    if (block) {
+      return [block.message, block.hints[0]].join(" ");
+    }
   }
   const command = stoppedService
     ? "openclaw gateway start"

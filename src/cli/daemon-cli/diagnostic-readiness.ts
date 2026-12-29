@@ -17,7 +17,7 @@ import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
-import { checkGatewayServiceStartup } from "../gateway-start-hint.js";
+import { checkGatewayServiceStartup, hasGatewayReadinessAuth } from "../gateway-start-hint.js";
 import { createCliProgress } from "../progress.js";
 import {
   createGatewayRestartDeadline,
@@ -82,11 +82,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
         token: opts.token,
         password: opts.password,
       });
-  const canProbe = Boolean(
-    probeContext.auth?.token ||
-    probeContext.auth?.password ||
-    probeContext.config.gateway?.auth?.mode === "none",
-  );
+  const canProbe = hasGatewayReadinessAuth(probeContext.config, probeContext.auth);
   if (!canProbe && !opts.checkServiceStart) {
     return undefined;
   }
@@ -240,7 +236,8 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
         return { ...snapshot, startupRecovery: eligible.recovery };
       }
     }
-    return snapshot;
+    // Without caller credentials this inspection exists only to supply startup advice.
+    return canProbe ? snapshot : undefined;
   } finally {
     deadline.dispose();
     progress.done();

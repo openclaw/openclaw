@@ -249,18 +249,17 @@ describe("status-all format", () => {
     );
   });
 
-  it.each(["run", "start"] as const)(
-    "shows recovery when a newer config blocks %s",
-    (startupCommand) => {
-      const params = {
-        ...refusedLocalGateway,
-        cfg: { ...refusedLocalGateway.cfg, meta: { lastTouchedVersion: "2099.1.1" } },
-        gatewayProbe: { startupCommand },
-      };
-      row("Gateway", params).toContain("Run the newer openclaw binary");
-      row("Gateway", params).not.toContain("Start it with");
-    },
-  );
+  it("uses the caller version for foreground runs and honors a verified service decision", () => {
+    const params = {
+      ...refusedLocalGateway,
+      cfg: { ...refusedLocalGateway.cfg, meta: { lastTouchedVersion: "2099.1.1" } },
+    };
+    row("Gateway", params).toContain("Run the newer openclaw binary");
+    row("Gateway", params).not.toContain("Start it with");
+    row("Gateway", { ...params, gatewayProbe: { startupCommand: "start" as const } }).toContain(
+      "Start it with `openclaw gateway start`.",
+    );
+  });
 
   it.each([
     {

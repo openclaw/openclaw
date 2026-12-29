@@ -4,7 +4,11 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
-import { checkGatewayStartup, checkGatewayForegroundStartup } from "../cli/gateway-start-hint.js";
+import {
+  checkGatewayStartup,
+  checkGatewayForegroundStartup,
+  hasGatewayReadinessAuth,
+} from "../cli/gateway-start-hint.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../gateway/connection-details.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
@@ -106,7 +110,7 @@ export async function resolveGatewayProbeSnapshot(params: {
     : { auth: {}, warning: undefined };
   let gatewayProbeAuthWarning = gatewayProbeAuthResolution.warning;
   const remainingTimeoutMs = () => resolveStatusGatewayProbeTimeoutMs(params.opts);
-  const readiness =
+  const checkReadiness = async () =>
     shouldProbe && remainingTimeoutMs() > 0
       ? await import("../cli/daemon-cli/diagnostic-readiness.js").then(
           ({ waitForGatewayDiagnosticReadiness }) =>
@@ -121,6 +125,12 @@ export async function resolveGatewayProbeSnapshot(params: {
             }),
         )
       : undefined;
+  // Without caller credentials, the socket check takes priority over optional service advice.
+  const checkServiceAfterRefusal =
+    includeStartupAdvice &&
+    gatewayConnection.urlSource === "local loopback" &&
+    !hasGatewayReadinessAuth(params.cfg, gatewayProbeAuthResolution.auth);
+  const readiness = checkServiceAfterRefusal ? undefined : await checkReadiness();
   const canDiagnose = readiness?.healthy || readiness?.waitOutcome === "channel-errors";
   const unavailableProbe = (): GatewayProbeResult => ({
     ok: false,
@@ -235,11 +245,17 @@ export async function resolveGatewayProbeSnapshot(params: {
     gatewayProbeAuthWarning = undefined;
   }
   const gatewayReachable = gatewayProbe ? isProbeReachable(gatewayProbe) : false;
+  const serviceReadiness =
+    checkServiceAfterRefusal &&
+    !gatewayReachable &&
+    gatewayProbe?.connectSocketCode === "ECONNREFUSED"
+      ? await checkReadiness()
+      : readiness;
   const stoppedService =
-    readiness?.waitOutcome === "stopped-free" &&
-    (readiness.canStartService || readiness.startupRecovery) &&
-    readiness.runtime.status === "stopped" &&
-    readiness.portUsage.status === "free";
+    serviceReadiness?.waitOutcome === "stopped-free" &&
+    (serviceReadiness.canStartService || serviceReadiness.startupRecovery) &&
+    serviceReadiness.runtime.status === "stopped" &&
+    serviceReadiness.portUsage.status === "free";
   if (
     includeStartupAdvice &&
     !gatewayReachable &&
@@ -262,7 +278,7 @@ export async function resolveGatewayProbeSnapshot(params: {
     });
     signal?.throwIfAborted();
     if (checked) {
-      const recovery = checked === true ? readiness?.startupRecovery : checked.recovery;
+      const recovery = checked === true ? serviceReadiness?.startupRecovery : checked.recovery;
       gatewayProbe = recovery
         ? { ...gatewayProbe, startupRecovery: recovery }
         : { ...gatewayProbe, startupCommand: stoppedService ? "start" : "run" };

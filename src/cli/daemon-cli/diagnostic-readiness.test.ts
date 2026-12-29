@@ -193,8 +193,11 @@ it.each([true, false])(
       checkServiceStart: true,
       timeoutMs: 60_000,
     });
-    expect(result?.waitOutcome).toBe("stopped-free");
-    expect(Boolean(result?.canStartService)).toBe(enabled);
+    if (enabled) {
+      expect(result).toMatchObject({ waitOutcome: "stopped-free", canStartService: true });
+    } else {
+      expect(result).toBeUndefined();
+    }
     expectNoCalls(callGateway, requestStartupProbe);
   },
 );
@@ -208,9 +211,37 @@ it("checks caller preflight even with valid installed channel settings", async (
   const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
   expect(result?.canStartService).not.toBe(true);
   expect(result?.startupRecovery).toContain("channels.telegram.dmPolicy");
+  expect(result?.startupRecovery).toContain("openclaw config validate");
+});
+
+it("directs a service-only config error to the installed environment", async () => {
+  vi.stubEnv("TEST_TELEGRAM_POLICY", "pairing");
+  readCommand.mockResolvedValue({
+    ...nativeCommand,
+    environment: { GATEWAY_MODE: "local", TEST_TELEGRAM_POLICY: "not-a-policy" },
+  });
+  const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+  expect(result?.canStartService).not.toBe(true);
+  expect(result?.startupRecovery).toContain("channels.telegram.dmPolicy");
+  expect(result?.startupRecovery).toContain("installed Gateway service");
+  expect(result?.startupRecovery).not.toContain("config validate");
+});
+
+it("applies the caller version guard even when the installed config is older", async () => {
+  vi.stubEnv("TEST_TOUCHED_VERSION", "2099.1.1");
+  vi.stubEnv("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS", undefined);
+  readCommand.mockResolvedValue({
+    ...nativeCommand,
+    environment: { GATEWAY_MODE: "local", TEST_TOUCHED_VERSION: "2025.1.1" },
+  });
+  const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+  expect(result?.canStartService).not.toBe(true);
+  expect(result?.startupRecovery).toContain("2099.1.1");
+  expect(result?.startupRecovery).toContain("Run the newer openclaw binary");
 });
 
 it("uses the installed binary version when the service predates the config", async () => {
+  vi.stubEnv("OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS", "1");
   readCommand.mockResolvedValue({
     ...nativeCommand,
     environment: { GATEWAY_MODE: "local", TEST_TOUCHED_VERSION: "2026.1.1" },

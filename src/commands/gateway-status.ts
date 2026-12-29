@@ -230,21 +230,9 @@ export async function gatewayStatusCommand(
             if (timedOut && probe.error === "aborted") {
               probe.error = "timeout";
             }
-            const suggestStartup =
-              !opts.json &&
-              !hasExplicitUrl &&
-              !opts.ssh &&
-              (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
-              !configDiagnostics &&
-              target.kind === "localLoopback" &&
-              !isProbeReachable(probe) &&
-              probe.connectSocketCode === "ECONNREFUSED" &&
-              isLoopbackGatewayStartupEligible(cfg) &&
-              (await checkGatewayStartup({ deadlineMs, signal: controller.signal })) === true;
             return {
               target,
               probe,
-              ...(suggestStartup ? { suggestStartup } : {}),
               configSummary: probe.configSnapshot
                 ? extractConfigSummary(probe.configSnapshot)
                 : null,
@@ -363,17 +351,32 @@ export async function gatewayStatusCommand(
               } catch {}
             }
           };
-          const [discovery, directResults, tunnelResult] = await Promise.all([
-            discoveryTask,
+          const [directResults, tunnelResult] = await Promise.all([
             Promise.all(directChecks.map(({ result }) => result)),
             probeTunnel(),
           ]);
+          const probed = [
+            ...(tunnelResult ? [tunnelResult] : []),
+            ...directResults.filter((entry) => entry.target.url !== tunnelResult?.target.url),
+          ];
+          // A same-port SSH forward must wait for the socket check alone.
+          const local = probed.find(({ target }) => target.kind === "localLoopback");
+          if (
+            !opts.json &&
+            !hasExplicitUrl &&
+            !opts.ssh &&
+            (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
+            !configDiagnostics &&
+            local?.probe.connectSocketCode === "ECONNREFUSED" &&
+            !probed.some(({ probe }) => isProbeReachable(probe)) &&
+            isLoopbackGatewayStartupEligible(cfg)
+          ) {
+            local.suggestStartup =
+              (await checkGatewayStartup({ deadlineMs, signal: controller.signal })) === true;
+          }
           return {
-            discovery,
-            probed: [
-              ...(tunnelResult ? [tunnelResult] : []),
-              ...directResults.filter((entry) => entry.target.url !== tunnelResult?.target.url),
-            ],
+            discovery: await discoveryTask,
+            probed,
             sshTarget,
             sshTunnelStarted,
             sshTunnelError,

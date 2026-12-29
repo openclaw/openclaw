@@ -409,6 +409,12 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       for (const line of lines.slice(0, 12)) {
         defaultRuntime.error(`  ${errorText(terminalText`${line}`)}`);
       }
+      const stoppedService = isStoppedGatewayServiceTarget({
+        target: service.targetRole === "target",
+        loaded: serviceLoaded,
+        runtime: service.runtime,
+        portSource: status.gateway?.portSource,
+      });
       if (
         rpc.localTarget &&
         rpc.connectSocketCode === "ECONNREFUSED" &&
@@ -417,19 +423,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         !targetServiceRunning &&
         !startRefusal &&
         status.port?.status !== "busy" &&
-        status.gateway?.bindMode === "loopback" &&
+        status.gateway &&
+        (stoppedService || status.gateway.bindMode === "loopback") &&
         !status.config?.mismatch &&
         status.config?.cli.valid !== false &&
         status.config?.daemon?.valid !== false &&
         (!status.portCli || status.gateway.portSource === "cli")
       ) {
         const { port, portSource } = status.gateway;
-        const stoppedService = isStoppedGatewayServiceTarget({
-          target: service.targetRole === "target",
-          loaded: serviceLoaded,
-          runtime: service.runtime,
-          portSource,
-        });
         const checkPort = portSource !== "env/config" ? port : undefined;
         const hint =
           rpc.startupRecovery ??

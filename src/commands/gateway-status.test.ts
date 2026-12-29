@@ -802,6 +802,50 @@ describe("gateway-status command", () => {
     });
   });
 
+  it.each(["configured", "discovered"])(
+    "probes a %s SSH tunnel before optional local ownership checks on the same port",
+    async (source) => {
+      vi.useFakeTimers();
+      const local = localGatewayConfig();
+      const auto = source === "discovered";
+      readBestEffortConfig.mockResolvedValueOnce({
+        gateway: {
+          ...local.gateway,
+          ...(auto ? {} : { remote: { sshTarget: "operator@studio" } }),
+        },
+      });
+      if (auto) {
+        discoverGatewayBeacons.mockResolvedValueOnce([
+          { host: "studio", port: 18789, instanceName: "Gateway" },
+        ]);
+      }
+      readOwner.mockImplementation(() => {
+        vi.advanceTimersByTime(100);
+      });
+      probeGateway.mockImplementation(async ({ url, sshTunnel }) =>
+        sshTunnel
+          ? mocks.successfulProbe(url)
+          : {
+              ...createUnreachableGatewayProbe(url, "connection refused"),
+              connectSocketCode: "ECONNREFUSED",
+            },
+      );
+      try {
+        await run({ json: false, timeout: "100", sshAuto: auto });
+        expect(startSshPortForward).toHaveBeenCalledOnce();
+        expect(readProbeCalls().some((call) => call.sshTunnel)).toBe(true);
+        expect(sshStop).toHaveBeenCalledOnce();
+        expect(readOwner).not.toHaveBeenCalled();
+        const text = capture.runtimeLogs.join("\n");
+        expect(text).toContain("Reachable: yes");
+        expect(text).toContain("Remote over SSH");
+        expect(text).not.toContain("Start it with");
+      } finally {
+        readOwner.mockReset();
+      }
+    },
+  );
+
   it("finishes same-port loopback checks before binding the SSH tunnel", async () => {
     readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
     const directStarted = Promise.withResolvers<void>();

@@ -188,7 +188,9 @@ describe("resolveGatewayProbeSnapshot", () => {
         startupPhase,
         probeError: error,
       });
-      const result = await resolveGatewayProbeSnapshot({ gateway: { mode: "local" } });
+      const result = await resolveGatewayProbeSnapshot({
+        gateway: { mode: "local", auth: { mode: "none" } },
+      });
 
       expect(result.gatewayProbe).toMatchObject({ ok: false, error });
       expect(result.gatewayProbe?.startupPhase).toBe(startupPhase);
@@ -238,6 +240,47 @@ describe("resolveGatewayProbeSnapshot", () => {
       }
     },
   );
+
+  it.each([true, false])(
+    "keeps the unauthenticated socket result before service advice (enabled=%s)",
+    async (enabled) => {
+      const cfg = { gateway: { mode: "local", auth: { mode: "password" } } } as const;
+      const error = "connect ECONNREFUSED 127.0.0.1:18789";
+      mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+      mocks.probeGateway.mockResolvedValueOnce({
+        ...unreachableProbe(),
+        connectSocketCode: "ECONNREFUSED",
+        error,
+      });
+      mocks.waitForGatewayDiagnosticReadiness.mockImplementationOnce(async () => {
+        expect(mocks.probeGateway).toHaveBeenCalledOnce();
+        return enabled
+          ? {
+              waitOutcome: "stopped-free",
+              runtime: { status: "stopped" },
+              portUsage: { status: "free" },
+              canStartService: true,
+            }
+          : undefined;
+      });
+      readLaunchConfig.mockResolvedValueOnce({ cfg, summary: { valid: true } });
+      const result = await resolveGatewayProbeSnapshot(cfg);
+      expect(mocks.waitForGatewayDiagnosticReadiness).toHaveBeenCalledOnce();
+      expect(result.gatewayProbe?.error).toBe(error);
+      expect(result.gatewayProbe?.startupCommand).toBe(enabled ? "start" : undefined);
+    },
+  );
+
+  it("skips extra service inspection when a credentialless probe reaches the Gateway", async () => {
+    mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+    mocks.probeGateway.mockResolvedValueOnce({ ...unreachableProbe(), ok: true, error: null });
+    const result = await resolveGatewayProbeSnapshot({
+      gateway: { mode: "local", auth: { mode: "password" } },
+    });
+    expect(result.gatewayReachable).toBe(true);
+    expect(mocks.waitForGatewayDiagnosticReadiness).not.toHaveBeenCalled();
+    expect(readOwner).not.toHaveBeenCalled();
+  });
 
   it("preserves the concrete socket failure without any text-only startup checks", async () => {
     mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });

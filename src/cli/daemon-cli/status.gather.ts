@@ -467,7 +467,7 @@ async function gatherDaemonStatusImpl(
       port: daemonPort,
       configPath: daemonConfigSummary.path,
       serviceVersion: serviceLayout?.packageVersion,
-      callerValidated: opts.deep,
+      callerConfig: opts.deep ? cliCfg : undefined,
       signal,
     }).catch(() => false);
   };
@@ -735,8 +735,8 @@ async function gatherDaemonStatusImpl(
       ? {
           rpc: {
             ...rpc,
-            ...("localTarget" in rpc && rpc.localTarget
-              ? { startupVersion: (stoppedService ? daemonCfg : cliCfg).meta?.lastTouchedVersion }
+            ...("localTarget" in rpc && rpc.localTarget && !stoppedService
+              ? { startupVersion: cliCfg.meta?.lastTouchedVersion }
               : {}),
             url: gateway.probeUrl,
             ...(rpcAuthWarning ? { authWarning: rpcAuthWarning } : {}),
