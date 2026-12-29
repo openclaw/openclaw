@@ -334,6 +334,7 @@ export async function buildBrowserGatewayConnectPlan({
           LONG_OPERATION_RECEIPTS,
           OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",
+          "question-secret-store-existing-hosts",
           "question-requester-session",
           ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",

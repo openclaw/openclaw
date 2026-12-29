@@ -32,6 +32,7 @@ import {
 } from "./ask-user-tool.js";
 import type { GatewayQuestionCall } from "./gateway-question-lifecycle.js";
 import * as gatewayTransport from "./gateway.js";
+import type { QuestionPromptQuestion } from "./question-prompt-send.js";
 import { createSecretsTool, normalizeSecretsRequestParams } from "./secrets-tool.js";
 
 type GatewayCall = GatewayQuestionCall;
@@ -111,9 +112,9 @@ const secretQuestion = {
 };
 const questions = normalizeSecretsRequestParams(secretRequest).questions;
 const storedMethods = [
-  "secrets.store.list",
   "question.request",
   "question.waitAnswer",
+  "question.get",
   "secrets.store.list",
 ];
 
@@ -403,7 +404,7 @@ describe("secrets tool", () => {
       );
 
       expect(result.details).toEqual({ status: "no_answer" });
-      expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(1);
+      expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(0);
       if (status === "pending") {
         expectCancellation(gateway, "wait-timeout");
       }
@@ -468,7 +469,7 @@ describe("secrets tool", () => {
               },
         );
         expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(
-          !abort && marker === "stored" ? 2 : 1,
+          !abort && marker === "stored" ? 1 : 0,
         );
         expect(methodCalls(gateway, "question.resolve")).toHaveLength(1);
       } finally {
@@ -526,30 +527,43 @@ describe("secrets tool", () => {
     async (settlement) => {
       const metadata = createDeferred<unknown>();
       const controller = new AbortController();
-      const gateway = storedRequestGateway(() => metadata.promise);
+      const gateway = requestGateway({
+        "question.waitAnswer": async () => storedAnswer,
+        "question.get": () => metadata.promise,
+        "secrets.store.list": async () => ({ entries: [secretEntry] }),
+      });
       const result = outcome(
         secretTool(gateway).execute("abort-policy", secretRequest, controller.signal),
       );
       try {
         await vi.waitFor(() =>
-          expect(methodCalls(gateway, "secrets.store.list").length).toBeGreaterThan(0),
+          expect(methodCalls(gateway, "question.get").length).toBeGreaterThan(0),
         );
-        expect(gateway.mock).toHaveBeenLastCalledWith(
-          "secrets.store.list",
-          { timeoutMs: 1_000 },
-          {},
-          { signal: controller.signal },
+        expect(methodCalls(gateway, "question.get")[0]).toEqual(
+          expect.arrayContaining([
+            "question.get",
+            { timeoutMs: 1_000 },
+            { id: expect.any(String) },
+            expect.objectContaining({
+              requireAgentRuntimeIdentity: true,
+              signal: controller.signal,
+            }),
+          ]),
         );
         controller.abort(new Error("run stopped during metadata"));
         if (settlement === "reject") {
           metadata.reject(new Error("private-env-value"));
         } else {
-          metadata.resolve({ entries: [secretEntry] });
+          metadata.resolve({
+            question: { questions: [{ secretStoreExisting: { updatedAtMs: 1_000 } }] },
+          });
         }
         await expect(result).resolves.toEqual({ error: new Error("run stopped during metadata") });
       } finally {
         controller.abort();
-        metadata.resolve({ entries: [secretEntry] });
+        metadata.resolve({
+          question: { questions: [{ secretStoreExisting: { updatedAtMs: 1_000 } }] },
+        });
         await result;
       }
     },
@@ -652,7 +666,7 @@ describe("secrets tool", () => {
         expect(manager.get(unrelated.id)).toEqual(unrelated);
         expect(methodCalls(gateway, "question.resolve")).toHaveLength(refused ? 0 : 1);
         expect(methodCalls(gateway, "question.request")).toHaveLength(1);
-        expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(1);
+        expect(methodCalls(gateway, "secrets.store.list")).toHaveLength(0);
         expect(reservePrompt("call-after-registration", sessionKey)).toBeDefined();
       } finally {
         manager.close();
@@ -756,16 +770,10 @@ describe("secrets tool", () => {
     const promptReleased = createDeferred();
     const metadataStarted = createDeferred();
     const metadata = createDeferred<{ entries: (typeof secretEntry)[] }>();
-    let listCalls = 0;
     const gateway = requestGateway({
       "question.waitAnswer": async () => answer.promise,
       "secrets.store.list": async () => {
-        listCalls += 1;
-        if (listCalls === 1) {
-          // Prompt annotation lookup before registration resolves at once;
-          // the post-answer metadata fetch below stays deferred.
-          return { entries: [secretEntry] };
-        }
+        // Post-answer metadata fetch stays deferred until the test releases it.
         metadataStarted.resolve();
         return metadata.promise;
       },
@@ -795,12 +803,21 @@ describe("secrets tool", () => {
     }
   });
 
-  it("warns on a repeat request that replaces the existing allowed hosts", async () => {
+  it("warns on a repeat request without exposing saved hosts in channel text", async () => {
     const sent: { text?: string }[] = [];
     const gateway = requestGateway({
       "question.waitAnswer": async () => storedAnswer,
-      "secrets.store.list": async () => ({
-        entries: [{ ...secretEntry, allowedHosts: ["old.example.com"] }],
+      "question.get": async () => ({
+        question: {
+          questions: [
+            {
+              secretStoreExisting: {
+                updatedAtMs: 1_000,
+                allowedHosts: ["old.example.com"],
+              },
+            },
+          ],
+        },
       }),
     });
     const tool = secretTool(
@@ -815,16 +832,17 @@ describe("secrets tool", () => {
     expect(result.details).toMatchObject({ status: "stored" });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.text).toContain("already exists");
-    expect(sent[0]?.text).toContain("currently allowed: old.example.com");
-    expect(sent[0]?.text).toContain("this request: api.example.test");
+    expect(sent[0]?.text).toContain("submitting replaces its value");
+    expect(sent[0]?.text).not.toContain("old.example.com");
+    expect(sent[0]?.text).not.toContain("api.example.test");
   });
 
-  it("still prompts without the warning when the store lookup is unavailable", async () => {
+  it("still prompts without the warning when the registered-question lookup is unavailable", async () => {
     const sent: { text?: string }[] = [];
     const gateway = requestGateway({
       "question.waitAnswer": async () => storedAnswer,
-      "secrets.store.list": async () => {
-        throw new Error("store unavailable");
+      "question.get": async () => {
+        throw new Error("question lookup unavailable");
       },
     });
     const tool = secretTool(
@@ -845,8 +863,17 @@ describe("secrets tool", () => {
     const answer = createDeferred<unknown>();
     const gateway = requestGateway({
       "question.waitAnswer": async () => answer.promise,
-      "secrets.store.list": async () => ({
-        entries: [{ ...secretEntry, allowedHosts: ["old.example.com"] }],
+      "question.get": async () => ({
+        question: {
+          questions: [
+            {
+              secretStoreExisting: {
+                updatedAtMs: 1_000,
+                allowedHosts: ["old.example.com"],
+              },
+            },
+          ],
+        },
       }),
     });
     const reservation = reservePrompt("call-secret-reserved", "agent:main:secret-reserved");
@@ -855,7 +882,10 @@ describe("secrets tool", () => {
       sessionKey: "agent:main:secret-reserved",
     }).execute("call-secret-reserved", proposedRequest);
 
-    const readyQuestions = await waitForAskUserPromptReady(reservation!.questionId, gateway.call);
+    const readyQuestions = (await waitForAskUserPromptReady(
+      reservation!.questionId,
+      gateway.call,
+    )) as QuestionPromptQuestion[] | undefined;
     expect(readyQuestions?.[0]?.secretStoreExisting?.allowedHosts).toEqual(["old.example.com"]);
     answer.resolve(storedAnswer);
     await expect(pending).resolves.toMatchObject({ details: { status: "stored" } });

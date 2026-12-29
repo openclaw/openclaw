@@ -156,7 +156,7 @@ describe("sendQuestionToolPrompt secrets channel message", () => {
     expect(texts[0]).toContain("/ask/q-first");
   });
 
-  it("warns that a repeat request replaces the existing value and its allowed hosts", async () => {
+  it("warns that a repeat request replaces the existing value without exposing hosts", async () => {
     const texts: string[] = [];
     const send = vi.fn(async (payload: ReplyPayload) => {
       texts.push(payload.text ?? "");
@@ -176,13 +176,13 @@ describe("sendQuestionToolPrompt secrets channel message", () => {
 
     expect(texts).toHaveLength(1);
     expect(texts[0]).toContain("already exists");
-    expect(texts[0]).toContain("replaces its value and its allowed hosts");
-    expect(texts[0]).toContain("currently allowed: a.example.com");
-    expect(texts[0]).toContain("this request: b.example.com");
+    expect(texts[0]).toContain("submitting replaces its value");
+    expect(texts[0]).not.toContain("a.example.com");
+    expect(texts[0]).not.toContain("b.example.com");
     expect(texts[0]).toContain("/ask/q-repeat");
   });
 
-  it("notes unchanged hosts instead of claiming host replacement", async () => {
+  it("uses the same generic notice when hosts are unchanged", async () => {
     const texts: string[] = [];
     const send = vi.fn(async (payload: ReplyPayload) => {
       texts.push(payload.text ?? "");
@@ -206,8 +206,8 @@ describe("sendQuestionToolPrompt secrets channel message", () => {
     });
 
     expect(texts[0]).toContain("already exists");
-    expect(texts[0]).toContain("allowed hosts unchanged: a.example.com");
-    expect(texts[0]).not.toContain("currently allowed:");
+    expect(texts[0]).toContain("submitting replaces its value");
+    expect(texts[0]).not.toContain("a.example.com");
   });
 
   it("does not mention hosts for an existing env entry", async () => {
@@ -233,7 +233,7 @@ describe("sendQuestionToolPrompt secrets channel message", () => {
     expect(texts[0]).not.toContain("allowed hosts");
   });
 
-  it("strips control characters from agent-supplied hosts", async () => {
+  it("never includes saved hosts in shared channel text", async () => {
     const texts: string[] = [];
     const send = vi.fn(async (payload: ReplyPayload) => {
       texts.push(payload.text ?? "");
@@ -254,7 +254,7 @@ describe("sendQuestionToolPrompt secrets channel message", () => {
       send,
     });
 
-    expect(texts[0]).not.toContain("\nINJECTED-LINE");
-    expect(texts[0]).not.toMatch(/[\u0000-\u001f]/);
+    expect(texts[0]).not.toContain("INJECTED-LINE");
+    expect(texts[0]).not.toContain("a.example.com");
   });
 });

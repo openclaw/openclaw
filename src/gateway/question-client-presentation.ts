@@ -13,10 +13,23 @@ export function questionForClient(
   caps?: string[],
   requesterSessionKey?: string | null,
 ): QuestionRecord {
-  const projected =
+  const base =
     requesterSessionKey !== undefined && supportsQuestionRequester(caps)
       ? { ...record, requesterSessionKey }
       : record;
+  const projected = hasGatewayClientCap(
+    caps,
+    GATEWAY_CLIENT_CAPS.QUESTION_SECRET_STORE_EXISTING_HOSTS,
+  )
+    ? base
+    : {
+        ...base,
+        questions: base.questions.map((question) => {
+          if (!question.secretStoreExisting?.allowedHosts) return question;
+          const { allowedHosts: _allowedHosts, ...existing } = question.secretStoreExisting;
+          return { ...question, secretStoreExisting: existing };
+        }),
+      };
   if (!projected.message || hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
     return projected;
   }
