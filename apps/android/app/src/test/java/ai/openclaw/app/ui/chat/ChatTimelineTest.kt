@@ -19,6 +19,30 @@ import org.junit.Test
 
 class ChatTimelineTest {
   @Test
+  fun finishedReplyFollowsItsProgressAndPrecedesTheNextTurn() {
+    val messages =
+      listOf(
+        textMessage("a", "user", "Route").copy(idempotencyKey = "send-a"),
+        textMessage("work", "assistant", "Checking the timetable").copy(phase = "commentary"),
+        textMessage("b", "user", "Tickets").copy(entryId = "send-a"),
+        textMessage("c", "user", "Times"),
+      )
+    val history = prepareChatHistory(messages, "agent:main:reader", mainSessionKey = "main")
+    val local = messages.first().copy(id = "optimistic")
+    val timeline = history.buildTimeline(1, emptyList(), "Take the ferry", streamLive = false, replyPrompt = local)
+    assertEquals(
+      listOf("a", "work", "Take the ferry", "b", "c"),
+      timeline.items.asReversed().mapNotNull {
+        when (it) {
+          is ChatTimelineItem.Message -> it.message.id
+          is ChatTimelineItem.StreamingAssistant -> it.text
+          else -> null
+        }
+      },
+    )
+  }
+
+  @Test
   fun preparedQuietHistoryKeepsRawDetailsAndUnknownOutcomes() {
     val quiet = ChatToolActivity("wait", "process", "action: poll", "raw result", false)
     val unknown = ChatAgentActivity("tool:unknown", "tool", "end", "Outcome unknown", toolCallId = "unknown")

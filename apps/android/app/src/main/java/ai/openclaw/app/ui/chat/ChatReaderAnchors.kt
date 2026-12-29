@@ -92,6 +92,7 @@ internal class ChatReaderAnchors(
       return stream
     }
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
+    if (paused == null && stream?.owner?.owner == owner && stream.readerKey == last.readerKey) return stream
     val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
     val awaitingHistory = refresh != null && stream == null
     if ((paused == null && !awaitingHistory) || (stream != null && stream.owner?.owner != owner)) {

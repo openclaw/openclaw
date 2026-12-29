@@ -43,6 +43,14 @@ internal data class PreparedChatWorkSpan(
   val runLastTurnIndexes: Map<String, Int>,
 )
 
+internal fun ChatTimelineItem.startsTurn(): Boolean =
+  when (this) {
+    is ChatTimelineItem.Message -> turnBoundary || message.role.trim().equals("user", ignoreCase = true) || message.isForwardedBoundary()
+    is ChatTimelineItem.ToolActivity -> turnBoundary
+    is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice -> true
+    else -> false
+  }
+
 /** Prepare completed-work partitions once; live updates only select these row indexes. */
 internal fun prepareCompletedWorkSpans(
   rows: List<ChatTimelineItem>,
@@ -58,28 +66,7 @@ internal fun prepareCompletedWorkSpans(
   if (!main && !dashboard) return emptyList()
   val turns = mutableListOf<MutableList<ChatTimelineItem>>()
   rows.forEach { item ->
-    val startsTurn =
-      when (item) {
-        is ChatTimelineItem.Message -> {
-          item.turnBoundary ||
-            item.message.role
-              .trim()
-              .equals("user", ignoreCase = true) || item.message.isForwardedBoundary()
-        }
-
-        is ChatTimelineItem.ToolActivity -> {
-          item.turnBoundary
-        }
-
-        is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice -> {
-          true
-        }
-
-        else -> {
-          false
-        }
-      }
-    if (turns.isEmpty() || startsTurn) turns.add(mutableListOf())
+    if (turns.isEmpty() || item.startsTurn()) turns.add(mutableListOf())
     turns.last().add(item)
   }
   val sourceMessages = messages.associateBy { it.entryId ?: it.idempotencyKey ?: it.id }

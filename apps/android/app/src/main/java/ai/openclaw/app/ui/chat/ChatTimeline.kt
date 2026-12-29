@@ -183,7 +183,7 @@ internal fun PreparedChatHistory.buildTimeline(
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
   streamLive: Boolean = true,
-  replyPrompt: String? = null,
+  replyPrompt: ChatMessage? = null,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || (stream != null && streamLive)
@@ -221,13 +221,23 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
       if (stream != null && !streamLive) {
-        val index =
-          if (replyPrompt == latestUserMessageId) {
-            historyStart
-          } else {
-            indexOfFirst { it is ChatTimelineItem.Message && it.message.id == replyPrompt }
+        val answer = ChatTimelineItem.StreamingAssistant(stream)
+        if (replyPrompt == null) {
+          add(historyStart, answer)
+        } else {
+          val sendKey = replyPrompt.idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+          var endOfTurn = historyStart
+          for (index in historyStart until size) {
+            val item = get(index)
+            if (!item.startsTurn()) continue
+            val message = (item as? ChatTimelineItem.Message)?.message
+            if (message?.role == "user" && (message.id == replyPrompt.id || (sendKey != null && message.idempotencyKey?.trim() == sendKey))) {
+              add(endOfTurn, answer)
+              break
+            }
+            endOfTurn = index + 1
           }
-        if (index >= 0) add(index, ChatTimelineItem.StreamingAssistant(stream))
+        }
       }
     }
   val items = projectToolActivity(sourceItems, pendingToolCalls)

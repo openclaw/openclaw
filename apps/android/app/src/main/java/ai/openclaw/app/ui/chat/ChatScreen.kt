@@ -1957,12 +1957,12 @@ private fun ChatMessageList(
     }
   val streamingAssistantText = reply?.text
   val replyPrompt =
-    remember(anchors, reply?.readerKey) {
+    remember(anchors, reply?.readerKey, reply?.owner) {
       reply?.let {
         history.rows.asReversed().firstNotNullOfOrNull { row ->
           val message = (row as? ChatTimelineItem.Message)?.message
-          message?.id?.takeIf { message.role == "user" && (it == reply.readerKey || message.runId == reply.owner?.runId) }
-        } ?: history.latestUserMessageId
+          message?.takeIf { it.role == "user" && (it.id == reply.readerKey || (it.runId != null && it.runId == reply.owner?.runId)) }
+        } ?: messages.lastOrNull { it.id == history.latestUserMessageId }
       }
     }
   val streamLive = reply === streamingAssistant
