@@ -522,24 +522,56 @@ describe("runMemoryFlushIfNeeded", () => {
     },
   );
 
+  it("lets a background save finish after 30 seconds with a 20-second silence window", async () => {
+    const scope = sessionScope();
+    const entry = createFlushSessionEntry();
+    await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
+        vi.advanceTimersByTime(15_000);
+        run.onMemoryFlushModelProgress();
+        vi.advanceTimersByTime(15_000);
+        run.abortSignal.throwIfAborted();
+        return { payloads: [], meta: {} };
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const result = await runDefaultMemoryFlush(entry, {
+        cfg: compactionConfig({ timeoutSeconds: 20, memoryFlush: {} }),
+        backgroundMaintenance: true,
+        storePath: scope.storePath,
+      });
+      expect(result.outcome).toBe("completed");
+      expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
+        kind: "succeeded",
+        compactionCount: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("counts a busy background flush timeout and admits the next turn", async () => {
     const scope = sessionScope();
     const entry = createFlushSessionEntry();
     await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
     const events: string[] = [];
     let flushSignal: AbortSignal | undefined;
+    let abortedBeforeLimit: boolean | undefined;
     runEmbeddedAgentMock.mockImplementationOnce(
       async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
         flushSignal = run.abortSignal;
-        for (let elapsed = 1; elapsed < 5; elapsed++) {
+        for (let elapsed = 1; elapsed < 50; elapsed++) {
           vi.advanceTimersByTime(1_000);
           run.onMemoryFlushModelProgress();
         }
+        abortedBeforeLimit = run.abortSignal.aborted;
         vi.advanceTimersByTime(1_000);
         return { payloads: [], meta: {} };
       },
     );
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {
       const maintenance = withSessionTurn(scope, async (replyOperation) => {
         const result = await runDefaultMemoryFlush(entry, {
@@ -554,6 +586,7 @@ describe("runMemoryFlushIfNeeded", () => {
         events.push("next");
       });
       await Promise.all([maintenance, nextTurn]);
+      expect(abortedBeforeLimit).toBe(false);
       expect(flushSignal?.aborted).toBe(true);
       expect(events).toEqual(["failed", "next"]);
       expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({

@@ -1,4 +1,7 @@
-import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
+import {
+  compactionDeadlineAt,
+  resolveCompactionTimeoutMs,
+} from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import type { MemoryFlushRunParams } from "./agent-runner-memory.types.js";
 import { formatCompactionModelRef } from "./compaction-notice.js";
@@ -13,7 +16,10 @@ export function startMemoryFlushStallGuard(
   abortSignal: AbortSignal | undefined,
 ) {
   const windowMs = resolveCompactionTimeoutMs(cfg);
-  const parentWaitDeadline = () => Date.now() + windowMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
+  const startedAt = Date.now();
+  const ceiling = backgroundMaintenance ? compactionDeadlineAt(windowMs) : Infinity;
+  let deadline = startedAt + windowMs;
+  const parentWaitDeadline = () => deadline + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
   const parentWait = replyOperation?.watchdog.beginWait({
     kind: "deferred_maintenance",
     deadlineAtMs: parentWaitDeadline(),
@@ -22,13 +28,15 @@ export function startMemoryFlushStallGuard(
   const controller = new AbortController();
   let modelRef = formatCompactionModelRef(model.provider, model.model);
   let stall: Error | undefined;
-  const timer = setTimeout(() => {
-    stall = new Error(
-      `memory flush timed out on ${modelRef} after ${Math.round(windowMs / 1000)}s${backgroundMaintenance ? "" : " without output"}`,
-    );
+  const expire = () => {
+    const duration =
+      deadline === ceiling
+        ? `${Math.round((ceiling - startedAt) / 1000)}s total`
+        : `${Math.round(windowMs / 1000)}s without output`;
+    stall = new Error(`memory flush timed out on ${modelRef} after ${duration}`);
     controller.abort(stall);
-  }, windowMs);
-  timer.unref();
+  };
+  let timer = setTimeout(expire, windowMs).unref();
   return {
     signal: abortSignal ? AbortSignal.any([abortSignal, controller.signal]) : controller.signal,
     get stall() {
@@ -42,10 +50,18 @@ export function startMemoryFlushStallGuard(
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
             replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
-            if (!backgroundMaintenance) {
-              timer.refresh();
-              parentWait?.updateDeadline(parentWaitDeadline());
+            if (deadline === ceiling) {
+              return;
             }
+            const now = Date.now();
+            deadline = Math.min(now + windowMs, ceiling);
+            if (deadline === ceiling) {
+              clearTimeout(timer);
+              timer = setTimeout(expire, Math.max(0, ceiling - now)).unref();
+            } else {
+              timer.refresh();
+            }
+            parentWait?.updateDeadline(parentWaitDeadline());
           }
         },
       };

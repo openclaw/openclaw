@@ -129,11 +129,11 @@ it("keeps the waiting reply alive through a silent preflight flush past the abor
 });
 
 it.each([
-  { mode: "preflight", backgroundMaintenance: undefined, deadline: 730_000 },
-  { mode: "background", backgroundMaintenance: true, deadline: 630_000 },
+  { mode: "preflight", backgroundMaintenance: undefined },
+  { mode: "background", backgroundMaintenance: true },
 ] as const)(
-  "bounds the parent wait for a $mode flush with output",
-  ({ backgroundMaintenance, deadline }) => {
+  "refreshes the parent wait for a $mode flush with output",
+  ({ backgroundMaintenance }) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const parent = createSessionControllerWatchdog({
@@ -157,6 +157,7 @@ it.each([
       const flushSignal = new AbortController().signal;
       vi.advanceTimersByTime(100_000);
       guard.runObservers(flushSignal).onMemoryFlushModelProgress();
+      const deadline = 700_000 + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
       expect(parent.snapshot().waits).toEqual([
         expect.objectContaining({ kind: "deferred_maintenance", deadlineAtMs: deadline }),
       ]);
@@ -173,6 +174,30 @@ it.each([
     }
   },
 );
+
+it("caps the background wait and its cleanup grace even with continuous output", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const { replyOperation, updateDeadline } = makeMockWatchdog();
+  const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 5 } } } };
+  const guard = startMemoryFlushStallGuard(
+    { cfg, replyOperation, backgroundMaintenance: true },
+    { provider: "ollama", model: "qwen-local" },
+    undefined,
+  );
+  const observers = guard.runObservers(guard.signal);
+  for (let elapsed = 4; elapsed <= 48; elapsed += 4) {
+    vi.advanceTimersByTime(4_000);
+    observers.onMemoryFlushModelProgress();
+  }
+  expect(updateDeadline).toHaveBeenLastCalledWith(50_000 + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS);
+  vi.advanceTimersByTime(1_999);
+  expect(guard.signal.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(guard.signal.aborted).toBe(true);
+  expect(guard.stall?.message).toContain("after 50s");
+  guard.stop();
+});
 
 it("preserves a fresh semantic horizon when a silent flush exits early", () => {
   vi.useFakeTimers();
