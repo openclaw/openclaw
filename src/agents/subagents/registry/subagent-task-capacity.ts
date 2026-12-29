@@ -1,3 +1,4 @@
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
 import { execRequestMatches, type ExecRequestOwner } from "../../../infra/exec-request-context.js";
 import {
   isSubagentWaitBlockedBy,
@@ -22,12 +23,13 @@ import { controllerEntryByOperation } from "../../../sessions/session-controller
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { createChangeListeners } from "../../../shared/listeners.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   getSubagentRunRuntimeKey,
   isSameSubagentRun,
   isSameSubagentTask,
+  latestSubagentRun,
 } from "./subagent-run-generation.js";
 
 type Member = {
@@ -87,6 +89,56 @@ function taskForTurn(
   return root;
 }
 
+function controllerTurn(
+  controller: string,
+  caller: TaskCaller | undefined,
+  requesterTurnRunId?: string,
+) {
+  const instance = caller?.operationalRunInstance;
+  return instance &&
+    caller.sessionKey === controller &&
+    (!requesterTurnRunId || instance.runId === requesterTurnRunId)
+    ? instance
+    : undefined;
+}
+
+export function stageSubagentTaskPeerFollowup(
+  caller: TaskCaller | undefined,
+  options: {
+    requesterSessionKey: string;
+    requesterTurnRunId?: string;
+    targetSession?: SubagentRunRecord["childSessionIdentity"];
+  },
+  target: { canonicalKey: string; agentId: string },
+  runId: string,
+) {
+  const { requesterSessionKey, requesterTurnRunId, targetSession } = options;
+  const instance = controllerTurn(requesterSessionKey, caller, requesterTurnRunId);
+  const sender = instance && turns.get(instance);
+  if (
+    !sender ||
+    sender.sessionKey !== requesterSessionKey ||
+    !targetSession ||
+    target.canonicalKey === requesterSessionKey
+  ) {
+    return undefined;
+  }
+  const retained = latestSubagentRun(
+    getSubagentRunsForChildSession(target.canonicalKey, target.agentId),
+  );
+  if (
+    !retained?.childSessionIdentity ||
+    retained.collect ||
+    !isSameSessionOccurrence(retained.childSessionIdentity, targetSession)
+  ) {
+    return undefined;
+  }
+  const peer = members.get(getSubagentRunRuntimeKey(retained));
+  return peer?.capacity === sender.capacity
+    ? stage(peer, runId, targetSession.sessionId)
+    : undefined;
+}
+
 export function prepareSubagentTaskLaunch(
   maxConcurrent: number | undefined,
   controller: string,
@@ -96,12 +148,8 @@ export function prepareSubagentTaskLaunch(
   if (maxConcurrent === undefined) {
     return undefined;
   }
-  const instance = caller?.operationalRunInstance;
-  if (
-    !instance ||
-    caller.sessionKey !== controller ||
-    (requesterTurnRunId && instance.runId !== requesterTurnRunId)
-  ) {
+  const instance = controllerTurn(controller, caller, requesterTurnRunId);
+  if (!instance) {
     throw new Error(
       "maxConcurrentPerTask requires a native spawn from the current controller turn.",
     );

@@ -4,7 +4,10 @@ import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { withFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
-import { prepareSubagentTaskLaunch } from "../subagents/registry/subagent-task-capacity.js";
+import {
+  prepareSubagentTaskLaunch,
+  stageSubagentTaskPeerFollowup,
+} from "../subagents/registry/subagent-task-capacity.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
@@ -107,7 +110,8 @@ export async function dispatchSessionsSendFollowup(
   const instance = caller?.operationalRunInstance;
   const sameRequester = replyContext.requesterSessionKey === options.requesterSessionKey;
   const isCronRequester = isCronRunSessionKey(options.requesterSessionKey);
-  const ownedNativeChild = options.nativeChild && sameRequester && options.ownChild;
+  const nativeFollowup = options.nativeChild && sameRequester;
+  const ownedNativeChild = nativeFollowup && options.ownChild;
   const registryTurn =
     ownedNativeChild && (!params.expectedSessionId || options.persistentChildAccess)
       ? options.requesterTurnRunId
@@ -157,6 +161,10 @@ export async function dispatchSessionsSendFollowup(
     };
   }
   launch?.bind(params.runId, target.canonicalKey, params.preparedTargetSessionId);
+  using _ =
+    limit && nativeFollowup && !options.ownChild && !active.fallbackSessionKey
+      ? stageSubagentTaskPeerFollowup(caller, options, target, params.runId)
+      : undefined;
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
     options.requesterSessionKey === target.canonicalKey &&
