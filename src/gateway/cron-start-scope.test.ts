@@ -4,11 +4,14 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
 import { RUN_KEY, scheduledTestJob } from "../cron/execution-context-run.test-support.js";
+import { CronService } from "../cron/service.js";
+import { createNoopLogger } from "../cron/service.test-harness.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
   ensureCanonicalUserProfileForEmail,
   setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runCronHostCommand } from "./cron-host-process.js";
 import { admitCronHostRun } from "./cron-owner-admission.js";
@@ -44,7 +47,8 @@ it.each([
   ["reader", ["refused", "refused", "refused", "refused"]],
 ] as const)("starts only what an owner with the %s role may run", async (name, expected) => {
   onTestFinished(clearRuntimeConfigSnapshot);
-  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+  const options = { scenario: "minimal", prepareProfileCatalog: true } as const;
+  await withOpenClawTestState(options, async (state) => {
     const email = "start-scope@example.test";
     const cfg: OpenClawConfig = {
       gateway: {
@@ -66,6 +70,15 @@ it.each([
     const owner = await ensureCanonicalUserProfileForEmail(email);
     await setCanonicalUserProfileRole(owner.id, name);
     const context = createContext([], () => cfg);
+    context.cron = new CronService({
+      storePath: state.path("cron", "jobs.json"),
+      scheduler: createTestGatewayScheduler(),
+      cronEnabled: false,
+      defaultAgentId: "main",
+      log: createNoopLogger(),
+      enqueueSystemEvent() {},
+      runIsolatedAgentJob: async () => ({ status: "ok" }),
+    });
     const outcome = (error: unknown) => {
       expect(String(error)).toContain("Your role on this Gateway does not allow it");
       return "refused";
