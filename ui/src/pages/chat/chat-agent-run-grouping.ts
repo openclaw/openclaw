@@ -222,12 +222,6 @@ export function coalesceAgentRunFrames(
       opts.session?.abortedLastRun === true &&
       opts.session.lastRunId === runId;
     const actionOwner = active || failed ? null : completedFrameActionOwner(parts);
-    if (!openedBoundaryId && !active && !actionOwner && !interrupted) {
-      result.push(...parts);
-      parts = [];
-      runId = undefined;
-      return;
-    }
     const frameBoundaryId = openedBoundaryId ?? `send:${frameRunId}`;
     const frameSegmentId =
       segmentId ??
