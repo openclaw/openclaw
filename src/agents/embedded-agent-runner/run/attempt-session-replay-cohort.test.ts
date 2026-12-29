@@ -962,6 +962,30 @@ it("binds only the persisted input key on current transcript recovery", async ()
         expect(
           request.messages.map((m) => JSON.stringify(m).includes(bytes.toString("base64"))),
         ).toEqual([false, true]);
+        const legacy = structuredClone(readAgain![0]!.transcriptMessage);
+        const metadata = Reflect.get(legacy, "__openclaw");
+        expect(metadata.mediaSourceRecorded).toBe(true);
+        Reflect.deleteProperty(metadata, "mediaSourceRecorded");
+        const recovered = await materializeProviderContext({
+          context: { messages: convertToLlm(projected) },
+          workspaceDir: fixture.attempt.workspaceDir,
+          supportsNativeAudio: true,
+          sendOggVoiceNotes: true,
+          admittedInputs: [{ ...readAgain![0]!, transcriptMessage: legacy }],
+        });
+        expect(JSON.stringify(recovered.messages)).toContain("Finish this exact turn");
+        expect(JSON.stringify(recovered.messages)).not.toContain(bytes.toString("base64"));
+        expect(readAgain?.[0]?.recorder?.hasPersisted()).toBe(true);
+        Reflect.deleteProperty(legacy, "idempotencyKey");
+        const keyless = await materializeProviderContext({
+          context: { messages: convertToLlm(projected) },
+          workspaceDir: fixture.attempt.workspaceDir,
+          supportsNativeAudio: true,
+          sendOggVoiceNotes: true,
+          admittedInputs: [{ ...readAgain![0]!, transcriptMessage: legacy }],
+        });
+        expect(JSON.stringify(keyless.messages)).toContain("Finish this exact turn");
+        expect(JSON.stringify(keyless.messages)).not.toContain(bytes.toString("base64"));
         expect(resolveUserTranscriptContexts([earlier], inputs, undefined)?.size ?? 0).toBe(0);
       } finally {
         await cleanupEmbeddedAttemptResources({

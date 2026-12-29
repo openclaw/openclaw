@@ -934,7 +934,16 @@ async function materializePromptMediaMessages(
     const admitted = new Map<unknown, AgentMessage>(
       // A queued upload was accepted without a durable grant to forward its original audio.
       options.admittedInputs
-        .filter((input) => !input.recorder?.recoveredChatUpload)
+        .filter(({ recorder, transcriptMessage }) => {
+          if (recorder?.recoveredChatUpload) {
+            return false;
+          }
+          // A persisted key identifies a turn but does not prove its attachment source.
+          return (
+            (!recorder?.hasPersisted() && !Reflect.get(transcriptMessage, "idempotencyKey")) ||
+            Reflect.get(transcriptMessage, "__openclaw")?.mediaSourceRecorded === true
+          );
+        })
         .map(
           (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
         ),
