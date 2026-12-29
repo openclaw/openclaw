@@ -12,7 +12,10 @@ import type { SessionBranchSummarySnapshot } from "./session-history-read.types.
 import { readCommittedTranscriptPrefix } from "./session-transcript-authority.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
-export type { SessionBranchSummaryReadResult } from "./session-history-read.types.js";
+export type {
+  SessionBranchSummaryReadResult,
+  SessionBranchSummaryWorkerResult,
+} from "./session-history-read.types.js";
 
 const SESSION_BRANCH_CACHE_MAX_ENTRIES = 64;
 const SESSION_BRANCH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
@@ -32,6 +35,7 @@ export type SessionBranchSummaryReadRequest = {
   database: { agentId: string; path: string };
   sessionKey: string;
   previous?: SessionBranchSummarySnapshot;
+  whole?: boolean;
 };
 const sessionBranchCache = new LruCache<RetainedBranchSummary>(SESSION_BRANCH_CACHE_MAX_ENTRIES, {
   maxBytes: SESSION_BRANCH_CACHE_MAX_BYTES,
@@ -45,7 +49,7 @@ function chargedEntry(
   branchBytes: number,
 ): RetainedBranchSummary {
   const metadata = {
-    snapshot: { ...snapshot, branches: undefined },
+    snapshot: { ...snapshot, branches: undefined, scan: undefined },
     branchBytes,
     approximateBytes: 0,
   };
@@ -87,7 +91,12 @@ function trackBranchPrefix(change: SessionRowChange): void {
     return;
   }
   const cached = retained.snapshot;
-  if (!cached.appendSafe || !cached.source || !cached.generation || cached.maxSeq === null) {
+  if (
+    !(cached.appendSafe || cached.scan) ||
+    !cached.source ||
+    !cached.generation ||
+    cached.maxSeq === null
+  ) {
     return;
   }
   const prefix = readCommittedTranscriptPrefix(
@@ -117,7 +126,7 @@ function sessionBranchCacheKey(databasePath: string, sessionKey: string): string
   return `${databasePath}\0${sessionKey}`;
 }
 
-export function branchWriteToken(databasePath: string, sessionKey: string, sessionId: string) {
+function branchWriteToken(databasePath: string, sessionKey: string, sessionId: string) {
   return readSqliteDatabaseScopedWriteTokenForPath(databasePath, [
     ...collectSessionEntryLookupKeys(sessionKey),
     sqliteSessionIdWriteScope(sessionId),
@@ -165,7 +174,6 @@ export function cacheSessionBranchSummaries(
   sessionKey: string,
   writeToken: string | undefined,
   snapshot: SessionBranchSummarySnapshot,
-  startChatToken?: string,
 ): void {
   if (writeToken === undefined) {
     return;
@@ -186,8 +194,7 @@ export function cacheSessionBranchSummaries(
       ...snapshot,
       writeToken,
       scopedWriteToken:
-        readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken ||
-        scopedWriteToken === startChatToken
+        readSqliteDatabaseWriteTokenForPath(databasePath) === writeToken
           ? scopedWriteToken
           : undefined,
     },
@@ -197,6 +204,30 @@ export function cacheSessionBranchSummaries(
     entry.snapshot = cloneBranchSnapshot(entry.snapshot);
   }
   retainBranches(cacheKey, entry);
+}
+
+export function advanceSessionBranchScan(
+  databasePath: string,
+  sessionKey: string,
+  previous: SessionBranchSummarySnapshot | undefined,
+  progress: SessionBranchSummarySnapshot,
+): SessionBranchSummarySnapshot {
+  const key = sessionBranchCacheKey(databasePath, sessionKey);
+  const current = sessionBranchCache.peek(key)?.snapshot;
+  const movedOn =
+    current &&
+    (current.generation === progress.generation
+      ? !current.scan || (current.maxSeq ?? -1) >= (progress.maxSeq ?? -1)
+      : current.generation !== previous?.generation);
+  if (movedOn) {
+    return cloneBranchSnapshot(current);
+  }
+  const bytes = progress.scan?.reduce((total, chunk) => total + chunk.byteLength, 0) ?? 0;
+  const entry = chargedEntry(key, { ...progress, writeToken: undefined }, bytes);
+  if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
+    retainBranches(key, entry);
+  }
+  return progress;
 }
 
 export function invalidateSessionBranchCache(

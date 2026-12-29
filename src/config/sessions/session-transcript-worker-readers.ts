@@ -105,6 +105,14 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
 ): (input: Input, signal?: AbortSignal, onDispatch?: () => void) => Promise<T> {
   return async function (this: ReaderContext, input, signal, onDispatch) {
+    let binaryBytes = 0;
+    const text = JSON.stringify(input, (_key, value: unknown) => {
+      if (value instanceof Uint8Array) {
+        binaryBytes += value.byteLength;
+        return undefined;
+      }
+      return value;
+    });
     return this.runRequest<Request, T>(
       () => {
         onDispatch?.();
@@ -114,7 +122,7 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
         }
         return "env" in request && request.env ? { ...request, env: { ...request.env } } : request;
       },
-      JSON.stringify(input).length * 2,
+      text.length * 2 + binaryBytes,
       project,
       signal,
       undefined,

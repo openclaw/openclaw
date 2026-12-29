@@ -5,16 +5,16 @@ import { withScopedOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-ag
 import { readSessionBranchSummaries } from "./session-accessor.sqlite-branch-summaries.js";
 import type {
   SessionBranchSummaryReadRequest,
-  SessionBranchSummaryReadResult,
+  SessionBranchSummaryWorkerResult,
 } from "./session-accessor.sqlite-branches.js";
 import { readSessionEntryIdentity } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 
 export function readSessionBranchSnapshot(
   database: OpenClawAgentReadOnlyDatabase,
-  request: Pick<SessionBranchSummaryReadRequest, "sessionKey" | "previous">,
-): SessionBranchSummaryReadResult {
-  return runSqliteReadSnapshotSync<SessionBranchSummaryReadResult>(
+  request: Pick<SessionBranchSummaryReadRequest, "sessionKey" | "previous" | "whole">,
+): SessionBranchSummaryWorkerResult {
+  return runSqliteReadSnapshotSync<SessionBranchSummaryWorkerResult>(
     database.db,
     () => {
       const databaseIdentity = readOpenClawAgentDatabaseIdentity(database).identity;
@@ -32,19 +32,26 @@ export function readSessionBranchSnapshot(
         previous.generation === watermark.generation &&
         previous.maxSeq !== null &&
         watermark.maxSeq !== null &&
-        previous.maxSeq <= watermark.maxSeq
+        (previous.scan ? previous.maxSeq < watermark.maxSeq : previous.maxSeq <= watermark.maxSeq)
           ? previous
           : undefined;
       const summaries =
-        cached?.maxSeq === watermark.maxSeq
+        cached?.maxSeq === watermark.maxSeq && !cached.scan
           ? cached
-          : readSessionBranchSummaries(database, entry.sessionId, cached);
+          : readSessionBranchSummaries(
+              database,
+              entry.sessionId,
+              cached,
+              request.whole ? undefined : watermark.maxSeq,
+            );
+      const progress = "progress" in summaries ? summaries.progress : undefined;
       return {
-        status: "ok",
+        status: progress ? "partial" : "ok",
         source: { sessionId: entry.sessionId, databaseIdentity },
         ...watermark,
         appendSafe: summaries.appendSafe,
         branches: summaries.branches,
+        ...progress,
       };
     },
     { operationLabel: "session branch summaries read" },
@@ -53,7 +60,7 @@ export function readSessionBranchSnapshot(
 
 export function readSessionBranchSummariesInWorker(
   request: SessionBranchSummaryReadRequest,
-): SessionBranchSummaryReadResult {
+): SessionBranchSummaryWorkerResult {
   const result = withScopedOpenClawAgentDatabaseReadOnly(
     (database) => readSessionBranchSnapshot(database, request),
     request.database,

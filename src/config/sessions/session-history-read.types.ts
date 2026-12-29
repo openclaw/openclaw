@@ -31,11 +31,16 @@ export type SessionBranchSummarySnapshot = SessionTranscriptWatermark & {
   branches: SessionBranchSummary[];
   appendSafe?: boolean;
   source?: { sessionId: string; databaseIdentity: string };
+  scan?: readonly Uint8Array[];
 };
 
 export type SessionBranchSummaryReadResult =
   | ({ status: "ok" } & SessionBranchSummarySnapshot)
   | { status: "missing-session" | "failed" };
+
+export type SessionBranchSummaryWorkerResult =
+  | SessionBranchSummaryReadResult
+  | ({ status: "partial" } & SessionBranchSummarySnapshot);
 
 export type SessionModelContextLimits = {
   maxBytes: number;

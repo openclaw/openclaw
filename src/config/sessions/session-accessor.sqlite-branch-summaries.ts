@@ -1,8 +1,10 @@
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { iterateSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
+import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
 import {
   extractSessionBranchHeadline,
   projectSessionBranchEntry,
@@ -19,35 +21,74 @@ import {
 type BranchTree = SessionTranscriptTree<SessionBranchTranscriptEntry | undefined>;
 type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined };
 type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | undefined };
-type SessionBranchSummaries = { branches: SessionBranchSummary[]; appendSafe: boolean };
+type SessionBranchSummaries = {
+  branches: SessionBranchSummary[];
+  appendSafe: boolean;
+  progress?: { scan: Uint8Array[]; maxSeq: number };
+};
+type NavigationRow = {
+  entry: SessionBranchTranscriptEntry | undefined;
+  identityCount?: number | null;
+};
+
+const MIN_BRANCH_SCAN_ROWS = 5_000;
+const BRANCH_SCAN_GROWTH = 1 / 8;
+
+function* readNavigationRows(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  after = -1,
+  limit?: number,
+): Generator<NavigationRow & { seq: number }> {
+  const db = getSessionKysely(database.db);
+  const query = db
+    .selectFrom("transcript_events")
+    .select(["seq", transcriptEventNavigationSql(database.db).as("event_json")])
+    .where("session_id", "=", sessionId)
+    .where("seq", ">", after)
+    .orderBy("seq", "asc")
+    .select((eb) =>
+      eb
+        .selectFrom("transcript_event_identities")
+        .select((identity) => identity.fn.countAll<number>().as("count"))
+        .where("session_id", "=", sessionId)
+        .as("identity_count"),
+    )
+    .$if(limit !== undefined, (bounded) => bounded.limit(limit ?? 0));
+  for (const row of iterateSqliteQuerySync(database.db, query)) {
+    yield {
+      seq: row.seq,
+      entry: projectSessionBranchEntry(JSON.parse(row.event_json), row.seq),
+      identityCount: row.identity_count,
+    };
+  }
+}
+
+function* readScannedRows(scan: readonly Uint8Array[]): Generator<NavigationRow> {
+  for (const chunk of scan) {
+    const entries: Array<SessionBranchTranscriptEntry | null> = JSON.parse(
+      zstdDecompressSync(chunk).toString("utf8"),
+    );
+    for (const entry of entries) {
+      yield { entry: entry ?? undefined };
+    }
+  }
+}
 
 export function scanSessionTranscriptNavigationTree(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   pending: readonly TranscriptEvent[] = [],
+  rows: Iterable<NavigationRow> = readNavigationRows(database, sessionId),
 ): { tree: BranchTree; appendSafe: boolean } {
-  const db = getSessionKysely(database.db);
   let navigationCount = 0;
   let identityCount: number | null = 0;
   let appendSafe = true;
   const tree = scanSessionTranscriptTree(
     (function* () {
-      const query = db
-        .selectFrom("transcript_events")
-        .select(["seq", transcriptEventNavigationSql(database.db).as("event_json")])
-        .where("session_id", "=", sessionId)
-        .orderBy("seq", "asc")
-        .select((eb) =>
-          eb
-            .selectFrom("transcript_event_identities")
-            .select((identity) => identity.fn.countAll<number>().as("count"))
-            .where("session_id", "=", sessionId)
-            .as("identity_count"),
-        );
-      for (const row of iterateSqliteQuerySync(database.db, query)) {
+      for (const { entry, identityCount: rowIdentityCount } of rows) {
         navigationCount++;
-        identityCount = row.identity_count;
-        const entry = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
+        identityCount = rowIdentityCount ?? identityCount;
         appendSafe &&=
           typeof entry?.id === "string" && entry.id.length > 0 && entry.id.trim() === entry.id;
         yield entry;
@@ -73,7 +114,8 @@ export function scanSessionTranscriptNavigationTree(
 export function readSessionBranchSummaries(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  previous?: { branches: SessionBranchSummary[]; appendSafe?: boolean; maxSeq: number | null },
+  previous?: SessionBranchSummarySnapshot,
+  lastSeq?: number | null,
 ): SessionBranchSummaries {
   const db = getSessionKysely(database.db);
   const navigationQuery = db
@@ -152,7 +194,31 @@ export function readSessionBranchSummaries(
       };
     }
   }
-  const { tree, appendSafe } = scanSessionTranscriptNavigationTree(database, sessionId);
+  const after = previous?.scan ? (previous.maxSeq ?? -1) : -1;
+  const scan = previous?.scan ?? [];
+  const limit =
+    typeof lastSeq === "number"
+      ? Math.max(MIN_BRANCH_SCAN_ROWS, Math.floor(after * BRANCH_SCAN_GROWTH))
+      : undefined;
+  const rows = [...readNavigationRows(database, sessionId, after, limit)];
+  const last = rows.at(-1);
+  if (last && last.seq < (lastSeq ?? -1)) {
+    const chunk = zstdCompressSync(JSON.stringify(rows.map(({ entry }) => entry ?? null)));
+    return {
+      branches: [],
+      appendSafe: false,
+      progress: { scan: [...scan, new Uint8Array(chunk)], maxSeq: last.seq },
+    };
+  }
+  const { tree, appendSafe } = scanSessionTranscriptNavigationTree(
+    database,
+    sessionId,
+    [],
+    (function* () {
+      yield* readScannedRows(scan);
+      yield* rows;
+    })(),
+  );
   const paths = new Map<string, BranchPathSummary>();
   const headlines = new Map<HeadlineCandidate, string | undefined>();
   const branches: SessionBranchSummary[] = [];

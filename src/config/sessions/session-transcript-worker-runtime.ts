@@ -91,14 +91,18 @@ function projectionTarget(input: SessionHistoryWorkerPreparedInput) {
 export function runSessionBranchSummaryWorkerRequest(
   request: SessionBranchSummaryReadRequest,
   signal?: AbortSignal,
-  onDispatch?: () => void,
 ) {
   const { database, ...read } = request;
+  const queued = new AbortController();
+  const cancelQueued = () => queued.abort(signal?.reason);
+  const keepRunning = () => signal?.removeEventListener("abort", cancelQueued);
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", cancelQueued, { once: true });
   return withSessionHistoryWorkerDatabase(
     database,
-    (owner) => owner.readBranchSummaries({ request: read }, signal, onDispatch),
+    (owner) => owner.readBranchSummaries({ request: read }, queued.signal, keepRunning),
     sessionStoreLane,
-  );
+  ).finally(keepRunning);
 }
 
 export async function prewarmSessionHistoryWorker(

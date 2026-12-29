@@ -82,7 +82,7 @@ const { tempDirs, createSession, createSiblingSession } = useSessionMessageCutFi
 afterEach(() => vi.restoreAllMocks());
 
 function expectActiveBranch(
-  result: Awaited<ReturnType<typeof listSessionBranches>>,
+  result: BranchResult,
   leafEntryId: string,
   headline: string,
   messageCount?: number,
@@ -94,7 +94,11 @@ function expectActiveBranch(
   });
 }
 
-function requireBranches(result: Awaited<ReturnType<typeof listSessionBranches>>) {
+type BranchResult =
+  | Awaited<ReturnType<typeof listSessionBranches>>
+  | ReturnType<typeof readSessionBranchSummariesInWorker>;
+
+function requireBranches(result: BranchResult) {
   assert(result.status === "ok", "expected branch list result");
   return result.branches;
 }
@@ -467,94 +471,6 @@ describe("SQLite session branches", () => {
     );
   });
 
-  const itWithSpareWorker = it.skipIf(sessionStoreLane.pool.getSnapshot().maxWorkers < 2);
-  async function createBranchReadHarness() {
-    const { env, scope } = await createSession();
-    const run = transcriptWorker.runSessionBranchSummaryWorkerRequest;
-    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
-    const list = (signal?: AbortSignal) => listSessionBranches({ ...scope, signal });
-    const startHeld = async () => {
-      const [entered, release] = [createTestCheckpoint(), createDeferredCore()];
-      const [index, viewer] = [reads.mock.calls.length, new AbortController()];
-      reads.mockImplementationOnce(async (...args) => {
-        const snapshot = await run(...args);
-        entered.resolve();
-        await release.promise;
-        return snapshot;
-      });
-      const reply = list(viewer.signal);
-      await entered.waitBefore(reply, "Branch scan did not finish");
-      return {
-        leave: async () => {
-          viewer.abort();
-          expect(await reply).toEqual({ status: "failed" });
-          return reads.mock.calls[index]![1]!;
-        },
-        finish: async () => {
-          release.resolve();
-          await reads.mock.results[index]!.value;
-        },
-      };
-    };
-    const append = (content: string) =>
-      appendTranscriptMessage(scope, { eventId: content, message: { role: "user", content } });
-    return { append, env, list, reads, startHeld };
-  }
-
-  itWithSpareWorker(
-    "serves a retry from its abandoned scan after an older scan settles",
-    async () => {
-      const { append, env, list, reads, startHeld } = await createBranchReadHarness();
-      const chat = { env, headline: "other", sessionId: "other", sessionKey: "agent:main:other" };
-      const older = await startHeld();
-      await older.leave();
-      await append("second");
-      const newer = await startHeld();
-      await older.finish();
-      await newer.leave();
-      await createSiblingSession(chat);
-      const joined = list();
-      await newer.finish();
-      expectActiveBranch(await joined, "second", "second");
-      expectActiveBranch(await list(), "second", "second");
-      expect(reads).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  itWithSpareWorker("keeps one abandoned scan through a queue and newer reads", async () => {
-    const { append, env, list, reads, startHeld } = await createBranchReadHarness();
-    const database = { agentId, env, path: openOpenClawAgentDatabase({ agentId, env }).path };
-    const [kept, viewer] = [await startHeld(), new AbortController()];
-    await append("second");
-    const release = createDeferredCore<boolean>();
-    const { pool } = sessionStoreLane;
-    const hold = () =>
-      transcriptWorker.withSessionHistoryWorkerDatabase(
-        database,
-        (owner) => owner.searchTranscripts({ agentId, query: "answer" }, () => release.promise),
-        sessionStoreLane,
-      );
-    const held = Array.from({ length: pool.getSnapshot().maxWorkers }, hold);
-    try {
-      await vi.waitFor(() => expect(pool.getSnapshot().activeTasks).toBe(held.length));
-      const reply = list(viewer.signal);
-      await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length + 1));
-      expect((await kept.leave()).aborted).toBe(false);
-      viewer.abort();
-      await expect(reply).resolves.toEqual({ status: "failed" });
-      await vi.waitFor(() => expect(pool.getSnapshot().pendingTasks).toBe(held.length));
-    } finally {
-      release.resolve(false);
-      await Promise.all(held);
-    }
-    const extra = await startHeld();
-    expect((await extra.leave()).aborted).toBe(true);
-    expectActiveBranch(await list(), "second", "second");
-    await Promise.all([kept.finish(), extra.finish()]);
-    expectActiveBranch(await list(), "second", "second");
-    expect(reads).toHaveBeenCalledTimes(4);
-  });
-
   it("cancels queued cold branch reads and reuses summaries after restoration", async ({
     signal,
   }) => {
@@ -619,6 +535,78 @@ describe("SQLite session branches", () => {
     expect(reads).toHaveBeenCalledTimes(2);
     expect(readSessionBranchSummariesInWorker(request)).toEqual(first);
   });
+
+  it.each(["unchanged", "extended", "rewritten"] as const)(
+    "finishes a long branch list from where a timed-out request stopped (chat %s)",
+    async (chat) => {
+      const { scope } = await createSession();
+      const events = (text: string) => [
+        { type: "session", id: scope.sessionId, version: 3 },
+        ...Array.from({ length: 11_000 }, (_, index) =>
+          branchMessage(
+            `event-${index}`,
+            index === 0 ? null : `event-${index === 5_500 ? 4_000 : index - 1}`,
+            `${text} ${index}`,
+          ),
+        ),
+      ];
+      await replaceTranscriptEvents(scope, events("text"));
+      const read = transcriptWorker.runSessionBranchSummaryWorkerRequest;
+      const starts: Array<number | null | undefined> = [];
+      const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+      reads.mockImplementation((request, requestSignal) => {
+        starts.push(request.previous?.maxSeq);
+        return read(request, requestSignal);
+      });
+      const controller = new AbortController();
+      const { pool } = sessionStoreLane;
+      const runDatabaseRead = pool.runDatabaseRead.bind(pool);
+      const dispatches = vi.spyOn(pool, "runDatabaseRead");
+      dispatches.mockImplementation((prepare, options) =>
+        runDatabaseRead(() => {
+          const input = prepare();
+          if (input.kind === "branch-summaries") {
+            queueMicrotask(() => controller.abort());
+          }
+          return input;
+        }, options),
+      );
+      await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual({
+        status: "failed",
+      });
+      dispatches.mockRestore();
+      const databasePath = openOpenClawAgentDatabase(scope).path;
+      const stoppedAt = await vi.waitFor(() => {
+        const scanned = readCachedSessionBranchSummaries(databasePath, scope.sessionKey)?.maxSeq;
+        assert(scanned);
+        return scanned;
+      });
+      expect(starts).toHaveLength(1);
+      if (chat === "extended") {
+        await appendTranscriptMessage(scope, {
+          eventId: "event-new",
+          parentId: "event-10999",
+          message: { role: "user", content: "text new" },
+        });
+      } else if (chat === "rewritten") {
+        await replaceTranscriptEvents(scope, events("other"));
+      }
+      starts.length = 0;
+      const retry = new AbortController();
+      const active = {
+        unchanged: summary("event-10999", "text 10999", 9_501, true),
+        extended: summary("event-new", "text new", 9_502, true),
+        rewritten: summary("event-10999", "other 10999", 9_501, true),
+      }[chat];
+      const listed = requireBranches(await listSessionBranches({ ...scope, signal: retry.signal }));
+      expect(listed).toMatchObject([
+        { ...active },
+        summary("event-5499", `${chat === "rewritten" ? "other" : "text"} 5499`, 5_500),
+      ]);
+      expect(starts[0]).toBe(stoppedAt);
+      reads.mockRestore();
+    },
+  );
 
   it("recomputes summaries after physical database replacement with identical watermarks", async () => {
     const { env } = await createSession();
