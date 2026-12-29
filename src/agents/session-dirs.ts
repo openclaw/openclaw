@@ -12,30 +12,25 @@ const BOOKKEEPING =
   /^(schema_meta|session_key_contract|memory_index_state|cache_entries|auth_profile_\w+|\w+_fts_(config|data))$/u;
 const seen = new Set<string>();
 
-export function isLeftoverFolder(folder: string): boolean {
+export function isLeftoverFolder(folder: string, configured: readonly string[]): boolean {
   const siblingDatabase = (id: string) =>
     path.join(path.dirname(folder), id, "agent", "openclaw-agent.sqlite");
   const pathname = siblingDatabase(path.basename(folder));
   try {
     if (
       agentEngineInput() ||
+      configured.includes(normalizeAgentId(path.basename(folder))) ||
       seen.has(pathname) ||
-      !fsSync.existsSync(pathname) ||
-      fsSync
-        .readdirSync(path.dirname(folder))
-        .filter((it) => fsSync.existsSync(siblingDatabase(it))).length < 2
+      !fsSync.existsSync(pathname)
     ) {
       return false;
     }
     const inspection = inspectOpenClawAgentDatabaseOwner(pathname);
     const owner = inspection.status === "owned" ? inspection.agentId : undefined;
-    if (owner === normalizeAgentId(path.basename(folder))) {
-      seen.add(pathname);
-    }
     const others = fsSync.readdirSync(folder).filter((it) => !/^(agent|\.DS_Store)$/u.test(it));
     if (
       !owner ||
-      seen.has(pathname) ||
+      (owner === normalizeAgentId(path.basename(folder)) && seen.add(pathname)) ||
       !fsSync.existsSync(siblingDatabase(owner)) ||
       fsSync.existsSync(path.join(folder, "agent", "codex-home", "sessions")) ||
       others.some((entry) => fsSync.readdirSync(path.join(folder, entry)).length > 0)
@@ -76,6 +71,7 @@ function mapAgentSessionDirs(
 export function resolveAgentSessionDirsFromAgentsDirSync(
   agentsDir: string,
   includeDirName?: (dirName: string) => boolean,
+  configured: readonly string[] = [],
 ): string[] {
   let entries: Dirent[];
   try {
@@ -85,7 +81,7 @@ export function resolveAgentSessionDirsFromAgentsDirSync(
   }
 
   return mapAgentSessionDirs(agentsDir, entries, includeDirName).filter(
-    (sessionsDir) => !isLeftoverFolder(path.dirname(sessionsDir)),
+    (sessionsDir) => !isLeftoverFolder(path.dirname(sessionsDir), configured),
   );
 }
 

@@ -71,7 +71,7 @@ export function listOrphanAgentDirs(
         if (
           !safeStatSync(nestedAgentDir)?.isDirectory() ||
           isReservedSystemAgentId(agentId) ||
-          isLeftoverFolder(path.join(agentsRoot, dirName)) ||
+          isLeftoverFolder(path.join(agentsRoot, dirName), [...configuredIds]) ||
           isSharedAuthStoreOwner({
             ownership: sharedAuthOwnership,
             agentAuthDbPath: resolveAuthProfileDatabasePath(nestedAgentDir),

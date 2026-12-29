@@ -338,7 +338,7 @@ export async function maybeMigrateModelCatalogCredentials(params: {
       (dir) =>
         active.some((agent) => agent.path === dir) ||
         fs.existsSync(path.join(dir, "models.json")) ||
-        !isLeftoverFolder(path.dirname(dir)),
+        !isLeftoverFolder(path.dirname(dir), listAgentIds(params.cfg)),
     )
     .filter((agentDir) => !isRetained(agentDir));
   const mainStore = loadPersistedSharedAuthProfileStore(env) ?? emptyStore();
