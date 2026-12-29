@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../pages/chat/components/chat-activity-pills.css";
 import "../styles/lobster-pet.css";
 import "../test-helpers/load-styles.ts";
 import { installRunAnimationSync } from "./run-animation-sync.ts";
@@ -47,14 +48,21 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     const mark = start("session-run-spinner");
     await expect.poll(() => animationOf(mark).playState).toBe("paused");
     const title = start("chat-activity-group__label chat-activity-group__label--live text-shimmer");
-    title.textContent = "Running checks";
-    await expect.poll(() => getComputedStyle(title).animationPlayState).toBe("running, paused");
+    title.innerHTML =
+      'Running checks<span class="shimmer-light"><span><span data-text="Running checks"></span></span></span>';
+    const sweep = () =>
+      title
+        .getAnimations({ subtree: true })
+        .filter((light) => light instanceof CSSAnimation && light.animationName === "text-shimmer")
+        .map((light) => light.playState);
+    await expect.poll(sweep).toEqual(["paused", "paused"]);
     await expect.poll(() => getComputedStyle(title).opacity).toBe("1");
     const queued = start("session-glyph__ring");
     await expect.poll(() => animationOf(queued).playState).toBe("paused");
     queued.classList.add("session-glyph__ring--queued");
     root.dataset.nativeWindowActive = "true";
     await expect.poll(() => animationOf(mark).playState).toBe("running");
+    await expect.poll(sweep).toEqual(["running", "running"]);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     await expect.poll(() => animationOf(mark).playState).toBe("paused");
@@ -85,6 +93,30 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
       focus(true);
       expect(getComputedStyle(claw, pseudo).animationPlayState).toBe("running");
     }
+  });
+
+  it("leaves nothing tracked on a label that outlives its light", async () => {
+    const label = start("text-shimmer");
+    label.innerHTML =
+      'Compacting<span class="shimmer-light"><span><span data-text="Compacting"></span></span></span>';
+    const light = label.querySelector(".shimmer-light")!;
+    await expect.poll(() => light.getAttribute("data-run-motion")).toBe("visible");
+    light.remove();
+    label.classList.remove("text-shimmer");
+    expect(label.outerHTML).toBe('<span class="">Compacting</span>');
+  });
+
+  it("pauses a pill's light while its dock is inactive", async () => {
+    const dock = start("chat-activity-pills");
+    dock.innerHTML =
+      '<span class="text-shimmer">Working<span class="shimmer-light"><span><span data-text="Working"></span></span></span></span>';
+    const sweep = () => dock.getAnimations({ subtree: true }).map((mark) => mark.playState);
+    await expect.poll(() => dock.querySelector("[data-run-motion]")).not.toBeNull();
+    expect(sweep()).toEqual(["running", "running"]);
+    dock.dataset.presented = "false";
+    expect(sweep()).toEqual(["paused", "paused"]);
+    dock.dataset.presented = "true";
+    expect(sweep()).toEqual(["running", "running"]);
   });
 
   it("resumes a scrolled mark only when both visible and focused", async () => {

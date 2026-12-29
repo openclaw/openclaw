@@ -12,7 +12,11 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { markCronJobActive, noteActiveCronJobOperator } from "../../cron/active-jobs.js";
+import {
+  clearCronJobActive,
+  markCronJobActive,
+  noteActiveCronJobOperator,
+} from "../../cron/active-jobs.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -999,6 +1003,7 @@ it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop]
     expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(role);
     expect(stopped).toEqual([profile.id]);
   } finally {
+    clearCronJobActive("automation");
     releaseInvalidations?.();
     setRuntimeConfigSnapshot(previous ?? {});
   }
