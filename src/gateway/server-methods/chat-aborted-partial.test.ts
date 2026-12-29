@@ -15,6 +15,7 @@ import {
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { describeWatchdogStop } from "../../sessions/session-controller.watchdog-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
@@ -64,6 +65,7 @@ async function armStoppedRun(
   const before = await loadTranscriptEvents(scope);
   const chatRunState = createAbortTestRunState(seed ? [] : [[runId, { buffer: text }]]);
   seed?.(chatRunState, runId);
+  const operation = new AbortController();
   partial.armAbortedPartialFallback({
     context: {
       chatRunState,
@@ -76,14 +78,16 @@ async function armStoppedRun(
     },
     runId,
     entry,
-    producer: { abortSignal: new AbortController().signal, completed },
+    producer: { abortSignal: operation.signal, completed },
   });
-  const stop = (cause: "rpc" | "subagent-kill" = "rpc") =>
-    registration.controller.abort(createAgentRunDirectAbortError(cause));
+  const stop = (cause: "rpc" | "subagent-kill" | "watchdog" = "rpc") =>
+    cause === "watchdog"
+      ? operation.abort(describeWatchdogStop([], undefined, undefined, false))
+      : registration.controller.abort(createAgentRunDirectAbortError(cause));
   return { scope, text, runId, registration, entry, warn, broadcast, before, stop };
 }
 
-it.each(["rpc", "subagent-kill"] as const)(
+it.each(["rpc", "subagent-kill", "watchdog"] as const)(
   "saves a partial after %s without inheriting another session's transcript writer",
   (cause) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -107,17 +111,18 @@ it.each(["rpc", "subagent-kill"] as const)(
         );
         producer.resolve(undefined);
         await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
-        expect(await loadTranscriptEvents(run.scope)).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              message: expect.objectContaining({
-                role: "assistant",
-                openclawDisplayContent: [{ type: "text", text: run.text }],
-                openclawAbort: { aborted: true, origin: "rpc", runId: run.runId },
-              }),
-            }),
-          ]),
+        const saved = (await loadTranscriptEvents(run.scope)).filter(
+          (event) => (event as { type?: string }).type === "message",
         );
+        expect(saved).toEqual([
+          expect.objectContaining({
+            message: expect.objectContaining({
+              role: "assistant",
+              openclawDisplayContent: [{ type: "text", text: run.text }],
+              openclawAbort: { aborted: true, origin: "rpc", runId: run.runId },
+            }),
+          }),
+        ]);
         expect(await loadTranscriptEvents(parent)).toEqual(beforeParent);
         expect(run.warn).not.toHaveBeenCalled();
       } finally {

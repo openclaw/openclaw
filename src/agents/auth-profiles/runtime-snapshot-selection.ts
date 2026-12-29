@@ -8,6 +8,7 @@ import { reportCommittedInlineAuthFailure } from "./constants.js";
 import { observeCachedCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { assertAuthProfileMigrationStateAtDatabasePath } from "./legacy-source-diagnostic.js";
 import { resolveRuntimeStoreKey } from "./mutation-lineage.js";
+import type { OAuthRenewal } from "./oauth-shared.js";
 import {
   getPreparedSharedAuthStoreOwnership,
   getSharedAuthStoreOwnershipAtPath,
@@ -40,6 +41,7 @@ export type SharedAuthProfileStoreMutation = {
   profileSetChanged?: boolean;
   stateChanged: boolean;
   selectionChanged?: boolean;
+  oauthRenewal?: OAuthRenewal;
   profileIds: Iterable<string>;
 };
 

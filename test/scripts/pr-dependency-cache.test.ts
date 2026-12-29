@@ -30,6 +30,7 @@ import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
+  createIndependentPrFixtureEnv,
   createSettledPrCacheEntry as entry,
   anchoredStdio,
   prDirectoryIdentity,
@@ -50,7 +51,7 @@ function bootstrapSource() {
     .split("\nEOF_TOOLING")[0]!;
 }
 
-function dependencyIdentityFixture() {
+function dependencyIdentityFixture(patchPath = "patches/example.patch") {
   const root = tempDirs.make("pr-dependency-inputs-");
   const git = (...args: string[]) => {
     const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
@@ -66,9 +67,9 @@ function dependencyIdentityFixture() {
     "package.json": '{"scripts":{"prepare":"node scripts/prepare.mjs"}}',
     "ui/package.json": "{}",
     "pnpm-lock.yaml": "lockfileVersion: '9.0'",
-    "pnpm-workspace.yaml": "packages: [ui]",
+    "pnpm-workspace.yaml": `packages: [ui]\npatchedDependencies:\n  example@1.0.0: ${patchPath}\n`,
     ".npmrc": "node-linker=isolated",
-    "patches/example.patch": "patch",
+    [patchPath]: "patch",
     "scripts/prepare.mjs": "readFileSync('schema.sql')",
     "schema.sql": "CREATE TABLE example (id INTEGER);",
     "packages/example/tsconfig.json": "{}",
@@ -118,7 +119,7 @@ function dependencyIdentityFixture() {
       {
         input: bootstrapSource().replace(
           "materializeDependencies(...process.argv.slice(2));",
-          "process.stdout.write(dependencyKey(...JSON.parse(readFileSync(process.argv[2], 'utf8'))));",
+          "process.stdout.write(dependencyKey(...JSON.parse(readFileSync(process.argv[2], 'utf8'))).key);",
         ),
         encoding: "utf8",
       },
@@ -935,6 +936,42 @@ process.stdout.write(JSON.stringify({ error, code, callbacks, attempts, inspecti
 }
 
 describePosix("frozen PR dependency identity", () => {
+  it("reports conservative key scope without changing key bytes", () => {
+    const result = spawnSync(
+      requireNodeTool("node"),
+      ["--test", resolve("test/scripts/pr-dependency-key.node.mjs")],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  });
+
+  it.each([
+    "frozen installs",
+    "retained handoff",
+    "interrupted publication",
+    "interrupted replay",
+    "interrupted staging",
+    "interrupted intent",
+    "shared tooling",
+    "capacity uses",
+  ])("checks dependency capacity: %s", (name) => {
+    const result = spawnSync(
+      requireNodeTool("node"),
+      [
+        "--test",
+        `--test-name-pattern=${name}`,
+        resolve("test/scripts/pr-dependency-capacity.node.mjs"),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+        env: createIndependentPrFixtureEnv(),
+      },
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  });
+
   it("imports the shared input projection without entering either materializer CLI", () => {
     const moduleUrl = pathToFileURL(resolve("scripts/pr-lib/materialize-dependencies.mjs")).href;
     const result = spawnSync(
@@ -955,6 +992,7 @@ console.log(JSON.stringify(projectDependencyInputs([
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       inputs: ["100644 blob fixture\tpnpm-lock.yaml"],
+      audited: false,
       presence: [true],
       hasDist: false,
     });
@@ -965,6 +1003,8 @@ console.log(JSON.stringify(projectDependencyInputs([
     const first = key();
     write("src/page.ts", "export const page = 2;");
     write("packages/example/src-extra/native.ts", "export const native = 2;");
+    write("patches/README.md", "Patch maintenance notes");
+    write("patches/.gitkeep", "");
     expect(key()).toBe(first);
     for (const [name, value] of Object.entries(files)) {
       if (name === "src/page.ts") {
@@ -993,6 +1033,19 @@ console.log(JSON.stringify(projectDependencyInputs([
     const historical = key(null);
     write("src/page.ts", "export const page = 5;");
     expect(key(null)).not.toBe(historical);
+  });
+
+  it("keeps a nonstandard patch in the key across audit changes", () => {
+    const patch = "patches/custom.diff";
+    const { write, key } = dependencyIdentityFixture(patch);
+    const first = key();
+    write("src/page.ts", "export const page = 2;");
+    expect(key()).toBe(first);
+    write(patch, "updated patch");
+    const stale = key();
+    expect(stale).not.toBe(first);
+    write("patches/README.md", "changed with a stale audit");
+    expect(key()).not.toBe(stale);
   });
 });
 
@@ -1334,16 +1387,20 @@ retireAnchorDependencies(anchor, () => {
   it("refuses a persistently busy owner within a finite budget without stealing its lock", () => {
     const f = fixture();
     withDependencyCacheLock(f.cache, () => {
-      const started = performance.now();
       const result = child(
         f,
-        "withDependencyCacheLock(cache, () => collectUnusedDependencyCaches({}));",
+        `
+import { performance } from "node:perf_hooks";
+let elapsed = 0;
+performance.now = () => elapsed;
+Atomics.wait = () => {
+  elapsed += 1_000;
+  if (elapsed > 60_000) throw new Error("Exceeded the metadata wait budget");
+};
+withDependencyCacheLock(cache, () => { throw new Error("Stole a live lock"); });`,
       );
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("metadata is busy");
-      const elapsed = performance.now() - started;
-      expect(elapsed).toBeGreaterThanOrEqual(1_000);
-      expect(elapsed).toBeLessThan(3_000);
+      expect(result.stderr).toContain("metadata is busy after 60000 ms; retain");
       expect(readdirSync(join(f.cache, ".metadata-lock"))).toHaveLength(2);
     });
     expect(existsSync(join(f.cache, ".metadata-lock"))).toBe(false);

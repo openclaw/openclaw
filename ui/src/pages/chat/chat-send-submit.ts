@@ -176,7 +176,8 @@ async function submitChat(
   const keepsDraftInput =
     !widgetPrompt &&
     rawParsedCommand != null &&
-    localSlashCommandKeepsDraftInput(rawParsedCommand.command.key);
+    (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
+      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
   const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -341,15 +342,24 @@ async function submitChat(
       }
       host.chatRunError = null;
       const question = extractCompanionCommandQuestion(userMessage);
-      const submitKey = chatSubmitKey(host, "local", message, []);
+      const images = deliveredAttachments.filter((item) => item.mimeType.startsWith("image/"));
+      const submitKey = chatSubmitKey(host, "local", message, images);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         recordHistory();
+        if (images.length) {
+          const sent = await host.openSessionCompanion?.(question, images);
+          if (!sent || !submitGuardOptions.isCurrent()) {
+            return;
+          }
+        }
         const recovery = captureChatCommandComposerRecovery(
           host,
           submitGuardOptions.scope,
-          clearComposer("all"),
+          clearComposer(
+            images.length ? { sentIds: new Set(images.map((image) => image.id)) } : "all",
+          ),
         );
-        const opened = await host.openSessionCompanion?.(question);
+        const opened = images.length > 0 || (await host.openSessionCompanion?.(question));
         settleChatCommandComposer(
           host,
           recovery,
@@ -400,6 +410,7 @@ async function submitChat(
     }
     const localCommand =
       parsed?.command.executeLocal &&
+      !(parsed.command.key === "help" && parsed.args && !message.includes("\n")) &&
       !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;
@@ -494,6 +505,7 @@ async function submitChat(
       const waitsForPicker = key === "redirect";
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
+      const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -511,6 +523,9 @@ async function submitChat(
         ) {
           return;
         }
+        if (opensChatWithMessage && rejectOversizedAttachments()) {
+          return;
+        }
         const recoveryScope = submittedStoredScope;
         recordHistory();
         const recoveryComposer = exportsSession
@@ -524,7 +539,7 @@ async function submitChat(
           host,
           key,
           parsed.args,
-          isRunCommand ? deliveredAttachments : undefined,
+          isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
         );
         const completed = dispatchResult === "completed";
         if (
@@ -572,7 +587,11 @@ async function submitChat(
     ? inlineEdit
       ? inlineEdit.source.workContext
       : attachedContext
-        ? { ...(ambientContext?.selection ? ambientContext : undefined), ...attachedContext }
+        ? {
+            ...(ambientContext?.selection ? ambientContext : undefined),
+            ...attachedContext,
+            title: attachedContext.title,
+          }
         : ambientContext
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
@@ -601,7 +620,7 @@ async function submitChat(
   const submissionIsCurrent = () =>
     scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
   const submitMessage = async (guard: ChatSubmitGuard) => {
-    if (host.chatLoading && connectionBound) {
+    if (host.chatLoading && connectionBound && (host.connected || !inlineEdit)) {
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
       }

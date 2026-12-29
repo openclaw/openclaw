@@ -10,6 +10,7 @@ import {
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
@@ -155,7 +156,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           }
         };
         try {
-          warm.recovered = true;
+          warm.recoverAtMs = Infinity;
           warm.candidates = new Map();
           warm.notedSkips = new Map();
           warm.providerBackoffUntil = new Map();
@@ -346,6 +347,174 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
             warm.held.discard(key, remaining);
           }
           Object.assign(warm, previous);
+          cleanupSessionResources(sessionId);
+          configureAiTransportHost(host);
+          clearEmbeddedSessionPromptStates([sessionId]);
+          await clearActivePluginRegistry();
+        }
+      },
+    );
+  },
+);
+
+it.for(["silent", "interrupted", "unusable-summary"] as const)(
+  "sends a bounded history once after a long break when the last turn was %s",
+  { timeout: 120_000 },
+  async (last, { signal }) => {
+    await withOpenClawTestState(
+      {
+        label: "cold-return",
+        env: { ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined },
+      },
+      async (state) => {
+        const config = idleConfig(state);
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        const sessionId = `cold-return-${last}`;
+        const sessionKey = `agent:main:dashboard:${sessionId}`;
+        const target = captureSessionTranscriptTargetBinding({
+          agentId: "main",
+          sessionId,
+          sessionKey,
+          storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+        });
+        const key = promptCacheKeepWarmCandidateKey(target.agentId, sessionKey);
+        const host = getAiTransportHost();
+        const requests: unknown[] = [];
+        const run = async (runId: string, prompt: string) => {
+          const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cold-return");
+          try {
+            const result = await runEmbeddedAgent({
+              preparedRunAdmission: admission,
+              agentId: target.agentId,
+              sessionId,
+              sessionKey,
+              sessionTarget: target,
+              agentDir: state.agentDir(),
+              workspaceDir: state.workspaceDir,
+              config,
+              provider,
+              model,
+              agentHarnessRuntimeOverride: "openclaw",
+              modelSelectionLocked: true,
+              codeModeOverride: false,
+              thinkLevel: "off",
+              toolsAllow: ["cache_probe"],
+              runId,
+              timeoutMs: 90_000,
+              abortSignal: signal,
+              prompt,
+            });
+            expect(result.meta.error).toBeUndefined();
+          } finally {
+            admission.close();
+          }
+        };
+        try {
+          await loadAndActivateRootPluginRegistry({
+            config,
+            workspaceDir: state.workspaceDir,
+            throwOnLoadError: true,
+          });
+          const start = Date.now() - 120 * minute;
+          await upsertSessionEntryCore(target, { sessionId, updatedAt: start });
+          const manager = await SessionManager.openAsync(target);
+          const turns = 40;
+          for (let turn = 0; turn < turns; turn++) {
+            const ends = turn === turns - 1;
+            await manager.appendMessageAsync({
+              role: "user",
+              content: turn === 20 ? "Never publish the ledger." : `Question ${turn}.`,
+              timestamp: start + turn * 2,
+            });
+            await manager.appendMessageAsync(
+              makeAssistantMessageFixture({
+                api,
+                provider,
+                model,
+                timestamp: start + turn * 2 + 1,
+                content:
+                  ends && last === "interrupted"
+                    ? [{ type: "toolCall", id: "probe", name: "cache_probe", arguments: {} }]
+                    : [
+                        {
+                          type: "text",
+                          text:
+                            ends && last === "silent"
+                              ? "NO_REPLY"
+                              : `Answer ${turn}. ${"Copper ledger. ".repeat(300)}`,
+                        },
+                      ],
+                stopReason: ends && last === "interrupted" ? "toolUse" : "stop",
+                errorMessage: undefined,
+                usage: {
+                  ...createZeroUsageFixture(),
+                  input: promptTokens - 100,
+                  cacheWrite: 100,
+                  cacheWrite5m: 100,
+                  totalTokens: promptTokens,
+                },
+              }),
+            );
+          }
+          if (last === "unusable-summary") {
+            const entryId = expectDefined(manager.getLeafId(), "settled reply");
+            const source = expectDefined(
+              await readActiveTranscriptEntryAnchorAsync({ ...target, entryId }),
+              "summary source",
+            );
+            using replacement = warm.held.prepare(
+              key,
+              expectDefined(manager.getSessionTarget(), "summary owner"),
+              source.storePath,
+            );
+            replacement.hold({
+              source,
+              route: { provider, model },
+              expiresAt: start + 10 * minute,
+              endedAt: start + 5 * minute,
+              // Larger than the model's whole window, so it can never be applied.
+              result: {
+                summary: "Oversized summary. ".repeat(120_000),
+                firstKeptEntryId: entryId,
+                tokensBefore: promptTokens,
+              },
+            });
+          }
+          configureAiTransportHost({
+            ...host,
+            buildModelFetch: () => async (input, init) => {
+              requests.push(await new Request(input, init).json());
+              return providerResponse({
+                api,
+                model,
+                id: `msg_cold_${requests.length}`,
+                messageId: `cold_${requests.length}`,
+                text: "Acknowledged.",
+                calls: [],
+              }).response;
+            },
+          });
+          await run(`${sessionId}-back`, "I am back.");
+          expect(requests).toHaveLength(1);
+          const first = snapshotProviderPrefix(api, requests[0]);
+          const sent = first.history.join("");
+          expect(sent).toContain("I am back.");
+          expect(sent).toContain("Never publish the ledger.");
+          expect(sent).toContain("Answer 38.");
+          expect(sent).not.toContain("Answer 5.");
+          expect(sent).not.toContain("Oversized summary.");
+
+          await run(`${sessionId}-next`, "And the next one?");
+          expect(requests).toHaveLength(2);
+          assertStableProviderPrefix(first, snapshotProviderPrefix(api, requests[1]), {
+            label: "warm turn after the return",
+          });
+        } finally {
+          const remaining = warm.held.get(key, target);
+          if (remaining) {
+            warm.held.discard(key, remaining);
+          }
           cleanupSessionResources(sessionId);
           configureAiTransportHost(host);
           clearEmbeddedSessionPromptStates([sessionId]);

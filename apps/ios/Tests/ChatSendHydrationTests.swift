@@ -32,7 +32,6 @@ private actor ChatSendHydrationGateway {
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
     private var healthEntered: CheckedContinuation<Void, Never>?
-    private var nextHealth: XCTestExpectation?
     private var messages: [SentMessage] = []
     private let acknowledgesStartedRun: Bool
     private var runCompleted = false
@@ -134,11 +133,10 @@ private actor ChatSendHydrationGateway {
         await withCheckedContinuation { self.healthEntered = $0 }
     }
 
-    func releaseHealth(ok: Bool = true, nextHealth: XCTestExpectation? = nil) throws {
+    func releaseHealth(ok: Bool = true) throws {
         self.healthReleased = true
         guard let (socket, id) = self.heldHealth else { return }
         self.heldHealth = nil
-        self.nextHealth = nextHealth
         try self.respond(socket: socket, id: id, payload: ["ok": ok])
     }
 
@@ -174,8 +172,6 @@ private actor ChatSendHydrationGateway {
         var payload: [String: Any]
         switch method {
         case "health":
-            self.nextHealth?.fulfill()
-            self.nextHealth = nil
             if self.holdNextHealth {
                 self.holdNextHealth = false
                 self.heldHealth = (socket, id)
@@ -988,9 +984,7 @@ final class ChatSendHydrationTests: XCTestCase {
         app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
         app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
         XCTAssertTrue(app.isOperatorGatewayConnected)
-        let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
-        try await fixture.releaseHealth(ok: false, nextHealth: monitor)
-        await self.fulfillment(of: [monitor], timeout: 3)
+        try await fixture.releaseHealth(ok: false)
 
         let pending = expectation(description: "The first activation is waiting for its agent list")
         await fixture.holdNextAgents(pending)

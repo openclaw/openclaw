@@ -40,6 +40,7 @@ type ViewKind =
   | "widgets"
   | "inlineViews"
   | "noticeViews"
+  | "filePreviewRenderers"
   | "replacements";
 
 type ViewRegistration = ControlUiRegistration<{ mount: ControlUiView<unknown> }>;
@@ -216,7 +217,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     }
   };
   const update = () => {
-    if (!mountAbort || !viewContext || !registration) {
+    if (!mountAbort || !viewContext || !registration || !handle?.update) {
       return;
     }
     try {
@@ -225,7 +226,7 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         props: scopedProps(mountAbort.signal),
         presented: host.presented,
       };
-      handle?.update?.(viewContext);
+      handle.update(viewContext);
     } catch (failure) {
       fail(failure);
     }
@@ -320,7 +321,20 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     return (
       <div
         data-plugin-view-root
-        style={{ display: "contents" }}
+        style={
+          props.kind === "filePreviewRenderers"
+            ? {
+                position: "relative",
+                flex: "1 1 0",
+                width: "100%",
+                height: "100%",
+                "min-width": 0,
+                "min-height": 0,
+                overflow: "auto",
+                background: "var(--panel)",
+              }
+            : { display: "contents" }
+        }
         ref={(element) => {
           container = element;
         }}

@@ -29,6 +29,7 @@ import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestCheckpoint } from "../entered-gate.test-support.js";
+import { continueAuthProfileAuthorization } from "./authorization-lifetime.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
@@ -267,6 +268,124 @@ it.each(["shared", "agent"] as const)(
     });
   },
 );
+
+it.each([
+  { change: "renewal", accountId: "shared-account", cooldown: false, oauthRenewal: "settled" },
+  {
+    change: "renewal with a cooldown",
+    accountId: "shared-account",
+    cooldown: true,
+    oauthRenewal: "settled",
+  },
+  {
+    change: "account switch",
+    accountId: "other-account",
+    cooldown: false,
+    oauthRenewal: undefined,
+  },
+] as const)(
+  "announces a shared $change without a new login for agents with their own",
+  async ({ accountId, cooldown, oauthRenewal }) => {
+    await withState(async (state) => {
+      const profileId = "fixture:default";
+      const oauth = (account: string, access: string) => ({
+        version: 1,
+        profiles: {
+          [profileId]: {
+            type: "oauth" as const,
+            provider: "fixture",
+            accountId: account,
+            access,
+            refresh: `${access}-refresh`,
+            expires: Date.now() + 3_600_000,
+          },
+        },
+      });
+      const agentDir = state.agentDir("own-login");
+      const own = oauth("own-account", "own");
+      save(oauth("shared-account", "shared"));
+      save(own, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; retires: boolean }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        events.push({
+          agentDir: event.agentDir,
+          oauthRenewal: event.oauthRenewal,
+          retires: !event.availabilityOnly && !event.oauthRenewal,
+        });
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            current.profiles[profileId] = continueAuthProfileAuthorization(
+              current.profiles[profileId],
+              oauth(accountId, "renewed").profiles[profileId]!,
+            );
+            if (cooldown) {
+              current.usageStats = { [profileId]: { cooldownUntil: Date.now() + 60_000 } };
+            }
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(snapshot(agentDir)?.profiles).toEqual(own.profiles);
+      expect(events.filter((event) => !event.agentDir)).toContainEqual({
+        agentDir: undefined,
+        oauthRenewal,
+        retires: oauthRenewal === undefined,
+      });
+      expect(events.some((event) => event.retires)).toBe(oauthRenewal === undefined);
+    });
+  },
+);
+
+it("announces an agent's own renewal once, after its runtime store is current", async () => {
+  await withState(async (state) => {
+    const profileId = "fixture:default";
+    const oauth = (access: string) => ({
+      type: "oauth" as const,
+      provider: "fixture",
+      accountId: "own-account",
+      access,
+      refresh: `${access}-refresh`,
+      expires: Date.now() + 3_600_000,
+    });
+    const agentDir = state.agentDir("own-login");
+    save({ version: 1, profiles: { [profileId]: oauth("own") } }, agentDir);
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewed = oauth("renewed");
+    const events: Array<{ oauthRenewal?: string; current: boolean }> = [];
+    const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      const current = snapshot(agentDir)?.profiles[profileId];
+      events.push({
+        oauthRenewal: event.oauthRenewal,
+        current: current?.type === "oauth" && current.access === renewed.access,
+      });
+    });
+    try {
+      await updateStore({
+        agentDir,
+        saveOptions,
+        updater(current) {
+          current.profiles[profileId] = continueAuthProfileAuthorization(
+            current.profiles[profileId],
+            renewed,
+          );
+          return true;
+        },
+      });
+    } finally {
+      unregister();
+    }
+    expect(events).toEqual([{ oauthRenewal: "settled", current: true }]);
+  });
+});
 
 it("keeps shared credentials denied after worker death without a native outcome", async () => {
   await withState(async (state) => {

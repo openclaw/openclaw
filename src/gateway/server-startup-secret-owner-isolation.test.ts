@@ -121,6 +121,8 @@ function expectOwnerWarnings(warnings: unknown, paths: string[]) {
   );
 }
 
+const sshMachine = { host: "lab.example", user: "operator", port: 22 };
+
 describe("Gateway startup SecretRef owner isolation", () => {
   let server: Awaited<ReturnType<typeof startTestGatewayServer>> | undefined;
 
@@ -364,6 +366,8 @@ describe("Gateway startup SecretRef owner isolation", () => {
         GEMINI_API_KEY: "test-gemini-api-key",
         HEALTHY_MEMORY_KEY: "healthy-memory-key",
         HEALTHY_SANDBOX_IDENTITY: "healthy-sandbox-identity",
+        HEALTHY_SSH_PASSWORD: "healthy-ssh-placeholder",
+        MISSING_SSH_PASSWORD: undefined,
         OPENCLAW_TEST_ACTIVE_WEB_SEARCH_SECRET: undefined,
         MISSING_MEMORY_KEY: undefined,
         MISSING_SANDBOX_IDENTITY: undefined,
@@ -378,6 +382,12 @@ describe("Gateway startup SecretRef owner isolation", () => {
           gateway: {
             ...baseConfig().gateway,
             auth: { mode: "token", token: envRef("GATEWAY_TOKEN_REF") },
+            nodes: {
+              ssh: {
+                Lab: { ...sshMachine, password: envRef("MISSING_SSH_PASSWORD") },
+                Healthy: { ...sshMachine, password: envRef("HEALTHY_SSH_PASSWORD") },
+              },
+            },
           },
           secrets: { providers: { default: { source: "env" } } },
           tts: elevenlabs(envRef("MISSING_TTS_KEY")),
@@ -417,11 +427,15 @@ describe("Gateway startup SecretRef owner isolation", () => {
         await expectReady(await start(false));
         const active = getActiveSecretsRuntimeSnapshot();
         expect(active?.config.gateway?.auth?.token).toBe("placeholder");
+        expect(active?.config.gateway?.nodes?.ssh?.Healthy?.password).toBe(
+          "healthy-ssh-placeholder",
+        );
         expectOwnerWarnings(active?.warnings, [
           "models.providers.openai.apiKey",
           "tts.providers.elevenlabs.apiKey",
           "memory.search.remote.apiKey",
           "agents.defaults.sandbox.ssh.identityData",
+          "gateway.nodes.ssh.Lab.password",
           "cron.webhookToken",
           "skills.entries.cold.apiKey",
           "plugins.entries.google.config.webSearch.apiKey",

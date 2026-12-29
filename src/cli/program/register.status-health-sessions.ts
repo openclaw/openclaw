@@ -329,7 +329,12 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       "Retire stale direct-DM session rows that no longer match session.dmScope=main",
       false,
     )
-    .option("--active-key <key>", "Protect this session key from budget-eviction")
+    .option("--active-key <key>", "Protect this session key from budget-eviction", (key) => {
+      if (!key.trim()) {
+        throwExpectedCliError("--active-key must not be blank");
+      }
+      return key;
+    })
     .option("--json", "Output JSON", false)
     .addHelpText(
       "after",
