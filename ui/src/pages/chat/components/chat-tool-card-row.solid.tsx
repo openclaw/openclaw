@@ -2,7 +2,7 @@ import { dynamic, type JSX } from "@solidjs/web";
 import { createMemo, For, Loading, Match, Show, Switch } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerLight, ShimmerText } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { resolveToolCallView, type ToolCallView } from "../../../lib/chat/tool-call-view.ts";
@@ -201,8 +201,7 @@ function ToolRowContent(props: {
       </Match>
       <Match when={verb() && props.view.target}>
         <span class={["chat-tool-row__verb", { "text-shimmer": props.running }]}>
-          {verb()}
-          <ShimmerLight active={props.running} text={verb()} />
+          <ShimmerText active={props.running} text={verb()} />
         </span>
         <Show
           when={props.workspaceFilePath && props.onOpenWorkspaceFile}

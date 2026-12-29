@@ -4,7 +4,7 @@ import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerText } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
@@ -195,7 +195,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
         }
       >
         <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>
-          <ShimmerText active={running()} text={verb()!} />
+          <ShimmerText active={running()} text={verb()} />
         </span>
         <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
         <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>

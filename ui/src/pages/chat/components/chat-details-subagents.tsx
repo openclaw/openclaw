@@ -2,7 +2,7 @@ import { For, Show, createMemo } from "solid-js";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerLight, ShimmerText } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -81,8 +81,7 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
           class={["chat-details-subagents__name", { "text-shimmer": isWorking(props.row) }]}
           ref={nameOverflow}
         >
-          {props.row.label}
-          <ShimmerLight active={isWorking(props.row)} text={props.row.label} />
+          <ShimmerText active={isWorking(props.row)} text={props.row.label} />
         </span>
         <span
           class={[

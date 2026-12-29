@@ -1,6 +1,6 @@
 import { createSignal, lazy, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerText } from "../../../components/solid/shimmer-light.tsx";
 import type { ChatCompaction } from "../../../lib/chat/chat-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
@@ -25,8 +25,7 @@ export function ChatCompactionActivity(props: { item: ChatCompaction }) {
           class={["chat-tool-row__title", { "text-shimmer": props.item.phase === "active" }]}
           role="status"
         >
-          {props.item.label}
-          <ShimmerLight active={props.item.phase === "active"} text={props.item.label} />
+          <ShimmerText active={props.item.phase === "active"} text={props.item.label} />
         </span>
         <span class="chat-tool-row__chevron" aria-hidden="true">
           <Icon name="chevronRight" />

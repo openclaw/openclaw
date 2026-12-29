@@ -4,7 +4,7 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerText } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -167,8 +167,7 @@ function DesktopRow(props: {
                     }
                   >
                     <span class="subagents-desktop__working text-shimmer">
-                      {t("chat.subagentsPanel.desktopWorking")}
-                      <ShimmerLight active text={t("chat.subagentsPanel.desktopWorking")} />
+                      <ShimmerText active text={t("chat.subagentsPanel.desktopWorking")} />
                     </span>{" "}
                     <Show
                       when={

@@ -499,7 +499,13 @@ suite.define(() => {
     const shimmering = () =>
       page.evaluate(() =>
         [...document.querySelectorAll(".text-shimmer")]
-          .filter((label) => label.getAnimations({ subtree: true }).length > 0)
+          .filter(
+            (label) =>
+              label
+                .getAnimations({ subtree: true })
+                .filter((mark) => (mark as CSSAnimation).animationName === "text-shimmer")
+                .length === 2,
+          )
           .map((label) => label.textContent),
       );
 

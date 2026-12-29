@@ -13,7 +13,7 @@ export function ShimmerLight(props: { active?: boolean; text?: string; children?
   );
 }
 
-export function ShimmerText(props: { active: boolean; text: string }) {
+export function ShimmerText(props: { active?: boolean; text?: string }) {
   const text = createMemo(() => props.text);
   return (
     <>

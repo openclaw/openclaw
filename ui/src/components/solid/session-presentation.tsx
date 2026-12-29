@@ -82,12 +82,12 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
     </Show>
   );
 }
-function TraceQuarter(props: { left: number; top: number; turn: number; delay: number }) {
+function traceQuarter(left: number, top: number, turn: number, delay: number) {
   return (
-    <span class="session-glyph__trace-run" style={`left:${props.left}px;top:${props.top}px`}>
+    <span class="session-glyph__trace-run" style={`left:${left}px;top:${top}px`}>
       <svg
         viewBox="-11 -11 22 22"
-        style={`margin:${-props.top}px 0 0 ${props.left ? -7 : 1}px;rotate:${props.turn}deg;animation-delay:${props.delay}s`}
+        style={`margin:${-top}px 0 0 ${left ? -7 : 1}px;rotate:${turn}deg;animation-delay:${delay}s`}
       >
         <circle r="10" pathLength="360" stroke-dasharray="190.8 169.2" stroke-linecap="round" />
       </svg>
@@ -152,10 +152,10 @@ export function SessionGlyph(props: {
               </Show>
             </svg>
             <Show when={!props.queued}>
-              <TraceQuarter left={16} top={0} turn={-113.578} delay={-0.8647} />
-              <TraceQuarter left={16} top={11} turn={0} delay={-0.3647} />
-              <TraceQuarter left={0} top={11} turn={66.422} delay={-1.8647} />
-              <TraceQuarter left={0} top={0} turn={180} delay={-1.3647} />
+              {traceQuarter(16, 0, -113.578, -0.8647)}
+              {traceQuarter(16, 11, 0, -0.3647)}
+              {traceQuarter(0, 11, 66.422, -1.8647)}
+              {traceQuarter(0, 0, 180, -1.3647)}
             </Show>
           </span>
         </Show>

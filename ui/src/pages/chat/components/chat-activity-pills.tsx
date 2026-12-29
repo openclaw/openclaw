@@ -8,7 +8,7 @@ import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { observeScrollState } from "../../../components/scroll-state-observer.ts";
 import { progressCardPresentation } from "../../../components/session-progress-card.ts";
 import { BrandIcon, Icon, type IconName } from "../../../components/solid/icon.tsx";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
+import { ShimmerText } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
@@ -447,8 +447,7 @@ function ActivityPill(props: {
         {leading()}
       </Show>
       <span ref={labelRef} class={["activity-pill__label", { "text-shimmer": props.view.shine }]}>
-        {props.view.label}
-        <ShimmerLight active={Boolean(props.view.shine)} text={props.view.label} />
+        <ShimmerText active={Boolean(props.view.shine)} text={props.view.label} />
       </span>
       <Show when={props.view.count}>
         {(count) => <span class="activity-pill__count">{count()}</span>}
