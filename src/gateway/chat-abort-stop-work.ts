@@ -110,7 +110,7 @@ export async function stopAutomationsFor(profileId: string): Promise<void> {
     ({ runId }) => runId !== undefined && runIds.has(runId),
     { includeIndependentServices: true },
   );
-  commands.cancel();
+  commands.cancel(undefined, createChatAbortSignalReason("access-reduced", "authority-revoked"));
   await commands.settle().catch((error: unknown) => {
     log.warn(
       `Could not confirm that automation commands stopped after a role change: ${formatErrorMessage(error)}`,
@@ -138,12 +138,24 @@ async function stopOperatorWork(
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
-  const runs = registered.filter(
+  const owned = registered.filter(
     ([, entry]) =>
       matchesGateway(entry.input) &&
-      !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
+  const canWait = (entry: RpcSourceRef) =>
+    isEnqueuedRpcSource(entry) || entry.input.injection !== undefined;
+  const runs = owned.filter(([, entry]) => !canWait(entry));
+  for (const [, entry] of owned) {
+    if (canWait(entry)) {
+      if (entry.input.injection) {
+        entry.input.injection.withdrawal.abort();
+      } else {
+        entry.input.steer = undefined;
+        entry.input.steerNow = undefined;
+      }
+    }
+  }
   const direct = [
     ...new Set(
       captureSessionControllerStopCandidates({
@@ -162,7 +174,7 @@ async function stopOperatorWork(
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
-  commands.cancel();
+  commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
   const stopped = await Promise.all(
     [

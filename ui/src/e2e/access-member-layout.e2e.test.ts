@@ -358,7 +358,7 @@ suite.define(() => {
       async ({ page }) => {
         const status = {
           state: "on",
-          tunnel: { state: "ready", relayUrl: "https://relay.example.test" },
+          tunnel: { state: "running", relayUrl: "https://relay.example.test", relayOnline: true },
         };
         const link = { linked: true, clawId: "synthetic-claw", rootPub: "ed25519:root" };
         const gateway = await installMockGateway(page, {

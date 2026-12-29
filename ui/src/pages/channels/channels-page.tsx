@@ -22,6 +22,7 @@ import {
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../lib/gateway-page-binding.ts";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectChannels, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -544,8 +545,9 @@ export function ChannelsPage() {
     setSelectedChannel(null);
     setPairingFilter(channel, accountId);
     onSettled(() => {
-      if (active) {
-        pairingRoot?.scrollIntoView({
+      if (active && pairingRoot) {
+        focusProgrammatically(pairingRoot, { preventScroll: true });
+        pairingRoot.scrollIntoView({
           behavior: resolveScrollBehavior(),
           block: "start",
         });

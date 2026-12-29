@@ -1,8 +1,10 @@
+import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
 import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
   assertProfileSignInRemains,
   type OperatorAdmissionContext,
 } from "../../../gateway/operator-admission.js";
+import { OperatorRefusalError } from "../../../gateway/operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -12,6 +14,7 @@ import {
 import {
   GatewayOperatorAccessUnavailableError,
   isOperatorAuthorityUnavailable,
+  SessionAccessRefusedError,
 } from "../../../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
 import { defaultRuntime } from "../../../runtime.js";
@@ -163,6 +166,8 @@ export function retireFollowupRunCancellation(run: FollowupRun): void {
   state.cancellationRetired = true;
   run.turnAdoptionLifecycle?.onCancellationRetired?.();
 }
+const MAX_ACCESS_CHECK_RETRIES = 10;
+
 export async function prepareFollowupRunOperatorAuthority(
   run: FollowupRun,
   context: OperatorAdmissionContext,
@@ -175,7 +180,8 @@ export async function prepareFollowupRunOperatorAuthority(
   if (!state || state.adopted || !run.operatorAuthority) {
     return;
   }
-  const restoresSource = state.enqueued || recoveredWrite;
+  const restoresSource =
+    state.enqueued || run.controllerInput?.injectionWithdrawn || recoveredWrite;
   const { roleOnly, authPolicy } = run.operatorAuthority;
   const checksSignIn = roleOnly
     ? inputProvenance?.kind === "internal_system" &&
@@ -191,6 +197,7 @@ export async function prepareFollowupRunOperatorAuthority(
   if (state.completed) {
     throw new Error("Input completed before source adoption");
   }
+  let undecided = false;
   try {
     if (checksSignIn) {
       await assertProfileSignInRemains(run.operatorAuthority.profileId, context);
@@ -199,15 +206,30 @@ export async function prepareFollowupRunOperatorAuthority(
       return;
     }
     const automation = run.run.scheduledAutomation;
-    const restore = automation
+    const scheduled =
+      automation ||
+      (isExecCompletionInputProvenance(inputProvenance) &&
+        run.operatorAuthority.originStartGrant === "operator.cron");
+    const restore = scheduled
       ? restoreScheduledAutomationOperator
       : inputProvenance?.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
         ? restoreTalkConsultOperator
         : restoreGatewayQueuedOperatorRecovery;
+    const { agentId, sessionKey } = run.run;
+    const { channelOwner, channelRecoverySource } = run.operatorAuthority;
+    const session =
+      sessionKey &&
+      restore === restoreGatewayQueuedOperatorRecovery &&
+      ((inputProvenance?.kind ?? "external_user") === "external_user" ||
+        isExecCompletionInputProvenance(inputProvenance)) &&
+      !(channelOwner || channelRecoverySource)
+        ? { agentId, sessionKey }
+        : undefined;
     const restored = await restore({
       context,
       requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
+      session,
       source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,
       assertCurrent: () => {
@@ -218,6 +240,20 @@ export async function prepareFollowupRunOperatorAuthority(
           throw new Error("Input completed before source adoption");
         }
       },
+    }).catch((error: unknown) => {
+      if (
+        !session ||
+        state.completed ||
+        error instanceof SessionAccessRefusedError ||
+        error instanceof OperatorRefusalError
+      ) {
+        throw error;
+      }
+      const retries = state.accessCheckRetries ?? 0;
+      undecided =
+        !isExecCompletionInputProvenance(inputProvenance) && retries < MAX_ACCESS_CHECK_RETRIES;
+      state.accessCheckRetries = undecided ? retries + 1 : 0;
+      throw undecided ? error : new GatewayOperatorAccessUnavailableError();
     });
     const release = state.releaseAuthority;
     run.operatorAuthority = restored.authority;
@@ -233,6 +269,7 @@ export async function prepareFollowupRunOperatorAuthority(
     const input = run.controllerInput;
     if (
       input &&
+      !undecided &&
       !isOperatorAuthorityUnavailable(error) &&
       !(error instanceof GatewayDispatchUnavailableError && error.retryable)
     ) {
@@ -272,7 +309,10 @@ export async function admitFollowupRunLifecycle(
   try {
     await admission;
   } catch (error) {
-    state.failure = error;
+    const signal = run.controllerInput?.claim?.operation?.abortSignal;
+    if (!signal?.aborted || error !== signal.reason || !isAgentRunResetAbortReason(error)) {
+      state.failure = error;
+    }
     throw error;
   } finally {
     state.adopting = undefined;
@@ -301,6 +341,9 @@ export async function refuseCollaborativeSteering(
   const recorder = run.userTurnTranscriptRecorder;
   recorder?.markBlocked();
   try {
+    if (state?.settleCollaborativeSteeringRefusal) {
+      state.collaborativeSteeringRefusalNotice ??= await state.settleCollaborativeSteeringRefusal();
+    }
     recorder?.finishPendingInput?.("cancelled", "policy-refused");
     await recorder?.waitForPendingInputSettlement?.();
     await admitFollowupRunLifecycle(run);

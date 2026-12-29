@@ -72,6 +72,7 @@ async function resetGatewaySessionForCreation(
   const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
   const spawnedCwd = normalizeOptionalString(params.spawnedCwd);
   const execCwd = normalizeOptionalString(params.execCwd);
+  params.markEffects?.();
   const resetResult = await performGatewaySessionReset({
     key: canonicalParentSessionKey,
     operatorAuthority: (await params.operatorAuthority)?.authority,

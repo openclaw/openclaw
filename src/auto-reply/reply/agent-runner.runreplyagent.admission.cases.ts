@@ -11,7 +11,10 @@ import {
   type ReplyOperation,
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
-import { captureSessionControllerSettlement } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionControllerSettlement,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
 import * as controllerMailbox from "../../sessions/session-controller.mailbox.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
@@ -129,6 +132,47 @@ export function registerReplyAdmissionCases({
       }
     },
   );
+
+  it("runs an immediate input once when a read marker overlaps turn admission", async () => {
+    const sessionKey = "agent:main:read-marker";
+    const fixture = await makeSessionFixture({}, sessionKey);
+    const admit = turnAdmission.admitReplyTurn;
+    let mutation: Promise<void> | undefined;
+    let read = false;
+    const admission = vi.spyOn(turnAdmission, "admitReplyTurn").mockImplementationOnce((params) =>
+      admit({
+        ...params,
+        captureRunSelection: () => {
+          params.captureRunSelection?.();
+          mutation = runSessionMutation({
+            scope: fixture.storePath,
+            identities: [sessionKey],
+            kind: "read-marker",
+            policy: "wait",
+            run: async () => {
+              read = true;
+            },
+          });
+        },
+      }),
+    );
+    runEmbeddedAgentMock.mockImplementationOnce(async () => {
+      expect(read).toBe(true);
+      return { payloads: [{ text: "final" }], meta: {} };
+    });
+    const { run } = createMinimalRun({
+      ...fixture,
+      sessionKey,
+      runOverrides: { sessionId: fixture.sessionEntry.sessionId },
+    });
+    try {
+      await run();
+      expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    } finally {
+      admission.mockRestore();
+      await mutation;
+    }
+  });
 
   it("runs visible turns with the session id returned by admission", async () => {
     const active = createReplyOperation({

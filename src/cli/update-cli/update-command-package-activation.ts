@@ -95,7 +95,7 @@ export function createPackageUpdateActivationOptions(params: {
               ),
             onPrepared: (command: string) => {
               params.assertCurrent();
-              defaultRuntime.error(
+              console.warn(
                 `Package publication recovery: ${command}\nKeep other package managers stopped; repair may republish a missing installation. Recovery does not restart or verify the Gateway.`,
               );
             },

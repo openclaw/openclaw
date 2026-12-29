@@ -518,7 +518,12 @@ it("shares PostgreSQL queue capacity through RPC settlement and accounts for omi
         recovered?.spanId,
       ]);
       expect(spans.indexOf(accepted!)).toBeLessThan(spans.indexOf(requests[0]!));
-      expect(spans.filter((span) => span.name === "SELECT agent")).toHaveLength(8193);
+      expect(
+        spans.filter(
+          (span) =>
+            span.name === "SELECT" && span.attributes["openclaw.postgresql.store"] === "agent",
+        ),
+      ).toHaveLength(8193);
     } finally {
       await service.stop?.(ctx);
       lease.revoke();

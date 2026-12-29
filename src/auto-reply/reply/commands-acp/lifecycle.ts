@@ -60,6 +60,8 @@ import {
 } from "../../../sessions/session-controller.stop.js";
 import { stopSubagentsForRequester } from "../abort-operation.js";
 import { formatAbortReplyText, resolveAbortReplyOutcome } from "../abort.js";
+import { resolveAcpChannelAnswerScope } from "../acp-channel-answer-scope.js";
+import { createLazyAcpElicitationHandler } from "../acp-elicitation-handler-lazy.js";
 import {
   isChatBoundToTargetSession,
   resolveChatOperatorAuthority,
@@ -462,16 +464,15 @@ export async function handleAcpSteerAction(
           const steeringManager = getAcpSessionManager();
           let output = "";
           const ctx = params.rootCtx ?? params.ctx;
-          const sameChatTarget =
-            parsed.value.sessionToken === undefined &&
-            isChatBoundToTargetSession(ctx, (bound, boundAgentId) => {
-              const target = resolveAcpSessionTarget({
-                cfg: params.cfg,
-                sessionKey: bound,
-                agentId: boundAgentId,
-              });
-              return target.agentId === agentId && target.sessionKey === sessionKey;
+          const chatBoundToTarget = isChatBoundToTargetSession(ctx, (bound, boundAgentId) => {
+            const target = resolveAcpSessionTarget({
+              cfg: params.cfg,
+              sessionKey: bound,
+              agentId: boundAgentId,
             });
+            return target.agentId === agentId && target.sessionKey === sessionKey;
+          });
+          const sameChatTarget = parsed.value.sessionToken === undefined && chatBoundToTarget;
           const admittedRunContext = await prepareChannelRunAdmission({
             cfg: params.cfg,
             runId: requestId,
@@ -503,6 +504,24 @@ export async function handleAcpSteerAction(
             isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
             chatGrants: sameChatTarget,
           });
+          const onBlockReply =
+            chatBoundToTarget && params.opts?.questionPromptsHidden !== true
+              ? params.opts?.onBlockReply
+              : undefined;
+          const onElicitation = onBlockReply
+            ? createLazyAcpElicitationHandler({
+                sourceSessionKey: sessionKey,
+                targetSessionKey: sessionKey,
+                outerRequestId: requestId,
+                agentId,
+                runId: requestId,
+                delivery: {
+                  channelAnswerScope: resolveAcpChannelAnswerScope(ctx),
+                  onBlockReply,
+                },
+                isActive: () => getAdmittedRunDelegatedAuthority(admittedRunContext) !== undefined,
+              })
+            : undefined;
           const toolsDisabled =
             params.opts?.disableTools === true ||
             inboundRequesterRestrictsTools({
@@ -541,6 +560,14 @@ export async function handleAcpSteerAction(
               text: parsed.value.instruction,
               mode: "steer",
               requestId,
+              ...(onElicitation
+                ? {
+                    onBeforePrompt: async () => {
+                      await params.opts?.turnAdoptionLifecycle?.onAdopted();
+                    },
+                    onElicitation,
+                  }
+                : {}),
               onEvent: (event) => {
                 if (event.type !== "text_delta" || (event.stream && event.stream !== "output")) {
                   return;

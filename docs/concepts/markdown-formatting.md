@@ -101,7 +101,7 @@ IR (schematic):
 {
   "text": "Hello world - see docs.",
   "styles": [{ "start": 6, "end": 11, "style": "bold" }],
-  "links": [{ "start": 19, "end": 23, "href": "https://docs.openclaw.ai" }]
+  "links": [{ "start": 18, "end": 22, "href": "https://docs.openclaw.ai" }]
 }
 ```
 

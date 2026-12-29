@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { readTranscriptEventRows } from "../../config/sessions/session-accessor.sqlite-read.js";
-import { appendTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
+import {
+  appendTranscriptEventInTransaction,
+  appendTranscriptEventsInTransaction,
+} from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import {
   createSessionActorWorkerFixture,
   type Mutation,
 } from "../../config/sessions/session-actor-worker.test-support.js";
 import {
   createTranscriptIndexAppenderInTransaction,
+  markSessionTranscriptIndexDirtyInTransaction,
   reconcileSessionTranscriptIndexInTransaction,
 } from "../../config/sessions/session-transcript-index.js";
 import { searchSessionTranscriptsReadOnlySync } from "../../config/sessions/session-transcript-search.worker.js";
@@ -36,6 +40,9 @@ function projection(db: EngineConnection, sessionId: string) {
       .get(sessionId),
     fts: rows(
       "SELECT f.message_id, f.text, f.role, f.timestamp FROM session_transcript_fts_rows m JOIN session_transcript_fts f ON f.rowid = m.id WHERE m.session_id = ? ORDER BY m.id",
+    ),
+    facts: rows(
+      "SELECT seq, serialized_bytes, dependency_navigation_json FROM session_transcript_active_event_facts WHERE session_id = ? ORDER BY seq",
     ),
     identities: rows(
       "SELECT message_id FROM session_transcript_fts_rows WHERE session_id = ? ORDER BY id",
@@ -469,5 +476,54 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           ]);
         });
       }));
+
+    const question = message("question", "earlier", "user", "Needle question", 2);
+    const answer = message("answer", "question", "assistant", "Needle first answer", 3);
+    const side = (event: ReturnType<typeof message>) => ({ ...event, appendMode: "side" });
+    const select = (targetId: string) => ({ type: "leaf", id: "select", parentId: null, targetId });
+    it.each([
+      {
+        name: "revised-reply",
+        events: [select("question"), message("revised", "question", "assistant", "Revised", 4)],
+        active: [1, 2, 5],
+        text: ["Earlier", "Needle question", "Revised"],
+      },
+      {
+        name: "rejected-thinking",
+        events: [
+          side(message("answer-copy", "question", "assistant", "Copied answer", 3)),
+          side(message("retry-copy", "answer-copy", "user", "Copied retry", 4)),
+          select("retry-copy"),
+          message("accepted", "retry-copy", "assistant", "Accepted", 5),
+        ],
+        active: [1, 2, 4, 5, 7],
+        text: ["Earlier", "Needle question", "Copied answer", "Copied retry", "Accepted"],
+      },
+    ])("matches a full rebuild after every $name entry", ({ name, events, active, text }) =>
+      admit(() => {
+        const { database, scope } = fixture(name);
+        const db = database.db;
+        const resolved = { ...scope, env: process.env };
+        runSqliteImmediateTransactionSync(db, () => {
+          appendTranscriptEventsInTransaction(database, resolved, [
+            { type: "session", id: scope.sessionId, version: 3 },
+            message("earlier", null, "user", "Earlier", 1),
+            question,
+            answer,
+          ]);
+          for (const event of events) {
+            appendTranscriptEventInTransaction(database, resolved, event);
+            const appended = projection(db, scope.sessionId);
+            expect(appended.state).toMatchObject({ needs_rebuild: 0 });
+            markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId);
+            expect(reconcileSessionTranscriptIndexInTransaction(db, scope.sessionId)).toBe(true);
+            expect(appended).toEqual(projection(db, scope.sessionId));
+          }
+          const final = projection(db, scope.sessionId);
+          expect(final.active.map((row) => row.event_seq)).toEqual(active);
+          expect(final.fts.map((row) => row.text)).toEqual(text);
+        });
+      }),
+    );
   },
 );

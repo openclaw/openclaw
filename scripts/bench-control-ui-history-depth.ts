@@ -26,6 +26,7 @@ import {
   type ColdLoadCpuProfile,
 } from "./lib/control-ui-cold-load-trace.ts";
 import { startEngineMeasurement, type EngineMetrics } from "./lib/control-ui-engine-metrics.ts";
+import { observeHistoryApproach, seedHistoryApproach } from "./lib/control-ui-history-approach.ts";
 import { trackHistoryRpc, type HistoryRpc } from "./lib/control-ui-history-rpc.ts";
 import { createControlUiInjectionCommitOwner } from "./lib/control-ui-injection-commit.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
@@ -39,6 +40,7 @@ const { values } = parseArgs({
     "branch-results": { type: "string" },
     "profile-branch-phase": { type: "string", default: "" },
     "compare-bundle-dir": { type: "string" },
+    approach: { type: "string" },
     pairs: { type: "string", default: "1" },
     messages: { type: "string", default: "30000" },
     pages: { type: "string", default: "0" },
@@ -58,7 +60,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--scenario depth|branch-demand --variant baseline|candidate] [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--scenario depth|branch-demand --variant baseline|candidate] [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--approach direct|one|three|five|tools|short|reverse] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
 }
@@ -86,9 +88,13 @@ if (
 }
 const integer = (flag: keyof typeof values, min: number, max: number) =>
   parseBenchmarkInteger(String(values[flag]), `--${flag}`, min, max);
+if (values.approach && values.scenario !== "depth") {
+  throw new Error("--approach requires the depth scenario");
+}
+const approach = values.approach && seedHistoryApproach(values.approach);
 const options = {
   pairs: integer("pairs", 1, 100),
-  messages: integer("messages", 10, 1_000_000),
+  messages: approach ? approach.length : integer("messages", 10, 1_000_000),
   pages: integer("pages", 0, 10_000),
   earlyPages: integer("early-pages", 1, 100),
   skills: integer("skills", 0, 10_000),
@@ -126,6 +132,7 @@ const output = path.resolve(
     `.artifacts/control-ui-history-depth/${new Date().toISOString().replaceAll(":", "-")}`,
 );
 const sessionKey = "agent:main:history-depth-proof";
+const branchMarker = (key: string) => key.replaceAll(":", "-");
 const branchKeys = Array.from({ length: 4 }, (_, index) => `agent:main:branch-demand-${index}`);
 const viewport = { width: 1440, height: 900 };
 const wheelDeltaY = -1_000_000;
@@ -633,22 +640,22 @@ async function runBranchActions(
   const navigate = async (target: string) => {
     await page.locator(`openclaw-app-sidebar [data-session-key="${target}"] > a`).first().click();
     await page.waitForFunction(
-      (expected) => {
+      ({ expected, marker }) => {
         const pane = document.querySelector<BenchPane>(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
         return (
           pane?.sessionKey === expected &&
           !pane.transcriptLoading &&
-          JSON.stringify(pane.state?.chatMessages.at(-1)).includes(expected)
+          JSON.stringify(pane.state?.chatMessages.at(-1)).includes(marker)
         );
       },
-      target,
+      { expected: target, marker: branchMarker(target) },
       { timeout: pageTimeoutMs },
     );
   };
   const inject = async (phase: string) => {
-    const marker = `${key} ${phase}`;
+    const marker = `${branchMarker(key)} ${phase}`;
     const owner = await page.evaluateHandle(createControlUiInjectionCommitOwner, key);
     let outcome: { marker: string; messageId: string };
     try {
@@ -838,6 +845,9 @@ async function runSample(params: {
         JSON.stringify({ dismissedAtMs: 1770000000000 }),
       ),
     );
+    const observe = values.approach
+      ? await observeHistoryApproach(page, sessionKey, values.approach)
+      : undefined;
     rpc = trackHistoryRpc(page, {
       sessionKeys: values.scenario === "branch-demand" ? branchKeys : [sessionKey],
       trackBranches: values.scenario === "branch-demand",
@@ -858,7 +868,7 @@ async function runSample(params: {
     }
     await waitForControlUiGatewayReady(page, pageTimeoutMs);
     await page.waitForFunction(
-      ({ key, requireMarker }) => {
+      ({ key, marker }) => {
         const pane = document.querySelector<BenchPane>(
           "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
         );
@@ -866,10 +876,10 @@ async function runSample(params: {
           pane?.sessionKey === key &&
           !pane.transcriptLoading &&
           (pane.state?.chatMessages.length ?? 0) > 0 &&
-          (!requireMarker || JSON.stringify(pane.state?.chatMessages.at(-1)).includes(key))
+          (!marker || JSON.stringify(pane.state?.chatMessages.at(-1)).includes(marker))
         );
       },
-      { key: targetKey, requireMarker: Boolean(params.branchTarget) },
+      { key: targetKey, marker: params.branchTarget ? branchMarker(targetKey) : undefined },
       { timeout: pageTimeoutMs },
     );
     const bootMs = Date.now() - bootStarted;
@@ -905,8 +915,10 @@ async function runSample(params: {
     const loadedCount = () =>
       pane.evaluate((element) => (element as BenchPane).state!.chatMessages.length);
     const initialMessages = await loadedCount();
+    const reading = await observe?.();
     let stalled = false;
-    for (let index = 1; options.pages === 0 || index <= options.pages; index += 1) {
+    const limit = reading ? 0 : options.pages || Infinity;
+    for (let index = 1; index <= limit; index += 1) {
       await waitForHistoryQuiet(page, rpc.inFlight, options.settleMs);
       if ((await loadedCount()) >= options.messages) {
         break;
@@ -1009,6 +1021,7 @@ async function runSample(params: {
       browserCleanup,
       bootMs,
       initialMessages,
+      reading,
       stalled,
       pages,
       verification: {
@@ -1018,7 +1031,7 @@ async function runSample(params: {
           verification.uniqueIds === verification.withId &&
           verification.withSeq === verification.loaded &&
           verification.seqAscending,
-        complete: verification.loaded === options.messages,
+        complete: reading ? reading.complete : verification.loaded === options.messages,
       },
     };
   } catch (error) {
@@ -1305,11 +1318,10 @@ try {
     if (created.ok !== true) {
       throw new Error(`sessions.create failed for ${key}`);
     }
-    const messages = seedTranscript(
-      count,
-      key === sessionKey ? "Depth" : "Other",
-      1_780_000_000_000,
-    );
+    const messages =
+      key === sessionKey && approach
+        ? approach
+        : seedTranscript(count, key === sessionKey ? "Depth" : "Other", 1_780_000_000_000);
     for (let offset = 0; offset < messages.length; offset += 2_000) {
       await appendTranscriptMessages(
         { agentId: "main", sessionKey: key, sessionId: String(created.sessionId), env: owner.env },
@@ -1335,7 +1347,7 @@ try {
       await client.request("sessions.rewind", { sessionKey: key, entryId: id });
       await client.request("chat.inject", {
         sessionKey: key,
-        message: `${key} alternate branch fixture`,
+        message: `${branchMarker(key)} alternate branch fixture`,
       });
       const result = await client.request<{ branches: unknown[] }>("sessions.branches.list", {
         sessionKey: key,
@@ -1423,7 +1435,7 @@ try {
           ...result,
         });
         if (!result.verification.ok || !result.verification.complete) {
-          if (!result.verification.ok || options.pages === 0) {
+          if (!result.verification.ok || approach || options.pages === 0) {
             process.exitCode = 1;
           }
           console.warn(

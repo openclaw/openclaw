@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
@@ -18,17 +19,26 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "./session-entry-codec.js";
-import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
+import {
+  isUnreadableTranscriptError,
+  selectSessionTranscriptIndexStatus,
+} from "./session-transcript-index.js";
 import { iterateTranscriptPayloadRows } from "./session-transcript-read-bytes.js";
 import {
   decodeSessionTranscriptReportFacts,
   projectSessionTranscriptReportFacts,
+  type SessionTranscriptReportFacts,
 } from "./session-transcript-report-facts.js";
 import {
   findLatestCustomReport,
   readCustomReportRunId,
   TranscriptReportNavigation,
 } from "./session-transcript-report-policy.js";
+import {
+  readTranscriptReportRunCoverage,
+  selectTranscriptReportRunSequences,
+  type TranscriptReportRunIndex,
+} from "./session-transcript-report-runs.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
@@ -69,6 +79,15 @@ function readIndexedTranscriptHeader(
   }
   assertCurrentSessionTranscriptHeader(header);
   return { db, leafEventId: index.leaf_event_id };
+}
+
+function isPlainRewind(facts: SessionTranscriptReportFacts, targetId: string | null) {
+  return (
+    facts.kind === "leaf" &&
+    facts.entry.targetId === targetId &&
+    facts.entry.appendParentId === undefined &&
+    facts.entry.appendMode === undefined
+  );
 }
 
 export function readIndexedCustomBranchSequences(
@@ -217,7 +236,7 @@ export function readIndexedCustomBranchSequences(
             .onRef("previous.session_id", "=", "event.session_id")
             .onRef("previous.event_seq", "=", "event.seq"),
         )
-        .select(["event.seq", "event.event_json", "identity.parent_id"])
+        .select(["event.seq", "event.event_json", "identity.parent_id", "identity.event_id"])
         .select((eb) =>
           jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
         )
@@ -228,11 +247,38 @@ export function readIndexedCustomBranchSequences(
     );
     for (const row of returns) {
       const { facts } = readPayloadFacts(row);
+      if (isPlainRewind(facts, row.parent_id)) {
+        continue;
+      }
       if (
-        facts.kind !== "leaf" ||
-        facts.entry.targetId !== row.parent_id ||
-        facts.entry.appendParentId !== undefined ||
-        facts.entry.appendMode !== undefined
+        facts.kind !== "canonical" ||
+        facts.entry.type !== "message" ||
+        facts.entry.parentId !== row.parent_id ||
+        row.seq + 2 >= leaf.seq
+      ) {
+        return undefined;
+      }
+      const [side, marker] = executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("transcript_events")
+          .select(["seq", "event_json"])
+          .select((eb) =>
+            jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+          )
+          .where("session_id", "=", sessionId)
+          .where("seq", "in", [row.seq + 1, row.seq + 2])
+          .orderBy("seq"),
+      ).rows;
+      const selected = side && readPayloadFacts(side).facts;
+      if (
+        selected?.kind !== "canonical" ||
+        selected.entry.type !== "message" ||
+        selected.entry.appendMode !== "side" ||
+        selected.entry.id !== row.event_id ||
+        selected.entry.parentId !== row.parent_id ||
+        !marker ||
+        !isPlainRewind(readPayloadFacts(marker).facts, row.event_id)
       ) {
         return undefined;
       }
@@ -295,11 +341,37 @@ export function readIndexedCustomBranchSequences(
   return sequences;
 }
 
+function selectCustomReportCandidates(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+) {
+  return getSessionKysely(database.db)
+    .selectFrom("transcript_event_identities as identity")
+    .innerJoin("transcript_events as event", (join) =>
+      join
+        .onRef("event.session_id", "=", "identity.session_id")
+        .onRef("event.seq", "=", "identity.seq"),
+    )
+    .select(["event.seq", "event.event_json"])
+    .select((eb) =>
+      jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
+    )
+    .where("identity.session_id", "=", sessionId)
+    .where("identity.event_type", "=", "custom_message");
+}
+
+export type TranscriptReportRunRecorder = {
+  generation: string | null | undefined;
+  readRunId: (seq: number) => string | undefined;
+  record?: (index: TranscriptReportRunIndex) => void;
+};
+
 export function readIndexedTranscriptReport(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   selection: Extract<TranscriptReportSelection, { kind: "custom" }>,
   readEvent: (seq: number) => Record<string, unknown> | undefined,
+  runs?: TranscriptReportRunRecorder,
 ): PreparedTranscriptReport | undefined {
   const indexed = readIndexedTranscriptHeader(database, sessionId);
   if (!indexed) {
@@ -310,24 +382,49 @@ export function readIndexedTranscriptReport(
   if (selection.customTypes.length === 0) {
     return { ...prepared, latest: undefined };
   }
-  const candidates = iterateSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("transcript_event_identities as identity")
-      .innerJoin("transcript_events as event", (join) =>
-        join
-          .onRef("event.session_id", "=", "identity.session_id")
-          .onRef("event.seq", "=", "identity.seq"),
-      )
-      .select(["event.seq", "event.event_json"])
-      .select((eb) =>
-        jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
-      )
-      .where("identity.session_id", "=", sessionId)
-      .where("identity.event_type", "=", "custom_message")
-      .orderBy("identity.seq", "desc"),
+  const runId = selection.customRunId;
+  const generation = runId === undefined ? undefined : runs?.generation;
+  const indexedThrough = generation
+    ? readTranscriptReportRunCoverage(database, sessionId, generation)
+    : undefined;
+  const candidates = (
+    filter: (
+      query: ReturnType<typeof selectCustomReportCandidates>,
+    ) => ReturnType<typeof selectCustomReportCandidates>,
+  ) =>
+    iterateSqliteQuerySync(
+      database.db,
+      filter(selectCustomReportCandidates(database, sessionId)).orderBy("identity.seq", "desc"),
+    );
+  const tail = candidates((query) =>
+    indexedThrough === undefined ? query : query.where("identity.seq", ">", indexedThrough),
   );
-  const match = findLatestCustomReport(readCustomReportEntries(candidates), readEvent, selection);
+  const record = runs?.record;
+  const entries =
+    generation && runs && runId !== undefined
+      ? (function* () {
+          const recorder = record
+            ? recordCustomReportEntries(tail, selection.customTypes, runs.readRunId)
+            : undefined;
+          yield* recorder ? recorder.entries() : readCustomReportEntries(tail);
+          if (indexedThrough !== undefined) {
+            yield* readCustomReportEntries(
+              candidates((query) =>
+                query.where(
+                  "identity.seq",
+                  "in",
+                  selectTranscriptReportRunSequences(database, sessionId, runId),
+                ),
+              ),
+            );
+          }
+          const recorded = recorder?.finish();
+          if (record && recorded) {
+            record({ generation, replace: indexedThrough === undefined, ...recorded });
+          }
+        })()
+      : readCustomReportEntries(tail);
+  const match = findLatestCustomReport(entries, readEvent, selection);
   if (!match) {
     return { ...prepared, latest: undefined };
   }
@@ -440,6 +537,60 @@ function readPayloadFacts(row: ReportPayloadRow) {
     throw new Error("Invalid compressed transcript report facts");
   }
   return { event: undefined, facts, identity };
+}
+
+function recordCustomReportEntries(
+  rows: Iterable<ReportPayloadRow>,
+  customTypes: readonly string[],
+  readRunId: (seq: number) => string | undefined,
+) {
+  let through: number | undefined;
+  let runs: TranscriptReportRunIndex["runs"] | undefined = [];
+  const otherTypes: number[] = [];
+  const read = (seq: number) => {
+    try {
+      return readRunId(seq);
+    } catch (error) {
+      if (!isUnreadableTranscriptError(error)) {
+        throw error;
+      }
+      runs = undefined;
+      return undefined;
+    }
+  };
+  return {
+    *entries() {
+      for (const row of rows) {
+        through ??= row.seq;
+        const { event, facts } = readPayloadFacts(row);
+        if (facts.kind !== "canonical" || facts.entry.type !== "custom_message") {
+          continue;
+        }
+        const { customType } = facts.entry;
+        let customRunId = readCustomReportRunId(event);
+        if (event === undefined && runs) {
+          if (customType === undefined || !customTypes.includes(customType)) {
+            otherTypes.push(row.seq);
+          } else {
+            customRunId = read(row.seq);
+          }
+        }
+        if (customRunId !== undefined) {
+          runs?.push({ seq: row.seq, runId: customRunId });
+        }
+        yield { seq: row.seq, customType, customRunId };
+      }
+    },
+    finish(): Pick<TranscriptReportRunIndex, "through" | "runs"> | undefined {
+      for (const seq of otherTypes) {
+        const runId = runs && read(seq);
+        if (runId !== undefined) {
+          runs?.push({ seq, runId });
+        }
+      }
+      return runs && { through, runs };
+    },
+  };
 }
 
 function* readCustomReportEntries(rows: Iterable<ReportPayloadRow>) {

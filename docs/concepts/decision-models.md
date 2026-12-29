@@ -27,7 +27,7 @@ A decision model is used in these ways:
 - The agent can call the [`decision_evaluate` tool](#agent-evaluation-tool).
 - With [Decision assistance](/concepts/experimental-features#decision-assistance)
   turned on, OpenClaw uses it for [group participation](#group-participation) and
-  [tool filtering](/concepts/experimental-features#conversational-tool-filtering).
+  [filtering optional lookups](/concepts/experimental-features#conversational-tool-filtering).
 - Plugins can call it. For example, the Knowledge
   [recall gate](/plugins/knowledge/memory-provider#recall-gate) has its own setting and
   does not need Decision assistance.

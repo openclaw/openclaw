@@ -11,6 +11,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { collectErrorGraphCandidates, extractErrorCode } from "../infra/errors.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { projectUpdateRehearsalDatabaseConfig } from "../infra/update-rehearsal-paths.js";
+import { readObjectPath } from "../shared/dot-path.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { applyConfigEnvVars, cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import { type EnvSubstitutionWarning, resolveConfigEnvVars } from "./env-substitution.js";
@@ -191,6 +192,22 @@ export function restoreAuthoredTildePathsForWrite(
   return out;
 }
 
+function recordShadowedMcpTraceTargets(parsed: unknown, event: ConfigIncludeResolutionEvent) {
+  const grantPath = ["mcp", "traceContextTargets"];
+  if (!event.hasSiblingOverrides || !event.path.every((key, i) => key === grantPath[i])) {
+    return event;
+  }
+  const overrides = coerceConfig(parsed).mcp?.traceContextTargets;
+  const inherited = readObjectPath(event.value, grantPath.slice(event.path.length));
+  if (!overrides || !isRecord(inherited)) {
+    return event;
+  }
+  const shadowedMcpTraceTargets = Object.keys(inherited).filter(
+    (name) => Object.hasOwn(overrides, name) && typeof overrides[name] === "string",
+  );
+  return shadowedMcpTraceTargets.length ? { ...event, shadowedMcpTraceTargets } : event;
+}
+
 export function resolveConfigIncludesForRead(
   parsed: unknown,
   configPath: string,
@@ -223,7 +240,9 @@ export function resolveConfigIncludesForRead(
       readFile: (candidate) => deps.fs.readFileSync(candidate, "utf-8"),
       mapPath: deps.mapIncludePath,
       onLexicalPath: recordIncludeWatchPath,
-      onIncludeResolved,
+      onIncludeResolved: onIncludeResolved
+        ? (event) => onIncludeResolved(recordShadowedMcpTraceTargets(parsed, event))
+        : undefined,
       readFileWithGuards: ({ includePath, resolvedPath, rootRealDir }) => {
         try {
           const raw = readConfigIncludeFileWithGuards({

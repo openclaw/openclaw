@@ -9,6 +9,8 @@ import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-re
 import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -126,6 +128,7 @@ export async function upgradeStateDirectory(params: {
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
   skipCorruptAgentStores?: boolean;
   retainedRecoveryIntegrityCheck?: "quick";
+  configRepairSource?: ConfigFileSnapshot;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -145,6 +148,16 @@ export async function upgradeStateDirectory(params: {
       return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
+  const configChange =
+    params.configRepairSource &&
+    describeConfigSnapshotInputChange(params.configRepairSource, snapshot, {
+      compareResolvedConfig: false,
+    });
+  if (configChange) {
+    throw new Error(
+      `The selected config changed during startup (${configChange}). Retry startup so the new config can be validated.`,
+    );
+  }
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
@@ -170,6 +183,8 @@ export async function upgradeStateDirectory(params: {
     } catch {}
   }
   const convergenceNeeded = !buildId || convergedBuild !== buildId;
+  const configRepairNeeded =
+    convergenceNeeded || !snapshot.valid || params.configRepairSource !== undefined;
   let heartbeatMigration:
     | {
         config: NonNullable<
@@ -204,7 +219,7 @@ export async function upgradeStateDirectory(params: {
         : undefined;
   }
   let configRepair: AutomaticConfigRepairPlan | null = null;
-  if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
+  if (configRepairNeeded || heartbeatMigration) {
     try {
       configRepair = await measureStateUpgradeStep("config-plan", async () => {
         const { planAutomaticConfigRepair } =
@@ -220,7 +235,7 @@ export async function upgradeStateDirectory(params: {
   }
   let includeRepair: LegacyConfigUpdatePlan | undefined;
   if (
-    (convergenceNeeded || !snapshot.valid) &&
+    configRepairNeeded &&
     !configRepair &&
     !heartbeatMigration &&
     snapshot.includedPaths?.length
@@ -511,6 +526,7 @@ export async function upgradeStateDirectory(params: {
           {
             formatStartupMigrationFailure,
             logStateMigrationResult,
+            recordStartupMigrationWarnings,
             throwIfDoctorStateMigrationRefused,
           },
           { closeOpenClawStateDatabaseAsync },
@@ -546,6 +562,7 @@ export async function upgradeStateDirectory(params: {
               const paths = credentialMigrations.map((target) => target.path);
               const backup = await backupDoctorMigrationDatabases({
                 env,
+                onPostgresCleanupWarning: (warning) => log.warn(warning),
                 databasePaths: paths,
                 pendingDatabasePaths: paths,
                 pendingMigrations: credentialMigrations.map((target) => ({
@@ -691,6 +708,7 @@ export async function upgradeStateDirectory(params: {
                 if (legacy) {
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
+                  recordStartupMigrationWarnings(legacy.warnings);
                 } else if (legacyState.agentDir.hasInspectionFailures) {
                   logStateMigrationResult({ ...legacyState, changes: [] }, log);
                   if (legacyState.warningDisposition !== "recoverable") {
@@ -790,6 +808,7 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
+                log.info(`Migrated config: ${includeRepair.changes.join("; ")}`);
                 upgraded ||= repaired.repaired;
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);

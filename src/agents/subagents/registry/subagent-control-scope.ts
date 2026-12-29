@@ -1,4 +1,5 @@
 import { resolveSubagentLabel } from "../../../auto-reply/reply/subagents-utils.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
@@ -68,6 +69,7 @@ export async function prepareSessionSubagentKillSelection(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
   agentId: string;
+  storePath?: string;
   assertCurrent?: () => void;
 }) {
   const controller = { controllerSessionKey: params.sessionKey, controllerAgentId: params.agentId };
@@ -80,6 +82,19 @@ export async function prepareSessionSubagentKillSelection(params: {
       ...listSubagentRunsForRequester(params.sessionKey, { requesterAgentId: params.agentId }),
       ...listRunsForControllerFromRuns(subagentRuns, params.sessionKey, params.agentId),
     ].map((entry) => [entry.runId, entry]),
+  );
+  const requesterStorePath =
+    params.storePath && resolvePhysicalSessionStorePath({ ...params, storePath: params.storePath });
+  const resultRuns = [...runs.values()].filter(
+    (entry) =>
+      entry.requesterStorePath === undefined ||
+      (requesterStorePath
+        ? entry.requesterStorePath === requesterStorePath
+        : isSystemEventStoreCurrent(
+            entry.requesterSessionKey,
+            entry.requesterStorePath,
+            entry.requesterAgentId,
+          )),
   );
   const preparationErrors: string[] = [];
   const hasRetainedWork = captureSubagentRetainedWork();
@@ -130,6 +145,7 @@ export async function prepareSessionSubagentKillSelection(params: {
     cfg: params.cfg,
     assertCurrent: params.assertCurrent,
     runs: runs.values(),
+    resultRuns,
     ownsRoot,
     suppressTaskDelivery: true,
     preparationErrors,

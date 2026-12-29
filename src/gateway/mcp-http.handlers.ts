@@ -12,12 +12,16 @@ import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.j
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
-import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import {
+  readToolResultDetails,
+  resolveToolResultFailureKind,
+} from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -124,11 +128,11 @@ export async function handleMcpJsonRpc(params: {
       if (!tool) {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
+      const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
       const execution = await executeMcpLoopbackToolCall({
         tool,
-        toolName,
+        ...errorSource,
         toolArgs,
-        toolCallId: `mcp-${crypto.randomUUID()}`,
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
@@ -137,10 +141,27 @@ export async function handleMcpJsonRpc(params: {
         present: (result, isError) =>
           copyInternalToolResultState(
             result,
-            jsonRpcResult(id, { content: normalizeToolCallContent(result), isError }),
+            jsonRpcResult(id, {
+              content: presentToolErrorResult(
+                {
+                  content: normalizeToolCallContent(result),
+                  details: readToolResultDetails(result),
+                  isError,
+                },
+                errorSource,
+              ).content,
+              isError,
+            }),
           ),
       });
-      return "message" in execution ? toolError(execution.message) : execution.value;
+      if (!("message" in execution)) {
+        return execution.value;
+      }
+      return toolError(
+        execution.thrown
+          ? presentToolError({ ...errorSource, text: execution.message })
+          : execution.message,
+      );
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
@@ -166,7 +187,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
   present: (result: McpLoopbackToolResult, isError: boolean) => T;
-}): Promise<{ value: T } | { message: string }> {
+}): Promise<{ value: T } | { message: string; thrown?: true }> {
   const { tool, toolName, toolArgs, toolCallId } = params;
   const startedAt = Date.now();
   let executedToolArgs = toolArgs;
@@ -309,6 +330,6 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       error,
       message,
     );
-    return { message: message || "tool execution failed" };
+    return { message: message || "tool execution failed", thrown: true };
   }
 }

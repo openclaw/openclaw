@@ -6,6 +6,7 @@ import {
 import { normalizeOptionalTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
+import { isSingleUseReplyToMode } from "../../auto-reply/reply/reply-reference.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { normalizeOutboundLocation } from "../../channels/location.js";
 import { resolveReactionMessageId } from "../../channels/plugins/actions/reaction-message-id.js";
@@ -97,9 +98,13 @@ export function resolveCurrentThreadId(
   { toolContext }: Pick<SourceReplyTranscriptMirrorParams, "toolContext">,
   sentThreadId: unknown,
 ): string | undefined {
-  const { currentThreadTs, replyToMode, sameChannelThreadRequired } = toolContext ?? {};
+  const { currentThreadTs, hasRepliedRef, replyToMode, sameChannelThreadRequired } =
+    toolContext ?? {};
   const currentThreadId = normalizeOptionalString(currentThreadTs);
-  const unthreaded = sameChannelThreadRequired === false && replyToMode === "off";
+  const unthreaded =
+    sameChannelThreadRequired === false &&
+    (replyToMode === "off" ||
+      (isSingleUseReplyToMode(replyToMode ?? "off") && hasRepliedRef?.value === true));
   return unthreaded && sentThreadId !== currentThreadId ? undefined : currentThreadId;
 }
 

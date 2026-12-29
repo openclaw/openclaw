@@ -230,6 +230,34 @@ type VisibleBoundaryCount = {
 const MAX_VISIBLE_BOUNDARY_COUNTS = 512;
 const visibleBoundaryCounts = createSqliteQueryCache(() => new Map<string, VisibleBoundaryCount>());
 
+export function carryVisibleBoundaryCountAcrossRewrite(
+  db: CurrentTranscriptProjection["database"]["db"],
+  sessionId: string,
+  generations: { previous: string; next: string },
+): void {
+  const counts = visibleBoundaryCounts(db);
+  const cached = counts.get(sessionId);
+  if (cached?.generation !== generations.previous) {
+    return;
+  }
+  const drop = () => {
+    counts.delete(sessionId);
+  };
+  const carry = () => {
+    counts.set(sessionId, { ...cached, generation: generations.next });
+  };
+  if (
+    !stageSqliteTransactionState(db, {
+      stage: carry,
+      commit: () => {},
+      rollback: drop,
+      invalidate: drop,
+    })
+  ) {
+    drop();
+  }
+}
+
 type ActiveEdgeReader = (params: {
   sessionId: string;
   position: number;
@@ -310,7 +338,8 @@ function countVisibleBoundaries(
  * rows appended since. The entry is reused only while generation, reset window, first active row
  * and the event at its covered head all match; the path to a head event is unique, so an
  * unchanged head means an unchanged prefix. A count taken inside a write transaction is installed
- * only when that transaction commits. Any mismatch recounts from the window start once.
+ * only when that transaction commits. A rewrite that keeps every event's visibility carries the
+ * entry to its new generation. Any mismatch recounts from the window start once.
  */
 function resolveVisibleBoundaryCountThrough(
   projection: CurrentTranscriptProjection,
@@ -582,7 +611,7 @@ export function resolveVisibleHistoryRange(
   return { boundedEnd, boundedStart, boundaries, messageEnd, messageStart };
 }
 
-function resolveLogicalMessagePosition(
+export function resolveLogicalMessagePosition(
   visible: ReturnType<typeof resolveVisibleMessagePositions>,
   messagePosition: number,
 ): number | undefined {
