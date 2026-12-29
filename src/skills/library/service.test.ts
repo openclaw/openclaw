@@ -28,6 +28,7 @@ import {
 import { buildWorkspaceSkillCommandSpecs as buildCommandSpecs } from "../discovery/command-specs.js";
 import { buildSkillSnapshot as buildSnapshot } from "../loading/workspace-skill-prompt.js";
 import { SkillLibraryError } from "../skill-library-error.js";
+import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
 import { skillLibraryRevisionDir as revisionDir } from "./paths.js";
 import { loadSkillLibrarySelection as loadSelection } from "./selection.js";
 import {
@@ -54,22 +55,52 @@ async function selectedFixture() {
 }
 
 it("resolves /skill by the Skill Library import slug while keeping the generated command identity", async () => {
-  const { options, stateDir, pins } = await selectedFixture();
+  const { options, stateDir, lib } = fixture();
+  await lib.save(draft("triage-2"));
+  const pins = await lib.seed();
+  const pin = expectDefined(pins[0], "selected library skill");
   const entries = loadSelection(pins, options);
-  const commands = buildCommandSpecs(stateDir, { entries });
+  const bundle = path.join(stateDir, "bundle");
+  for (const [file, body] of [
+    [
+      ".claude-plugin/plugin.json",
+      JSON.stringify({
+        name: "slug-collision",
+        commands: { triage: { source: "./actions/triage.md" } },
+      }),
+    ],
+    ["actions/triage.md", "Bundle triage: $ARGUMENTS"],
+  ] as const) {
+    const target = path.join(bundle, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, body);
+  }
+  const commands = buildCommandSpecs(stateDir, {
+    entries: [...entries, createFixtureSkillEntry("triage")],
+    skillFilter: [pin.name, "triage_2"],
+    config: {
+      plugins: {
+        allow: ["slug-collision"],
+        load: { paths: [bundle] },
+        entries: { "slug-collision": { enabled: true } },
+      },
+    },
+  });
   const snapshot = await buildSnapshot(stateDir, { entries });
   expect(commands[0]).toMatchObject({
-    name: pins[0]!.name,
-    skillName: pins[0]!.name,
-    librarySlug: "guide",
+    name: pin.name,
+    skillName: pin.name,
+    librarySlug: "triage-2",
   });
-  const invocation = resolveSkillCommandInvocation({
-    commandBodyNormalized: "/skill guide",
-    skillCommands: commands,
-  });
-  expect(invocation?.command.name).toBe(pins[0]!.name);
-  expect(snapshot.prompt).toContain(`<name>${pins[0]!.name}</name>`);
-  expect(snapshot.prompt).not.toContain("<name>guide</name>");
+  for (const commandBodyNormalized of ["/skill triage-2", "/skill triage_2", `/${pin.name}`]) {
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized,
+      skillCommands: commands,
+    });
+    expect(invocation?.command.name).toBe(pin.name);
+  }
+  expect(snapshot.prompt).toContain(`<name>${pin.name}</name>`);
+  expect(snapshot.prompt).not.toContain("<name>triage-2</name>");
 });
 it("resolves /skill to the current slug after a rename and keeps the pin-time generated identity", async () => {
   const { options, stateDir, lib, saved, pins } = await selectedFixture();
