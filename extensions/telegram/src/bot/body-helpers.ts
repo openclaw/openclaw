@@ -89,7 +89,7 @@ type TelegramInboundRichBlock = RichBlock | (RichBlockCaption & { type: "expanda
 
 type TelegramTextMessage = Pick<
   Message,
-  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact"
+  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact" | "checklist" | "game"
 > & { rich_message?: { blocks: readonly TelegramInboundRichBlock[] } };
 
 function compactRichText(value: ChannelCommandSource): ChannelCommandSource {
@@ -269,6 +269,16 @@ function formatTelegramPollText(poll: NonNullable<Message["poll"]>): string {
   ].join("\n");
 }
 
+function telegramCardText(lines: (string | undefined)[]) {
+  const text = lines.filter(Boolean).join("\n");
+  const commandSource = createChannelCommandSource(text, [{ start: 0, end: text.length }]);
+  return { text, entities: [], commandSource };
+}
+
+export function isTelegramSharedCard(msg: TelegramTextMessage) {
+  return Boolean(msg.contact || msg.checklist || msg.game);
+}
+
 export function getTelegramTextParts(msg: TelegramTextMessage): {
   text: string;
   entities: TelegramTextEntity[];
@@ -288,6 +298,15 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
       text: `[Shared contact] ${[name, phone].filter(Boolean).join(", ") || "no details"}`,
       entities: [],
     };
+  }
+  if (msg.checklist) {
+    const tasks = msg.checklist.tasks.map(
+      (task) => `[${task.completion_date ? "x" : " "}] ${task.text}`,
+    );
+    return telegramCardText([`[Checklist] ${msg.checklist.title}`, ...tasks]);
+  }
+  if (msg.game) {
+    return telegramCardText([`[Game] ${msg.game.title}`, msg.game.description, msg.game.text]);
   }
   if (msg.poll) {
     return { text: formatTelegramPollText(msg.poll), entities: [] };
@@ -375,7 +394,7 @@ function isBotCommandAddressedToMention(command: string, mention: string): boole
 }
 
 export function hasBotMention(msg: Message, botUsername: string, botId?: number) {
-  if (msg.contact) {
+  if (isTelegramSharedCard(msg)) {
     return false;
   }
   const { text, entities } = getTelegramTextParts(msg);
@@ -485,25 +504,12 @@ export function normalizeForwardedContext(msg: Message): TelegramForwardedContex
 
 export type TelegramNonTextBody =
   | { kind: "location"; text: string; location: NormalizedLocation }
-  | { kind: "dice" | "checklist" | "game"; text: string };
+  | { kind: "dice"; text: string };
 
 export function resolveTelegramNonTextBody(msg: Message): TelegramNonTextBody | undefined {
   const location = extractTelegramLocation(msg);
   if (location) {
     return { kind: "location", text: formatLocationText(location), location };
-  }
-  if (msg.checklist) {
-    const tasks = msg.checklist.tasks.map(
-      (task) => `[${task.completion_date ? "x" : " "}] ${task.text}`,
-    );
-    return { kind: "checklist", text: [`[Checklist] ${msg.checklist.title}`, ...tasks].join("\n") };
-  }
-  if (msg.game) {
-    const { title, description, text } = msg.game;
-    return {
-      kind: "game",
-      text: [`[Game] ${title}`, description, text].filter(Boolean).join("\n"),
-    };
   }
   const dice = msg.dice;
   const emoji = normalizeOptionalString(dice?.emoji);

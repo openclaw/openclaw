@@ -683,3 +683,12 @@ it("passes the title, description and score text of a shared game to the agent",
   );
   expect(agentInput()?.BodyForAgent).toBe("[Game] Pairs\nMatch cards\nScore 3");
 });
+
+it("does not activate a group from a checklist title", async () => {
+  const bot = await inputBot(mentionConfig(["Trip"]));
+  await receive(
+    bot,
+    mediaMessage({ checklist: { title: "Trip", tasks: [{ id: 1, text: "Pack" }] } }),
+  );
+  expect(harness.replySpy).not.toHaveBeenCalled();
+});
