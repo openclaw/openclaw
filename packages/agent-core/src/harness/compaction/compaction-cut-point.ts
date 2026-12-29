@@ -377,6 +377,17 @@ export function findCutPointFromFacts(
       cutIndex = completeStart;
     }
   }
+  // A summary cannot carry images, so a tool batch with images the model has not seen stays.
+  let unreadStart = endIndex;
+  if (constraints?.storedHistory) {
+    for (let i = endIndex - 1; i >= startIndex && entries[i]?.pairing?.role !== "assistant"; i--) {
+      if (entries[i]?.hasImageResult) {
+        unreadStart = resolveCutPoint(i);
+        break;
+      }
+    }
+    cutIndex = Math.min(cutIndex, unreadStart);
+  }
   if (retention) {
     let retainedTokens = 0;
     let fittingCut = endIndex;
@@ -406,20 +417,12 @@ export function findCutPointFromFacts(
     let retainedBytes = 0;
     let retainedEvents = 0;
     let fittingCut = endIndex;
-    // A summary cannot carry images, so a tool batch with images the model has not seen stays.
-    let unreadStart = endIndex;
-    for (let i = endIndex - 1; i >= cutIndex && entries[i]?.pairing?.role !== "assistant"; i--) {
-      if (entries[i]?.hasImageResult) {
-        unreadStart = resolveCutPoint(i);
-        break;
-      }
-    }
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
       retainedEvents++;
       if (
-        i < unreadStart &&
+        (unreadStart < cutIndex || i < unreadStart) &&
         (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents)
       ) {
         break;

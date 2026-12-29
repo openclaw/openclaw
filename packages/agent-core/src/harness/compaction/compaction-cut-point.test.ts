@@ -317,6 +317,31 @@ describe("findCutPoint", () => {
     },
   );
 
+  const image = [{ type: "image" as const, data: "AAAA", mimeType: "image/jpeg" }];
+  it.each([
+    { name: "keeps unseen images", content: image, maxTokens: undefined, kept: 1 },
+    { name: "drops images over the token limit", content: image, maxTokens: 100, kept: 3 },
+    { name: "drops a text result", content: "page text", maxTokens: undefined, kept: 3 },
+  ])("$name before a later user message at the stored size limit", (testCase) => {
+    const { content, maxTokens, kept } = testCase;
+    const entries = [
+      userText("Read the page", 1),
+      assistant([toolCall("read", {}, "call-1")], { stopReason: "toolUse" }),
+      toolResult(content),
+      userText("Focus on the table", 4),
+    ].map(messageEntry);
+    const cut = findCutPoint(entries, 0, entries.length, 1, {
+      storedHistory: {
+        maxBytes: 150,
+        maxEvents: 10,
+        entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
+        emptyTailEntryId: "checkpoint",
+      },
+      ...(maxTokens ? { budget: { maxTokens, reserveTokens: 0, estimateTokens } } : {}),
+    });
+    expect(cut.firstKeptEntryIndex).toBe(kept);
+  });
+
   it("trims the prefix instead of keeping the whole transcript", () => {
     const entries = buildTranscriptWithToolResult();
 
