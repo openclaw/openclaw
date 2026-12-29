@@ -42,7 +42,7 @@ If you drive `openclaw agent` from system cron or another external scheduler, ad
 <AccordionGroup>
   <Accordion title="Isolated run hardening">
     - Browser tabs, processes, and MCP servers opened by an isolated run are closed when it ends.
-    - An isolated run waits for its spawned subagents. It receives a background command's result only through `sessions_yield`. Read commands still running at the end with `process log`; `deleteAfterRun` stops them. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
+    - An isolated run waits for its spawned subagents. It receives a background command's result only through `sessions_yield`. Read commands still running at the end with `process log`; `deleteAfterRun` stops them. If the run times out, its commands are stopped too, so they make no further changes after the run is recorded as failed. After the run ends, new turns on its session are refused with `cron run has ended; inspect the result in its run record`.
     - An isolated run can read the scheduler status, its own job, and its own history, and can remove only its own job.
     - If the first result is only an interim status such as `on it`, OpenClaw asks once more for the real result. Usage totals include both prompts.
     - A denied command (`SYSTEM_RUN_DENIED` or `INVALID_REQUEST`) or an agent failure with no reply is reported as a failed run.

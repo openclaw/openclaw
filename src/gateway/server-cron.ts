@@ -1,6 +1,7 @@
 import { captureSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-api.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { stopSessionExecProcesses } from "../agents/bash-process-control.js";
 import * as embeddedRuns from "../agents/embedded-agent-runner/runs.js";
 import { loadPreparedInboundPluginRegistry } from "../agents/prepared-model-runtime.inbound-registry.js";
 import type { CliDeps } from "../cli/deps.types.js";
@@ -40,6 +41,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
@@ -490,6 +492,17 @@ export function buildGatewayCronService(params: {
       const result = await (execution.runId
         ? embeddedRuns.abortAndDrainEmbeddedAgentRunByRunId({ ...cleanup, runId: execution.runId })
         : embeddedRuns.abortAndDrainEmbeddedAgentRun(cleanup));
+      const runScopeKey = execution.sessionKey;
+      if (runScopeKey && parseCronRunScopeSuffix(runScopeKey).runId) {
+        await stopSessionExecProcesses([runScopeKey], () =>
+          params.scheduler.signal.throwIfAborted(),
+        ).catch((error: unknown) => {
+          cronLogger.warn(
+            { jobId: job.id, sessionKey: runScopeKey },
+            `cron: failed to stop commands of timed-out run: ${String(error)}`,
+          );
+        });
+      }
       if (!result) {
         cronLogger.warn(
           { jobId: job.id, sessionId: execution.sessionId, sessionKey: execution.sessionKey },

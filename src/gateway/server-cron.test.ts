@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createRequireRecord } from "../../test/helpers/record.js";
 import { AgentDeletionCommitUncertainError } from "../agents/agent-deletion-errors.js";
+import { addSession, getSession, markExited } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import {
   detachActiveEmbeddedRun,
   isEmbeddedAgentRunHandleActive,
@@ -1404,6 +1407,51 @@ describe("buildGatewayCronService", () => {
         });
       },
     );
+
+    it("stops commands the timed-out run left running, but not a shared chat's", async () => {
+      const cancel = vi.fn((id: string) => {
+        const session = getSession(id);
+        if (session) {
+          markExited(session, null, "SIGTERM", "killed", "manual-cancel");
+        }
+      });
+      mocks.supervisor.mockReturnValue({
+        acquireScopeCleanup: vi.fn(() => async () => {}),
+        spawn: vi.fn(),
+        cancelScope: vi.fn(),
+        cancel,
+      });
+      const runCommand = (id: string, scopeKey: string) => {
+        const session = createProcessSessionFixture({ id, backgrounded: true });
+        session.scopeKey = scopeKey;
+        addSession(session);
+        return session;
+      };
+      await withCronService(createCronConfig("server-cron-timeout-commands"), async (state) => {
+        const job = await addAgentTurnJob(state, "timed-out writer", "work");
+        const runSessionKey = `agent:main:cron:${job.id}:run:cron-session`;
+        const timedOut = runCommand("timed-out-run-command", runSessionKey);
+        const chat = runCommand("chat-command", sessionKey);
+        try {
+          for (const execution of [
+            { sessionId, sessionKey, runId: "chat-run" },
+            { sessionId: "cron-session", sessionKey: runSessionKey, runId: "cron-run" },
+          ]) {
+            await getCronDeps(state).cleanupTimedOutAgentRun?.({
+              job,
+              timeoutMs: 600_000,
+              execution: { jobId: job.id, ...execution },
+            });
+          }
+
+          expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+          expect(timedOut.exited).toBe(true);
+          expect(chat.exited).toBe(false);
+        } finally {
+          resetProcessRegistryForTests();
+        }
+      });
+    });
 
     it("aborts only the timed-out cron run when physical stores share a session ID", async () => {
       await withCronService(
