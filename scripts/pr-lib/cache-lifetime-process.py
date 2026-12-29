@@ -99,6 +99,7 @@ CENSUS_OUTPUT_BYTES = 16 * 1024 * 1024
 CENSUS_SCAN_SECONDS = 45
 CENSUS_TASK_LIMIT = 32768
 CENSUS_ENTRY_LIMIT = 131072
+INSTALLATION_DEPTH_LIMIT = 64
 
 
 class CensusFailure(ValueError):
@@ -209,6 +210,23 @@ def linux_proc_read(proc_fd, name, budget, phase, mount=None, limit=CENSUS_OUTPU
 
 
 def linux_mount_view(proc_fd, budget, phase):
+    def namespace():
+        links = []
+        for name in ("self", "self/ns/pid"):
+            if budget is not None:
+                budget()
+            try:
+                value = os.readlink(name, dir_fd=proc_fd)
+            except OSError:
+                raise CensusFailure(phase, "pid-namespace-unavailable") from None
+            if budget is not None:
+                budget(len(os.fsencode(value)))
+            links.append(value)
+        return tuple(links)
+
+    initial_namespace = namespace()
+    if initial_namespace != (str(os.getpid()), "pid:[4026531836]"):
+        raise CensusFailure(phase, "pid-namespace-mismatch")
     value = os.fstat(proc_fd)
     mount = linux_fdinfo(linux_proc_read(proc_fd, f"self/fdinfo/{proc_fd}", budget, phase, limit=4096), phase)["mnt_id"]
     rows = linux_mountinfo(linux_proc_read(proc_fd, "self/mountinfo", budget, phase, mount), phase)
@@ -237,7 +255,10 @@ def linux_mount_view(proc_fd, budget, phase):
             raise CensusFailure(phase, "mount-changed")
     finally:
         os.close(current)
-    return {"mount": mount, "identity": (value.st_dev, value.st_ino, value.st_mode), "rows": rows}
+    if namespace() != initial_namespace:
+        raise CensusFailure(phase, "pid-namespace-changed")
+    return {"mount": mount, "identity": (value.st_dev, value.st_ino, value.st_mode),
+            "rows": rows, "namespace": initial_namespace}
 
 
 def linux_verification_proc(view):
@@ -741,9 +762,13 @@ def verify_installation_volume(path, device, references=None):
     if references is not None and object_identity(os.lstat(path)) in references.objects:
         raise ValueError("process-references")
     removal_access(os.path.dirname(path))
-    pending = [path]
+    pending = [(path, 1)]
+    maximum_depth = 1
     while pending:
-        directory = pending.pop()
+        directory, depth = pending.pop()
+        if depth > INSTALLATION_DEPTH_LIMIT:
+            raise ValueError("installation-depth-limit")
+        maximum_depth = max(maximum_depth, depth)
         access_checked = False
         with os.scandir(directory) as entries:
             for entry in entries:
@@ -760,7 +785,27 @@ def verify_installation_volume(path, device, references=None):
                 if stat.S_ISDIR(value.st_mode):
                     if os.path.ismount(entry.path):
                         raise ValueError("installation-contains-mount")
-                    pending.append(entry.path)
+                    pending.append((entry.path, depth + 1))
+    frame = sys._getframe()
+    remaining = sys.getrecursionlimit() - maximum_depth - 16
+    while frame is not None and remaining > 0:
+        frame = frame.f_back
+        remaining -= 1
+    if frame is not None:
+        raise ValueError("installation-recursion-capacity")
+    probes = []
+    try:
+        probes.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        for _ in range(2 * maximum_depth + 4):
+            probes.append(os.dup(probes[0]))
+    except OSError as error:
+        if error.errno in (errno.EMFILE, errno.ENFILE):
+            raise ValueError("installation-descriptor-capacity") from None
+        raise
+    finally:
+        for fd in reversed(probes):
+            os.close(fd)
+    return maximum_depth
 
 
 def descriptor_volume(fd, proc_fd=None, view=None):
@@ -776,7 +821,9 @@ def descriptor_volume(fd, proc_fd=None, view=None):
     return (device, info["mnt_id"])
 
 
-def remove_installation_directory(parent, name, identity, volume, proc_fd=None, view=None):
+def remove_installation_directory(parent, name, identity, volume, maximum_depth, proc_fd=None, view=None, depth=1):
+    if depth > min(maximum_depth, INSTALLATION_DEPTH_LIMIT):
+        raise ValueError("installation-depth-limit")
     fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         if not matches(os.fstat(fd), identity):
@@ -790,7 +837,7 @@ def remove_installation_directory(parent, name, identity, volume, proc_fd=None, 
                 if entry.is_dir(follow_symlinks=False):
                     value = entry.stat(follow_symlinks=False)
                     child = {key: getattr(value, "st_" + key) for key in ("dev", "ino", "uid", "mode")}
-                    remove_installation_directory(fd, entry.name, child, volume, proc_fd, view)
+                    remove_installation_directory(fd, entry.name, child, volume, maximum_depth, proc_fd, view, depth + 1)
                 else:
                     os.unlink(entry.name, dir_fd=fd)
         if not matches(os.stat(name, dir_fd=parent, follow_symlinks=False), identity):
@@ -800,14 +847,14 @@ def remove_installation_directory(parent, name, identity, volume, proc_fd=None, 
         os.close(fd)
 
 
-def remove_settled_installation(path, identity, references):
+def remove_settled_installation(path, identity, references, maximum_depth):
     proc_fd = linux_verification_proc(references.view) if sys.platform == "linux" else None
     parent = None
     name = os.path.basename(path)
     try:
         parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         remove_installation_directory(parent, name, identity,
-                                      descriptor_volume(parent, proc_fd, references.view), proc_fd, references.view)
+                                      descriptor_volume(parent, proc_fd, references.view), maximum_depth, proc_fd, references.view)
     finally:
         if parent is not None:
             os.close(parent)
@@ -866,8 +913,7 @@ def retire(candidate, scan, now):
                     raise ValueError("missing-settled-installation")
                 if not isinstance(references, FileReferences):
                     raise ValueError("process-census-unavailable")
-                verify_installation_volume(path, value.st_dev,
-                                           references if isinstance(references, FileReferences) else None)
+                maximum_depth = verify_installation_volume(path, value.st_dev, references)
                 if not matches(physical(path), candidate["identity"]):
                     raise ValueError("changed-directory")
                 if candidate.get("checkOnly"):
@@ -897,7 +943,7 @@ def retire(candidate, scan, now):
                 raise ValueError("changed-directory")
             # rmtree unlinks child symlinks; it never traverses their targets.
             if candidate.get("settledInstallation"):
-                remove_settled_installation(path, candidate["identity"], references)
+                remove_settled_installation(path, candidate["identity"], references, maximum_depth)
             else:
                 shutil.rmtree(path)
         return {"id": candidate["id"], "state": "retired"}

@@ -1012,6 +1012,14 @@ files, hardlinks and external symlink targets remain supported. These checks do
 not change permissions or follow symlink targets. Later permission changes or
 filesystem restrictions can still prevent removal and retain the stage for reconciliation.
 
+Selected removal supports at most 64 directory levels, including the installation
+root. Before detach and again before removal, preflight requires Python recursion
+headroom and simultaneously probes two descriptors per level plus five fixed
+descriptors for the parent and transient procfs reads. It closes every probe and
+never raises resource limits. Insufficient capacity refuses before unlinking.
+Recursive removal also enforces the qualified depth. This is a capacity snapshot,
+not a reservation against later descriptor use or directory changes.
+
 The private `operator-retired-<SHA256>` stage is derived from the canonical plan
 fields, independently of the reviewed JSON's whitespace and property order. If
 detach is interrupted before the SQLite deletion commits, an ordinary hold or
@@ -1046,7 +1054,11 @@ Any stderr diagnostic refuses immediately. Refusals report a fixed census phase
 and category without subprocess output or process identifiers.
 
 On Linux, selected retirement requires an ordinary unmasked procfs view with
-`hidepid` omitted, `0`, or `off`. It pins `/proc` by directory descriptor and mount
+`hidepid` omitted, `0`, or `off`, in the initial host PID namespace
+(`PID_NS_INIT_INO`, `pid:[4026531836]`). It requires the pinned `self` link to match
+the native PID and checks `self/ns/pid` without keeping a namespace descriptor.
+Missing, mismatched or changing namespace identity refuses. Nested PID namespaces
+are not qualified. It pins `/proc` by directory descriptor and mount
 ID. Census inputs must belong to that view, with identical mount metadata before
 and after observation. Masked PID, `stat`, `self`, or `thread-self` inputs,
 restrictive or unknown policy, replacement, and malformed metadata refuse before

@@ -6,6 +6,7 @@ import errno
 import importlib.util
 import io
 import os
+import resource
 import select
 import shutil
 import socket
@@ -35,7 +36,19 @@ def empty_references(path):
         proc_fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         fd = None
         try:
-            references.view = OWNER.linux_mount_view(proc_fd, None, "fixture")
+            try:
+                references.view = OWNER.linux_mount_view(proc_fd, None, "fixture")
+            except OWNER.CensusFailure as error:
+                if error.category != "pid-namespace-mismatch" or os.readlink("/proc/self") != str(os.getpid()) or os.readlink("/proc/self/ns/pid") == "pid:[4026531836]":
+                    raise
+                candidate = {"id": "fixture", "path": str(path), "identity": identity(path),
+                             "targets": [str(path)], "settledInstallation": True, "checkOnly": True}
+                result = OWNER.batch({"candidates": [candidate], "limit": 1})["results"][0]
+                expected = {"id": "fixture", "state": "blocked", "reason": "process-census-unavailable",
+                            "census": {"phase": "before", "category": "pid-namespace-mismatch"}}
+                if result != expected or not os.path.isdir(path):
+                    raise AssertionError(result)
+                raise unittest.SkipTest("native selected installation fixture requires the initial PID namespace")
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             _, mount = OWNER.descriptor_volume(fd, proc_fd, references.view)
             row = references.view["rows"][mount]
@@ -366,6 +379,8 @@ class LinuxTaskCensusTests(unittest.TestCase):
         self.tasks = self.process / "task"
         self.tasks.mkdir()
         (self.proc / "self").symlink_to(str(self.pid))
+        (self.process / "ns").mkdir()
+        (self.process / "ns/pid").symlink_to("pid:[4026531836]")
         (self.process / "fdinfo").mkdir()
         device = self.proc.stat().st_dev
         dev = f"{os.major(device)}:{os.minor(device)}"
@@ -519,6 +534,61 @@ class LinuxTaskCensusTests(unittest.TestCase):
             finally:
                 path.write_text(original)
 
+    def test_proc_view_requires_matching_initial_pid_namespace_without_opening_it(self):
+        namespace = self.process / "ns/pid"
+        for name in ("pid:[4026531837]", "malformed", None):
+            namespace.unlink()
+            if name is not None:
+                namespace.symlink_to(name)
+            try:
+                category = "unavailable" if name is None else "mismatch"
+                with self.subTest(namespace=name), self.assertRaisesRegex(OWNER.CensusFailure, "before/pid-namespace-" + category):
+                    self.scan()
+            finally:
+                if name is not None:
+                    namespace.unlink()
+                namespace.symlink_to("pid:[4026531836]")
+        link = self.proc / "self"
+        other = self.proc / str(self.pid + 1) / "ns"
+        other.mkdir(parents=True)
+        (other / "pid").symlink_to("pid:[4026531836]")
+        link.unlink()
+        link.symlink_to(str(self.pid + 1))
+        try:
+            with self.assertRaisesRegex(OWNER.CensusFailure, "before/pid-namespace-mismatch"):
+                self.scan()
+        finally:
+            link.unlink()
+            link.symlink_to(str(self.pid))
+            (other / "pid").unlink()
+            other.rmdir()
+            other.parent.rmdir()
+        opened = []
+        references = self.scan(hook=lambda operation, name: opened.append(str(name)) if operation == "open" else None)[1]
+        self.assertEqual(references.view["namespace"], (str(self.pid), "pid:[4026531836]"))
+        self.assertFalse(any("/ns/" in name for name in opened))
+
+    def test_namespace_change_within_view_or_after_file_scan_refuses(self):
+        namespace = self.process / "ns/pid"
+        for when in ("bracket", "after"):
+            count = 0
+            changed = False
+            def change(operation, path):
+                nonlocal count, changed
+                if operation == "readlink" and str(path) == "/proc/self/ns/pid":
+                    count += 1
+                if not changed and ((when == "bracket" and count == 2)
+                                    or (when == "after" and operation == "open" and str(path).endswith("/maps"))):
+                    namespace.unlink()
+                    namespace.symlink_to("pid:[4026531837]")
+                    changed = True
+            try:
+                reason = "before/pid-namespace-changed" if when == "bracket" else "after/pid-namespace-mismatch"
+                with self.subTest(when=when), self.assertRaisesRegex(OWNER.CensusFailure, reason):
+                    self.scan(hook=change)
+            finally:
+                namespace.unlink()
+                namespace.symlink_to("pid:[4026531836]")
     def test_mountinfo_and_fdinfo_are_bound_and_reject_duplicate_malformed_or_unbounded_inputs(self):
         path = self.process / "mountinfo"
         original = path.read_text()
@@ -715,7 +785,7 @@ class LinuxTaskCensusTests(unittest.TestCase):
         self.write_identity(self.process, self.pid, state="Z", count=1)
         self.write_identity(self.tasks / str(self.pid), self.pid, state="Z", count=1)
         def no_files(operation, path):
-            if operation == "readlink":
+            if operation == "readlink" and str(path) not in ("/proc/self", "/proc/self/ns/pid"):
                 self.fail("an exited single-thread zombie has no file references")
         self.assertEqual(self.scan(hook=no_files), ({self.pid: None}, set()))
 
@@ -734,10 +804,28 @@ class LinuxTaskCensusTests(unittest.TestCase):
             value = os.fstat(path) if isinstance(path, int) else os.stat(path)
             selected = (value.st_dev, value.st_ino) == (root.st_dev, root.st_ino)
             with native_scandir(path) as stream:
-                yield (entry for entry in stream if not selected or entry.name == str(pid))
-        with mock.patch.object(OWNER.os, "scandir", side_effect=scoped), \
-                mock.patch.object(OWNER.os, "getpid", return_value=pid):
+                yield (entry for entry in stream if not selected or entry.name in {str(pid), str(os.getpid())})
+        with mock.patch.object(OWNER.os, "scandir", side_effect=scoped):
             return OWNER.linux_scan({str(self.target)}, strict=True)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux native PID namespace")
+    def test_native_pid_namespace_is_initial_or_selected_retirement_refuses(self):
+        namespace = os.readlink("/proc/self/ns/pid")
+        self.assertRegex(namespace, r"^pid:\[[0-9]+\]$")
+        self.assertEqual(os.readlink("/proc/self"), str(os.getpid()))
+        fd = os.open("/proc", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if namespace == "pid:[4026531836]":
+                self.assertEqual(OWNER.linux_mount_view(fd, None, "fixture")["namespace"],
+                                 (str(os.getpid()), namespace))
+            else:
+                with self.assertRaisesRegex(OWNER.CensusFailure, "fixture/pid-namespace-mismatch"):
+                    OWNER.linux_mount_view(fd, None, "fixture")
+                with self.assertRaisesRegex(unittest.SkipTest, "initial PID namespace"):
+                    empty_references(self.target)
+                self.assertTrue((self.target / "held").exists())
+        finally:
+            os.close(fd)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux aliased descriptor and mapping fixture")
     def test_native_hardlink_descriptor_and_closed_fd_mapping_have_no_target_path(self):
@@ -792,6 +880,7 @@ else: os.close(fd)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux unshared thread fixture")
     def test_native_private_thread_cwd_and_fd_are_selected_references(self):
+        empty_references(self.target)
         (self.target / "held").write_bytes(b"fixture")
         code = """import ctypes, os, sys, threading
 ready = threading.Event()
@@ -1008,6 +1097,114 @@ class RetirementTests(unittest.TestCase):
                 self.assertEqual(directory.stat().st_mode & 0o777, 0o555)
             finally:
                 directory.chmod(original)
+
+    def test_settled_depth_boundary_and_recursion_headroom_refuse_before_unlink(self):
+        self.candidate.pop("lease")
+        self.candidate.update(settledInstallation=True, checkOnly=True)
+        references = empty_references(self.anchor)
+        deepest = self.anchor
+        for _ in range(OWNER.INSTALLATION_DEPTH_LIMIT - 1):
+            deepest = deepest / "d"
+            deepest.mkdir()
+        leaf = deepest / "keep"
+        leaf.write_text("untouched")
+        self.assertEqual(self.retire(({}, references))["state"], "verified")
+        extra = deepest / "extra"
+        extra.mkdir()
+        for check in (True, False):
+            self.candidate["checkOnly"] = check
+            with mock.patch.object(OWNER.os, "unlink") as unlink:
+                self.assertEqual(self.retire(({}, references))["reason"], "installation-depth-limit")
+                unlink.assert_not_called()
+        extra.rmdir()
+        with mock.patch.object(OWNER.sys, "getrecursionlimit", return_value=80), \
+                mock.patch.object(OWNER.os, "unlink") as unlink, mock.patch.object(OWNER.os, "dup") as duplicate:
+            self.assertEqual(self.retire(({}, references))["reason"], "installation-recursion-capacity")
+            unlink.assert_not_called()
+            duplicate.assert_not_called()
+        self.assertEqual(leaf.read_text(), "untouched")
+        self.assertEqual(self.retire(({}, references))["state"], "retired")
+        self.assertFalse(self.anchor.exists())
+
+    def test_recursive_removal_rejects_depth_added_after_preflight(self):
+        self.candidate.pop("lease")
+        self.candidate["settledInstallation"] = True
+        references = empty_references(self.anchor)
+        native_remove = OWNER.remove_settled_installation
+        def changed(path, identity, refs, maximum_depth):
+            self.assertEqual(maximum_depth, 1)
+            nested = self.anchor / "nested"
+            nested.mkdir()
+            (nested / "keep").write_text("untouched")
+            return native_remove(path, identity, refs, maximum_depth)
+        with mock.patch.object(OWNER, "remove_settled_installation", side_effect=changed), \
+                mock.patch.object(OWNER.os, "unlink") as unlink:
+            self.assertEqual(self.retire(({}, references))["reason"], "installation-depth-limit")
+            unlink.assert_not_called()
+        self.assertEqual((self.anchor / "nested/keep").read_text(), "untouched")
+
+    def test_native_descriptor_capacity_probe_refuses_low_and_occupied_limits_without_leaks(self):
+        empty_references(self.anchor)
+        if resource.getrlimit(resource.RLIMIT_NOFILE)[0] < 64:
+            self.skipTest("native descriptor fixture requires an existing soft limit of at least 64")
+        code = """import errno, os, pathlib, resource, runpy, sys, time
+from unittest import mock
+tests = runpy.run_path(sys.argv[1])
+owner = tests['OWNER']
+path = pathlib.Path(sys.argv[2])
+refs = tests['empty_references'](path)
+limit, occupied = map(int, sys.argv[3:])
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+assert limit <= soft
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+held = [os.open(path, os.O_RDONLY | os.O_DIRECTORY) for _ in range(occupied)]
+native_dup = os.dup
+native_open = os.open
+probes = []
+sources = []
+def duplicate(fd):
+    result = native_dup(fd)
+    probes.append(result)
+    return result
+def opened(name, *args, **kwargs):
+    result = native_open(name, *args, **kwargs)
+    if os.fspath(name) == str(path): sources.append(result)
+    return result
+candidate = {'id': 'fixture', 'path': str(path), 'identity': tests['identity'](path),
+             'targets': [str(path)], 'settledInstallation': True}
+try:
+    for check in (True, False):
+        probes.clear()
+        sources.clear()
+        candidate['checkOnly'] = check
+        with mock.patch.object(owner.os, 'dup', side_effect=duplicate), mock.patch.object(owner.os, 'open', side_effect=opened), mock.patch.object(owner.os, 'unlink') as unlink:
+            result = owner.retire(candidate, ({}, refs), time.time())
+            assert result == {'id': 'fixture', 'state': 'blocked', 'reason': 'installation-descriptor-capacity'}, result
+            unlink.assert_not_called()
+        assert probes and sources
+        for fd in probes + sources:
+            try: os.fstat(fd)
+            except OSError as error: assert error.errno == errno.EBADF
+            else: raise AssertionError('probe descriptor leaked')
+finally:
+    for fd in held: os.close(fd)
+print('capacity refused; probes closed')
+"""
+        for limit, occupied, depth in ((32, 0, 25), (64, 32, 12)):
+            with self.subTest(limit=limit, occupied=occupied):
+                root = self.anchor / str(limit)
+                root.mkdir(mode=0o700)
+                nested = root
+                for _ in range(depth):
+                    nested = nested / "d"
+                    nested.mkdir()
+                leaf = nested / "keep"
+                leaf.write_text("untouched")
+                result = subprocess.run([sys.executable, "-IB", "-c", code, str(Path(__file__).resolve()),
+                                         str(root), str(limit), str(occupied)], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "capacity refused; probes closed")
+                self.assertEqual(leaf.read_text(), "untouched")
 
     def test_settled_installation_does_not_enter_mount_opened_after_preflight(self):
         self.candidate.pop("lease")
