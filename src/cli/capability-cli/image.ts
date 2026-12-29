@@ -302,6 +302,11 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             );
           };
           const activeModel = requireProviderModelOverride(requestedModel);
+          if (cfg.tools?.media?.image?.enabled === false) {
+            throw new Error(
+              "Image understanding is disabled (tools.media.image.enabled is false). Set tools.media.image.enabled to true, or ask the person who manages this installation to enable it.",
+            );
+          }
           const modelOverride = activeModel
             ? `${activeModel.provider}/${activeModel.model}`
             : undefined;

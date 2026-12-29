@@ -204,6 +204,7 @@ export class MemoryIndexDatabase {
     revision: 0,
     hasIndexedChunks: false,
     hasSemanticChunks: false,
+    hasIndexedSessions: false,
     invalidatedSources: [],
     hasVectorTable: false,
     vectorState: { state: "empty" },

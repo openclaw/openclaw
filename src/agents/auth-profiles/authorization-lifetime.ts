@@ -45,6 +45,14 @@ export function continueAuthProfileAuthorization<T extends AuthProfileCredential
   return next;
 }
 
+export function continuesAuthProfileAuthorization(
+  previous: unknown,
+  next: AuthProfileCredential,
+): boolean {
+  const intent = intents.get(next);
+  return intent?.kind === "refresh" && !intent.used && isDeepStrictEqual(intent.previous, previous);
+}
+
 export function continueAuthProfileAuthorizationForDisplayName<T extends AuthProfileCredential>(
   previous: AuthProfileCredential,
   next: T,

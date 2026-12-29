@@ -148,14 +148,16 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
             ? await transcribeAudioFile(input, execution)
             : await describeVideoFile(input, execution);
         if (!result.text) {
-          if (audio && isMissingMediaUnderstandingProvider(result)) {
+          if (isMissingMediaUnderstandingProvider(result)) {
             throw new Error(
-              "No audio transcription provider is configured or ready. Configure an audio-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.",
+              `No ${audio ? "audio transcription" : "video understanding"} provider is configured or ready. Configure ${audio ? "an audio" : "a video"}-capable tools.media.models entry, or pass --model <provider/model> after configuring that provider's auth/API key.`,
             );
           }
-          if (audio && result.decision?.outcome === "disabled") {
+          if (result.decision?.outcome === "disabled") {
             throw new Error(
-              "Audio transcription is disabled (tools.media.audio.enabled is false).",
+              audio
+                ? "Audio transcription is disabled (tools.media.audio.enabled is false)."
+                : "Video understanding is disabled (tools.media.video.enabled is false). Set tools.media.video.enabled to true, or ask the person who manages this installation to enable it.",
             );
           }
           if (result.decision?.outcome === "skipped") {

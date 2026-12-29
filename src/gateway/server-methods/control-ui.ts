@@ -8,6 +8,7 @@ import {
 } from "../../agents/subagents/registry/subagent-registry-state.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import type { ControlUiLinkReaderSection } from "../../shared/control-ui-link-reader.js";
 import { truncateOptionalText } from "../../shared/text-truncate.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
@@ -116,6 +117,7 @@ function createGitHubReadHandler<
     let oauthCheckMs = 0;
     let tokenReadMs = 0;
     const sessionRead = params.sessionKey !== undefined || params.githubHost !== undefined;
+    let requiresIdentity = sessionRead;
     try {
       if (sessionRead) {
         await withControlUiSessionGitHubRead(
@@ -129,6 +131,7 @@ function createGitHubReadHandler<
       }
       const prepared = await prepareControlUiGitHubIdentity(options, resolved.agentId);
       const { identity, assertSelected } = prepared;
+      requiresIdentity = Boolean(identity?.token && !identity.optionalAuth);
       oauthCheckMs = prepared.oauthCheckMs;
       assertSelected();
       preparedAt = performance.now();
@@ -153,7 +156,22 @@ function createGitHubReadHandler<
           : error instanceof GitHubIdentityError
             ? { message: error.message, retryable: false }
             : gitHubPublicApi.formatControlUiGitHubPreviewError(error);
-      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message, details));
+      const identityFix =
+        method === "controlUi.githubPreview" &&
+        ((error instanceof GitHubIdentityError &&
+          (error.reason === "unavailable" || error.reason === "changed")) ||
+          isTrustedSecretSurfaceUnavailableError(error) ||
+          (requiresIdentity &&
+            error instanceof gitHubPublicApi.ControlUiGitHubError &&
+            (error.statusCode === 401 || error.statusCode === 403)));
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.UNAVAILABLE, message, {
+          ...details,
+          ...(identityFix ? { details: { reason: "github-identity" } } : {}),
+        }),
+      );
     } finally {
       const finishedAt = performance.now();
       if (finishedAt - startedAt >= 500 && (method === "controlUi.githubPreview" || !sessionRead)) {

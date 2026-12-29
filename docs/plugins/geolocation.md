@@ -40,6 +40,12 @@ Use a public address. Reserved ranges such as `203.0.113.0/24` return
 `"found": false`. The first call also downloads the database and can take up to a
 minute.
 
+The HTTP lookup requires `operator.read`, or an implying `operator.write` or
+`operator.admin` scope. If the caller's effective scope grant lacks read access,
+the endpoint returns HTTP `403` with `{"error":"operator.read scope required"}`
+before validating or looking up the address. Use a credential with read access or
+ask a Gateway administrator to grant `operator.read`.
+
 ### Gateway lookup
 
 Authenticated callers with `operator.read` can use `geolocation.lookup` with

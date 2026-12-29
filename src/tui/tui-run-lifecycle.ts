@@ -30,6 +30,7 @@ type TuiRunLifecycleContext = {
   state: TuiStateAccess;
   runCoordinator: TuiSessionRunCoordinator;
   chatLog: {
+    showFailureHint?: (runId: string, hint?: string) => boolean;
     addSystem: (text: string) => void;
     addPendingSystem: (runId: string, text: string) => void;
     dismissPendingSystem: (runId: string) => void;
@@ -260,12 +261,16 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       return;
     }
     if (runOutcome && runOutcome.state !== "active") {
+      const saved = chatLog.showFailureHint?.(activeRunId);
       if (runOutcome.state === "failed") {
         runCoordinator.notePersistedRun(activeRunId);
-        renderTerminalRunError({ runId: activeRunId, errorMessage: runOutcome.errorMessage });
+        renderTerminalRunError({
+          runId: activeRunId,
+          errorMessage: saved ? undefined : runOutcome.errorMessage,
+        });
         return;
       }
-      if (runOutcome.state === "interrupted") {
+      if (runOutcome.state === "interrupted" && !saved) {
         chatLog.addSystem("run aborted");
         liveTerminalErrorMessages.set(activeRunId, "run aborted");
       }
@@ -406,7 +411,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
 
   const renderTerminalRunError = (params: {
     runId: string;
-    errorMessage: string;
+    errorMessage: string | undefined;
     requireActiveOrPending?: boolean;
   }): boolean => {
     const { runId, errorMessage } = params;
@@ -418,12 +423,16 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     ) {
       return false;
     }
-    const renderedError = formatRawAssistantErrorForUi(errorMessage);
     chatLog.dismissPendingSystem(runId);
     chatLog.finishAssistant?.(runId);
-    const displayMessage = resolveAuthErrorHint(errorMessage) ?? `run error: ${renderedError}`;
-    liveTerminalErrorMessages.set(runId, displayMessage);
-    chatLog.addSystem(displayMessage);
+    if (errorMessage !== undefined) {
+      const renderedError = formatRawAssistantErrorForUi(errorMessage);
+      const displayMessage = resolveAuthErrorHint(errorMessage) ?? `run error: ${renderedError}`;
+      liveTerminalErrorMessages.set(runId, displayMessage);
+      if (!chatLog.showFailureHint?.(runId, displayMessage)) {
+        chatLog.addSystem(displayMessage);
+      }
+    }
     runCoordinator.noteFinalizedRun(runId, { displayedFinal: true });
     settleRunActivity({ runId, wasActiveRun, status: "error" }, false);
     maybeRefreshHistoryForRun(runId, { hasDisplayableFinal: true });

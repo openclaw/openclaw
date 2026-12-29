@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
 import {
   getChangedPathFacts as getHarnessChangedPathFacts,
+  isConfigurableTimeoutSource,
   isTestFileTarget,
 } from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
@@ -157,15 +158,16 @@ const createPluginContractTestShards =
           task: "contracts-plugins",
         },
       ];
+const fullBoat = process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat";
+const nodeTestIncludes = (shard) => [
+  ...(shard.includePatterns ?? []),
+  ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
+];
 const createMatrix = (include) => ({
   include: include.map((row) => {
-    const capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat"
-        ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, [
-            ...(row.includePatterns ?? []),
-            ...(row.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
-        : undefined;
+    const capacity = fullBoat
+      ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, nodeTestIncludes(row))
+      : undefined;
     if (capacity) {
       return { ...row, runner: capacity.runner, runner_label: capacity.runner };
     }
@@ -302,10 +304,9 @@ const nativeGeneratedOnly =
   (
     await import(fromTarget("./scripts/lib/ci-native-generated-scope.mjs"))
   ).isNativeGeneratedOnlyChange(changedPaths);
+const docsOrDataOnly = docsOnly || nodeDataOnly || nativeGeneratedOnly;
 const runNode =
-  !nodeDataOnly &&
-  !nativeGeneratedOnly &&
-  ((scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) && !docsOnly) || toolingOwnerChange);
+  !docsOrDataOnly && (scopeEnabled(process.env.OPENCLAW_CI_RUN_NODE) || toolingOwnerChange);
 const runNodeFastOnly =
   runNode &&
   !runtimePullRequest &&
@@ -576,14 +577,23 @@ const androidBenchmarkChanged =
   );
 const supportsFormatCheck = targetWorkflow.split("pnpm format:check").length - 1 >= 2;
 const runFormatCheck = !frozenTarget || supportsFormatCheck;
-let runBaselineRatchets = runNode && !frozenTarget && !releaseFastLane;
-const checksFastCoreTasks = runBaselineRatchets
-  ? ["startup-corpus", "coercion-helpers"].map((task) => ({
-      check_name: `checks-fast-${task}`,
-      runtime: "node",
-      task,
-    }))
-  : [];
+const currentCheckProfile = !frozenTarget && !releaseFastLane;
+const runBaselineRatchets =
+  currentCheckProfile &&
+  (runNode
+    ? (proposedCheckScope?.baselineRatchets ?? true)
+    : ordinaryPullRequest &&
+      !docsOrDataOnly &&
+      proposedCheckScope?.baselineRatchets === true &&
+      changedPaths?.some(isConfigurableTimeoutSource) === true);
+const checksFastCoreTasks =
+  runNode && currentCheckProfile
+    ? ["startup-corpus", "coercion-helpers"].map((task) => ({
+        check_name: `checks-fast-${task}`,
+        runtime: "node",
+        task,
+      }))
+    : [];
 if (runNodeFull && !releaseFastLane) {
   checksFastCoreTasks.push(
     { check_name: "checks-fast-bundled-protocol", runtime: "node", task: "bundled-protocol" },
@@ -1098,7 +1108,6 @@ const extensionLintRows = compactExtensionLint
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
 const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
-  runBaselineRatchets &&= proposedCheckScope.baselineRatchets;
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
       !proposedCheckScope.fastTasks.includes(checksFastCoreTasks[index].task) &&
@@ -1658,19 +1667,20 @@ const nodeTestShards = targetNodeTestShards
         targetVolumes = encodeNodeTestGroups(shard.targetVolumes);
       }
     } catch {}
+    // The compiler needs a larger machine on Boat. Hosted runners already have
+    // 16 GiB, so that Boat-only floor must not consume an ordinary CI start.
     let capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat" ||
+      fullBoat ||
       (remainingBoatNodeJobs > 0 &&
         !shard.requiresDist &&
-        ![
-          ...(shard.includePatterns ?? []),
-          ...(shard.targets ?? []),
-          ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-        ].includes(BOAT_HOSTED_PREPARED_WORKSPACE))
-        ? resolveBoatNodeTestCapacity(shard.runner, shard.checkName, minTotalMemoryBytes, [
-            ...(shard.includePatterns ?? []),
-            ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
+        !shard.targets?.includes(BOAT_HOSTED_PREPARED_WORKSPACE) &&
+        !nodeTestIncludes(shard).includes(BOAT_HOSTED_PREPARED_WORKSPACE))
+        ? resolveBoatNodeTestCapacity(
+            shard.runner,
+            shard.checkName,
+            minTotalMemoryBytes,
+            fullBoat ? nodeTestIncludes(shard) : undefined,
+          )
         : undefined;
     if (capacity && nodeRunnerBackend === "github") {
       capacity =
@@ -1721,15 +1731,19 @@ const nodeTestShards = targetNodeTestShards
       cpu_budget: capacity?.cpuBudget ?? shard.cpuBudget,
       predicted_seconds: shard.predictedTestSeconds ?? shard.predictedSeconds,
       targets: shard.targets,
-      requires_go: shardRequiresTests(shard, ["test/scripts/docs-i18n.test.ts"], (plan) => {
-        if (
-          plan.configs?.length &&
-          plan.configs.every((config) => knownToolingConfigs.has(config))
-        ) {
-          return plan.configs.includes(goToolingConfig);
-        }
-        return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
-      }),
+      requires_go: shardRequiresTests(
+        shard,
+        ["test/scripts/docs-i18n.test.ts", "test/scripts/install-smoke-candidate-payload.test.ts"],
+        (plan) => {
+          if (
+            plan.configs?.length &&
+            plan.configs.every((config) => knownToolingConfigs.has(config))
+          ) {
+            return plan.configs.includes(goToolingConfig);
+          }
+          return (plan.shard_name ?? plan.shardName).startsWith("core-tooling");
+        },
+      ),
       requires_ripgrep: shardRequiresTests(
         shard,
         [

@@ -5,6 +5,7 @@ import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-r
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
+import { withReplyRecipient } from "../../sessions/reply-recipient.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
   TranscriptMessageAppendOptions,
@@ -17,6 +18,7 @@ import {
   type SessionPendingInputAppend,
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
+import { readRunReplyRecipientInTransaction } from "./session-accessor.sqlite-reply-recipient.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
   createTranscriptMessageAppendMetadataFromWrites,
@@ -540,6 +542,14 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     pending && !pending.alreadyPromoted ? pending.inputId : (options.eventId ?? randomUUID());
   const now = options.now ?? Date.now();
   const finalMessage = pending ? prepared : serializeForStorage(prepared);
+  const storedMessage =
+    !options.supersedesEntryId && isRecord(finalMessage) && finalMessage.role === "assistant"
+      ? withReplyRecipient(
+          finalMessage,
+          readRunReplyRecipientInTransaction(database, resolved, finalMessage),
+        )
+      : finalMessage;
+  const eventPreparation = storedMessage === finalMessage ? storagePreparation : undefined;
   const preparedInvitation = !pending
     ? options.prepareMentionInvitation?.(finalMessage)
     : undefined;
@@ -580,12 +590,12 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     appendMode: options.appendMode,
     supersedesEntryId: options.supersedesEntryId,
     now,
-    message: storagePreparation?.persistedMessage ?? finalMessage,
+    message: storedMessage,
   });
   let eventJson: string | undefined;
-  if (storagePreparation) {
+  if (eventPreparation) {
     const { message: _message, ...envelope } = event;
-    eventJson = serializePreparedMessageEvent(envelope, storagePreparation.messageJson);
+    eventJson = serializePreparedMessageEvent(envelope, eventPreparation.messageJson);
   }
   const appendCursor = cursor ?? {};
   const appended = appendTranscriptEventInTransaction(
@@ -596,7 +606,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       ...projection,
       ...(turn ? { touchMutation: false, independentMessageProjection: true } : {}),
       eventJson,
-      preparedPayload: storagePreparation?.physicalPayload,
+      preparedPayload: eventPreparation?.physicalPayload,
       idempotencyKeyMode:
         options.idempotencyLookup === "caller-checked"
           ? "relocate-owner"
@@ -628,7 +638,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     throw new Error(`SQLite transcript append did not insert message ${messageId}.`);
   }
   const persistedMessage =
-    storagePreparation?.persistedMessage ??
+    eventPreparation?.persistedMessage ??
     // SAFETY: Receipt custody comes from this event's exact committed JSON after storage normalization.
     (JSON.parse(appended) as typeof event).message;
   const invitations = pending

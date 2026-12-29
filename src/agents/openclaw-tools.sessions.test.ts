@@ -687,8 +687,6 @@ describe("sessions tools", () => {
     mockGatewayResponses,
     settleContinuations: () => continuations.settle(),
     cloneTestConfig,
-    createSessionsSendTool: (options) =>
-      createSessionsSendTool({ ...options, callGateway: callGatewayMock }),
   });
 
   registerSessionsSendRejectedSteeringTests({

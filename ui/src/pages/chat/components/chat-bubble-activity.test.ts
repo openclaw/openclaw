@@ -10,6 +10,7 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import { agentEvent, createHost, useToolStreamFakeTimers } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
+import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 import { threadProps, useTranscriptDom } from "./chat-transcript.test-support.ts";
 import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
 
@@ -101,6 +102,7 @@ it("renders unfinished widget input through the transcript with tool details hid
   });
   const widget = () =>
     container.querySelector<OpenClawCanvasWidgetView>("openclaw-canvas-widget-view");
+  await settleToolBridges(container);
   await waitForSolid(() => expect(widget()?.inputPreview).toEqual(first));
   const original = widget();
   const next = { title: "Survey", html: "<h2>Survey</h2><p>24 sites</p>" };

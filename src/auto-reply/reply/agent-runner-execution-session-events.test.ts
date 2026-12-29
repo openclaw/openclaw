@@ -753,6 +753,61 @@ describe("ordinary session event execution", () => {
     expect(redeemed.slice(1)).toEqual([undefined, undefined]);
   });
 
+  it("limits an event automation to its owner's tools without granting scheduled messaging", async () => {
+    const runId = "limited-event";
+    const ownerSender = { messageProvider: "webchat", senderId: "bob" };
+    const automation = createScheduledAutomation();
+    automation.job.payload = { kind: "systemEvent", text: "Check the queue" };
+    automation.occurrence = { ...TEST_SCHEDULED_OCCURRENCE, ownerSender: () => ownerSender };
+    automation.deliveryAttemptFence = { beforeAttempt: async () => {}, assertCurrent: vi.fn() };
+    const { resolveReplyScheduledToolPolicy } = await import("./agent-runner-run-params.js");
+    expect(resolveReplyScheduledToolPolicy({ scheduledAutomation: automation })).toEqual({
+      version: 1,
+      mode: "trusted",
+      ownerSender,
+    });
+    expect(
+      resolveReplyScheduledToolPolicy({ scheduledAutomation: automation, config: {} }),
+    ).toBeUndefined();
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          agents: {
+            entries: { work: { tools: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+        agentId: "work",
+      }),
+    ).toMatchObject({ ownerSender });
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          channels: {
+            telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+      }),
+    ).toMatchObject({ ownerSender });
+    const followupRun = createFollowupRun();
+    followupRun.run.scheduledAutomation = automation;
+    let authorization: ReturnType<typeof resolveMessageActionTurnAuthorization>;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
+      authorization = resolveMessageActionTurnAuthorization({
+        token: run.messageActionTurnCapability,
+        agentId: "main",
+        runId,
+        sessionKey: "main",
+        sessionId: "session",
+      });
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }));
+    expect(authorization).toMatchObject({ deliveryAttempt: {} });
+    expect(authorization?.scheduled).toBeUndefined();
+  });
+
   const declared = ["openai/gpt-5.4"];
   it.for([
     { label: "declared fallback", fallbacks: declared, locked: false, expected: declared },
