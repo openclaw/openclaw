@@ -13,6 +13,7 @@ import {
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
 import {
+  isCronJobActive,
   requestActiveCronJobCancellation,
   requestActiveCronJobCancellationsFor,
 } from "../cron/active-jobs.js";
@@ -101,6 +102,21 @@ export function stopWorkStartedBy(
     return { stopRequested };
   }
   return stopOperatorWork(...args);
+}
+
+export async function stopScheduledWorkAndWait(selector: ScheduledWorkSelector) {
+  const active = new Set(
+    selector.scheduledJobs.filter(({ id }) => isCronJobActive(id)).map(({ id }) => `cron:${id}`),
+  );
+  const commands = captureExecRequestCancellation(
+    {},
+    ({ runId }) => runId !== undefined && active.has(runId),
+    { includeIndependentServices: true },
+  );
+  const result = stopWorkStartedBy(selector);
+  commands.cancel(undefined, createChatAbortSignalReason("access-removed", "authority-revoked"));
+  await commands.settle();
+  return result;
 }
 
 export async function stopAutomationsFor(profileId: string): Promise<void> {
