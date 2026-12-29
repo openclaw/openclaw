@@ -63,6 +63,7 @@ type CronEventContext = {
   hadPotentialSideEffects?: boolean;
   onRenewalNoticeMissed?: () => Promise<void>;
   admissionDeferredReason?: "busy" | "active-hours";
+  sessionConflict?: boolean;
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
 };

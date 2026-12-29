@@ -551,7 +551,10 @@ export function applyJobResult(
     } else if (opts.scheduleMode === "preserve") {
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;
-      if (opts.triggeredCronRetryAfterMs !== undefined && completionStatus === "succeeded") {
+      if (
+        opts.triggeredCronRetryAfterMs !== undefined &&
+        (completionStatus === "succeeded" || result.hadPotentialSideEffects)
+      ) {
         const naturalNext =
           nextRunAtMs === undefined
             ? undefined

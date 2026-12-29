@@ -13,18 +13,16 @@ An automation can finish its work without delivering the result to you. Check wh
 
 ## Check a report
 
-If your morning briefing didn’t arrive, open **Automations** and select the job. Check when it last ran and whether it finished. If it didn’t run, start with [automation troubleshooting](/automation/cron-jobs/troubleshooting).
+In **Automations**, select the job and check its last run. If it never ran, see [automation troubleshooting](/automation/cron-jobs/troubleshooting).
 
-Check the destination in the job’s settings. For a chat report, confirm the account, chat and topic. A blank destination doesn’t turn delivery off: OpenClaw can use a default destination, the original conversation or a previously used channel.
+Verify the account, chat and topic. A blank destination can use a default, the original conversation or a previous channel.
 
-Compare the latest delivery status with the destination:
+- **Delivered** confirms delivery, not that anyone read it.
+- **Not delivered** means silence or failure. Check the suppression reason or delivery error.
+- **Unknown** means delivery is unconfirmed. Check the destination first. Retrying can repeat work or send another report.
+- **No delivery requested** means no request was recorded. Check the job’s delivery settings.
 
-- **Delivered** means OpenClaw received confirmation, not that you read the message. Check the selected chat or thread.
-- **Not delivered** can mean the automation intentionally stayed silent or the send failed. Check the suppression reason or delivery error before retrying.
-- **Unknown** means OpenClaw can’t tell whether the message arrived. Look in the destination first. Running the job again can repeat the work or send a second report.
-- **No delivery requested** means the run has no recorded delivery request. Check the job’s delivery settings if you expected a message.
-
-To set up your first reminder, follow the [Automations quick start](/automation/cron-jobs#quick-start). For a reply you requested directly in chat, see [Find a missing reply](/concepts/messages#find-a-missing-reply).
+See [Automations quick start](/automation/cron-jobs#quick-start) or [Find a missing reply](/concepts/messages#find-a-missing-reply) for chat replies.
 
 ## Delivery and output
 
@@ -36,7 +34,9 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`.
+- Execution errors normally send an error event. Trigger script errors and failures to load a replacement runtime before the task starts skip the primary POST, even on the final attempt.
+- OpenClaw holds [failure alerts](#failure-notifications) during quick retries. When retries end, an eligible failure destination can receive an alert, including the same URL if no primary POST was attempted. Without an eligible alert, the receiver may get nothing.
 - HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
@@ -167,12 +167,12 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 ### Failure notifications
 
-Jobs with a failure destination or primary announce target alert on the first failure. Others need a per-job or global `failureAlert`.
+By default, jobs alert their failure destination or primary announce target on the first eligible failure. Otherwise configure `failureAlert`.
 
 - The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). Success clears the failure silently.
-- A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts trigger alerts.
+- A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts can trigger alerts.
 - When delivery is requested, chat alerts say whether any message reached the primary channel. Progress updates count.
-- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`).
+- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the start time (`runAtMs`). Provider details can be redacted from the message.
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
@@ -198,7 +198,7 @@ Failure notification routes resolve in this order:
 
 If a local model provider is unreachable, the skipped run can alert even without `includeSkipped`. Start the provider or check its endpoint. Recurring jobs resume on their own. For a paused job or a one-shot with no remaining run, use **Run Now** or reschedule.
 
-A required delivery failure is not an execution failure: the run records `status: "ok"` with `completionStatus: "failed"`, and retry backoff does not change. It can alert a separate failure destination at once, and still honors `failureAlert.cooldownMs`. The alert is never sent to the route that just failed.
+Required delivery failures record `status: "ok"` and `completionStatus: "failed"` without changing retry backoff. They can alert a separate destination immediately, subject to `failureAlert.cooldownMs`, never the failed route.
 
 `openclaw automations edit` tunes alerts per job:
 

@@ -79,6 +79,8 @@ const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
 const REJECTED_API_KEY_HINT =
   "Check or replace the provider’s API key under Models in the OpenClaw app.";
 const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
+const POSSIBLE_WRITE_WARNING =
+  "This run may have made changes, so it was not retried. Check Automation history before taking further action.";
 const REPAIR_SIGNATURE = "owner-repair";
 const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
   "trigger",
@@ -700,11 +702,7 @@ function buildFailureAlertPayload(params: {
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
-    ...(params.hadPotentialSideEffects
-      ? [
-          "This run may have made changes, so it was not retried. Check Automation history before taking further action.",
-        ]
-      : []),
+    ...(params.hadPotentialSideEffects ? [POSSIBLE_WRITE_WARNING] : []),
     ...detailLines,
     ...(params.endedOneTime && signInFailure && !refusal && params.route.mode !== "webhook"
       ? [ONE_TIME_RUN_ENDED]
@@ -1069,6 +1067,7 @@ function maybeEmitFailureAlert(
         params.terminalAuthRecovery,
       );
       const accessHint = keyHint ?? accountHint ?? login?.hint;
+      const warning = params.hadPotentialSideEffects ? [POSSIBLE_WRITE_WARNING] : [];
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
@@ -1076,14 +1075,18 @@ function maybeEmitFailureAlert(
         text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
+              ...warning,
               ...cronFailureDetailLines("auth_permanent"),
               ...(endedOneTime ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
           : [
               `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              ...warning,
               terminal
-                ? "This one-time run has ended; sign in, then run it again."
+                ? params.hadPotentialSideEffects
+                  ? ONE_TIME_RUN_ENDED
+                  : "This one-time run has ended; sign in, then run it again."
                 : "It stays scheduled and runs again by itself once an account is signed in.",
               AUTH_INVALID_TOKEN_USER_TEXT,
             ]

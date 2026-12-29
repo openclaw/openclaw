@@ -386,6 +386,36 @@ it.each([
   },
 );
 
+it("consumes a triggered interval preparation retry when Run Now succeeds", async () => {
+  const start = Date.parse("2026-03-02T09:00:00Z");
+  let now = start;
+  const job = recurringJob("interval-retry", start, {
+    delivery: { mode: "none" },
+    trigger: { script: "return { fire: true }" },
+  });
+  const runner = vi
+    .fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>()
+    .mockImplementationOnce(async ({ waitForReplacement }) => {
+      await waitForReplacement?.(Promise.reject(new Error("publication rejected")));
+      return { status: "ok" };
+    })
+    .mockResolvedValue({ status: "ok" });
+  const state = await prepareJob(job, {
+    nowMs: () => now,
+    evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+    runIsolatedAgentJob: runner,
+  });
+  const next = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state.nextRunAtMs;
+  await onTimer(state);
+  expect(await next()).toBe(start + 30_000);
+  now += 2_000;
+  await run(state, job.id, "force");
+  now = start + 30_000;
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(2);
+  expect(await next()).toBe(start + 60_000);
+});
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;

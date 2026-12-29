@@ -9,6 +9,7 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { OUTSIDE_CRON_ACTIVE_HOURS } from "../cron/active-hours.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
@@ -684,6 +685,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   onRenewalNoticeMissed?: () => Promise<void>;
   failureNotificationDetail?: CronFailureNotificationDetail;
   admissionDeferredReason?: "busy" | "active-hours";
+  sessionConflict?: boolean;
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
   logger: CronLogger;
@@ -737,6 +739,15 @@ export function dispatchGatewayCronFinishedNotifications(params: {
           : renewal
             ? `Automation "${job.name}" did not start.`
             : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`,
+        ...(params.hadPotentialSideEffects &&
+        params.evt.status === "skipped" &&
+        (params.admissionDeferredReason === "active-hours" ||
+          params.evt.summary === OUTSIDE_CRON_ACTIVE_HOURS)
+          ? ["The automation’s active hours ended before the task started."]
+          : []),
+        ...(params.hadPotentialSideEffects && params.sessionConflict && params.runNotStarted
+          ? ["The target conversation changed before the task started."]
+          : []),
         ...(renewal
           ? cronFailureDetailLines(undefined, renewal, {
               endedOneTime: job.schedule.kind === "at" && job.state.oneShotEnded,

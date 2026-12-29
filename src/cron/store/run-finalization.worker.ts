@@ -23,6 +23,7 @@ import {
 } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isRecurringTimeSchedule,
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -356,11 +357,11 @@ export function finalizeCronRunsInWorker(
               currentJob === job &&
               job.state.runningReceiptId === receipt.receiptId &&
               completed.request?.preserveCadence &&
-              completed.status === "ok" &&
-              completed.triggerEval?.fired === true &&
+              (completed.hadPotentialSideEffects ||
+                (completed.status === "ok" && completed.triggerEval?.fired === true)) &&
               !completed.interruptedByRestart &&
               isJobEnabled(job) &&
-              job.schedule.kind === "cron" &&
+              isRecurringTimeSchedule(job.schedule) &&
               job.trigger &&
               job.pacing === undefined &&
               job.state.pacedNextRunAtMs === undefined &&

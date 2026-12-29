@@ -401,6 +401,9 @@ export async function finalizeCompletedCronRunOutcomes(
           if (quietTrigger) {
             eventContext = { ...eventContext, quietTrigger: true };
           }
+          if (outcome.errorClassification?.kind === "session-conflict") {
+            eventContext = { ...eventContext, sessionConflict: true };
+          }
           if (outcome.admissionDeferredReason) {
             eventContext = {
               ...eventContext,
