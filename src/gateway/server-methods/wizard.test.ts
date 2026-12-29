@@ -275,6 +275,32 @@ describe("hosted wizard runtime isolation", () => {
     },
   );
 
+  it("reports saved access when cancellation races the desktop receipt", async () => {
+    const receipt = createDeferred<boolean>();
+    const cancelled = createDeferred();
+    const context = createWizardContext(async (opts, _runtime, prompter) => {
+      const scope = expectDefined(opts.desktopSetupScope, "desktop scope");
+      scope.onDesktopCommit?.(receipt.promise, true, "openclaw configure --section desktop");
+      scope.signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+      await prompter.note("Saved");
+    });
+    try {
+      const { sessionId } = await invokeWizard("wizard.start", { mode: "local" }, context);
+      const response = invokeWizard("wizard.cancel", { sessionId }, context);
+      await cancelled.promise;
+      receipt.resolve(true);
+      expect(await response).toMatchObject({
+        status: "cancelled",
+        error: expect.stringContaining(
+          "access was saved. Run openclaw configure --section desktop and choose Turn off",
+        ),
+      });
+    } finally {
+      receipt.resolve(false);
+      await cancelWizardSessions(context.wizardSessions);
+    }
+  });
+
   it.each(["cancel", "revoke"])("interrupts a pending desktop check on %s", async (action) => {
     const finish = createDeferred();
     const pending = createDeferred<AbortSignal>();

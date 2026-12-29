@@ -817,6 +817,67 @@ it.each([
   },
 );
 
+it("rolls back desktop approval when cancellation wins at commit and allows retry", async () => {
+  await fixture(vision, async ({ attempt, check, read }) => {
+    check.mockResolvedValue(checked);
+    const controller = new AbortController();
+    const onDesktopCommit = vi.fn(() => controller.abort(new Error("cancelled at commit")));
+    await expect(
+      attempt(["allow"], {
+        signal: controller.signal,
+        assertCurrent: () => controller.signal.throwIfAborted(),
+        onDesktopCommit,
+      }),
+    ).rejects.toThrow(/cancelled/i);
+    expect(onDesktopCommit).toHaveBeenCalledOnce();
+    await closeOpenClawStateDatabaseAsync();
+    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(false);
+    await attempt(["test"]);
+    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
+  });
+});
+
+it("preserves the original opt-in when a retest is cancelled", async () => {
+  await fixture(vision, async ({ attempt, check, read }) => {
+    check.mockResolvedValueOnce(checked);
+    await attempt(["allow"]);
+    const approved = await read();
+    const work = new AsyncWorkScope();
+    check.mockImplementationOnce(async () => {
+      work.beginClose(new Error("cancelled retest"));
+      return checked;
+    });
+    await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
+    await closeOpenClawStateDatabaseAsync();
+    expect(await read()).toEqual(approved);
+    expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(true);
+  });
+});
+
+it("turns off a just-saved desktop approval from the hosted success step", async () => {
+  await fixture(vision, async ({ attempt, check, read }) => {
+    check.mockResolvedValue(checked);
+    const receipts: Promise<boolean | undefined>[] = [];
+    const prompts = await attempt(["allow", "off"], {
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      onDesktopCommit: (result) => {
+        receipts.push(result);
+      },
+    });
+    expect(prompts.select).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("access was saved"),
+        options: expect.arrayContaining([expect.objectContaining({ value: "off" })]),
+      }),
+    );
+    expect(await Promise.all(receipts)).toEqual([true, true]);
+    await closeOpenClawStateDatabaseAsync();
+    expect((await read()).desktop?.computer).toBe("off");
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+  });
+});
+
 it.each(["cancel", "revoke"])("rejects a queued desktop approval on %s", async (phase) => {
   await fixture(vision, async ({ attempt, check, read }) => {
     check.mockResolvedValue(checked);

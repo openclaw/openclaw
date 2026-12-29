@@ -1,3 +1,8 @@
+import {
+  createSqliteWorkerOperationAdmission,
+  observeSqliteWorkerCommittedFacts,
+} from "../infra/sqlite-worker-operation-admission.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { normalizeConfigMachineStateKey } from "./config-machine-state-row.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db-contract.js";
 import {
@@ -41,12 +46,58 @@ export async function writeConfigMachineStateAsync(
   key: string,
   value: unknown,
   options: OpenClawStateDatabaseOptions = {},
-  authority?: { signal: AbortSignal; assertCurrent: () => void },
+  authority?: {
+    signal: AbortSignal;
+    assertCurrent: () => void;
+    onCommitting?: (result: Promise<boolean | undefined>) => void;
+  },
 ): Promise<number> {
   authority?.assertCurrent();
   const { runOpenClawStateWorkerOperation } = await import("./openclaw-state-worker-store.js");
   const stateKey = normalizeConfigMachineStateKey(key);
   const context = captureOpenClawStateWorkerContext(options);
+  if (authority && stateKey !== "authProfiles.store") {
+    const decision = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    const abort = () => {
+      Atomics.compareExchange(decision, 0, 0, -1);
+    };
+    authority.signal.addEventListener("abort", abort, { once: true });
+    try {
+      return await runOpenClawStateWorkerOperation(
+        context,
+        (scope) =>
+          scope.execute({
+            type: "machineState.write",
+            input: { key: stateKey, value, guarded: true },
+          }),
+        {
+          ...authority,
+          createAdmission(operation) {
+            const result = createDeferredCore<boolean | undefined>();
+            const admission = createSqliteWorkerOperationAdmission((request, grant) => {
+              if (request.stage !== "commit") {
+                throw new Error("Unexpected machine state admission");
+              }
+              grant(() => {
+                authority.assertCurrent();
+                authority.signal.throwIfAborted();
+                authority.onCommitting?.(result.promise);
+              });
+            }, decision.buffer);
+            observeSqliteWorkerCommittedFacts(admission, () => result.resolve(true));
+            void operation.settled.then((outcome) =>
+              result.resolve(
+                admission.committed ? true : outcome.kind === "unknown" ? undefined : false,
+              ),
+            );
+            return { admission, nativeLocations: [context.admission.databasePath] };
+          },
+        },
+      );
+    } finally {
+      authority.signal.removeEventListener("abort", abort);
+    }
+  }
   return runOpenClawStateWorkerOperation(
     context,
     (scope) => scope.execute({ type: "machineState.write", input: { key: stateKey, value } }),

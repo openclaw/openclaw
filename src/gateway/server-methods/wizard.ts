@@ -89,7 +89,8 @@ async function runHostedWizard(run: (runtime: RuntimeEnv) => Promise<void>): Pro
   }
 }
 
-function readWizardStatus(session: WizardSession) {
+async function readWizardStatus(session: WizardSession) {
+  await session.waitForDesktopCommit();
   return {
     status: session.getStatus(),
     error: session.getError(),
@@ -166,6 +167,8 @@ export const wizardHandlers: GatewayRequestHandlers = {
                   workspace: params.workspace,
                   installDaemon: params.installDaemon,
                   desktopSetupScope: {
+                    onDesktopCommit: (result, enabled, recovery) =>
+                      wizardSession.trackDesktopCommit(result, enabled, recovery),
                     signal: authority ? AbortSignal.any([signal, authority]) : signal,
                     assertCurrent() {
                       authority?.throwIfAborted();
@@ -244,13 +247,13 @@ export const wizardHandlers: GatewayRequestHandlers = {
       if (params.closeInput) {
         session.close(new Error("The setup window was closed."));
         await whenAdmittedWizardSessionSettled(session);
-        const status = readWizardStatus(session);
+        const status = await readWizardStatus(session);
         context.purgeWizardSession(sessionId);
         respond(true, status, undefined);
         return;
       }
       const cancelled = session.cancel();
-      const status = readWizardStatus(session);
+      const status = await readWizardStatus(session);
       if (cancelled || status.status !== "running") {
         const purge = () => context.purgeWizardSession(sessionId);
         void whenAdmittedWizardSessionSettled(session).then(purge, purge);
@@ -263,7 +266,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
     validateWizardStatusParams,
     async ({ params, respond, context }, session) => {
       const { sessionId } = params;
-      const status = readWizardStatus(session);
+      const status = await readWizardStatus(session);
       if (status.status !== "running") {
         await whenAdmittedWizardSessionSettled(session);
       }

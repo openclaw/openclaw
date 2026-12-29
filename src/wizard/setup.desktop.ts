@@ -12,7 +12,15 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 
 const provider = "cua-computer";
 
-export type DesktopSetupScope = { signal: AbortSignal; assertCurrent: () => void };
+export type DesktopSetupScope = {
+  signal: AbortSignal;
+  assertCurrent: () => void;
+  onDesktopCommit?: (
+    result: Promise<boolean | undefined>,
+    enabled: boolean,
+    recovery: string,
+  ) => void;
+};
 const checkGuidance = new Map([
   ["provider", "Check that the bundled computer provider is installed and available."],
   ["unsupported", "The driver cannot target the test field safely. Update OpenClaw and retry."],
@@ -131,6 +139,7 @@ async function resolveDesktopModel(cfg: OpenClawConfig, agentId: string) {
 async function readDesktopTarget(
   configPath: string,
   config: OpenClawConfig,
+  recovery: string,
   scope?: DesktopSetupScope,
 ) {
   const { snapshot, assertCurrent } = await readSetupConfigAuthority();
@@ -166,7 +175,11 @@ async function readDesktopTarget(
       const saved = await saveComputerConsent(
         configPath,
         binding,
-        { signal, assertCurrent: assertSetupCurrent },
+        {
+          signal,
+          assertCurrent: assertSetupCurrent,
+          onCommitting: (result) => scope?.onDesktopCommit?.(result, binding !== null, recovery),
+        },
         async (computer, beforeCommit) => {
           effects.assertCurrent();
           if (computer === "off" && cleanupOnly) {
@@ -279,7 +292,7 @@ export async function setupGatewayDesktop(params: {
   if (!off && (managedOnly || choice !== (managing ? "test" : "allow"))) {
     return config;
   }
-  const target = await readDesktopTarget(params.configPath, config, scope);
+  const target = await readDesktopTarget(params.configPath, config, resume, scope);
   if (!target) {
     await prompter.note(`Gateway settings changed. Review them and run ${resume} again.`, title);
     return config;
@@ -438,23 +451,41 @@ export async function setupGatewayDesktop(params: {
       const confirmed = await isApproved();
       effects.assertCurrent();
       const saved = confirmed ? current : await save(plugin.config, binding);
-      await prompter.note(
-        [
-          `Desktop test passed on ${host}.`,
-          process.platform === "linux"
-            ? "Capture, click and accessibility text entry/readback were verified; keyboard events were not tested."
-            : undefined,
-          confirmed
-            ? undefined
-            : saved.gateway?.reload?.mode === "off"
-              ? "Automatic reload is off. Restart the Gateway if it’s already running."
-              : "If the Gateway is already running, wait for it to apply the new settings.",
-          "Ask an agent with vision and the computer tool to use the Gateway desktop.",
-        ]
-          .filter(Boolean)
-          .join(" "),
-        title,
-      );
+      const message = [
+        `Desktop test passed on ${host}.`,
+        process.platform === "linux"
+          ? "Capture, click and accessibility text entry/readback were verified; keyboard events were not tested."
+          : undefined,
+        confirmed
+          ? undefined
+          : saved.gateway?.reload?.mode === "off"
+            ? "Automatic reload is off. Restart the Gateway if it’s already running."
+            : "If the Gateway is already running, wait for it to apply the new settings.",
+        "Ask an agent with vision and the computer tool to use the Gateway desktop.",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (!confirmed && scope?.onDesktopCommit) {
+        const action = await prompter.select({
+          message: "Gateway desktop access was saved. " + message,
+          initialValue: "continue",
+          options: [{ value: "continue", label: "Continue setup" }, offOption],
+        });
+        if (action === "off") {
+          const updated = await readDesktopTarget(params.configPath, saved, resume, scope);
+          if (!updated) {
+            throw new Error(`Gateway settings changed. Run ${resume} to review desktop access.`);
+          }
+          const disabled = await updated.save(updated.current, null);
+          await prompter.note(
+            "Saved Gateway desktop control as Off. OS permissions are unchanged.",
+            title,
+          );
+          return disabled;
+        }
+      } else {
+        await prompter.note(message, title);
+      }
       return saved;
     }
     await prompter.note(

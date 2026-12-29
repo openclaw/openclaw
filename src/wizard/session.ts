@@ -288,11 +288,34 @@ export class WizardSession {
     return this.status === "running" ? (this.currentStep ?? this.progressSteps.at(-1)) : undefined;
   }
 
-  private terminalResult(): WizardNextResult {
+  private desktopCommit?: Promise<void>;
+  private desktopOutcome?: string;
+
+  trackDesktopCommit(result: Promise<boolean | undefined>, enabled: boolean, recovery: string) {
+    this.desktopCommit = result.then((committed) => {
+      if (committed === undefined) {
+        this.desktopOutcome =
+          "Desktop access could not be confirmed. Review it with " + recovery + ".";
+      } else if (committed) {
+        this.desktopOutcome = enabled
+          ? "Gateway desktop access was saved. Run " +
+            recovery +
+            " and choose Turn off Gateway desktop control."
+          : "Gateway desktop control was turned off.";
+      }
+    });
+  }
+
+  waitForDesktopCommit() {
+    return this.desktopCommit;
+  }
+
+  private async terminalResult(): Promise<WizardNextResult> {
+    await this.desktopCommit;
     return {
       done: true,
       status: this.status,
-      error: this.error,
+      error: this.getError(),
       ...(this.failureReason ? { reason: this.failureReason } : {}),
       ...(this.configuredAccounts
         ? {
@@ -618,6 +641,10 @@ export class WizardSession {
   }
 
   getError(): string | undefined {
+    if (this.desktopOutcome && (this.status === "cancelled" || this.status === "error")) {
+      const reason = this.status === "cancelled" ? "Setup cancelled." : this.error;
+      return [reason, this.desktopOutcome].filter(Boolean).join("\n");
+    }
     return this.error;
   }
 }

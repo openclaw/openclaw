@@ -88,12 +88,20 @@ export async function hasStoredComputerConsent(configPath: string) {
 export async function saveComputerConsent<T>(
   configPath: string,
   binding: string | null,
-  scope: { signal: AbortSignal; assertCurrent: () => void },
+  scope: {
+    signal: AbortSignal;
+    assertCurrent: () => void;
+    onCommitting?: (result: Promise<boolean | undefined>) => void;
+  },
   save: (computer: string, beforeCommit?: () => Promise<void>) => Promise<T>,
 ) {
   return withPluginLifecycleLeaseAsync(scope, async (lease) => {
     const key = await localKey(configPath, binding !== null);
-    const authority = { signal: scope.signal, assertCurrent: lease.assertCurrent };
+    const authority = {
+      signal: scope.signal,
+      assertCurrent: lease.assertCurrent,
+      onCommitting: scope.onCommitting,
+    };
     if (binding === null) {
       return save("off", async () => {
         if (key) {
