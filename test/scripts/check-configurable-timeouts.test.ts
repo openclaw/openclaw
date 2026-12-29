@@ -6103,3 +6103,72 @@ it("uses Node parameter roles and separates only disconnected cancellation paths
   expect.soft(hits.toSorted()).toEqual(expected(true));
   expect(advisories.toSorted()).toEqual(expected(false));
 });
+
+it("uses callable, address, and minimum stage evidence for Node option slots", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const signal = "{signal: AbortSignal.timeout(5000)}";
+  const paired = (callback: string, guard = "ms == null", override = "ms") =>
+    `get(ms == null ? {timeout:5000} : "http://example.test", ${guard} ? ${callback} : {timeout:${override}}).once("timeout", function () { this.destroy(); });`;
+  const get = (address: string) => `get(${address}, enabled ? ${signal} : undefined);`;
+  const pipe = (stages: string) => `await pipe(${stages}, ${signal});`;
+  const cases = [
+    ["callbackMember", paired("handlers.response"), "timeout", false],
+    ["callbackResult", paired("handlers.make()"), "timeout", false],
+    ["independentGuard", paired("handlers.response", "enabled"), "timeout", true],
+    ["independentSetting", paired("handlers.response", "ms == null", "other"), "timeout", true],
+    ["unknownCallback", paired("handlers.unknown"), "timeout", true],
+    ["anyCallback", paired("handlers.anything"), "timeout", true],
+    ["dataMember", paired("handlers.headers"), "timeout", false],
+    [
+      "knownMismatch",
+      `const url: string = "https://example.test"; const alias = url; ${get("alias")}`,
+      "AbortSignal.timeout",
+      false,
+    ],
+    [
+      "knownMatch",
+      `const url: string = "http://example.test"; ${get("url")}`,
+      "AbortSignal.timeout",
+      true,
+    ],
+    [
+      "knownMismatchRequiredConfig",
+      'const url: string = "https://example.test"; get(url,' + signal + ");",
+      "AbortSignal.timeout",
+      false,
+    ],
+    ["wrongNarrow", get("wrongNarrow"), "AbortSignal.timeout", false],
+    ["narrowAddress", get("narrow"), "AbortSignal.timeout", true],
+    ["patternAddress", get("pattern"), "AbortSignal.timeout", true],
+    ["unknownAddress", get("handlers.unknown"), "AbortSignal.timeout", false],
+    ["anyAddress", get("handlers.anything"), "AbortSignal.timeout", false],
+    ["spreadTail", pipe("[source, ...tail]"), "AbortSignal.timeout", true],
+    ["spreadTuple", pipe("[...tail]"), "AbortSignal.timeout", true],
+    ["spreadLiteral", pipe("[source,...[sink]]"), "AbortSignal.timeout", true],
+    ["spreadSingle", pipe("[...single]"), "AbortSignal.timeout", false],
+    ["spreadOptional", pipe("[source, ...optional]"), "AbortSignal.timeout", false],
+    ["spreadUnknown", pipe("[source, ...list]"), "AbortSignal.timeout", false],
+  ] as const;
+  const file = "src/node-options.ts";
+  const declarations = [
+    'import {get} from "node:http"; import {pipeline as pipe} from "node:stream/promises"; import type {Readable, Transform, Writable} from "node:stream";',
+    "declare const handlers: { response(): void; make(): () => void; unknown: unknown; anything: any; headers: { accept: string } };",
+    'declare const narrow: "http://example.test", wrongNarrow: "https://example.test", pattern: `http://${string}`, enabled: boolean, ms: number | undefined, other: number;',
+    "declare const source: Readable, sink: Writable, tail: readonly [Transform, Writable], single: [Readable], optional: [Writable?], list: Writable[];",
+  ];
+  write(
+    file,
+    [...declarations, ...cases.map(([name, body]) => `async function ${name}() { ${body} }`)].join(
+      "\n",
+    ),
+  );
+  const advisories: string[] = [];
+  const hits = await findNewFixedTimeouts(root, ["--base", "HEAD"], (s) => advisories.push(s));
+  const expected = (blocking: boolean) =>
+    cases.flatMap((row, i) =>
+      row[3] === blocking ? [`${file}:${declarations.length + i + 1} fixed ${row[2]}: 5000`] : [],
+    );
+  expect.soft(hits).toEqual(expected(true));
+  expect(advisories).toEqual(expected(false));
+});

@@ -2293,7 +2293,7 @@ function fixedTimeouts(
       candidates: Map<ts.Node, string>;
       dataOnly?: boolean;
       optionalBag?: boolean;
-      emptyAlternative?: (value: ts.Expression) => boolean;
+      alternativeRole?: (value: ts.Expression) => "options" | "empty" | undefined;
     },
     include?: EntryFilter,
     form: OptionsForm = "options",
@@ -2371,7 +2371,8 @@ function fixedTimeouts(
       return false;
     }
     seen.add(node);
-    if (form === "overload" && deadlineKeys.emptyAlternative?.(node)) {
+    const alternative = form === "overload" ? deadlineKeys.alternativeRole?.(node) : undefined;
+    if (alternative === "empty") {
       return true;
     }
     const signalBag = isObjectForm(form) && deadlineKeys.possible.some(isSignalField);
@@ -2608,7 +2609,10 @@ function fixedTimeouts(
     ) {
       uncertain();
     }
-    return deadlineKeys.optionalBag === true && !spreadResults(node).some(Boolean);
+    return (
+      alternative === "options" ||
+      (deadlineKeys.optionalBag === true && !spreadResults(node).some(Boolean))
+    );
   }
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -3125,14 +3129,7 @@ function fixedTimeouts(
     return undefined;
   }
   function callbackArgument(argument: ts.Expression | undefined) {
-    const handler = callbackIdentity(argument);
-    return (
-      handler &&
-      typeof handler !== "string" &&
-      (ts.isFunctionLikeDeclaration(handler) ||
-        (ts.isIdentifier(handler) &&
-          checker.getTypeAtLocation(handler).getCallSignatures().length > 0))
-    );
+    return argument && checker.getTypeAtLocation(argument).getCallSignatures().length > 0;
   }
   function callbackIdentity(callback: ts.Expression | undefined) {
     if (!callback) {
@@ -3748,26 +3745,44 @@ function fixedTimeouts(
       ? { declaration, owner: declaration.parent.name.text }
       : undefined;
   }
-  function requestAddress(input: ts.Expression, api: string) {
+  function requestRole(input: ts.Expression, api: string) {
     const protocol = api.startsWith("https.") ? "https:" : "http:";
-    if (ts.isStringLiteralLikeNode(input)) {
-      return URL.parse(input.text)?.protocol === protocol;
+    const addressRole = (url: URL | null) => (url?.protocol === protocol ? "address" : "invalid");
+    const value = reference(input, true, true).value;
+    if (ts.isStringLiteralLikeNode(value)) {
+      return addressRole(URL.parse(value.text));
     }
-    if (ts.isNewExpression(input) && globalBuiltin(input.expression, "URL")) {
-      const [path, base] = input.arguments ?? [];
+    if (ts.isNewExpression(value) && globalBuiltin(value.expression, "URL")) {
+      const [path, base] = value.arguments ?? [];
       if (!path) {
-        return false;
+        return "invalid";
       }
-      const value = reference(path, true, true).value;
-      if (!ts.isStringLiteralLikeNode(value)) {
-        return true;
+      const text = reference(path, true, true).value;
+      if (!ts.isStringLiteralLikeNode(text)) {
+        return "address";
       }
       const origin = base && reference(base, true, true).value;
       const literalBase = origin && ts.isStringLiteralLikeNode(origin) ? origin.text : undefined;
-      const known = URL.parse(value.text, literalBase);
-      return known ? known.protocol === protocol : Boolean(origin && literalBase === undefined);
+      const url = URL.parse(text.text, literalBase);
+      return !url && origin && literalBase === undefined ? "address" : addressRole(url);
     }
-    return Boolean(checker.getTypeAtLocation(input).flags & TypeFlags.String);
+    if (isNullish(value, checker)) {
+      return "empty";
+    }
+    const type = checker.getTypeAtLocation(input);
+    if (type.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.Never)) {
+      return "unknown";
+    }
+    if (type.isStringLiteralType()) {
+      return addressRole(URL.parse(type.value));
+    }
+    if (type.getCallSignatures().length) {
+      return "callback";
+    }
+    if (checker.isTypeAssignableTo(type, checker.getStringType())) {
+      return "address";
+    }
+    return type.flags & TypeFlags.Object ? "options" : "unknown";
   }
   function sharedRequestChoice(args: readonly ts.Expression[], api: string) {
     if (args.length < 2 || args.length > 3) {
@@ -3785,29 +3800,34 @@ function fixedTimeouts(
     }
     const yes = a.equal === b.equal ? second.whenTrue : second.whenFalse;
     const no = a.equal === b.equal ? second.whenFalse : second.whenTrue;
-    const callbackSlot = (v: ts.Expression) =>
-      isNullish(boundValue(v), checker) || callbackArgument(v);
-    if (requestAddress(boundValue(first.whenTrue), api) && callbackSlot(no)) {
+    const callbackSlot = (v: ts.Expression) => {
+      const role = requestRole(v, api);
+      return role === "empty" || role === "callback";
+    };
+    if (requestRole(first.whenTrue, api) === "address" && callbackSlot(no)) {
       return { condition: first.condition, whenTrue: yes, whenFalse: first.whenFalse };
     }
-    if (requestAddress(boundValue(first.whenFalse), api) && callbackSlot(yes)) {
+    if (requestRole(first.whenFalse, api) === "address" && callbackSlot(yes)) {
       return { condition: first.condition, whenTrue: first.whenTrue, whenFalse: no };
     }
     return undefined;
   }
-  function pipelineStages(input: ts.Expression) {
+  function minimumStages(input: ts.Expression, parents = new Set<ts.Expression>()): number {
     const list = boundValue(input);
     if (ts.isArrayLiteralExpression(list)) {
-      return (
-        !list.elements.some(ts.isOmittedExpression) &&
-        list.elements.filter((stage) => !ts.isSpreadElement(stage)).length >= 2
+      if (parents.has(list) || list.elements.some(ts.isOmittedExpression)) {
+        return 0;
+      }
+      const seen = new Set(parents).add(list);
+      return list.elements.reduce(
+        (n, item) => n + (ts.isSpreadElement(item) ? minimumStages(item.expression, seen) : 1),
+        0,
       );
     }
-    const type = checker.getTypeAtLocation(list);
-    return (
-      type.isTupleType() &&
-      type.getTarget().elementFlags.filter((flag) => flag === ElementFlags.Required).length >= 2
-    );
+    const type = checker.getTypeAtLocation(input);
+    return type.isTupleType()
+      ? type.getTarget().elementFlags.filter((flag) => flag === ElementFlags.Required).length
+      : 0;
   }
   function optionsFor(
     node: ts.CallExpression | ts.NewExpression,
@@ -3839,7 +3859,7 @@ function fixedTimeouts(
       if (
         !last ||
         args.some(ts.isSpreadElement) ||
-        !(args.length > 2 || (args.length === 2 && pipelineStages(args[0]!)))
+        !(args.length > 2 || (args.length === 2 && minimumStages(args[0]!) >= 2))
       ) {
         return undefined;
       }
@@ -4319,10 +4339,14 @@ function fixedTimeouts(
       let callback = false;
       const args = node.arguments ?? [];
       const sharedChoice = slots === "overload" && sharedRequestChoice(args, api);
+      const invalidAddress =
+        slots === "overload" && args[0] && requestRole(args[0], api) === "invalid";
       for (const [index, argument] of args.entries()) {
         const eligible =
           slots === "overload"
-            ? index === 0 || (index === 1 && !sharedChoice && !callbackArgument(argument))
+            ? !invalidAddress &&
+              (index === 0 ||
+                (index === 1 && !sharedChoice && requestRole(argument, api) !== "callback"))
             : slots.includes(index);
         const keys = eligible ? fields : [];
         const claimed = new Map<string, OptionClaim>();
@@ -4336,14 +4360,21 @@ function fixedTimeouts(
             blocking: (key) => keys.includes(key),
             candidates,
             optionalBag: slots === "overload" && index === 1 && address,
-            emptyAlternative:
+            alternativeRole:
               slots !== "overload"
                 ? undefined
-                : index === 0
-                  ? (value) => requestAddress(value, api) && (address = true)
-                  : (value) =>
-                      (callbackArgument(value) || (address && isNullish(value, checker))) &&
-                      (callback = true),
+                : (value) => {
+                    const role = requestRole(value, api);
+                    if (index === 0 && role === "address") {
+                      address = true;
+                      return "empty";
+                    }
+                    if (index === 1 && (role === "callback" || (address && role === "empty"))) {
+                      callback = true;
+                      return "empty";
+                    }
+                    return role === "options" ? role : undefined;
+                  },
           },
           undefined,
           eligible ? "overload" : "options",
