@@ -130,12 +130,13 @@ export function imageGenerationFailed(output: string) {
 export function resolveActiveScenarioTask(
   input: ResponsesInputItem[],
   findPlan?: FindMockToolPlan,
+  taskOrigin?: ResponsesInputItem,
 ) {
   let imageHandled = false;
   let retryUnexecutedCall = false;
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
-  for (const turn of scenarioHistory(input)) {
+  for (const turn of scenarioHistory(input, taskOrigin)) {
     const { role, text } = turn;
     if (role === "assistant") {
       imageHandled ||=

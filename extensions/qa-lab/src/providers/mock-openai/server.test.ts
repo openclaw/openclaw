@@ -101,6 +101,7 @@ const compactionWriteResult = {
 } as const;
 const compactionPrompt =
   "Compaction retry mutating tool check. Current durable context marker: QA-COMPACTION-DURABLE-MARKER. Create compaction-retry-summary.txt.";
+const ferryPrompt = "Continue with the ferry timetable summary. Reply with exact marker: FERRY-OK";
 const overflowPadding = "x".repeat(300_000);
 const historicalPhrase = "post-marker historical user block";
 const emptySummaryMarker = "QA-COMPACTION-EMPTY-RECOVERED-SUMMARY";
@@ -1355,6 +1356,29 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      for (const [index, partialReplay] of [running, [exec], [pending]].entries()) {
+        const late = options("late-wait-" + index);
+        const lateWait = findToolCall(await respondOpenAi(server, running, late), "wait");
+        const lateResult = toolResult(callIdOf(lateWait, "wait"), result.output);
+        const reply = await respondOpenAi(
+          server,
+          userInputs(...partialReplay, ferryPrompt, lateWait, lateResult),
+          late,
+        );
+        expectNoTool(reply);
+        expect(outputText(reply)).toBe("FERRY-OK");
+        expect(await openAiReply(server, [lateResult], late)).not.toBe(marker);
+      }
+      const resume = options("genuine-resume");
+      const original = findToolCall(await respondOpenAi(server, running, resume), "wait");
+      const resumeResult = toolResult(callIdOf(original, "wait"), result.output);
+      expect(
+        await openAiReply(
+          server,
+          userInputs(...running, "Continue after compaction.", original, resumeResult),
+          resume,
+        ),
+      ).toBe(marker);
       const redelivery = options("pending-redelivery");
       findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], redelivery), "wait");
       expect(await openAiReply(server, [resumed], redelivery)).toBe(marker);
@@ -1605,7 +1629,6 @@ describe("qa mock openai server", () => {
       const server = await startMockServer();
       const options = { client_metadata: { session_id: "pending-then-ferry" } };
       const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
-      const prompt = "Continue with the ferry timetable summary. Reply with exact marker: FERRY-OK";
       const late = toolResult(
         callIdOf(write, "write"),
         "Successfully wrote 35 bytes to compaction-retry-summary.txt",
@@ -1616,11 +1639,11 @@ describe("qa mock openai server", () => {
               "Read the file.",
               functionCall("read", { path: "before.txt" }, "before"),
               toolResult("before", "old"),
-              prompt,
+              ferryPrompt,
             )
           : order === "late write"
-            ? userInputs(compactionPrompt, write, prompt, late)
-            : userInputs(prompt);
+            ? userInputs(compactionPrompt, write, ferryPrompt, late)
+            : userInputs(ferryPrompt);
       const reply = await respondOpenAi(server, input, options);
       expectNoTool(reply);
       expect(outputText(reply)).toBe("FERRY-OK");

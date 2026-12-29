@@ -30,7 +30,6 @@ import {
   extractToolOutputCallId,
   extractToolOutputStructuredError,
   findCurrentToolOutput,
-  findToolCallByCallId,
   hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
@@ -220,6 +219,14 @@ function conflictsWithWaitTarget(
   expected: Record<string, unknown> | undefined,
 ) {
   return expected !== undefined && wait !== undefined && !isDeepStrictEqual(wait.target, expected);
+}
+
+function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
+  return input.findLast(
+    (item) =>
+      (item.type === "function_call" || item.type === "custom_tool_call") &&
+      matchesMockCall(callId, item.call_id, item.id),
+  );
 }
 
 function findGeneratedCodeModeWaitTarget(
@@ -632,6 +639,22 @@ export function readScenarioToolCompletion(
   const completedYields = new Set<string>();
   return {
     rawToolOutput,
+    // A poll may arrive after a different user task starts. Date its result by
+    // the original exec or the pending receipt if compaction removed that call.
+    taskOrigin:
+      waitTarget ??
+      (plan?.matchedWait && plan.plannedToolCallId
+        ? (findToolCallByCallId(input, plan.plannedToolCallId) ??
+          input.find(
+            (item) =>
+              isResponsesToolCallOutput(item) &&
+              matchesMockCall(
+                readToolOutputCallId(item),
+                plan.plannedToolCallId,
+                plan.plannedToolItemId,
+              ),
+          ))
+        : completedToolCall),
     completedYields,
     hasCodeModeControlOutput,
     codeModeControlJson,

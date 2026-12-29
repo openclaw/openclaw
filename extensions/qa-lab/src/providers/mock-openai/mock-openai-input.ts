@@ -4,7 +4,6 @@ import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
 import { normalizeAnthropicMessagesRequest } from "./mock-anthropic-messages.js";
 import {
-  matchesMockCall,
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
@@ -44,19 +43,10 @@ function projectedTurns(history: string) {
   return turns;
 }
 
-export function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
-  return input.findLast(
-    (item) =>
-      (item.type === "function_call" || item.type === "custom_tool_call") &&
-      matchesMockCall(callId, item.call_id, item.id),
-  );
-}
-
-export function* scenarioHistory(input: ResponsesInputItem[]) {
+export function* scenarioHistory(input: ResponsesInputItem[], taskOrigin?: ResponsesInputItem) {
   const lastUser = input.findLastIndex(isUserTurn);
-  const output = input.findLast(isResponsesToolCallOutput);
-  const call = output && findToolCallByCallId(input, readToolOutputCallId(output));
-  const currentUser = !output || lastUser > input.lastIndexOf(call ?? output);
+  const origin = taskOrigin ?? input.findLast(isResponsesToolCallOutput);
+  const currentUser = !origin || lastUser > input.lastIndexOf(origin);
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
     if (item && isUserTurn(item)) {

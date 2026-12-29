@@ -1848,7 +1848,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const previousState = scenarioStates.get(sessionId ?? "");
     const findPlan = (callId: string) =>
       requestLog.findToolPlan(sessionId, callId, previousState?.task);
-    const activeTask = resolveActiveScenarioTask(input, findPlan);
+    const completion = readScenarioToolCompletion(
+      toolDeclarationBody,
+      input,
+      allInputText,
+      findPlan,
+    );
+    const activeTask = resolveActiveScenarioTask(input, findPlan, completion.taskOrigin);
     const taskPrompt = activeTask.prompt ?? "";
     const failedRead =
       requestKind === "compaction-summary"
@@ -1897,12 +1903,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       requestKind,
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
-    const completion = readScenarioToolCompletion(
-      toolDeclarationBody,
-      input,
-      allInputText,
-      findPlan,
-    );
     const { rawToolOutput: toolOutput } = completion;
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const toolOutputStructuredError = extractToolOutputStructuredError(input);
