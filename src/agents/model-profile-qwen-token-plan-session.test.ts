@@ -947,7 +947,7 @@ it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
         model,
         thinkingLevel: "high",
         extraParams,
-        streamFn: streamSimpleOpenAICompletions,
+        streamFn: createOpenAICompletionsTransportStreamFn(),
       });
       assert(managed);
       const completion = captureCompletion(model, "high");
