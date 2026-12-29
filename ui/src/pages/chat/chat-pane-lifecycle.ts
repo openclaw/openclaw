@@ -110,7 +110,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               sidebarRegion: this.sidebarRegionView,
               state,
               linkReaders: availableLinkReaders(this.context.gateway.snapshot),
-              pluginPanels: this.context.plugins.registrations("panels").map((entry) => entry.key),
+              pluginPanels: this.compact
+                ? []
+                : this.context.plugins.registrations("panels").map((entry) => entry.key),
               awaitDomCommit: () => this.awaitDomCommit(),
             }
           : null;
