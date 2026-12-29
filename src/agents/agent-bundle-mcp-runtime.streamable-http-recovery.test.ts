@@ -4,10 +4,12 @@ import {
   captureGuardedFetchRequestAuthority,
   withGuardedFetchRequestAuthority,
 } from "../infra/net/fetch-request-authority.js";
-import { refreshMcpCatalog } from "./agent-bundle-mcp-recovery.test-support.js";
 import { runWithSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
+import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
+import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import * as mcpOAuth from "./mcp-oauth.js";
 
 const { resolveTransport } = vi.hoisted(() => ({ resolveTransport: vi.fn() }));
 
@@ -84,6 +86,8 @@ function createStreamableFixture(options?: {
     toolCallServerError: false,
     toolListServerError: false,
     pingServerError: false,
+    pingNetworkError: false,
+    pingInsufficientScope: false,
     pingMethodNotFound: options?.pingMethodNotFound === true,
     initializeErrorStatus: undefined as number | undefined,
     initializeErrorBody: "Unauthorized",
@@ -310,6 +314,17 @@ function createStreamableFixture(options?: {
           return new Response("Too Many Requests", {
             status: 429,
             headers: { "retry-after": String(fixture.pingRateLimitRetryAfterSeconds) },
+          });
+        }
+        if (fixture.pingNetworkError) {
+          throw new TypeError("fetch failed");
+        }
+        if (fixture.pingInsufficientScope) {
+          return new Response("Forbidden", {
+            status: 403,
+            headers: {
+              "www-authenticate": 'Bearer error="insufficient_scope", scope="ping.extra"',
+            },
           });
         }
         fixture.pings.push(sessionId);
@@ -1028,13 +1043,11 @@ it("surfaces redacted startup diagnostics when reconnect initialization fails wi
   }
 });
 
-it("counts concurrent single-flight precheck timeouts toward serverBackoff only once", async ({
-  signal,
-}) => {
-  const fixture = createStreamableFixture({ requestTimeoutMs: 40 });
+it("counts concurrent single-flight precheck network failures toward serverBackoff only once", async () => {
+  const fixture = createStreamableFixture();
   const runtime = createSessionMcpRuntime({
-    sessionId: "streamable-precheck-concurrent-timeout",
-    workspaceDir: "/workspace/streamable-precheck-concurrent-timeout",
+    sessionId: "streamable-precheck-concurrent-network-failure",
+    workspaceDir: "/workspace/streamable-precheck-concurrent-network-failure",
   });
   try {
     await runtime.getCatalog();
@@ -1043,9 +1056,9 @@ it("counts concurrent single-flight precheck timeouts toward serverBackoff only 
       "fetch failed",
     );
 
-    fixture.hangPingSessionId = "sess-1";
+    fixture.pingNetworkError = true;
     const errors = await Promise.all(
-      ["timeout-2a", "timeout-2b"].map((attempt) =>
+      ["concurrent-a", "concurrent-b"].map((attempt) =>
         runtime.callTool("streamable", "probe", { attempt }).then(
           () => undefined,
           (error: unknown) => error,
@@ -1054,27 +1067,24 @@ it("counts concurrent single-flight precheck timeouts toward serverBackoff only 
     );
     for (const error of errors) {
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toMatch(/timed out/i);
+      expect((error as Error).message).toContain("fetch failed");
     }
+    expect(fixture.postPings).toEqual(["sess-1"]);
     expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
     expect(fixture.openGetStreams.has("sess-1")).toBe(true);
     expect(fixture.toolLists).toEqual(["sess-1"]);
     expect(fixture.toolCalls).toEqual([]);
 
-    await expect(runtime.callTool("streamable", "probe", { attempt: "timeout-3" })).rejects.toThrow(
-      /timed out/i,
-    );
-
-    fixture.hangPingSessionId = undefined;
-    await refreshMcpCatalog(runtime, signal);
+    fixture.pingNetworkError = false;
     await expect(
-      runtime.callTool("streamable", "probe", { attempt: "recovered" }),
+      runtime.callTool("streamable", "probe", { attempt: "healthy-after-single-count" }),
     ).resolves.toMatchObject({
-      content: [{ type: "text", text: "sess-2:recovered" }],
+      content: [{ type: "text", text: "sess-1:healthy-after-single-count" }],
     });
-    expect(fixture.initializeSessionIds).toEqual(["sess-1", "sess-2"]);
-    expect(fixture.toolCalls).toEqual([{ sessionId: "sess-2", attempt: "recovered" }]);
+    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+    expect(fixture.openGetStreams.has("sess-1")).toBe(true);
   } finally {
+    fixture.pingNetworkError = false;
     await runtime.dispose();
     await runtime.joinCleanup?.();
   }
@@ -1135,25 +1145,26 @@ it("blocks suspect precheck egress when the MCP App assertCurrent authority fail
   }
 });
 
-it("does not count precheck timeout toward serverBackoff when caller authority expires while waiting", async () => {
-  const fixture = createStreamableFixture({ requestTimeoutMs: 40 });
+it("does not count precheck network failure toward serverBackoff when caller authority expires while waiting", async () => {
+  const fixture = createStreamableFixture();
   const runtime = createSessionMcpRuntime({
-    sessionId: "streamable-precheck-expire-while-waiting",
-    workspaceDir: "/workspace/streamable-precheck-expire-while-waiting",
+    sessionId: "streamable-precheck-expire-network-failure",
+    workspaceDir: "/workspace/streamable-precheck-expire-network-failure",
   });
   try {
     await runtime.getCatalog();
     fixture.toolCallServerError = true;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      await expect(
-        runtime.callTool("streamable", "probe", { attempt: `fail-${attempt}` }),
-      ).rejects.toThrow("Internal Server Error");
+    for (const attempt of ["fail-1", "fail-2"]) {
+      await expect(runtime.callTool("streamable", "probe", { attempt })).rejects.toThrow(
+        "Internal Server Error",
+      );
     }
     fixture.toolCallServerError = false;
 
     const expiredError = new Error("MCP App view closed mid-precheck");
     let viewAlive = true;
-    fixture.hangPingSessionId = "sess-1";
+    fixture.pingNetworkError = true;
+    const precheckArrived = fixture.holdPrecheckPing();
     const pending = runtime.callTool(
       "streamable",
       "probe",
@@ -1166,21 +1177,83 @@ it("does not count precheck timeout toward serverBackoff when caller authority e
         },
       },
     );
-    await nextEventLoopTurn();
+    await expect(precheckArrived).resolves.toBe("sess-1");
     viewAlive = false;
+    fixture.releasePrecheckPing();
 
     await expect(pending).rejects.toBe(expiredError);
+    fixture.pingNetworkError = false;
     expect(fixture.openGetStreams.has("sess-1")).toBe(true);
     expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
 
-    fixture.hangPingSessionId = undefined;
     await expect(
       runtime.callTool("streamable", "probe", { attempt: "still-healthy" }),
     ).resolves.toMatchObject({
       content: [{ type: "text", text: "sess-1:still-healthy" }],
     });
     expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+    expect(fixture.postToolCalls).toEqual([
+      { sessionId: "sess-1", attempt: "fail-1" },
+      { sessionId: "sess-1", attempt: "fail-2" },
+      { sessionId: "sess-1", attempt: "still-healthy" },
+    ]);
   } finally {
+    fixture.releasePrecheckPing();
+    fixture.pingNetworkError = false;
+    await runtime.dispose();
+    await runtime.joinCleanup?.();
+  }
+});
+
+it("blocks tools/call when caller authority expires during precheck ping timeout wait", async () => {
+  const fixture = createStreamableFixture({ requestTimeoutMs: 40 });
+  const runtime = createSessionMcpRuntime({
+    sessionId: "streamable-precheck-expire-during-timeout",
+    workspaceDir: "/workspace/streamable-precheck-expire-during-timeout",
+  });
+  try {
+    await runtime.getCatalog();
+    fixture.toolCallServerError = true;
+    for (const attempt of ["fail-1", "fail-2"]) {
+      await expect(runtime.callTool("streamable", "probe", { attempt })).rejects.toThrow(
+        "Internal Server Error",
+      );
+    }
+    fixture.toolCallServerError = false;
+
+    const expiredError = new Error("MCP App view closed during ping timeout");
+    let viewAlive = true;
+    const precheckArrived = fixture.holdPrecheckPing();
+    const pending = runtime.callTool(
+      "streamable",
+      "probe",
+      { attempt: "expiring-on-timeout" },
+      {
+        assertCurrent: () => {
+          if (!viewAlive) {
+            throw expiredError;
+          }
+        },
+      },
+    );
+    await expect(precheckArrived).resolves.toBe("sess-1");
+    viewAlive = false;
+
+    await expect(pending).rejects.toBe(expiredError);
+    expect(fixture.toolCalls).not.toContainEqual(
+      expect.objectContaining({ attempt: "expiring-on-timeout" }),
+    );
+    expect(fixture.openGetStreams.has("sess-1")).toBe(true);
+    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+
+    await expect(
+      runtime.callTool("streamable", "probe", { attempt: "live-again" }),
+    ).resolves.toMatchObject({
+      content: [{ type: "text", text: "sess-1:live-again" }],
+    });
+    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+  } finally {
+    fixture.releasePrecheckPing();
     await runtime.dispose();
     await runtime.joinCleanup?.();
   }
@@ -1576,13 +1649,96 @@ it("does not count precheck failures toward serverBackoff when failureBackoff is
   }
 });
 
-it("recycles a suspect session after repeated precheck timeouts reach the failure threshold", async ({
-  signal,
-}) => {
+it("lets healthy callTool run without recording serverBackoff or retiring sess-1 when only precheck ping times out", async () => {
   const fixture = createStreamableFixture({ requestTimeoutMs: 40 });
   const runtime = createSessionMcpRuntime({
-    sessionId: "streamable-precheck-timeout-recycle",
-    workspaceDir: "/workspace/streamable-precheck-timeout-recycle",
+    sessionId: "streamable-precheck-timeout-healthy-call",
+    workspaceDir: "/workspace/streamable-precheck-timeout-healthy-call",
+  });
+  try {
+    await runtime.getCatalog();
+    fixture.toolCallServerError = true;
+    for (const attempt of ["fail-1", "fail-2"]) {
+      await expect(runtime.callTool("streamable", "probe", { attempt })).rejects.toThrow(
+        "Internal Server Error",
+      );
+    }
+    fixture.toolCallServerError = false;
+
+    fixture.hangPingSessionId = "sess-1";
+    await expect(
+      runtime.callTool("streamable", "probe", { attempt: "after-ping-timeout" }),
+    ).resolves.toMatchObject({
+      content: [{ type: "text", text: "sess-1:after-ping-timeout" }],
+    });
+
+    fixture.hangPingSessionId = undefined;
+    await expect(
+      runtime.callTool("streamable", "probe", { attempt: "still-healthy" }),
+    ).resolves.toMatchObject({
+      content: [{ type: "text", text: "sess-1:still-healthy" }],
+    });
+    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+    expect(fixture.openGetStreams.has("sess-1")).toBe(true);
+    expect(fixture.toolCalls).toEqual([
+      { sessionId: "sess-1", attempt: "fail-1" },
+      { sessionId: "sess-1", attempt: "fail-2" },
+      { sessionId: "sess-1", attempt: "after-ping-timeout" },
+      { sessionId: "sess-1", attempt: "still-healthy" },
+    ]);
+  } finally {
+    fixture.hangPingSessionId = undefined;
+    await runtime.dispose();
+    await runtime.joinCleanup?.();
+  }
+});
+
+it("keeps precheck OAuth challenges read-only for insufficient_scope 403 through real bearer fetch", async () => {
+  const resolveSpy = vi
+    .spyOn(mcpOAuth, "resolveMcpOAuthAccessToken")
+    .mockResolvedValue("original-token");
+  const recordSpy = vi
+    .spyOn(mcpOAuth, "recordMcpOAuthAuthorizationRequired")
+    .mockResolvedValue(true);
+  const fixture = createStreamableFixture();
+  const toolCallBearers: Array<string | null> = [];
+  const resourceFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawBody = init?.body;
+    const body =
+      rawBody === undefined || rawBody === null || typeof rawBody === "string"
+        ? (rawBody ?? undefined)
+        : new TextDecoder().decode(rawBody as ArrayBuffer);
+    if (init?.method === "POST" && body) {
+      const message = JSON.parse(body) as { method?: string };
+      if (message.method === "tools/call") {
+        toolCallBearers.push(new Headers(init.headers).get("authorization"));
+      }
+    }
+    return fixture.fetch(input, body !== undefined ? { ...init, body } : init);
+  };
+  resolveTransport.mockImplementation(() => ({
+    transport: new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: withMcpOAuthBearer({
+        fetchFn: resourceFetch,
+        authFetchFn: resourceFetch,
+        identity: operatorMcpOAuthIdentity("streamable", "http://mcp.invalid/mcp"),
+      }),
+      reconnectionOptions: {
+        initialReconnectionDelay: 10,
+        maxReconnectionDelay: 20,
+        reconnectionDelayGrowFactor: 1,
+        maxRetries: 2,
+      },
+    }),
+    description: "streamable fixture",
+    transportType: "streamable-http",
+    connectionTimeoutMs: 2_000,
+    requestTimeoutMs: 2_000,
+    supportsParallelToolCalls: true,
+  }));
+  const runtime = createSessionMcpRuntime({
+    sessionId: "streamable-precheck-readonly-oauth-challenge",
+    workspaceDir: "/workspace/streamable-precheck-readonly-oauth-challenge",
   });
   try {
     await runtime.getCatalog();
@@ -1591,28 +1747,23 @@ it("recycles a suspect session after repeated precheck timeouts reach the failur
       "fetch failed",
     );
 
-    // sess-1 now hangs on ping while a replacement session responds normally.
-    fixture.hangPingSessionId = "sess-1";
-    await expect(runtime.callTool("streamable", "probe", { attempt: "timeout-2" })).rejects.toThrow(
-      /timed out/i,
-    );
-    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
-
-    await expect(runtime.callTool("streamable", "probe", { attempt: "timeout-3" })).rejects.toThrow(
-      /timed out/i,
-    );
-
-    // The 3rd cumulative failure recycled sess-1, so background catalog recovery connects sess-2.
-    fixture.hangPingSessionId = undefined;
-    await refreshMcpCatalog(runtime, signal);
+    fixture.pingInsufficientScope = true;
     await expect(
-      runtime.callTool("streamable", "probe", { attempt: "recovered" }),
+      runtime.callTool("streamable", "probe", { attempt: "after-scope-challenge" }),
     ).resolves.toMatchObject({
-      content: [{ type: "text", text: "sess-2:recovered" }],
+      content: [{ type: "text", text: "sess-1:after-scope-challenge" }],
     });
-    expect(fixture.initializeSessionIds).toEqual(["sess-1", "sess-2"]);
-    expect(fixture.toolCalls).toEqual([{ sessionId: "sess-2", attempt: "recovered" }]);
+
+    expect(resolveSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ authorizationChallenge: true }),
+    );
+    expect(recordSpy).not.toHaveBeenCalled();
+    expect(toolCallBearers).toEqual(["Bearer original-token", "Bearer original-token"]);
+    expect(fixture.initializeSessionIds).toEqual(["sess-1"]);
+    expect(fixture.openGetStreams.has("sess-1")).toBe(true);
   } finally {
+    resolveSpy.mockRestore();
+    recordSpy.mockRestore();
     await runtime.dispose();
     await runtime.joinCleanup?.();
   }

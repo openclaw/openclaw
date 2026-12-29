@@ -19,6 +19,7 @@ import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
   getSessionMcpRequestSignal,
   getSessionMcpToolCallAuthority,
+  runInSessionMcpReadOnlyProbeContext,
   runWithSessionMcpRequestSignal,
   withSessionMcpCallerAuthority,
 } from "./agent-bundle-mcp-request-context.js";
@@ -821,25 +822,7 @@ function createServerMcpRuntime(
         !activeValidation.authorityAborted
       ) {
         activeValidation.failureRecorded = true;
-        const failures = recordServerFailure(activeValidation.session);
-        const {
-          errors: { isMcpRequestTimeoutError, redactMcpDiagnosticError },
-        } = await loadBundleMcpRuntimeModules();
-        if (
-          isMcpRequestTimeoutError(error) &&
-          failures >= BUNDLE_MCP_FAILURE_THRESHOLD &&
-          currentSession === activeValidation.session &&
-          !activeValidation.session.retiring
-        ) {
-          serverBackoff = undefined;
-          scheduleCatalogServerRetry("repeated request timeouts");
-          logWarn(`bundle-mcp: recycling server "${serverName}" after repeated request timeouts`);
-          void retireSessionIfCurrent(activeValidation.session).catch((retireError: unknown) => {
-            logWarn(
-              `bundle-mcp: failed to retire server "${serverName}" after repeated request timeouts: ${redactMcpDiagnosticError(retireError)}`,
-            );
-          });
-        }
+        recordServerFailure(activeValidation.session);
       }
       throw error;
     } finally {
@@ -899,6 +882,7 @@ function createServerMcpRuntime(
         (async (): Promise<void> => {
           const {
             lifecycle: { isMcpHttpSessionExpired, isMcpHttpStatusError, isMcpProtocolError },
+            errors: { isMcpRequestTimeoutError },
           } = await loadBundleMcpRuntimeModules();
           const clearSuspectSession = () => {
             if (suspectSession === session) {
@@ -907,11 +891,13 @@ function createServerMcpRuntime(
           };
           try {
             await withGuardedFetchRequestAuthority(assertAnyCallerLive, () =>
-              session.client.ping({
-                timeout: session.requestTimeoutMs,
-                maxTotalTimeout: session.requestTimeoutMs,
-                signal: lifecycleAbortController.signal,
-              }),
+              runInSessionMcpReadOnlyProbeContext(() =>
+                session.client.ping({
+                  timeout: session.requestTimeoutMs,
+                  maxTotalTimeout: session.requestTimeoutMs,
+                  signal: lifecycleAbortController.signal,
+                }),
+              ),
             );
           } catch (error) {
             if (activeEntry.authorityAborted) {
@@ -971,7 +957,7 @@ function createServerMcpRuntime(
               }
               return;
             }
-            if (isMcpHttpStatusError(error)) {
+            if (isMcpHttpStatusError(error) || isMcpRequestTimeoutError(error)) {
               return;
             }
             throw error;

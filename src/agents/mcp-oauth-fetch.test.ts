@@ -1,5 +1,6 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { runInSessionMcpReadOnlyProbeContext } from "./agent-bundle-mcp-request-context.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 
@@ -127,5 +128,75 @@ describe("MCP OAuth bearer fetch", () => {
         rejectedAccessToken: "test-auth-token",
       }),
     );
+  });
+
+  it("returns read-only probe 401 and insufficient-scope 403 responses untouched without side effects", async () => {
+    oauthMocks.resolve.mockResolvedValue("original-token");
+    const challenges = [
+      makeResponse(
+        401,
+        'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+      ),
+      makeResponse(403, 'Bearer error="insufficient_scope", scope="docs.write"'),
+    ];
+    for (const challenge of challenges) {
+      oauthMocks.resolve.mockClear();
+      oauthMocks.recordAuthorizationRequired.mockClear();
+      const fetchFn = vi.fn<FetchLike>(async () => challenge);
+
+      const response = await runInSessionMcpReadOnlyProbeContext(() =>
+        wrap(fetchFn)(IDENTITY.serverUrl, { method: "POST" }),
+      );
+
+      expect(response).toBe(challenge);
+      expect(await response.text()).toBe("fixture");
+      expect(fetchFn).toHaveBeenCalledOnce();
+      expect(oauthMocks.resolve).toHaveBeenCalledOnce();
+      expect(oauthMocks.resolve.mock.calls[0]?.[0]).not.toHaveProperty("authorizationChallenge");
+      expect(oauthMocks.recordAuthorizationRequired).not.toHaveBeenCalled();
+    }
+  });
+
+  it("resumes OAuth challenge retry and login recording outside read-only probe context", async () => {
+    oauthMocks.resolve.mockImplementation(async (params: { authorizationChallenge?: boolean }) =>
+      params.authorizationChallenge ? "challenged-token" : "original-token",
+    );
+    const scopeChallenge = 'Bearer error="insufficient_scope", scope="docs.write"';
+    const fetchFn = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(makeResponse(401))
+      .mockResolvedValueOnce(makeResponse(401))
+      .mockResolvedValueOnce(makeResponse(200))
+      .mockResolvedValueOnce(makeResponse(403, scopeChallenge))
+      .mockResolvedValueOnce(makeResponse(403, scopeChallenge));
+    const wrapped = wrap(fetchFn);
+
+    await expect(
+      runInSessionMcpReadOnlyProbeContext(() => wrapped(IDENTITY.serverUrl)),
+    ).resolves.toMatchObject({ status: 401 });
+    expect(oauthMocks.resolve).toHaveBeenCalledTimes(1);
+    expect(oauthMocks.recordAuthorizationRequired).not.toHaveBeenCalled();
+
+    await expect(wrapped(IDENTITY.serverUrl)).resolves.toMatchObject({ status: 200 });
+    expect(oauthMocks.resolve).toHaveBeenCalledTimes(3);
+    expect(oauthMocks.resolve.mock.calls[2]?.[0]).toMatchObject({
+      authorizationChallenge: true,
+    });
+
+    await expect(wrapped(IDENTITY.serverUrl)).resolves.toMatchObject({ status: 403 });
+    expect(oauthMocks.resolve).toHaveBeenCalledTimes(5);
+    expect(oauthMocks.resolve.mock.calls[4]?.[0]).toMatchObject({
+      authorizationChallenge: true,
+      interactiveAuthorizationRequired: true,
+      scope: "docs.write",
+    });
+    expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledOnce();
+    expectBearers(fetchFn, [
+      "original-token",
+      "original-token",
+      "challenged-token",
+      "original-token",
+      "challenged-token",
+    ]);
   });
 });

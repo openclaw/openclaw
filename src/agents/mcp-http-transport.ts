@@ -32,7 +32,10 @@ import { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
 import { isSecretValueRegisteredForRedaction } from "../logging/secret-redaction-registry.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicDeadlineAfter } from "../shared/monotonic-time.js";
-import { recordMcpInitializeRetryDeadline } from "./mcp-startup-backoff.js";
+import {
+  captureMcpStartupContext,
+  recordMcpInitializeRetryDeadline,
+} from "./mcp-startup-backoff.js";
 
 const STREAM_RETRY_EXHAUSTED_RE = /^Maximum reconnection attempts \(\d+\) exceeded\.$/;
 const SESSION_TERMINATION_TIMEOUT_MS = 5_000;
@@ -528,7 +531,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private readonly cleanupFetch: FetchLike;
   private readonly requestInit?: RequestInit;
   private failedStartupSessionId?: string;
-  private initializedNotificationAuthority?: () => void;
+  private runInInitializedNotificationContext?: <T>(run: () => Promise<T>) => Promise<T>;
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
@@ -551,10 +554,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
         this.postRefused = false;
       }
       const cleanupFetch = () =>
-        post && this.initializedNotificationAuthority && isInitializedNotificationBody(init?.body)
-          ? withGuardedFetchRequestAuthority(this.initializedNotificationAuthority, () =>
-              this.cleanupFetch(input, init),
-            )
+        post &&
+        this.runInInitializedNotificationContext &&
+        isInitializedNotificationBody(init?.body)
+          ? this.runInInitializedNotificationContext(() => this.cleanupFetch(input, init))
           : this.cleanupFetch(input, init);
       const fetchResponse = async () =>
         limitMcpHttpResponse(
@@ -665,16 +668,22 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
         : message;
     if (isInitializedNotification(outgoing)) {
       const authority = captureGuardedFetchRequestAuthority();
-      if (!authority) {
+      const runInStartupCapture = captureMcpStartupContext();
+      if (!authority && !runInStartupCapture) {
         return this.transport.send(outgoing, options);
       }
+      const restoreContext = <T>(run: () => Promise<T>): Promise<T> => {
+        const runWithAuthority = () =>
+          authority ? withGuardedFetchRequestAuthority(authority, () => run()) : run();
+        return runInStartupCapture ? runInStartupCapture(runWithAuthority) : runWithAuthority();
+      };
       return runInDetachedAsyncContext(async () => {
-        this.initializedNotificationAuthority = authority;
+        this.runInInitializedNotificationContext = restoreContext;
         try {
           return await this.transport.send(outgoing, options);
         } finally {
-          if (this.initializedNotificationAuthority === authority) {
-            this.initializedNotificationAuthority = undefined;
+          if (this.runInInitializedNotificationContext === restoreContext) {
+            this.runInInitializedNotificationContext = undefined;
           }
         }
       });

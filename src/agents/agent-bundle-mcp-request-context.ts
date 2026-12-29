@@ -65,6 +65,20 @@ export function runOutsideSessionMcpToolCallAuthority<T>(run: () => T): T {
   return callAuthorities.exit(run);
 }
 
+const READ_ONLY_PROBE_KEY = Symbol.for("openclaw.sessionMcpReadOnlyProbe");
+const readOnlyProbes = resolveGlobalSingleton<AsyncLocalStorage<boolean>>(
+  READ_ONLY_PROBE_KEY,
+  () => new AsyncLocalStorage(),
+);
+
+export function isSessionMcpReadOnlyProbeContext(): boolean {
+  return readOnlyProbes.getStore() === true;
+}
+
+export function runInSessionMcpReadOnlyProbeContext<T>(run: () => T): T {
+  return readOnlyProbes.run(true, run);
+}
+
 export function withSessionMcpCallerAuthority<A extends unknown[], T>(
   request: (...args: A) => Promise<T>,
 ): (...args: A) => Promise<T> {

@@ -49,6 +49,11 @@ export function runInDetachedMcpStartupContext<T>(run: () => T): T {
   );
 }
 
+export function captureMcpStartupContext(): (<T>(run: () => T) => T) | undefined {
+  const capture = startupCapture.getStore();
+  return capture ? (run) => startupCapture.run(capture, run) : undefined;
+}
+
 export function recordMcpInitializeRetryDeadline(deadline: number): void {
   startupCapture.getStore()?.initializeRetry(deadline);
 }

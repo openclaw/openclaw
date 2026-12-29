@@ -21,6 +21,12 @@ import {
   OpenClawStreamableHTTPClientTransport,
 } from "./mcp-http-transport.js";
 import { initializedFetch, jsonResponse } from "./mcp-http-transport.test-support.js";
+import {
+  createMcpStartupBackoff,
+  McpStartupBackoffError,
+  recordMcpStartupAuthorizationRequired,
+  runInDetachedMcpStartupContext,
+} from "./mcp-startup-backoff.js";
 
 const MCP_HTTP_MAX_PARSE_BYTES = 10 * 1024 * 1024;
 const OVERSIZED_MCP_TEXT = "x".repeat(MCP_HTTP_MAX_PARSE_BYTES + 1024);
@@ -1015,6 +1021,223 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       }
     } finally {
       await transport.close();
+    }
+  });
+
+  it("captures OAuth authorization challenges on the initialized POST and clears them when credentials change", async () => {
+    const startup = createMcpStartupBackoff({
+      identity: [
+        "/workspace/startup-capture-init",
+        undefined,
+        undefined,
+        "startup-capture-init",
+        "fp-init",
+      ],
+      signal: new AbortController().signal,
+      recoveryRetryMs: 5_000,
+      runScoped: true,
+    });
+    const authError = new Error("legacy OAuth sign-in required");
+    let authCurrent = true;
+    let rejectInitialized = true;
+    const disposeAuth = vi.fn();
+    const callerAuthority = vi.fn();
+    let initializePosts = 0;
+    let initializedPosts = 0;
+    const fetchMock = initializedFetch({
+      onGet: () => new Response(null, { status: 405 }),
+      onInitialize: () => {
+        initializePosts += 1;
+        return undefined;
+      },
+      onPost: (message) => {
+        if (message.method !== "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        initializedPosts += 1;
+        if (!rejectInitialized) {
+          return new Response(null, { status: 202 });
+        }
+        recordMcpStartupAuthorizationRequired(authError, () => ({
+          isCurrent: () => authCurrent,
+          dispose: disposeAuth,
+        }));
+        return new Response("Unauthorized", {
+          status: 401,
+          headers: { "www-authenticate": 'Bearer error="invalid_token"' },
+        });
+      },
+    });
+    const clients: Client[] = [];
+    const runHandshake = () =>
+      withGuardedFetchRequestAuthority(callerAuthority, () =>
+        startup.connect(() => {
+          const transport = new OpenClawStreamableHTTPClientTransport(
+            new URL("http://mcp.invalid/mcp"),
+            { fetch: fetchMock },
+          );
+          const client = new Client({ name: "test", version: "1" });
+          clients.push(client);
+          return runInDetachedMcpStartupContext(async () => {
+            try {
+              await client.connect(transport);
+            } catch (error) {
+              if (rejectInitialized) {
+                throw authError;
+              }
+              throw error;
+            }
+          });
+        }),
+      );
+
+    try {
+      await expect(runHandshake()).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof McpStartupBackoffError &&
+          error.authorizationRequired &&
+          error.retryAfterMs === Infinity,
+      );
+      expect(initializePosts).toBe(1);
+      expect(initializedPosts).toBe(1);
+      expect(startup.get()).toMatchObject({
+        authorizationRequired: true,
+        retryAfterMs: Infinity,
+      });
+
+      const blockedConnect = vi.fn(async () => undefined);
+      await expect(
+        withGuardedFetchRequestAuthority(callerAuthority, () => startup.connect(blockedConnect)),
+      ).rejects.toBeInstanceOf(McpStartupBackoffError);
+      expect(blockedConnect).not.toHaveBeenCalled();
+      expect(initializePosts).toBe(1);
+
+      authCurrent = false;
+      expect(startup.get()).toBeUndefined();
+      expect(disposeAuth).toHaveBeenCalled();
+
+      rejectInitialized = false;
+      await runHandshake();
+      expect(initializePosts).toBe(2);
+      expect(initializedPosts).toBe(2);
+      expect(startup.get()).toBeUndefined();
+    } finally {
+      startup.reset();
+      await Promise.allSettled(clients.map((client) => client.close()));
+    }
+  });
+
+  it("keeps standalone notification GETs and their reconnects detached from startup capture and caller authority", async () => {
+    const startup = createMcpStartupBackoff({
+      identity: [
+        "/workspace/startup-capture-get",
+        undefined,
+        undefined,
+        "startup-capture-get",
+        "fp-get",
+      ],
+      signal: new AbortController().signal,
+      recoveryRetryMs: 5_000,
+      runScoped: true,
+    });
+    const authorityError = new Error("caller authority expired after handshake");
+    let callerLive = true;
+    let initializedPostHasAuthority: boolean | undefined;
+    const controllers: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+    const getObservations: Array<{ hasAuthority: boolean; observe: ReturnType<typeof vi.fn> }> = [];
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (method === "GET") {
+        const observe = vi.fn(() => ({ isCurrent: () => true, dispose: () => {} }));
+        recordMcpStartupAuthorizationRequired(
+          new Error("standalone GET must not record startup authorization"),
+          observe,
+        );
+        getObservations.push({
+          hasAuthority: captureGuardedFetchRequestAuthority() !== undefined,
+          observe,
+        });
+        let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                try {
+                  controller.close();
+                } catch {
+                  // Stream already closed.
+                }
+              },
+              { once: true },
+            );
+          },
+        });
+        if (streamController) {
+          controllers.push(streamController);
+        }
+        return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+      }
+      const message = JSON.parse(String(init?.body)) as { id?: number; method?: string };
+      if (message.method === "initialize") {
+        return jsonResponse(
+          {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: { listChanged: true } },
+              serverInfo: { name: "fixture", version: "1" },
+            },
+          },
+          { headers: { "mcp-session-id": "sess-detached-get" } },
+        );
+      }
+      if (message.method === "notifications/initialized") {
+        initializedPostHasAuthority = captureGuardedFetchRequestAuthority() !== undefined;
+      }
+      return new Response(null, { status: 202 });
+    });
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: fetchMock,
+      reconnectionOptions: {
+        initialReconnectionDelay: 10,
+        maxReconnectionDelay: 10,
+        reconnectionDelayGrowFactor: 1,
+        maxRetries: 5,
+      },
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      await withGuardedFetchRequestAuthority(
+        () => {
+          if (!callerLive) {
+            throw authorityError;
+          }
+        },
+        () =>
+          startup.connect(() => runInDetachedMcpStartupContext(() => client.connect(transport))),
+      );
+      expect(initializedPostHasAuthority).toBe(true);
+      await vi.waitFor(() => expect(getObservations.length).toBeGreaterThanOrEqual(1));
+      expect(getObservations[0]?.hasAuthority).toBe(false);
+      expect(getObservations[0]?.observe).not.toHaveBeenCalled();
+
+      callerLive = false;
+      controllers[0]?.enqueue(new TextEncoder().encode("id: ev-1\ndata:\n\n"));
+      controllers[0]?.close();
+      await vi.waitFor(() => expect(getObservations.length).toBeGreaterThanOrEqual(2));
+      expect(getObservations[1]?.hasAuthority).toBe(false);
+      expect(getObservations[1]?.observe).not.toHaveBeenCalled();
+      expect(startup.get()).toBeUndefined();
+    } finally {
+      callerLive = true;
+      startup.reset();
+      await client.close().catch(() => undefined);
     }
   });
 

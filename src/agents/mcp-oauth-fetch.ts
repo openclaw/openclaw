@@ -1,4 +1,5 @@
 import { extractWWWAuthenticateParams, type FetchLike } from "@modelcontextprotocol/client";
+import { isSessionMcpReadOnlyProbeContext } from "./agent-bundle-mcp-request-context.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthConfig } from "./mcp-oauth.js";
 
@@ -59,7 +60,7 @@ export function withMcpOAuthBearer(params: {
     const challenge = extractWWWAuthenticateParams(response);
     const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
     const shouldRetry = response.status === 401 || insufficientScope;
-    if (!shouldRetry) {
+    if (!shouldRetry || isSessionMcpReadOnlyProbeContext()) {
       return response;
     }
 

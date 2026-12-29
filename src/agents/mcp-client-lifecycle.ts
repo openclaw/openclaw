@@ -1,6 +1,8 @@
 import {
+  InsufficientScopeError,
   ProtocolError,
   SdkHttpError,
+  UnauthorizedError,
   type Client,
   type Transport,
 } from "@modelcontextprotocol/client";
@@ -71,7 +73,11 @@ export function shouldValidateMcpHttpSessionAfterError(
 }
 
 export function isMcpHttpStatusError(error: unknown): boolean {
-  return error instanceof SdkHttpError;
+  return (
+    error instanceof SdkHttpError ||
+    error instanceof InsufficientScopeError ||
+    error instanceof UnauthorizedError
+  );
 }
 
 export function isMcpProtocolError(error: unknown): boolean {
