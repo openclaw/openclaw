@@ -131,6 +131,23 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
     },
   };
 });
+const interruptedAuthorityReads = vi.hoisted(() => ({ remaining: 0 }));
+// The wake's authority check stays real unless a case arms it to lose every ordered read.
+vi.mock("../../config/sessions/session-recipient-authority-current.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../config/sessions/session-recipient-authority-current.js")
+    >();
+  const withCurrentSessionRecipientAuthority: typeof actual.withCurrentSessionRecipientAuthority =
+    async (...args) => {
+      if (interruptedAuthorityReads.remaining > 0) {
+        interruptedAuthorityReads.remaining -= 1;
+        throw new Error("Session entry changed during read");
+      }
+      return await actual.withCurrentSessionRecipientAuthority(...args);
+    };
+  return { ...actual, withCurrentSessionRecipientAuthority };
+});
 const failingStamp = vi.hoisted(() => ({ armed: false }));
 // At-anchor rewrites stay real unless a case arms the consuming-run stamp's write to fail.
 vi.mock("../../config/sessions/session-message-rewrite.js", async (importOriginal) => {
@@ -260,6 +277,7 @@ afterEach(() => {
   ackedRows.clear();
   warnings.length = 0;
   failingStamp.armed = false;
+  interruptedAuthorityReads.remaining = 0;
   resetContinuationWakesForTest();
   resetSystemEventsForTest();
   runEmbeddedAgentMock.mockReset();
@@ -969,6 +987,74 @@ it("leaves a return for a missing target queued and its row pending", async ({ s
     },
     { session: false },
   );
+});
+
+it("sends a wake again when its authority check was interrupted", async ({ signal }) => {
+  await withWakeFixture("retry-interrupted", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "NO_REPLY");
+    const row = await produceReturn(sessionKey, "delegate behind a busy database");
+    interruptedAuthorityReads.remaining = 1;
+
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect(interruptedAuthorityReads.remaining).toBe(0);
+    expect(prompts).toEqual([]);
+    expect(await rowPending(row)).toBe(true);
+
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("delegate behind a busy database");
+    expect(await rowPending(row)).toBe(false);
+
+    // Adopted once: no further wake is pending for the row.
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect(prompts).toHaveLength(1);
+  });
+});
+
+it("stops sending a wake whose every retry fails and leaves its row pending", async ({
+  signal,
+}) => {
+  await withWakeFixture("retry-spent", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "unreachable");
+    const row = await produceReturn(sessionKey, "delegate behind a stuck database");
+    interruptedAuthorityReads.remaining = 100;
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await withinTest(settleContinuationWakesForTest(), signal);
+    }
+
+    // The first wake and its three retries.
+    expect(interruptedAuthorityReads.remaining).toBe(96);
+    expect(warnings).toContain(
+      `[continuation:wake-retries-spent] session=${sessionKey} rows=${row} retries=3`,
+    );
+    expect(prompts).toEqual([]);
+    expect(await rowPending(row)).toBe(true);
+  });
+});
+
+it("wakes for a new return at once although an older wake waits for its retry", async ({
+  signal,
+}) => {
+  await withWakeFixture("retry-joined", async ({ sessionKey, prompts }) => {
+    answerTurns(prompts, "NO_REPLY");
+    const older = await produceReturn(sessionKey, "older delegate");
+    interruptedAuthorityReads.remaining = 2;
+    await withinTest(settleContinuationWakesForTest(), signal);
+    await withinTest(settleContinuationWakesForTest(), signal);
+    expect(prompts).toEqual([]);
+
+    // The older wake's next retry is five seconds away; the new return's own window is not.
+    const newer = await produceReturn(sessionKey, "newer delegate");
+    await vi.waitFor(() => expect(prompts).toHaveLength(1), { timeout: 3_000 });
+    await withinTest(settleContinuationWakesForTest(), signal);
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("older delegate");
+    expect(prompts[0]).toContain("newer delegate");
+    expect(await rowPending(older)).toBe(false);
+    expect(await rowPending(newer)).toBe(false);
+  });
 });
 
 it("refuses a return whose recipient authority an owner change advanced", async ({ signal }) => {
