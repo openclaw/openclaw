@@ -115,8 +115,8 @@ it("readmits persisted participant work after restart without substituting the c
         sessionKey: key,
         source: { agentId: "main" },
       });
-      const declare = () =>
-        sender.request<{ job: { id: string }; created: boolean }>(
+      await expect(
+        sender.request(
           "cron.add",
           {
             declarationKey: "status",
@@ -131,14 +131,9 @@ it("readmits persisted participant work after restart without substituting the c
             delivery: { mode: "none" },
           },
           { signal },
-        );
-      const inviter = await declare();
-      expect(inviter).toMatchObject({ created: true, job: { ownerProfileId: fixture.alice.id } });
-      expect(await declare()).toMatchObject({ created: false, job: { id: inviter.job.id } });
-      const afterRetry = (await loadCronJobsStore()).jobs;
-      expect(afterRetry).toHaveLength(2);
-      expect(afterRetry.find(({ id }) => id === job.id)).toEqual(job);
-      await sender.request("cron.remove", { id: inviter.job.id }, { signal });
+        ),
+      ).rejects.toThrow("This conversation already has this automation");
+      expect((await loadCronJobsStore()).jobs).toEqual([job]);
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();
       const resumeTools: string[][] = [];

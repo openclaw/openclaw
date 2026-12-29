@@ -4,6 +4,7 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
+import { AutomationEditError } from "../../gateway/operator-refusal.js";
 import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
@@ -254,18 +255,27 @@ export function planCronJobMutation(
       if (mutation.input.activationPending && key) {
         throw new TypeError("A script copy cannot replace an existing declaration.");
       }
+      const inputOwner = mutation.input.owner;
+      const declarationOwner =
+        options.keepDeclarationFor ??
+        (inputOwner?.agentId && inputOwner.sessionKey
+          ? { ...inputOwner, agentId: inputOwner.agentId, sessionKey: inputOwner.sessionKey }
+          : undefined);
       const matches = key
         ? previous.jobs.filter((job) => {
-            if (
-              job.declarationKey !== key ||
-              (options.keepDeclarationFor &&
-                !cronDeclarationOwnedBy(job, options.keepDeclarationFor))
-            ) {
+            if (job.declarationKey !== key) {
+              return false;
+            }
+            const declared = declarationOwner && cronDeclarationOwnedBy(job, declarationOwner);
+            if (options.keepDeclarationFor && !declared) {
               return false;
             }
             const visible = !mutation.matchingJobIds || mutation.matchingJobIds.includes(job.id);
-            if (options.keepDeclarationFor && !visible) {
-              throw new Error("cron declarationKey is unavailable in the current scope; retry");
+            if (declared && !visible) {
+              if (options.keepDeclarationFor) {
+                throw new Error("cron declarationKey is unavailable in the current scope; retry");
+              }
+              throw new AutomationEditError("declaredElsewhere");
             }
             return visible;
           })

@@ -414,24 +414,38 @@ it("edits the requester’s personal automations from any conversation without b
     "Alice page declaration",
   );
   const admin = ["operator.admin", "operator.write"];
+  const bobsDeclaration = {
+    ...declared,
+    payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
+  };
   for (const scopes of [undefined, admin]) {
-    await turn(
-      bob,
-      byAlice,
-      async (tools) => {
-        await addJob(tools, "Bob's declaration", {
-          ...declared,
-          payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
-        });
-      },
-      "embedded",
-      false,
-      { scopes },
-    );
-    expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(
-      aliceDeclared,
-    );
+    await expect(
+      turn(
+        bob,
+        byAlice,
+        async (tools) => {
+          await addJob(tools, "Bob's declaration", bobsDeclaration);
+        },
+        "embedded",
+        false,
+        { scopes },
+      ),
+    ).rejects.toThrow("This conversation already has this automation");
+    expect(
+      (await fixture.read()).filter((job) => job.declarationKey === declared.declarationKey),
+    ).toEqual([aliceDeclared]);
   }
+  await turn(bob, byBob, async (tools) => {
+    await addJob(tools, "Bob's declaration", bobsDeclaration);
+  });
+  expect(
+    (await fixture.read())
+      .filter((job) => job.declarationKey === declared.declarationKey)
+      .map((job) => [job.name, job.owner?.sessionKey]),
+  ).toEqual([
+    ["Alice declared", byAlice.sessionKey],
+    ["Bob's declaration", byBob.sessionKey],
+  ]);
   for (const job of [
     { enabled: true },
     { name: "Admin's label" },
@@ -472,23 +486,44 @@ it("edits the requester’s personal automations from any conversation without b
   expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
     alicePageDeclared,
   ]);
+  const ciAutoFixKey = `session-pr:v1:${"a".repeat(64)}:autoFix`;
+  const alicePage = createOperatorClient({ profileId: alice, scopes: ["operator.admin"] });
+  alicePage.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  await dispatchGatewayRequestInProcess(
+    "cron.add",
+    {
+      declarationKey: ciAutoFixKey,
+      name: "Auto-fix CI",
+      agentId: "main",
+      sessionKey: byAlice.sessionKey,
+      owner: { agentId: "main", sessionKey: byAlice.sessionKey },
+      schedule: { kind: "every", everyMs: 300_000 },
+      sessionTarget: `session:${byAlice.sessionKey}`,
+      payload: { ...timedPayload, message: "Fix CI" },
+      delivery: { mode: "none" },
+    },
+    { client: alicePage, context: fixture.context },
+  );
+  const autoFix = (await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey);
+  expect(autoFix).toHaveLength(1);
   await expect(
-    dispatchGatewayRequestInProcess(
-      "cron.add",
-      {
-        name: "Admin's shared-key declaration",
-        declarationKey: declared.declarationKey,
-        agentId: aliceDeclared.agentId,
-        sessionKey: aliceDeclared.sessionKey,
-        owner: aliceDeclared.owner,
-        schedule: { kind: "every", everyMs: 60_000 },
-        sessionTarget: aliceDeclared.sessionTarget,
-        payload: { ...timedPayload, message: "Admin's page instructions" },
-        delivery: { mode: "none" },
+    turn(
+      alice,
+      byAlice,
+      async (tools) => {
+        await addJob(tools, "Auto-fix CI from chat", {
+          declarationKey: ciAutoFixKey,
+          payload: { ...timedPayload, message: "Fix CI from chat", toolsAllow: [] },
+        });
       },
-      { client: pageAdmin, context: fixture.context },
+      "embedded",
+      false,
+      { scopes: admin },
     ),
-  ).rejects.toThrow("cron declarationKey is ambiguous within caller scope");
+  ).rejects.toThrow("This conversation already has this automation");
+  expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
+    autoFix,
+  );
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
@@ -1116,12 +1151,10 @@ it.each([
             senderIsOwner: hasGatewayAdminScope(client),
           });
           transportTools = tools;
-          const invoke = (name: string) =>
+          const invoke = (name: string, declarationKey = "template:main:status") =>
             addJob(tools, name, {
               wakeMode: "next-heartbeat",
-              ...(origin === "template-setup"
-                ? { enabled: false, declarationKey: "template:main:status" }
-                : {}),
+              ...(origin === "template-setup" ? { enabled: false, declarationKey } : {}),
               payload: { ...timedPayload },
             });
 
@@ -1154,9 +1187,9 @@ it.each([
           expect(before[0]?.runtimeAuthority).toBeUndefined();
           if (reason === "device") {
             invalidateGatewayDeviceRevocation(fixture.context, "creator-device", "operator");
-            await invoke("After device revocation");
+            await invoke("After device revocation", "template:main:after-revocation");
             expect((await fixture.read()).map((entry) => entry.name)).toContain(
-              origin === "template-setup" ? "Live creator" : "After device revocation",
+              "After device revocation",
             );
           } else {
             await fixture.rejectMutation(
