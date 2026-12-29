@@ -42,7 +42,10 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { getMemoryProviderRuntime } from "../plugins/memory-state.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  isGatewayRestartDraining,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import {
   isCompletionReportInputProvenance,
   isHostGeneratedInputProvenance,
@@ -141,6 +144,7 @@ const MAX_SERIES_MS = 12 * 60 * 60_000;
 const MAX_PINGS = 24;
 const UNPRICED_PINGS = 3;
 const PROVIDER_BACKOFF_MS = 15 * 60_000;
+const RECOVERY_RETRY_MS = 30_000;
 const EGRESS_MARGIN_MS = 10_000;
 const PING_TIMEOUT_MS = 60_000;
 const PREWARM_PROMPT = ".";
@@ -210,20 +214,35 @@ export function resolvePromptCacheKeepWarmMaxPings(
 }
 
 async function recoverCandidates(cfg: OpenClawConfig, now: number): Promise<void> {
-  const targets = await resolveAllAgentSessionStoreTargetsAsync(cfg);
+  if (now >= state.recoverUntilMs) {
+    return;
+  }
+  const errors: unknown[] = [];
+  const targets = state.unreadStores ?? (await resolveAllAgentSessionStoreTargetsAsync(cfg));
+  const unread: { agentId: string; storePath: string }[] = [];
   for (const target of targets) {
-    const keys = await readPromptCacheRecoveryKeysInWorker(target, now - MAX_WARM_TTL_MS);
-    for (const sessionKey of keys) {
-      const key = candidateKey(target.agentId, sessionKey);
-      if (!state.candidates.has(key)) {
-        state.candidates.set(key, {
-          agentId: target.agentId,
-          sessionKey,
-          storePath: target.storePath,
-          dueAtMs: now,
-        });
+    try {
+      const since = state.recoverUntilMs - 2 * MAX_WARM_TTL_MS;
+      const keys = await readPromptCacheRecoveryKeysInWorker(target, since);
+      for (const sessionKey of keys) {
+        const key = candidateKey(target.agentId, sessionKey);
+        if (!state.candidates.has(key)) {
+          state.candidates.set(key, {
+            agentId: target.agentId,
+            sessionKey,
+            storePath: target.storePath,
+            dueAtMs: now,
+          });
+        }
       }
+    } catch (error) {
+      errors.push(error);
+      unread.push(target);
     }
+  }
+  state.unreadStores = unread;
+  if (errors.length > 0) {
+    throw new Error(errors.map(formatErrorMessage).join("; "));
   }
 }
 
@@ -1308,6 +1327,9 @@ async function processCandidate(
     outcome = await ping();
   }
   if (!outcome.ok) {
+    if (signal.aborted || isGatewayRestartDraining()) {
+      return candidate.dueAtMs;
+    }
     // Refused before sending (the request's own thinking or output settings): no provider was
     // contacted, so other sessions on the provider keep their prewarms.
     if (isPromptCachePrewarmRefusal(outcome.error)) {
@@ -1322,6 +1344,7 @@ async function processCandidate(
     }
     return undefined;
   }
+  candidate.dueAtMs = Infinity;
   notedSkips.delete(noted);
   const { usage } = outcome;
   const read = usage?.cacheRead ?? 0;
@@ -1394,7 +1417,7 @@ async function processCandidate(
     !readWarmPrefix(usage, series.promptTokens) ||
     (!summarize && exceedsPingOutput(usage)) ||
     current !== candidate ||
-    signal.aborted
+    (summarize && signal.aborted)
   ) {
     return undefined;
   }
@@ -1603,7 +1626,8 @@ async function writeEarlySummary(
     if (readWarmPrefix(outcome.usage, series.promptTokens)) {
       await recordCacheTouch(candidate, series, idle.expiresAt - series.ttlMs, series.pings);
     } else {
-      state.candidates.delete(key);
+      const forgetAtMs = Date.now() + MAX_WARM_TTL_MS;
+      state.candidates.set(key, { ...candidate, dueAtMs: Infinity, forgetAtMs });
     }
   }
   return true;
@@ -1744,24 +1768,37 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
   if (isMemoryPressureHigh()) {
     return Date.now() + 60_000;
   }
-  if (!state.recovered) {
-    state.recovered = true;
-    await runWithGatewayIndependentRootWorkAdmission(
+  if (state.recoverAtMs <= Date.now()) {
+    const level = state.recoverAtMs === 0 ? "warn" : "debug";
+    if (state.recoverAtMs === 0) {
+      state.recoverUntilMs = Date.now() + MAX_WARM_TTL_MS;
+      state.unreadStores = undefined;
+    }
+    state.recoverAtMs = await runWithGatewayIndependentRootWorkAdmission(
       () => recoverCandidates(cfg, Date.now()),
       "prompt-cache-keep-warm",
       signal,
-    ).catch((error: unknown) => {
-      log.warn(`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
-    });
+    ).then(
+      () => Infinity,
+      (error: unknown) => {
+        log[level](`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
+        return Date.now() + RECOVERY_RETRY_MS;
+      },
+    );
   }
   for (const [key, candidate] of state.candidates) {
-    if (signal.aborted) {
-      break;
+    if (signal.aborted || isGatewayRestartDraining()) {
+      return Date.now() + RECOVERY_RETRY_MS;
+    }
+    if (Date.now() >= (candidate.forgetAtMs ?? Infinity)) {
+      state.candidates.delete(key);
+      continue;
     }
     if (candidate.dueAtMs > Date.now()) {
       continue;
     }
     let next: number | undefined;
+    let retryAtMs = Infinity;
     try {
       next = await runWithGatewayIndependentRootWorkAdmission(
         () => processCandidate(cfg, candidate, signal),
@@ -1769,20 +1806,22 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
         signal,
       );
     } catch (error) {
-      if (!signal.aborted) {
-        log.debug(
-          `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
-        );
+      if (signal.aborted || isGatewayRestartDraining()) {
+        return Date.now() + RECOVERY_RETRY_MS;
+      }
+      log.debug(
+        `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
+      );
+      if (candidate.dueAtMs !== Infinity) {
+        retryAtMs = Date.now() + RECOVERY_RETRY_MS;
       }
     }
     if (state.candidates.get(key) !== candidate) {
       continue;
     }
-    if (next === undefined) {
-      state.candidates.delete(key);
-    } else {
-      candidate.dueAtMs = next;
-    }
+    candidate.forgetAtMs =
+      next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
+    candidate.dueAtMs = next ?? retryAtMs;
   }
-  return nextDueAtMs();
+  return Math.min(nextDueAtMs(), state.recoverAtMs);
 }

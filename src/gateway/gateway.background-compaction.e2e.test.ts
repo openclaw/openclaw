@@ -872,7 +872,7 @@ const runIdleSummary = async (key: string) => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
   const due = { ...candidate, dueAtMs: 0 };
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
-  promptCacheKeepWarmState.recovered = true;
+  promptCacheKeepWarmState.recoverAtMs = Infinity;
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   const idle = runPromptCacheKeepWarm(signal);
   // The Gateway's own pass must not take the same chat.
@@ -1126,7 +1126,7 @@ it("sends no more pings after a summary that missed the cache", async () => {
   held.shift()?.();
   await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   await settled();
-  expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(false);
+  expect(promptCacheKeepWarmState.candidates.get(`main\0${key}`)?.dueAtMs).toBe(Infinity);
 }, 180_000);
 
 it("saves no early notes for a chat that started over during the summary", async () => {
