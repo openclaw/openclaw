@@ -1,6 +1,7 @@
 export const databaseWorkerCoreTestFiles = [
   "src/agents/core-coding-tools.sandbox.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+  "src/agents/embedded-agent-runner/run/attempt-history-prepare.waiting-report.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
   "src/agents/tools/web-search.clawrouter.test.ts",
@@ -105,6 +106,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner.compaction-thinking-prefix.test.ts",
   "src/agents/embedded-agent-runner.idle-compaction-prefix.integration.test.ts",
   "src/agents/embedded-agent-runner.memory-flush-prefix.test.ts",
+  "src/agents/embedded-agent-runner.google-retry.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
   "src/agents/embedded-agent-runner.steer-during-compaction.test.ts",

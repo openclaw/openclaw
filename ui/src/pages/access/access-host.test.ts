@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
+import * as chunks from "../../app/stale-chunk-reload.ts";
+import * as toast from "../../lib/toast.ts";
 import { createAccessHost } from "./access-host.ts";
 
 it("keeps an owner action on the connection and page it started on", async () => {
@@ -24,4 +26,16 @@ it("keeps an owner action on the connection and page it started on", async () =>
   );
   expect(first.request).toHaveBeenCalledOnce();
   expect(second.request).not.toHaveBeenCalled();
+});
+
+it("tells the owner when the reset window can't open", async () => {
+  vi.spyOn(chunks, "retryControlUiImport").mockRejectedValueOnce(new Error("unavailable"));
+  const show = vi.spyOn(toast, "showToast").mockImplementation(() => undefined as never);
+  const gateway = { snapshot: { phase: "connected", client: {} }, connectionRevision: 1 };
+  // SAFETY: resetAccess reads only the Gateway client and revision.
+  const context = { gateway } as unknown as ApplicationContext;
+  createAccessHost(context, new AbortController().signal).resetAccess();
+  await vi.waitFor(() =>
+    expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ severity: "error" })),
+  );
 });

@@ -16,6 +16,7 @@ import { getSafeLocalStorage } from "../../../local-storage.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import "../../../styles/session-panel-rail.css";
 
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { measureFileScroll } from "./chat-file-scroll.ts";
 import { HtmlPreview, HtmlPreviewSourceFallback } from "./chat-html-preview-view.tsx";
@@ -115,6 +116,8 @@ export function SidebarFile(props: {
 }) {
   const desktop = () => props.controls?.presentation !== "mobile";
   const mobile = () => props.controls?.presentation === "mobile";
+  const pluginPreview = () =>
+    props.controls?.readingMode === "preview" && props.controls.filePreviewRenderer;
   const mobileSource = () =>
     props.controls?.htmlPreview?.source ?? props.controls?.readingMode !== "preview";
   const selectMarkdown = (event: Event) => {
@@ -290,10 +293,21 @@ export function SidebarFile(props: {
             class="sidebar-file-view__canvas"
             hidden={Boolean(props.controls?.htmlPreview && !props.controls.htmlPreview.source)}
           >
-            <Show when={desktop()}>
+            <Show when={desktop() && !pluginPreview()}>
               <div class="sidebar-file-view__floating-copy">
                 <FileCopyButton controls={props.controls} />
               </div>
+            </Show>
+            <Show when={pluginPreview()}>
+              {(renderer) => (
+                <FilePluginPreview
+                  renderer={renderer()}
+                  name={props.content.name}
+                  source={props.content}
+                  active={props.controls?.active}
+                  onFailure={() => props.controls?.onReadingModeChange?.("highlighted")}
+                />
+              )}
             </Show>
             <Show when={props.controls?.markdown && props.controls.readingMode === "preview"}>
               <FileMarkdown controls={props.controls!} onSelect={selectMarkdown} />
@@ -329,7 +343,7 @@ export function SidebarFile(props: {
                 active={controls().active !== false}
                 mode={
                   controls().htmlPreview ??
-                  (controls().markdown
+                  (controls().markdown || controls().filePreviewRenderer
                     ? {
                         source: mobileSource(),
                         onToggle: () =>

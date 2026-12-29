@@ -1,5 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithTurnObjectCensus } from "../infra/turn-object-census.js";
@@ -102,6 +102,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 import { USAGE_COST_COMPONENTS } from "./usage.js";
+import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
@@ -202,6 +203,13 @@ async function runCliAgentInternal(
             assertCurrent,
           }
         : { ...params, assertCurrent };
+    const workspace = params.isolatedCompletion
+      ? undefined
+      : captureAgentWorkspaceReadiness(params.sessionKey);
+    if (workspace) {
+      await racePromiseWithAbortSignal(workspace.waitUntilReady(), runParams.abortSignal);
+      assertCurrent();
+    }
     const { prepareCliRunContext } = await import("./cli-runner/prepare.runtime.js");
     let context: PreparedCliRunContext;
     try {
