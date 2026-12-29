@@ -10,7 +10,7 @@ import type { ProgressContinuationCapability } from "../channels/progress-contin
 import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
-import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import type { AssistantDeliveryTtsFacts, AssistantMessage } from "../llm/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
@@ -519,6 +519,22 @@ export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(p
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
   });
+}
+
+/** Rebuilds the reply that a saved assistant row describes, with its quote and speech. */
+export function buildSavedAssistantReply(
+  text: string,
+  saved: AssistantMessage["openclawDelivery"],
+): ReplyPayload {
+  const { audioAsVoice, replyToCurrent, replyToId, tts } = saved ?? {};
+  const payload = markReplyPayloadForSourceSuppressionDelivery<ReplyPayload>({
+    text,
+    ...(audioAsVoice ? { audioAsVoice } : {}),
+    ...(replyToCurrent ? { replyToCurrent } : {}),
+    ...(replyToId ? { replyToId } : {}),
+    ...(replyToCurrent || replyToId ? { replyToTag: true } : {}),
+  });
+  return tts ? setReplyPayloadMetadata(payload, { tts }) : payload;
 }
 
 export function markCommandReplyForDelivery(

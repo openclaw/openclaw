@@ -1,13 +1,15 @@
 import { expect, it, vi } from "vitest";
 import {
+  buildSavedAssistantReply,
+  getReplyPayloadMetadata,
   isCommandReplyForDelivery,
   isReplyPayloadSessionWriterDeliveryAuthorized,
   isReplyPayloadTerminalContent,
   markCommandReplyForDelivery,
   readPairingQrReplyChannelData,
   readReplyPayloadSourceOccurrence,
-  setReplyPayloadMetadata,
   type ReplyPayloadMetadata,
+  setReplyPayloadMetadata,
 } from "./reply-payload.js";
 
 const withMetadata = (metadata: ReplyPayloadMetadata) =>
@@ -129,4 +131,24 @@ it("retains private delivery authority across independently loaded reply module 
   expect(adopt?.(draft)).toBe(false);
   expect(reloaded.isReplyPayloadSessionWriterDeliveryAuthorized(payload, currentEntry)).toBe(false);
   expect(JSON.stringify(payload)).toBe(JSON.stringify({ text: "same" }));
+});
+
+it("rebuilds a saved assistant reply without repeating its tags", () => {
+  const tts = { tagged: true as const, text: "Spoken update." };
+  const reply = buildSavedAssistantReply("Update.", {
+    audioAsVoice: true,
+    replyToId: "message-7",
+    tts,
+  });
+  expect(reply).toEqual({
+    text: "Update.",
+    audioAsVoice: true,
+    replyToId: "message-7",
+    replyToTag: true,
+  });
+  expect(getReplyPayloadMetadata(reply)).toMatchObject({
+    deliverDespiteSourceReplySuppression: true,
+    tts,
+  });
+  expect(buildSavedAssistantReply("Update.", undefined)).toEqual({ text: "Update." });
 });

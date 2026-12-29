@@ -1,5 +1,4 @@
 import {
-  deliverAgentHarnessUserInputPrompt,
   embeddedAgentLog,
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
@@ -10,6 +9,7 @@ import {
   createNativeSessionBindingScope,
   withContextHandoff,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { buildSavedAssistantReply } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import type {
   TranscriptEntryAnchor,
@@ -412,11 +412,7 @@ async function deliverAsyncMessageBestEffort(params: {
   const onBlockReply = params.params.onBlockReply;
   if (onBlockReply && replyText !== undefined) {
     try {
-      await deliverAgentHarnessUserInputPrompt(
-        { onBlockReply: (payload) => onBlockReply(payload, { deliveryIntentId }) },
-        [],
-        { intro: replyText, delivery: savedDelivery },
-      );
+      await onBlockReply(buildSavedAssistantReply(replyText, savedDelivery), { deliveryIntentId });
     } catch (error) {
       const warning = target
         ? "failed to deliver persisted codex async agent message"

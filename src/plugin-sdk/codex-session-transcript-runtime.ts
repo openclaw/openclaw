@@ -64,6 +64,7 @@ import type {
 export { resolveSessionTranscriptReadFence as captureCodexSessionTranscriptReadAdmission } from "../config/sessions/session-transcript-read-fence.js";
 export type { SessionTranscriptContextVersion } from "../config/sessions/session-accessor.sqlite-contract.js";
 export { SessionTranscriptReadFenceError };
+export { buildSavedAssistantReply } from "../auto-reply/reply-payload.js";
 export { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 export { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 

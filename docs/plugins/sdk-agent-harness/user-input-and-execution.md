@@ -34,10 +34,6 @@ Pass the original prepared attempt as `delivery` when you use the native questio
 including its exact `hostCapabilities` object. A copy does not work: without the original,
 channel answers are refused visibly.
 
-`deliverAgentHarnessUserInputPrompt(...)` also accepts a `delivery` option with saved
-`audioAsVoice`, `replyToCurrent`, `replyToId` and `tts` values. They apply only when the
-host provides `onBlockReply`; `onPartialReply` receives plain text.
-
 ### Question transports
 
 Omit `gatewayCall` in `runAgentHarnessGatewayQuestion(...)` and

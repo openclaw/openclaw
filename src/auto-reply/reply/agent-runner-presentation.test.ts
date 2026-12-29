@@ -1,10 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { deliverAgentHarnessUserInputPrompt } from "../../agents/harness/user-input-bridge.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
+  buildSavedAssistantReply,
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
@@ -131,12 +131,8 @@ it.each([true, false])(
     const handler = expectDefined(presentation.blockReplyHandler, "block reply handler");
     const context = { deliveryIntentId: "block-reply:v1:codex-app-server:thread:turn:item" };
     const tts = { tagged: true as const, text: "Spoken update." };
-    const send = (delivery: { replyToCurrent: true; tts?: typeof tts }) =>
-      deliverAgentHarnessUserInputPrompt(
-        { onBlockReply: (payload) => handler(payload, context) },
-        [],
-        { intro: "", delivery },
-      );
+    const send = async (saved: { replyToCurrent: true; tts?: typeof tts }) =>
+      await handler(buildSavedAssistantReply("", saved), context);
     try {
       await expect(send({ replyToCurrent: true, tts })).rejects.toThrow("channel unavailable");
       await send({ replyToCurrent: true, tts });
@@ -170,12 +166,8 @@ it.each([
     applyReplyToMode: createReplyToModeFilterForChannel(scenario.mode, "telegram"),
   });
   const handler = expectDefined(presentation.blockReplyHandler, "block reply handler");
-  const send = (item: string, replyToId: string) =>
-    deliverAgentHarnessUserInputPrompt(
-      { onBlockReply: (payload) => handler(payload, { deliveryIntentId: item }) },
-      [],
-      { intro: "Update.", delivery: { replyToId } },
-    );
+  const send = async (item: string, replyToId: string) =>
+    await handler(buildSavedAssistantReply("Update.", { replyToId }), { deliveryIntentId: item });
   try {
     await expect(send("update-1", "message-7")).rejects.toThrow("channel unavailable");
     await send("update-1", "message-7");
