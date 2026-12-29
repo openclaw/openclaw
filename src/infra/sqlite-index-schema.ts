@@ -12,7 +12,6 @@ import {
   type SqliteIntegrityOperation,
 } from "./sqlite-integrity.js";
 import { runSqliteSchemaReadSnapshotSync } from "./sqlite-pinned-read-snapshot.js";
-import { readSqliteSchemaObjects } from "./sqlite-schema-admission.js";
 import {
   createSqliteTableContractReader,
   getCanonicalSqliteNamedIndexContracts,
@@ -264,7 +263,6 @@ export function repairCanonicalSqliteIndexes(
 type SqliteIndexCorruptionPlan = {
   indexes: string[];
   fts: boolean;
-  rebuildAll?: boolean;
 };
 
 type IndexCorruptionInspectionOptions = {
@@ -272,6 +270,17 @@ type IndexCorruptionInspectionOptions = {
   ftsOnly?: boolean;
   rebuildAllIndexes?: boolean;
 };
+
+function readSqliteIndexTables(database: DatabaseSync): Map<string, string> {
+  const rows = database
+    .prepare("SELECT name, tbl_name FROM main.sqlite_schema WHERE type = 'index'")
+    .all();
+  return new Map(rows.map((row) => [String(row.name), String(row.tbl_name)]));
+}
+
+export function planFullSqliteIndexRebuild(database: DatabaseSync): SqliteIndexCorruptionPlan {
+  return { indexes: [...readSqliteIndexTables(database).keys()], fts: false };
+}
 
 export function inspectSqliteIndexCorruption(
   database: DatabaseSync,
@@ -289,11 +298,11 @@ export function inspectSqliteIndexCorruption(
     if (options.ftsOnly && !ftsTables) {
       throw new Error("Startup repair requires only canonical FTS integrity findings");
     }
-    const rebuildAll =
-      options.rebuildAllIndexes === true &&
-      !ftsTables &&
-      findings.some((finding) => finding !== "ok");
-    for (const finding of ftsTables || rebuildAll ? [] : findings) {
+    if (ftsTables) {
+      return { indexes: ftsTables, fts: true };
+    }
+    let hasPageDamage = false;
+    for (const finding of findings) {
       if (finding === "ok") {
         continue;
       }
@@ -305,26 +314,22 @@ export function inspectSqliteIndexCorruption(
           : null;
       const name = match?.[1];
       if (!name) {
+        if (options.rebuildAllIndexes) {
+          hasPageDamage = true;
+          continue;
+        }
         throw new Error(`Unrecognized SQLite integrity finding: ${String(finding)}`);
       }
       names.add(name);
     }
+    const indexTables = readSqliteIndexTables(database);
     const tables = new Set<string>();
-    if (rebuildAll) {
-      for (const object of readSqliteSchemaObjects(database)) {
-        if (object.type === "index") {
-          tables.add(String(object.tbl_name));
-        }
-      }
-    }
     for (const name of names) {
-      const index = database
-        .prepare("SELECT tbl_name FROM main.sqlite_schema WHERE type = 'index' AND name = ?")
-        .get(name);
-      if (typeof index?.tbl_name !== "string") {
+      const table = indexTables.get(name);
+      if (table === undefined) {
         throw new Error(`SQLite index repair refused unknown index ${name} for ${pathname}.`);
       }
-      tables.add(index.tbl_name);
+      tables.add(table);
     }
     for (const table of tables) {
       const statement = database.prepare(
@@ -334,11 +339,7 @@ export function inspectSqliteIndexCorruption(
       const rows = statement.iterate();
       while (!rows.next().done) {}
     }
-    return {
-      indexes: rebuildAll ? ["all"] : (ftsTables ?? [...names].toSorted()),
-      fts: ftsTables !== undefined,
-      rebuildAll,
-    };
+    return { indexes: hasPageDamage ? [...indexTables.keys()] : [...names].toSorted(), fts: false };
   });
 }
 
@@ -358,10 +359,7 @@ function runIndexCorruptionRepair(
       }
       options.backup();
       repaired = plan.indexes;
-      if (plan.rebuildAll) {
-        database.exec("REINDEX;");
-      }
-      for (const name of plan.rebuildAll ? [] : repaired) {
+      for (const name of repaired) {
         const identifier = quoteSqliteIdentifier(name);
         database.exec(
           plan.fts

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { readErrorName } from "../infra/errors.js";
@@ -26,7 +27,10 @@ import {
   classifyGatewayStorageFailure,
   isSqliteCorruptionError,
 } from "../infra/sqlite-error-diagnostics.js";
-import { repairSqliteIndexCorruption } from "../infra/sqlite-index-schema.js";
+import {
+  applySqliteIndexCorruptionRepair,
+  planFullSqliteIndexRebuild,
+} from "../infra/sqlite-index-schema.js";
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
@@ -72,6 +76,8 @@ type SessionSqliteRecoverTargetValidator = (
 const CANONICAL_AGENT_INDEX_NAMES = getCanonicalSqliteNamedIndexContracts(
   OPENCLAW_AGENT_SCHEMA_SQL,
 ).map((index) => index.name);
+
+const MAX_REPORTED_DAMAGE_LENGTH = 1_000;
 
 type IndexRebuildTrial = { ok: true } | { error: unknown; ok: false };
 
@@ -495,11 +501,12 @@ function inspectSqliteForRecovery(
 
 function tryIndexRebuild(database: DatabaseSync, sqlitePath: string): IndexRebuildTrial {
   try {
-    repairSqliteIndexCorruption(database, `the temporary copy of ${sqlitePath}`, {
-      rebuildAllIndexes: true,
-      assertCurrent: () => {},
-      backup: () => {},
-    });
+    applySqliteIndexCorruptionRepair(
+      database,
+      `the temporary copy of ${sqlitePath}`,
+      planFullSqliteIndexRebuild(database),
+      () => {},
+    );
     return { ok: true };
   } catch (error) {
     return { error, ok: false };
@@ -510,9 +517,10 @@ function describeRefusedRepair(error: unknown): unknown {
   if (classifyGatewayStorageFailure(error) !== undefined) {
     return describeUnrepairedStorageFailure(error);
   }
-  const reason = error instanceof SqliteIntegrityError ? error.summary : String(error);
+  const damage = error instanceof SqliteIntegrityError ? error.summary : String(error);
+  const reported = truncateUtf16Safe(damage, MAX_REPORTED_DAMAGE_LENGTH);
   return new Error(
-    `The original database stayed in place and was not repaired. Keep it together with any -wal file and restore a verified backup. ${reason}`,
+    `The original database stayed in place and was not repaired. Keep it together with any -wal file and restore a verified backup. ${reported}${reported === damage ? "" : "… [shortened]"}`,
     { cause: error },
   );
 }

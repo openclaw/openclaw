@@ -363,8 +363,10 @@ it.each([
     expect(findings).toContain(`${finding} index idx_agent_cache_updated`);
   }
 
+  using copies = traceRecoveryCopies();
   const report = await runStore(store, "recover");
 
+  expect(copies.steps.slice(0, 2)).toEqual(["scan", "rebuild"]);
   expect(report.targets[0]?.issues).toEqual([]);
   expect(report.targets[0]?.corruptRecovery).toBeUndefined();
   expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
@@ -392,7 +394,6 @@ it.each<[string, (file: string) => void, RegExp]>([
     /newer schema version/iu,
   ],
   ["disagreeing schema versions", (file) => setSchemaVersions(file, 1, 2), /Fragmentation of /u],
-  ["schema version zero", (file) => setSchemaVersions(file, 0, 0), /Fragmentation of /u],
   [
     "a preview schema",
     createPreviewArchiveMarkerDatabase,
@@ -410,12 +411,14 @@ it("keeps the backup advice for a damaged table page that also leaves an index s
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   seedCacheEntries(sqlitePath);
   damagePage(sqlitePath, "cache_entries", loseLastCell);
+  using copies = traceRecoveryCopies();
   const message = await expectRecoveryRefusedInPlace(
     sqlitePath,
     store,
     /original database stayed in place and was not repaired\. Keep it.*restore a verified backup\. .*Fragmentation of /su,
   );
   expect(message).not.toContain("doctor --fix");
+  expect(copies.steps.slice(0, 2)).toEqual(["scan", "rebuild"]);
 });
 
 it.each(["REINDEX", "PRAGMA integrity_check"])(
@@ -424,34 +427,13 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
     const { sqlitePath, store } = await createImportedStoreForCompaction();
     seedCacheEntries(sqlitePath);
     damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
-    const openDatabase = nodeSqlite.openNodeSqliteDatabase;
-    using spy = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
-    spy.mockImplementation((file, options) => {
-      const database = openDatabase(file, options);
-      if (!file.includes("openclaw-sqlite-recovery-")) {
-        return database;
+    using copies = traceRecoveryCopies((sql, steps) => {
+      if (steps.includes("rebuild") && sql.startsWith(failing)) {
+        throw Object.assign(new Error("database or disk is full"), {
+          code: "ERR_SQLITE_ERROR",
+          errcode: 13,
+        });
       }
-      const exec = database.exec.bind(database);
-      const prepare = database.prepare.bind(database);
-      let rebuilding = false;
-      const run = (sql: string) => {
-        rebuilding ||= sql.startsWith("REINDEX");
-        if (rebuilding && sql.startsWith(failing)) {
-          throw Object.assign(new Error("database or disk is full"), {
-            code: "ERR_SQLITE_ERROR",
-            errcode: 13,
-          });
-        }
-      };
-      database.exec = (sql) => {
-        run(sql);
-        exec(sql);
-      };
-      database.prepare = (sql, prepareOptions) => {
-        run(sql);
-        return prepare(sql, prepareOptions);
-      };
-      return database;
     });
     const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
     using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
@@ -462,6 +444,7 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
     );
     expect(message).toContain(`temporary folder ${os.tmpdir()}`);
     expect(message).toContain("then run the same command again");
+    expect(copies.steps).toContain("rebuild");
     expect(repair).not.toHaveBeenCalled();
   },
 );
@@ -513,38 +496,29 @@ it("explains a full temporary folder after the repair is already in place", asyn
 it("reports the damage without another copy when live maintenance declines the database", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   setSchemaVersions(sqlitePath, 0, 0);
-  seedCacheEntries(sqlitePath);
-  damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
+  seedCacheEntries(sqlitePath, 60);
+  damagePage(sqlitePath, "idx_agent_cache_updated", (page) => page.writeUInt16BE(0, 3));
   using copyFile = vi.spyOn(fs, "copyFileSync");
-  await expectRecoveryRefusedInPlace(
+  const message = await expectRecoveryRefusedInPlace(
     sqlitePath,
     store,
     /original database stayed in place and was not repaired\..*Fragmentation of /su,
   );
   expect(copyFile.mock.calls.filter(([source]) => source === sqlitePath)).toHaveLength(1);
+  expect(message).toMatch(/row \d+ missing from index idx_agent_cache_updated.*… \[shortened\]$/su);
+  expect(message?.length).toBeLessThan(1_500);
 });
 
 it("checks a finished repair without another trial rebuild", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   seedCacheEntries(sqlitePath);
   damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
-  const openDatabase = nodeSqlite.openNodeSqliteDatabase;
-  let rebuilds = 0;
-  using spy = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
-  spy.mockImplementation((file, options) => {
-    const database = openDatabase(file, options);
-    const exec = database.exec.bind(database);
-    database.exec = (sql) => {
-      rebuilds += sql.startsWith("REINDEX") ? 1 : 0;
-      exec(sql);
-    };
-    return database;
-  });
+  using copies = traceRecoveryCopies();
   const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
   using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
   repair.mockResolvedValue(true);
   await expectRecoveryRefusedInPlace(sqlitePath, store, /Fragmentation of /u);
-  expect(rebuilds).toBe(1);
+  expect(copies.steps).toEqual(["scan", "rebuild", "scan", "scan"]);
 });
 
 it("validates the trusted SQLite override when recovering a migration manifest", async () => {
@@ -607,10 +581,43 @@ function rewriteIndexSchema(database: DatabaseSync, query: string) {
   database.exec(`PRAGMA schema_version = ${version + 1};`);
 }
 
-function seedCacheEntries(sqlitePath: string): void {
+function traceRecoveryCopies(onSql?: (sql: string, steps: readonly string[]) => void) {
+  const openDatabase = nodeSqlite.openNodeSqliteDatabase;
+  const steps: string[] = [];
+  const observe = (sql: string) => {
+    if (sql.startsWith("PRAGMA integrity_check")) {
+      steps.push("scan");
+    } else if (sql.startsWith("REINDEX") && steps.at(-1) !== "rebuild") {
+      steps.push("rebuild");
+    }
+    onSql?.(sql, steps);
+  };
+  const spy = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  spy.mockImplementation((file, options) => {
+    const database = openDatabase(file, options);
+    if (file.includes("openclaw-sqlite-recovery-")) {
+      const exec = database.exec.bind(database);
+      const prepare = database.prepare.bind(database);
+      database.exec = (sql) => {
+        observe(sql);
+        exec(sql);
+      };
+      database.prepare = (sql, prepareOptions) => {
+        observe(sql);
+        return prepare(sql, prepareOptions);
+      };
+    }
+    return database;
+  });
+  return { steps, [Symbol.dispose]: () => spy.mockRestore() };
+}
+
+function seedCacheEntries(sqlitePath: string, extraRows = 0): void {
   using database = openSqlite(sqlitePath);
   database.exec(`INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
     VALUES ('doctor', 'a', '1', 100, 1), ('doctor', 'b', '2', 200, 1);
+    WITH RECURSIVE extra(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM extra WHERE n < ${extraRows})
+    INSERT INTO cache_entries (scope, key, updated_at) SELECT 'extra', n, n FROM extra WHERE ${extraRows} > 0;
     PRAGMA wal_checkpoint(TRUNCATE);`);
 }
 
