@@ -102,7 +102,10 @@ function describeReactionFailure(error: unknown): [string, string] {
     return ["rate_limited", "Telegram rate-limited the reaction."];
   }
   if (isTelegramMisdirectedRequestError(error)) {
-    return ["network_error", "Telegram reported a misdirected request (421) while reacting."];
+    return [
+      "network_error",
+      "Telegram reported a misdirected request (421). Wait briefly before retrying the reaction.",
+    ];
   }
   if (isTelegramClientRejection(error)) {
     return [

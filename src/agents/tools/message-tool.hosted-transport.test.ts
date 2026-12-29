@@ -11,6 +11,7 @@ import * as cron from "../../cron/active-jobs.js";
 import { prepareCronRunAdmission } from "../../cron/run-admission.js";
 import { TEST_SCHEDULED_EXECUTION } from "../../cron/scheduled-occurrence.test-support.js";
 import { consumeGatewaySubagentCompletionToolHandoff } from "../../gateway/agent-turn/agent-run-subagent.js";
+import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import * as turns from "../../gateway/message-action-turn-capability.js";
 import { closeMinimalGatewayServer } from "../../gateway/minimal-gateway.test-helpers.js";
 import { resolveTrustedMessageActionToolContext } from "../../gateway/server-methods/message-action-context.js";
@@ -22,10 +23,13 @@ import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-he
 import * as plugins from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import * as fixtures from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
+import { buildCliMcpGrantContext } from "../cli-runner/mcp-grant-context.js";
 import { createCompletionHandoff } from "../command/attempt-execution.announce.test-support.js";
+import { resolveCompletionToolPolicy } from "../command/attempt-execution.helpers.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { captureHarnessToolConstructionFacts } from "../harness/host-requester.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
@@ -96,6 +100,7 @@ function gatewayPlugin(
 
 it.each([
   "requester origin (completion)",
+  "restricted CLI completion",
   "stored session delivery",
   "topic in target",
   "conflicting thread",
@@ -127,7 +132,8 @@ it.each([
       channels: { telegram: { enabled: true, accounts: { work: {} } } },
     });
     setRuntimeConfigSnapshot(config, config);
-    const completion = turn === "requester origin (completion)";
+    const completion =
+      turn === "requester origin (completion)" || turn === "restricted CLI completion";
     const binding = {
       channel: "telegram",
       to:
@@ -268,6 +274,69 @@ it.each([
         },
         () => tool.execute("reaction", { action: "react", messageId: "900", emoji: "👍", ...args }),
       );
+    if (turn === "restricted CLI completion") {
+      const resolveMessage = async (retained?: RequesterOrigin) => {
+        const opts = {
+          message: "completed",
+          sourceReplyDeliveryMode: "message_tool_only" as const,
+          inputProvenance: event.inputProvenance,
+          trustedInternalHandoff: admitCompletion(retained),
+        };
+        const { cliCompletion, runtimeToolsAllow } = resolveCompletionToolPolicy({
+          run: { opts, sessionEntry: savedEntry("work") },
+          trustedSubagentAnnounceHandoff: true,
+          isSubagentAnnounceHandoff: true,
+          isRawModelRun: false,
+          isCliExecutionProvider: true,
+          cliExecutionProvider: "claude-cli",
+          completionNeedsMessageDelivery: true,
+        });
+        const toolsAllow = expectDefined(toolGrantNames(runtimeToolsAllow), "CLI tool grant");
+        expect(toolsAllow).toEqual(["message"]);
+        const grant = buildCliMcpGrantContext({
+          run: {
+            ...attempt,
+            ...lookup,
+            ...cliCompletion,
+            prompt: opts.message,
+            timeoutMs: 1000,
+            workspaceDir: state.workspaceDir,
+            messageProvider: "telegram",
+            requesterOrigin: origin,
+            inputProvenance: opts.inputProvenance,
+            sourceReplyDeliveryMode: opts.sourceReplyDeliveryMode,
+            cliToolAvailability: { native: [], openClaw: toolsAllow },
+          },
+          config,
+          requireExplicitMessageTarget: false,
+          agentId: lookup.agentId,
+          modelProvider: runtime.provider,
+          modelId: runtime.model,
+        });
+        expect(grant.sourceReplyOnly).toBe(true);
+        expect(grant.trustedInternalHandoff).toBeUndefined();
+        const { tools } = await resolveMcpLoopbackScopedTools({
+          cfg: config,
+          context: { ...grant, toolsAllow },
+        });
+        expect(tools.map((tool) => tool.name)).toEqual(["message"]);
+        return expectDefined(tools[0], "CLI message tool");
+      };
+      await expect(execute(await resolveMessage(), origin)).rejects.toThrow(
+        'permit only action "send"',
+      );
+      const tool = await resolveMessage(origin);
+      await expect(execute(tool, origin, { action: "delete" })).rejects.toThrow(
+        'permit only action "send"',
+      );
+      await expect(execute(tool, origin, { threadId: "88" })).rejects.toThrow(
+        "cannot target another thread",
+      );
+      expect(dispatched).not.toHaveBeenCalled();
+      await expect(execute(tool, origin)).resolves.toMatchObject({ details: { ok: true } });
+      expect(dispatched).toHaveBeenCalledOnce();
+      return;
+    }
     if (turn === "conflicting thread") {
       await expect(execute(makeTool())).rejects.toThrow("No prompt here permits reactions");
       expect(dispatched).not.toHaveBeenCalled();

@@ -465,7 +465,11 @@ export async function resolveGatewayScopedTools(
     gatewayCallerLocal: gatewayCaller.local,
     ...scheduledTools.toolOptions,
     sourceReplyOnly: params.sourceReplyOnly,
-    completionReactionSource: completionReactionSource(params.trustedInternalHandoff),
+    completionReactionSource:
+      completionReactionSource(params.trustedInternalHandoff) ??
+      (surface === "loopback" && params.sourceReplyOnly
+        ? params.completionReactionSource
+        : undefined),
     agentTo: params.agentTo,
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,

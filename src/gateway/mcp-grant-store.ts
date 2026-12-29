@@ -97,6 +97,7 @@ export type McpLoopbackRequestContext = {
   inboundEventKind?: InboundEventKind;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   sourceReplyOnly?: boolean;
+  completionReactionSource?: OpenClawSharedToolsOptions["completionReactionSource"];
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];

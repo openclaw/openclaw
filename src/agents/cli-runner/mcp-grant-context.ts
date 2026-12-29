@@ -279,7 +279,9 @@ export function buildCliMcpGrantContext(params: {
     accountId: normalizeOptionalString(params.run.agentAccountId),
     inboundEventKind: params.run.currentInboundEventKind,
     sourceReplyDeliveryMode: params.run.sourceReplyDeliveryMode,
-    ...(sourceReplyOnly ? { sourceReplyOnly: true } : {}),
+    ...(sourceReplyOnly
+      ? { sourceReplyOnly: true, completionReactionSource: params.run.completionReactionSource }
+      : {}),
     taskSuggestionDeliveryMode: params.run.taskSuggestionDeliveryMode,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget ? true : undefined,
     senderIsOwner: params.run.senderIsOwner === true,

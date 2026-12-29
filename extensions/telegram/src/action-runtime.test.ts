@@ -646,7 +646,7 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(result.details).toMatchObject({
         ok: false,
         reason,
-        hint: expect.stringContaining("Telegram"),
+        hint: expect.stringContaining(code === 421 ? "Wait briefly before retrying" : "Telegram"),
       });
       expect(JSON.stringify(result.details).includes("Do not retry.")).toBe(permanent);
       expect(JSON.stringify(result)).not.toContain("private fixture detail");
