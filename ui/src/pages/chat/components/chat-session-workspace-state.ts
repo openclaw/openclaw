@@ -365,7 +365,8 @@ export function loadSessionWorkspace(
   workspace.loading = true;
   setSessionWorkspaceError(workspace, null);
   workspace.pendingReload = false;
-  const { sessionKey, browserPath, browserSearch, pendingReveal } = workspace;
+  const { sessionKey, browserSearch, pendingReveal } = workspace;
+  let browserPath = workspace.browserPath;
   if (force) {
     workspace.list = null;
     workspace.directories = Object.create(null);
@@ -391,28 +392,43 @@ export function loadSessionWorkspace(
       if (
         pendingReveal &&
         !browserSearch &&
-        browser?.path === browserPath &&
+        browser &&
+        (browser.path === browserPath || browser.path === `./${browserPath}`) &&
         pendingReveal.slice(0, pendingReveal.lastIndexOf("/") + 1) ===
           (browserPath ? `${browserPath}/` : "") &&
         workspace.activeId === null
       ) {
-        const entry = browser.entries.find((item) => item.path === pendingReveal);
+        const entry = browser.entries.find(
+          (item) => item.path === pendingReveal || item.path === `./${pendingReveal}`,
+        );
+        const name = pendingReveal.slice(pendingReveal.lastIndexOf("/") + 1);
+        const literal =
+          browser.path.startsWith("./") ||
+          (!browser.path && files?.root && (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)));
+        const target = entry?.path ?? (literal ? `./${pendingReveal}` : pendingReveal);
         const confirmed = entry
           ? entry.kind === "file"
           : browser.truncated &&
-            (await confirmWorkspaceFile(state, workspace, files?.root, pendingReveal));
+            (await confirmWorkspaceFile(state, workspace, files?.root, target));
         if (!isCurrentListing() || workspace.pendingReload) {
           return;
         }
-        if (confirmed && workspace.activeId === null && workspace.activePreviewId === null) {
-          revealPath = pendingReveal;
-          workspace.activeId = sessionWorkspaceFileKey(sessionKey, files?.root, revealPath);
-          if (!entry) {
-            const name = revealPath.slice(revealPath.lastIndexOf("/") + 1);
-            browser = {
-              ...browser,
-              entries: [...browser.entries, { path: revealPath, name, kind: "file" }],
-            };
+        if (workspace.activeId === null && workspace.activePreviewId === null) {
+          browserPath = browser.path;
+          workspace.browserPath = browserPath;
+          if (!workspace.tree!.expandedPaths.includes(browserPath)) {
+            workspace.tree!.expandedPaths.push(browserPath);
+          }
+          workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
+          if (confirmed) {
+            revealPath = target;
+            workspace.activeId = sessionWorkspaceFileKey(sessionKey, files?.root, target);
+            if (!entry) {
+              browser = {
+                ...browser,
+                entries: [...browser.entries, { path: target, name, kind: "file" }],
+              };
+            }
           }
         }
       }

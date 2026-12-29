@@ -7,7 +7,6 @@ import { openSlot } from "../sidebar-layout.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
 import {
-  captureSessionWorkspaceNavigation,
   clearWorkspaceTimer,
   getSessionWorkspace,
   isCurrentSessionWorkspace,
@@ -68,13 +67,9 @@ function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
   workspace.filter = "all";
   workspace.tree!.treeVisible = true;
   workspace.tree!.searchOpen = false;
-  if (!workspace.tree!.expandedPaths.includes(workspace.browserPath)) {
-    workspace.tree!.expandedPaths.push(workspace.browserPath);
-  }
   if (workspace.mobileNavigation) {
     workspace.mobileNavigation.expandedGroups.workspace = true;
   }
-  workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
   workspace.activeId = null;
   workspace.pendingReveal = path;
   loadSessionWorkspace(state, workspace, true);

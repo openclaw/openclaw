@@ -136,18 +136,19 @@ it.each(["file", "missing", "repository", "oversized", "unavailable", "directory
   async (status) => {
     const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
     const workspace = getSessionWorkspace(state);
-    const target = "reports/last.md";
-    workspace.browserPath = "reports";
-    workspace.pendingReveal = target;
+    const folder = status === "file" ? "./@team" : "reports";
+    const target = `${folder}/last.md`;
+    workspace.browserPath = status === "file" ? "@team" : folder;
+    workspace.pendingReveal = `${workspace.browserPath}/last.md`;
     const local = status === "file" || status === "missing";
     const page: SessionWorkspaceListResult = {
       ...listing,
       root: local ? "/workspace" : undefined,
-      browser: { path: "reports", entries: [], truncated: true },
+      browser: { path: folder, entries: [], truncated: true },
     };
     if (status === "directory") {
       page.browser = {
-        path: "reports",
+        path: folder,
         entries: [{ name: "last.md", path: target, kind: "directory" }],
       };
     }
@@ -186,6 +187,7 @@ it.each(["file", "missing", "repository", "oversized", "unavailable", "directory
     expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
       status === "missing" || status === "unavailable" ? [] : [target],
     );
+    expect(props().browserPath).toBe(folder);
     if (!local) {
       expect(getFile).toHaveBeenCalledWith(state.sessionKey, target, { agentId: "main" });
     } else {
