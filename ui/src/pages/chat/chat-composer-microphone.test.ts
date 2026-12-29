@@ -498,7 +498,7 @@ it.each(["settled", "pending", "unavailable", "menu"])("mixed metadata: %s", asy
   await v.check(Number(!ready), calls + 2, reply === "pending" ? v.open() : focus());
 });
 
-it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async (mixed) => {
+it.each([false, true])("retries due Talk on draft clear (mixed: %s)", async (mixed) => {
   const clock = freeze();
   const v = await scopedVoice().mount();
   await v.check(1, 2);
@@ -516,8 +516,8 @@ it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async 
   clock.mockReturnValue(Date.now() + 1);
   await v.refocus(4, 0);
   v.draw({ draft: "" });
+  await v.check(1, 6);
   await v.check(1, 6, focusTwice());
-  await v.refocus(6, 1);
 });
 
 it.each([true, false])("keeps a settled open menu quiet on focus (speech: %s)", async (speech) => {
