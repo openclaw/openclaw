@@ -674,6 +674,7 @@ export async function resolveGatewayScopedTools(
             trigger: params.trigger,
             node: nodeExecDefaults.node,
             pathPrepend: execConfig?.pathPrepend,
+            configuredPathPrepend: execConfig?.configuredPathPrepend,
             safeBins: execConfig?.safeBins,
             strictInlineEval: execConfig?.strictInlineEval,
             commandHighlighting: execConfig?.commandHighlighting,

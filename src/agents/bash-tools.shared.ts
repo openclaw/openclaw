@@ -24,7 +24,7 @@ export type BashSandboxConfig = {
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
   placement?: true;
   placementNodeId?: string;
-  backendId?: string;
+  preserveRuntimePath?: true;
 };
 
 export function createBashSandboxConfig(
@@ -48,7 +48,7 @@ export function createBashSandboxConfig(
     finalizeExec: backend?.finalizeExec?.bind(backend),
     ...(sandbox.placement ? { placement: true as const } : {}),
     ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
-    ...(backend?.id ? { backendId: backend.id } : {}),
+    ...(backend?.preserveRuntimePath ? { preserveRuntimePath: true as const } : {}),
   };
 }
 

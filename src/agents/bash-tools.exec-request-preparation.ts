@@ -400,6 +400,7 @@ export function resolvePreparedExecEnvironment(params: {
   channelContext?: PluginHookChannelContext;
   subagentExecution?: boolean;
   defaultPathPrepend: string[];
+  configuredPathPrepend?: string[];
   pluginEnv?: Record<string, string>;
   storeEnv?: Record<string, string>;
   storeSecretEnv?: Record<string, string>;
@@ -523,13 +524,12 @@ export function resolvePreparedExecEnvironment(params: {
     throw new Error(`Security Violation: ${suffix}.`);
   }
 
-  const containerSandbox =
-    params.sandbox?.backendId === "docker" || params.sandbox?.backendId === "podman";
+  const preserveRuntimePath =
+    Boolean(params.sandbox?.placementNodeId) || params.sandbox?.preserveRuntimePath === true;
   const env =
     params.sandbox && params.host === "sandbox"
       ? buildSandboxEnv({
-          // Placed nodes and containers keep their own PATH; they receive only configured prefixes.
-          defaultPath: params.sandbox.placementNodeId || containerSandbox ? "" : DEFAULT_PATH,
+          defaultPath: preserveRuntimePath ? "" : DEFAULT_PATH,
           paramsEnv: untrustedExecutionEnv,
           sandboxEnv: params.sandbox.env,
           containerWorkdir: params.sandbox.containerWorkdir,
@@ -551,11 +551,10 @@ export function resolvePreparedExecEnvironment(params: {
       params.warnings.push(EXEC_NODE_PATH_PREPEND_WARNING);
     }
   } else {
-    // Placed nodes and containers never receive the Gateway's agent-cli/agent-git directories.
     applyPathPrepend(
       env,
-      params.sandbox?.placementNodeId || containerSandbox
-        ? omitGatewayAgentCliPath(params.defaultPathPrepend)
+      preserveRuntimePath
+        ? (params.configuredPathPrepend ?? omitGatewayAgentCliPath(params.defaultPathPrepend))
         : params.defaultPathPrepend,
     );
   }

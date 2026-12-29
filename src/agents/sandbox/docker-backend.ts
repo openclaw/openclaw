@@ -79,6 +79,7 @@ export function describeContainerSandboxBackend(
     env: docker.env,
     configLabel: docker.image,
     configLabelKind: "Image",
+    preserveRuntimePath: true as const,
     capabilities: { browser: id === "docker", readOnlyResourceMounts: true },
   };
 }

@@ -256,6 +256,9 @@ export function* assembleOpenClawCodingTools(
               pathPrepend: mergeGatewayAgentCliPath(
                 options?.exec?.pathPrepend ?? execConfig.pathPrepend,
               ),
+              configuredPathPrepend:
+                options?.exec?.configuredPathPrepend ??
+                (options?.exec?.pathPrepend ? undefined : execConfig.configuredPathPrepend),
               safeBins: options?.exec?.safeBins ?? execConfig.safeBins,
               strictInlineEval: options?.exec?.strictInlineEval ?? execConfig.strictInlineEval,
               commandHighlighting:

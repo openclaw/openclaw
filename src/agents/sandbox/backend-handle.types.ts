@@ -63,6 +63,7 @@ export type SandboxBackendHandle = {
   validateWorkdir?: SandboxBackendWorkdirValidator;
   discardPreparedWorkdir?: SandboxBackendPreparedWorkdirDiscarder;
   workdirRoots?: readonly string[];
+  preserveRuntimePath?: true;
   capabilities?: {
     browser?: boolean;
     readOnlyResourceMounts?: boolean;
