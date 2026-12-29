@@ -4,6 +4,7 @@ import { createMemo, For, lazy, Loading, Show } from "solid-js";
 import "../../components/resizable-divider.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
+import { MobileUpdate } from "../../app/mobile-update.tsx";
 import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
@@ -292,6 +293,9 @@ function ChatPagePaneCell(props: { options: ChatPagePaneRenderOptions }) {
       onPointerDown={() => props.options.onFocusPane(props.options.pane.id)}
       onFocusIn={() => props.options.onFocusPane(props.options.pane.id)}
     >
+      <MobileUpdate
+        enabled={props.options.unbound && props.options.active && props.options.mergedChrome}
+      />
       <div class="chat-pane-cache">
         <Show when={props.options.unbound}>
           <div

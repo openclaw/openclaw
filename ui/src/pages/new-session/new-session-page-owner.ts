@@ -42,6 +42,7 @@ import type { NewSessionRouteData } from "./location.ts";
 import type { SubmissionPresentation } from "./submission-action.ts";
 
 export type NewSessionPageProps = {
+  mergedChatChrome?: boolean;
   data: NewSessionRouteData | undefined;
   navDrawerOpen: boolean;
   gatewayStatus: GatewayStatusProps | null;

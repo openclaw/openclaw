@@ -1,5 +1,7 @@
+import { createSignal } from "solid-js";
+import { Icon } from "../components/solid/icon.tsx";
 import { i18n, t } from "../i18n/index.ts";
-import { registerUpdateToastEnglish } from "../i18n/locales/en-update-toast.ts";
+import { registerUpdateProgressEnglish } from "../i18n/locales/en-update-progress.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -17,6 +19,13 @@ export function bindUpdateToast(
   if (isNativeMobileHost()) {
     return () => {};
   }
+  const [label, setLabel] = createSignal("");
+  const row = () => (
+    <div class="mobile-header__notice mobile-update" role="status">
+      <Icon name="loaderCircle" class="mobile-header__spinner" />
+      <span class="text-ellipsis">{label()}</span>
+    </div>
+  );
   let current: { runId: string; controller: AbortController; copyKey: string } | undefined;
   function publish() {
     const { updateRun: run, updateRunAcknowledged } = overlays.snapshot;
@@ -25,12 +34,12 @@ export function bindUpdateToast(
       updateRunAcknowledged ||
       run.status === "succeeded"
     ) {
-      setMobileUpdate("");
+      setMobileUpdate(undefined);
       current?.controller.abort();
       current = undefined;
       return;
     }
-    registerEnglishCatalog(registerUpdateToastEnglish);
+    registerEnglishCatalog(registerUpdateProgressEnglish);
     const running = run.status === "running";
     const waiting = running && run.phase === "requested";
     const inline = running && hasShell && !isNativeEmbedHost() && isMobileNavLayout();
@@ -44,12 +53,14 @@ export function bindUpdateToast(
           ? undefined
           : t(`updates.run.phase.${run.phase}`)
         : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
-    setMobileUpdate(inline ? [message, description].filter(Boolean).join(" · ") : "");
     if (inline) {
+      setLabel([message, description].filter(Boolean).join(" · "));
+      setMobileUpdate(() => row);
       current?.controller.abort();
       current = undefined;
       return;
     }
+    setMobileUpdate(undefined);
     const severity: ToastSeverity = running
       ? "progress"
       : run.status === "failed"
@@ -94,7 +105,7 @@ export function bindUpdateToast(
   ];
   publish();
   return () => {
-    setMobileUpdate("");
+    setMobileUpdate(undefined);
     release.forEach((stop) => stop());
     current?.controller.abort();
   };

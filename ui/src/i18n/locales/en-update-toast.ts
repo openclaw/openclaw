@@ -52,28 +52,6 @@ export const enUpdateToast = {
         "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
       default: "Open Step details to review the recorded update output.",
     },
-    run: {
-      toast: {
-        preparing: "Preparing OpenClaw update…",
-        processing: "Updating OpenClaw…",
-        failed: "OpenClaw couldn’t finish the update.",
-        skipped: "OpenClaw update skipped",
-        "rolled-back": "OpenClaw update rolled back",
-        reviewOutcome: "Open Settings → Updates to review the result.",
-      },
-      reconnecting: "Reconnecting automatically. Update progress is saved on the gateway.",
-      phase: {
-        requested: "Requested",
-        staging: "Staging",
-        validating: "Validating",
-        repairing: "Repairing",
-        activating: "Activating",
-        restarting: "Restarting",
-        verifying: "Verifying",
-        finished: "Finished",
-      },
-    },
-    dialog: { reconnecting: "Reconnecting…" },
   },
 } satisfies TranslationMap;
 

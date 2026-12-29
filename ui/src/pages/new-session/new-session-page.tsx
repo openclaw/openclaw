@@ -523,15 +523,14 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
       disabled: page().context?.gateway.snapshot.phase !== "connected",
     };
   };
-  const readChatHeader = () =>
+  const chatHeader = () =>
+    shell.mergedChatChrome ??
     mergeNewSessionPageChrome(host.closest(".shell--onboarding") !== null);
-  const [chatHeader, setChatHeader] = createSignal(readChatHeader());
   const readMobileComposer = () =>
     mergeChatPageChrome(isMobileNavLayout(), host.closest(".shell--onboarding") !== null);
   const [mobileComposer, setMobileComposer] = createSignal(readMobileComposer());
   onSettled(() =>
     listen(host.ownerDocument.defaultView!, "resize", () => {
-      setChatHeader(readChatHeader());
       setMobileComposer(readMobileComposer());
     }),
   );
@@ -756,6 +755,7 @@ defineSolidBridge<
 >("openclaw-new-session-page", PageContent, {
   properties: {
     data: { default: undefined, attribute: false },
+    mergedChatChrome: { default: undefined, attribute: false },
     navDrawerOpen: { default: false, attribute: false },
     gatewayStatus: { default: null, attribute: false },
   },

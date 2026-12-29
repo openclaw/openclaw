@@ -343,7 +343,7 @@ export function bootstrapApplication(
   let loadingUpdateToast = false;
   async function startUpdateToast() {
     const { bindUpdateToast } = await retryControlUiImport(
-      () => import("./update-toast.ts"),
+      () => import("./update-toast.tsx"),
       startupLifecycle.signal,
     );
     startupLifecycle.signal.throwIfAborted();

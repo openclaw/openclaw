@@ -575,6 +575,7 @@ export class ShellOwner
     }
     const newSessionPage = this.routeOutlet?.renderedElement?.("openclaw-new-session-page");
     if (newSessionPage) {
+      newSessionPage.mergedChatChrome = state.mergedChatChrome;
       newSessionPage.navDrawerOpen = state.navDrawerOpen;
       newSessionPage.gatewayStatus = this.mobileGatewayStatus;
     }
