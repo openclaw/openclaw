@@ -120,28 +120,30 @@ function hasVisibleAnswer(message: Extract<AgentMessage, { role: "assistant" }>)
   }
   const display = Reflect.get(message, "openclawDisplayContent");
   const content: readonly unknown[] = Array.isArray(display) ? display : message.content;
-  const text = content
-    .flatMap((block) => {
-      const part = asOptionalRecord(block);
-      if (part?.type !== "text" || typeof part.text !== "string") {
-        return [];
-      }
-      if (typeof part.textSignature === "string" && part.textSignature.startsWith("{")) {
-        try {
-          const signature = asOptionalRecord(JSON.parse(part.textSignature));
-          if (
-            signature?.anthropicProgressUpdate ||
-            (signature?.phase && signature.phase !== "final_answer")
-          ) {
-            return [];
+  const unphased: string[] = [];
+  let final: string[] | undefined;
+  for (const block of content) {
+    const part = asOptionalRecord(block);
+    if (part?.type !== "text" || typeof part.text !== "string") {
+      continue;
+    }
+    if (typeof part.textSignature === "string" && part.textSignature.startsWith("{")) {
+      try {
+        const signature = asOptionalRecord(JSON.parse(part.textSignature));
+        if (signature?.phase || signature?.anthropicProgressUpdate) {
+          final ??= [];
+          if (signature.phase === "final_answer") {
+            final.push(part.text);
           }
-        } catch {
-          return [];
+          continue;
         }
+      } catch {
+        return false;
       }
-      return [part.text];
-    })
-    .join("");
+    }
+    unphased.push(part.text);
+  }
+  const text = (final ?? unphased).join("");
   const rawText = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(text)).text;
   const { terminalReply } = prepareAgentRunTerminalReply({ rawText });
   return terminalReply.disposition === "visible" && terminalReply.text !== "HEARTBEAT_OK";
