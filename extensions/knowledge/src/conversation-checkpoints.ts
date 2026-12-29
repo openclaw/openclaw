@@ -202,6 +202,19 @@ function tabCursor(line: string, receipts: Receipts) {
   };
 }
 
+function bareSeparatorKey(line: string) {
+  const [, key, progress] = /^\s*[-*+]\s+(agent:\S+)[.:]\s+(.+)$/u.exec(line) ?? [];
+  // A bare separator before a timestamp belongs to the row, not to the session key.
+  // A wrapped key or a key followed by a separate dash keeps its punctuation.
+  return key &&
+    tokens(key)[0] === key &&
+    progress &&
+    progressLine(progress) &&
+    times(progress).length
+    ? key
+    : undefined;
+}
+
 function markdownProgress(remaining: string, next: string | undefined) {
   const dates = times(remaining);
   const continued = dates.length === 0 && next !== undefined && progressLine(next);
@@ -253,7 +266,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   const partialRows: number[] = [];
   let partial: Partial | undefined;
   let uncertain = false;
-  let skippedAt = -Infinity;
+  const skipTimes: number[] = [];
   for (const index of positions) {
     const line = lines[index]!;
     const parsedPartial = partialCursor(line);
@@ -303,7 +316,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
       );
       for (const date of dates) {
         if (Number.isFinite(date)) {
-          skippedAt = Math.max(skippedAt, date);
+          skipTimes.push(date);
         } else {
           uncertain = true;
         }
@@ -371,7 +384,7 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
     through,
     entries: eligible,
     rows,
-    skippedAt,
+    skipTimes,
     fallback,
     keepsBoundary,
     partial,
@@ -458,12 +471,14 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     for (const [n, line] of page.lines.entries()) {
       const partial = partialCursor(line);
       const tab = partial ? undefined : tabCursor(line, receipts);
-      const exact = partial?.key ?? (tab ? undefined : exactLegacySkipKey(line));
+      const separatorKey = tab || partial ? undefined : bareSeparatorKey(line);
+      const exact = partial?.key ?? (tab ? undefined : (exactLegacySkipKey(line) ?? separatorKey));
       const keys = new Set(
         exact !== undefined ? [exact] : (tab?.names ?? tokens(line).filter(Boolean)),
       );
-      if (tab?.owner !== undefined) {
-        owned.add(tab.owner);
+      const owner = tab?.owner ?? separatorKey;
+      if (owner !== undefined) {
+        owned.add(owner);
       } else if (!tab && !partial && exact === undefined) {
         const [key, other] = [...keys].filter((name) => name.startsWith("agent:"));
         if (key !== undefined && other === undefined) {
@@ -498,7 +513,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
   return (key: string) => {
     let target: Location | undefined;
     let tail: Location | undefined = last && { page: last, rows: [] };
-    let skippedAt = -Infinity;
+    const skipTimes: number[] = [];
     let fallback: Entry | undefined;
     const partialLocations = new Map<Page, Location & { cursor: Partial }>();
     const completedLocations = new Map<Page, Location>();
@@ -511,7 +526,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         continue;
       }
       const parsed = readPage(page, key, positions, receipts);
-      skippedAt = Math.max(skippedAt, parsed.skippedAt);
+      skipTimes.push(...parsed.skipTimes);
       if (parsed.partial) {
         partialLocations.set(page, { page, rows: parsed.partialRows, cursor: parsed.partial });
       }
@@ -546,9 +561,6 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       entries.push(...parsed.entries);
     }
     const complete = resolveCursor(key, entries, fallback, receipts);
-    if (skippedAt > (complete?.through ?? -Infinity)) {
-      throw ambiguous(key);
-    }
     let activePartial: Partial | undefined;
     let partialTarget: Location | undefined;
     let partialWidens = false;
@@ -567,6 +579,15 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         partialTarget = location;
         partialWidens = widens;
       }
+    }
+    if (
+      skipTimes.some(
+        (time) =>
+          time > (complete?.through ?? -Infinity) &&
+          !(activePartial && activePartial.partialBefore < time && time <= activePartial.through),
+      )
+    ) {
+      throw ambiguous(key);
     }
     const cursor: Cursor | undefined = activePartial
       ? {

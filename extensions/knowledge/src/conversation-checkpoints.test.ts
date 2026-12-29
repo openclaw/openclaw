@@ -550,10 +550,59 @@ it.each([1, 2])("keeps a Markdown-wrapped punctuation neighbor separate in part 
   expect(resolve(key).cursor?.through).toBe(through);
   expect(resolve(punctuated).cursor?.through).toBe(later);
   const updated = resolve(key).write(through + 1, through + 5, nextReceipt);
-  pages.set(updated.part, note(updated.part, updated.body));
+  expect(updated.title).toBe(title);
+  expect(updated.body.includes(row)).toBe(part === 1);
+  pages.set(1, note(1, updated.body));
   const reopened = conversationCheckpoints(pages, receipts);
   expect(reopened(key).cursor?.through).toBe(through + 1);
   expect(reopened(punctuated).cursor?.through).toBe(later);
+});
+
+it.each([":", "."])(
+  "uses and replaces a newer bare %s separator in a numbered note",
+  (separator) => {
+    const later = through + 10_000;
+    const legacy = `- ${key}${separator} ${new Date(later).toISOString()}`;
+    const neighbor = `- \`${key}${separator}\` — ${new Date(later + 1).toISOString()}`;
+    const pages = new Map([
+      [1, note(1, `- ${key} — ${iso}\n`)],
+      [2, note(2, legacy + "\n" + neighbor + "\n")],
+    ]);
+    const resolve = conversationCheckpoints(pages, receipts);
+    expect(resolve(key).cursor?.through).toBe(later);
+    expect(resolve(key + separator).cursor?.through).toBe(later + 1);
+    const updated = resolve(key).write(later + 2, later + 3, nextReceipt);
+    expect(updated.title).toBe(note(2, "").title);
+    expect(updated.body).not.toContain(legacy);
+    expect(updated.body).toContain(neighbor);
+    pages.set(2, note(2, updated.body));
+    const reopened = conversationCheckpoints(pages, receipts);
+    expect(reopened(key).cursor?.through).toBe(later + 2);
+    expect(reopened(key + separator).cursor?.through).toBe(later + 1);
+  },
+);
+
+it.each([
+  { offsets: [1], covered: true },
+  { offsets: [0, 1], covered: false },
+  { offsets: [3], covered: false },
+])("checks every timed skip against the active partial: $offsets", ({ offsets, covered }) => {
+  const skips = offsets
+    .map((offset) => `- ${key} — skipped\t${new Date(through + offset).toISOString()}`)
+    .join("\n");
+  const pages = new Map([
+    [1, note(1, skips + "\n")],
+    [
+      2,
+      note(2, `partial:${key}\t${new Date(through + 2).toISOString()}\t${through}\t${original}\n`),
+    ],
+  ]);
+  const resolve = conversationCheckpoints(pages, receipts);
+  if (!covered) {
+    expect(() => resolve(key)).toThrow("is ambiguous");
+    return;
+  }
+  expect(resolve(key).cursor).toMatchObject({ through: through + 2, partialBefore: through });
 });
 
 it("keeps a later Markdown skip on a punctuation-ending neighbor separate", () => {
