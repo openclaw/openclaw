@@ -5,7 +5,9 @@ import {
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { hasProviderIdAgentHarnessOwner } from "../agents/harness/runtime-plugin-load-plan.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
+import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
 import { readPreparedModelCatalog } from "../agents/prepared-model-catalog.js";
@@ -13,6 +15,7 @@ import { isUpdateDoctorLintPass } from "../commands/doctor/shared/update-phase.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { HealthCheckContext, HealthFinding } from "./health-checks.js";
 
@@ -91,6 +94,32 @@ export async function prepareDoctorToolSchemaFrames(
           },
         );
         if (!resolution.model) {
+          if (
+            !resolution.deferred &&
+            hasProviderIdAgentHarnessOwner({
+              provider: modelRef.provider,
+              runtime: resolveModelRuntimePolicy({
+                config: cfg,
+                agentId,
+                provider: modelRef.provider,
+                modelId: modelRef.model,
+              }).policy?.id,
+              config: cfg,
+              workspaceDir,
+              getMetadataSnapshot: () =>
+                resolvePluginMetadataSnapshot({ config: cfg, env, workspaceDir }),
+            })
+          ) {
+            findings.push({
+              checkId: "core/doctor/runtime-tool-schemas",
+              severity: "info",
+              message: `Agent ${agentId} model-specific tool schema inspection was deferred because its runtime owns the model catalog.`,
+              errorCode: "harness-model-deferred",
+              path: `agents.${agentId}.model`,
+              fixHint: "Use the model in an authenticated agent run to validate its tool schemas.",
+            });
+            return;
+          }
           findings.push(
             modelContextFinding(agentId, resolution.error, Boolean(resolution.deferred)),
           );

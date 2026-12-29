@@ -228,6 +228,52 @@ it.each([
   },
 );
 
+it.each([
+  { enabled: true, providerId: true, runtime: undefined, deferred: true },
+  { enabled: true, providerId: false, runtime: "foo", deferred: true },
+  { enabled: true, providerId: false, runtime: undefined, deferred: false },
+  { enabled: true, providerId: true, runtime: "openclaw", deferred: false },
+  { enabled: false, providerId: true, runtime: undefined, deferred: false },
+])("classifies a harness model miss ($enabled, $providerId, $runtime)", async (scenario) => {
+  await withOpenClawTestState({}, async (state) => {
+    const { enabled, providerId, runtime, deferred } = scenario;
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: "foo/bar",
+          models: { "foo/bar": runtime ? { agentRuntime: { id: runtime } } : {} },
+        },
+      },
+      plugins: { entries: { foo: { enabled } } },
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "foo",
+          activation: {
+            onAgentHarnesses: ["foo"],
+            ...(providerId ? { agentHarnessesUseProviderId: true } : {}),
+          },
+        },
+      ],
+    });
+    resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+
+    const result = await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
+      prepareDoctorToolSchemaFrames(cfg, { mode: "fix", env: state.env }),
+    );
+
+    expect(result.frames).toEqual([]);
+    expect(result.findings).toEqual([
+      expect.objectContaining({
+        errorCode: deferred ? "harness-model-deferred" : "model-context-unavailable",
+        severity: deferred ? "info" : "warning",
+        path: "agents.main.model",
+      }),
+    ]);
+  });
+});
+
 it("records deferred model preparation and continues with a healthy agent", async () => {
   await withOpenClawTestState({}, async (state) => {
     resolveModelAsync.mockImplementation(async (...args: Parameters<ResolveModel>) => {

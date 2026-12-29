@@ -284,6 +284,33 @@ export function resolveAgentHarnessOwnerPluginIds(params: {
   ]);
 }
 
+export function hasProviderIdAgentHarnessOwner(params: {
+  runtime?: string;
+  provider: string;
+  config: OpenClawConfig;
+  workspaceDir?: string;
+  getMetadataSnapshot: () => PluginMetadataSnapshot;
+}): boolean {
+  const { runtime, provider, config, workspaceDir } = params;
+  if (runtime !== provider && !isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime))) {
+    return false;
+  }
+  const metadataSnapshot = params.getMetadataSnapshot();
+  return resolveAgentHarnessOwnerPluginIds({
+    runtime: provider,
+    provider,
+    config,
+    workspaceDir,
+    metadataSnapshot,
+  }).some(
+    (id) =>
+      runtime === provider ||
+      metadataSnapshot.plugins.some(
+        (plugin) => plugin.id === id && plugin.activation?.agentHarnessesUseProviderId,
+      ),
+  );
+}
+
 function withRuntimePluginIdsAllowed(
   config: OpenClawConfig | undefined,
   pluginIds: readonly string[],

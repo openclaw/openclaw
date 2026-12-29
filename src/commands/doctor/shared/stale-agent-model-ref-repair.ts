@@ -2,10 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  isDefaultAgentRuntimeId,
-  normalizeOptionalAgentRuntimeId,
-} from "../../../agents/agent-runtime-id.js";
-import {
   listAgentEntries,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -13,7 +9,7 @@ import {
 } from "../../../agents/agent-scope.js";
 import { isCliRuntimeModelBackendForProvider } from "../../../agents/cli-backends.js";
 import { DEFAULT_PROVIDER } from "../../../agents/defaults.js";
-import { resolveAgentHarnessOwnerPluginIds } from "../../../agents/harness/runtime-plugin-load-plan.js";
+import { hasProviderIdAgentHarnessOwner } from "../../../agents/harness/runtime-plugin-load-plan.js";
 import { parseModelCatalogJson } from "../../../agents/model-catalog-json.js";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "../../../agents/model-runtime-policy.js";
@@ -307,28 +303,6 @@ export function repairStaleAgentModelRefs(
   };
   const harnessAgentId = tryResolveDefaultAgentId(cfg);
   let harnessSnapshot = pluginProviders.snapshot;
-  const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) => {
-    if (
-      provider !== runtime &&
-      !isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime))
-    ) {
-      return false;
-    }
-    const snapshot = (harnessSnapshot ??= resolveRepairSnapshot(cfg, options));
-    return resolveAgentHarnessOwnerPluginIds({
-      runtime: provider,
-      provider,
-      config: cfg,
-      workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
-      metadataSnapshot: snapshot,
-    }).some(
-      (id) =>
-        runtime === provider ||
-        snapshot.plugins.some(
-          (plugin) => plugin.id === id && plugin.activation?.agentHarnessesUseProviderId,
-        ),
-    );
-  };
   const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
     if (!provider || available.has(provider)) {
@@ -343,7 +317,13 @@ export function repairStaleAgentModelRefs(
     return (runtime &&
       isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
       isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })) ||
-      isPluginHarnessRuntime(runtime, provider)
+      hasProviderIdAgentHarnessOwner({
+        runtime,
+        provider,
+        config: cfg,
+        workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
+        getMetadataSnapshot: () => (harnessSnapshot ??= resolveRepairSnapshot(cfg, options)),
+      })
       ? undefined
       : provider;
   };
