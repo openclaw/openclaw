@@ -489,7 +489,10 @@ export async function* normalizePlainTextToolCallStreamEvents(
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
   const auxiliarySources = options.projectEventTiming
-    ? new WeakMap<object, { first: object; last: object; observed: boolean; visible?: boolean }>()
+    ? new WeakMap<
+        object,
+        { first: Record<string, unknown>; last: object; observed: boolean; visible?: boolean }
+      >()
     : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
@@ -1183,14 +1186,23 @@ export async function* normalizePlainTextToolCallStreamEvents(
           timing.last = projectionSource;
         }
         if (
-          timing.observed &&
           !timing.visible &&
           (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
           typeof record.delta === "string" &&
-          record.delta.trim()
+          typeof tail.delta === "string"
         ) {
-          timing.first = projectionSource;
-          timing.visible = true;
+          if (
+            !timing.observed &&
+            timing.visible === undefined &&
+            Boolean(timing.first.buffered) !== Boolean(projectionSource.buffered)
+          ) {
+            const priorLength = tail.delta.length - record.delta.length;
+            timing.visible = /\S/u.test(tail.delta.slice(0, priorLength));
+          }
+          if ((timing.observed || timing.visible === false) && record.delta.trim()) {
+            timing.first = projectionSource;
+            timing.visible = true;
+          }
         }
         if (
           record.type === "toolcall_delta" &&

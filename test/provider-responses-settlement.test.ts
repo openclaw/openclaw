@@ -1837,12 +1837,17 @@ it("retains both producer times for queued reasoning without tool timing", async
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
     [false, true].flatMap((timingEnabled) =>
-      [false, true].map((reader) => ({ wrapper, timingEnabled, reader })),
+      [false, true].flatMap((reader) =>
+        (reader || timingEnabled
+          ? ["plain"]
+          : ["plain", "held first", "held last", "live first", "buffered first"]
+        ).map((delivery) => ({ wrapper, timingEnabled, reader, delivery })),
+      ),
     ),
   ),
 )(
-  "queued tool timing interest: $wrapper timingEnabled=$timingEnabled reader=$reader",
-  async ({ wrapper, timingEnabled, reader }) => {
+  "queued tool timing interest: $wrapper timingEnabled=$timingEnabled reader=$reader $delivery",
+  async ({ wrapper, timingEnabled, reader, delivery }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
     setStreamTimingInterest(source, reader);
@@ -1877,11 +1882,20 @@ it.each(
     });
     source.push({ type: "text_delta", contentIndex: 0, delta: marker });
     const independent = reader && !timingEnabled;
-    const fragments = independent ? ["  ", '{"path":"here"}'] : ['{"path":', '"here"}'];
+    const mixed = delivery !== "plain";
+    const whitespace = independent || delivery.startsWith("held");
+    const bufferedFirst = delivery === "held first" || delivery === "buffered first";
+    const fragments = whitespace ? ["  ", '{"path":"here"}'] : ['{"path":', '"here"}'];
     for (const [i, delta] of fragments.entries()) {
       clock.mockReturnValue(start + (i === 0 ? 40 : 70));
       source.push(
-        { type: "toolcall_delta", contentIndex: 1, partial: message, delta },
+        {
+          type: "toolcall_delta",
+          contentIndex: 1,
+          partial: message,
+          delta,
+          ...(mixed && bufferedFirst === (i === 0) ? { buffered: true as const } : {}),
+        },
         { toolAcceptance: { confirmed: true } },
       );
     }
@@ -1903,8 +1917,8 @@ it.each(
     expect((await stream.result()).content).toEqual([tool]);
     expect(received).toEqual([
       {
-        delta: independent ? '  {"path":"here"}' : '{"path":"here"}',
-        buffered: false,
+        delta: whitespace ? '  {"path":"here"}' : '{"path":"here"}',
+        buffered: delivery === "held last" || delivery === "buffered first",
         arrivals:
           timingEnabled || reader
             ? [
