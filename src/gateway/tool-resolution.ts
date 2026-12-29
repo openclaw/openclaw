@@ -336,11 +336,9 @@ export async function resolveGatewayScopedTools(
   const inheritedToolDenylist = [
     ...new Set([
       ...explicitDenylist,
-      ...scheduledTools.ownerOnlyDeny(
-        senderIsOwner,
-        sessionPortalTarget !== undefined,
-        sessionControlAuthority,
-      ),
+      ...scheduledTools.ownerOnlyDeny(senderIsOwner, sessionPortalTarget !== undefined, {
+        authority: sessionControlAuthority,
+      }),
     ]),
     ...(requesterPolicies.inheritedToolPolicyForSpawn?.deny ?? []),
   ];
