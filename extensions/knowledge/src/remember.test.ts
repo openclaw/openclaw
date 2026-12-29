@@ -1451,7 +1451,7 @@ it("handles widening-plus-partial cursors, combined column-5 metadata, rollback 
   const rolledThrough = newerThrough + 20_000;
   const rolledUpdatedAt = rolledThrough + 50;
   const currentCheckpoint = (await f.record(checkpointId)).record!;
-  const rolledBody = currentCheckpoint.body.replace(
+  const rolledBody = (currentCheckpoint.body ?? "").replace(
     new RegExp(`^${reupgradeKey}\\t[^\\n]+$`, "m"),
     `${reupgradeKey}\t${new Date(rolledThrough).toISOString()}\t${rolledUpdatedAt}\t11111111-1111-8111-a111-111111111111`,
   );
