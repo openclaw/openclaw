@@ -78,9 +78,9 @@ openclaw doctor
 
     - `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: <reason>`: read the `Cause` under **Activity history** → **Show details** or run `openclaw automations runs <jobId> --limit 1`. Fix the cause, then re-enable as the saved requester in **Automations** or the CLI. A signed-in administrator can resume the job once the owner's grant is valid again.
     - `OpenClaw's sign-in token or password changed`: for eligible jobs, the saved requester can sign in with the new one and re-enable. This cannot renew invitation-bound access or restore a removed device's authority. Try device review below if offered.
-    - **Removed OpenClaw ID device:** As owner, sign in to the replacement device’s Control UI with the same OpenClaw ID. Try resuming the paused agent-turn job in **Automations**. If prompted `Choose Edit to review and save it on this device.`, review and save there, then enable. The CLI cannot do this.
+    - **Removed OpenClaw ID device:** Sign in as owner with the same OpenClaw ID on the new device’s Control UI. Resume the paused agent-turn job in **Automations**. If prompted `Choose Edit to review and save it on this device.`, leave settings unchanged, select **Save changes**, then enable. The CLI cannot do this.
 
-    Check history: enabling can succeed even if the next run fails. For a one-time job without a next run, use **Run now** or reschedule, then check history. Recreate from an authorized sign-in only if the saved authority cannot be restored.
+    Check history: enabling can succeed while runs fail. For one-time jobs with no next run, use **Run now** or reschedule and check history. Recreate from an authorized sign-in only if the saved authority cannot be restored.
 
   </Accordion>
   <Accordion title="Job fired but no delivery">
