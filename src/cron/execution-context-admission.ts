@@ -248,6 +248,7 @@ export async function admitScheduledOccurrence(
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       let requesterAccess: ScheduledExecutionContext["requesterAccess"];
+      let requesterProfileId: string | undefined;
       let verifiedJobOwner = false;
       try {
         const requesterAdmission = await admitRequester(run);
@@ -279,6 +280,7 @@ export async function admitScheduledOccurrence(
             : requester?.kind === "channel"
               ? requester.profileId
               : undefined;
+        requesterProfileId = requesterAdmission ? profileId : undefined;
         if (requesterAdmission && profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
           requesterAccess = {
             profileId,
@@ -335,6 +337,7 @@ export async function admitScheduledOccurrence(
             telegramPostingRestrictions,
             ...(requesterCeiling ? { requesterCeiling } : {}),
             ...(requesterAccess ? { requesterAccess } : {}),
+            requesterProfileId,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
             verifiedJobOwner,

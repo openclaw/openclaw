@@ -192,6 +192,13 @@ export function readScheduledRequesterAccess(
   return run ? contextsByRun.get(run)?.requesterAccess : undefined;
 }
 
+export function readScheduledRequesterProfileId(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return run ? contextsByRun.get(run)?.requesterProfileId : undefined;
+}
+
 export function readScheduledRequesterCeiling(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ) {

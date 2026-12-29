@@ -5,6 +5,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { readScheduledRequesterProfileId } from "../../cron/execution-context-registry.js";
 import { createCronMutationCompletion } from "../../cron/mutation-completion.js";
 import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-token.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
@@ -535,10 +536,12 @@ export async function callInProcessGatewayToolWithCreation<T = Record<string, un
   creation: TrustedSessionCreation,
   options: Omit<InProcessGatewayCallOptions, "onExecution"> = {},
 ): Promise<T> {
+  const caller = getGatewayToolCallerIdentity();
   const requesterProfileId =
     resolveGatewayToolOperatorSelection().operatorAuthority?.profileId ??
+    readScheduledRequesterProfileId(caller) ??
     creation.requesterProfileId ??
-    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
+    requesterCreatorProfileId(caller?.requesterOrigin);
   const trustedCreation =
     creation.via === "spawn" && requesterProfileId ? { ...creation, requesterProfileId } : creation;
   return await callInProcessGatewayToolBound(method, params, {
