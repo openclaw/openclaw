@@ -32,7 +32,7 @@ function assertForceKillReceipt(result: unknown): asserts result is ForceKillRes
     !FORCE_KILL_RECEIPT_COUNTS.every((field) => typeof result[field] === "number")
   ) {
     throwExpectedCliError(
-      "Gateway sessions.forceKill reply did not include a valid force-kill receipt. Try again, or contact the Gateway administrator if the problem persists.",
+      "The Gateway returned an invalid sessions.forceKill receipt, so the outcome could not be confirmed. Force-kill may already have stopped work and dropped queued messages. Check the target session before retrying.",
     );
   }
 }

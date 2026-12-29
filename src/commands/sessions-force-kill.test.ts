@@ -44,7 +44,7 @@ describe("sessionsForceKillCommand", () => {
     null,
     {},
     { ok: true },
-    { ok: false, found: true, sessionKey: "agent:main:main" },
+    { ...receipt(), ok: false },
     { ...receipt(), found: false },
     { ...receipt(), storeUnanswered: "yes" },
     { ...receipt(), sessionKey: 7 },
@@ -56,7 +56,7 @@ describe("sessionsForceKillCommand", () => {
     { ...receipt(), resultsPending: null },
   ])("rejects a malformed sessions.forceKill reply %j", async (reply) => {
     const message =
-      "Gateway sessions.forceKill reply did not include a valid force-kill receipt. Try again, or contact the Gateway administrator if the problem persists.";
+      "The Gateway returned an invalid sessions.forceKill receipt, so the outcome could not be confirmed. Force-kill may already have stopped work and dropped queued messages. Check the target session before retrying.";
     for (const flags of [{}, { json: true }]) {
       mocks.callGateway.mockResolvedValueOnce(reply);
       await expect(run(flags)).rejects.toMatchObject({
