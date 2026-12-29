@@ -38,6 +38,21 @@ describe("createMessageReceiptFromOutboundResults", () => {
     expect(receipt.raw?.[0]).toBe(notSent);
   });
 
+  it("keeps distinct parts that share a platform message id", () => {
+    const receipt = createMessageReceiptFromOutboundResults({
+      results: [
+        nestedReceipt("7", "chat-a", 123),
+        nestedReceipt("8", "chat-a", 123),
+        nestedReceipt("7", "chat-b", 124),
+      ],
+    });
+    expect(receipt.parts.map((part) => [part.platformMessageId, part.threadId])).toEqual([
+      ["7", "chat-a"],
+      ["8", "chat-a"],
+      ["7", "chat-b"],
+    ]);
+  });
+
   it("builds a multi-part receipt from outbound delivery results", () => {
     const receipt = createMessageReceiptFromOutboundResults({
       results: [

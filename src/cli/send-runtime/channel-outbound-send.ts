@@ -27,6 +27,8 @@ export type RuntimeSendOpts = {
   gatewayClientScopes?: readonly string[];
   /** @internal Opaque durable intent id for provider-side reconciliation. */
   deliveryQueueId?: string;
+  /** @internal This attempt runs under durable queue custody, even without exact reconciliation. */
+  queuedDelivery?: boolean;
   /** @internal Stable provider-send index within one payload. */
   deliveryPartIndex?: number;
   /** @internal Exact provider-send count for one payload. */
@@ -68,6 +70,7 @@ export async function sendChannelOutboundMessage(
     gifPlayback: opts.gifPlayback,
     gatewayClientScopes: opts.gatewayClientScopes,
     deliveryQueueId: opts.deliveryQueueId,
+    queuedDelivery: opts.queuedDelivery,
     deliveryPartIndex: opts.deliveryPartIndex,
     deliveryPartCount: opts.deliveryPartCount,
     onPlatformSendDispatch: opts.onPlatformSendDispatch,
