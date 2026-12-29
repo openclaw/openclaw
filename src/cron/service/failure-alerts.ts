@@ -398,10 +398,11 @@ export function resolveDeclaredAlertMove(
   }
   const before = resolveFailureAlert(state, previous);
   const after = resolveFailureAlert(state, next);
-  if (before?.mode !== "announce" || after?.mode !== "announce") {
-    return undefined;
-  }
-  if (before.channel === after.channel) {
+  if (
+    before?.mode !== "announce" ||
+    after?.mode !== "announce" ||
+    before.channel === after.channel
+  ) {
     return undefined;
   }
   const [last, named] = before.channel === "last" ? [before, after] : [after, before];
@@ -416,8 +417,8 @@ export function resolveDeclaredAlertMove(
     return undefined;
   }
   const { sessionKey } = resolveCronFailureAlertSessionRoute(next, agentId, last);
-  const route = { ...last, sessionKey, sessionTarget: next.sessionTarget };
-  return { channel: named.channel, lookup: { agentId, route } };
+  const ownChatOnly = next.sessionTarget === "current";
+  return { channel: named.channel, lookup: { agentId, sessionKey, ownChatOnly } };
 }
 
 export function prepareDeclaredFailureAlert(

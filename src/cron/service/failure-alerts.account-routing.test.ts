@@ -14,7 +14,10 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
-import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
+import {
+  prepareCronDeliveryTargetContexts,
+  resolveDeliveryTarget,
+} from "../isolated-agent/delivery-target.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import type { CronJob, CronJobPatch } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
@@ -537,11 +540,11 @@ it.each(["renamed", "removed"] as const)(
       });
       const { id } = await fixture.cron.add(input);
       const { failureAlert: _policy, ...next } = { ...input, delivery: telegram };
-      vi.mocked(resolveDeliveryTarget).mockImplementationOnce(async (...args) => {
+      vi.mocked(prepareCronDeliveryTargetContexts).mockImplementationOnce(async (...args) => {
         await (change === "removed"
           ? fixture.cron.remove(id)
           : fixture.cron.update(id, { name: "Peer edit" }));
-        return await resolveDeliveryTarget(...args);
+        return await prepareCronDeliveryTargetContexts(...args);
       });
       await fixture.cron.add(next);
       const { jobs } = await loadCronStore(fixture.storePath);
@@ -580,9 +583,9 @@ it.each([
     } else {
       Object.assign(move, { activationPending: true });
     }
-    vi.mocked(resolveDeliveryTarget).mockClear();
+    vi.mocked(prepareCronDeliveryTargetContexts).mockClear();
     await expect(fixture.cron.add(move)).rejects.toThrow(error);
-    expect(resolveDeliveryTarget).not.toHaveBeenCalled();
+    expect(prepareCronDeliveryTargetContexts).not.toHaveBeenCalled();
     expect((await readJob(fixture, job.id))?.delivery).toEqual(job.delivery);
   });
 });

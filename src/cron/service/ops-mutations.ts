@@ -5,6 +5,7 @@ import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-
 import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
 import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
+import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   type CronActiveJobMarker,
@@ -24,7 +25,7 @@ import {
   usesLastCronChannel,
   withKnownLastChannel,
 } from "../delivery-plan.js";
-import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
+import { prepareCronDeliveryTargetContexts } from "../isolated-agent/delivery-target.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
@@ -381,13 +382,16 @@ export async function removeStaleJobFamily(
   });
 }
 
-async function readAlertChannel(state: CronServiceState, { agentId, route }: AlertLookup) {
-  if (state.deps.isAgentAvailable?.(agentId, { deletionBlocked: false }) === false) {
+async function readAlertChannel(state: CronServiceState, lookup: AlertLookup) {
+  if (state.deps.isAgentAvailable?.(lookup.agentId, { deletionBlocked: false }) === false) {
     return undefined;
   }
   try {
-    return (await resolveDeliveryTarget(readRuntimeConfig(), agentId, route, { dryRun: true }))
-      .channel;
+    const [context] = await prepareCronDeliveryTargetContexts(readRuntimeConfig(), [lookup]);
+    return context?.ok && !(lookup.ownChatOnly && context.value.usedSharedMainFallback)
+      ? resolveSessionDeliveryTarget({ entry: context.value.main, requestedChannel: "last" })
+          .channel
+      : undefined;
   } catch {
     return undefined;
   }
