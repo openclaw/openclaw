@@ -312,11 +312,11 @@ Use `^` and `$` for an exact match.
 
 Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
 
-**Always allow here** binds arguments and working directory. Update the Gateway and nodes together.
-On macOS and Linux, OpenClaw keeps generated `cwd-argv:v1` entries but asks again if only they
-allow a command. Unattended runs can fail. Pause affected jobs. With the same host, agent and
-directory, review a planned run interactively (`ask: "on-miss"`, `allowAlways: true`).
-Choosing **Always allow here** runs the command. Verify before resuming.
+**Always allow here** binds arguments and working directory. Update Gateway, nodes and macOS
+companion together. On macOS/Linux, `openclaw approvals get` marks retained generated `cwd-argv:v1`
+entries `renew` (`renew on POSIX` for unknown targets). Pause jobs relying solely on these entries.
+Review a planned run interactively with the same host, agent and directory
+(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs the command. Verify before resuming.
 
 `openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 entries.
 

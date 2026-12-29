@@ -73,6 +73,7 @@ let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: (payload: {
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
+  appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
@@ -996,6 +997,55 @@ it.each([
     } finally {
       resolveDecision({ decision: "deny" });
       await settled;
+    }
+  },
+);
+
+it.each(["older app", "older node", "updated", "changed after prepare"])(
+  "checks the permanent approval writer on a delegated node (%s)",
+  async (version) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    saveRules([]);
+    using capability = vi
+      .spyOn(execHost, "supportsExecHostApprovalFormat")
+      .mockResolvedValue(version === "updated");
+    if (version === "changed after prepare") {
+      capability.mockResolvedValueOnce(true);
+    }
+    if (version === "older node") {
+      afterPrepare = async (payload) => {
+        delete payload.appSupportsCwdArgvV2;
+      };
+    }
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const once = version === "older app" || version === "older node";
+    const decision = once ? "allow-once" : "allow-always";
+    resolveDecision({ decision });
+    const result = await executeWithApproval();
+    const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+    if (once) {
+      expect(approval).toMatchObject({
+        unavailableDecisions: ["allow-always"],
+        warningText: expect.stringContaining("macOS companion app"),
+      });
+    } else {
+      expect(approval?.unavailableDecisions).toBeUndefined();
+    }
+    if (version === "changed after prepare") {
+      expect(result.details).toMatchObject({
+        aggregated: expect.stringContaining("companion app"),
+      });
+      expect(companion).not.toHaveBeenCalled();
+    } else {
+      expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+      expect(companion).toHaveBeenCalledTimes(1);
+      expect(companion.mock.calls[0]?.[0].request.approvalDecision).toBe(decision);
     }
   },
 );

@@ -35,6 +35,7 @@ import {
   type ExecSecurity,
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
@@ -593,7 +594,14 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
-          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
+          ...(preferMacAppExecHost
+            ? {
+                execHost: "app",
+                appSupportsCwdArgvV2:
+                  bindApproval &&
+                  (await supportsExecHostApprovalFormat(execPolicy.approvals, runtime.signal)),
+              }
+            : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,

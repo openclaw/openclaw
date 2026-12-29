@@ -40,6 +40,7 @@ import {
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
+  supportsExecHostApprovalFormat,
   type ExecHostRequest,
   type ExecHostRunResult,
 } from "../infra/exec-host.js";
@@ -727,6 +728,16 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
+    if (
+      macApprovalDecision === "allow-always" &&
+      !(await supportsExecHostApprovalFormat(phase.approvals, opts.signal))
+    ) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
+        "approval-required",
+      );
+      return;
+    }
     const execRequest: ExecHostRequest = {
       command: execArgv,
       rawCommand: execArgv === phase.argv ? phase.commandText || null : formatExecCommand(execArgv),

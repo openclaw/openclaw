@@ -379,7 +379,7 @@ export async function resolveApprovalAuditTrustPath(
 
 const LEGACY_HASHED_ARG_PATTERN_PREFIX = "sha256:argv:";
 const CWD_ARG_V1 = "sha256:cwd-argv:v1:";
-const CWD_ARG_V2 = "sha256:cwd-argv:v2:";
+export const CWD_ARG_V2 = "sha256:cwd-argv:v2:";
 
 export function isGeneratedHashedArgPattern(value: string | null | undefined): boolean {
   return (

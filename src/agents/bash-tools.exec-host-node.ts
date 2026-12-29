@@ -138,9 +138,10 @@ async function reviewNodeHostCommand(
     autoReviewArgv,
     allowAlwaysPersistence,
   } = approvalAnalysis;
-  const upgradeHint =
-    allowAlwaysPersistence.kind === "one-shot" &&
-    allowAlwaysPersistence.reasons.includes("node-upgrade-required")
+  const reasons = allowAlwaysPersistence.kind === "one-shot" ? allowAlwaysPersistence.reasons : [];
+  const upgradeHint = reasons.includes("companion-upgrade-required")
+    ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+    : reasons.includes("node-upgrade-required")
       ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
       : undefined;
   const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");

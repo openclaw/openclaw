@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
+import { CWD_ARG_V2 } from "./exec-command-resolution.js";
 import { EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 
@@ -41,6 +42,41 @@ export type ExecHostResponse =
   | { ok: true; payload: ExecHostRunResult }
   | { ok: false; error: ExecHostError };
 
+function signedExecHostMessage(
+  type: "exec" | "exec-approval-format",
+  token: string,
+  requestJson: string,
+) {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const ts = Date.now();
+  const hmac = crypto
+    .createHmac("sha256", token)
+    .update(`${nonce}:${ts}:${requestJson}`)
+    .digest("hex");
+  return { type, id: crypto.randomUUID(), nonce, ts, hmac, requestJson };
+}
+
+export async function supportsExecHostApprovalFormat(
+  { socketPath, token }: { socketPath: string; token: string },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!socketPath || !token) {
+    return false;
+  }
+  const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(CWD_ARG_V2));
+  const supported = await requestJsonlSocket({
+    socketPath,
+    requestLine: JSON.stringify(query),
+    timeoutMs: EXEC_HOST_RESPONSE_GRACE_MS,
+    signal,
+    accept: (value) => {
+      const msg = value as { type?: unknown; id?: unknown; ok?: unknown } | null;
+      return msg?.type === "exec-approval-format-res" && msg.id === query.id && msg.ok === true;
+    },
+  });
+  return supported === true;
+}
+
 export async function requestExecHostViaSocket(params: {
   socketPath: string;
   token: string;
@@ -58,21 +94,7 @@ export async function requestExecHostViaSocket(params: {
       ? 0
       : addTimerTimeoutGraceMs(request.timeoutMs, EXEC_HOST_RESPONSE_GRACE_MS)) ??
     EXEC_HOST_RESPONSE_GRACE_MS;
-  const requestJson = JSON.stringify(request);
-  const nonce = crypto.randomBytes(16).toString("hex");
-  const ts = Date.now();
-  const hmac = crypto
-    .createHmac("sha256", token)
-    .update(`${nonce}:${ts}:${requestJson}`)
-    .digest("hex");
-  const payload = JSON.stringify({
-    type: "exec",
-    id: crypto.randomUUID(),
-    nonce,
-    ts,
-    hmac,
-    requestJson,
-  });
+  const payload = JSON.stringify(signedExecHostMessage("exec", token, JSON.stringify(request)));
   const payloadBytes = Buffer.byteLength(payload);
   if (payloadBytes > EXEC_HOST_MAX_REQUEST_BYTES) {
     return {

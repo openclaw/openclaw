@@ -143,7 +143,7 @@ function applyRecordedAllowlistMetadata(params: {
     }
     let entryChanged = false;
     const nextAllowlist = existing.allowlist.map((entry) => {
-      if (!keys.has(buildAllowlistEntryMatchKey(entry))) {
+      if (requiresExecApprovalRenewal(entry) || !keys.has(buildAllowlistEntryMatchKey(entry))) {
         return entry;
       }
       changed = true;

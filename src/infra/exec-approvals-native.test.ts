@@ -174,6 +174,10 @@ describe.each(["sqlite", ...(connection ? ["postgres"] : [])])(
         const policySnapshot = await replace(true);
         const use = { ...input(), uses: [{ match: manual }] };
         await expect(commitNativeExecLocal(use)).resolves.toEqual({ authorized: true });
+        expect((await loadSnapshotLocal()).file.agents?.main?.allowlist).toEqual([
+          saved,
+          { ...manual, lastUsedAt: expect.any(Number) },
+        ]);
         const next = await replace(false);
         for (const source of ["current-policy", "ask-fallback", "explicit-approval"] as const) {
           await expect(

@@ -88,6 +88,7 @@ type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   sessionKey: string | undefined;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
+  unverifiedCompanion?: boolean;
 };
 
 type NodeApprovalAnalysis = {
@@ -470,6 +471,7 @@ export async function prepareNodeSystemRun(params: {
     sessionKey: prepared.plan.sessionKey ?? params.request.sessionKey,
     ...(prepared.execPolicy ? { execPolicy: prepared.execPolicy } : {}),
     allowAlwaysCoverage: prepared.allowAlwaysCoverage,
+    unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
   };
 }
 
@@ -767,6 +769,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       runtimePayload: inlineEvalHit !== null,
       uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
+      unverifiedCompanion: params.prepared.unverifiedCompanion,
     }),
     autoReviewArgv,
   };

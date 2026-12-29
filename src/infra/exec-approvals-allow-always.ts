@@ -262,6 +262,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
     runtimePayload?: boolean;
     uncertainCwd?: boolean;
     preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
+    unverifiedCompanion?: boolean;
   },
 ): Promise<AllowAlwaysPersistenceDecision> {
   if (params.agentId === "default") {
@@ -281,6 +282,9 @@ export async function resolveAllowAlwaysPersistenceDecision(
     return { kind: "one-shot", reasons: hardReasons };
   }
 
+  if (params.unverifiedCompanion) {
+    return { kind: "one-shot", reasons: ["companion-upgrade-required"] };
+  }
   if (
     params.preparedCoverage?.patterns.some((pattern) =>
       requiresExecApprovalRenewal({ ...pattern, source: "allow-always" }, params.platform),
