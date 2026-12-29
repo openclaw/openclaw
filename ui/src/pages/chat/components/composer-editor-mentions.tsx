@@ -216,7 +216,7 @@ function rememberMentionHistory(
     return [restoreMentions.of(previous)];
   });
 }
-const mentionDecorations = StateField.define<DecorationSet>({
+export const mentionDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
     const restored = transaction.effects.findLast((effect) => effect.is(restoreMentions));

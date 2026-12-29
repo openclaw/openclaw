@@ -121,3 +121,27 @@ it("preserves the ordinary chat text-only legacy comparison", () => {
     ),
   ).toBe(false);
 });
+
+it("treats different agent selections over the same legacy text as a conflict", () => {
+  const legacy = { ...request, activeSteer: undefined, requestIdentity: undefined };
+  const stored = (
+    agentMentions?: NormalizedChatSendRequest["agentMentions"],
+  ): ChatSendRetryComparison => ({
+    ...comparison(undefined, false),
+    source: "transcript",
+    submitted: {
+      role: "user",
+      timestamp: 1,
+      content: request.rawMessage,
+      ...(agentMentions ? { __openclaw: { agentMentions } } : {}),
+    },
+  });
+  const designer = [{ agentId: "designer", start: 0, end: 9 }];
+  const withAgents = { ...legacy, agentMentions: designer };
+  expect(compareChatSendSubmittedInput(withAgents, session, stored(designer))).toBe(false);
+  expect(compareChatSendSubmittedInput(withAgents, session, stored())).toBe(true);
+  expect(compareChatSendSubmittedInput(legacy, session, stored(designer))).toBe(true);
+  expect(compareChatSendSubmittedInput(withAgents, { ...session, entry: undefined })).toBe(
+    "unverifiable",
+  );
+});

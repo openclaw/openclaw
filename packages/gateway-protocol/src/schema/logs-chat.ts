@@ -8,6 +8,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
+import { AgentMentionsSchema } from "./agent-mentions.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
@@ -19,7 +20,10 @@ import { HumanMentionsSchema } from "./human-mentions.js";
 import { ChatSendSessionKeyString, InputProvenanceSchema, NonEmptyString } from "./primitives.js";
 import { SessionGoalSchema } from "./sessions-goal.js";
 import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
+import { withSince } from "./since.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
+
+export * from "./agent-mentions.js";
 
 export const LogsTailParamsSchema = closedObject({
   cursor: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -427,6 +431,8 @@ export const ChatSendParamsSchema = closedObject({
   retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
+  // Agents addressed with `@agentId`; routed via agent-to-agent, never the human mention inbox.
+  agentMentions: Type.Optional(withSince("2026.12", AgentMentionsSchema)),
   appContext: Type.Optional(
     Type.Array(
       closedObject({
