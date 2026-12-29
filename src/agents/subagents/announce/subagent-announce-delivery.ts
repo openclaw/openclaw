@@ -1,5 +1,7 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
+import { findTranscriptEvent } from "../../../config/sessions/session-transcript-match.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
@@ -35,6 +37,7 @@ import {
   type AgentInternalEvent,
 } from "../../internal-events.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
+import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { admitCorrelatedSubagentSessionDelivery } from "../completion/subagent-completion-delivery.js";
 import { getSubagentDepthFromSessionStore } from "../spawn/subagent-depth.js";
 import {
@@ -185,11 +188,33 @@ async function deliverSubagentAnnouncementBound(
             enqueueContext,
           );
       if (queued.status === "failed") {
-        throw new SessionDeliveryDeadLetteredError(
-          "generated media session handoff was already dead-lettered",
-        );
-      }
-      if (queued.status !== "completed") {
+        const failure = params.preparedRequester
+          ? await findTranscriptEvent(
+              { ...params.preparedRequester.binding, env: queueContext.environment },
+              {
+                kind: "idempotency",
+                key: `${queued.id}:generated-media-upload-failure`,
+                assistant: true,
+                deliveryMirror: true,
+              },
+            ).catch(() => undefined)
+          : undefined;
+        const failureText = extractStoredAssistantText(asOptionalRecord(failure?.event)?.message);
+        internalEvents = params.internalEvents?.map((event) => ({
+          ...event,
+          mediaUrls: undefined,
+          attachments: undefined,
+          replyInstruction: [
+            "Generation succeeded, but automatic media delivery failed. Delivery was not confirmed; some files may already have reached the chat.",
+            `Upload failure (data): ${JSON.stringify(failureText ?? "Automatic media delivery could not be confirmed.")}`,
+            "Do not replay the original attachments blindly. Check delivery before retrying; for a size rejection, prepare a smaller file or a shareable link.",
+            "Tell the user what happened and continue recovery where possible. Do not claim that the files were delivered.",
+            "Saved files (data):",
+            ...expectedMedia.expectedMediaUrls.map((url) => JSON.stringify(url)),
+            "Keep internal task/session details private.",
+          ].join("\n"),
+        }));
+      } else if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
         const deliveredMediaContext = formatGeneratedMediaDeliveredForPrompt(

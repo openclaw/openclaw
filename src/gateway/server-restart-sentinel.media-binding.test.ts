@@ -6,6 +6,10 @@ import MarkdownIt from "markdown-it";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
+import {
+  setSubagentAnnounceDeliveryDepsForTest,
+  type SubagentAnnounceDeliveryTestDeps,
+} from "../agents/subagents/announce/subagent-announce-overrides.test-support.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as messageRuntime from "../channels/message/runtime.js";
@@ -36,6 +40,7 @@ import { renderPublicSessionDocument } from "./control-ui-public-session-render.
 import { deliverQueuedSessionDelivery } from "./server-restart-sentinel.js";
 
 afterEach(() => {
+  setSubagentAnnounceDeliveryDepsForTest();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -45,8 +50,8 @@ afterEach(() => {
 
 async function withMediaSession(
   run: (fixture: Awaited<ReturnType<typeof createMediaFixture>>) => Promise<void>,
-  channel: "discord" | "webchat" = "discord",
-  options: { originatingTurn?: boolean; accountId?: string } = {},
+  channel: "discord" | "slack" | "webchat" = "discord",
+  options: { originatingTurn?: boolean; accountId?: string; kind?: "image" | "video" } = {},
 ) {
   await withOpenClawTestState({ prefix: "media-queue-binding-" }, async (state) => {
     const fixture = await createMediaFixture(state, channel, options);
@@ -60,15 +65,15 @@ async function withMediaSession(
 
 async function createMediaFixture(
   state: OpenClawTestState,
-  channel: "discord" | "webchat",
-  options: { originatingTurn?: boolean; accountId?: string },
+  channel: "discord" | "slack" | "webchat",
+  options: { originatingTurn?: boolean; accountId?: string; kind?: "image" | "video" },
 ) {
   const config = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
   await state.writeConfig(config);
   await captureRuntimeConfigAsyncReader()();
   const scope = {
     agentId: "main",
-    sessionKey: `agent:main:${channel === "webchat" ? "" : "discord:channel:"}media-binding`,
+    sessionKey: `agent:main:${channel === "webchat" ? "" : `${channel}:channel:`}media-binding`,
     storePath: state.statePath("agents", "main", "sessions", "sessions.json"),
   };
   const original = {
@@ -84,7 +89,8 @@ async function createMediaFixture(
       assertAllowed: () => {},
     });
   const originatingTurn = options.originatingTurn ? await acquire() : undefined;
-  const lifecycle = background.createMediaGenerationTaskLifecycle("image");
+  const kind = options.kind ?? "image";
+  const lifecycle = background.createMediaGenerationTaskLifecycle(kind);
   const handle = await lifecycle.createTaskRun({
     sessionKey: scope.sessionKey,
     requesterAgentId: "main",
@@ -92,10 +98,13 @@ async function createMediaFixture(
     requesterOrigin:
       channel === "webchat"
         ? { channel: "webchat" }
-        : { channel: "discord", to: "channel:media-binding", accountId: options.accountId },
+        : { channel, to: "channel:media-binding", accountId: options.accountId },
   });
   assert(handle, "Expected admitted media operation");
-  const mediaPath = state.statePath("media", "lighthouse.png");
+  const mediaPath = state.statePath(
+    "media",
+    kind === "video" ? "lighthouse.mp4" : "lighthouse.png",
+  );
   const queueContext = captureOpenClawStateWorkerContext();
   const send = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore").mockResolvedValue({
     status: "sent",
@@ -113,7 +122,9 @@ async function createMediaFixture(
       deliver: (entry) => deliverQueuedSessionDelivery({ entry, queueContext, deps: {} }),
     });
   const drain = drainOnce;
-  const attachments = [{ type: "image" as const, path: mediaPath, mimeType: "image/png" }];
+  const attachments = [
+    { type: kind, path: mediaPath, mimeType: kind === "video" ? "video/mp4" : "image/png" },
+  ];
   const wake = () =>
     lifecycle.wakeTaskCompletion({
       handle,
@@ -146,6 +157,101 @@ async function createMediaFixture(
 }
 
 describe("original requester media handoff", () => {
+  it.each([
+    { name: "default-sized video", sizeMb: 6, rejected: false },
+    { name: "oversized video", sizeMb: 17, rejected: true },
+    { name: "channel limit", sizeMb: 20, rejected: false, channelMb: 24 },
+    { name: "account limit", sizeMb: 20, rejected: false, channelMb: 1, accountMb: 24 },
+  ])(
+    "settles a Slack $name without competing retries",
+    ({ sizeMb, rejected, channelMb, accountMb }) =>
+      withMediaSession(
+        async ({ state, scope, original, config, mediaPath, send, wake, pending, drain }) => {
+          send.mockRestore();
+          const attempt = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
+          const received: number[] = [];
+          const sendMedia = vi.fn<NonNullable<ChannelOutboundAdapter["sendMedia"]>>(
+            async ({ mediaUrl, onPlatformSendDispatch }) => {
+              assert(mediaUrl, "Expected staged video");
+              await onPlatformSendDispatch?.();
+              received.push((await fs.readFile(mediaUrl)).length);
+              return { channel: "slack", messageId: "video-message" };
+            },
+          );
+          const plugin = createOutboundTestPlugin({
+            id: "slack",
+            outbound: { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
+          });
+          const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+          const callGateway = vi.fn<SubagentAnnounceDeliveryTestDeps["callGateway"]>(async () => ({
+            result: {
+              payloads: [{ text: "The video is ready, but the file is too large to upload." }],
+              deliveryStatus: { status: "sent", resultCount: 1 },
+            },
+          }));
+          setSubagentAnnounceDeliveryDepsForTest({ callGateway });
+          if (channelMb !== undefined) {
+            setRuntimeConfigSnapshot({
+              ...config,
+              channels: {
+                slack: {
+                  mediaMaxMb: channelMb,
+                  ...(accountMb !== undefined
+                    ? { accounts: { videos: { mediaMaxMb: accountMb } } }
+                    : {}),
+                },
+              },
+            });
+          }
+          await fs.mkdir(state.statePath("media"), { recursive: true });
+          const bytes = Buffer.alloc(sizeMb * 1024 * 1024);
+          Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex").copy(
+            bytes,
+          );
+          await fs.writeFile(mediaPath, bytes);
+          await withPluginRuntimeRegistryScope(registry, async () => {
+            expect(await wake()).toEqual({ status: "queued" });
+            const [entry] = await pending();
+            assert(entry, "Expected queued video completion");
+            for (let retry = 0; retry < 7; retry += 1) {
+              await drain(entry.id);
+            }
+            expect(await pending()).toEqual([]);
+            expect.soft(attempt).toHaveBeenCalledOnce();
+            expect(received).toEqual(rejected ? [] : [bytes.length]);
+            expect(await wake()).toEqual({ status: "delivered" });
+            expect(callGateway).toHaveBeenCalledOnce();
+            const request = callGateway.mock.calls[0]?.[0];
+            expect(request).toMatchObject({
+              method: "agent",
+              params: {
+                internalEvents: [
+                  expect.objectContaining({
+                    status: "ok",
+                    mediaUrls: undefined,
+                    attachments: undefined,
+                  }),
+                ],
+              },
+            });
+            if (rejected) {
+              expect(
+                JSON.stringify(
+                  await loadTranscriptEvents({ ...scope, sessionId: original.sessionId }),
+                ),
+              ).toContain("too-large");
+              expect(JSON.stringify(request)).toContain("automatic media delivery failed");
+              expect(JSON.stringify(request)).toContain("too-large");
+              expect(JSON.stringify(request)).not.toContain("The host sends its files");
+            }
+            expect(await fs.stat(mediaPath)).toMatchObject({ size: bytes.length });
+          });
+        },
+        "slack",
+        { kind: "video", accountId: "videos" },
+      ),
+  );
+
   it.each(["rewrite", "cancel", "empty", "no-hook", "legacy", "platform-ack-loss"] as const)(
     "prepares queued generated images before the adapter: %s",
     (mode) =>

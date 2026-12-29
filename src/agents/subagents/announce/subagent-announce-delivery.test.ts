@@ -1197,14 +1197,25 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
         internalEvents: musicCompletionEvents(),
+        response: {
+          result: {
+            payloads: [{ text: "The generated music could not be uploaded." }],
+            deliveryStatus: sentDeliveryStatus,
+          },
+        },
       });
 
-      expectRecordFields(result, {
-        delivered: false,
-        path: "none",
-        reason: "completion_handoff_unavailable",
-      });
-      expect(callGateway).not.toHaveBeenCalled();
+      expectRecordFields(
+        result,
+        status === "unavailable"
+          ? {
+              delivered: false,
+              path: "none",
+              reason: "completion_handoff_unavailable",
+            }
+          : { delivered: true, path: "direct" },
+      );
+      expect(callGateway).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
       expect(sendMessage).not.toHaveBeenCalled();
       if (status !== "unavailable") {
         expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();

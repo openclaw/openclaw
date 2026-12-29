@@ -169,3 +169,16 @@ export function resolveOutboundMediaMaxBytes(params: {
     ? Math.floor(limitMb * MB)
     : MEDIA_MAX_BYTES;
 }
+
+export function resolveOutboundMediaStagingMaxBytes(
+  params: Parameters<typeof resolveOutboundMediaMaxBytes>[0],
+): number | undefined {
+  if (
+    params.channel?.trim().toLowerCase() === "slack" &&
+    (resolveChannelAccountMediaMaxMb(params) ?? params.cfg.agents?.defaults?.mediaMaxMb) ===
+      undefined
+  ) {
+    return undefined;
+  }
+  return resolveOutboundMediaMaxBytes(params);
+}

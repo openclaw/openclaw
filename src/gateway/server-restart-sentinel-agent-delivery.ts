@@ -18,6 +18,12 @@ import {
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
 import type { DeliveryQueueCompletionRetention } from "../infra/delivery-queue-sqlite.types.js";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  formatErrorMessageWithCode,
+  readErrorCauses,
+} from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import {
@@ -447,6 +453,30 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
         }
         if (receipt.status === "pending") {
           return await deferToOutboundOwner();
+        }
+        if (
+          result.status === "failed" &&
+          !durableMessageBatchMayHaveReachedRecipient(result) &&
+          collectErrorGraphCandidates(result.error, readErrorCauses).some(
+            (error) => extractErrorCode(error) === "too-large",
+          )
+        ) {
+          const reason = formatErrorMessageWithCode(result.error);
+          const appended = await appendAssistantMessageToSessionTranscript({
+            agentId,
+            sessionKey: canonicalKey,
+            storePath: params.storePath,
+            expectedSessionId: sessionEntry?.sessionId,
+            expectedLifecycleRevision:
+              binding?.lifecycleRevision ?? sessionEntry?.lifecycleRevision ?? null,
+            assertCurrent: assertRequesterAdmissionCurrent,
+            idempotencyKey: `${entry.id}:generated-media-upload-failure`,
+            text: `Generated media could not be uploaded: ${reason}\nThe generated files are retained for recovery.`,
+          });
+          if (!appended.ok) {
+            throw new Error(`Could not report generated-media upload failure: ${appended.reason}`);
+          }
+          return await deadLetterSessionDelivery(entry, reason, queueContext);
         }
         if (receipt.status === "failed" || durableMessageBatchMayHaveReachedRecipient(result)) {
           return await deadLetterAmbiguous({ status: result.status, receipt: receipt.status });

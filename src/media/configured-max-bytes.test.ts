@@ -17,6 +17,7 @@ import {
   formatChannelMediaLimitExceeded,
   resolveChannelMediaLimit,
   resolveOutboundMediaMaxBytes,
+  resolveOutboundMediaStagingMaxBytes,
   resolveStagedInputMaxBytes,
 } from "./configured-max-bytes.js";
 
@@ -35,26 +36,33 @@ describe("outbound routed account media limits", () => {
   ])(
     "uses the selected $accountId account cap with exact-key precedence",
     ({ accountId, accounts, expected }) => {
-      const cfg: OpenClawConfig = {
-        agents: { defaults: { mediaMaxMb: 4 } },
-        channels: { "qa-channel": { mediaMaxMb: 1, accounts } },
-      };
-      expect(resolveOutboundMediaMaxBytes({ cfg, channel: "qa-channel", accountId })).toBe(
-        expected * MB,
-      );
+      for (const channel of ["qa-channel", "slack"]) {
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { mediaMaxMb: 4 } },
+          channels: { [channel]: { mediaMaxMb: 1, accounts } },
+        };
+        expect(resolveOutboundMediaMaxBytes({ cfg, channel, accountId })).toBe(expected * MB);
+        expect(resolveOutboundMediaStagingMaxBytes({ cfg, channel, accountId })).toBe(
+          expected * MB,
+        );
+      }
     },
   );
 
-  it("uses Telegram's transport default after explicit limits", () => {
-    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "telegram" })).toBe(100 * MB);
-    expect(
-      resolveOutboundMediaMaxBytes({
-        cfg: { agents: { defaults: { mediaMaxMb: 8 } } },
-        channel: "telegram",
-      }),
-    ).toBe(8 * MB);
-    expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "discord" })).toBe(5 * MB);
-  });
+  it.each([
+    { channel: "telegram", maxBytes: 100 * MB, stagingMaxBytes: 100 * MB },
+    { channel: "discord", maxBytes: 5 * MB, stagingMaxBytes: 5 * MB },
+    { channel: "slack", maxBytes: 5 * MB, stagingMaxBytes: undefined },
+  ])(
+    "uses $channel transport defaults only after explicit limits",
+    ({ channel, maxBytes, stagingMaxBytes }) => {
+      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel })).toBe(maxBytes);
+      expect(resolveOutboundMediaStagingMaxBytes({ cfg: {}, channel })).toBe(stagingMaxBytes);
+      const cfg: OpenClawConfig = { agents: { defaults: { mediaMaxMb: 8 } } };
+      expect(resolveOutboundMediaMaxBytes({ cfg, channel })).toBe(8 * MB);
+      expect(resolveOutboundMediaStagingMaxBytes({ cfg, channel })).toBe(8 * MB);
+    },
+  );
 });
 
 function configWithMediaMaxMb(mediaMaxMb: number): OpenClawConfig {
