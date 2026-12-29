@@ -196,10 +196,11 @@ intentional silent replies such as `NO_REPLY` are not classified.
 
 ## Live output-token usage
 
-Call `params.hostCapabilities.reportOutputTokens?.(outputTokens)` once per
-completed model response. Pass that response's output tokens, not a
-thread-lifetime or cumulative attempt total. Deduplicate native response
-notifications before calling it.
+Call `params.hostCapabilities.reportOutputTokens?.(outputTokens, totalTokens)` once per
+completed model response. Pass that response's output tokens and, when known, its
+total tokens including input and cached tokens, not a thread-lifetime or cumulative
+attempt total. Automation token budgets use the total to stop a run before its next
+step. Deduplicate native response notifications before calling it.
 
 OpenClaw adds the response to the run total, including across retries, and publishes the
 `usage` event. Do not emit a second one. Invalid or nonpositive counts are ignored. The

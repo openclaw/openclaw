@@ -46,6 +46,28 @@ function renderInto(
   return container;
 }
 
+it("counts only requests in the selected channel and account", () => {
+  const work = { ...personal, accountId: "work" };
+  const other = { ...personal, channel: "telegram" };
+  const snapshot = pairingSnapshot({
+    accounts: [personal, work, other],
+    requests: [request, { ...request, ...other, requestId: "other" }],
+  });
+  for (const [account, expected] of [
+    [personal.accountId, "1"],
+    [work.accountId, undefined],
+  ] as const) {
+    const view = renderInto(
+      createChannelsViewProps(null, snapshot, {
+        pairingChannelFilter: personal.channel,
+        pairingAccountFilter: account,
+      }),
+    );
+    expect(view.querySelectorAll(".channels-pairing-request")).toHaveLength(Number(expected ?? 0));
+    expect(view.querySelector(".settings-count")?.textContent).toBe(expected);
+  }
+});
+
 it("renders pending senders and keeps their actions current across refresh", () => {
   const onApprove = vi.fn();
   const onDismiss = vi.fn();

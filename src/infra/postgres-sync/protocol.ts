@@ -53,6 +53,7 @@ export type BridgeCommand =
 export type BridgeRequest = BridgeCommand & {
   id: number;
   deadlineMs: number;
+  busyServerGraceMs?: number;
 };
 export type BridgeReply = { id: number; batch?: PostgresStatementBatch } & (
   | { result: PostgresResult }

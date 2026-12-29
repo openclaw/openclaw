@@ -57,6 +57,7 @@ function readingPosition(offset: number, presented = () => true) {
     scrollElement: viewport,
     contentElement: content,
     followsEnd: false,
+    canFollowEnd: false,
   });
   position.capture();
   const distanceFromEnd = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;

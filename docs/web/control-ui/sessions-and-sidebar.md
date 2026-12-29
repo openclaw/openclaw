@@ -477,7 +477,7 @@ processes that run as the same OS user.
     controlUi: {
       github: {
         host: "ghe.example.test",
-        token: { source: "store", provider: "default", id: "example-enterprise-service-token" },
+        token: { source: "store", provider: "default", id: "GHE_SERVICE_TOKEN" },
       },
     },
     projects: {

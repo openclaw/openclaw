@@ -35,6 +35,8 @@ There is no Slack account or channel override.
 | `"group-mentions"` default | group messages that mention the bot, or opted-in group mentionables; **no DMs** |
 | `"off"` / `"none"`         | never                                                                           |
 
+With the default scope, a message that [joins a running task](/concepts/queue-steering), DMs included, gets 👍 if the bot has not reacted to it. An empty `ackReaction` or message-tool-only replies turn this off.
+
 ## Text streaming
 
 `channels.slack.streaming.mode` controls live previews:
@@ -177,7 +179,7 @@ Keys under `channels.slack`:
 | `replyToMode`                          | `off`    | Outbound reply threading: `off`, `first`, `all`, or `batched`.                                                                                                       |
 | `replyToModeByChatType`                | unset    | Per `direct`, `group`, or `channel` override.                                                                                                                        |
 | `channels.<id>.replyToMode`            | unset    | Per-channel override.                                                                                                                                                |
-| `dm.replyToMode`                       | unset    | Legacy fallback for direct chats.                                                                                                                                    |
+| `dm.replyToMode`                       | unset    | Retired. Run `openclaw doctor --fix` to move it to `replyToModeByChatType.direct`.                                                                                   |
 | `thread.historyScope`                  | `thread` | History source for thread sessions: `thread` or `channel`.                                                                                                           |
 | `thread.inheritParent`                 | `false`  | Inherit the parent session in new thread sessions.                                                                                                                   |
 | `thread.initialHistoryLimit`           | `20`     | Existing messages fetched when a thread session starts. `0` disables. Bounded by `historyLimit` in rooms.                                                            |

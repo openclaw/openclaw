@@ -298,6 +298,10 @@ exist in v2026.9.4, so plugins that depend on it must require a newer host in `o
 In `catalog.run`, `ctx.providerIds` lists the providers requested from this catalog. Return `null` before resolving
 credentials or making requests when the hook serves none of them. Absent means the full catalog.
 
+Once you have the model list, use `ctx.deferCleanup?.(cleanup)` for bounded process cleanup.
+If it returns `true`, OpenClaw waits for cleanup outside the discovery deadline before returning the catalog.
+Otherwise, await cleanup yourself.
+
 ### Text transforms
 
 If the upstream provider uses different control tokens, add a bidirectional `textTransforms` declaration instead of

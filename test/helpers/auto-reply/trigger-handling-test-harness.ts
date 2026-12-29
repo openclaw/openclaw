@@ -3,7 +3,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../../../src/agents/auth-profiles.js";
+import {
+  type AuthProfileStore,
+  clearRuntimeAuthProfileStoreSnapshots,
+} from "../../../src/agents/auth-profiles.js";
+import { saveAuthProfileStore } from "../../../src/agents/auth-profiles/store-runtime.js";
+import { bindPreparedModelRuntimeAuth } from "../../../src/agents/prepared-model-runtime-auth.js";
+import { createModelsTestOwner } from "../../../src/auto-reply/reply/commands-models.test-support.js";
 import { withFastReplyConfig } from "../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../src/state/openclaw-agent-db-lifecycle.js";
@@ -95,6 +101,7 @@ const DEFAULT_MODEL_CATALOG = [
     name: "Claude Opus 4.7 (OpenRouter)",
     contextWindow: 200000,
   },
+  { provider: "openai", id: "gpt-5.4", name: "GPT-5.4" },
   { provider: "openai", id: "gpt-5.5-mini", name: "GPT-5.5 mini" },
   { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" },
   { provider: "openai", id: "gpt-5.5", name: "GPT-5.5 (Codex)" },
@@ -102,6 +109,7 @@ const DEFAULT_MODEL_CATALOG = [
 ];
 
 const modelCatalogMocks = getSharedMocks("openclaw.trigger-handling.model-catalog-mocks", () => ({
+  getPublishedOwner: vi.fn<() => ReturnType<typeof createModelsTestOwner> | undefined>(),
   loadManifestModelCatalog: vi.fn(() => DEFAULT_MODEL_CATALOG),
   readPreparedModelCatalog: vi.fn().mockResolvedValue(DEFAULT_MODEL_CATALOG),
 }));
@@ -111,8 +119,26 @@ const installModelCatalogMock = () =>
 
 installModelCatalogMock();
 
+export function seedTriggerAuthProfiles(
+  home: string,
+  cfg: OpenClawConfig,
+  store: AuthProfileStore,
+) {
+  const agentDir = join(home, ".openclaw", "agents", "main", "agent");
+  saveAuthProfileStore(store, agentDir);
+  const owner = createModelsTestOwner(cfg, DEFAULT_MODEL_CATALOG, {
+    agentDir,
+    workspaceDir: cfg.agents?.defaults?.workspace,
+  });
+  bindPreparedModelRuntimeAuth(owner, { store });
+  modelCatalogMocks.getPublishedOwner.mockReturnValue(owner);
+}
+
+// mock-isolation: Validate account selection against the test home's profiles without starting discovery.
 vi.doMock("../../../src/agents/prepared-model-catalog.js", () => ({
   getPreparedModelCatalogOwnerSnapshot: () => undefined,
+  getPublishedPreparedModelCatalogOwnerSnapshot: modelCatalogMocks.getPublishedOwner,
+  loadPublishedPreparedModelCatalogOwnerSnapshot: async () => modelCatalogMocks.getPublishedOwner(),
   materializePreparedModelCatalogOwner: (owner: object) => owner,
   readPreparedModelCatalog: (...args: unknown[]) =>
     modelCatalogMocks.readPreparedModelCatalog(...args),
@@ -250,6 +276,7 @@ export async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise
     modelFallbackMocks.runWithModelFallback.mockClear();
     return await fn(home);
   } finally {
+    modelCatalogMocks.getPublishedOwner.mockReset();
     snapshot.restore();
   }
 }

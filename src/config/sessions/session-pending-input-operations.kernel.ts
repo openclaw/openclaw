@@ -130,8 +130,14 @@ export function mutatePendingInput(
         } else {
           row = readSessionPendingInputCustodyByKey(current, input, input.idempotencyKey);
         }
+        const replayGeneration =
+          input.kind === "finish" &&
+          input.disposition === "cancelled" &&
+          input.endCause === "user-stop"
+            ? input.replayGeneration
+            : undefined;
         const entry =
-          input.kind === "finish"
+          input.kind === "finish" && replayGeneration === undefined
             ? undefined
             : input.authorityAgentId
               ? readSessionEntryRow(current, input.sessionKey, "list")?.entry
@@ -144,7 +150,10 @@ export function mutatePendingInput(
           idempotencyKey: input.idempotencyKey,
           runId: input.runId,
           requestHash: input.requestHash,
-          lifecycleGeneration: input.lifecycleGeneration,
+          lifecycleGeneration:
+            replayGeneration !== undefined && row?.lifecycle_generation === replayGeneration
+              ? replayGeneration
+              : input.lifecycleGeneration,
         };
         const grant: PendingInputCustodyGrant = {
           kind: "pending-input-settlement-custody",
@@ -161,7 +170,7 @@ export function mutatePendingInput(
               }
             : {}),
         };
-        if (input.kind !== "finish") {
+        if (input.kind !== "finish" || replayGeneration !== undefined) {
           if (entry?.sessionId !== input.sessionId) {
             throw new SessionPendingInputCustodyError(
               "Pending input no longer owns the admitted session",
@@ -182,7 +191,7 @@ export function mutatePendingInput(
           row &&
           (row.run_id !== input.runId ||
             row.request_hash !== input.requestHash ||
-            row.lifecycle_generation !== input.lifecycleGeneration ||
+            row.lifecycle_generation !== receipt.lifecycleGeneration ||
             (input.kind === "finish" && row.input_id !== input.inputId))
         ) {
           throw new SessionPendingInputCustodyError(
