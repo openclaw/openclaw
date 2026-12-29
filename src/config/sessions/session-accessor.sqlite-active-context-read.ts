@@ -1,6 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
+import { sql, type Expression, type ExpressionBuilder, type SqlBool } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   readBackgroundResultPlacement,
@@ -467,17 +467,44 @@ export function createSessionTranscriptActiveContextReader(
         truncated = true;
       }
     }
-    const dependencyNavigation =
-      /* kysely-allow-raw: fixed materialized navigation column shared by dependency predicates. */ sql.ref<string>(
-        "dependency.navigation_json",
-      );
     const postgres = isPostgresSqlConnection(projection.database.db);
-    const dependencyNative = jsonNativeFieldsValid(projection.database.db, dependencyNavigation);
-    const dependencyField = <T = string | null>(path: string) => {
-      const value = jsonPathValue<T>(projection.database.db, dependencyNavigation, sql.val(path));
-      return postgres
-        ? /* kysely-allow-raw: CASE fences native decoding of escapes JSONB rejects. */ sql<T>`CASE WHEN ${dependencyNative} THEN ${value} END`
-        : value;
+    const selectsDependency = <DB, TB extends keyof DB>(
+      eb: ExpressionBuilder<DB, TB>,
+      navigation: Expression<string>,
+      pendingResult: Expression<SqlBool>[] = [],
+    ) => {
+      const native = jsonNativeFieldsValid(projection.database.db, navigation);
+      const field = <T = string | null>(path: string) => {
+        const value = jsonPathValue<T>(projection.database.db, navigation, sql.val(path));
+        return postgres
+          ? /* kysely-allow-raw: CASE fences native decoding of escapes JSONB rejects. */ sql<T>`CASE WHEN ${native} THEN ${value} END`
+          : value;
+      };
+      return eb.or([
+        ...(postgres ? [eb.not(native)] : []),
+        eb.and([
+          ...pendingResult,
+          eb(
+            field<string | number>("$.message.excludeFromContext"),
+            "=",
+            jsonPathValue<string | number>(
+              projection.database.db,
+              sql.lit('{"value":true}'),
+              sql.lit("$.value"),
+            ),
+          ),
+          eb(field("$.type"), "=", "message"),
+          eb(field("$.message.role"), "=", "assistant"),
+          eb(field("$.message.provider"), "=", "openclaw"),
+          eb(field("$.message.model"), "=", "automation-result"),
+          eb(field("$.message.openclawModelPlacement"), "=", "pending"),
+        ]),
+        eb.and([
+          eb(field("$.type"), "=", "custom"),
+          eb(field("$.customType"), "=", BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE),
+        ]),
+        eb(field("$.type"), "in", ["reset", "branch_summary"]),
+      ]);
     };
     const dependencyCandidates = Array.from(
       iterateSqliteQuerySync(
@@ -502,6 +529,31 @@ export function createSessionTranscriptActiveContextReader(
                     .whereRef("event.seq", "=", "active.event_seq")} END`.as("navigation_json"),
                 ])
                 .where("active.session_id", "=", projection.resolved.sessionId)
+                .where("active.event_seq", "in", (eb) =>
+                  eb
+                    .selectFrom("session_transcript_active_events as listed")
+                    .leftJoin("session_transcript_active_event_facts as stored", (join) =>
+                      join
+                        .onRef("stored.session_id", "=", "listed.session_id")
+                        .onRef("stored.seq", "=", "listed.event_seq"),
+                    )
+                    .select("listed.event_seq")
+                    .where("listed.session_id", "=", projection.resolved.sessionId)
+                    .where((candidate) =>
+                      candidate.or([
+                        candidate("stored.seq", "is", null),
+                        candidate.and([
+                          candidate("stored.dependency_navigation_json", "!=", "{}"),
+                          selectsDependency(
+                            candidate,
+                            /* kysely-allow-raw: fixed stored-facts navigation column of the candidate query. */ sql.ref<string>(
+                              "stored.dependency_navigation_json",
+                            ),
+                          ),
+                        ]),
+                      ]),
+                    ),
+                )
                 .where((eb) => {
                   const indexed = eb
                     .selectFrom("transcript_event_identities as indexed")
@@ -522,31 +574,13 @@ export function createSessionTranscriptActiveContextReader(
           .selectFrom("dependency")
           .select(["active_position", "event_seq", "navigation_json", "serialized_bytes"])
           .where((eb) =>
-            eb.or([
-              ...(postgres ? [eb.not(dependencyNative)] : []),
-              eb.and([
-                eb("context_eligible", "=", 0),
-                eb(
-                  dependencyField<string | number>("$.message.excludeFromContext"),
-                  "=",
-                  jsonPathValue<string | number>(
-                    projection.database.db,
-                    sql.lit('{"value":true}'),
-                    sql.lit("$.value"),
-                  ),
-                ),
-                eb(dependencyField("$.type"), "=", "message"),
-                eb(dependencyField("$.message.role"), "=", "assistant"),
-                eb(dependencyField("$.message.provider"), "=", "openclaw"),
-                eb(dependencyField("$.message.model"), "=", "automation-result"),
-                eb(dependencyField("$.message.openclawModelPlacement"), "=", "pending"),
-              ]),
-              eb.and([
-                eb(dependencyField("$.type"), "=", "custom"),
-                eb(dependencyField("$.customType"), "=", BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE),
-              ]),
-              eb(dependencyField("$.type"), "in", ["reset", "branch_summary"]),
-            ]),
+            selectsDependency(
+              eb,
+              /* kysely-allow-raw: fixed materialized navigation column shared by dependency predicates. */ sql.ref<string>(
+                "dependency.navigation_json",
+              ),
+              [eb("context_eligible", "=", 0)],
+            ),
           )
           .orderBy("active_position", "asc"),
       ),
