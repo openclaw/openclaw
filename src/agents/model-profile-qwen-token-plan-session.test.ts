@@ -438,6 +438,40 @@ it.each([
   },
 );
 
+it.each([
+  { provider: "xiaomi", id: "mimo-v2.5" },
+  { provider: "zai", id: "glm-5.2" },
+])("isolates nested settings across $provider requests", async (route) => {
+  for (const effort of [{}, clearEffort]) {
+    const thinking = { type: "enabled", options: { note: "original" } };
+    const reasoning = { exclude: false };
+    const extra_body = { ...effort, thinking, reasoning };
+    const { completion, stream } = captureConfiguredTemplate(
+      "high",
+      { extra_body },
+      highOnly,
+      route,
+    );
+    const original = await completion.send(stream);
+    for (const copy of [false, true]) {
+      const edited = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object");
+        const local = Reflect.get(input, "thinking") as typeof thinking;
+        local.type = "disabled";
+        local.options.note = "edited";
+        const current: unknown = Reflect.get(input, "reasoning");
+        assert(current && typeof current === "object");
+        Object.assign(current, { exclude: true });
+        return copy ? { ...input } : undefined;
+      });
+      expect(edited).toHaveProperty("thinking.options.note", "edited");
+      expect(thinking).toEqual({ type: "enabled", options: { note: "original" } });
+      expect(reasoning.exclude).toBe(false);
+      expect(await completion.send(stream)).toEqual(original);
+    }
+  }
+});
+
 it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
   "isolates annotated Qwen template settings across requests via %s",
   async (source) => {
