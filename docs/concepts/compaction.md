@@ -13,7 +13,7 @@ The full conversation stays saved in the session. Compaction only changes what t
 
 ## Automatic summaries
 
-You can keep using the same chat for a long time. OpenClaw prepares a summary in the background at two moments, so you do not wait for it:
+By default, letting the prompt cache expire does not shorten your chat. OpenClaw still compacts at the context limit. If you turn on idle compaction, OpenClaw can prepare a summary in the background at two points:
 
 - **The chat gets close to its limit.** After a reply, OpenClaw writes the summary while you continue. Your agent keeps reading the full chat until it reaches the limit, then uses the summary plus the messages sent since.
 - **You are away from a long chat.** When you come back, your agent uses the summary if the model can no longer reuse the conversation cheaply.
@@ -22,10 +22,10 @@ A summary can leave details out. If an exact date or number matters, check the o
 
 This needs a model that supports [keep-warm](/reference/prompt-caching#idle-keep-warm). Local models do not. The summary for an idle chat also needs a last request of at least 150,000 tokens. A summary can add model charges even if it is never used.
 
-To turn it off, search the Control UI settings for **Idle compaction**, or set:
+To turn it on, search the Control UI settings for **Idle compaction**, or set:
 
 ```json5
-{ agents: { defaults: { compaction: { idle: false } } } }
+{ agents: { defaults: { compaction: { idle: true } } } }
 ```
 
 See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
@@ -38,7 +38,7 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 - **When the saved history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries, even if the context window still has room. It summarizes the current chat, or the saved history when the chat has a shorter history limit.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
 - **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
-- **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
+- **When you return to a long chat with idle compaction enabled.** See [Automatic summaries](#automatic-summaries).
 
 If instructions and tools alone nearly fill the window, compaction cannot help. Use fewer tools or a model with a larger window.
 
@@ -98,7 +98,7 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 | Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                        |
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                               | `true`    | Compact automatically. `false` keeps `/compact` and recovery from rejected requests.                                                                                                                                                                                           |
-| `idle`                                  | `true`    | Prepare summaries in the background, near the limit and while idle.                                                                                                                                                                                                            |
+| `idle`                                  | `false`   | Prepare summaries in the background, near the limit and while idle.                                                                                                                                                                                                            |
 | `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
 | `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |

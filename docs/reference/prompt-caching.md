@@ -45,7 +45,7 @@ New sessions on the same agent, OpenAI route, and credential can reuse the syste
 
 ## Warm compaction requests
 
-Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery use a background summary when there is one that fits the current settings. Without one, `/compact` can read the cached history while the cache is warm, if the last prompt was at least 50,000 tokens and the route supports [keep-warm](#idle-keep-warm). In all other cases, and for `/compact` with focus text, OpenClaw sends the history in a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
+Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery use a background summary when there is one that fits the current settings. Without one, `/compact` can still read the warm cache if idle compaction is enabled, the last prompt was at least 50,000 tokens and the route supports [keep-warm](#idle-keep-warm). In all other cases, and for `/compact` with focus text, OpenClaw sends the history in a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
 
 ## Idle keep-warm
 
@@ -67,19 +67,19 @@ To turn it off, set `agents.defaults.promptCacheKeepWarm: false`.
 
 ### Idle summary
 
-Idle summaries are on by default. Turn them off in the Control UI under **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**, or in config:
+Idle compaction is off by default, including after an upgrade if you never set `agents.defaults.compaction.idle`. To keep the previous behavior, turn it on in the Control UI under **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**, or in config:
 
 ```json5
 {
   agents: {
     defaults: {
-      compaction: { idle: false },
+      compaction: { idle: true },
     },
   },
 }
 ```
 
-When a session with a last prompt of at least 150,000 tokens stays idle, OpenClaw writes a summary while the cache is still warm. It also runs the session's [memory flush](/concepts/compaction#memory-flush).
+With idle compaction enabled, OpenClaw can write a summary after two keep-warm requests if the last prompt had at least 150,000 tokens. It also runs the session's [memory flush](/concepts/compaction#memory-flush).
 
 At your next message:
 
@@ -92,7 +92,7 @@ Automations and subagents get this view too when they can use `sessions_history`
 
 ### Summary before the limit
 
-When a reply leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
+With idle compaction enabled, a reply that leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller) triggers a background summary. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
 
 - **Below the limit:** requests keep sending the full history, so the cache stays useful.
 - **At the limit:** OpenClaw compacts with that summary and keeps the messages sent after it. If the summary is still being written, the request waits for it. If it failed, OpenClaw compacts as usual.
@@ -101,7 +101,9 @@ When a reply leaves a session within 60,000 tokens of its [compaction limit](/co
 
 ### When background summaries are off
 
-Background summaries are off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
+Without idle compaction, eligible interactive chats still get keep-warm requests. A cold return can cost more because OpenClaw resends the history. Compaction at the limit may take longer because the summary is not ready in advance.
+
+Background summaries are also off when `agents.defaults.promptCacheKeepWarm` or `agents.defaults.compaction.enabled` is `false`, or when you select a [context engine](/concepts/context-engine). While a memory plugin with its own provider, such as Knowledge, is active, direct chats write no summary while idle. A summary written before the limit can still be used, after the plugin saves its notes.
 
 <a id="worker-turns" />
 

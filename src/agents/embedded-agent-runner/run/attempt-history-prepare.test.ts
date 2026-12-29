@@ -311,6 +311,7 @@ async function prepareReturn(
     tools?: readonly string[];
     forkSource?: { sessionId: string; sessionKey: string };
     contextTokenBudget?: number;
+    idle?: boolean;
     run?: AutomationRun;
   } = {},
 ) {
@@ -337,6 +338,7 @@ async function prepareReturn(
   });
   Object.assign(fixture.input.attempt, {
     model,
+    config: { agents: { defaults: { compaction: { idle: session.idle } } } },
     ...(session.sessionKey ? { sessionKey: session.sessionKey } : {}),
     ...(session.contextTokenBudget ? { contextTokenBudget: session.contextTokenBudget } : {}),
     ...session.run,
@@ -350,11 +352,12 @@ async function prepareReturn(
 }
 
 it("declares the history rewrite only on the turn a cold return opens an idle view", async () => {
-  // A warm return keeps the whole history and its prefix checks.
-  expect(await prepareReturn(Date.now() + 60_000)).toHaveLength(82);
+  expect(await prepareReturn(1)).toHaveLength(82);
+  expect(await prepareReturn(1, [], { idle: false })).toHaveLength(82);
+  expect(await prepareReturn(Date.now() + 60_000, [], { idle: true })).toHaveLength(82);
   expect(declarePromptHistoryRewrite).not.toHaveBeenCalled();
   // A cold return opens the view: the shorter prefix is declared as compaction.
-  expect((await prepareReturn(1)).length).toBeLessThan(82);
+  expect((await prepareReturn(1, [], { idle: true })).length).toBeLessThan(82);
   expect(declarePromptHistoryRewrite).toHaveBeenCalledWith(
     expect.objectContaining({ sessionId: "parent-session", reason: "compaction" }),
   );
@@ -415,7 +418,7 @@ it.each([
     const sent = await prepareReturn(
       1,
       [{ role: "user", content: "Check and report", timestamp: 2 }, interrupted],
-      { sessionKey, tools, forkSource, run, contextTokenBudget: 200_000 },
+      { sessionKey, tools, forkSource, run, idle: true, contextTokenBudget: 200_000 },
     );
     // Replay answers the interrupted call with a placeholder.
     expect(sent.at(-2)).toMatchObject({ role: "toolResult", toolCallId: "check", isError: true });
@@ -458,6 +461,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionKey: "agent:main:fork-1",
       sandboxSessionKey: "agent:main:main",
       sessionPersistence: "detached",
+      config: { agents: { defaults: { compaction: { idle: true } } } },
       ...fork,
     });
     fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled =

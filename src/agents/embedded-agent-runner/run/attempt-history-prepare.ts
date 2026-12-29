@@ -567,7 +567,7 @@ export async function prepareEmbeddedAttemptHistory(
         (isPromptCacheKeepWarmSessionKey(sessionKey)
           ? !automation || readsHistory()
           : readsHistory() && !sessionEntry.forkSource) &&
-        compaction?.idle !== false &&
+        compaction?.idle === true &&
         compaction?.enabled !== false &&
         !awaitsSummary
           ? {
