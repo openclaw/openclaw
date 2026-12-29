@@ -1324,55 +1324,56 @@ it.each([
   await expectAccess();
 });
 
-it.each(["no person", "another person"])("needs the run's person to save an automation: %s", async (kind) => {
-  const other =
-    kind === "another person"
-      ? await prepareGatewayOperatorRunAuthority({
-          client: createOperatorClient({
-            profileId: ensureProfileForEmail("automation-owner@example.test").id,
-            scopes: ["operator.admin"],
-          }),
-          context: fixture.context,
-          sourceAuthority: null,
-        })
-      : undefined;
-  onTestFinished(() => other?.release());
-  const profileId = ensureProfileForEmail("telegram-person@example.test").id;
-  const creator = expectDefined(
-    createReplyCronAuthorityFactory(
-      {},
-      {
-        channel: "telegram",
-        accountId: "default",
-        senderId: "77",
-        personalProfileId: profileId,
-        creationSession: { createdActor: { type: "human", source: "profile", id: profileId } },
-      },
-    )?.("telegram-save"),
-    "Telegram automation access",
-  );
-  await inRun(
-    "telegram-save",
-    undefined,
-    boundTo(fixture, async (_identity, admitted) => {
-      await runWithCronCreatorAuthorityCapability(creator, async () => {
-        const tools = await createCreatorTransportTools({
-          transport: "embedded",
-          config,
-          admitted,
-          creator,
-          senderIsOwner: false,
-          turnSourceChannel: "telegram",
+it.each(["no person", "another person"])(
+  "saves an automation without access when the run has %s",
+  async (kind) => {
+    const other =
+      kind === "another person"
+        ? await prepareGatewayOperatorRunAuthority({
+            client: createOperatorClient({
+              profileId: ensureProfileForEmail("automation-owner@example.test").id,
+              scopes: ["operator.admin"],
+            }),
+            context: fixture.context,
+            sourceAuthority: null,
+          })
+        : undefined;
+    onTestFinished(() => other?.release());
+    const profileId = ensureProfileForEmail("telegram-person@example.test").id;
+    const creator = expectDefined(
+      createReplyCronAuthorityFactory(
+        {},
+        {
+          channel: "telegram",
+          accountId: "default",
+          senderId: "77",
+          personalProfileId: profileId,
+          creationSession: { createdActor: { type: "human", source: "profile", id: profileId } },
+        },
+      )?.("telegram-save"),
+      "Telegram automation access",
+    );
+    await inRun(
+      "telegram-save",
+      undefined,
+      boundTo(fixture, async (_identity, admitted) => {
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          const tools = await createCreatorTransportTools({
+            transport: "embedded",
+            config,
+            admitted,
+            creator,
+            senderIsOwner: false,
+            turnSourceChannel: "telegram",
+          });
+          await addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" });
         });
-        await expect(
-          addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
-        ).rejects.toThrow("authorize this automation");
-      });
-    }),
-    other?.authority,
-  );
-  expect(await fixture.read()).toEqual([]);
-});
+      }),
+      other?.authority,
+    );
+    expect(await fixture.read()).toMatchObject([{ ownerProfileId: profileId, scopeLimit: [] }]);
+  },
+);
 
 it("refuses automations from an unlinked Telegram sender", async () => {
   config = {

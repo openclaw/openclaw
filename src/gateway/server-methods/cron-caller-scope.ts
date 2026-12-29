@@ -6,6 +6,7 @@ import {
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { readPersonalScopes } from "../../cron/personal-management.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import {
@@ -228,6 +229,7 @@ export type CronCallerScope = {
   kind: "agentTool";
   creatorProfileId?: string;
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   personalOwner?: OpenClawIdTunnelPrincipal["authority"];
   personalRunsAllowed?: true;
   personalEditsOnly?: true;
@@ -309,6 +311,10 @@ export function readCronCallerScope(
     ...(grantProvenance?.personalProfileId
       ? {
           personalProfileId: grantProvenance.personalProfileId,
+          personalScopes:
+            grantProvenance.personalScopes ??
+            readPersonalScopes(grantProvenance.personalProfileId, operator) ??
+            [],
           ...(grantProvenance.personalProfileId === GATEWAY_OWNER_PROFILE_ID &&
           operator?.canonicalIdentity?.profileId === GATEWAY_OWNER_PROFILE_ID &&
           operator.openclawIdPrincipal?.kind === "owner" &&

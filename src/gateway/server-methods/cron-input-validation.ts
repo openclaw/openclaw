@@ -309,11 +309,10 @@ function resolveCronSaver(
   if (!profileId) {
     return undefined;
   }
-  const person = authority?.canonicalIdentity?.profileId ?? admitted?.profileId;
-  if (callerScope?.personalProfileId && callerScope.personalProfileId !== person) {
-    throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
-  }
-  const scopes = admitted?.scopes ?? (callerScope ? undefined : client?.connect?.scopes);
+  const scopes =
+    callerScope?.personalScopes ??
+    admitted?.scopes ??
+    (callerScope ? undefined : client?.connect?.scopes);
   return {
     profileId,
     ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
