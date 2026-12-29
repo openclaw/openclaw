@@ -1841,7 +1841,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       return { events: buildAssistantEvents("The requested work is in progress."), model };
     }
     const subagentTurn = resolveMockSubagentTurn(input);
-    const prompt = extractLastUserText(input);
+    const latestUser = extractLastMatchingUserTurn(input);
+    const prompt = latestUser?.text ?? "";
     const currentPrompt = splitMockConversationContext(prompt).current;
     const allInputText = extractAllRequestTexts(input, body);
     const toolDeclarationBody = resolveCurrentToolDeclarationSurface(body, input);
@@ -1893,15 +1894,16 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     const rootCallId = completion.completedToolCallId;
     const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
+    // Without the original call, only the latest authored turn can supersede
+    // a task. An older prompt retained before a resume belongs to history.
     const replacesUnanchoredCall =
       (!completion.taskOrigin || isResponsesToolCallOutput(completion.taskOrigin)) &&
-      activeTask.userItem !== undefined &&
+      latestUser !== null &&
+      activeTask.userItem === input[latestUser.index] &&
       ((prior.write !== undefined && !compactionTask) ||
-        (rootCallId !== undefined &&
-          prior.promptDigest !== undefined &&
+        (prior.promptDigest !== undefined &&
           prior.promptDigest !== promptDigest &&
-          (codeModeControlJson?.status === "waiting" ||
-            prior.yields.some((plan) => plan.plannedToolCallId === rootCallId))));
+          (prior.yields.length > 0 || codeModeControlJson?.status === "waiting")));
     const attachedWrite = compactionTask && (matchesWrite || isCompactionRetryWrite(completion));
     const newWriteAfterSuccess =
       compactionRequested &&
@@ -2092,6 +2094,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             (currentCompactionWrite
               ? task.compactionRetryActive && isCompactionRetryWrite(completion)
               : !task.compactionRetryActive && !isCompactionRetryWrite(completion)) &&
+            // An echoed read can bootstrap a cold session. Once a task has
+            // started, an evicted call no longer proves ownership of its wait.
+            (completion.completedToolName !== "read" ||
+              !task.started ||
+              rootCallId !== undefined) &&
             (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }

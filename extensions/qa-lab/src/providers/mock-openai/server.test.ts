@@ -1754,6 +1754,19 @@ describe("qa mock openai server", () => {
     );
   });
 
+  it("keeps a pending write when a resume retains only an older read receipt", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const history = userInputs(
+      "Read the file.",
+      toolResult("before", "old"),
+      "Continue after compaction.",
+    );
+    expectNoTool(await respondOpenAi(server, history));
+    const receipt = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+    expect(await openAiReply(server, [receipt])).toBe("Protocol note: replay unsafe after write.");
+  });
+
   it("rejects an ambiguous wait before restoring a pending write", async () => {
     const server = await startMockServer();
     const tools = CODE_MODE_TOOLS;
@@ -2006,17 +2019,42 @@ describe("qa mock openai server", () => {
     );
   });
   const waitingYield = { status: "waiting", runId: "yield" };
-  it("does not poll a self-yield after a replacement without the original call", async () => {
+  it.each(["pending", "unknown"])(
+    "does not poll a self-yield after a replacement with a %s receipt",
+    async (kind) => {
+      const server = await startMockServer();
+      const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-yield" } };
+      const prompt = "Subagent self yield QA worker.";
+      const exec = findToolCall(await respondOpenAi(server, prompt, options), "exec");
+      const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
+      const receipt = kind === "pending" ? pending : toolResult("unknown", "old");
+      const reply = await respondOpenAi(server, userInputs(ferryPrompt, receipt), options);
+      expectNoTool(reply);
+      expect(outputText(reply)).toBe("FERRY-OK");
+      expectNoTool(await respondOpenAi(server, [pending], options));
+    },
+  );
+  it("requires ownership of an echoed read after a new task starts", async () => {
     const server = await startMockServer();
-    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-yield" } };
-    const prompt = "Subagent self yield QA worker.";
-    const exec = findToolCall(await respondOpenAi(server, prompt, options), "exec");
-    const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
-    const reply = await respondOpenAi(server, userInputs(ferryPrompt, pending), options);
-    expectNoTool(reply);
-    expect(outputText(reply)).toBe("FERRY-OK");
-    expectNoTool(await respondOpenAi(server, [pending], options));
+    const options = (session_id: string) => ({
+      tools: CODE_MODE_TOOLS,
+      client_metadata: { session_id },
+    });
+    const exec = findToolCall(
+      await respondOpenAi(server, emptyRecoveryPrompt, options("source")),
+      "exec",
+    );
+    const pending = toolResult(
+      callIdOf(exec, "exec"),
+      JSON.stringify({ status: "waiting", runId: "read" }),
+    );
+    const replay = userInputs(emptyRecoveryPrompt, exec, pending);
+    findToolCall(await respondOpenAi(server, replay, options("cold")), "wait");
+    const next = options("active");
+    expect(await openAiReply(server, ferryPrompt, next)).toBe("FERRY-OK");
+    expectNoTool(await respondOpenAi(server, replay, next));
   });
+
   it.each(["echo", "omitted", "conflict"])(
     "retires ordinary read waits on a replacement (%s)",
     async (order) => {
