@@ -1060,11 +1060,11 @@ describe("qa mock openai server", () => {
         value: { status, message: "Successfully wrote the file" },
       })),
     ]) {
-      const reply = await send(
+      const response = await send(
         toolResult(id, typeof output === "string" ? output : JSON.stringify(output)),
       );
-      expect(outputText(reply)).not.toContain("Done: local evidence captured");
-      expect(callArgs(findToolCall(reply, "exec")).code).toContain("PERSONAL_TASK_LEDGER.md");
+      expect(JSON.stringify(outputItems(response))).not.toContain("Done: local evidence captured");
+      expect(callArgs(findToolCall(response, "exec")).code).toContain("PERSONAL_TASK_LEDGER.md");
     }
     expect(outputText(await send(toolResult(id, JSON.stringify(success))))).toContain(
       "Done: local evidence captured",
@@ -1984,9 +1984,9 @@ describe("qa mock openai server", () => {
         { ...pending, call_id: failedId },
         toolResult(failedId, success),
       ]) {
-        const reply = await respondOpenAi(server, [receipt], options);
-        expectNoTool(reply);
-        expect(outputText(reply)).toBe("");
+        const response = await respondOpenAi(server, [receipt], options);
+        expectNoTool(response);
+        expect(outputText(response)).toBe("");
       }
       const fresh = callIdOf(await start(), "exec");
       expect(fresh).not.toBe(id);
