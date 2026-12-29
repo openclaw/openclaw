@@ -372,10 +372,12 @@ it.each(
       [
         { lookup: "none", outcome: "unfinished" },
         ...(["sync", "async"] as const).flatMap((lookup) =>
-          (["unfinished", "lead-only", "terminal", "silent"] as const).map((outcome) => ({
-            lookup,
-            outcome,
-          })),
+          (["unfinished", "followup", "lead-only", "terminal", "silent"] as const).map(
+            (outcome) => ({
+              lookup,
+              outcome,
+            }),
+          ),
         ),
       ] as const
     ).map(({ lookup, outcome }) => ({ blockReplyBreak, lookup, outcome })),
@@ -425,6 +427,12 @@ it.each(
             return responsesStream("resp_denied", [syncLookup(19)]);
           }
           if (requests.length === 3) {
+            if (outcome === "followup") {
+              return responsesStream("resp_lookup", [
+                { ...lookupCall, async: lookup === "async" },
+                finalAnswer("msg_progress", "Still checking."),
+              ]);
+            }
             if (outcome !== "unfinished") {
               return responsesStream("resp_lookup", [
                 finalAnswer("msg_lead", "Checking now."),
