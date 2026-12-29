@@ -44,3 +44,12 @@ it("creates current state without historical DDL and preserves its first write o
   expect(hashSqliteSchema(requireNativeSqliteDatabase(reopened.db))).toBe(schema);
   expect(readConfigMachineState("fresh.retained", options)).toEqual({ value: "first write" });
 });
+
+it("keeps shared state scratch data in memory after opening and reopening", async () => {
+  const options = { env: { OPENCLAW_STATE_DIR: directories.make("state-scratch-") } };
+  const readScratchStorage = () =>
+    openOpenClawStateDatabase(options).db.prepare("PRAGMA temp_store").get();
+  expect(readScratchStorage()).toEqual({ temp_store: 2 });
+  await closeStateDatabaseForTest();
+  expect(readScratchStorage()).toEqual({ temp_store: 2 });
+});
