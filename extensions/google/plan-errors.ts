@@ -92,18 +92,23 @@ function readPlanError({ errorMessage, status, code }: ProviderFailoverErrorCont
   return undefined;
 }
 
+function structuredPlanRetry(retryDelaysMs: readonly number[]) {
+  return Object.defineProperty(
+    { reason: "server_error" as const, retryDelaysMs },
+    Symbol.for("openclaw.failover.structuredRetrySchedule"),
+    { value: true },
+  );
+}
+
 export function classifyGooglePlanError(ctx: ProviderFailoverErrorContext) {
   switch (readPlanError(ctx)?.kind) {
     case "scope-missing":
     case "client-disabled":
       return "auth_permanent" as const;
     case "unavailable":
-      return { reason: "server_error", retryDelaysMs: [2_000, 4_000] } as const;
+      return structuredPlanRetry([2_000, 4_000]);
     case "permission-propagating":
-      return {
-        reason: "server_error",
-        retryDelaysMs: [2_000, 4_000, 8_000, 15_000, 30_000],
-      } as const;
+      return structuredPlanRetry([2_000, 4_000, 8_000, 15_000, 30_000]);
     case "allowance":
       return "rate_limit" as const;
     case "not-entitled":

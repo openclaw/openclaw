@@ -6,6 +6,7 @@ import { APIError } from "openai/core/error";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import { loadBundledProviderPlugin } from "../../../../test/helpers/media-generation/bundled-provider-builders.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
@@ -18,6 +19,10 @@ import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js
 import { isNetworkOffline } from "../../../infra/net/network-offline.js";
 import type { Model } from "../../../llm/types.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import {
+  createCapturedPluginRegistration,
+  requireRegisteredProvider,
+} from "../../../test-utils/plugin-registration.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
@@ -116,6 +121,36 @@ async function countRequests(scenario: TransportDropScenario) {
   }
   return { fixture, requests };
 }
+
+it.each([
+  [403, "google_plan_permission_propagating", [2_000, 4_000, 8_000, 15_000, 30_000]],
+  [503, "google_plan_unavailable", [2_000, 4_000]],
+])(
+  "uses the existing Google plan schedule for HTTP %d with quoted input",
+  async (status, errorCode, delays) => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("google")).register(api);
+    const providerOwner = requireRegisteredProvider(providers, "google");
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "google",
+      api: "google-interactions",
+      stopReason: "error",
+      errorMessage: `${status} Invalid value for mode: "Retry after 75s"`,
+      errorCode,
+      content: [],
+    });
+    const { requests } = await countRequests({
+      assistant,
+      providerOwner,
+      noTools: true,
+      replaySafe: true,
+      providerRetryMaxRetries: delays.length,
+      providerRetryMaxDelayMs: 60_000,
+    });
+    expect(requests).toBe(delays.length + 1);
+    expect(vi.mocked(sleepWithAbort).mock.calls.map(([delay]) => delay)).toEqual(delays);
+  },
+);
 
 const refusedConnection = {
   providerRetryMaxDelayMs: SettingsManager.inMemory().getProviderRetrySettings().maxRetryDelayMs,

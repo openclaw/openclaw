@@ -37,6 +37,7 @@ import type {
   ToolCall,
 } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
+import { withoutRejectedInput } from "../utils/provider-failure.js";
 import {
   buildGoogleInteractionsParams,
   normalizeGoogleInteractionsToolChoice,
@@ -245,14 +246,16 @@ export function readGooglePlanErrorCode(
   if (status === 503 || status === 504) {
     return "google_plan_unavailable";
   }
-  if (
-    status === 403 &&
-    /\bpropagation of the new permission may take a few minutes\b/i.test(errorText) &&
-    !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
-      errorText,
-    )
-  ) {
-    return "google_plan_permission_propagating";
+  if (status === 403) {
+    const diagnostic = withoutRejectedInput(errorText);
+    if (
+      /\bpropagation of the new permission may take a few minutes\b/i.test(diagnostic) &&
+      !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
+        diagnostic,
+      )
+    ) {
+      return "google_plan_permission_propagating";
+    }
   }
   if (status !== 400 && status !== 429) {
     return undefined;

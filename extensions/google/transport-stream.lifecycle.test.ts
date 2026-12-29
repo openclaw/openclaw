@@ -474,6 +474,17 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 2000,
       })),
+      ...["body", "errorBody"].map((carrier) => ({
+        body: {
+          [carrier]: JSON.stringify([
+            ...attempt("75s").details.error.details,
+            { "@type": "type.googleapis.com/google.rpc.Help", links: [] },
+          ]),
+        },
+        status: 503,
+        header: "2",
+        expected: 75000,
+      })),
       {
         body: {
           error: {

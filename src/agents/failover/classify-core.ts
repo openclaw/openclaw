@@ -449,6 +449,8 @@ function classifySelectedProxyFailure(
   );
 }
 
+const STRUCTURED_RETRY_SCHEDULE = Symbol.for("openclaw.failover.structuredRetrySchedule");
+
 const STRUCTURED_PROVIDER_FAILURE_REASONS = new Map<string, FailoverReason>([
   ["unavailable", "overloaded"],
   ["internal", "server_error"],
@@ -547,6 +549,14 @@ export function classifyFailoverSignalCore(
   ): ProviderFailoverReason | null => {
     const result = classifyProviderError?.(candidate) ?? null;
     if (!result || !filtered) {
+      return result;
+    }
+    // A provider can mark a schedule backed by its own structured descriptor.
+    if (
+      typeof result === "object" &&
+      (candidate.code || candidate.errorType) &&
+      Object.getOwnPropertyDescriptor(result, STRUCTURED_RETRY_SCHEDULE)?.value === true
+    ) {
       return result;
     }
     const reason = typeof result === "string" ? result : result.reason;

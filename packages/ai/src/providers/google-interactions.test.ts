@@ -530,6 +530,20 @@ describe("google-interactions provider", () => {
       perUserQuota: true,
       code: "403",
     })),
+    {
+      status: 403,
+      message:
+        'Invalid value for mode: "Propagation of the new permission may take a few minutes."',
+      perUserQuota: true,
+      code: "403",
+    },
+    {
+      status: 403,
+      message:
+        'Invalid value for mode: "Retry after 75s". Propagation of the new permission may take a few minutes.',
+      perUserQuota: true,
+      code: "google_plan_permission_propagating",
+    },
     { status: 403, message: "Permission denied", perUserQuota: true, code: "403" },
     { status: 403, message: "Permission may take a few minutes", perUserQuota: true, code: "403" },
     { status: 401, message: "UNAUTHENTICATED", perUserQuota: true, code: "401" },
@@ -547,7 +561,7 @@ describe("google-interactions provider", () => {
       const fetchMock = mockError(status, () => ({ error: { message } }));
       const result = await interactionResult("synthetic-token", { perUserQuota });
       expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain(message);
+      expect(result.errorMessage).toContain(JSON.stringify({ error: { message } }));
       expect(result.errorCode).toBe(code);
       expect(fetchMock).toHaveBeenCalledOnce();
     },

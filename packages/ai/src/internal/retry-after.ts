@@ -576,7 +576,11 @@ function normalizeHttpRetryRecord(
   for (const key of HTTP_DIAGNOSTIC_FIELDS) {
     const field = timingDetails(record[key]);
     if (Array.isArray(field)) {
-      delete normalized[key];
+      if (key === "body" || key === "errorBody") {
+        normalized[key] = normalizeHttpDetails(field, remaining - 1);
+      } else {
+        delete normalized[key];
+      }
     } else if (asOptionalRecord(field)) {
       normalized[key] = normalizeHttpRetryRecord(field, remaining - 1);
     }
