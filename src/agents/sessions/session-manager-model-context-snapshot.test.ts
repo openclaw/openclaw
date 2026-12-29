@@ -422,6 +422,7 @@ it.each([
   ["kept messages past the limit", 1],
   ["a waiting background result", 0],
   ["a placed background result", 0],
+  ["placed background results past the limit", 1],
   ["more messages than the limit since the summary", 1],
   ["a hidden message without a summary", 0],
 ] as const)("loads a chat once with %s", (kind, expectedReads) =>
@@ -442,6 +443,7 @@ it.each([
     let keptId = await source.appendMessageAsync(assistantText("last old answer"));
     assert(keptId);
     let resultId: string | undefined;
+    const resultIds: (string | undefined)[] = [];
     if (kind === "a hidden first kept entry") {
       keptId = await source.appendMessageAsync(hidden("hidden kept entry"));
       await source.appendMessageAsync(assistantText("kept after the hidden entry"));
@@ -452,6 +454,11 @@ it.each([
     } else if (kind.endsWith("background result")) {
       resultId = await source.appendMessageAsync(hidden("background result", true));
       keptId = await source.appendMessageAsync(assistantText("answer after the result"));
+    } else if (kind === "placed background results past the limit") {
+      for (let index = 0; index < 5; index++) {
+        resultIds.push(await source.appendMessageAsync(hidden(`result ${index}`, true)));
+      }
+      keptId = await source.appendMessageAsync(assistantText("answer after the results"));
     } else if (!summarized) {
       await source.appendMessageAsync(hidden("hidden message"));
     }
@@ -460,12 +467,20 @@ it.each([
       await source.appendCompactionAsync("Earlier work summarized", keptId, 100);
     }
     if (kind === "a placed background result") {
+      resultIds.push(resultId);
+    }
+    if (resultIds.length > 0) {
       await source.appendCustomEntryAsync("openclaw.background-result-placement", {
         afterEntryId: source.getLeafId(),
-        resultEntryIds: [resultId],
+        resultEntryIds: resultIds,
       });
     }
-    const since = kind === "more messages than the limit since the summary" ? 25 : 3;
+    const since =
+      kind === "more messages than the limit since the summary"
+        ? 25
+        : kind === "placed background results past the limit"
+          ? 16
+          : 3;
     for (let index = 0; index < since; index++) {
       await source.appendMessageAsync(userMessage(`new ${index}`, index + 50));
     }

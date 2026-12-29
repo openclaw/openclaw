@@ -138,9 +138,10 @@ export function findInheritedBranchEnd(
 function loadedModelWindow(
   branch: readonly SessionEntry[],
   context: SessionTranscriptBoundedActiveContext,
+  maxEvents: number,
 ): boolean {
   const loaded = context.events.length - (findSessionTranscriptHeader(context.events) ? 1 : 0);
-  if (branch.length !== loaded) {
+  if (branch.length !== loaded || loaded > maxEvents) {
     return false;
   }
   const boundary = branch.findLast(
@@ -621,7 +622,7 @@ export class SessionManager extends SessionManagerBranching {
         const branch = manager[sessionManagerReadTranscriptBranch]();
         const reader =
           !resolveSessionTranscriptReadFence(captured) &&
-          loadedModelWindow(branch, context) &&
+          loadedModelWindow(branch, context, limits.maxEvents) &&
           getOwnedSessionTranscriptReader(captured);
         const writeToken =
           reader &&
