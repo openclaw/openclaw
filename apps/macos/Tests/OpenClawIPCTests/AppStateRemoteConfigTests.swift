@@ -697,7 +697,7 @@ struct AppStateRemoteConfigTests {
                         "token": "new-token",
                     ],
                 ],
-            ]))
+            ], preserveExistingKeys: true))
             state.applyConfigFromDisk()
 
             #expect(state.remoteTransport == .ssh)

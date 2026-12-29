@@ -13,7 +13,7 @@ The full conversation stays saved in the session. Compaction only changes what t
 
 ## Automatic summaries
 
-You can keep using the same chat for a long time. OpenClaw prepares a summary in the background at two moments, so you do not wait for it:
+OpenClaw turns idle compaction off when it creates a config file unless you choose otherwise. If the key is missing, idle compaction is on. When enabled, it prepares summaries in the background at two points:
 
 - **The chat gets close to its limit.** After a turn, even one without a visible reply, OpenClaw writes the summary while you continue. Your agent keeps reading the full chat until it reaches the limit, then uses the summary plus the messages sent since.
 - **You are away from a long chat.** When you come back, your agent uses the summary if the model can no longer reuse the conversation cheaply.
@@ -38,7 +38,7 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 - **When the saved history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries, even if the context window still has room. It summarizes the current chat, or the saved history when the chat has a shorter history limit.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
 - **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
-- **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
+- **When you return to a long chat with idle compaction enabled.** See [Automatic summaries](#automatic-summaries).
 
 If instructions and tools alone nearly fill the window, compaction cannot help. Use fewer tools or a model with a larger window.
 

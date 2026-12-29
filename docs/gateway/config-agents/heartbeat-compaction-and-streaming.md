@@ -48,7 +48,7 @@ Doctor may also write two keys during an upgrade. Leave them in place:
     defaults: {
       compaction: {
         enabled: true, // compact before a request that would not fit (default: true)
-        idle: true, // prepare summaries in the background, near the limit and while idle (default: true)
+        idle: false, // OpenClaw writes false in new files; omitting this key means true
         keepRecentTokens: 20000,
         timeoutSeconds: 180,
         postIndexSync: "async", // off | async | await

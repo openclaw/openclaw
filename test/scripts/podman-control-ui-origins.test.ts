@@ -14,7 +14,7 @@ function configJson(controlUi: Record<string, unknown>, extraGateway = {}) {
 
 function runPodman(
   operation: keyof typeof podmanEntrypoints,
-  input: string,
+  input: string | undefined,
   python = true,
   publishHost = "127.0.0.1",
 ) {
@@ -23,8 +23,10 @@ function runPodman(
   const configPath = path.join(config, "openclaw.json");
   const cliCalls = path.join(root, "cli-calls");
   fs.mkdirSync(config, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(configPath, input, { mode: 0o640 });
-  fs.chmodSync(configPath, 0o640);
+  if (input !== undefined) {
+    fs.writeFileSync(configPath, input, { mode: 0o640 });
+    fs.chmodSync(configPath, 0o640);
+  }
   fs.writeFileSync(path.join(config, ".env"), "OPENCLAW_GATEWAY_TOKEN=fixture-token\n", {
     mode: 0o600,
   });
@@ -56,6 +58,16 @@ esac`,
 }
 
 describe.each(["seed", "sync"] as const)("Podman %s Control UI origins", (operation) => {
+  it("turns idle compaction off only when creating the config", () => {
+    const fresh = runPodman(operation, undefined);
+    expect(fresh.mode).toBe(0o600);
+    expect(JSON.parse(fresh.output).agents.defaults.compaction.idle).toBe(false);
+    for (const idle of [true, false]) {
+      const agents = { defaults: { compaction: { idle, keepRecentTokens: 12000 } } };
+      expect(JSON.parse(runPodman(operation, json({ agents })).output).agents).toEqual(agents);
+    }
+  });
+
   it("preserves config bytes and the distinct localhost and duplicate policies", () => {
     const input = configJson({
       allowedOrigins: [

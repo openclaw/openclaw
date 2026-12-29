@@ -30,6 +30,9 @@ struct OpenClawConfigFileTests {
             ]))
             let data = try Data(contentsOf: URL(fileURLWithPath: override))
             let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let agents = try #require(root["agents"] as? [String: Any])
+            let defaults = try #require(agents["defaults"] as? [String: Any])
+            #expect((defaults["compaction"] as? [String: Any])?["idle"] as? Bool == false)
             let entries = try #require((root["plugins"] as? [String: Any])?["entries"] as? [String: Any])
             let claude = try #require((entries["anthropic"] as? [String: Any])?["config"] as? [String: Any])
             let codex = try #require((entries["codex"] as? [String: Any])?["config"] as? [String: Any])
@@ -190,29 +193,26 @@ struct OpenClawConfigFileTests {
         }
     }
 
+    private func seedGatewayAuth(at url: URL, mode: String, token: String) throws {
+        try FileManager().createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let gateway: [String: Any] = ["mode": mode, "auth": ["mode": "token", "token": token]]
+        try JSONSerialization.data(withJSONObject: ["gateway": gateway]).write(to: url)
+    }
+
     @MainActor
     @Test
-    func `save dict preserves gateway auth unless explicitly allowed`() async {
+    func `save dict preserves gateway auth unless explicitly allowed`() async throws {
         let stateDir = FileManager().temporaryDirectory
             .appendingPathComponent("openclaw-state-\(UUID().uuidString)", isDirectory: true)
         let configPath = stateDir.appendingPathComponent("openclaw.json")
 
         defer { try? FileManager().removeItem(at: stateDir) }
 
+        try self.seedGatewayAuth(at: configPath, mode: "remote", token: "existing-token") // pragma: allowlist secret
         await TestIsolation.withEnvValues([
             "OPENCLAW_STATE_DIR": stateDir.path,
             "OPENCLAW_CONFIG_PATH": configPath.path,
         ]) {
-            OpenClawConfigFile.saveDict([
-                "gateway": [
-                    "mode": "remote",
-                    "auth": [
-                        "mode": "token",
-                        "token": "existing-token", // pragma: allowlist secret
-                    ],
-                ],
-            ])
-
             OpenClawConfigFile.saveDict([
                 "gateway": [
                     "mode": "local",
@@ -475,20 +475,11 @@ struct OpenClawConfigFileTests {
 
         defer { try? FileManager().removeItem(at: stateDir) }
 
+        try self.seedGatewayAuth(at: configPath, mode: "local", token: "test-token") // pragma: allowlist secret
         try await TestIsolation.withEnvValues([
             "OPENCLAW_STATE_DIR": stateDir.path,
             "OPENCLAW_CONFIG_PATH": configPath.path,
         ]) {
-            OpenClawConfigFile.saveDict([
-                "gateway": [
-                    "mode": "local",
-                    "auth": [
-                        "mode": "token",
-                        "token": "test-token", // pragma: allowlist secret
-                    ],
-                ],
-            ])
-
             let saved = OpenClawConfigFile.saveDict([
                 "gateway": [
                     "mode": "local",

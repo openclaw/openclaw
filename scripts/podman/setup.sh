@@ -213,10 +213,9 @@ upsert_env_var "$ENV_FILE" "OPENCLAW_PODMAN_IMAGE" "$OPENCLAW_IMAGE"
 
 CONFIG_JSON="$OPENCLAW_CONFIG_DIR/openclaw.json"
 if [[ ! -f "$CONFIG_JSON" ]]; then
-  (
-    umask 077
-    write_file_atomically "$CONFIG_JSON" 600 <<JSON
+  create_config_file "$CONFIG_JSON" <<JSON
 {
+  "agents": { "defaults": { "compaction": { "idle": false } } },
   "gateway": {
     "mode": "local",
         "controlUi": {
@@ -228,7 +227,6 @@ if [[ ! -f "$CONFIG_JSON" ]]; then
   }
 }
 JSON
-  )
   echo "Wrote minimal config to $CONFIG_JSON"
 fi
 seed_local_control_ui_origins "$CONFIG_JSON" "$SEED_GATEWAY_PORT"

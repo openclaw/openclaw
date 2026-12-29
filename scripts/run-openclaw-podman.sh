@@ -295,12 +295,12 @@ fi
 
 CONFIG_JSON="$CONFIG_DIR/openclaw.json"
 if [[ ! -f "$CONFIG_JSON" ]]; then
-  (
-    umask 077
-    write_file_atomically "$CONFIG_JSON" 600 <<'JSON'
-{ "gateway": { "mode": "local" } }
+  create_config_file "$CONFIG_JSON" <<'JSON'
+{
+  "agents": { "defaults": { "compaction": { "idle": false } } },
+  "gateway": { "mode": "local" }
+}
 JSON
-  )
   echo "Created $CONFIG_JSON (minimal gateway.mode=local)." >&2
 fi
 sync_local_control_ui_origins "$CONFIG_JSON" "$HOST_GATEWAY_PORT"

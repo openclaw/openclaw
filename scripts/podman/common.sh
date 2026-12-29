@@ -94,6 +94,16 @@ write_file_atomically() {
   mv -f "$tmp" "$file"
 }
 
+create_config_file() (
+  local file="$1" content
+  umask 077
+  content="$(cat)"
+  ensure_safe_write_file_path "config file" "$file"
+  [[ ! -L "$file" ]] || fail "Unsafe config file: symlinks are not allowed ($file)"
+  set -C
+  printf '%s\n' "$content" >"$file" || fail "Could not create $file without replacing an existing file."
+)
+
 validate_port() {
   local label="$1"
   local value="$2"

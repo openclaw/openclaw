@@ -67,7 +67,11 @@ To turn it off, set `agents.defaults.promptCacheKeepWarm: false`.
 
 ### Idle summary
 
-Idle summaries are on by default. Turn them off in the Control UI under **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**, or in config:
+When OpenClaw creates a config file, it sets `agents.defaults.compaction.idle` to `false` unless you supplied a value. Existing files are unchanged. With no file or an omitted setting in a file you write or mount yourself, the built-in default is still `true`.
+
+After a config-only reset, creating a new file applies the same fresh defaults. Turning idle compaction off can discard a prepared summary, not the chat messages. Normal compaction and interactive keep-warm still work.
+
+To change this preference, use **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction** or set it in config:
 
 ```json5
 {
