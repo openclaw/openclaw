@@ -24,8 +24,11 @@ extension OpenClawChatViewModel {
     }
 
     private var canSubmitComposerInput: Bool {
-        if self.isDraftSubmissionAllowed { return true }
-        return self.openNewChatDraft != nil && !self.usesSuggestionComposer &&
+        self.isDraftSubmissionAllowed || self.isLocalNewChatCommand
+    }
+
+    private var isLocalNewChatCommand: Bool {
+        self.openNewChatDraft != nil && !self.usesSuggestionComposer &&
             self.composerAttachments.isEmpty && self.composerPreparingAttachments.isEmpty &&
             self.input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/new"
     }
@@ -39,7 +42,7 @@ extension OpenClawChatViewModel {
             self.composerPreparationAllowsSend &&
             !self.isSwitchingSessionBranch &&
             (!self.hasBlockingRunActivity || self.canSendDuringRun) &&
-            self.composerModelAvailabilityMessage == nil &&
+            (self.isLocalNewChatCommand || self.composerModelAvailabilityMessage == nil) &&
             (self.hasDraftToSend || !self.composerPreparingAttachments.isEmpty)
     }
 

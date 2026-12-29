@@ -9767,7 +9767,7 @@ struct ChatViewModelTests {
             ("auth-failed", "Authentication failed. Review the provider credential or sign-in, then retry."),
         ] {
             let selected = opusChoice(available: false, unavailableReason: reason)
-            let (_, vm) = try await bootstrapped(makeViewModel(
+            let (transport, vm) = try await bootstrapped(makeViewModel(
                 sessionsResponses: [sessionsResponse(selecting: selected)],
                 modelResponses: [[selected]],
                 modelAvailabilityIsSessionScoped: true))
@@ -9775,6 +9775,26 @@ struct ChatViewModelTests {
 
             #expect(vm.composerModelAvailabilityMessage == message)
             #expect(!vm.canSend)
+            vm.input = "/new"
+            #expect(!vm.canSend)
+
+            vm.openNewChatDraft = { [weak vm] focus in
+                vm?.startNewChatDraft(agentID: "charlie", fallbackAgentID: "charlie", focusComposer: focus) == true
+            }
+            vm.input = "/new with text"
+            #expect(!vm.canSend)
+            vm.input = "/new"
+            vm.attachments = [OpenClawPendingAttachment(
+                url: nil, data: Data("fixture".utf8), fileName: "fixture.txt", mimeType: "text/plain", preview: nil)]
+            #expect(!vm.canSend)
+            vm.attachments = []
+            try #require(vm.canSend)
+            await vm.send()?.value
+            #expect(vm.isNewChatDraft)
+            #expect(vm.sessionKey.hasPrefix("agent:charlie:"))
+            #expect(vm.input.isEmpty)
+            #expect(await transport.calls.createdSessionKeys.isEmpty)
+            #expect(await transport.calls.sentRunIds.isEmpty)
         }
     }
 
