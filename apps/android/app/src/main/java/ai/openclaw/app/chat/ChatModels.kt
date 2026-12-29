@@ -653,6 +653,7 @@ data class ChatInFlightRun(
   val runId: String,
   val text: String,
   internal val commands: List<ChatPendingToolCall> = emptyList(),
+  internal val endedCommands: List<ChatPendingToolCall> = emptyList(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */

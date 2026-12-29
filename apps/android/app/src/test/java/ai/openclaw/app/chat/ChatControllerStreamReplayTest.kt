@@ -1458,6 +1458,107 @@ class ChatControllerStreamReplayTest {
       assertTrue(controller.localPendingToolCalls.first().isEmpty())
     }
 
+  private fun runningDraftHistory(ending: String = ""): String =
+    """{
+      "sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1","hasActiveRun":true},
+      "inFlightRun":{"runId":"remote","text":"","events":[
+        {"sessionKey":"main","runId":"remote","stream":"tool","ts":1,"data":{"phase":"start","toolCallId":"call","name":"exec","args":{"command":"check draft"}}},
+        {"sessionKey":"main","runId":"remote","stream":"tool","ts":2,"data":{"phase":"update","toolCallId":"call","name":"exec","partialResult":{"text":"Draft checked"}}}
+        $ending
+      ]}
+    }"""
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun preparedCommandCanRecoverItsOnlyPreviewWithOrWithoutLiveArguments() =
+    runTest {
+      for (started in listOf(false, true)) {
+        val gateway = ScriptedGateway(json)
+        val history = CompletableDeferred<String>()
+        gateway.respond("chat.history") { history.await() }
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        if (started) controller.attachedFrame("tool", """{"phase":"start","name":"exec","toolCallId":"call","args":{"command":"check draft --verbose"}}""")
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","name":"exec","title":"Exec","phase":"update","status":"running","commandBearing":true}""")
+        assertTrue(controller.attachedRows().isEmpty())
+        history.complete(runningDraftHistory())
+        runCurrent()
+        val row = controller.attachedRows().single()
+        assertEquals("Draft checked", row.result)
+        assertEquals(if (started) "check draft --verbose" else "check draft", completedCommandText(row))
+        assertFalse(
+          controller.pendingToolCalls.value
+            .single()
+            .isComplete,
+        )
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun refreshedSnapshotCanSettleAnAlreadyVisibleCommandBeforeTheRunEnds() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith("chat.history", runningDraftHistory())
+      val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+      controller.load("main")
+      runCurrent()
+      val running = controller.pendingToolCalls.value.single()
+      assertEquals("Draft checked", controller.attachedRows().single().result)
+      gateway.respondWith(
+        "chat.history",
+        runningDraftHistory(
+          """,
+            {"sessionKey":"main","runId":"remote","stream":"tool","ts":3,"data":{"phase":"result","toolCallId":"call","name":"exec","isError":true,"result":{"content":[{"type":"text","text":"Report missing"}]}}},
+            {"sessionKey":"main","runId":"remote","stream":"item","ts":4,"data":{"kind":"tool","itemId":"tool:call","toolCallId":"call","name":"exec","title":"Exec","phase":"end","status":"failed","commandBearing":true}}
+          """,
+        ),
+      )
+      controller.refresh()
+      runCurrent()
+      val row = controller.attachedRows().single()
+      assertEquals("Report missing", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+      assertEquals("check draft", completedCommandText(row))
+      assertEquals(1, controller.pendingRunCount.value)
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      assertEquals(
+        running.presentationId,
+        controller.toolActivities.value
+          .single()
+          .presentationId,
+      )
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun abortDuringFirstHistoryReadCannotRestoreACommandWithoutAResult() =
+    runTest {
+      for (phase in listOf(null, "start", "update")) {
+        val gateway = ScriptedGateway(json)
+        val history = CompletableDeferred<String>()
+        val refresh = CompletableDeferred<String>()
+        var reads = 0
+        gateway.respond("chat.history") { if (++reads == 1) history.await() else refresh.await() }
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        assertEquals(1, reads)
+        if (phase != null) controller.attachedFrame("tool", """{"phase":"$phase","name":"exec","toolCallId":"call","partialResult":{"text":"Checking"}}""")
+        controller.handleGatewayEvent("chat", chatTerminalPayload("main", "remote", 3, state = "aborted"))
+        history.complete(runningDraftHistory())
+        runCurrent()
+        assertEquals(0, controller.pendingRunCount.value)
+        assertNull(controller.selectedActiveRunPresentation.value.runId)
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+        assertTrue(controller.attachedRows().isEmpty())
+        refresh.complete(historyResponse("session-1", emptyList()))
+        runCurrent()
+        assertTrue(controller.attachedRows().isEmpty())
+      }
+    }
+
   @Test
   fun overlappingHistoryRestoresOnlyTheMissingCommand() = assertOverlappingCommand(finished = false)
 
