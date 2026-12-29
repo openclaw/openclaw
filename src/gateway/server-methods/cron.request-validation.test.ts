@@ -1,5 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import {
+  createCronCreatorAuthorityRunScope,
+  mintCronCreatorAuthorityGrant,
+} from "../cron-creator-authority-grant.js";
+import {
+  runWithCronCreatorAuthorityCapability,
+} from "../../agents/cron-creator-authority-context.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
@@ -111,8 +118,18 @@ it.each(["cron.add", "cron.update"] as const)(
           method === "cron.add"
             ? { ...definition, payload: { kind: "systemEvent", text: "Report" } }
             : { id: job.id, patch: { payload: { kind: "systemEvent", text: "Report" } } };
+        const identity = client.internal!.agentRuntimeIdentity!;
+        const scope = createCronCreatorAuthorityRunScope(
+          identity.operationalRunInstance.runId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { personalProfileId: "participant", personalEditsOnly: true },
+        );
         const respond = vi.fn<RespondFn>();
-        await expectDefined(
+        const call = async () => await expectDefined(
           cronHandlers[method],
           "cron handler",
         )({
@@ -123,6 +140,20 @@ it.each(["cron.add", "cron.update"] as const)(
           client,
           isWebchatConnect: () => false,
         });
+        if (method === "cron.update") {
+          await runWithCronCreatorAuthorityCapability(scope, async () => {
+            identity.cronCreatorAuthorityGrant = mintCronCreatorAuthorityGrant(
+              scope,
+              undefined,
+              undefined,
+              undefined,
+              "requester",
+            );
+            await call();
+          });
+        } else {
+          await call();
+        }
         expect(respond.mock.calls[0]?.[0]).toBe(false);
         expect(respond.mock.calls[0]?.[2]?.message).toMatch(/Guests can schedule a message/);
         expect(await cron.readJob(job.id)).toEqual(before);
