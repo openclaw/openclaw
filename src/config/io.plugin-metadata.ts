@@ -1,3 +1,4 @@
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { getCompatibleProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -32,6 +33,7 @@ import {
 } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import { preparePluginRegistrySnapshotReader } from "../plugins/plugin-registry-snapshot.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withSynchronousArtifactPreservingStateSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -42,7 +44,10 @@ function mergeRegistries(registries: readonly PluginManifestRegistry[]): PluginM
     string,
     { plugin: PluginManifestRegistry["plugins"][number]; sources: Set<string> }
   >();
-  const diagnostics = registries.flatMap((registry) => registry.diagnostics);
+  const diagnostics = dedupeByKey(
+    registries.flatMap((registry) => registry.diagnostics),
+    stableStringify,
+  );
   for (const registry of registries) {
     for (const plugin of registry.plugins) {
       const id = normalizePluginPolicyId(plugin.id);
@@ -295,7 +300,10 @@ function resolveConfigWidePluginMetadataSnapshotImpl(
             ),
           ).values(),
         ],
-        diagnostics: snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
+        diagnostics: dedupeByKey(
+          snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
+          stableStringify,
+        ),
       }
     : undefined;
   const sumMetric = (key: keyof PluginMetadataSnapshot["metrics"]) =>

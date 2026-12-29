@@ -75,8 +75,17 @@ it.each(["sync", "async"] as const)(
     const source = createPluginMetadataSnapshotFixture({
       plugins: [{ id: "shared", providers: ["shared"], configSchema }],
     });
+    const sharedWarning = {
+      level: "warn" as const,
+      message: "Configured plugin load path is unavailable: /missing",
+      source: "/missing",
+    };
     loadRegistry.mockImplementation(({ workspaceDir }: { workspaceDir: string }) => ({
-      snapshot: { ...source.index, workspaceDir },
+      snapshot: {
+        ...source.index,
+        workspaceDir,
+        diagnostics: [{ ...sharedWarning }, { ...sharedWarning, source: workspaceDir }],
+      },
       source: "derived",
       diagnostics: [],
       manifestRegistry: source.manifestRegistry,
@@ -106,6 +115,12 @@ it.each(["sync", "async"] as const)(
         expect(snapshot.plugins.map((plugin) => plugin.id)).toEqual(["shared"]);
         expect(snapshot.owners.providers.get("shared")).toEqual(["shared"]);
         expect(snapshot.registryIndex.workspaceDir).toBe("/fleet/first");
+        expect(snapshot.manifestRegistry.diagnostics).toEqual([
+          sharedWarning,
+          { ...sharedWarning, source: "/fleet/first" },
+          { ...sharedWarning, source: "/fleet/second" },
+          { ...sharedWarning, source: "/fleet/third" },
+        ]);
         expect(snapshot.manifestRegistry.plugins[0]?.configSchema).toBe(configSchema);
         expect(Object.isFrozen(source.index)).toBe(false);
         expect(selectWorkspaces).toHaveBeenCalledTimes(1);
