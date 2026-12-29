@@ -211,6 +211,7 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
+  manualSteer?: true;
   steerIfRunId?: string;
   steerRevision?: string;
   offlineTarget?: "captured" | "guarded";

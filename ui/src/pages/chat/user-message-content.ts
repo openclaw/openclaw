@@ -45,6 +45,7 @@ type LocalUserMessageInput = {
   steerTargetRunId?: string;
   displayTargetRunId?: string | null;
   waitingForInjection?: true;
+  manualSteer?: true;
   sender?: SenderIdentity;
   text: string;
 };
@@ -145,6 +146,7 @@ export function buildLocalUserMessage(
       ...(pending
         ? {
             kind: "pending-send",
+            ...(input.manualSteer ? { manualSteer: true } : {}),
             ...(pending.id ? { id: pending.id } : {}),
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),

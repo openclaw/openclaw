@@ -327,7 +327,12 @@ export function readPendingSendStatus(
   }
   return {
     id,
-    state,
+    state:
+      presentation === "footer" &&
+      metadata.manualSteer === true &&
+      (state === "sending" || state === "submitting")
+        ? "waiting-idle"
+        : state,
     ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
@@ -369,15 +374,12 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     runId: item.sendRunId ?? item.pendingRunId,
     displayTargetRunId: item.displayTargetRunId,
     waitingForInjection: item.waitingForInjection,
+    manualSteer: item.manualSteer,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {
       id: item.id,
-      state:
-        item.queueMode === "steer" &&
-        (item.sendState === "submitting" || item.sendState === "sending")
-          ? "waiting-idle"
-          : item.sendState,
+      state: item.sendState,
       error: item.sendError,
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&

@@ -295,6 +295,9 @@ export function normalizeStoredQueueItem(
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
+    if (queueMode === "steer" && entry.manualSteer === true) {
+      item.manualSteer = true;
+    }
   }
   if (attachments.length) {
     item.attachments = attachments;
