@@ -318,6 +318,23 @@ it("unions categorical values while intersecting categories and other constraint
   for (const [query, keys] of cases) {
     expect(queryOverview(sessions, query).sessions.map((session) => session.key)).toEqual(keys);
   }
+  const localSessions = [
+    makeSession(
+      "local-model",
+      { totalTokens: 100 },
+      { modelProvider: "local", model: "Local Model" },
+    ),
+    makeSession("local-mini", { totalTokens: 80 }, { modelProvider: "local", model: "Local Mini" }),
+    makeSession(
+      "openai-local",
+      { totalTokens: 50 },
+      { modelProvider: "openai", model: "Local Model" },
+    ),
+  ];
+  expect(queryOverview(localSessions, 'model:Local" provider:local')).toEqual({
+    sessions: [localSessions[0], localSessions[1]],
+    warnings: [],
+  });
 });
 
 it("supports numeric filters like minTokens/maxTokens", () => {

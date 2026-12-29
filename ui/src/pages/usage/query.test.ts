@@ -130,6 +130,15 @@ it("keeps earlier filters intact while completing a partially quoted multiword v
   expect(removeQueryToken('provider:local model:"Local M', 'model:"Local M')).toBe(
     "provider:local ",
   );
+  expect(removeQueryToken('provider:local model:"Local Mi', "provider:local")).toBe(
+    'model:"Local Mi',
+  );
+  expect(setQueryTokensForKey('provider:local model:"Local Mi', "provider", [])).toBe(
+    'model:"Local Mi',
+  );
+  expect(setQueryTokensForKey('provider:local model:"Local Mi', "model", ["Local Mi"])).toBe(
+    'provider:local model:"Local Mi',
+  );
   expect(
     setQueryTokensForKey('provider:local model:"Local M', "provider", ["local", "openai"]),
   ).toBe('provider:local model:"Local M" provider:openai ');
