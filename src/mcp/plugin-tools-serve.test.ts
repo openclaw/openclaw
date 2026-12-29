@@ -295,8 +295,11 @@ describe("plugin tools MCP server", () => {
     const kindSym = Symbol.for("TypeBox.Kind");
     const modifierSym = Symbol.for("TypeBox.Modifier");
     const optionalSym = Symbol.for("TypeBox.Optional");
+    const transformSym = Symbol.for("TypeBox.Transform");
+    const codec = { Decode: vi.fn(), Encode: vi.fn() };
     const term = Object.freeze({
       [kindSym]: "String",
+      [Symbol.for("TypeBox.Readonly")]: "Readonly",
       type: "string",
       maxLength: 80,
       description: "Search pattern",
@@ -309,8 +312,19 @@ describe("plugin tools MCP server", () => {
         limit: {
           [kindSym]: "Number",
           [optionalSym]: "Optional",
+          [transformSym]: codec,
           type: "number",
           minimum: 1,
+        },
+        mode: {
+          [kindSym]: "Union",
+          [optionalSym]: "Optional",
+          [Symbol.for("TypeBox.Hint")]: "Enum",
+          anyOf: ["full", "regex"].map((value) => ({
+            [kindSym]: "Literal",
+            const: value,
+            type: "string",
+          })),
         },
         filters: {
           [kindSym]: "Array",
@@ -358,6 +372,12 @@ describe("plugin tools MCP server", () => {
             properties: {
               query: expectedTerm,
               limit: { type: "number", minimum: 1 },
+              mode: {
+                anyOf: [
+                  { const: "full", type: "string" },
+                  { const: "regex", type: "string" },
+                ],
+              },
               filters: {
                 type: "array",
                 items: {
@@ -386,12 +406,16 @@ describe("plugin tools MCP server", () => {
       expect(callResult.isError).toBeUndefined();
       expect(callResult.content).toEqual([{ type: "text", text: "matched: needle" }]);
       expect(lcmExecute).toHaveBeenCalledOnce();
+      expect(lcmExecute.mock.calls[0]?.[1]).toEqual({ query: "needle", limit: 5 });
       const plain = await client.callTool({ name: "plain_lookup", arguments: { key: "needle" } });
       expect(plain.content).toEqual(textResult("plain-ok").content);
       expect(plainExecute).toHaveBeenCalledOnce();
     });
     expect(Object.getOwnPropertySymbols(typeboxLikeSchema)).toEqual([kindSym]);
     expect(typeboxLikeSchema.properties.limit[optionalSym]).toBe("Optional");
+    expect(typeboxLikeSchema.properties.limit[transformSym]).toBe(codec);
+    expect(codec.Decode).not.toHaveBeenCalled();
+    expect(codec.Encode).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -399,6 +423,7 @@ describe("plugin tools MCP server", () => {
     { reason: "a function", extra: { value: () => "ignored" } },
     { reason: "a symbol value", extra: { value: Symbol("value") } },
     { reason: "unknown metadata", extra: { [Symbol.for("Other.Kind")]: "String" } },
+    { reason: "an unknown TypeBox key", extra: { [Symbol.for("TypeBox.Future")]: true } },
     { reason: "an unregistered lookalike", extra: { [Symbol("TypeBox.Kind")]: "String" } },
   ])("rejects a TypeBox property with $reason", async ({ extra }) => {
     const query = { [Symbol.for("TypeBox.Kind")]: "String", type: "string", ...extra };

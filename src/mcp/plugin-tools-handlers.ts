@@ -55,6 +55,9 @@ function toMcpContentBlock(block: unknown): ContentBlock {
 const typeBoxMetadata = [
   Symbol.for("TypeBox.Kind"),
   Symbol.for("TypeBox.Optional"),
+  Symbol.for("TypeBox.Readonly"),
+  Symbol.for("TypeBox.Hint"),
+  Symbol.for("TypeBox.Transform"),
   Symbol.for("TypeBox.Modifier"),
 ];
 
