@@ -77,6 +77,7 @@ export default {
       tools: "What this Scribe can read",
       tooLong:
         "Can’t schedule {source} with this many connections or long names. Nothing was started.",
+      checkSource: "Access to {source} changed. Check the connection and reopen Scribes.",
       checkStore:
         "Couldn’t confirm where to save. Close setup and reopen Scribes to check the knowledge store.",
       failed: "Couldn’t confirm setup. Check Automations before trying again.",

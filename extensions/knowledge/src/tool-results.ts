@@ -559,13 +559,7 @@ export function trackPluginCorrection(run: PluginCorrections, input: unknown) {
   const reference = typeof args.correctionRef === "string" ? args.correctionRef : args.id;
   const refValue = typeof reference === "string" ? reference : "";
   const full = run.refs.get(refValue);
-  if (
-    !full &&
-    typeof args.correctionRef === "string" &&
-    args.id === undefined &&
-    !refValue.includes(":") &&
-    isRecord(args.replacement)
-  ) {
+  if (!full && args.id === undefined && !refValue.includes(":") && isRecord(args.replacement)) {
     run.pending.add(replacementKey(args.replacement));
     return;
   }

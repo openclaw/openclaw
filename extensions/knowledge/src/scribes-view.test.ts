@@ -2121,15 +2121,23 @@ it("honors Cancel while checking a connected Scribe before setup", async () => {
   expect(calls.some(([method]) => method === "cron.add")).toBe(false);
 });
 
-it("stops connected setup if the store changes while confirmation is open", async () => {
-  const { start, ui, create, calls, page } = await openBoardSetup({});
-  ui.s.expectedVault = "replacement";
-  start.click();
-  await flush();
-  expect(create).not.toHaveBeenCalled();
-  expect(calls.some(([method]) => method === "cron.add")).toBe(false);
-  expect(page.textContent).toContain("reopen Scribes");
-});
+it.each(["store", "sign-in"])(
+  "stops connected setup if the %s changes while confirmation is open",
+  async (change) => {
+    const sourceTools = [boardReader()];
+    const { start, ui, create, calls, page } = await openBoardSetup({ sourceTools });
+    if (change === "store") {
+      ui.s.expectedVault = "replacement";
+    } else {
+      sourceTools[0] = boardReader("boards", "replacement");
+    }
+    start.click();
+    await flush();
+    expect(create).not.toHaveBeenCalled();
+    expect(calls.some(([method]) => method === "cron.add")).toBe(false);
+    expect(page.textContent).toContain("reopen Scribes");
+  },
+);
 
 it("retries a lost session creation response with the same request key", async () => {
   const { start, create, calls } = await openBoardSetup({});

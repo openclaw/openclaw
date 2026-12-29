@@ -187,12 +187,22 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
       if (key.length > 200) {
         throw new ScribeActionError(t("knowledge.scribes.offer.tooLong", { source: plugin.name }));
       }
-      const { jobs, complete } = await findJobs(host, agentId);
+      const [{ jobs, complete }, apps] = await Promise.all([
+        findJobs(host, agentId),
+        sources(ui, agentId, binding, []),
+      ]);
       if (!current()) {
         return;
       }
       if (!complete) {
         throw new Error("Incomplete schedule list");
+      }
+      const approved = apps.find((app) => app.id === id);
+      const active = new Map(approved?.readers.map((tool) => [tool.id, connection(tool)]));
+      if (readers.some((reader) => active.get(reader.id) !== connection(reader))) {
+        throw new ScribeActionError(
+          t("knowledge.scribes.offer.checkSource", { source: plugin.name }),
+        );
       }
       const saved = jobs.get(key)?.[0];
       cancel.disabled = true;
