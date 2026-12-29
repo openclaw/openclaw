@@ -9859,6 +9859,24 @@ const displacedSnapshots: Array<{
     visible: "answer",
     bound: 20,
   },
+  ...[
+    "hide:OKOKend",
+    ["hide:OK", "OK", "end"],
+    ["hide:", "OKOK", "end"],
+    ["hide:", "OKO", "Kend"],
+  ].flatMap((raw, layout) =>
+    [true, false].map((hideFirst) => ({
+      name: "unchanged raw message layout=" + String(layout) + " hide first=" + String(hideFirst),
+      prefix: "hide:OK",
+      seed: "OK",
+      delta: "",
+      later: "end",
+      raw,
+      from: hideFirst ? "hide:OK" : "OKend",
+      visible: hideFirst ? "OKend" : "hide:OK",
+      bound: 20,
+    })),
+  ),
   {
     name: "near duplicate sibling grows",
     seed: "AB",

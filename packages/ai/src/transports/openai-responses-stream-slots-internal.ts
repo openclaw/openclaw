@@ -318,6 +318,22 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         run.offset <= offset &&
         offset + length <= run.offset + run.text.length,
     );
+  if (raw === final) {
+    let end = 0;
+    const offsets = before.map((part) => {
+      const start = end;
+      end += part.text.length;
+      return start;
+    });
+    return (index: number, fragment: string, inside: number) => {
+      const part = before[index];
+      const base = offsets[index];
+      if (!part || base === undefined || inside < 0 || !part.text.startsWith(fragment, inside)) {
+        return undefined;
+      }
+      return accepts(part, base + inside, fragment.length) ? base + inside : undefined;
+    };
+  }
   let embedded = uniquePosition(final, raw);
   let sourceOffset = 0;
   let target = 0;
