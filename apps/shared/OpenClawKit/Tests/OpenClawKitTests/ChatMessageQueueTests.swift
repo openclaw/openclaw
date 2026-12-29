@@ -88,6 +88,43 @@ struct ChatMessageQueueViewModelTests {
         #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
     }
 
+    @Test(arguments: [
+        (["background-command"], true),
+        (["children"], true),
+        (["message"], false),
+        (nil, false),
+    ] as [([String]?, Bool)])
+    func `a send waits while the agent waits for a promised result`(reasons: [String]?, waits: Bool) {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.healthOK = true
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "What is next?")],
+            timestamp: 1,
+            idempotencyKey: "q:user")
+        model.appendMessage(message)
+        model.outboxCommandIDsByMessageID[message.id] = "q"
+        model.outboxDispatchedCommandIDs.insert("q")
+        model.outboxStatesByMessageID = [message.id: .confirming]
+        model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: false)
+        model.pendingRuns = ["q"]
+        var row = OpenClawChatSessionEntry(key: "main")
+        row.yieldWaitReasons = reasons
+        model.sessions = [row]
+
+        #expect(model.messageQueue.held.map(\.id) == (waits ? [message.id] : []))
+        #expect(model.hasBlockingRunActivity == !waits)
+        #expect(model.hasAbortableRun == !waits)
+
+        model.pendingRuns = ["q", "steered"]
+        #expect(model.hasBlockingRunActivity)
+        #expect(model.hasAbortableRun)
+
+        model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
+        #expect(model.messageQueue.held.isEmpty)
+    }
+
     @Test func `a message delivered behind another one waits for that one's turn unless it steers`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }

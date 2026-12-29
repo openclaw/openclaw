@@ -111,9 +111,25 @@ extension OpenClawChatViewModel {
 
     /// A run other than the queued messages' own, or session activity whose run is not named yet.
     private func hasReplyAhead(of queued: [OpenClawChatMessage]) -> Bool {
+        self.awaitsPromisedResult || self.hasRunActivity(besides: queued)
+    }
+
+    private func hasRunActivity(besides queued: [OpenClawChatMessage]) -> Bool {
         let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
         let queuedRuns = Set(queued.compactMap(\.workRunID))
-        return !live.subtracting(queuedRuns).isEmpty || live.isEmpty && self.hasBlockingRunActivity
+        return !live.subtracting(queuedRuns).isEmpty || live.isEmpty && self.hasPendingRunActivity
+    }
+
+    var awaitsPromisedResult: Bool {
+        self.currentSessionEntry()?.awaitsPromisedResult == true
+    }
+
+    var hasOnlyHeldRuns: Bool {
+        guard self.optimisticSendMessageID != nil || !self.outboxStatesByMessageID.isEmpty,
+              self.awaitsPromisedResult
+        else { return false }
+        let held = self.messageQueue.held
+        return !held.isEmpty && !self.hasRunActivity(besides: held)
     }
 }
 

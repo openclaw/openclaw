@@ -1196,7 +1196,7 @@ extension OpenClawChatViewModel {
         let mode = queueMode?.rawValue ?? self.currentSessionEntry()?.effectiveQueueMode
         let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
         let otherReply = live.isEmpty ? self.hasActiveSessionRunWithoutChatSnapshot : !live.subtracting([runID]).isEmpty
-        return otherReply && mode != "steer" && mode != "interrupt"
+        return (otherReply || self.awaitsPromisedResult) && mode != "steer" && mode != "interrupt"
     }
 
     private func mapOutboxCommand(_ command: OpenClawChatOutboxCommand, to messageID: UUID) {

@@ -164,7 +164,7 @@ extension OpenClawChatViewModel {
     }
 
     var hasAdvertisedLiveRun: Bool {
-        !self.liveAdvertisedRunIDs.isEmpty
+        !self.liveAdvertisedRunIDs.isEmpty && !self.hasOnlyHeldRuns
     }
 
     func updateActiveSessionRunIDs(_ runIDs: [String]?) {

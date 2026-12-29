@@ -43,7 +43,7 @@ extension OpenClawChatViewModel {
     }
 
     var canChooseSendMode: Bool {
-        !self.usesSuggestionComposer && self.hasBlockingRunActivity && self.canSend &&
+        !self.usesSuggestionComposer && (self.hasBlockingRunActivity || self.awaitsPromisedResult) && self.canSend &&
             !Self.isSlashCommandDraft(self.input.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -63,7 +63,11 @@ extension OpenClawChatViewModel {
     }
 
     var hasBlockingRunActivity: Bool {
-        pendingRunCount > 0 || self.hasAdvertisedLiveRun ||
+        self.hasPendingRunActivity && !self.hasOnlyHeldRuns
+    }
+
+    var hasPendingRunActivity: Bool {
+        pendingRunCount > 0 || !self.liveAdvertisedRunIDs.isEmpty ||
             hasActiveSessionRunWithoutChatSnapshot || isSwitchingSessionBranch
     }
 
@@ -76,7 +80,7 @@ extension OpenClawChatViewModel {
     }
 
     var hasAbortableRun: Bool {
-        !self.abortableRunIDs.isEmpty
+        !self.abortableRunIDs.isEmpty && !self.hasOnlyHeldRuns
     }
 
     /// Runs known to be replying. Nil when queued inputs may be advertised too and nothing seen here
