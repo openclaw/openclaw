@@ -146,6 +146,7 @@ async function connectWithMcpStartupBackoff(
   recoveryRetryMs: number,
   authorizationKey: string,
   rateLimitKeys: RateLimitKeys,
+  shouldIgnoreFailure?: (error: unknown) => boolean,
 ): Promise<void> {
   const { redactMcpDiagnosticError } = await (errorModule ??= import("./mcp-error.js"));
   while (startups.get(key)?.pending) {
@@ -211,15 +212,16 @@ async function connectWithMcpStartupBackoff(
       resetMcpStartupBackoff(key);
     }
   } catch (error) {
+    const ignored = signal.aborted || shouldIgnoreFailure?.(error) === true;
     if (
-      signal.aborted ||
+      ignored ||
       (state.authorization &&
         !collectErrorGraphCandidates(error, readErrorCauses).includes(state.authorization.error))
     ) {
       state.authorization?.dispose();
       state.authorization = undefined;
     }
-    if (signal.aborted) {
+    if (ignored) {
       if (!state.message && startups.get(key) === state) {
         startups.delete(key);
       }
@@ -319,7 +321,7 @@ export function createMcpStartupBackoff(params: {
         authorizationKey,
         rateLimitKeys,
       ),
-    connect: (connect: () => Promise<void>) =>
+    connect: (connect: () => Promise<void>, shouldIgnoreFailure?: (error: unknown) => boolean) =>
       connectWithMcpStartupBackoff(
         key,
         params.signal,
@@ -327,6 +329,7 @@ export function createMcpStartupBackoff(params: {
         params.recoveryRetryMs,
         authorizationKey,
         rateLimitKeys,
+        shouldIgnoreFailure,
       ),
     async recordCatalogFailure(error: unknown): Promise<McpStartupBackoffError | undefined> {
       const { SdkHttpError } = await import("@modelcontextprotocol/client");

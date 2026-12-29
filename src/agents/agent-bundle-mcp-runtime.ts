@@ -373,6 +373,7 @@ function createServerMcpRuntime(
 
   const loadCatalog = async (
     discoveryContext?: NativeMcpClientContext,
+    options?: { shouldIgnoreFailure?: (error: unknown) => boolean },
   ): Promise<McpToolCatalog> => {
     failIfDisposed();
     if (catalogInFlight) {
@@ -596,7 +597,7 @@ function createServerMcpRuntime(
                 currentSession = session;
                 await connect(session);
               }
-            });
+            }, options?.shouldIgnoreFailure);
           } finally {
             probe?.detach();
           }
@@ -671,6 +672,12 @@ function createServerMcpRuntime(
         session.toolMetadata = projected.metadata;
         return projected.catalog;
       } catch (error) {
+        if (options?.shouldIgnoreFailure?.(error)) {
+          if (!session.connected || isMcpHttpSessionExpired(session, error) || !reusedSession) {
+            await retireSessionIfCurrent(session);
+          }
+          throw error;
+        }
         const message = redactMcpDiagnosticError(error);
         if (error instanceof McpStartupBackoffError && error.authorizationRequired) {
           lastListedCatalog = undefined;
@@ -799,9 +806,6 @@ function createServerMcpRuntime(
           }
         : undefined;
     assertCallerAuthority?.();
-    if (startup.getCatalogBackoff()) {
-      return;
-    }
     const callerToken = { assert: assertCallerAuthority };
     if (!validationInFlight) {
       const activeEntry = {
@@ -838,21 +842,15 @@ function createServerMcpRuntime(
           };
           try {
             await withGuardedFetchRequestAuthority(assertAnyCallerLive, () =>
-              session.client.request(
-                { method: "tools/list" },
-                {
-                  timeout: session.requestTimeoutMs,
-                  maxTotalTimeout: session.requestTimeoutMs,
-                  signal: lifecycleAbortController.signal,
-                },
-              ),
+              session.client.ping({
+                timeout: session.requestTimeoutMs,
+                maxTotalTimeout: session.requestTimeoutMs,
+                signal: lifecycleAbortController.signal,
+              }),
             );
           } catch (error) {
             if (activeEntry.authorityAborted) {
               throw error;
-            }
-            if (await startup.recordCatalogFailure(error)) {
-              return;
             }
             if (isMcpProtocolError(error)) {
               clearSuspectSession();
@@ -877,7 +875,25 @@ function createServerMcpRuntime(
               }
               failIfDisposed();
               if (!currentSession?.connected) {
-                await withGuardedFetchRequestAuthority(assertAnyCallerLive, () => loadCatalog());
+                const recoveredCatalog = await withGuardedFetchRequestAuthority(
+                  assertAnyCallerLive,
+                  () =>
+                    loadCatalog(undefined, {
+                      shouldIgnoreFailure: () => activeEntry.authorityAborted,
+                    }),
+                );
+                if (!currentSession?.connected && !activeEntry.authorityAborted) {
+                  const diagnostic = recoveredCatalog.diagnostics?.[0];
+                  const reason = diagnostic?.promptMessage ?? diagnostic?.message;
+                  if (reason) {
+                    throw new Error(
+                      `bundle-mcp server "${serverName}" is not connected: ${reason}`,
+                      {
+                        cause: error,
+                      },
+                    );
+                  }
+                }
               }
               return;
             }
