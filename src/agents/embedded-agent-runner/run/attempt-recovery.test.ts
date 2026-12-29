@@ -756,6 +756,37 @@ describe("recoverEmbeddedRunAttempt", () => {
       "invalid_value",
     ],
     [
+      "only body wait in the outer message",
+      JSON.stringify({ message: "Retry after 12s", error: { code: "service_unavailable" } }),
+      true,
+      503,
+      12000,
+    ],
+    [
+      "nested message without labels takes priority",
+      JSON.stringify({ message: "Retry after 75s", error: { message: "Retry after 2s" } }),
+      true,
+      503,
+      2000,
+    ],
+    [
+      "conflicting records in ordinary error details",
+      JSON.stringify({
+        error: {
+          message: "Retry after 2s",
+          details: [
+            {
+              details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+            },
+            { message: "Resource exhausted" },
+          ],
+        },
+      }),
+      true,
+      503,
+      2000,
+    ],
+    [
       "wrapper prose beside a typed error",
       JSON.stringify({
         message: "Retry after 75s",
@@ -1129,6 +1160,39 @@ describe("recoverEmbeddedRunAttempt", () => {
       ).rejects.toThrow("overflow compaction requested");
       expect(sleepWithAbort).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    [75, "rate_limit"],
+    [2, null],
+  ] as const)("uses the resolved %ss wait for saved-account cooldown", async (seconds, reason) => {
+    const error = await createProviderHttpError(
+      Response.json(
+        {
+          error: {
+            message: "Resource exhausted",
+            details: [
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: seconds + "s" },
+            ],
+          },
+        },
+        { status: 429 },
+      ),
+      "Google Vertex AI API error",
+      { includeRetryFloor: true },
+    );
+    const assistant = buildEmbeddedRunnerAssistant(
+      projectProviderError(error, undefined, error.retryAfterMs ?? null),
+    );
+    expect(assistant.retryAfterMs).toBe(seconds * 1000);
+    const fixture = await recoverAfterTransportDrop({
+      assistant,
+      authProfileFailurePolicy: "local_transient",
+      retryAvailable: false,
+    });
+    await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+      assistantProfileFailureReason: reason,
+    });
   });
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");

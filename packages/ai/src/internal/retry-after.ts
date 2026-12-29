@@ -464,30 +464,46 @@ function hasHttpDiagnosticLabels(record: Record<string, unknown> | undefined): b
   return Boolean(normalizeOptionalString(record?.code) ?? normalizeOptionalString(record?.type));
 }
 
-function discardHttpPreview(record: Record<string, unknown>): void {
-  delete record.message;
-  delete record.error_description;
+function selectHttpMessage(
+  record: Record<string, unknown>,
+  active: Record<string, unknown> | undefined,
+): void {
+  if (!active) {
+    return;
+  }
+  const hasMessage = [active.message, active.detail, active.error_description].some(
+    (value) =>
+      normalizeOptionalString(value) !== undefined || asOptionalRecord(value) !== undefined,
+  );
+  const namedError = hasHttpDiagnosticLabels(active);
+  for (const field of ["message", "error_description"] as const) {
+    if (hasMessage || (namedError && asOptionalRecord(record[field]))) {
+      delete record[field];
+    }
+  }
 }
 
-function normalizeAttemptDetails(value: unknown, remaining: number): unknown {
-  const details = timingDetails(value);
+function normalizeHttpDetails(value: unknown, remaining: number): unknown {
+  const details = Array.isArray(value) ? value : timingDetails(value);
   if (!Array.isArray(details)) {
     return normalizeHttpRetryRecord(details, remaining) ?? details;
   }
   const entries = details.map(timingDetails);
   const hasType = (entry: unknown) => typeof ownDataValue(entry, "@type") === "string";
   const isProviderList = entries.some(hasType);
-  const unambiguous = entries.every((entry) => {
-    const description = asOptionalRecord(entry);
-    return (
-      typeof entry === "string" ||
-      hasType(entry) ||
-      (isProviderList &&
-        description &&
-        Object.keys(description).length === 1 &&
-        typeof description.message === "string")
-    );
-  });
+  const unambiguous =
+    entries.length === 1 ||
+    entries.every((entry) => {
+      const description = asOptionalRecord(entry);
+      return (
+        typeof entry === "string" ||
+        hasType(entry) ||
+        (isProviderList &&
+          description &&
+          Object.keys(description).length === 1 &&
+          typeof description.message === "string")
+      );
+    });
   return unambiguous
     ? entries
     : entries.filter((entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE);
@@ -510,18 +526,15 @@ function normalizeHttpRetryRecord(
       normalized[key] = normalizeHttpRetryRecord(field, remaining - 1);
     }
   }
-  // Collectors share the normalized record. Its wrapper preview can disagree
-  // with the labeled error about both the failure and the minimum delay.
-  if (hasHttpDiagnosticLabels(asOptionalRecord(normalized.error))) {
-    discardHttpPreview(normalized);
+  selectHttpMessage(normalized, asOptionalRecord(normalized.error));
+  if (record.details !== undefined) {
+    normalized.details = normalizeHttpDetails(record.details, remaining - 1);
   }
   if (Array.isArray(record.attempts)) {
     const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
     if (attempt) {
-      attempt.details = normalizeAttemptDetails(attempt.details, remaining - 1);
-      if (hasHttpDiagnosticLabels(asOptionalRecord(asOptionalRecord(attempt.details)?.error))) {
-        discardHttpPreview(attempt);
-      }
+      const details = asOptionalRecord(timingDetails(attempt.details));
+      selectHttpMessage(attempt, asOptionalRecord(details?.error));
     }
     normalized.attempts = attempt ? [attempt] : [];
   }

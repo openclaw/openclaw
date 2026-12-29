@@ -97,6 +97,9 @@ export type TransportDropScenario = {
   lastToolError?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["lastToolError"];
   pluginHarnessOwnsTransport?: boolean;
   retryAvailable?: boolean;
+  authProfileFailurePolicy?: Parameters<
+    typeof createEmbeddedRunFailoverRetryController
+  >[0]["runInput"]["runParams"]["authProfileFailurePolicy"];
   retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
@@ -351,6 +354,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
         isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
+        authProfileFailurePolicy: scenario.authProfileFailurePolicy,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
       globalLane: "test",
       agentDir: "/tmp/provider-recovery-test",

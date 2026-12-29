@@ -350,8 +350,16 @@ export function projectProviderError(
     } catch {}
     const { projection, failure } = buildProjection(snapshot, signal);
     const hasRetryTiming = retryAfterMsOverride !== undefined && projection.stopReason === "error";
+    // Preserve the retry note used by existing readers. The selected floor
+    // owns its value, including explicit absence after discarding a preview.
+    const resolvedRetrySeconds =
+      typeof retryAfterMsOverride === "number" &&
+      retryAfterMsOverride >= 0 &&
+      Number.isSafeInteger(retryAfterMsOverride)
+        ? retryAfterMsOverride / 1000
+        : undefined;
     const retryAfterSeconds = hasRetryTiming
-      ? undefined
+      ? resolvedRetrySeconds
       : resolveProviderErrorRetrySeconds(
           error,
           Date.now(),
