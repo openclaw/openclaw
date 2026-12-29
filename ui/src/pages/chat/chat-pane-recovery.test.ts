@@ -17,6 +17,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
 import "./chat-outbox-readiness.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
+import { refreshCurrentChatSessionList } from "./chat-session.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { emitGatewayEvent, renderedTranscript } from "./chat-state.test-support.ts";
@@ -626,6 +627,77 @@ it("keeps a queued send parked after a non-canonical idle publication", async ()
   expect([...calls("chat.history"), ...calls("chat.send")]).toEqual([]);
 });
 
+function receiveRunlessNote(state: ChatPageHost) {
+  state.chatRunId = "server-run";
+  handlePageGatewayEvent(
+    state,
+    gatewayEventFrame("session.message", {
+      sessionKey: state.sessionKey,
+      messageId: "note",
+      message: { role: "assistant", model: "gateway-injected" },
+    }),
+  );
+}
+
+it.each(["archived", "active"] as const)(
+  "only resumes for a queued %s request if the note refresh satisfies its query",
+  async (filter) => {
+    const { host, pane, active, idle, listRefresh, calls, request } = queuedSendFixture();
+    const first = createDeferred<SessionsListResult>();
+    request.mockImplementationOnce(() => first.promise);
+    const reading = host.sessions.refresh({ force: true });
+    const queued = refreshCurrentChatSessionList({
+      ...pane.state!,
+      sessionsArchivedFilter: filter,
+    });
+    receiveRunlessNote(pane.state!);
+    first.resolve(sessionsResult(active));
+    listRefresh.resolve(sessionsResult(idle));
+    await Promise.all([reading, queued]);
+    await vi.dynamicImportSettled();
+    expect(calls("sessions.list")).toHaveLength(2);
+    expect(calls("sessions.list")[1]?.[1]).not.toHaveProperty("archived");
+    expect(host.sessions.canonicalListRevision).toBe(1);
+    if (filter === "archived") {
+      expect(calls("chat.send")).toHaveLength(0);
+      expect(host.chatQueue).toHaveLength(1);
+      await refreshCurrentChatSessionList(pane.state!);
+    }
+    await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
+  },
+);
+
+it.each(["refresh", "mutation"] as const)(
+  "only carries a pending mutation through a superseded %s read",
+  async (kind) => {
+    const { host, pane, active, idle, listRefresh, calls, request } = queuedSendFixture();
+    const previous = createDeferred<SessionsListResult>();
+    request
+      .mockResolvedValueOnce(sessionsResult(active))
+      .mockImplementationOnce(() => previous.promise);
+    const reading = refreshCurrentChatSessionList(pane.state!);
+    const queued =
+      kind === "mutation"
+        ? host.sessions.reconcileMutation()
+        : refreshCurrentChatSessionList(pane.state!);
+    await reading;
+    expect(calls("sessions.list")).toHaveLength(2);
+    receiveRunlessNote(pane.state!);
+    previous.resolve(sessionsResult(active));
+    if (kind === "refresh") {
+      await queued;
+    }
+    listRefresh.resolve(sessionsResult(idle));
+    if (kind === "mutation") {
+      await expect(queued).resolves.toEqual({ status: "refreshed" });
+    }
+    await vi.dynamicImportSettled();
+    expect(calls("sessions.list")).toHaveLength(3);
+    expect(host.sessions.canonicalListRevision).toBe(1);
+    expect(calls("chat.send")).toHaveLength(kind === "mutation" ? 1 : 0);
+  },
+);
+
 it.each(["note", "note and user", "session.message"] as const)(
   "resumes a waiting send only with user activity or an independent list read (%s)",
   async (source) => {
@@ -634,15 +706,7 @@ it.each(["note", "note and user", "session.message"] as const)(
     const { host, pane, listRefresh, idle, calls, emitEvent } = queuedSendFixture();
     const update = { sessionKey: idle.key, agentId: "main", phase: "message" };
     if (source === "session.message") {
-      host.chatRunId = "server-run";
-      handlePageGatewayEvent(
-        pane.state!,
-        gatewayEventFrame("session.message", {
-          sessionKey: idle.key,
-          messageId: "note",
-          message: { role: "assistant", model: "gateway-injected" },
-        }),
-      );
+      receiveRunlessNote(pane.state!);
     } else {
       emitEvent(gatewayEventFrame("sessions.changed", update));
       if (source === "note and user") {

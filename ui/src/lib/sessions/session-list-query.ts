@@ -823,27 +823,20 @@ export function prepareSessionRefreshOptions(
   return { ...prepared, ownerFirst: true };
 }
 
-export function queuedSessionRefreshCompletion(
-  queued: QueuedSessionRefresh | null,
-  options: SessionRefreshOptions,
-): Promise<SessionRefreshAttempt | null> | null {
-  return queued
-    ? new Promise((resolve) => {
-        queued.completions.push({ options, reconcile: false, complete: resolve });
-      })
-    : null;
-}
-
 export function completeSessionRefreshWaiters(
   queued: QueuedSessionRefresh,
   next: Promise<SessionRefreshAttempt | null>,
-  reconciled: Promise<SessionRefreshAttempt | null>,
+  successor: QueuedSessionRefresh | null,
   snapshot: SessionGateway["snapshot"],
 ): void {
   queued.completions.forEach(({ options, reconcile, complete }) => {
     const requested = prepareSessionRefreshOptions(options, snapshot);
+    if (reconcile && successor) {
+      successor.completions.push({ options: requested, reconcile: false, complete });
+      return;
+    }
     complete(
-      (reconcile ? reconciled : next).then((attempt) =>
+      next.then((attempt) =>
         attempt
           ? {
               ...attempt,

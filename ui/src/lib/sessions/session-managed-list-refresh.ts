@@ -19,7 +19,6 @@ import {
   isForegroundReplacement,
   isSameSessionListQuery,
   prepareSessionRefreshOptions,
-  queuedSessionRefreshCompletion,
   retainSessionPaginationWindow,
   sessionListReadNeedsEventRefresh,
   negotiatedSessionList,
@@ -340,14 +339,10 @@ export function createSessionManagedListRefresh(
           primaryRead = null;
         }
         if (consumer.queued) {
-          const successor =
-            attempt === null && host.connection.isCurrent(read.scope)
-              ? queuedSessionRefreshCompletion(queuedPrimary, consumer.options)
-              : null;
           completeSessionRefreshWaiters(
             consumer.queued,
             Promise.resolve(attempt),
-            Promise.resolve(attempt ?? successor),
+            attempt === null && host.connection.isCurrent(read.scope) ? queuedPrimary : null,
             consumer.snapshot,
           );
         }
@@ -473,26 +468,25 @@ export function createSessionManagedListRefresh(
       explicitOptions ??
       (typeof queued!.intent === "function" ? primary.options(queued!.intent()) : queued!.options);
     const acceptedBootstrap = explicitOptions ? bootstrap : (queued?.bootstrap ?? false);
+    const prepared = prepareSessionRefreshOptions(options, snapshot);
+    const matchesQuery = (requested: SessionRefreshOptions) =>
+      isSameSessionListQuery(prepareSessionRefreshOptions(requested, snapshot), prepared, false);
     const acceptedErrorCurrent =
-      !explicitOptions &&
-      queued &&
-      isSameSessionListQuery(
-        prepareSessionRefreshOptions(queued.errorOwner.options, snapshot),
-        prepareSessionRefreshOptions(options, snapshot),
-        false,
-      )
+      !explicitOptions && queued && matchesQuery(queued.errorOwner.options)
         ? queued.errorOwner.isCurrent
         : isErrorCurrent;
     if (queued) {
       queuedPrimary = null;
     }
     requestedRoster = false;
-    const prepared = prepareSessionRefreshOptions(options, snapshot);
     if (!options.append) {
       const independent = primary.absorb();
       if (request === "event" || options.transcriptOnly) {
         prepared.transcriptOnly =
-          !independent && !queued?.completions.some(({ options: other }) => !other.transcriptOnly);
+          !independent &&
+          !queued?.completions.some(
+            ({ options: other }) => !other.transcriptOnly && matchesQuery(other),
+          );
       }
     }
     const consumer: PrimarySessionListRead = {
