@@ -23,6 +23,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { verifyGatewayServedControlUiBundle } from "./control-ui-auth-proof.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -232,7 +233,9 @@ suite.define(() => {
           const held = createDeferredCore();
           await page.routeWebSocket(instance.url + "**", (socket) => {
             const server = socket.connectToServer();
+            const observedFrames = new ControlUiWebSocketFrames();
             socket.onMessage((message) => {
+              observedFrames.sent(message);
               const frame = requireRecord(JSON.parse(message.toString()));
               if (frame.type === "req" && typeof frame.method === "string") {
                 requests.push(frame.method);
@@ -248,7 +251,12 @@ suite.define(() => {
               server.send(message);
             });
             server.onMessage((message) => {
-              const frame = requireRecord(JSON.parse(message.toString()));
+              const observed = observedFrames.received(message);
+              if (!observed?.complete) {
+                socket.send(message);
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               if (typeof frame.id === "string" && readIds.delete(frame.id)) {
                 expect(frame.ok).toBe(true);
                 releaseReply = () => socket.send(message);

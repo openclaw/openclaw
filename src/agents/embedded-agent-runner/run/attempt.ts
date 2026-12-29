@@ -151,7 +151,6 @@ async function runEmbeddedAttemptOwned(
     sessionAgentId,
   } = setup;
 
-  let restoreSkillEnv: (() => void) | undefined;
   const executionState: EmbeddedAttemptExecutionState = {
     beforeAgentRunBlockedBy: undefined,
     terminal: params.abortSignal?.aborted
@@ -239,10 +238,10 @@ async function runEmbeddedAttemptOwned(
         sessionAgentId,
       }),
     );
-    restoreSkillEnv = preparedSkills.restoreSkillEnv;
     const {
       codeModeSkills,
       installedSkills,
+      skillEnv,
       skillReadResources,
       skillUsagePaths,
       skillsPrompt,
@@ -314,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         skillUsagePaths,
         skillReadResources,
         skillsSnapshot: skillsSnapshotForRun,
+        skillEnv,
         codeModeSkills,
         installedSkills,
         getCurrentUserMessages: sessionResources.getCurrentUserMessages,
@@ -708,6 +708,5 @@ async function runEmbeddedAttemptOwned(
       terminal.aborted ? "aborted" : "error",
       terminal.promptError ?? new Error("run exited before diagnostic completion"),
     );
-    restoreSkillEnv?.();
   }
 }

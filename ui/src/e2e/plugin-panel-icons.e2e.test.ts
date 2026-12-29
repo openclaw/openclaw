@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { copyBundledPluginMetadata } from "../../../scripts/copy-bundled-plugin-metadata.mts";
+import { captureChatWorkContext } from "../../../src/chat/work-context.ts";
 import {
   buildPluginControlUi,
   writePluginBuildManifest,
@@ -234,6 +235,71 @@ suite.define(() => {
       );
     },
   );
+  it("offers a saved reference only to its own panel and otherwise expands it", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 850 } }, async ({ page }) => {
+      const key = "panel-fixture/activity";
+      const saved = { cardId: "saved" };
+      const reference = (owner: string, cardId: string) => ({
+        page: `panel:${JSON.stringify([owner, { cardId }]).length}:${owner}`,
+        detail: { cardId },
+      });
+      const prefix = "a".repeat(125);
+      const clipped = captureChatWorkContext(reference(key, prefix + '"b'));
+      expect(clipped.detail?.cardId).toBe(prefix);
+      const snapshots = [
+        { page: "plugin:panel-fixture/activity/", detail: { cardId: prefix } },
+        reference("other/activity", "saved"),
+        clipped,
+        reference(key, saved.cardId),
+      ];
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "plugins.controlUi.list",
+          "plugins.controlUi.report",
+        ],
+        methodResponses: {
+          "plugins.controlUi.list": catalog("references"),
+          "plugins.controlUi.report": { ok: true },
+        },
+        historyMessages: snapshots.map((snapshot, index) => ({
+          role: "user",
+          id: `answer-${index}`,
+          timestamp: 1_700_000_000_000 + index,
+          content: "Yes",
+          __openclaw: {
+            workContext: {
+              text: "Yes",
+              snapshot: { ...snapshot, title: `Reference ${index}` },
+            },
+          },
+        })),
+      });
+      await page.route("**/plugins/control-ui/panel-fixture/**", (route) =>
+        route.fulfill({
+          contentType: "text/javascript",
+          body: `export default {id:"panel-fixture",activate(host) {
+          host.ui.registerPanel({id:"activity",label:"Activity",mount(){},openReference({detail,sessionKey,agentId}) {
+            document.title = agentId + ":" + sessionKey + ":" + detail.cardId;
+            return true;
+          }});
+        }};`,
+        }),
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await gateway.waitForRequest("plugins.controlUi.report");
+      const labels = page.locator(".chat-context-attachment__summary");
+      await labels.last().click();
+      expect(await page.title()).toBe(`main:${sessionKey}:saved`);
+      await labels.first().click();
+      await labels.nth(1).click();
+      await labels.nth(2).click();
+      expect(
+        await page.locator(".chat-context-attachment[open] > summary").allTextContents(),
+      ).toEqual(["Reference 0", "Reference 1", "Reference 2"]);
+    });
+  });
   it("uses registered icon names for example plugins in the picker and tabs", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

@@ -39,7 +39,7 @@ import {
 vi.mock("../config/sessions/session-accessor.sqlite-entry.js", () => ({
   patchSessionEntryCore: async () => null,
 }));
-const enqueueSessionEventMock = vi.hoisted(() => vi.fn());
+const wakeMock = vi.hoisted(() => vi.fn());
 const enqueueSystemEventWithReceiptMock = vi.hoisted(() => vi.fn());
 const supervisorMock = vi.hoisted(() => ({ spawn: vi.fn() }));
 // mock-isolation: Control completion receipts while testing process cancellation and cleanup.
@@ -52,10 +52,8 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     generation: "test",
   }),
 }));
-// mock-isolation: Process tests own receipt cancellation, not session-turn batching.
-vi.mock("../auto-reply/reply/session-event-batch.js", () => ({
-  enqueueBatchedSessionEventForHost: enqueueSessionEventMock,
-}));
+// mock-isolation: Process tests check that a result is handed over once, not how its chat is woken.
+vi.mock("../sessions/wake.js", () => ({ wakeForOwed: wakeMock }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({
   owe: async () => {},
@@ -72,20 +70,12 @@ vi.mock("../process/supervisor/index.js", () => ({
 
 beforeEach(() => {
   resetProcessRegistryForTests();
-  enqueueSessionEventMock.mockReset();
+  wakeMock.mockReset();
   enqueueSystemEventWithReceiptMock.mockReset();
   enqueueSystemEventWithReceiptMock.mockReturnValue(vi.fn(() => true));
   supervisorMock.spawn.mockReset();
 });
 afterEach(resetProcessRegistryForTests);
-
-function completedReceipt(cancel = vi.fn(() => true)) {
-  return {
-    id: "exec-event",
-    cancel,
-    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
-  };
-}
 
 function runTestExecProcess(params: Partial<Parameters<typeof runExecProcess>[0]>) {
   return runExecFixture({ command: "sandbox-fixture", ...params });
@@ -221,7 +211,7 @@ it.each([
     run.session.durable = {
       restoredResult: testCase.restored,
       observe: async () => {},
-      cancel: () => {},
+      cancel: async () => {},
       remove: () => {},
       finalize: async () => {},
       drain: async () => {},
@@ -763,12 +753,11 @@ it.each([
   const exit = createDeferred<RunExit>();
   const observed: string[] = [];
   const removal = vi.fn(() => true);
-  const receipt = completedReceipt(removal);
-  const delivery = createDeferred<Awaited<typeof receipt.settled>>();
-  enqueueSessionEventMock.mockImplementation((_text, options) => {
+  const delivery = createDeferred<boolean>();
+  wakeMock.mockImplementation(({ options }) => {
     observed.push("enqueue");
     expect(options.deliveryContext).toEqual(deliveryContext);
-    return { ...receipt, settled: delivery.promise };
+    return { withdraw: removal, settled: delivery.promise };
   });
   const output = path === "quiet" ? "" : "retained output\n";
   queueRun(() => exit.promise, output);
@@ -806,7 +795,7 @@ it.each([
   expectRoutingReleased(retained);
   expect(retained?.stdin).toBeUndefined();
   expect(retained?.notifyOnExitRemoval).toBe(trace.includes("enqueue") ? removal : undefined);
-  delivery.resolve(await receipt.settled);
+  delivery.resolve(true);
   await vi.waitFor(() => expect(retained?.notifyOnExitRemoval).toBeUndefined());
   expect(getFinishedSession(run.session.id)).toMatchObject({ aggregated: output });
   expect(removal).not.toHaveBeenCalled();
@@ -823,9 +812,9 @@ it.each(["task", "persistent task", "stdin"])(
     const identities: Array<ReturnType<typeof getGatewayToolCallerIdentity>> = [];
     const scopeKey = `settlement-recovery:${boundary}:true`;
     const failure = new Error("process settlement failed");
-    enqueueSessionEventMock.mockImplementation(() => {
+    wakeMock.mockImplementation(() => {
       observed.push("enqueue");
-      return completedReceipt();
+      return { withdraw: () => true, settled: Promise.resolve(true) };
     });
     queueRun(() => exit.promise, "process output\n");
     const run = await withGatewayToolCallerIdentity(
@@ -925,7 +914,7 @@ it.each(["task", "persistent task", "stdin"])(
 
 describe("operator source lifetime", () => {
   afterEach(() => {
-    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+    expect(wakeMock).not.toHaveBeenCalled();
     expect(enqueueSystemEventWithReceiptMock).not.toHaveBeenCalled();
   });
   const caller = (source: ReturnType<typeof createExecOperatorSource>, sessionKey: string) => ({

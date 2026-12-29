@@ -109,7 +109,12 @@ describe("shipped Plugin SDK removal authorization", () => {
   );
 });
 
-it("limits the workspace cutover to the exact shipped snapshot and five-name diff", () => {
+const commit19 = "52db31dfe20cd9f0021df2f2d87cd6956f94a407";
+const commit20 = "23b5b23cd946fc0ee2bdef0a5aed6b47a86b4ddd";
+it.each([
+  ["v2026.12.19", commit19, commit20],
+  ["v2026.12.20", commit20, commit19],
+])("checks the exact %s cutover", (release, commit, otherCommit) => {
   const subpath = "agent-workspace-runtime";
   const names = [
     "AgentWorkspaceMemoryCopyV1",
@@ -120,8 +125,8 @@ it("limits the workspace cutover to the exact shipped snapshot and five-name dif
   ];
   const shipped = {
     ...inventory,
-    release: "v2026.12.19",
-    commit: "52db31dfe20cd9f0021df2f2d87cd6956f94a407",
+    release,
+    commit,
     entrypoints: { [subpath]: [...names, "getAgentWorkspaceAccess"] },
   };
   const diff = evaluatePluginSdkShippedSurface(
@@ -133,12 +138,14 @@ it("limits the workspace cutover to the exact shipped snapshot and five-name dif
   const finding = { subpath, missingSubpath: false, names };
   expect(diff).toEqual([finding]);
   expect(matchesWorkspaceCutover(shipped, finding)).toBe(true);
-  expect(matchesWorkspaceCutover({ ...shipped, release: "v2026.12.20" }, finding)).toBe(false);
+  expect(matchesWorkspaceCutover({ ...shipped, release: "v2026.12.21" }, finding)).toBe(false);
+  expect(matchesWorkspaceCutover({ ...shipped, commit: otherCommit }, finding)).toBe(false);
   expect(matchesWorkspaceCutover({ ...shipped, commit: inventory.commit }, finding)).toBe(false);
   for (const change of [
     { subpath: "other" },
     { missingSubpath: true },
     { names: names.slice(1) },
+    { names: [...names.slice(1), "admitAgentWorkspaceMemoryResource"] },
     { names: [...names, "getAgentWorkspaceAccess"] },
     { names: [...names.slice(1), "getAgentWorkspaceAccess"] },
   ]) {

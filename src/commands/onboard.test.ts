@@ -306,19 +306,44 @@ describe("setupWizardCommand", () => {
     expect(mocks.handleReset).not.toHaveBeenCalled();
   });
 
-  it("refuses a full state reset when config is unreadable", async () => {
+  it.each([
+    [undefined, "openclaw reset --scope config"],
+    ["work", "openclaw --profile work reset --scope config"],
+  ] as const)(
+    "keeps the reset target for unreadable config (profile %s)",
+    async (profile, command) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      mocks.readConfigFileSnapshot.mockResolvedValue({
+        exists: true,
+        valid: false,
+        config: {},
+        sourceConfig: {},
+        readError: { code: "EACCES" },
+      });
+
+      const runtime = await runSetup({ reset: true, resetScope: "full" });
+
+      expect(runtime.error).toHaveBeenCalledWith(
+        `Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use ${command}.`,
+      );
+      expect(mocks.handleReset).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the selected profile in the PostgreSQL reset recovery command", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     mocks.readConfigFileSnapshot.mockResolvedValue({
       exists: true,
-      valid: false,
-      config: {},
-      sourceConfig: {},
-      readError: { code: "EACCES" },
+      valid: true,
+      config: { database: { engine: "postgres" } },
     });
 
-    const runtime = await runSetup({ reset: true, resetScope: "full" });
+    const runtime = await runSetup({ reset: true });
 
     expect(runtime.error).toHaveBeenCalledWith(
-      "Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use openclaw reset --scope config.",
+      expect.stringContaining("openclaw --profile work database port --to sqlite"),
     );
     expect(mocks.handleReset).not.toHaveBeenCalled();
   });
@@ -830,6 +855,7 @@ describe("setupWizardCommand", () => {
     ["--team --gateway-bind-display", { team: true, gatewayBindDisplay: "lan" as const }],
     ["--skip-ui", { skipUi: true }],
     ["--suppress-gateway-token-output", { suppressGatewayTokenOutput: true }],
+    ["a free --auth-choice", { authChoice: "openrouter-free" }],
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
@@ -837,15 +863,27 @@ describe("setupWizardCommand", () => {
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 
-  it.each([["--custom-text-input", { customImageInput: false }]])(
-    "keeps the classic interactive wizard for %s",
-    async (_label, opts) => {
-      await runSetup(opts);
+  it.each([{ classic: true }, { mode: "local" as const }, { skipChannels: true }])(
+    "does not start free in classic setup with %j",
+    async (opts) => {
+      const runtime = await runSetup({ authChoice: "openrouter-free", ...opts });
 
-      expect(mocks.runInteractiveSetup).toHaveBeenCalledOnce();
+      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("uses guided setup"));
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
       expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["--custom-text-input", { customImageInput: false }],
+    ["another --auth-choice", { authChoice: "openrouter-oauth" }],
+  ])("keeps the classic interactive wizard for %s", async (_label, opts) => {
+    await runSetup(opts);
+
+    expect(mocks.runInteractiveSetup).toHaveBeenCalledOnce();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
+  });
 
   it.each([
     {

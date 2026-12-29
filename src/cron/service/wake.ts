@@ -16,7 +16,7 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
-import type { CronJob, CronStoredJob } from "../types.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
@@ -278,57 +278,91 @@ export async function enqueueCronNotification(
   state: CronServiceState,
   notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport: true },
+  options?: {
+    failedTransport?: true;
+    onDeliverySettled?: (outcome: CronFailureNotificationDelivery) => Promise<unknown>;
+  },
 ): Promise<void> {
   const { job, kind } = notification;
-  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
-  const failureRoute = kind === "failure-alert" ? notification.route : undefined;
-  const owner = resolveCronNotificationQueueOwner(job, kind);
-  const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
-  if (!agentId) {
-    throw new CronAgentSelectionRequiredError();
+  const text =
+    kind === "failure-alert"
+      ? (notification.ownerFallbackText ?? notification.payload.text ?? "")
+      : notification.text;
+  const warn = (error: unknown) => {
+    state.deps.log.warn(
+      { jobId: job.id, kind, error: formatErrorMessage(error) },
+      "cron: notification admission failed",
+    );
+  };
+  let request;
+  try {
+    const failureRoute = kind === "failure-alert" ? notification.route : undefined;
+    const owner = resolveCronNotificationQueueOwner(
+      job,
+      kind,
+      notification.noticeMode === "owner-post",
+    );
+    const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
+    if (!agentId) {
+      throw new CronAgentSelectionRequiredError();
+    }
+    const session =
+      failureRoute && !owner.conversationKey
+        ? resolveCronFailureAlertSessionRoute(job, agentId, failureRoute)
+        : owner;
+    const { sessionKey } = session;
+    const privateFallback =
+      options?.failedTransport &&
+      failureRoute &&
+      (Boolean(session.conversationKey) ||
+        failureRoute.target === "owner" ||
+        failureRoute.directPolicy === "block");
+    const deliveryContext = privateFallback
+      ? { channel: INTERNAL_MESSAGE_CHANNEL }
+      : sessionKey || (kind === "auto-disabled" && agentId)
+        ? await state.deps.resolveOriginDeliveryContext?.({ agentId, sessionKey })
+        : undefined;
+    if (!state.deps.enqueueSessionEvent) {
+      throw new Error("Session event execution is unavailable; restart the Gateway and retry");
+    }
+    request = {
+      agentId,
+      sessionKey,
+      contextKey: `cron:${job.id}:${kind}`,
+      jobId: job.id,
+      ...(notification.noticeMode ? { noticeMode: notification.noticeMode } : {}),
+      ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
+      ...(session.conversationKey ? { requireExactSessionKey: true as const } : {}),
+      ...(privateFallback ? { deliver: false as const } : {}),
+      ...(sessionKey ? {} : { createIfMissing: true as const }),
+      ...(deliveryContext ? { deliveryContext } : {}),
+    };
+  } catch (error) {
+    void options
+      ?.onDeliverySettled?.({
+        delivered: false,
+        status: "not-delivered",
+        error: "OpenClaw could not prepare the original conversation for this notice.",
+      })
+      .catch(warn);
+    throw error;
   }
-  const alertSession =
-    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
-  const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
-  const privateFallback =
-    options?.failedTransport &&
-    failureRoute &&
-    (Boolean(alertSession?.conversationKey) ||
-      failureRoute.target === "owner" ||
-      failureRoute.directPolicy === "block");
-  const deliveryContext = privateFallback
-    ? { channel: INTERNAL_MESSAGE_CHANNEL }
-    : sessionKey || (kind === "auto-disabled" && agentId)
-      ? await state.deps.resolveOriginDeliveryContext?.({ agentId, sessionKey })
-      : undefined;
-  if (!state.deps.enqueueSessionEvent) {
-    throw new Error("Session event execution is unavailable; restart the Gateway and retry");
-  }
-  const pending = state.deps.enqueueSessionEvent(text, {
-    agentId,
-    sessionKey,
-    contextKey: `cron:${job.id}:${kind}`,
-    jobId: job.id,
-    ...(kind === "failure-alert" && notification.plainOnly ? { plainOnly: true as const } : {}),
-    ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
-    ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
-    ...(privateFallback ? { deliver: false as const } : {}),
-    ...(sessionKey ? {} : { createIfMissing: true as const }),
-    ...(deliveryContext ? { deliveryContext } : {}),
-  });
+  const pending = state.deps.enqueueSessionEvent(text, request);
   pending
-    ?.then((result) => {
-      if (!result.ok) {
-        throw new Error(result.error);
+    ?.then(async (result) => {
+      if (result.ok) {
+        return options?.onDeliverySettled?.({ delivered: true, status: "delivered" });
       }
+      if (!result.deliveryUnknown) {
+        await options?.onDeliverySettled?.({
+          delivered: false,
+          status: "not-delivered",
+          error: result.error,
+        });
+      }
+      throw new Error(result.error);
     })
-    .catch((error: unknown) => {
-      state.deps.log.warn(
-        { jobId: job.id, kind, error: formatErrorMessage(error) },
-        "cron: notification admission failed",
-      );
-    });
+    .catch(warn);
 }
 
 export async function wake(

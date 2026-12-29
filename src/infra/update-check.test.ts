@@ -3,10 +3,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import * as processExec from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
+import { createCommandResult } from "../test-utils/process-result.js";
+import * as executablePath from "./executable-path.js";
 import {
   fetchNpmPackageTargetStatus,
   type NpmMetadataCommandRunner,
@@ -71,6 +74,8 @@ it.each([
       (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
   },
 ])("allows slow registry metadata for $name", async ({ run }) => {
+  vi.spyOn(processExec, "runCommandWithTimeout").mockRejectedValue(new Error("spawn npm ENOENT"));
+  const requested = Promise.withResolvers<void>();
   vi.useFakeTimers();
   vi.stubGlobal(
     "fetch",
@@ -89,10 +94,12 @@ it.each([
           resolve(Response.json({ version: "2026.8.33" }));
         }, 299_000);
         signal.addEventListener("abort", abort, { once: true });
+        requested.resolve();
       });
     }),
   );
   const result = run();
+  await requested.promise;
   await vi.advanceTimersByTimeAsync(598_000);
   await expect(result).resolves.toBe("2026.8.33");
 });
@@ -161,6 +168,139 @@ it("normalizes npm 12 singleton-array metadata", async () => {
   await expect(packageTarget({ target: "latest", runCommand })).resolves.toEqual(
     expectedMetadata("2026.7.1", ">=22.22.3", schemaVersions),
   );
+});
+
+it("checks package status through the registry npm is configured to use", async () => {
+  await using mirror = http.createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        name: "openclaw",
+        "dist-tags": { latest: "2026.6.6" },
+        versions: { "2026.6.6": { name: "openclaw", ...packageMetadata("2026.6.6") } },
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
+
+  expect(registry).toMatchObject({ latestVersion: "2026.6.6" });
+  expect(registry?.error).toBeUndefined();
+});
+
+it.each([
+  { status: 401, expected: /^npm view failed: E401$/u },
+  { status: 404, expected: /^npm view failed: E404$/u },
+  { status: 503, expected: /^npm view failed: E503$/u },
+  { status: "timeout", expected: /^TimeoutError: request timed out$/u },
+  { status: "unknown host", expected: /^npm view failed: (?:ENOTFOUND|EAI_AGAIN)$/u },
+])("keeps private registry details out of a $status failure", async ({ status, expected }) => {
+  let requests = 0;
+  await using mirror = http.createServer((_req, res) => {
+    requests += 1;
+    if (typeof status === "number") {
+      res.statusCode = status;
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  const host = status === "unknown host" ? "registry.invalid" : `127.0.0.1:${port}`;
+  vi.stubEnv("npm_config_registry", `http://mirror-user:mirror-token@${host}/`);
+  const timeoutMs = status === "timeout" ? 3000 : undefined;
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true, timeoutMs });
+  const background = await resolveNpmChannelTag({ channel: "stable", timeoutMs });
+  mirror.closeAllConnections();
+
+  for (const result of [registry, background]) {
+    expect(result?.error).toMatch(expected);
+    expect(JSON.stringify(result)).not.toMatch(
+      /mirror-user|mirror-token|registry\.invalid|127\.0/u,
+    );
+  }
+  expect(requests).toBe(status === "unknown host" ? 0 : 2);
+});
+
+it("stops the npm lookup when the caller cancels", async () => {
+  const requested = Promise.withResolvers<void>();
+  await using mirror = http.createServer(() => requested.resolve());
+  await new Promise<void>((resolve) => {
+    mirror.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = mirror.address() as AddressInfo;
+  vi.stubEnv("npm_config_registry", `http://127.0.0.1:${port}/`);
+  const controller = new AbortController();
+
+  const status = checkUpdateStatus({
+    root: null,
+    includeRegistry: true,
+    signal: controller.signal,
+  });
+  await requested.promise;
+  controller.abort(new Error("Gateway stopping"));
+
+  await expect(status).rejects.toThrow("Gateway stopping");
+  mirror.closeAllConnections();
+});
+
+it.each([
+  { name: "the public registry", reply: { stdout: "https://registry.npmjs.org/\n" }, npm: false },
+  { name: "public with capitals", reply: { stdout: "https://Registry.NPMJS.org\n" }, npm: false },
+  { name: "a mirror", reply: { stdout: "https://mirror.test/npm/\n" }, npm: true },
+  { name: "another path", reply: { stdout: "https://registry.npmjs.org/team/\n" }, npm: true },
+  { name: "another port", reply: { stdout: "https://registry.npmjs.org:8443/\n" }, npm: true },
+  { name: "a user name", reply: { stdout: "https://me@registry.npmjs.org/\n" }, npm: true },
+  {
+    name: "a registry with credentials",
+    reply: {
+      code: 1,
+      stderr: "npm error The registry option is protected, and cannot be retrieved in this way",
+    },
+    npm: true,
+  },
+  { name: "an empty answer", reply: { stdout: "\n" }, npm: false },
+  { name: "a failed question", reply: { code: 1, stderr: "npm error broken" }, npm: false },
+  { name: "a timeout", reply: { code: null, termination: "timeout" as const }, npm: false },
+  { name: "npm that cannot start", reply: undefined, npm: false },
+])("asks once and picks the beta lookup for $name", async ({ reply, npm }) => {
+  const commands: string[][] = [];
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(true);
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+    commands.push(argv.slice(argv.findIndex((arg) => arg === "config" || arg === "view")));
+    if (argv.includes("view")) {
+      return createCommandResult({ stdout: JSON.stringify({ version: "2026.6.8" }) });
+    }
+    if (!reply) {
+      throw new Error("spawn npm ENOENT");
+    }
+    return createCommandResult(reply);
+  });
+  const fetch = vi.fn(async () => Response.json({ version: "2026.6.8" }));
+  vi.stubGlobal("fetch", fetch);
+
+  const result = await resolveNpmChannelTag({ channel: "beta", timeoutMs: 1000 });
+
+  expect(result).toMatchObject({ version: "2026.6.8" });
+  expect(commands.filter(([command]) => command === "config")).toHaveLength(1);
+  expect(commands.filter(([command]) => command === "view")).toHaveLength(npm ? 2 : 0);
+  expect(fetch).toHaveBeenCalledTimes(npm ? 0 : 2);
+});
+
+it.skipIf(process.versions.bun)("checks the public registry when npm is missing", async () => {
+  vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
+  registryReply("latest", { json: { version: "2026.6.7" } });
+
+  const { registry } = await checkUpdateStatus({ root: null, includeRegistry: true });
+
+  expect(registry?.latestVersion).toBe("2026.6.7");
 });
 
 it("uses npm global scope, user config auth, and ignores project npmrc for real metadata", async () => {
@@ -316,6 +456,15 @@ it.each([
     { stdout: "", stderr: "npm ERR! 404 Not Found", code: 1 },
     "npm view failed: npm ERR! 404 Not Found",
   ],
+  [
+    "a registry address with credentials",
+    {
+      stdout: "",
+      stderr: "npm error 401 Unauthorized - GET https://mirror-user:***@mirror.test/openclaw",
+      code: 1,
+    },
+    "npm view failed: npm error 401 Unauthorized - GET https://mirror.test/openclaw",
+  ],
 ] as const)("reports npm view errors for %s", async (_name, reply, error) => {
   expectPackageError(
     await packageTarget({ target: "openclaw", runCommand: async () => reply }),
@@ -470,6 +619,7 @@ it("formats branch, detached tag, and non-git installs", () => {
 it.each(["beta", "latest"])(
   "uses the available beta-channel target when %s fails",
   async (failedTag) => {
+    vi.spyOn(processExec, "runCommandWithTimeout").mockRejectedValue(new Error("spawn npm ENOENT"));
     const selectedTag = failedTag === "beta" ? "latest" : "beta";
     for (const tag of ["beta", "latest"]) {
       registryReply(

@@ -12,8 +12,10 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
 import { WORKER_BUNDLE_PREWARM_VERSION } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { resolveStateDir } from "../../../../src/config/state-dir.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
 import type { DeviceIdentity } from "../../../../src/infra/device-identity.js";
+import { throwIfSettledRejected } from "../../../../src/infra/error-graph-internal.js";
 import {
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
@@ -487,6 +489,7 @@ export async function createPairedNodeWorkerHost(
     { createNodeWorkerSupervisor },
     { snapshotNodeWorkerNativeInference },
     { NodeWorkerWorkspaceRuntime },
+    { closeStateDatabaseInDirForTest },
   ] = await Promise.all([
     import("../../../../src/infra/device-identity.js"),
     import("../../../../src/node-host/invoke.js"),
@@ -494,6 +497,7 @@ export async function createPairedNodeWorkerHost(
     import("../../../../src/node-host/node-worker-supervisor.js"),
     import("../../../../src/node-host/node-worker-native-inference.js"),
     import("../../../../src/node-host/node-worker-workspace.js"),
+    import("../../../../src/test-utils/database-cleanup.js"),
   ]);
   // Like a current node host, it answers command review for its placed sessions.
   const options: WireWorkerHostOptions = requested.pluginRuntime
@@ -518,15 +522,15 @@ export async function createPairedNodeWorkerHost(
   if (options.pluginRuntime?.manifest.commands.includes("system.run")) {
     await prepareCommandReviewState(label, options.gateway.wsUrl);
   }
-  const nodeStateDir = path.join(options.root, `${label}-state`);
-  const nodeHostRoot = path.join(nodeStateDir, "node-host");
   const nodeEnv = {
     ...process.env,
     HOME: path.join(options.root, `${label}-home`),
     NODE_DISABLE_COMPILE_CACHE: undefined,
-    OPENCLAW_STATE_DIR: nodeStateDir,
+    OPENCLAW_STATE_DIR: path.join(options.root, `${label}-state`),
     ...options.workerEnv,
   };
+  const nodeStateDir = resolveStateDir(nodeEnv);
+  const nodeHostRoot = path.join(nodeStateDir, "node-host");
   await fs.mkdir(options.root, { recursive: true, mode: 0o700 });
   await fs.mkdir(nodeEnv.HOME, { recursive: true, mode: 0o700 });
   const workspace = new NodeWorkerWorkspaceRuntime({
@@ -896,27 +900,40 @@ export async function createPairedNodeWorkerHost(
         current?.stopAndWait({ timeoutMs: 2_000 }) ?? Promise.resolve(),
       ]);
       await drainInvokeTasks();
-      const cleanup = await Promise.allSettled([supervisor.close(), host.stopPluginCommands()]);
-      const failures = [...connectionCleanup, ...cleanup].flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
+      const owners = await Promise.allSettled([supervisor.close(), host.stopPluginCommands()]);
+      // A failed transport stop doesn't keep the journal alive. Retire state on
+      // final shutdown only once both owners have drained, never on reconnect.
+      const stateCleanup = owners.every((result) => result.status === "fulfilled")
+        ? await Promise.allSettled([closeStateDatabaseInDirForTest(nodeStateDir)])
+        : [];
+      throwIfSettledRejected(
+        [...connectionCleanup, ...owners, ...stateCleanup],
+        "paired node worker cleanup failed",
       );
-      if (failures.length === 1) {
-        throw failures[0];
-      }
-      if (failures.length > 1) {
-        throw new AggregateError(failures, "paired node worker cleanup failed");
-      }
     },
   };
 
-  await supervisor.initialize();
-  await connect();
-  await waitForApprovedWireNode(
-    options.operator,
-    identity.deviceId,
-    options.pluginRuntime?.manifest.commands ?? [],
-  );
-  return host;
+  try {
+    await supervisor.initialize();
+    await connect();
+    await waitForApprovedWireNode(
+      options.operator,
+      identity.deviceId,
+      options.pluginRuntime?.manifest.commands ?? [],
+    );
+    return host;
+  } catch (error) {
+    try {
+      await host.stop();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "paired node worker setup and cleanup failed",
+        { cause: cleanupError },
+      );
+    }
+    throw error;
+  }
 }
 
 export async function startPairedNodeWorkerGateway(params: {

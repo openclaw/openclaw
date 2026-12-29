@@ -62,6 +62,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
       tokenBudget?: number;
     }>,
   ) => Promise<readonly AgentMessage[]>;
+  /** Finds an ACP request's reply, else its prompt; without an ID, any entry an ACP turn saved. */
+  findAcpRequest?: (requestId?: string, signal?: AbortSignal) => Promise<unknown>;
   prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;
   captureRequestCustody?: () =>
     | import("../../infra/exec-request-context.js").ExecRequestCustody
@@ -83,7 +85,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
         release: () => void;
       }>
     | undefined;
-  reportOutputTokens?: (outputTokens: number) => void;
+  reportOutputTokens?: (outputTokens: number, totalTokens?: number) => void;
   annotateCurrentUserTurn?: (
     annotation: import("../../sessions/user-turn-transcript.types.js").UserTurnTranscriptAnnotation,
   ) => Promise<void>;

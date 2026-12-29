@@ -85,7 +85,7 @@ it("materializes patched Baileys with its own long edge and refreshes final dist
   json("extensions/whatsapp/package.json", {
     name: "@openclaw/whatsapp",
     type: "module",
-    dependencies: { baileys: "7.0.0-rc14" },
+    dependencies: { baileys: whatsapp.baileys.specifier },
     openclaw: {
       extensions: ["./index.ts"],
       build: { bundledDist: false },

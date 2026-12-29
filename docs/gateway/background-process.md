@@ -49,23 +49,24 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 - Use `background: true` only for an independent service. The limits are 16 services per session and 64 per Gateway. At the limit, new services fail to start; stop one with `process kill`.
 - **Stop** and `/stop` cancel ordinary commands but leave services running.
 - Resetting, starting a new, deleting, or archiving a session stops everything it started.
+- Deleting an automation that runs in its own session stops the commands and services its runs started. Turning it off leaves them running.
 - A hidden subagent's services stop when the subagent finishes. To keep a service, start it from the parent session.
 - When a one-shot `openclaw agent --local` run ends, its services keep running and are printed.
 - Processes a command leaves behind (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon such as `nginx`) are reported with a session ID, so you can stop them. Their later output is discarded; redirect it to a file to keep it.
-- On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself.
+- On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself. It does not keep the command's [secret egress proxy](/gateway/secrets/secret-store-and-egress) access open, so later requests can fail with `407`. If it needs no stored secret, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
 - A `pty` request can fall back to a non-terminal process with a warning. OpenClaw cloud workers always do.
 
 ### Output retention
 
-- Each session keeps up to 200,000 characters of output.
-- Finished sessions expire after `tools.exec.cleanupMs`. OpenClaw keeps at most 50 finished sessions and 2,000,000 characters in total, and drops the oldest first.
+- Each session keeps up to 200,000 characters of output. A [long-running MCP job](/cli/mcp/transports#long-running-jobs) keeps its result on top of that, up to 800,000 characters.
+- Finished sessions normally expire after `tools.exec.cleanupMs`. Retention targets are 50 finished sessions and 2,000,000 characters total. Results from jobs the turn is waiting for are kept until delivery; count and output pruning also keeps the newest result.
 
 ### Completion wakes
 
 When a background command exits, OpenClaw continues the conversation that started it. The agent receives the exit code, duration, and the last 2,000 characters of output. It may stay silent when the result needs no action.
 
 - New output does not start a turn; only the exit does.
-- Results that finish together share one turn.
+- Results that finish together share one turn. A result that OpenClaw could not save gets its own turn.
 - Failures and timeouts also wake the session. Commands you cancel do not.
 - Isolated cron runs are woken only while the run is active. Jobs with `delivery.mode: "none"` are never woken.
 - Subagents and isolated cron runs end with their final reply. They must call `sessions_yield` to wait for a command.
@@ -130,11 +131,12 @@ Otherwise the service runs as an ordinary command with no error, and a restart r
 - sandbox, node, worker, and Windows execution
 - incognito sessions
 - `pty: true`
-- any service while the [secret egress proxy](/gateway/secrets#secret-egress-proxy) is enabled
+- any service that uses the [secret egress proxy](/gateway/secrets#secret-egress-proxy). To survive a restart, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy)
 
 What to expect:
 
 - After a restart, `process` commands work with the same session IDs. The command is never run twice.
+- Removing a member of an OpenClaw ID v2 claw stops the services they started, also after a restart. The Gateway logs a warning if one may still run. Services started before this was recorded can lack a known starter. They keep running, and the warning lists their units and the command to stop them.
 - A host reboot, or logging out on macOS, ends durable services. OpenClaw does not enable linger.
 - Interactive input is refused. Use `pty: true` if the service needs input; it then runs as an ordinary command.
 - Output goes to a log under `$OPENCLAW_STATE_DIR/processes/`. The log has no size limit and can contain anything the command prints, including secrets. It is deleted when the finished session expires.

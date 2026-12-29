@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as launchdRuntime from "../../daemon/launchd-runtime.js";
 import {
   ServiceInspectionError,
+  ServiceOwnershipRefusalError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
@@ -272,6 +274,30 @@ describe("runDaemonInstall", () => {
           ? `SERVICE_DEFINITION_UNKNOWN: ${message}`
           : "SERVICE_DEFINITION_UNKNOWN: Service definition cannot be safely inspected.",
       );
+      expectNoCalls(
+        readConfigFileSnapshotMock,
+        replaceConfigFileMock,
+        installDaemonServiceAndEmitMock,
+        service.install,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "refuses the Mac app's login item before any other step (force=%s)",
+    async (force) => {
+      mockProcessPlatform("darwin");
+      service.isLoaded.mockResolvedValue(true);
+      const message = "The OpenClaw app uses this file for Launch at Login";
+      const guard = vi
+        .spyOn(launchdRuntime, "assertNotMacAppLoginItem")
+        .mockRejectedValueOnce(new ServiceOwnershipRefusalError("launchd-system-owned", message));
+
+      await runDaemonInstall({ json: true, force });
+
+      expect(guard).toHaveBeenCalledWith(process.env);
+      expect(actionState.failed[0]?.message).toBe(message);
+      expect(actionState.emitted).toEqual([]);
       expectNoCalls(
         readConfigFileSnapshotMock,
         replaceConfigFileMock,
@@ -754,6 +780,54 @@ describe("runDaemonInstall", () => {
     expect(resolveNodeStartupTlsEnvironmentMock.mock.calls[0]?.[0]).toMatchObject({
       execPath: serviceNode,
     });
+  });
+
+  it("leaves an nvm service with its own CA installed", async () => {
+    resolveNodeStartupTlsEnvironmentMock.mockReturnValue({
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+      NODE_USE_SYSTEM_CA: undefined,
+    });
+    loadedService({
+      programArguments: ["/home/test/.nvm/versions/node/v22.19.0/bin/node", "dist/entry.js"],
+      environment: { NODE_EXTRA_CA_CERTS: "/opt/private-ca.pem" },
+    });
+
+    await runDaemonInstall({ json: true });
+
+    expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+    expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
+  });
+
+  it("reinstalls an nvm service that saved a Gateway egress proxy CA", async () => {
+    resolveNodeStartupTlsEnvironmentMock.mockReturnValue({
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/certs/ca-certificates.crt",
+      NODE_USE_SYSTEM_CA: undefined,
+    });
+    loadedService({
+      programArguments: ["/home/test/.nvm/versions/node/v22.19.0/bin/node", "dist/entry.js"],
+      environment: {
+        NODE_EXTRA_CA_CERTS: "/state/secret-egress-proxy/gateway-old/trust-bundle.pem",
+      },
+    });
+
+    await expectReinstall();
+  });
+
+  it("leaves a system Node service without a CA installed when the shell has one", async () => {
+    const actual = await vi.importActual<typeof import("../../bootstrap/node-startup-env.js")>(
+      "../../bootstrap/node-startup-env.js",
+    );
+    resolveNodeStartupTlsEnvironmentMock.mockImplementation((params) =>
+      actual.resolveNodeStartupTlsEnvironment({ ...params, platform: "linux" }),
+    );
+    vi.stubEnv("NODE_EXTRA_CA_CERTS", "/opt/shell-ca.pem");
+    vi.stubEnv("NVM_DIR", undefined);
+    loadedService({ programArguments: ["/usr/bin/node", "dist/entry.js"], environment: {} });
+
+    await runDaemonInstall({ json: true });
+
+    expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+    expect(actionState.emitted.at(-1)).toMatchObject({ result: "already-installed" });
   });
 
   describe("legacy macOS CA bundle drift check", () => {

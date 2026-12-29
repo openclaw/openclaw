@@ -34,6 +34,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withRestoredMocks } from "../test-utils/vitest-spies.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
@@ -77,8 +78,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     fs.mkdirSync(sharedOpenClawHome, { recursive: true });
   });
 
-  afterAll(() => {
-    closeOpenClawStateDatabaseForTest();
+  afterAll(async () => {
+    await closeStateDatabaseForTest();
     if (sharedFixtureRoot) {
       fs.rmSync(sharedFixtureRoot, { recursive: true, force: true });
     }
@@ -1800,6 +1801,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectApprovalRequired(sendNodeEvent, sendInvokeResult);
   });
 
+  it("rejects a Docker config request override before node dispatch", async () => {
+    const { runCommand, sendInvokeResult } = await runLocal({ env: { DOCKER_CONFIG: "/request" } });
+    expect(runCommand).not.toHaveBeenCalled();
+    expectError(sendInvokeResult, "SYSTEM_RUN_DENIED: environment override rejected");
+    expectError(sendInvokeResult, "DOCKER_CONFIG");
+  });
+
   it("rejects unsafe environment inputs before execution", async () => {
     const shellCommand =
       process.platform === "win32"
@@ -2497,18 +2505,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
 
-  it.runIf(process.platform !== "win32")(
-    "keeps strict review when a child payload cannot be inspected",
-    async () => {
-      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
-      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
-      const invoke = await runLocal({
-        command: ["/bin/bash", "-c", "node -p 17; exec bash -c $'echo a\\rb'"],
-      });
-      expect(invoke.runCommand).not.toHaveBeenCalled();
-      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
-    },
-  );
+  it
+    .runIf(process.platform !== "win32")
+    .each([
+      "node -p 17; exec bash -c $'echo a\\rb'",
+      "[ a || node -e 0 ]",
+      "[ a = ${HOME}# || node -e 0 ]",
+      "sh -c '[ a = $((2+3))# || node -e 0 ]'",
+      "sh -c '[ a || node -e 0 ]'",
+      'sh -c "true "$$"#;node -e 0"',
+    ])("keeps strict review when a child payload cannot be inspected (%s)", async (command) => {
+    setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+    approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+    const invoke = await runLocal({
+      command: ["/bin/bash", "-c", command],
+    });
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+  });
 
   it.runIf(process.platform !== "win32")(
     "retains an early strict hit before a long chain of command builtins",

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createOAuthRefreshCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import {
   beginPromptCacheObservation,
   completePromptCacheObservation,
@@ -1064,6 +1065,222 @@ describe("prepared status", () => {
     } finally {
       await resetSubagentRegistryForTests({ persist: false });
     }
+  });
+
+  async function googleStatus(preparedCatalogAvailable = true) {
+    const cfg = {};
+    const model = { provider: "google", id: "gemini-4-neon", name: "Gemini" };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [model], routeVariants: [model] },
+    });
+    const plan = (access: string) =>
+      createOAuthRefreshCredential({
+        provider: "google",
+        subscriptionType: "google-ai-ultra",
+        access,
+        expires: Date.now() + 3_600_000,
+      });
+    const store = {
+      version: 1 as const,
+      profiles: {
+        "google:first": plan("first"),
+        "google:second": plan("second"),
+        "google:third": plan("third"),
+        "google:expired": { ...plan("expired"), expires: 1, refreshExpiresAt: 1 },
+        "google:key": { type: "api_key" as const, provider: "google", key: "test-key" },
+        "anthropic:last": createOAuthRefreshCredential({ provider: "anthropic" }),
+      },
+    };
+    if (preparedCatalogAvailable) {
+      bindPreparedModelRuntimeAuth(owner, { store });
+    } else {
+      await state.writeAuthProfiles(store);
+    }
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(
+      preparedCatalogAvailable ? owner : undefined,
+    );
+    return (profileId: string, source: "auto" | "user" = "user", patch: Partial<Entry> = {}) => {
+      const request = params({
+        cfg,
+        provider: model.provider,
+        model: model.id,
+        sessionEntry: entry({
+          modelProvider: model.provider,
+          model: model.id,
+          authProfileOverride: profileId,
+          authProfileOverrideSource: source,
+          ...patch,
+        }),
+      });
+      delete request.modelAuthOverride;
+      delete request.activeModelAuthOverride;
+      return buildStatusText(request);
+    };
+  }
+
+  it.each([true, false])(
+    "follows Google plan switches with prepared catalog %s",
+    async (available) => {
+      const status = await googleStatus(available);
+      const used = new Map([
+        ["google:second", 27],
+        ["google:third", 61],
+      ]);
+      mocks.usage.mockImplementation(async ({ requiredAuthProfileId }) => ({
+        updatedAt: Date.now(),
+        providers: [
+          {
+            provider: "google",
+            displayName: "Google",
+            windows: [
+              { label: "Monthly allowance", usedPercent: used.get(requiredAuthProfileId) ?? 100 },
+            ],
+          },
+        ],
+      }));
+      await expectText(status("google:second", "auto"), [
+        "oauth (google:second)",
+        "Monthly allowance 73% left",
+      ]);
+      await expectText(status("google:third"), [
+        "oauth (google:third)",
+        "Monthly allowance 39% left",
+      ]);
+    },
+  );
+
+  it("never borrows a Google plan allowance for a saved API key", async () => {
+    const status = await googleStatus();
+    mocks.usage.mockResolvedValue(usageSummary());
+    await expectText(status("google:key"), ["api-key (google:key)"], ["📊 Usage:"]);
+    expect(mocks.usage).not.toHaveBeenCalled();
+  });
+
+  it("labels proxy balances separately from the selected account's usage", async () => {
+    const profileId = "openrouter:work";
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [profileId]: { type: "api_key", provider: "openrouter", key: "fixture" } },
+    });
+    const request = params({
+      provider: "openrouter",
+      model: "openai/gpt-4o",
+      sessionEntry: entry({ authProfileOverride: profileId, authProfileOverrideSource: "user" }),
+    });
+    delete request.modelAuthOverride;
+    delete request.activeModelAuthOverride;
+    mocks.usage.mockResolvedValue({
+      updatedAt: Date.now(),
+      providers: [
+        {
+          provider: "openrouter",
+          displayName: "OpenRouter",
+          usageSource: "provider",
+          windows: [{ label: "Credits", usedPercent: 25 }],
+        },
+      ],
+    });
+    await expectText(
+      buildStatusText(request),
+      ["api-key (openrouter:work)", "📊 Provider usage: Credits 75% left"],
+      ["📊 Usage:"],
+    );
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requiredAuthProfileId: profileId, allowProviderScopedUsage: true }),
+    );
+  });
+
+  it("does not look up a sibling key when the selected API key is missing", async () => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { "zai:other": { type: "api_key", provider: "zai", key: "test-key" } },
+    });
+    mocks.usage.mockResolvedValue(usageSummary());
+    const request = params({
+      provider: "zai",
+      model: "glm-5.3",
+      sessionEntry: entry({
+        authProfileOverride: "zai:missing",
+        authProfileOverrideSource: "user",
+      }),
+    });
+    delete request.modelAuthOverride;
+    delete request.activeModelAuthOverride;
+    await expectText(buildStatusText(request), [], ["zai:other", "📊 Usage:"]);
+    expect(mocks.usage).not.toHaveBeenCalled();
+    await expectText(buildStatusText({ ...request, sessionEntry: entry() }), [
+      "api-key (zai:other)",
+      "📊 Usage:",
+    ]);
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ providers: ["zai"], requiredAuthProfileId: "zai:other" }),
+    );
+  });
+
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const)(
+    "keeps quota on Auth after a fallback reply with prepared catalog %s and explicit model %s",
+    async (available, explicitModel) => {
+      const status = await googleStatus(available);
+      mocks.usage.mockResolvedValue(usageSummary());
+      await expectText(
+        status("google:third", "user", {
+          ...(explicitModel ? { providerOverride: "google", modelOverride: "gemini-4-neon" } : {}),
+          modelProvider: "anthropic",
+          model: "claude-opus-4-6",
+          ...notice({
+            selectedModel: "google/gemini-4-neon",
+            activeModel: "anthropic/claude-opus-4-6",
+          }),
+        }),
+        ["Auth: oauth (google:third)", "Last reply: anthropic/claude-opus-4-6"],
+      );
+      expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providers: ["google"], requiredAuthProfileId: "google:third" }),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "does not borrow another allowance for an expired pin with prepared catalog %s",
+    async (available) => {
+      const status = await googleStatus(available);
+      mocks.usage.mockResolvedValue(usageSummary());
+      await expectText(
+        status("google:expired"),
+        ["Auth: google sign-in expired"],
+        ["google:first", "📊 Usage:"],
+      );
+      expect(mocks.usage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "distinguishes a missing pin from an expired automatic choice with prepared catalog %s",
+    async (available) => {
+      const status = await googleStatus(available);
+      mocks.usage.mockResolvedValue(usageSummary());
+      await expectText(status("google:missing"), [], ["google:first", "📊 Usage:"]);
+      expect(mocks.usage).not.toHaveBeenCalled();
+      await expectText(status("google:expired", "auto"), ["oauth (google:first)"]);
+      expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ providers: ["google"], requiredAuthProfileId: "google:first" }),
+      );
+    },
+  );
+
+  it("reports missing quota for a selected plan instead of trying another account", async () => {
+    const status = await googleStatus();
+    mocks.usage.mockResolvedValue(usageSummary(false));
+    await expectText(status("google:third"), [
+      "oauth (google:third)",
+      "quota unavailable for the selected account",
+    ]);
+    expect(mocks.usage).toHaveBeenCalledTimes(1);
   });
 
   it.each(["codex", "openclaw"] as const)("respects the %s usage binding", async (harness) => {

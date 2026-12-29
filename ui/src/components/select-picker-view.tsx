@@ -49,6 +49,10 @@ const sheetAdapter: OverlayNativeAdapter = {
 };
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
+function matchesTerm(text: string, term: string) {
+  return text.includes(term) || text.normalize("NFKC").includes(term.normalize("NFKC"));
+}
+
 export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
   host: HTMLElement;
@@ -145,7 +149,7 @@ export function PickerContent<Option extends PickerOption>(props: {
       const ungrouped: Section<Option> = { options: [], expanded: true };
       const groups = new Map<string, Section<Option>>();
       for (const [index, { option, group }] of catalog().entries()) {
-        if (text && !terms.every((term) => text[index]!.includes(term))) {
+        if (text && !terms.every((term) => matchesTerm(text[index]!, term))) {
           continue;
         }
         if (!group) {
@@ -245,7 +249,7 @@ export function PickerContent<Option extends PickerOption>(props: {
   );
   const menuDirection: typeof direction = () => (overlay.open ? direction() : "ltr");
   const menu = useMenuMachine(overlay, menuDirection, commit, undefined, {
-    ids: { content: contentId, trigger: triggerId },
+    ids: { content: contentId, trigger: () => trigger?.id ?? `${id}-trigger` },
     surface: "listbox",
     focus: "retain",
     reveal: "caller",
@@ -620,6 +624,7 @@ export function PickerContent<Option extends PickerOption>(props: {
         </Show>
         {windowSizer()}
         <div
+          {...menu.list()}
           ref={[(element) => (list = element), scrollRef, pointerHighlightRef]}
           class="picker-select__options"
           onScroll={markPointerHighlight}

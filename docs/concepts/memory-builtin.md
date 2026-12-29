@@ -123,7 +123,11 @@ changes every five minutes. `openclaw memory search` updates the index before it
 
 **When you must rebuild**
 
-If you change the embedding provider, model, sources, or scope, search can stop until you
+After you add, remove, or exclude a folder, OpenClaw rebuilds the index on its own, starting
+with the next search. Until it finishes, search returns notes that were already indexed, with a
+warning. Notes in removed or excluded folders disappear at once.
+
+If you change the embedding provider, model, or sources, search can stop until you
 rebuild. See [provider selection](/reference/memory-config#provider-selection). To rebuild:
 
 ```bash

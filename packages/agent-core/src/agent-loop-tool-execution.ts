@@ -130,6 +130,7 @@ export async function prepareToolCallExecution(
     interruption?.dispose();
     acceptingUpdates = false;
     scopedExecutionContext.pendingInput = undefined;
+    scopedExecutionContext.settleEarlierCalls = undefined;
     pendingInput = undefined;
     for (const release of inputSubscriptions) {
       release();
@@ -363,7 +364,18 @@ export async function prepareToolCallExecution(
 
 export type ToolPlanState = {
   executionStarted: boolean;
+  launches: Array<{ toolCall: AgentToolCall; settled: Promise<void> }>;
 };
+
+export async function settleEarlierToolCalls(
+  toolPlan: ToolPlanState,
+  toolCall: AgentToolCall,
+): Promise<boolean> {
+  const index = toolPlan.launches.findIndex((launch) => launch.toolCall === toolCall);
+  const earlier = toolPlan.launches.slice(0, index === -1 ? undefined : index);
+  await Promise.all(earlier.map((launch) => launch.settled));
+  return earlier.length > 0;
+}
 
 export type ReadyPreparedToolCall = PreparedToolCall & { execution: ReadyToolCallExecution };
 
@@ -424,6 +436,13 @@ export async function launchParallelToolCalls(
     };
     const outcome = current.entry.execution.execute(onStart);
     launchState.outcome = outcome;
+    toolPlan.launches.push({
+      toolCall: current.entry.toolCall,
+      settled: outcome.then(
+        () => {},
+        () => {},
+      ),
+    });
     if (started) {
       result.started.push({ ...current, outcome });
     }

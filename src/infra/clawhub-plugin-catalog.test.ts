@@ -2,7 +2,7 @@ import { Value } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginDiscoveryDetailSchema } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { joinClawHubPluginDetail } from "../plugins/catalog-discovery.js";
-import { jsonResponse } from "../test-helpers/http.js";
+import { jsonResponse, requestUrl } from "../test-helpers/http.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   fetchClawHubPluginCatalog,
@@ -46,6 +46,17 @@ async function catalog(
   return { result, url: fetchImpl.url() };
 }
 
+function mockPages(respond: (cursor: string | null, url: URL) => Response) {
+  const cursors: Array<string | null> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    const cursor = url.searchParams.get("cursor");
+    cursors.push(cursor);
+    return respond(cursor, url);
+  });
+  return cursors;
+}
+
 function readCategories(categories: unknown[]) {
   mockResponse({ categories });
   return fetchClawHubPluginCategories(registry);
@@ -75,13 +86,13 @@ it.each([false, true])(
   async (disabled) => {
     await withEnvAsync({ CLAWHUB_DISABLE_TELEMETRY: String(disabled) }, async () => {
       const fetchImpl = vi
-        .fn(async (_input: string | URL | Request) =>
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () =>
           jsonResponse({
             results: [{ score: 9, package: { ...remotePlugin, capabilities: ["tools"] } }],
           }),
         )
         .mockRejectedValueOnce(new TypeError("fetch failed"));
-      vi.spyOn(globalThis, "fetch").mockImplementation(fetchImpl);
       const result = fetchClawHubPluginCatalog({
         ...registry,
         query: "memory",
@@ -101,7 +112,7 @@ it.each([false, true])(
       if (!input) {
         throw new Error("Expected a catalog request");
       }
-      const url = new URL(input instanceof Request ? input.url : input);
+      const url = new URL(requestUrl(input));
       expect(url.pathname).toBe("/api/v1/plugins/search");
       expect(Object.fromEntries(url.searchParams)).toEqual({
         q: "memory",
@@ -169,7 +180,7 @@ it("keeps Official category authentication independent of the curated reader", a
     async () => {
       const requests: Array<{ curated: boolean; authenticated: boolean }> = [];
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : input);
+        const url = new URL(requestUrl(input));
         requests.push({
           curated: url.searchParams.get("curated") === "true",
           authenticated: new Headers(init?.headers).has("authorization"),
@@ -243,7 +254,7 @@ it.each([false, true])(
     ];
     const cursors: Array<string | null> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+      const url = new URL(requestUrl(input));
       if (url.pathname.endsWith("/capabilities")) {
         return jsonResponse({
           capabilities: [{ contractKey: "webFetchProviders", slug: "web-fetch" }],
@@ -328,7 +339,7 @@ it.each(["verified", "legacy", "partial"] as const)(
     ];
     const urls: URL[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : input);
+      const url = new URL(requestUrl(input));
       urls.push(url);
       if (url.pathname.endsWith("/capabilities")) {
         expect(new Headers(init?.headers).has("authorization")).toBe(false);
@@ -378,7 +389,7 @@ it("retries a failed vocabulary check and distinguishes incomplete ranked search
   };
   let probes = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = new URL(input instanceof Request ? input.url : input);
+    const url = new URL(requestUrl(input));
     if (url.pathname.endsWith("/capabilities")) {
       return ++probes === 1
         ? new Response("Unavailable", { status: 503 })
@@ -399,11 +410,7 @@ it("retries a failed vocabulary check and distinguishes incomplete ranked search
 it.each([false, true])(
   "requires user continuation at the sparse read limit even when the boundary page matches: %s",
   async (matchAtLimit) => {
-    const cursors: Array<string | null> = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      const cursor = url.searchParams.get("cursor");
-      cursors.push(cursor);
+    const cursors = mockPages((cursor, url) => {
       expect(Object.fromEntries(url.searchParams)).toEqual({
         category: "web",
         curated: "true",
@@ -413,22 +420,12 @@ it.each([false, true])(
         ...(cursor ? { cursor } : {}),
       });
       const index = Number(cursor ?? 0);
-      return jsonResponse(
-        index === 9
-          ? { items: [{ ...remotePlugin, capabilities: ["web-fetch"] }] }
-          : {
-              items:
-                index % 2 === 0
-                  ? []
-                  : [
-                      {
-                        ...remotePlugin,
-                        capabilities: index === 7 && matchAtLimit ? ["web-fetch"] : ["web-search"],
-                      },
-                    ],
-              nextCursor: String(index + 1),
-            },
-      );
+      const matches = index === 9 || (index === 7 && matchAtLimit);
+      const capabilities = matches ? ["web-fetch"] : ["web-search"];
+      return jsonResponse({
+        items: index % 2 === 0 ? [] : [{ ...remotePlugin, capabilities }],
+        nextCursor: index === 9 ? undefined : String(index + 1),
+      });
     });
     const options = { ...registry, category: "web", capabilities: "web-fetch", limit: 5 };
     const first = await fetchClawHubPluginCatalog(options);
@@ -447,11 +444,7 @@ it.each(["rate limit", "not found", "network error"])(
   "resumes the first unfinished page after a later %s",
   async (failure) => {
     vi.spyOn(performance, "now").mockReturnValue(1000);
-    const cursors: Array<string | null> = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      const cursor = url.searchParams.get("cursor");
-      cursors.push(cursor);
+    const cursors = mockPages((cursor) => {
       if (!cursor) {
         return jsonResponse({ items: [], nextCursor: "page-two" });
       }

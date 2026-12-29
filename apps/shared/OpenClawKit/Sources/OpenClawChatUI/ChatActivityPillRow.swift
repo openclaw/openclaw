@@ -39,17 +39,40 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
     @State private var fadesTrailing = false
 
     var body: some View {
+        let isRestoredDraft = self.status?.id == OpenClawChatStatus.restoredDraftID
+        let hasActivities = self.viewModel.replyTarget != nil || !self.pills.isEmpty
+        VStack(alignment: .leading, spacing: ChatActivityPillMetrics.spacing) {
+            if !isRestoredDraft || hasActivities {
+                self.scrollingPills(status: isRestoredDraft ? nil : self.status)
+            }
+            if isRestoredDraft, let status = self.status {
+                ChatStatusStripFace(status: status, hasActivityRow: hasActivities)
+                    .frame(width: self.column.columnWidth)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+            }
+        }
+        .fixedSize(horizontal: false, vertical: isRestoredDraft && hasActivities)
+        // The open effort bar floats over this band; the pills step aside until it closes.
+        .opacity(self.panels?.panel == .effort ? 0 : 1)
+        .allowsHitTesting(self.panels?.panel != .effort)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Chat activity"))
+        .accessibilityIdentifier("chat-activity-pills")
+    }
+
+    private func scrollingPills(status: OpenClawChatStatus?) -> some View {
         let animation: Animation? = self.reduceMotion ? nil : .smooth(duration: 0.2)
-        let hasNeighbors = !self.pills.isEmpty || self.status != nil
+        let hasNeighbors = !self.pills.isEmpty || status != nil
         let replyWidth = max(0, self.column.columnWidth - (hasNeighbors ? ChatActivityPillMetrics.fade : 0))
-        ScrollView(.horizontal, showsIndicators: false) {
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ChatActivityPillMetrics.spacing) {
                 if let target = self.viewModel.replyTarget {
                     ChatReplyPill(target: target, onCancel: self.viewModel.clearReplyTarget)
                         .frame(maxWidth: replyWidth)
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
-                if let status = self.status {
+                if let status {
                     ChatStatusStripFace(status: status)
                         .frame(maxWidth: self.column.columnWidth)
                         .transition(.opacity)
@@ -94,7 +117,7 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                     }
                 }
             }
-            .animation(animation, value: self.status?.id)
+            .animation(animation, value: status?.id)
             .animation(animation, value: self.pills)
             .animation(animation, value: self.viewModel.replyTarget?.selectionID)
         }
@@ -120,12 +143,6 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                     .frame(width: self.fadesTrailing ? ChatActivityPillMetrics.fade : 0)
             }
         }
-        // The open effort bar floats over this band; the pills step aside until it closes.
-        .opacity(self.panels?.panel == .effort ? 0 : 1)
-        .allowsHitTesting(self.panels?.panel != .effort)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Chat activity"))
-        .accessibilityIdentifier("chat-activity-pills")
     }
 }
 
@@ -138,7 +155,7 @@ enum ChatActivityPillMetrics {
     static let fade: CGFloat = 20
     /// The smallest face, 38 pt, grows to a 44 pt target with this much room above and below.
     static let hitOutset: CGFloat = 3
-    /// The progress pill's label stops here and fades, as the web caps it at 224 px.
+    /// The progress and swarm pills' labels stop here and fade, as the web caps progress at 224 px.
     static let progressLabelWidth: CGFloat = 176
     /// The pills' faces sit 8 pt above the composer's surface, as the status strip and the effort bar do:
     /// the dock's 6 pt spacing and the composer's 4 pt inset, less the 4 pt hit outset and 2 pt.
@@ -219,6 +236,13 @@ private struct ChatActivityPillButton: View {
             .accessibilityHidden(true)
     }
 
+    private var capsLabel: Bool {
+        switch self.pill.kind {
+        case .progress, .swarm: self.pill.count != nil
+        default: false
+        }
+    }
+
     @ViewBuilder
     private var label: some View {
         let text = Text(verbatim: self.pill.label)
@@ -229,7 +253,7 @@ private struct ChatActivityPillButton: View {
             ChatActivityVisibleMotion { visible in
                 text.chatTextShimmer(visible)
             }
-        } else if self.pill.kind == .progress, self.pill.count != nil {
+        } else if self.capsLabel {
             let text = text.foregroundStyle(Self.color(self.pill.labelTone))
             // A step title is a label, not a sentence; past its width it fades into the pill, never "…".
             ChatActivityFadingLabel(cap: self.labelCap) { text }

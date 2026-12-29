@@ -162,6 +162,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
     changed: boolean,
     explicit: boolean | undefined,
     plannedOn: "platform" | "subscription" | false,
+    rateLimitRotation?: Parameters<typeof prepareEmbeddedRunRuntime>[0]["rateLimitRotation"],
   ) {
     selectedHarness.id = "openclaw";
     vi.stubGlobal(
@@ -206,6 +207,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
     const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
       prepareEmbeddedRunRuntime({
         assertCurrent: () => {},
+        rateLimitRotation,
         runParams: {
           runId,
           admittedRunContext: createTestAdmittedRunContext(runId),
@@ -246,6 +248,48 @@ describe("selected route thinking metadata at runtime preparation", () => {
     );
     return { runtime, plan, order, next };
   }
+
+  it("uses the rotated account's implicit reasoning level after a refresh", async () => {
+    const { runtime, order } = await prepareEmbeddedRoute(
+      "subscription",
+      false,
+      false,
+      "subscription",
+    );
+    try {
+      const initial = runtime.snapshot().thinkLevel;
+      expect(
+        await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+          runtime.advanceAttemptAuthProfile(),
+        ),
+      ).toBe(true);
+      const selected = runtime.snapshot();
+      expect(selected.thinkLevel).not.toBe(initial);
+      const { runtime: resumed } = await prepareEmbeddedRoute(
+        "subscription",
+        false,
+        false,
+        "subscription",
+        {
+          provider: "openai",
+          modelId: MODEL_ID,
+          previousProfileId: order[0],
+          profileId: selected.lastProfileId,
+        },
+      );
+      try {
+        expect(resumed.snapshot()).toMatchObject({
+          lastProfileId: selected.lastProfileId,
+          thinkLevel: selected.thinkLevel,
+        });
+      } finally {
+        resumed.stopRuntimeAuthRefreshTimer();
+      }
+    } finally {
+      runtime.stopRuntimeAuthRefreshTimer();
+      selectedHarness.id = "codex";
+    }
+  });
 
   it("projects ultra with the physical model when a logical alias has a different ladder", async () => {
     const resolve = modelHarness.resolveEmbeddedRunEffectiveModel;

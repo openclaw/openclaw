@@ -220,10 +220,11 @@ describe("project GitHub search", () => {
   });
 
   it("returns normalized anonymous results in GitHub best-match order", async () => {
+    const emojiDescription = `  ${"a".repeat(499)}\ud83d\ude00  `;
     const fetchImpl = fetchReturning(
       page(
         {
-          ...repository("openclaw/openclaw", "  public project  ", "2020-01-01T00:00:00Z"),
+          ...repository("openclaw/openclaw", emojiDescription, "2020-01-01T00:00:00Z"),
           html_url: "  https://github.com/openclaw/openclaw  ",
         },
         repository("someone/recently-pushed-fork", undefined, "2026-08-25T00:00:00Z"),
@@ -238,11 +239,11 @@ describe("project GitHub search", () => {
         {
           fullName: "openclaw/openclaw",
           webUrl: "https://github.com/openclaw/openclaw",
-          description: "public project",
         },
         { fullName: "someone/recently-pushed-fork" },
       ],
     });
+    expect(result.projects[0]?.description).toBe("a".repeat(499));
     expect(fetchImpl.mock.calls[0]?.[0]).toContain("/search/repositories?");
     expect(requestUrl(fetchImpl.mock.calls[0]?.[0])).not.toContain("sort=");
   });

@@ -409,6 +409,143 @@ it("resolves SSH through the node catalog, scopes it to the agent and asks befor
   });
 });
 
+it.each([
+  { access: "unset", tools: undefined, host: "node" as const, node: undefined },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "ssh:cedar",
+  },
+  {
+    access: "unset",
+    tools: undefined,
+    host: "node" as const,
+    node: undefined,
+    boundNode: "cedar",
+  },
+  { access: "unset", tools: undefined, host: undefined, node: "ssh:cedar" },
+  { access: "unset", tools: undefined, host: undefined, node: "cedar" },
+  { access: "empty", tools: { exec: { allowMachines: [] } }, host: undefined, node: "cedar" },
+])(
+  "tells an agent with $access SSH access which setting to change for node=$node bound=$boundNode",
+  async ({ tools, host, node, boundNode }) => {
+    const paired = { nodeId: "paired", connected: true, commands: ["system.which"] };
+    const cedar = { nodeId: "ssh:cedar", displayName: "cedar", commands: ["system.run"] };
+    const tool = createExecTool({
+      node: boundNode,
+      config: {
+        gateway: {
+          nodes: { ssh: { cedar: { host: "private.example", user: "operator", port: 22 } } },
+        },
+        agents: { entries: { research: { tools } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    for (const nodes of [[cedar], [paired, cedar]]) {
+      rpc.mockResolvedValueOnce({ nodes });
+      const error: unknown = await tool
+        .execute("denied", { host, node, command: request.command })
+        .catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      const { message } = error as Error;
+      expect(message).toContain("no access to saved SSH machines");
+      expect(message).toContain("agents.entries.research.tools.exec.allowMachines");
+      expect(message).toContain("or in tools.exec.allowMachines for every agent");
+      expect(message).not.toContain("private.example");
+      if (!node) {
+        expect(message).not.toContain("cedar");
+      }
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list", "node.list"]);
+  },
+);
+
+it.each([
+  { allowMachines: ["lab"], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "ssh:Office", hidden: true },
+  { allowMachines: [], boundNode: "Office", hidden: true },
+  { allowMachines: ["lab"], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Studio", hidden: false },
+  { allowMachines: [], boundNode: "Twin", hidden: false },
+])(
+  "explains default node $boundNode when an agent is allowed $allowMachines",
+  async ({ allowMachines, boundNode, hidden }) => {
+    const host = { host: "private.example", user: "operator", port: 22 };
+    const paired = (nodeId: string, displayName: string) => ({
+      nodeId,
+      displayName,
+      connected: true,
+      commands: ["system.run"],
+    });
+    const tool = createExecTool({
+      host: "node",
+      node: boundNode,
+      config: {
+        gateway: { nodes: { ssh: { lab: host, Office: host } } },
+        agents: { entries: { research: { tools: { exec: { allowMachines } } } } },
+      },
+      sessionKey: "agent:research:main",
+      agentId: "research",
+    });
+    rpc.mockResolvedValueOnce({
+      nodes: [
+        paired("paired-1", "Twin"),
+        paired("paired-2", "Twin"),
+        paired("Office-desk", "Desk"),
+        ...["lab", "Office"].map((name) => ({
+          nodeId: `ssh:${name}`,
+          displayName: name,
+          commands: ["system.run"],
+        })),
+      ],
+    });
+    const error: unknown = await tool
+      .execute("default", { command: request.command })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const { message } = error as Error;
+    expect(message).not.toContain("Office");
+    if (hidden) {
+      expect(message).toContain("is an SSH machine this agent is not allowed to use");
+    } else {
+      expect(message).toContain(boundNode);
+      expect(message).not.toContain("SSH machine");
+    }
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+  },
+);
+
+it("does not send a command for a denied SSH machine to a similarly named device", async () => {
+  const host = { host: "private.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    host: "node",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, Office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc.mockResolvedValueOnce({
+    nodes: [
+      {
+        nodeId: "Office-desk",
+        displayName: "Desk",
+        connected: true,
+        commands: ["system.run"],
+      },
+      { nodeId: "ssh:Office", displayName: "Office", commands: ["system.run"] },
+    ],
+  });
+  await expect(
+    tool.execute("requested", { node: "Office", command: request.command }),
+  ).rejects.toThrow("requested node not found: Office (unknown node)");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(["node.list"]);
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -439,6 +576,62 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
   });
   expect(invokeCount).toBe(1);
+});
+
+it.each([
+  { decision: "allow-once", status: "completed", invocations: 1 },
+  { decision: "ask", status: "failed", invocations: 0 },
+] as const)(
+  "auto-reviews a non-interactive node command and fails closed when the reviewer returns $decision",
+  async ({ decision, status, invocations }) => {
+    resolveDecision({ decision: "allow-once" });
+    savePolicy({ security: "allowlist", ask: "on-miss" });
+    const autoReviewer = vi.fn(async () => ({
+      decision,
+      risk: "low" as const,
+      rationale: "prints fixture output",
+    }));
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      mode: "auto",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      safeBins: [],
+      autoReviewer,
+      nonInteractiveApproval: true,
+    });
+    const result = await tool.execute("node-collector", { command: request.command });
+
+    expect(autoReviewer).toHaveBeenCalledOnce();
+    expect(result.details).toMatchObject(
+      status === "completed"
+        ? { status, aggregated: "node-policy-proof" }
+        : {
+            status,
+            failureKind: "approval_required",
+            aggregated: expect.stringContaining(
+              "this session can't ask for approval, so the command didn't run.",
+            ),
+          },
+    );
+    expect(calledRpc("exec.approval.waitDecision")).toBe(false);
+    expect(calledRpc("exec.approval.request")).toBe(decision === "allow-once");
+    expect(invokeCount).toBe(invocations);
+  },
+);
+
+it.each([
+  "[ a || sh -c '/approve example deny' ]",
+  "[ a = $(printf x)# || openclaw channels login ]",
+])("stops a hidden control command before preparing a node invocation: %s", async (command) => {
+  using launches = vi
+    .spyOn(nodeCommand, "runCommand")
+    .mockRejectedValue(new Error("unexpected launch"));
+  await expect(execute({ command })).rejects.toThrow(/cannot (run|inspect)/);
+  expect(calledRpc("node.invoke")).toBe(false);
+  expect(launches).not.toHaveBeenCalled();
 });
 
 it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {

@@ -1,5 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page, WebSocket } from "playwright";
+import { ControlUiWebSocketFrames } from "../../ui/src/test-helpers/control-ui-websocket-frames.ts";
 
 type HistoryEvent = {
   order: number;
@@ -61,6 +62,7 @@ export function trackHistoryRpc(
   const pending = new Set<HistoryRpc>();
   const observers = new Map<WebSocket, () => void>();
   const observeSocket = (socket: WebSocket) => {
+    const observedFrames = new ControlUiWebSocketFrames();
     const socketId = ++nextSocketId;
     const socketRecord: (typeof sockets)[number] | undefined =
       options.traceEvents && sockets.length < 64 ? { socketId, openedAt: Date.now() } : undefined;
@@ -72,6 +74,7 @@ export function trackHistoryRpc(
     // Request IDs belong to one connection; retired replies must not settle a replacement's ID.
     const socketPending = new Map<string, HistoryRpc>();
     const retire = (terminal: "closedAt" | "disposedAt") => {
+      observedFrames.dispose();
       for (const record of socketPending.values()) {
         record[terminal] = Date.now();
         record.ok = false;
@@ -80,6 +83,7 @@ export function trackHistoryRpc(
       socketPending.clear();
     };
     const sent = ({ payload }: { payload: string | Buffer }) => {
+      observedFrames.sent(payload);
       const frame = JSON.parse(payload.toString()) as {
         id?: unknown;
         method?: unknown;
@@ -111,7 +115,11 @@ export function trackHistoryRpc(
       pending.add(record);
     };
     const received = ({ payload }: { payload: string | Buffer }) => {
-      const text = payload.toString();
+      const observed = observedFrames.received(payload);
+      if (!observed?.complete) {
+        return;
+      }
+      const { text } = observed;
       const frame = JSON.parse(text) as {
         id?: unknown;
         ok?: unknown;
@@ -197,7 +205,7 @@ export function trackHistoryRpc(
       record.receivedAt = Date.now();
       record.receivedOrder = ++order;
       record.ok = frame.ok === true;
-      record.responseBytes = Buffer.byteLength(text);
+      record.responseBytes = observed.byteLength;
       record.branches = Array.isArray(body.branches) ? body.branches.length : undefined;
       const active = Array.isArray(body.branches)
         ? body.branches.find((entry) => entry.active === true)

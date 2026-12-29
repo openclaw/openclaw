@@ -1002,7 +1002,8 @@ describe("update repair ledger recovery", () => {
         problem === "channel-only outage" ? [{ id: "test", error: "failed" }] : [],
     });
     if (problem === "channel-only outage") {
-      await updateRepairCommand({});
+      await updateRepairCommand({ timeout: "1" });
+      expect(mocks.reachable).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 1_000 }));
 
       expect(mocks.finalize).not.toHaveBeenCalled();
       expect(getUpdateRun(run.runId)?.steps).toContainEqual(

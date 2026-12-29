@@ -41,7 +41,16 @@ async function runModelsListCommand(
 ) {
   ensureFlagCompatibility(opts);
   signal?.throwIfAborted();
+  const rawAgent = opts.agent?.trim();
+  if (opts.agent !== undefined && !rawAgent) {
+    const message = "--agent must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   const rawProvider = opts.provider?.trim();
+  if (opts.provider !== undefined && !rawProvider) {
+    const message = "--provider must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   if (rawProvider && /\s/u.test(rawProvider)) {
     const message = `Invalid provider filter "${sanitizeTerminalText(rawProvider)}". Use a provider id such as "moonshot", not a display label.`;
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
@@ -49,18 +58,35 @@ async function runModelsListCommand(
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const params: ModelsListParams = {
-    ...(opts.agent?.trim() ? { agentId: opts.agent.trim() } : {}),
+    ...(rawAgent ? { agentId: rawAgent } : {}),
     view: opts.all || provider ? "all" : "default",
     ...(provider ? { provider } : {}),
     includeDetails: true,
     ...(opts.refresh ? { refresh: true } : {}),
   };
+  let refreshUnfinished = false;
   let result = await readSelectedGatewayModelCatalog(
     cfg,
     params,
     opts.refresh ? MODEL_CATALOG_REFRESH_TIMEOUT_MS : undefined,
     signal,
-  );
+  ).catch(async (error: unknown) => {
+    if (!opts.refresh) {
+      throw error;
+    }
+    const { refresh: _refresh, ...savedParams } = params;
+    const saved = await readSelectedGatewayModelCatalog(
+      cfg,
+      { ...savedParams, preparedOnly: true },
+      undefined,
+      signal,
+    ).catch(() => undefined);
+    if (!saved) {
+      throw error;
+    }
+    refreshUnfinished = true;
+    return saved;
+  });
   let warnings = getModelCatalogWarnings(result);
   if (!result) {
     runtime.error(
@@ -174,6 +200,12 @@ async function runModelsListCommand(
   signal?.throwIfAborted();
   for (const warning of warnings) {
     runtime.error(`${warning.message} ${warning.fixHint}`);
+  }
+  if (opts.refresh && (refreshUnfinished || result.pendingProviders?.length)) {
+    const names = sanitizeTerminalText(result.pendingProviders?.join(", ") ?? "");
+    runtime.error(
+      `Model discovery did not finish${names ? ` for ${names}` : ""}. This list may be incomplete. Run openclaw models list again in a moment.`,
+    );
   }
   if (result.refreshFailed) {
     runtime.error(

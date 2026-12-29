@@ -53,6 +53,8 @@ Define MCP servers under `mcp.servers`. You can also manage them with `openclaw 
 }
 ```
 
+To share [the built-in agent’s tool trace](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls) with a trusted server, map its name to an origin in the Gateway config, for example `mcp.traceparentOrigins.remote: "https://example.com"`. This is off by default.
+
 Keys under `mcp.servers.<name>`:
 
 | Key                                        | Default       | Description                                                                                                                                                         |
