@@ -64,11 +64,30 @@ const checkGuidance = new Map([
   ["cancelled", "The test was interrupted. Check the desktop session and retry."],
 ]);
 
+async function usesBundledMcp(config: OpenClawConfig, agentId: string, model?: ModelRef) {
+  if (!model) {
+    return false;
+  }
+  const { resolveCliRuntimeExecutionProvider } = await import("../agents/model-runtime-aliases.js");
+  const runtime = resolveCliRuntimeExecutionProvider({
+    cfg: config,
+    agentId,
+    provider: model.provider,
+    modelId: model.model,
+  });
+  if (!runtime) {
+    return false;
+  }
+  const { resolveCliBackendConfig } = await import("../agents/cli-backends.js");
+  return resolveCliBackendConfig(runtime, config, { agentId })?.bundleMcp === true;
+}
+
 async function gatewayAllowsComputer(
   config: OpenClawConfig,
-  source: { agentId: string; model?: ModelRef } | { checked: ComputerUseCapabilityDescriptor },
+  bundledMcp: boolean,
+  checked?: ComputerUseCapabilityDescriptor,
 ) {
-  if (!("checked" in source) && !config.tools?.gatewayPolicy) {
+  if (!checked && !config.tools?.gatewayPolicy) {
     return true;
   }
   const { applyGatewayToolPolicy, isGatewayToolAllowedWithoutAction } =
@@ -78,34 +97,22 @@ async function gatewayAllowsComputer(
   }
   const { availableComputerActions, COMPUTER_TOOL_ACTIONS, createComputerToolSchema } =
     await import("../agents/tools/computer-tool-schema.js");
-  const actions =
-    "checked" in source
-      ? availableComputerActions(source.checked.actions, true)
-      : (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES;
+  const actions = availableComputerActions(
+    checked?.actions ??
+      (await import("../plugins/computer-use-contract.js")).COMPUTER_USE_V2_ACTION_NAMES,
+    !bundledMcp,
+  );
   const { canStartCuaExecution } = await import("../agents/tools/computer-tool-request.js");
   const starters = actions.filter(canStartCuaExecution);
   const allows = (candidates: typeof actions, allowTakeControl: boolean) => {
     const parameters = createComputerToolSchema(candidates, "paired", allowTakeControl);
     return applyGatewayToolPolicy([{ name: "computer", parameters }], config).length > 0;
   };
-  if (!starters.length || !allows(starters, config.desktop?.host?.enabled === true)) {
-    return false;
-  }
-  if ("checked" in source || !source.model || allows(COMPUTER_TOOL_ACTIONS, true)) {
-    return true;
-  }
-  const { resolveCliRuntimeExecutionProvider } = await import("../agents/model-runtime-aliases.js");
-  const runtime = resolveCliRuntimeExecutionProvider({
-    cfg: config,
-    agentId: source.agentId,
-    provider: source.model.provider,
-    modelId: source.model.model,
-  });
-  if (!runtime) {
-    return true;
-  }
-  const { resolveCliBackendConfig } = await import("../agents/cli-backends.js");
-  return !resolveCliBackendConfig(runtime, config, { agentId: source.agentId })?.bundleMcp;
+  return (
+    (!bundledMcp || checked !== undefined || allows(COMPUTER_TOOL_ACTIONS, true)) &&
+    starters.length > 0 &&
+    allows(starters, config.desktop?.host?.enabled === true)
+  );
 }
 
 async function resolveDesktopModel(cfg: OpenClawConfig, agentId: string) {
@@ -555,6 +562,7 @@ export async function setupGatewayDesktop(params: {
   });
   const sandbox = await resolveSandboxRuntimeStatusAsync({ cfg: current, agentId, sessionKey });
   const { model, issue: modelIssue } = await resolveDesktopModel(current, agentId);
+  const bundledMcp = await usesBundledMcp(current, agentId, model);
   const policyDenied =
     "The agent’s tool policy excludes computer. Review the profile, sandbox and tool restrictions before retrying. No permissions changed.";
   const policy = resolveEffectiveToolPolicy({
@@ -576,7 +584,7 @@ export async function setupGatewayDesktop(params: {
         policy.providerProfileAlsoAllow,
       ),
     ]) ||
-    !(await gatewayAllowsComputer(current, { agentId, model }))
+    !(await gatewayAllowsComputer(current, bundledMcp))
   ) {
     recordTest({
       outcome: "failed",
@@ -750,7 +758,7 @@ export async function setupGatewayDesktop(params: {
     }
     effects.assertCurrent();
     if (!failure && binding && checked) {
-      if (!(await gatewayAllowsComputer(current, { checked }))) {
+      if (!(await gatewayAllowsComputer(current, bundledMcp, checked))) {
         recordTest({
           outcome: "failed",
           step: "policy",

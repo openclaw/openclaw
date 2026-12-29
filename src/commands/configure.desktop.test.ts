@@ -196,11 +196,19 @@ it.each([
 
 it.each([
   { runtime: "claude-cli", actions: ["list_windows"], allowed: false },
+  { runtime: "claude-cli", actions: ["hold_key", "get_recording_state"], allowed: false },
+  {
+    runtime: "claude-cli",
+    actions: ["key", "get_recording_state"],
+    allowed: false,
+    unsupported: true,
+  },
   { runtime: "claude-cli", actions: ["left_click", "list_windows"], allowed: true },
   { runtime: "openclaw", actions: ["list_windows"], allowed: true },
+  { runtime: "openclaw", actions: ["hold_key", "get_recording_state"], allowed: true },
 ])(
   "checks computer discovery for $runtime with $actions",
-  async ({ runtime, actions, allowed }) => {
+  async ({ runtime, actions, allowed, unsupported }) => {
     const config = {
       agents: {
         defaults: {
@@ -211,13 +219,17 @@ it.each([
       tools: { gatewayPolicy: { allow: ["computer"], actions: { computer: actions } } },
     };
     await fixture(config, async ({ attempt, check }) => {
-      check.mockResolvedValue({ ...checked, actions: [...checked.actions, "list_windows"] });
+      check.mockResolvedValue({
+        ...checked,
+        actions: [...checked.actions, "list_windows", "get_recording_state"],
+        features: { ...checked.features, recording: true },
+      });
       const prompts = await attempt(["allow"]);
-      expect(check).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(check).toHaveBeenCalledTimes(allowed || unsupported ? 1 : 0);
       expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(allowed);
       if (!allowed) {
         expect(prompts.note).toHaveBeenCalledWith(
-          expect.stringContaining("tool policy"),
+          expect.stringContaining(unsupported ? "No supported computer action" : "tool policy"),
           expect.any(String),
         );
       }
