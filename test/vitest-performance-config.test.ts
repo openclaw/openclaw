@@ -340,7 +340,7 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
   });
 
   it("ignores only plain path lists in the project cache key", async () => {
-    const ignored = VITEST_PROJECT_CACHE_IGNORED_FILES.map((file) => `./${file}`);
+    const ignored = new Set(VITEST_PROJECT_CACHE_IGNORED_FILES.map((file) => `./${file}`));
     const isPathData = (value: unknown): boolean =>
       typeof value === "string" ||
       (value instanceof Map
@@ -351,7 +351,7 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
       const url = new URL(`./vitest/${file}`, import.meta.url);
       const source = fs.readFileSync(url, "utf8");
       const imports = [...source.matchAll(/\bfrom\s+["']([^"']+)["']/gu)].map((match) => match[1]);
-      expect(imports.filter((specifier) => !ignored.includes(specifier ?? ""))).toEqual([]);
+      expect(imports.filter((specifier) => !ignored.has(specifier ?? ""))).toEqual([]);
       expect(source).not.toMatch(/\b(?:import|require)\s*\(|\bimport\s+["']/u);
       const exported = Object.entries((await import(url.href)) as Record<string, unknown>);
       const other = exported.filter(
