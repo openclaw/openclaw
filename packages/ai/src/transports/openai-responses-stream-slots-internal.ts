@@ -221,6 +221,13 @@ function uniquePosition(text: string, source: string) {
   return at >= 0 && !text.includes(source, at + 1) ? at : undefined;
 }
 
+function snapshotOffset(container: SnapshotPart, seed: SnapshotPart) {
+  if (container.refusal !== seed.refusal) {
+    return undefined;
+  }
+  return container.text.startsWith(seed.text) ? 0 : uniquePosition(container.text, seed.text);
+}
+
 function retainedPrefix(text: string, context: string, minimum: number) {
   if (context.length === minimum || text.includes(context)) {
     return context;
@@ -261,18 +268,19 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   const positions = before.map((part, index) => {
     const indexed = after[index];
     const sameKind = part.refusal === indexed?.refusal;
+    const exact = sameKind && indexed?.text === part.text && part.text.length > 0;
     if (
-      embedded &&
-      sameKind &&
-      indexed?.text === part.text &&
-      part.text &&
-      sourceOffset + embedded !== target
+      embedded !== undefined &&
+      exact &&
+      sourceOffset + embedded !== target &&
+      uniquePosition(raw, part.text) === sourceOffset
     ) {
       embedded = undefined;
     }
     const position = {
       part,
       base: sourceOffset,
+      exact,
       at: sameKind && part.text && indexed?.text.startsWith(part.text) ? target : undefined,
       sourceEnd: raw.length,
       to: final.length,
@@ -286,13 +294,21 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       const { part, base } = position;
       position.sourceEnd = next.base;
       position.to = next.at;
-      const at =
-        embedded !== undefined
-          ? embedded + base
-          : (position.at ??
-            (uniquePosition(raw, part.text) === base
-              ? uniquePosition(final, part.text)
-              : undefined));
+      const adjacent = next.at - part.text.length;
+      let at = position.at;
+      if (embedded !== undefined) {
+        at = embedded + base;
+      } else if (
+        !position.exact &&
+        next.base < raw.length &&
+        base + part.text.length === next.base &&
+        adjacent >= 0 &&
+        final.startsWith(part.text, adjacent)
+      ) {
+        at = adjacent;
+      } else if (at === undefined && uniquePosition(raw, part.text) === base) {
+        at = uniquePosition(final, part.text);
+      }
       if (at !== undefined && part.text && at + part.text.length <= next.at) {
         position.at = at;
         return { base, at };
@@ -701,7 +717,7 @@ export function createResponsesOutputTracker(
           const prior = original[part.index];
           if (
             part.index === original.length ||
-            (prior?.refusal === part.refusal && part.text.startsWith(prior.text))
+            (prior && snapshotOffset(part, prior) !== undefined)
           ) {
             original[part.index] = part;
           }
@@ -722,15 +738,9 @@ export function createResponsesOutputTracker(
         }
         const indexed = parts[seed.index];
         const accumulated = original?.[seed.index];
-        if (
-          project &&
-          contentIndex !== undefined &&
-          alignment &&
-          accumulated &&
-          accumulated.refusal === seed.refusal &&
-          accumulated.text.startsWith(seed.text)
-        ) {
-          const at = alignment(seed, seed.text, 0);
+        const inside = accumulated && snapshotOffset(accumulated, seed);
+        if (project && contentIndex !== undefined && alignment && inside !== undefined) {
+          const at = alignment(seed, seed.text, inside);
           if (at !== undefined) {
             includeText(contentIndex, candidate, seed.text, at);
             continue;
@@ -738,7 +748,7 @@ export function createResponsesOutputTracker(
           trimmed ??= recoverTrimmedSeeds(entries, project);
           const fragment = trimmed.get(seed);
           const retainedAt = fragment
-            ? alignment(seed, fragment, seed.text.indexOf(fragment))
+            ? alignment(seed, fragment, inside + seed.text.indexOf(fragment))
             : undefined;
           if (fragment && retainedAt !== undefined) {
             includeText(contentIndex, candidate, fragment, retainedAt);

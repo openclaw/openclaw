@@ -9326,12 +9326,13 @@ const displacedSnapshots: Array<{
   seed: string;
   delta: string;
   raw: string | string[];
-  from: string;
+  from: string | RegExp;
   visible: string;
   bound: number | undefined;
   prefix?: string;
   later?: string;
   trailing?: string;
+  revised?: string;
   revision?: "output_text" | "content_part";
 }> = [
   ...["", "."].flatMap((ending) =>
@@ -9569,6 +9570,42 @@ const displacedSnapshots: Array<{
       from: "!",
       visible: remove ? "draft answer" : "draftdraft answer",
       bound: remove ? 80 : 20,
+    },
+  ]),
+  ...(["output_text", "content_part"] as const).flatMap((revision) =>
+    [true, false].map((remove) => ({
+      name: revision + " prepend remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      revision,
+      revised: "private draft",
+      raw: ["private draft", "draft"],
+      from: remove ? "private draft" : /draft$/u,
+      visible: remove ? "draft" : "private draft",
+      bound: remove ? 100 : 20,
+    })),
+  ),
+  ...[true, false].flatMap((remove) => [
+    {
+      name: "zero-offset copy remove=" + String(remove),
+      prefix: "x",
+      seed: "OK",
+      delta: "",
+      raw: ["xOK copy ", "OK"],
+      from: remove ? /^x|OK$/gu : /^xOK/gu,
+      visible: remove ? "OK copy " : " copy OK",
+      bound: remove ? 100 : 20,
+    },
+    {
+      name: "adjacent context and punctuation edit remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      later: ":internal",
+      trailing: ".",
+      raw: ["draft answer\n", "draft:internal", "!"],
+      from: remove ? "draft:internal" : "draft answer\n",
+      visible: remove ? "draft answer\n!" : "draft:internal!",
+      bound: remove ? 100 : 20,
     },
   ]),
   {
@@ -9809,7 +9846,7 @@ it.each(
       }
       if (revision) {
         clock.mockReturnValue(start + 60);
-        const text = seed + ":internal";
+        const text = example.revised ?? seed + ":internal";
         yield {
           output_index: 0,
           item_id: "m",
