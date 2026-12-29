@@ -30,7 +30,9 @@ import {
   extractAssistantPhaseText,
   extractAssistantTextForPhase,
 } from "../../shared/chat-message-content.js";
+import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { isToolHistoryBlockType } from "../chat-display-projection.canvas.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
@@ -253,6 +255,13 @@ export function createChatSendReplyDispatch(params: {
             if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== runId) {
               continue;
             }
+            const mirror = asOptionalRecord(message.openclawDeliveryMirror);
+            if (
+              mirror?.kind === MODEL_FALLBACK_NOTICE_KIND &&
+              isOpenClawDeliveryMirrorAssistantMessage(message)
+            ) {
+              continue;
+            }
             const hasTools =
               message.stopReason === "toolUse" ||
               (Array.isArray(message.content) &&
@@ -276,7 +285,6 @@ export function createChatSendReplyDispatch(params: {
             });
             if (selected !== undefined) {
               decision = selected;
-              const mirror = asOptionalRecord(message.openclawDeliveryMirror);
               if (mirror?.kind === "message-tool-source-reply" && mirror.final === true) {
                 sourceDecision = selected;
                 return;
