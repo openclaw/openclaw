@@ -13,9 +13,11 @@ Reach the Control UI from a new browser, phone, or network, and fix the connecti
 ## Device pairing (first connection)
 
 A new browser usually needs one approval, even after you sign in. Until then it shows
-an **Approve this browser** screen with the command to run on the Gateway host,
-`openclaw devices approve <requestId>`, and a **Waiting for approval…** note. Keep the
-tab open: it connects automatically once approved.
+an **Approve this browser** screen with a command to run on the Gateway host, such as
+`openclaw devices approve <requestId>` (the screen may show a `--latest` variant
+instead; run the command exactly as shown). While reconnect is pending it may also
+show a **Waiting for approval…** note. Keep the tab open: it connects automatically
+once approved, or select **Connect** if the screen asks you to.
 
 If you own the Gateway, run `openclaw dashboard` on the Gateway host. It opens a one-time
 link that gives this browser permanent administrator access.
