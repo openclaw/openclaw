@@ -215,8 +215,6 @@ async function readCandidateInputs(
   if (options.archiveReader) {
     return readCandidateArchives(options.archiveReader, options.archivePath, sourceTarballPath);
   }
-  // A checkout uses its own trusted source. The pinned harness supplies the
-  // prebuilt reader explicitly, so sealing there needs no compiler or network.
   const source = fileURLToPath(
     new URL("./docker/install-sh-smoke/archive-reader.go", import.meta.url),
   );

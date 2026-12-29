@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,7 @@ func TestFinalMemberBlock(t *testing.T) {
 		{"data without its padding", dataEnd, false},
 		{"partial padding", paddedEnd - 1, false},
 		{"complete member without trailer", paddedEnd, true},
+		{"one zero trailer", paddedEnd + tarBlockSize, true},
 		{"closed archive", raw.Len(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +72,62 @@ func TestFinalMemberBlock(t *testing.T) {
 				}
 			} else if !errors.Is(err, io.ErrUnexpectedEOF) || got.Len() != 0 {
 				t.Fatalf("incomplete member produced %q, %v", &got, err)
+			}
+		})
+	}
+}
+
+func TestFinalExtensionNeedsMember(t *testing.T) {
+	long := strings.Repeat("n", 120)
+	for _, tc := range []struct {
+		name string
+		flag byte
+		last tar.Header
+	}{
+		{"local PAX", tar.TypeXHeader, tar.Header{Name: "root/" + long, Format: tar.FormatPAX}},
+		{"GNU name", tar.TypeGNULongName, tar.Header{Name: "root/" + long, Format: tar.FormatGNU}},
+		{"GNU link", tar.TypeGNULongLink, tar.Header{Name: "root/link", Typeflag: tar.TypeSymlink, Linkname: long, Format: tar.FormatGNU}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw bytes.Buffer
+			w := tar.NewWriter(&raw)
+			if err := w.WriteHeader(&tar.Header{Name: "root/notice", Size: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(w, "ok"); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			start := raw.Len()
+			if err := w.WriteHeader(&tc.last); err != nil {
+				t.Fatal(err)
+			}
+			// The writer emitted the extension and the empty final member's header.
+			end := raw.Len() - tarBlockSize
+			if end <= start || raw.Bytes()[start+156] != tc.flag {
+				t.Fatalf("writer did not emit the requested extension")
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			complete := compressArchive(t, bytes.NewReader(raw.Bytes()))
+			var got bytes.Buffer
+			if err := readArchive("repo-file", complete, "notice", &got); err != nil || got.String() != "ok" {
+				t.Fatalf("complete archive: %q, %v", &got, err)
+			}
+			for _, blocks := range []int{0, 1, 2, 20} {
+				t.Run(strconv.Itoa(blocks), func(t *testing.T) {
+					file := compressArchive(t, io.MultiReader(bytes.NewReader(raw.Bytes()[:end]), bytes.NewReader(make([]byte, blocks*tarBlockSize))))
+					for _, request := range [][2]string{{"package-metadata", ""}, {"repo-file", "notice"}, {"member", "root/notice"}} {
+						got.Reset()
+						err := readArchive(request[0], file, request[1], &got)
+						if !errors.Is(err, io.ErrUnexpectedEOF) || got.Len() != 0 {
+							t.Fatalf("%s: got %q, %v", request[0], &got, err)
+						}
+					}
+				})
 			}
 		})
 	}
@@ -123,13 +181,80 @@ func TestExactLastMember(t *testing.T) {
 	}
 }
 
-// The image's GNU tar produces its own sparse descriptions. A later small
-// duplicate must win without materializing the earlier sparse package manifest.
-func TestSparseDuplicates(t *testing.T) {
+func requireGNUTar(t *testing.T) {
+	t.Helper()
 	version, err := exec.Command("tar", "--version").Output()
 	if err != nil || !bytes.Contains(version, []byte("GNU tar")) {
 		t.Skip("requires the packaging image's GNU tar")
 	}
+}
+
+func TestSparseMemberBoundary(t *testing.T) {
+	requireGNUTar(t)
+	const hole = 32 << 20
+	for _, physical := range []int{0, 1} {
+		t.Run(strconv.Itoa(physical), func(t *testing.T) {
+			dir := t.TempDir()
+			f, err := os.Create(filepath.Join(dir, "sparse"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Truncate(hole + 1); err != nil {
+				t.Fatal(err)
+			}
+			if physical == 1 {
+				if _, err := f.WriteAt([]byte{'!'}, hole); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("tar", "--format=gnu", "--sparse", "-cf", "-", "sparse")
+			cmd.Dir = dir
+			raw, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			size, err := strconv.ParseInt(strings.Trim(string(raw[124:136]), "\x00 "), 8, 64)
+			if err != nil || size != int64(physical) || raw[156] != tar.TypeGNUSparse {
+				t.Fatalf("GNU sparse producer: physical %d, type %q, %v", size, raw[156], err)
+			}
+			// The GNU writer stores the sole extent in its header. Join another
+			// writer's global and local PAX records immediately after that extent.
+			var joined bytes.Buffer
+			joined.Write(raw[:tarBlockSize*(1+physical)])
+			w := tar.NewWriter(&joined)
+			if err := w.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "revision"}}); err != nil {
+				t.Fatal(err)
+			}
+			name := strings.Repeat("p", 120)
+			if err := w.WriteHeader(&tar.Header{Name: name, Format: tar.FormatPAX, Size: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(w, "ok"); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			file := compressArchive(t, &joined)
+			var got bytes.Buffer
+			if err := readArchive("member", file, name, &got); err != nil || got.String() != "ok" {
+				t.Fatalf("last member: %q, %v", &got, err)
+			}
+			got.Reset()
+			if err := readArchive("package-metadata", file, "", &got); err != nil || got.String() != "{\"entryCount\":2,\"unpackedSize\":33554435}\n" {
+				t.Fatalf("sparse totals: %q, %v", &got, err)
+			}
+		})
+	}
+}
+
+// The image's GNU tar produces its own sparse descriptions. A later small
+// duplicate must win without materializing the earlier sparse package manifest.
+func TestSparseDuplicates(t *testing.T) {
+	requireGNUTar(t)
 	const logicalSize = 32 << 20
 	for _, format := range []string{"gnu", "0.0", "0.1", "1.0"} {
 		t.Run(format, func(t *testing.T) {

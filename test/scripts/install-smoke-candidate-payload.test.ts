@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { createSync } from "tar/raw";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   sealInstallSmokeCandidatePayload,
   verifyInstallSmokeCandidatePayload,
@@ -13,6 +15,8 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
+let prebuiltReader: string;
 const IDENTITY = {
   harnessRepository: "openclaw/openclaw",
   harnessSha: "1".repeat(40),
@@ -88,25 +92,65 @@ async function sealFixture() {
   };
 }
 
-function seal(fixture: Awaited<ReturnType<typeof createFixture>>, archiveReader?: string) {
+function seal(
+  fixture: Awaited<ReturnType<typeof createFixture>>,
+  reader: { archiveReader?: string } = { archiveReader: prebuiltReader },
+) {
   return sealInstallSmokeCandidatePayload({
     ...IDENTITY,
     archivePath: fixture.archivePath,
-    archiveReader,
+    ...reader,
     outputDir: fixture.payloadDir,
     packageDir: fixture.packageDir,
   });
 }
 
 describe("install smoke candidate payload", () => {
+  beforeAll(() => {
+    const dir = suiteDirs.make("install-smoke-reader-");
+    prebuiltReader = path.join(dir, process.platform === "win32" ? "reader.exe" : "reader");
+    execFileSync("go", ["build", "-trimpath", "-o", prebuiltReader, "archive-reader.go"], {
+      cwd: "scripts/docker/install-sh-smoke",
+      env: {
+        ...process.env,
+        CGO_ENABLED: "0",
+        GO111MODULE: "off",
+        GOTOOLCHAIN: "local",
+        GOPROXY: "off",
+      },
+    });
+  });
+
   it("reports how to seal with a missing compiler or missing prebuilt reader", async () => {
     const fixture = await createFixture();
     await withEnvAsync({ PATH: fixture.payloadDir }, async () => {
-      await expect(seal(fixture)).rejects.toThrow(/requires Go 1\.20.*--archive-reader/);
-      await expect(seal(fixture, path.join(fixture.root, "missing-reader"))).rejects.toThrow(
-        /Could not start .*missing-reader.*--archive-reader/,
-      );
+      await expect(seal(fixture, {})).rejects.toThrow(/requires Go 1\.20.*--archive-reader/);
+      await expect(
+        seal(fixture, { archiveReader: path.join(fixture.root, "missing-reader") }),
+      ).rejects.toThrow(/Could not start .*missing-reader.*--archive-reader/);
     });
+    expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
+  });
+
+  it("leaves the payload empty when a package ends before its final long-name member", async () => {
+    const fixture = await createFixture();
+    const dir = path.join(fixture.root, "package");
+    fs.mkdirSync(dir);
+    write(dir, "package.json", JSON.stringify({ name: "openclaw", version: PACKAGE_VERSION }));
+    const longName = "n".repeat(120);
+    const finalData = "final package transfer marker\n";
+    write(dir, longName, finalData);
+    createSync({ cwd: fixture.root, gzip: true, file: fixture.packagePath }, [
+      "package/package.json",
+      `package/${longName}`,
+    ]);
+    const tar = gunzipSync(fs.readFileSync(fixture.packagePath));
+    const dataOffset = tar.indexOf(finalData);
+    expect(dataOffset).toBeGreaterThan(512);
+    expect(dataOffset % 512).toBe(0);
+    fs.writeFileSync(fixture.packagePath, gzipSync(tar.subarray(0, dataOffset - 512)));
+
+    await expect(seal(fixture)).rejects.toThrow(/incomplete final tar member metadata/);
     expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
   });
 

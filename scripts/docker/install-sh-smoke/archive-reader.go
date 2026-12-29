@@ -3,6 +3,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -15,15 +16,74 @@ import (
 const maxSelectedSize = 16 << 20
 const tarBlockSize = 512
 
-type countingReader struct {
-	r         io.Reader
-	bytesRead int64
+type memberInput struct {
+	source    io.Reader
+	measuring bool
+	offset    int64
 }
 
-func (r *countingReader) Read(p []byte) (int, error) {
-	n, err := r.r.Read(p)
-	r.bytesRead += int64(n)
-	return n, err
+func (r *memberInput) Read(p []byte) (int, error) {
+	if !r.measuring {
+		return r.source.Read(p)
+	}
+	for i := range p {
+		p[i] = 0
+	}
+	r.offset += int64(len(p))
+	return len(p), nil
+}
+
+func (r *memberInput) Seek(n int64, whence int) (int64, error) {
+	if !r.measuring || whence != io.SeekCurrent || n < 0 {
+		return 0, os.ErrInvalid
+	}
+	r.offset += n
+	return r.offset, nil
+}
+
+func nextMember(source *bufio.Reader, pending *bool) (*tar.Header, error) {
+	// Only inspect the type at a member boundary. A local extension can span a
+	// global header, and archive/tar hides it even if the next file never arrived.
+	block, err := source.Peek(tarBlockSize)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if len(block) == tarBlockSize {
+		switch block[156] {
+		case tar.TypeXHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
+			*pending = true
+		}
+	}
+	input := &memberInput{source: source}
+	reader := tar.NewReader(input)
+	h, err := reader.Next()
+	if err == io.EOF && *pending {
+		return nil, fmt.Errorf("incomplete final tar member metadata: %w", io.ErrUnexpectedEOF)
+	}
+	if err != nil && err != tar.ErrInsecurePath {
+		return nil, err
+	}
+	if err := checkFormat(h); err != nil {
+		return nil, err
+	}
+	if h.Typeflag != tar.TypeXGlobalHeader {
+		*pending = false
+	}
+
+	// Next discards the unread physical body and alignment padding before it
+	// consumes two zero end blocks. Measure on a virtual terminator so Go owns
+	// sparse framing and skips holes without reading or inventing source bytes.
+	input.measuring = true
+	if _, err := reader.Next(); err != io.EOF || input.offset < 2*tarBlockSize {
+		return nil, errors.New("could not measure the next tar member boundary")
+	}
+	if _, err := io.CopyN(io.Discard, source, input.offset-2*tarBlockSize); err != nil {
+		if err == io.EOF {
+			return nil, fmt.Errorf("incomplete final tar block: %w", io.ErrUnexpectedEOF)
+		}
+		return nil, err
+	}
+	return h, nil
 }
 
 func regular(h *tar.Header) bool {
@@ -77,8 +137,8 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 		return err
 	}
 	defer compressed.Close()
-	stream := &countingReader{r: compressed}
-	reader := tar.NewReader(stream)
+	stream := bufio.NewReader(compressed)
+	var pending bool
 	var root string
 	last := -1
 	var selected *tar.Header
@@ -87,20 +147,12 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 		UnpackedSize int64 `json:"unpackedSize"`
 	}
 	for i := 0; ; i++ {
-		h, err := reader.Next()
+		h, err := nextMember(stream, &pending)
 		if err == io.EOF {
-			// Next can report EOF while consuming the last member's padding.
-			// Count physical tar bytes here, before sparse holes are expanded.
-			if stream.bytesRead%tarBlockSize != 0 {
-				return fmt.Errorf("incomplete final tar block: %w", io.ErrUnexpectedEOF)
-			}
 			break
 		}
 		// Names are compared literally and never used as filesystem paths.
-		if err != nil && err != tar.ErrInsecurePath {
-			return err
-		}
-		if err = checkFormat(h); err != nil {
+		if err != nil {
 			return err
 		}
 		if h.Typeflag == tar.TypeXGlobalHeader {
@@ -159,7 +211,7 @@ func readArchive(mode, archive, name string, out io.Writer) error {
 	if err = compressed.Reset(file); err != nil {
 		return err
 	}
-	reader = tar.NewReader(compressed)
+	reader := tar.NewReader(compressed)
 	for i := 0; i <= last; i++ {
 		if _, err = reader.Next(); err != nil && err != tar.ErrInsecurePath {
 			return err
