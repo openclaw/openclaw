@@ -424,13 +424,8 @@ export async function maybeCompactCodexAppServerSession(
                   client,
                   binding.threadId,
                 );
-                // Session threads always load with goals off; bound and reattached ones may not.
-                const loadedGoalsOff = readCodexThreadGoalsOff(client, binding.threadId);
-                if (
-                  goalsOff &&
-                  (loadedGoalsOff === false ||
-                    (loadedGoalsOff === undefined && bindingIdentity.kind === "conversation"))
-                ) {
+                // Session threads load with goals off unless a reattach recorded otherwise.
+                if (goalsOff && readCodexThreadGoalsOff(client, binding.threadId) === false) {
                   const policy = await applyCodexThreadGoalsPolicy({
                     client,
                     threadId: binding.threadId,
