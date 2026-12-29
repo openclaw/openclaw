@@ -331,6 +331,19 @@ fixture.describe("Control UI shimmer", () => {
       expect(overflow).toEqual([0, 0, 0, 0, 0]);
     });
   });
+  it("truncates the light the way its label truncates", async () => {
+    await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
+      const label = (overflow: string) =>
+        `<div class="text-shimmer" style="width:60px;overflow:hidden;white-space:nowrap;text-overflow:${overflow}">Reviewing the release${light("Reviewing the release")}</div>`;
+      await page.setContent(
+        styleDocument(readStyles("styles/base"), label("clip") + label("ellipsis")),
+      );
+      const truncation = await page
+        .locator(".shimmer-light > span > span")
+        .evaluateAll((texts) => texts.map((text) => getComputedStyle(text).textOverflow));
+      expect(truncation).toEqual(["clip", "ellipsis"]);
+    });
+  });
   it("runs both sweeps on compositor properties and stops them in forced colors", async () => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       await page.setContent(

@@ -1102,10 +1102,10 @@ textarea,
     [data-window-blurred]:not([data-native-window-active])
   )
   [data-run-motion] {
-  &:not(.text-shimmer),
+  &,
   &.chat-reading-indicator *,
   & > .session-glyph__trace-run > svg,
-  & > .shimmer-light *,
+  &.shimmer-light *,
   &::before,
   &::after {
     animation-play-state: paused !important;
@@ -1133,6 +1133,7 @@ textarea,
     inset: 0;
     display: block;
     overflow: hidden;
+    text-overflow: inherit;
     -webkit-text-fill-color: var(--text);
 
     > span,
@@ -1141,6 +1142,7 @@ textarea,
       left: -230%;
       width: 260%;
       height: 100%;
+      text-overflow: inherit;
       animation: text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
     }
 
@@ -1163,7 +1165,6 @@ textarea,
       left: 88.462%;
       width: 38.462%;
       overflow: hidden;
-      text-overflow: ellipsis;
     }
   }
 

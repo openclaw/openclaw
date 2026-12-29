@@ -94,6 +94,17 @@ describe.skipIf(navigator.userAgent.includes("jsdom"))("run animation sync", () 
     }
   });
 
+  it("leaves nothing tracked on a label that outlives its light", async () => {
+    const label = start("text-shimmer");
+    label.innerHTML =
+      'Compacting<span class="shimmer-light"><span><span data-text="Compacting"></span></span></span>';
+    const light = label.querySelector(".shimmer-light")!;
+    await expect.poll(() => light.getAttribute("data-run-motion")).toBe("visible");
+    light.remove();
+    label.classList.remove("text-shimmer");
+    expect(label.outerHTML).toBe('<span class="">Compacting</span>');
+  });
+
   it("resumes a scrolled mark only when both visible and focused", async () => {
     const mark = start("session-run-spinner");
     mark.style.marginTop = "5000px";
