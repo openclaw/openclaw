@@ -243,11 +243,19 @@ export function carryVisibleBoundaryCountAcrossRewrite(
   const drop = () => {
     counts.delete(sessionId);
   };
-  if (!stageSqliteTransactionState(db, { rollback: drop, invalidate: drop })) {
+  const carry = () => {
+    counts.set(sessionId, { ...cached, generation: generations.next });
+  };
+  if (
+    !stageSqliteTransactionState(db, {
+      stage: carry,
+      commit: () => {},
+      rollback: drop,
+      invalidate: drop,
+    })
+  ) {
     drop();
-    return;
   }
-  counts.set(sessionId, { ...cached, generation: generations.next });
 }
 
 type ActiveEdgeReader = (params: {

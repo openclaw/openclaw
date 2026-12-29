@@ -419,7 +419,7 @@ it("recounts visible boundaries only after a rewrite that can change them", asyn
           apply(invoke, statement: StatementSync, args) {
             const result = Reflect.apply(invoke, statement, args);
             const names = statement.columns().map(({ name }) => name);
-            if (names.join() === "event_count,navigation_valid") {
+            if (names.join(",") === "event_count,navigation_valid") {
               counts += 1;
             }
             return result;
