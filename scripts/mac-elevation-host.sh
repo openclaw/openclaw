@@ -1909,8 +1909,7 @@ verify_gateway_node_readiness() {
     fi
     probe_deadline=$((started_ms + request_ms))
     if ((!configured_probe)); then
-      probe_deadline=$((probe_deadline + 10000))
-      if ((deadline && probe_deadline > deadline)); then probe_deadline="$deadline"; fi
+      probe_deadline=$((deadline ? deadline : probe_deadline + 10000))
     fi
     nodes_json="$(run_openclaw_cli --readiness-deadline "$probe_deadline" nodes status --connected --json --timeout "$request_ms" 2>/dev/null)" || nodes_json=""
     if jq -e \
