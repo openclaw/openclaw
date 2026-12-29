@@ -910,15 +910,37 @@ describe("image tool implicit imageModel config", () => {
       },
     },
     ...[
-      { name: "provider URL before image defaults", imageUrl: "https://vision.example" },
-      { name: "provider URL without image defaults", imageUrl: undefined },
-    ].map(({ name, imageUrl }) => ({
+      {
+        name: "provider URL before image defaults",
+        imageUrl: "https://vision.example",
+        modelHeaders: undefined,
+        requestHeaders: undefined,
+      },
+      {
+        name: "provider URL without image defaults",
+        imageUrl: undefined,
+        modelHeaders: { "X-Model": "selected" },
+        requestHeaders: { Authorization: "Bearer vision-front-proxy" },
+      },
+    ].map(({ name, imageUrl, modelHeaders, requestHeaders }) => ({
       name: `${name} with model named-header auth`,
-      models: [providerEntry, { ...modelEntry, request: { auth: namedAuth } }],
+      models: [
+        providerEntry,
+        {
+          ...modelEntry,
+          headers: modelHeaders,
+          request: { headers: requestHeaders, auth: namedAuth },
+        },
+      ],
       imageUrl,
       timeoutMs: 300_000,
       baseUrl: "https://provider.example",
-      headers: { "X-API-Key": "Key-vision-token" },
+      headers: {
+        "X-API-Key": "Key-vision-token",
+        ...(requestHeaders
+          ? { Authorization: "Bearer vision-front-proxy", "X-Model": "selected" }
+          : {}),
+      },
     })),
     {
       name: "model URL after a provider URL",

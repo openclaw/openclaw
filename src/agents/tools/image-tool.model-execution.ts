@@ -33,6 +33,7 @@ import {
   runWithImageModelFallback,
 } from "../model-fallback-image.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { mergeProviderRequestHeaders } from "../provider-request-config.js";
 import { resolveConfiguredImageModelRefs, type ImageModelConfig } from "./image-tool.helpers.js";
 import { applyAgentDefaultModelConfig } from "./model-config.helpers.js";
 
@@ -187,7 +188,15 @@ export async function runImagePrompt(params: {
           exact?.request?.auth?.mode === "header" && transportEntry !== exact
             ? {
                 ...transportEntry,
-                request: { ...transportEntry?.request, auth: exact.request.auth },
+                request: {
+                  ...transportEntry?.request,
+                  headers: mergeProviderRequestHeaders(
+                    transportEntry?.request?.headers,
+                    exact.headers,
+                    exact.request.headers,
+                  ),
+                  auth: exact.request.auth,
+                },
               }
             : transportEntry;
         const timeoutMs = resolveTimeoutMs(

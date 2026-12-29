@@ -19,7 +19,7 @@ import {
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { assertSecretInputResolved } from "../config/types.secrets.js";
+import { assertSecretInputResolved, type SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
   MediaUnderstandingModelConfig,
@@ -158,7 +158,7 @@ export async function resolveImageRequestEndpoint(
   const auth = sanitizeConfiguredProviderRequest({
     auth: selectedAuth?.mode === "header" && !allowHeaderAuth ? undefined : selectedAuth,
   })?.auth;
-  const selected = mergeProviderRequestHeaders(
+  const selected = mergeProviderRequestHeaders<SecretInput | null>(
     image?.headers,
     imageRequest?.headers,
     modelHeaders,
