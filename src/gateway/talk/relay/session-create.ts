@@ -129,7 +129,7 @@ export function createTalkRealtimeRelaySession(
   let ready = false;
   let continuityResetActive = false;
   let failureEmitted = false;
-  let lastProviderEvent: string | undefined;
+  let reconnecting = false;
   let dropExplained = false;
   let sessionFailureRequested = false;
   const constructionTerminal: {
@@ -362,7 +362,11 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       if (event.direction !== "server") {
-        if (event.type === "session.reconnect.ready") {
+        if (event.type === "session.reconnect.scheduled") {
+          reconnecting = true;
+        } else if (event.type === "session.reconnect.ready") {
+          reconnecting = false;
+          dropExplained = false;
           outputOwnership.providerReady();
         } else if (
           !dropExplained &&
@@ -374,8 +378,6 @@ export function createTalkRealtimeRelaySession(
         }
         return;
       }
-      lastProviderEvent = event.type;
-      dropExplained = false;
       if (event.type === "response.created") {
         const turnId = outputOwnership.resolve(false);
         if (turnId) {
@@ -594,7 +596,6 @@ export function createTalkRealtimeRelaySession(
       outputOwnership.providerReady();
       markTalkVoiceSessionReady(relaySessionId, params.connId, relayAgentId);
       continuityResetActive = false;
-      dropExplained = false;
       emit({ type: "ready" }, { type: "session.ready", payload: null });
     },
     onError: (error) => {
@@ -607,9 +608,7 @@ export function createTalkRealtimeRelaySession(
       }
       const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
       failureEmitted = true;
-      dropExplained =
-        issue.message !== UNCLASSIFIED_PROVIDER_ERROR &&
-        (lastProviderEvent === "error" || !outputOwnership.connected);
+      dropExplained = reconnecting && issue.message !== UNCLASSIFIED_PROVIDER_ERROR;
       emitError(issue);
     },
     onClose: (reason) => {

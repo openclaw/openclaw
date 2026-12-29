@@ -20,10 +20,11 @@ const AUTH_ERROR =
 const QUOTA_ERROR = "Realtime provider cannot start this session right now. Try again later.";
 const NOT_RESUMED =
   "Realtime provider connection dropped, and the session could not be resumed. Start a new Talk session.";
+const EXPIRED =
+  "Realtime provider session reached its time limit, and a replacement could not start. Start a new Talk session.";
 const RESUMPTION_OFF =
   "Realtime provider connection dropped, and session resumption is off. Start a new Talk session. To reconnect after future drops, enable sessionResumption, which lets the provider retain the conversation.";
 
-const authFailure = { type: "error", error: { message: "Provider authentication failed" } };
 const quotaFailure = { code: "insufficient_quota", message: "Quota exceeded" };
 const opaqueRoute = {
   [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
@@ -84,19 +85,9 @@ describe("Talk relay call that loses its provider connection", () => {
     { name: "there is nothing to resume", sessionResumption: true, errors: [NOT_RESUMED] },
     { name: "the route is opaque", route: opaqueRoute, errors: [NOT_RESUMED] },
     {
-      name: "the provider went on after an error",
-      frames: [authFailure, { type: "input_audio_buffer.speech_started" }],
-      errors: [AUTH_ERROR, RESUMPTION_OFF],
-    },
-    {
-      name: "the provider had just reported an error",
-      frames: [authFailure],
-      errors: [AUTH_ERROR],
-    },
-    {
-      name: "the provider had just reported an unknown error",
-      frames: [{ type: "error", error: { message: "Unexpected state" } }],
-      errors: [GENERIC_ERROR, RESUMPTION_OFF],
+      name: "a request had just been refused",
+      frames: [{ type: "error", error: quotaFailure }],
+      errors: [QUOTA_ERROR, RESUMPTION_OFF],
     },
     {
       name: "a reply had just failed",
@@ -139,25 +130,26 @@ describe("Talk relay call that loses its provider connection", () => {
 
   async function startCall() {
     const recorder = createRelayEventRecorder();
-    const isConnected = vi.fn(() => true);
     const createBridge = vi.fn<RealtimeVoiceProviderPlugin["createBridge"]>(() =>
-      makeRelayTransport({ isConnected }),
+      makeRelayTransport(),
     );
     const { relay } = await createRelay({
       context: recorder.context,
       provider: createIdleRelayProvider(createBridge),
     });
     const [request] = expectDefined(createBridge.mock.calls[0], "bridge request");
+    const report = (type: string, reason = "websocket-close") =>
+      request.onEvent?.({ direction: "client", type, detail: `reason=${reason}` });
+    request.onReady?.();
     return {
-      isConnected,
       relay,
-      request,
-      drop: () => {
-        request.onEvent?.({
-          direction: "client",
-          type: "session.reconnect.exhausted",
-          detail: "reason=websocket-close attempts=0",
-        });
+      report,
+      failReconnect: (message: string) => {
+        report("session.reconnect.scheduled");
+        request.onError?.(new Error(message));
+      },
+      end: (reason?: string) => {
+        report("session.reconnect.exhausted", reason);
         request.onClose?.("error");
         return errorsBeforeClose(recorder);
       },
@@ -165,39 +157,44 @@ describe("Talk relay call that loses its provider connection", () => {
   }
 
   it("explains the drop after a spoken reply could not be sent", async () => {
-    const { relay, request, drop } = await startCall();
-    request.onReady?.();
+    const { relay, end } = await startCall();
     relay.outputOwnership.orderSpeech();
     relay.outputOwnership.speak(() => {
       throw new Error("send rejected");
     });
-    expect(await drop()).toEqual([GENERIC_ERROR, NOT_RESUMED]);
-  });
-
-  it("explains the drop after an error during startup", async () => {
-    const { isConnected, request, drop } = await startCall();
-    isConnected.mockReturnValue(false);
-    request.onError?.(new Error("Provider authentication failed"));
-    isConnected.mockReturnValue(true);
-    request.onReady?.();
-    expect(await drop()).toEqual([AUTH_ERROR, NOT_RESUMED]);
+    expect(await end()).toEqual([GENERIC_ERROR, NOT_RESUMED]);
   });
 
   it("explains the drop once while the provider is starting over", async () => {
-    const { request, drop } = await startCall();
-    request.onReady?.();
-    request.onEvent?.({ direction: "client", type: "session.continuity.reset" });
-    expect(await drop()).toEqual([NOT_RESUMED]);
+    const { report, end } = await startCall();
+    report("session.continuity.reset");
+    expect(await end()).toEqual([NOT_RESUMED]);
   });
 
-  it.each([
-    { reason: "connection refused", errors: [GENERIC_ERROR, NOT_RESUMED] },
-    { reason: "Provider authentication failed", errors: [AUTH_ERROR] },
-  ])("explains the drop once after a failed reconnect: $reason", async ({ reason, errors }) => {
-    const { isConnected, request, drop } = await startCall();
-    request.onReady?.();
-    isConnected.mockReturnValue(false);
-    request.onError?.(new Error(reason));
-    expect(await drop()).toEqual(errors);
+  it("explains a session that reached its time limit without calling it a drop", async () => {
+    const { failReconnect, end } = await startCall();
+    failReconnect("connection refused");
+    expect(await end("max-duration")).toEqual([GENERIC_ERROR, EXPIRED]);
+  });
+
+  it("lets only the last failed reconnect explain the end", async () => {
+    const { failReconnect, end } = await startCall();
+    failReconnect("connection refused");
+    failReconnect("Provider authentication failed");
+    expect(await end()).toEqual([GENERIC_ERROR, AUTH_ERROR]);
+  });
+
+  it("explains the drop when the last reconnect failed for an unknown reason", async () => {
+    const { failReconnect, end } = await startCall();
+    failReconnect("Provider authentication failed");
+    failReconnect("connection refused");
+    expect(await end()).toEqual([AUTH_ERROR, GENERIC_ERROR, NOT_RESUMED]);
+  });
+
+  it("explains a second drop after a successful reconnect", async () => {
+    const { failReconnect, report, end } = await startCall();
+    failReconnect("Provider authentication failed");
+    report("session.reconnect.ready");
+    expect(await end()).toEqual([AUTH_ERROR, NOT_RESUMED]);
   });
 });

@@ -40,10 +40,14 @@ export function resolveTalkRealtimeRelayPresentation(
         params.clientCapabilities?.includes("voice-selection") === true && voices.length > 0,
     },
     launch: { provider: params.provider.id, model: providerModel ?? model },
-    reconnectFailureMessage: (detail?: string) =>
-      !opaqueRoute && detail?.includes("sessionResumption=false")
+    reconnectFailureMessage: (detail?: string) => {
+      if (detail?.includes("reason=max-duration")) {
+        return "Realtime provider session reached its time limit, and a replacement could not start. Start a new Talk session.";
+      }
+      return !opaqueRoute && detail?.includes("sessionResumption=false")
         ? "Realtime provider connection dropped, and session resumption is off. Start a new Talk session. To reconnect after future drops, enable sessionResumption, which lets the provider retain the conversation."
-        : "Realtime provider connection dropped, and the session could not be resumed. Start a new Talk session.",
+        : "Realtime provider connection dropped, and the session could not be resumed. Start a new Talk session.";
+    },
     publicError: (error: unknown) =>
       new Error(projectTalkRealtimeRelayProviderError(params.provider.id, opaqueRoute, error)),
   };
