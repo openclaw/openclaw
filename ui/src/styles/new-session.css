@@ -1876,7 +1876,6 @@ span.new-session-page__select {
   max-width: 8.5em;
 }
 
-/* Constant widths: a label that does not fit is cut with an ellipsis, so nothing moves. */
 .new-session-page [data-fixed-slots] {
   .chat-controls__model-picker > .chat-controls__model-trigger,
   [data-chat-model-setup] {

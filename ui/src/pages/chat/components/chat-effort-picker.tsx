@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, createUniqueId, lazy } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, createUniqueId, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import "../../../components/tooltip.ts";
@@ -32,7 +32,6 @@ export type ChatEffortPickerParams = {
   onFastModeSelect: (value: ChatFastModeSelectValue, sessionKey: string) => Promise<unknown>;
   onThinkingSelect: (value: string, sessionKey: string) => Promise<unknown>;
   reserved?: boolean;
-  /** Keeps the trigger on screen with a loading or unavailable state instead of hiding it. */
   fixedSlot?: { loading: boolean; unavailableReason: string };
 };
 
@@ -126,9 +125,18 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       {(_visible) => {
         const [open, setOpen] = createSignal(false);
         const pickerOverlay = createChatPickerOverlay((details) => setOpen(details.open));
+        let element: HTMLDetailsElement | undefined;
+        createEffect(inactive, (unavailable) => {
+          if (unavailable && element?.open) {
+            element.open = false;
+          }
+        });
         return (
           <details
-            ref={pickerOverlay.details}
+            ref={(details) => {
+              element = details;
+              pickerOverlay.details(details);
+            }}
             onClick={pickerOverlay.onClick}
             onToggle={pickerOverlay.onToggle}
             class={[

@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../api/types.ts";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
-import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import { catalogModel } from "./model-catalog-fixtures.test-support.ts";
@@ -91,8 +90,23 @@ suite.define(() => {
           const before = await controls.boundingBox();
           const chevron = trigger.locator(".chat-controls__inline-select-chevron");
           const chevronBefore = await chevron.boundingBox();
-          const triggerPath = await trigger.evaluate((node) => `summary#${CSS.escape(node.id)}`);
-          const shifts = await observeLayoutShifts(page);
+          const frames = await page.evaluateHandle(() => {
+            const seen = new Set<string>();
+            const sample = () => {
+              const boxes = [".chat-controls__model-trigger", ".chat-controls__effort-trigger"].map(
+                (selector) => {
+                  const box = document
+                    .querySelector(`.new-session-page__composer ${selector}`)
+                    ?.getBoundingClientRect();
+                  return box ? [box.x, box.y, box.width, box.height] : null;
+                },
+              );
+              seen.add(JSON.stringify(boxes));
+              requestAnimationFrame(sample);
+            };
+            sample();
+            return seen;
+          });
           await gateway.resolveDeferred("models.list");
           await pollText(trigger).toContain("gpt-5.5");
           await pollAttribute(trigger, "aria-busy").toBe("false");
@@ -104,15 +118,8 @@ suite.define(() => {
           );
           expect(await controls.boundingBox()).toEqual(before);
           expect(await chevron.boundingBox()).toEqual(chevronBefore);
-          const result = await shifts.evaluate((probe) => probe.read());
-          for (const entry of result.entries.filter((shift) => !shift.hadRecentInput)) {
-            expect(entry.sources.length).toBeGreaterThan(0);
-            for (const source of entry.sources) {
-              expect(source.node.startsWith(triggerPath)).toBe(true);
-            }
-          }
-          await shifts.evaluate((probe) => probe.stop());
-          await shifts.dispose();
+          expect(await frames.evaluate((seen) => [...seen])).toHaveLength(1);
+          await frames.dispose();
           await cpu.detach();
         },
       );

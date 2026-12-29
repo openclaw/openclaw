@@ -342,6 +342,36 @@ it("keeps Effort on screen as busy during discovery and disabled after an empty 
   }
 });
 
+it("closes the open Effort dialog when a refresh removes its choices", async () => {
+  const state = contextWith([
+    { provider: "openai", id: "gpt-5.5", name: "GPT 5.5", reasoning: true },
+  ]);
+  const agent = { id: "main", model: { primary: "openai/gpt-5.5" }, thinkingDefault: "medium" };
+  const control = new NewSessionModelControl(() => undefined);
+  const options = { agent, agentId: "main", context: state.context, sending: false };
+  control.load(state.context, "main", true, { agent });
+  const view = mountSolid(() => <NewSessionModelControlView control={control} options={options} />);
+  const picker = () =>
+    view.container.querySelector<HTMLDetailsElement>(".chat-controls__effort-picker");
+  const trigger = () => view.container.querySelector(".chat-controls__effort-trigger");
+  try {
+    await waitForSolid(() => expect(trigger()?.getAttribute("aria-disabled")).toBe("false"));
+    picker()!.open = true;
+    picker()!.dispatchEvent(new Event("toggle"));
+    flush();
+    expect(picker()!.open).toBe(true);
+    state.request.mockResolvedValue({ models: [] });
+    state.emitCatalogChanged();
+    await waitForSolid(() => {
+      expect(trigger()?.getAttribute("aria-disabled")).toBe("true");
+      expect(picker()?.open).toBe(false);
+    });
+  } finally {
+    view.unmount();
+    control.reset();
+  }
+});
+
 it("retains accepted rows and search through failed refresh, then retires them on a new scope", async () => {
   const initial = { models: [{ provider: "example", id: "current", name: "Current model" }] };
   const state = contextWith(initial.models);
@@ -397,8 +427,6 @@ it("retains accepted rows and search through failed refresh, then retires them o
     renderControl(control, state.context, "other", otherAgent);
     flush();
     expect(current()).toBeNull();
-    input.value = "";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
     next.resolve({ models: [{ provider: "example", id: "next", name: "Next model" }] });
     await waitForSolid(() =>
       expect(container.querySelector('[data-chat-model-option="example/next"]')).not.toBeNull(),

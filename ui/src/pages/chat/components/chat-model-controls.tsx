@@ -63,7 +63,6 @@ function resolveCatalogTriggerStatus(
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
   initialDefaultsPending?: boolean;
-  /** Keeps Model and Effort at a constant width with Effort always present. */
   fixedSlots?: boolean;
 };
 

@@ -6,6 +6,7 @@ import {
   Loading,
   Show,
   type Element as SolidElement,
+  createEffect,
 } from "solid-js";
 import type { ModelAuthStatusResult } from "../../../api/types.ts";
 import {
@@ -123,6 +124,15 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     void params.onOpen?.();
     search.focusOnOpen();
   }, "top");
+  let element: HTMLDetailsElement | undefined;
+  createEffect(
+    () => (params.showFullLabelTitle ? params.sessionKey : undefined),
+    (sessionKey, previous) => {
+      if (element && previous !== undefined && sessionKey !== previous) {
+        resetModelSearch(element);
+      }
+    },
+  );
   const controls = createMemo(() => (search.open() && search.inputView()?.controls()) || undefined);
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
@@ -182,9 +192,10 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
   return (
     <ChatModelSearchContext value={search}>
       <details
-        ref={(element) => {
-          search.detailsRef(element);
-          pickerOverlay.details(element);
+        ref={(details) => {
+          element = details;
+          search.detailsRef(details);
+          pickerOverlay.details(details);
         }}
         onClick={pickerOverlay.onClick}
         onToggle={pickerOverlay.onToggle}

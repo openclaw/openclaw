@@ -61,7 +61,9 @@ suite.define(() => {
             .toContain(models.find((model) => model.id === id)!.name);
           if (id === "long") {
             await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("true");
-            expect(await effort.getAttribute("title")).not.toBe("");
+            expect(await effort.getAttribute("title")).toBe(
+              "This model has no effort levels to choose",
+            );
           }
           const geometry = await label.evaluate((element) => ({
             clipped: element.scrollWidth > element.clientWidth,
