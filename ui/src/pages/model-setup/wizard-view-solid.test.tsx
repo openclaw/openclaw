@@ -152,6 +152,42 @@ it("shows live sign-in activity and focuses the primary action as each step chan
   expect(primary.querySelector(".btn__spinner")).not.toBeNull();
 });
 
+it.each<StepState["step"]>([
+  {
+    id: "reuse",
+    type: "select",
+    message: "How do you want to continue?",
+    options: [
+      { label: "Reuse my existing account", value: "reuse" },
+      { label: "Sign in with a different account", value: "new" },
+    ],
+  },
+  { id: "overwrite", type: "confirm", message: "Replace the saved key?" },
+])("leaves cancelling a $type question to the close button", async (step) => {
+  const cancel = vi.fn();
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={stepState(step)}
+      value={undefined}
+      onCancel={cancel}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const answers =
+    step.type === "confirm" ? ["No", "Yes"] : step.options!.map((option) => option.label);
+  await waitForFast(() =>
+    expect(
+      Array.from(container.querySelectorAll(".model-setup-wizard__body button"), (button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(answers),
+  );
+  container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
 const redirectStep = {
   id: "oauth",
   type: "progress" as const,

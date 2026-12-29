@@ -175,7 +175,7 @@ export async function publishAuthProfileStoreUpdate(
     ...(current ? [current] : []),
     ...listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner, mutation),
   ];
-  if (mutation.stateChanged && !mutation.availabilityOnly) {
+  if (mutation.stateChanged && !mutation.availabilityOnly && !mutation.oauthRenewal) {
     for (const entry of entries) {
       if (entry.databasePath !== owner.databasePath) {
         clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(entry.databasePath, entry.agentDir);
@@ -259,7 +259,12 @@ export async function publishAuthProfileStoreUpdate(
         latest,
         targetOwner,
         refreshed,
-        { candidates },
+        {
+          candidates,
+          ...(mutation.oauthRenewal
+            ? { renewal: { detached: entry, oauthRenewal: mutation.oauthRenewal } }
+            : {}),
+        },
       );
     } finally {
       if (reader) {
