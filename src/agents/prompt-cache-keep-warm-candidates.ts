@@ -327,7 +327,14 @@ sessionChanges.subscribeFacts((change) => {
   }
 });
 
+export function cancelSummaries(): void {
+  for (const summary of promptCacheKeepWarmState.summaries.values()) {
+    summary.cancel();
+  }
+}
+
 export function clearPromptCacheKeepWarmState(): void {
+  cancelSummaries();
   for (const [key, candidate] of promptCacheKeepWarmState.candidates) {
     if (candidate.dueAtMs !== Infinity) {
       promptCacheKeepWarmState.candidates.delete(key);

@@ -96,6 +96,7 @@ import {
 } from "./prompt-cache-idle-compaction.js";
 import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
+  cancelSummaries,
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
   MIN_WARM_TTL_MS,
@@ -154,7 +155,7 @@ const IDLE_COMPACTION_PINGS = 2;
 const MAX_EARLY_SUMMARIES = 4;
 const KEEP_WARM_OWNER = "core:prompt-cache-keep-warm";
 // Summaries take minutes and pings must be on time, so they never share a queue.
-const EARLY_SUMMARY_OWNER = "core:early-compaction-summary";
+const SUMMARY_OWNER = "core:early-compaction-summary";
 const EARLY_SUMMARY_RECHECK_MS = 15_000;
 
 const NOTED_SKIPS = new Set([
@@ -844,7 +845,6 @@ async function summarizeIdleSession(params: {
   expiresAt: number;
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
-  owner?: string;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (tokensBefore?: number) => void;
   onProgress?: () => void;
@@ -970,7 +970,7 @@ async function summarizeIdleSession(params: {
           prompt: instruction,
           tools: [],
           runId: `prompt-cache-keep-warm-${randomUUID()}`,
-          owner: params.owner ?? KEEP_WARM_OWNER,
+          owner: SUMMARY_OWNER,
           model,
           workspaceDir: params.workspaceDir,
           requester: params.requester,
@@ -1155,6 +1155,7 @@ async function processCandidate(
   cfg: OpenClawConfig,
   candidate: Candidate,
   signal: AbortSignal,
+  onSummary: () => void,
 ): Promise<number | undefined> {
   const session = await readCandidateSession(candidate, signal);
   if (!session) {
@@ -1266,6 +1267,10 @@ async function processCandidate(
   if (early?.sent) {
     return now + EARLY_SUMMARY_RECHECK_MS;
   }
+  // Looks at the chat again instead of queueing, so a summary never starts from a stale plan.
+  if (summarize && state.summaries.size > (early ? 1 : 0)) {
+    return now + EARLY_SUMMARY_RECHECK_MS;
+  }
   // The cache would expire before a queued summary starts.
   early?.cancel();
   using preparation = summarize
@@ -1312,6 +1317,9 @@ async function processCandidate(
           : guard.failure(settled),
     );
   };
+  if (summarize) {
+    onSummary();
+  }
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -1633,7 +1641,6 @@ async function writeEarlySummary(
     series,
     expiresAt: touchAt + series.ttlMs,
     signal,
-    owner: EARLY_SUMMARY_OWNER,
     onAttempt: (tokensBefore) => tracked.onAttempt(source.entryId, tokensBefore),
     onProgress: tracked.onProgress,
     onUsage,
@@ -1856,6 +1863,11 @@ export async function takeCompactionSummary(params: {
       coversCompactionTrigger(summary.sent.tokensBefore, promptTokens))
       ? summary
       : undefined;
+  // Another chat's idle summary can hold the queue for minutes.
+  if (!summary?.sent && [...state.summaries].some(([other, { idle }]) => other !== key && idle)) {
+    summary?.cancel();
+    return undefined;
+  }
   if (!running && !params.write) {
     return undefined;
   }
@@ -1908,6 +1920,9 @@ export async function takeCompactionSummary(params: {
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
   const cfg = getRuntimeConfig();
+  if (isIdleSummaryDisabled(cfg)) {
+    cancelSummaries();
+  }
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
     clearPromptCacheKeepWarmState();
     return Infinity;
@@ -1927,31 +1942,50 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     if (candidate.dueAtMs > Date.now()) {
       continue;
     }
-    let next: number | undefined;
-    let retryAtMs = Infinity;
-    try {
-      next = await runWithGatewayIndependentRootWorkAdmission(
-        () => processCandidate(cfg, candidate, signal),
-        "prompt-cache-keep-warm",
-        signal,
-      );
-    } catch (error) {
-      if (signal.aborted || isGatewayRestartDraining()) {
-        return Date.now() + RECOVERY_RETRY_MS;
-      }
-      log.debug(
-        `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
-      );
-      if (candidate.dueAtMs !== Infinity) {
-        retryAtMs = Date.now() + RECOVERY_RETRY_MS;
-      }
-    }
-    if (state.candidates.get(key) !== candidate) {
+    const recheck = () => {
+      candidate.dueAtMs = Date.now() + EARLY_SUMMARY_RECHECK_MS;
+    };
+    if (state.summaries.get(key)?.idle) {
+      recheck();
       continue;
     }
-    candidate.forgetAtMs =
-      next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
-    candidate.dueAtMs = next ?? retryAtMs;
+    const settle = (next?: number, retryAtMs = Infinity) => {
+      if (state.candidates.get(key) !== candidate) {
+        return;
+      }
+      candidate.forgetAtMs =
+        next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
+      candidate.dueAtMs = next ?? retryAtMs;
+    };
+    const { promise: summarizing, resolve } = Promise.withResolvers<void>();
+    const work = runWithGatewayIndependentRootWorkAdmission(
+      () =>
+        processCandidate(cfg, candidate, signal, () => {
+          recheck();
+          resolve();
+        }),
+      "prompt-cache-keep-warm",
+      signal,
+    ).then(
+      (next) => settle(next),
+      (error: unknown) => {
+        if (signal.aborted || isGatewayRestartDraining()) {
+          return;
+        }
+        log.debug(
+          `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
+        );
+        settle(
+          undefined,
+          candidate.dueAtMs === Infinity ? undefined : Date.now() + RECOVERY_RETRY_MS,
+        );
+      },
+    );
+    // A summary goes on beside the other chats' pings.
+    await Promise.race([work, summarizing]);
+  }
+  if (signal.aborted || isGatewayRestartDraining()) {
+    return Date.now() + RECOVERY_RETRY_MS;
   }
   if (state.recoverAtMs <= Date.now()) {
     if (state.recoverAtMs === 0) {

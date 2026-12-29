@@ -248,6 +248,9 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           notePromptCacheKeepWarmChange({ ...target, scope: "transcript" }, lastPingAt);
           clock.mockReturnValue(lastPingAt + 4 * minute);
           await runPromptCacheKeepWarm(signal);
+          await Promise.all(
+            [...promptCacheKeepWarmState.summaries.values()].map(({ done }) => done),
+          );
           await waitForSessionMaintenance(sessionKey);
           const forks = requests.slice(1);
           expect(forks).toHaveLength(reply === "malformed" ? 2 : 1);
