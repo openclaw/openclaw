@@ -176,3 +176,39 @@ it("preserves clone object format, origin/HEAD and explicit refs without a defau
     await acquire("v1", "tag");
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps the configured clone remote and caller-relative newline rewrite",
+  async () => {
+    await withTestDir({ prefix: "openclaw-git-relative-" }, async (root) => {
+      const name = "line\nbreak.git";
+      const source = path.join(root, name);
+      await git(root, "init", "--initial-branch=main", source);
+      await git(source, "commit", "--allow-empty", "-m", "selected");
+      const commit = await git(source, "rev-parse", "HEAD");
+      const config = path.join(root, "global");
+      const relative = path.relative(process.cwd(), root);
+      await git(root, "config", "--file", config, "clone.defaultRemoteName", "upstream");
+      await git(
+        root,
+        "config",
+        "--file",
+        config,
+        `url.${relative}/.insteadOf`,
+        "file:///requested/",
+      );
+      const url = `file:///requested/${name}`;
+      const repoDir = path.join(root, "checkout");
+      const result = await acquireGitSource({
+        url,
+        label: "fixture",
+        repoDir,
+        refMode: "resolve-remote",
+        commandEnv: () => ({ env: { GIT_CONFIG_GLOBAL: config } }),
+        resolveOriginPath: (value) => value.toString(),
+      });
+      expect(result).toMatchObject({ ok: true, commit, originPath: `${relative}/${name}` });
+      expect(await git(repoDir, "config", "--get", "remote.upstream.url")).toBe(url);
+    });
+  },
+);

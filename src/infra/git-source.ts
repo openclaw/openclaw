@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { safeStatSync } from "@openclaw/fs-safe/path";
@@ -150,22 +149,6 @@ export async function acquireGitSource(params: {
     };
   };
 
-  const clone = (url: string, config: string[] = []) => {
-    const argv = ["git", ...config, "clone"];
-    if (params.cloneNoHardlinks) {
-      argv.push("--no-hardlinks");
-    }
-    if (!params.ref || params.refMode === "shallow-branch") {
-      argv.push("--depth", "1");
-    }
-    if (params.ref && params.refMode === "shallow-branch") {
-      argv.push("--branch", params.ref);
-    }
-    if (params.cloneSeparator !== false) {
-      argv.push("--");
-    }
-    return run([...argv, url, params.repoDir], undefined, true);
-  };
   // Resolve with the destination's template, initial branch and *requested*
   // remote URL. Only after Git applies includes and rewrites can we pick a suffix.
   const resolveCloneUrl = async () => {
@@ -180,11 +163,38 @@ export async function acquireGitSource(params: {
       if (add.code !== 0) {
         return add;
       }
-      return await runCommandBuffered(["git", "remote", "get-url", "origin"], {
-        ...params.commandEnv?.(),
-        cwd: params.repoDir,
-        timeoutMs: params.timeoutMs ?? 120_000,
-      });
+      const readUrl = () =>
+        runCommandBuffered(["git", "remote", "get-url", "origin"], {
+          ...params.commandEnv?.(),
+          cwd: params.repoDir,
+          timeoutMs: params.timeoutMs ?? 120_000,
+        });
+      const initial = await readUrl();
+      if (initial.code !== 0) {
+        return initial;
+      }
+      // Clone versions differ on whether an initial branch exists when Git
+      // reads onbranch includes. Probe both states in our private repository.
+      const branchless = await run(
+        ["git", "symbolic-ref", "HEAD", "refs/openclaw/clone-probe"],
+        params.repoDir,
+      );
+      if (branchless.code !== 0) {
+        return branchless;
+      }
+      const alternate = await readUrl();
+      if (alternate.code !== 0) {
+        return alternate;
+      }
+      if (!initial.stdout.equals(alternate.stdout)) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr:
+            "Ambiguous Git source: branch-dependent URL rewrites disagree. Use an unambiguous checkout before replacing the installation.",
+        };
+      }
+      return initial;
     } finally {
       await removePathWithinRoot({
         rootDir: params.repoDir,
@@ -224,7 +234,7 @@ export async function acquireGitSource(params: {
       url = Buffer.concat([Buffer.from(home.stdout.replace(/\r?\n$/, "")), url.subarray(2)]);
     }
     originPath = url.length ? params.resolveOriginPath(url) : undefined;
-    if (!url.length || (!originPath && (url.includes(10) || /^file:\/\//i.test(url.toString())))) {
+    if (!url.length || (!originPath && /^file:\/\//i.test(url.toString()))) {
       await params.cleanupOnFailure?.();
       return {
         ok: false,
@@ -233,50 +243,31 @@ export async function acquireGitSource(params: {
       };
     }
     if (originPath) {
-      const requested = originPath;
       ({ originPath, originGitDir } = await selectLocalGitCheckout(
-        requested,
+        originPath,
         async (candidate) =>
           (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0,
       ));
-      if (originPath !== requested) {
-        url = typeof originPath === "string" ? Buffer.from(originPath) : originPath;
-      }
     }
-    // A second lookup of the caller's URL could select a different repository.
-    // Git applies insteadOf once. Bind a one-use name to the selected bytes and
-    // let native clone negotiate object format, default HEAD, refs and checkout.
-    const cloned = await withInstallWorkspace("openclaw-git-clone-", async (dir) => {
-      const name = `openclaw-${randomUUID()}://source`;
-      const config = path.join(dir, "source.config");
-      if (originPath && url.includes(10)) {
-        const alias = path.join(dir, "source");
-        await fs.promises.symlink(originPath, alias);
-        url = Buffer.from(alias);
-      }
-      const target = url.toString("latin1").replace(/["\\]/g, "\\$&");
-      await fs.promises.writeFile(config, `[url "${target}"]\n\tinsteadOf = ${name}\n`, {
-        encoding: "latin1",
-        mode: 0o600,
-        flag: "wx",
-      });
-      return clone(name, ["-c", `include.path=${config}`]);
-    });
-    if (cloned.code !== 0) {
-      return await failure({ action: "clone", ...cloned });
-    }
-    const restore = await run(
-      ["git", "remote", "set-url", "--", "origin", params.url],
-      params.repoDir,
-    );
-    if (restore.code !== 0) {
-      return await failure({ action: "resolve source for", ...restore });
-    }
-  } else {
-    const cloned = await clone(params.url);
-    if (cloned.code !== 0) {
-      return await failure({ action: "clone", ...cloned });
-    }
+  }
+
+  const argv = ["git", "clone"];
+  if (params.cloneNoHardlinks) {
+    argv.push("--no-hardlinks");
+  }
+  if (!params.ref || params.refMode === "shallow-branch") {
+    argv.push("--depth", "1");
+  }
+  if (params.ref && params.refMode === "shallow-branch") {
+    argv.push("--branch", params.ref);
+  }
+  if (params.cloneSeparator !== false) {
+    argv.push("--");
+  }
+  argv.push(params.url, params.repoDir);
+  const clone = await run(argv, undefined, true);
+  if (clone.code !== 0) {
+    return await failure({ action: "clone", ...clone });
   }
 
   if (params.ref && params.refMode !== "shallow-branch") {

@@ -328,6 +328,22 @@ describe("installPluginFromGitSpec", () => {
   let state: OpenClawTestState;
   const trackedTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+  it.skipIf(process.platform === "win32")(
+    "recognizes an existing colon-named checkout before scp syntax",
+    async () => {
+      const root = await fs.realpath(trackedTempDirs.make("openclaw-colon-"));
+      const local = "team:checkout.git";
+      await fs.mkdir(path.join(root, local));
+      const cwd = process.cwd();
+      try {
+        process.chdir(root);
+        expect(resolveLocalGitSourcePath(Buffer.from(local))).toBe(path.join(root, local));
+      } finally {
+        process.chdir(cwd);
+      }
+    },
+  );
+
   beforeEach(async () => {
     runCommandWithTimeoutMock.mockReset();
     validatePackagePluginInstallSourceMock.mockReset();
@@ -653,7 +669,7 @@ describe("installPluginFromGitSpec", () => {
     const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, "note"), "keep");
-    mockGitCommands("", "", "file://");
+    mockGitCommands("", "", "file://", "", "file://");
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
     expectFailure(result, "Check the checkout path and Git URL rewrites, then retry.");
     await expect(read(target, "note")).resolves.toBe("keep");
@@ -665,7 +681,8 @@ describe("installPluginFromGitSpec", () => {
     const markerPath = path.join(existingRepoDir, "existing.txt");
     await fs.mkdir(existingRepoDir, { recursive: true });
     await fs.writeFile(markerPath, "keep");
-    mockGitCommands("", "", "https://github.com/acme/demo.git\n", "", "", "abc123\n", {
+    const url = "https://github.com/acme/demo.git\n";
+    mockGitCommands("", "", url, "", url, "", "abc123\n", {
       code: 1,
       stderr: "npm failed",
     });

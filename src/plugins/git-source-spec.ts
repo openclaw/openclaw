@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
@@ -110,7 +111,16 @@ export function resolveLocalGitSourcePath(input: string | Buffer): string | Buff
   }
   // A Windows drive prefix (including C:repo.git) is a root even if the path is relative.
   if (/^[^/]*:/.test(url) && !path.parse(url).root) {
-    return undefined;
+    // Native clone tries an existing local checkout before scp-style syntax.
+    // Keep the original bytes and let acquisition validate the selected suffix.
+    if (
+      path.sep !== "/" ||
+      !["", ".git", ".bundle"].some((suffix) =>
+        fs.existsSync(Buffer.concat([Buffer.from(input), Buffer.from(suffix)])),
+      )
+    ) {
+      return undefined;
+    }
   }
   if (path.sep === "/" && Buffer.isBuffer(input) && !isUtf8(input)) {
     return input;
