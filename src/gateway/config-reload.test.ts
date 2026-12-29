@@ -1861,6 +1861,45 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  it("keeps a passive desktop read current while the same Off commit settles", async () => {
+    const { createGatewayComputerService } = await import("./desktop/computer-service.js");
+    const consent = await import("./desktop/computer-consent.js");
+    const { createEmptyPluginRegistry } = await import("../plugins/registry.js");
+    const registry = createEmptyPluginRegistry();
+    const gate = createDeferred<boolean>();
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockReturnValue(gate.promise);
+    let config: OpenClawConfig = { desktop: { computer: "fixture-selection" } };
+    let pending: ReturnType<typeof service.status> | undefined;
+    const harness = await createReadyWriteReloader({
+      initialConfig: config,
+      onHotReload: async (plan, next, ownership) => {
+        config = next;
+        ownership.markRuntimeCommitted(next, plan);
+        pending = service.status({ probe: false, includeDesktop: true });
+        return "applied";
+      },
+    });
+    const service = createGatewayComputerService({
+      getConfig: () => config,
+      getPluginRegistry: () => registry,
+      getAcceptedSource: () => harness.reloader.getAcceptedSource(),
+    });
+    try {
+      await withEnvAsync({ OPENCLAW_CONFIG_PATH: "/tmp/openclaw.json" }, async () => {
+        harness.emitWrite(makeWrite({ desktop: { computer: "off" } }, "disabled"));
+        await flushReload(harness.reloader);
+        gate.resolve(false);
+        await expect(pending).resolves.toMatchObject({
+          desktop: { selection: "off", approval: "missing", actions: ["setup"] },
+        });
+        expect(stored).toHaveBeenCalledOnce();
+      });
+    } finally {
+      gate.resolve(false);
+      await service.close();
+    }
+  });
+
   it("projects accepted desktop settings without applying a reload-off candidate", async () => {
     const { createGatewayComputerService } = await import("./desktop/computer-service.js");
     const consent = await import("./desktop/computer-consent.js");

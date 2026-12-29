@@ -455,6 +455,11 @@ export function startGatewayConfigReloader(
       nextCompareConfig,
       nextConfigRevisionHash,
     } = target;
+    const nextAcceptedSource = {
+      path: opts.watchPath,
+      hash: persistedHash ?? null,
+      config: nextSourceConfig,
+    };
     let publishedRuntimeEnv: ConfigRuntimeEnvPublication | undefined;
     let runtimeEnvCommitted = false;
     const nextSettings = resolveSettings(nextConfig);
@@ -511,11 +516,7 @@ export function startGatewayConfigReloader(
         committedRuntimeConfig = runtimeConfig;
         acceptedSourceSnapshot = undefined;
         if (!independent) {
-          acceptedSource = {
-            path: opts.watchPath,
-            hash: persistedHash ?? null,
-            config: nextSourceConfig,
-          };
+          acceptedSource = nextAcceptedSource;
           currentSshSource = authoredSource.gateway?.nodes?.ssh;
         }
         publishRuntimeBaseline(runtimeConfig);
@@ -589,11 +590,7 @@ export function startGatewayConfigReloader(
         await checkpoint();
         await updateAcceptedSnapshot(hashConfigRaw(sourceSnapshot.raw), sourceSnapshot.parsed);
         await checkpoint();
-        acceptedSource = {
-          path: opts.watchPath,
-          hash: persistedHash ?? null,
-          config: nextSourceConfig,
-        };
+        acceptedSource = nextAcceptedSource;
         currentSshSource = authoredSource.gateway?.nodes?.ssh;
         acceptedSourceSnapshot = sourceSnapshot;
         if (!runtimeApplied) {
