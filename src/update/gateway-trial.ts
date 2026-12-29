@@ -157,7 +157,11 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
               (step.status === "failed" && !owesPluginConvergence(lastRun))))) &&
         (!lastRun.after.buildId || lastRun.after.buildId === resolveRuntimeServiceBuildId())
       ) {
-        await recordUpdateRunStepAsync(lastRun.runId, { failureFacts: [], detail: "", ...step });
+        await recordUpdateRunStepAsync(lastRun.runId, {
+          failureFacts: [],
+          ...step,
+          detail: step.detail || undefined,
+        });
         wakeUpdateRunWatcher(lastRun.runId);
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));

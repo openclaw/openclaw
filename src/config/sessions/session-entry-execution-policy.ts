@@ -25,6 +25,7 @@ export function captureSessionExecutionPolicy(entry: SessionSharingEntry | undef
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
     spawnedBy: entry.spawnedBy,
+    $creatorSession: entry.$creatorSession,
     parentSessionKey: entry.parentSessionKey,
     subagentRole: entry.subagentRole,
     subagentControlScope: entry.subagentControlScope,

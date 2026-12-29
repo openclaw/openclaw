@@ -188,10 +188,20 @@ export function resolveYieldWaitingChild(
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
     if (
       resolveRecordedRequester(child) !== agentId ||
-      child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId && !hasRequesterWakeForRun(child, runId))
+      child.requesterSettleWake?.requesterYieldBatch !== true
     ) {
       continue;
+    }
+    const wakeRunId = child.requesterSettleWake.requesterRunId;
+    if (wakeRunId && !hasRequesterWakeForRun(child, runId)) {
+      const owner = subagentRuns.getRequesterCompletion(child);
+      const requester = subagentRuns.get(runId);
+      if (
+        (!owner || !isSameSubagentTask(owner, { runId })) &&
+        (!requester || !isSameSubagentTask(requester, { runId: wakeRunId }))
+      ) {
+        continue;
+      }
     }
     const childSource = subagentRuns.isCompletionAuthorityRetired(child)
       ? "resume"

@@ -895,6 +895,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       profileId,
       canonicalIdentity: identity ? { profileId } : null,
       openclawIdPrincipal: principal,
+      openclawIdDeviceId: live?.openclawIdDeviceId,
       device:
         live?.device ??
         (device && paired && browserKey

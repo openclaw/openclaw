@@ -6,6 +6,7 @@ import { evaluateSessionFreshness, type SessionFreshness } from "../../config/se
 import { hasProviderOwnedSession } from "../../config/sessions/entry-freshness.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../../config/sessions/lifecycle-read.js";
 import { resolveTerminalMainSessionTranscriptRegistryCheck } from "../../config/sessions/lifecycle.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
@@ -156,25 +157,29 @@ export async function buildAgentSessionPatch(params: {
     !params.freshEntry ||
     (!canReuseSession && !usableRequestedSessionId) ||
     Boolean(usableRequestedSessionId && params.freshEntry?.sessionId !== usableRequestedSessionId);
-  const storedSpawnedBy = normalizeOptionalString(params.freshEntry?.spawnedBy);
-  const freshSpawnedBy = storedSpawnedBy
-    ? resolveSessionStoreKey({
-        cfg: params.cfg,
-        sessionKey: storedSpawnedBy,
-        storeAgentId: params.sessionAgentId,
-      })
-    : undefined;
+  const [freshSpawnedBy, limitSourceKey] = [
+    normalizeOptionalString(params.freshEntry?.spawnedBy),
+    resolveSessionLimitSource(params.freshEntry).sessionKey,
+  ].map((sessionKey) =>
+    sessionKey
+      ? resolveSessionStoreKey({
+          cfg: params.cfg,
+          sessionKey,
+          storeAgentId: params.sessionAgentId,
+        })
+      : undefined,
+  );
   const storedGroup = normalizeTrustedGroupMetadata(params.freshEntry);
   let inheritedGroup: TrustedGroupMetadata | undefined;
   if (
-    freshSpawnedBy &&
+    limitSourceKey &&
     (!storedGroup.groupId || !storedGroup.groupChannel || !storedGroup.groupSpace)
   ) {
     try {
       const parentEntry = (
         await loadGatewaySessionEntryReadOnlyInWorker({
           cfg: params.cfg,
-          key: freshSpawnedBy,
+          key: limitSourceKey,
         })
       ).entry;
       inheritedGroup = normalizeTrustedGroupMetadata({
@@ -190,7 +195,7 @@ export async function buildAgentSessionPatch(params: {
   }
   const nextGroup = resolveAgentSessionGroup({
     sessionKey: params.canonicalSessionKey,
-    spawnedBy: freshSpawnedBy,
+    spawnedBy: limitSourceKey,
     stored: storedGroup,
     inherited: inheritedGroup,
     requested: params.normalizedSpawned,

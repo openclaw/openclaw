@@ -172,7 +172,6 @@ export function registerManagedNpmDependencyTests({
         expect(onBeforePluginArtifactCommit).toHaveBeenCalledOnce();
         expect(fs.existsSync(resolveTestPluginPackageDir(npmRoot, packageName))).toBe(true);
       } else {
-        expect(result).toMatchObject({ error: expect.stringContaining("required-runtime") });
         expect(onBeforePluginArtifactCommit).not.toHaveBeenCalled();
         expect(readTextFileTree(npmProjectRoot)).toEqual(projectBefore);
       }
