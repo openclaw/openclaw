@@ -953,6 +953,7 @@ function shellDuration(literal: string, format = /^(\d+(?:\.\d*)?|\.\d+)([smhd]?
 type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
 type ShellFinding = Omit<TimeoutHit, "line">;
 type ShellArguments = Map<number, ShellFinding[]>;
+type ShellCommandRange = { from: number; to?: number; retries?: boolean | "configured" };
 
 const decimalOption = /^(\d+(?:\.\d+)?)$/u;
 const integerOption = /^(\d+)$/u;
@@ -966,7 +967,7 @@ const transferShortOptions = new Map([
 ]);
 const wgetTimeoutRoles = ["--dns-timeout", "--connect-timeout", "--read-timeout"];
 
-function shellDeadlineOption(executable: string, value: string, short?: RegExpExecArray | null) {
+function shellOptionBinding(executable: string, value: string, short?: RegExpExecArray | null) {
   if (
     (executable === "curl" && short?.[2] === "m") ||
     (executable === "wget" && short?.[2] === "T")
@@ -977,6 +978,24 @@ function shellDeadlineOption(executable: string, value: string, short?: RegExpEx
       format: executable === "curl" ? decimalOption : wgetPeriod,
     };
   }
+  if (executable === "curl") {
+    const match =
+      /^(--(?:(?:retry-)?max-time|connect-timeout|expect100-timeout|happy-eyeballs-timeout-ms|retry))(?:=(.*))?$/u.exec(
+        value,
+      );
+    if (!match) {
+      return undefined;
+    }
+    const option = match[1]!;
+    return {
+      option,
+      attached: match[2],
+      format:
+        option === "--retry" || option === "--happy-eyeballs-timeout-ms"
+          ? integerOption
+          : decimalOption,
+    };
+  }
   const match = namedTimeoutOption.exec(value);
   if (!match) {
     return undefined;
@@ -985,15 +1004,7 @@ function shellDeadlineOption(executable: string, value: string, short?: RegExpEx
   let format;
   if (executable === "wget" && /^--(?:read-|dns-|connect-)?timeout$/u.test(option)) {
     format = wgetPeriod;
-  } else if (
-    executable === "curl" &&
-    /^--(?:max-time|connect-timeout|expect100-timeout)$/u.test(option)
-  ) {
-    format = decimalOption;
-  } else if (
-    executable === "openclaw" ||
-    (executable === "curl" && option === "--happy-eyeballs-timeout-ms")
-  ) {
+  } else if (executable === "openclaw") {
     format = integerOption;
   } else if (
     !commandOptions.has(executable) &&
@@ -1065,7 +1076,7 @@ async function shellScanner(resources: DisposableStack) {
         number,
         {
           owner: ShellWord;
-          command: { from: number; to?: number };
+          command: ShellCommandRange;
           hits: ShellFinding[];
           roles?: Set<string>;
         }
@@ -1074,7 +1085,7 @@ async function shellScanner(resources: DisposableStack) {
       const timeoutOperands = new Map<ShellWord, ShellWord[]>();
       const operationWords = (command: ShellWord[]) =>
         command.flatMap((word) => timeoutOperands.get(word) ?? [word]);
-      let request = { from: 0, to: words.length };
+      let request: ShellCommandRange = { from: 0, to: words.length };
       let restricted = pathOnly;
       let commandBuiltin = false;
       let wrapper = true;
@@ -1223,7 +1234,7 @@ async function shellScanner(resources: DisposableStack) {
             effectiveOptions.clear();
             continue;
           }
-          const binding = shellDeadlineOption(executable, option, short);
+          const binding = shellOptionBinding(executable, option, short);
           if (binding) {
             const next = binding.attached === undefined ? words[index + 1] : undefined;
             const argument = next
@@ -1233,15 +1244,21 @@ async function shellScanner(resources: DisposableStack) {
               : binding.attached;
             const duration =
               typeof argument === "string" && shellDuration(argument, binding.format);
-            if (
-              duration ||
-              (typeof argument !== "string" && next) ||
-              binding.attached?.includes("$")
-            ) {
+            const configured = next
+              ? typeof argument !== "string"
+              : binding.attached?.includes("$");
+            const retryCount = binding.option === "--retry";
+            if (duration || configured || retryCount || binding.option === "--retry-max-time") {
               timeoutOperands.set(word, switches);
               if (next) {
                 timeoutOperands.set(next, []);
                 index++;
+              }
+              if (retryCount) {
+                request.retries = configured
+                  ? "configured"
+                  : Boolean(duration && duration.amount !== "0");
+                continue;
               }
               let roles: Set<string> | undefined;
               if (executable === "wget" || executable === "curl") {
@@ -1301,14 +1318,18 @@ async function shellScanner(resources: DisposableStack) {
         }
       }
       for (const [at, { hits, owner, command, roles }] of deadlines) {
-        if (roles?.size === 0) {
+        const retryCap = roles?.has("--retry-max-time") === true;
+        if (roles?.size === 0 || (retryCap && !command.retries)) {
           continue;
         }
         const inputs = words.slice(command.from, command.to);
         const operation = shellOperation(owner, operationWords(inputs));
         for (const hit of hits) {
           hit.consumers = roles
-            ? Array.from(roles, (role) => ({ api: operation + role, advisory: false }))
+            ? Array.from(roles, (role) => ({
+                api: operation + role,
+                advisory: retryCap && command.retries === "configured",
+              }))
             : [{ api: operation, advisory: false }];
         }
         argumentsAt.set(at, hits);

@@ -1824,9 +1824,99 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   ]);
 });
 
+it("keeps the Bun download connection and transfer limits when only its retry cap changes", async () => {
+  const { root, write, git } = timeoutFixture();
+  const file = "scripts/stage-openclaw-bun.sh";
+  const before = [
+    "time curl --fail --location \\",
+    "  --connect-timeout 15 --max-time 30 --retry 2 --retry-max-time 60 \\",
+    "  --output release.json https://example.test/bun/release.json",
+    "",
+  ].join("\n");
+  const cap = "--retry-max-time 60";
+  const line = before.split("\n").findIndex((row) => row.includes(cap)) + 1;
+  expect(line).toBeGreaterThan(0);
+  write(file, before);
+  git("add", ".");
+  git("commit", "-m", "base");
+  for (const [replacement, hits] of [
+    ['--retry-max-time "$retry_budget"', []],
+    ["--retry-max-time 61", ["--retry-max-time 61"]],
+  ] as const) {
+    write(file, before.replace(cap, replacement));
+    expect
+      .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
+      .toEqual(hits.map((hit) => `${file}:${line} fixed ${hit}`));
+  }
+});
+
 it("counts named shell deadlines by command, option, duration and request", async () => {
   const { root, write, git } = timeoutFixture();
+  const budgets = "--connect-timeout 2.5 --expect100-timeout 0.5 --happy-eyeballs-timeout-ms 50";
+  const curl = (flags: string, target = "target") => `curl ${flags} ${target}`;
+  const retry = (cap: string, count = "2") => `--retry ${count} --retry-max-time ${cap}`;
   const cases = [
+    [
+      "retry-cap-configured",
+      curl(`${budgets} --max-time 8 ${retry("6")}`),
+      curl(`-m8 ${retry('"$budget"')} ${budgets}`),
+    ],
+    [
+      "retry-cap-added",
+      curl(`${budgets} -m8 --retry 2`),
+      curl(`--max-time 8 ${retry("0.25")} ${budgets}`),
+      ["--retry-max-time 0.25"],
+    ],
+    [
+      "retry-cap-active-roles",
+      "",
+      curl(`${budgets} -m8 ${retry("6")}`),
+      [
+        "--connect-timeout 2.5",
+        "--expect100-timeout 0.5",
+        "--happy-eyeballs-timeout-ms 50",
+        "-m8",
+        "--retry-max-time 6",
+      ],
+    ],
+    [
+      "retry-cap-last",
+      curl(retry("2.5")),
+      curl("--retry-max-time 1 --retry 0 --retry-max-time=002.500 --retry=02"),
+    ],
+    ["retry-cap-zero", "", curl(retry("2") + " --retry-max-time=0.00")],
+    ["retry-cap-configured-last", "", curl(retry("2") + ' --retry-max-time="$budget"')],
+    ["retry-disabled", "", curl("--retry-max-time 2")],
+    ["retry-count-zero", "", curl(retry("2") + " --retry=0")],
+    [
+      "retry-count-enabled",
+      curl("-m8 " + retry("2", "0")),
+      curl("--retry-max-time 2 --max-time 8 --retry 1"),
+      ["--retry-max-time 2"],
+    ],
+    ["retry-count-configured", "", curl(retry("2", '"$count"')), [], ["--retry-max-time 2"]],
+    ["retry-not-a-period", "", curl(retry("2m"))],
+    ["retry-not-a-count", "", curl(retry("2", "1.5"))],
+    [
+      "retry-cap-moved",
+      curl(retry("2"), "first") + " --next --retry 2 second",
+      curl("--retry 2", "first") + " -: " + retry("2") + " second",
+      ["--retry-max-time 2"],
+    ],
+    ["retry-count-reset", "", curl("--retry 2", "first") + " --next --retry-max-time 2 second"],
+    [
+      "retry-cap-duplicate",
+      curl(retry("2")),
+      curl(retry("2")) + " --next --retry=2 --retry-max-time=2 target",
+      ["--retry-max-time=2"],
+    ],
+    ["retry-cap-role", curl("--retry 2 -m2"), curl(retry("2")), ["--retry-max-time 2"]],
+    [
+      "retry-cap-payload",
+      "",
+      curl("--retry 2 -H '--retry-max-time=2' --data '--retry-max-time=3' -- --retry-max-time=4"),
+    ],
+    ["retry-count-payload", "", curl("-d '--retry=2' --retry-max-time 2 -- --retry=3")],
     ["curl", "curl --max-time 120 target", 'curl "--max-time=00120.000" target'],
     ["curl-reverse", 'curl -m"120.0" target', "curl --max-time 120 target"],
     ["curl-short-only", "", "curl -m2.50 target", ["-m2.50"]],

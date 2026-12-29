@@ -10,7 +10,10 @@ import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionDiscussionProvider } from "../../plugins/session-discussion-registry.js";
-import { maybeGenerateSessionTitle } from "../dashboard-session-title.js";
+import {
+  maybeGenerateSessionTitle,
+  sessionTitleModelDeadline,
+} from "../dashboard-session-title.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { hasExplicitSessionName } from "../session-title-state.js";
@@ -35,6 +38,7 @@ async function maybeGenerateDiscussionTitle(params: {
 }): Promise<void> {
   try {
     const { cfg } = params;
+    const deadline = sessionTitleModelDeadline(cfg);
     const resolved = await withGatewaySessionStoreTarget(
       { cfg, key: params.sessionKey, agentId: params.agentId },
       (target) => ({
@@ -52,6 +56,7 @@ async function maybeGenerateDiscussionTitle(params: {
 
     await maybeGenerateSessionTitle({
       cfg,
+      deadline,
       agentId: resolved.agentId,
       entry,
       sessionId,
