@@ -255,6 +255,8 @@ Run history is kept for 7 days, up to 2,000 runs per job. Sessions of isolated r
 | `--thinking <level>` | `--clear-thinking`  | Thinking level.                                                                                             |
 | `--access <program>` | `--clear-access`    | `standard`, `daybreak_blue`, or `daybreak_red`. See [Per-job Access](/automation/cron-jobs#per-job-access). |
 
+On `add` or `create`, `--model`, `--fallbacks`, and `--thinking` require `--message` or a positional message; they are rejected with `--system-event`, `--command`, `--command-argv`, or `--script` before reading script input.
+
 An isolated job uses the Gmail-hook model, then `--model`, then the model saved in its session, then the agent's default. Fast mode follows the session, then `agents.entries.*.fastModeDefault`, `agents.defaults.fastModeDefault`, and the model's `params.fastMode`.
 
 If a job uses another provider or account than your chats, run `openclaw doctor`. It lists jobs with their own model.

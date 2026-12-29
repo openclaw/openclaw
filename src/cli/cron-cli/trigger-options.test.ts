@@ -457,6 +457,37 @@ describe("cron trigger CLI options", () => {
     );
   });
 
+  it.each([
+    ["--model", "openai/gpt-5", "--system-event", "check"],
+    ["--model", "", "--system-event", "check"],
+    ["--model", "openai/gpt-5", "--command", "pwd"],
+    ["--model", "openai/gpt-5", "--command-argv", '["pwd"]'],
+    ["--model", "openai/gpt-5", "--script", "missing.js"],
+    ["--fallbacks", "openai/gpt-5", "--system-event", "check"],
+    ["--fallbacks", "", "--system-event", "check"],
+    ["--fallbacks", "openai/gpt-5", "--command", "pwd"],
+    ["--fallbacks", "openai/gpt-5", "--script", "missing.js"],
+    ["--thinking", "low", "--system-event", "check"],
+    ["--thinking", "", "--system-event", "check"],
+    ["--thinking", "invalid", "--system-event", "check"],
+    ["--thinking", "low", "--command", "pwd"],
+    ["--thinking", "low", "--script", "missing.js"],
+  ])(
+    "rejects %s %j before preparing a %s payload",
+    async (option, optionValue, payloadFlag, payloadValue) => {
+      await expectJsonFailure(
+        [...addArgs, "--every", "1d", payloadFlag, payloadValue, option, optionValue, "--json"],
+        `${option} requires --message or a positional message`,
+      );
+    },
+  );
+
+  it("keeps empty --fallbacks for an agent message", async () => {
+    await add(["--fallbacks", ""], {
+      payload: expect.objectContaining({ kind: "agentTurn", message: "hello", fallbacks: [] }),
+    });
+  });
+
   it("rejects script creation with a generic timeout", async () => {
     const scriptPath = await fixture("job.js", "return { notify: 'done' }");
     await rejectAdd(

@@ -203,6 +203,15 @@ export function registerCronAddCommand(cron: Command) {
                   "--include-reasoning/--no-include-reasoning require --message",
                 );
               }
+              for (const [flag, value] of [
+                ["--model", opts.model],
+                ["--fallbacks", opts.fallbacks],
+                ["--thinking", opts.thinking],
+              ] as const) {
+                if (value !== undefined && !message) {
+                  throw new CronCliError(`${flag} requires --message or a positional message`);
+                }
+              }
               if (systemEvent) {
                 if (opts.timeoutSeconds !== undefined) {
                   assertCronTimeoutSupported("systemEvent");
