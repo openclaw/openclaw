@@ -1857,14 +1857,21 @@ private fun ChatMessageList(
   val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
   val workOwner = listOf(fullMessageOwner.gatewayStableId.orEmpty(), fullMessageOwner.agentId.orEmpty(), sessionKey)
-  var expandedWorkKeys by rememberSaveable(
-    fullMessageOwner,
-    stateSaver =
-      listSaver<Set<String>, String>(
-        save = { workOwner + it },
-        restore = { if (it.take(workOwner.size) == workOwner) it.drop(workOwner.size).toSet() else emptySet() },
-      ),
-  ) { mutableStateOf(emptySet()) }
+  val workSaver =
+    listSaver<Set<String>, String>(
+      save = { if (it.isEmpty()) emptyList() else workOwner + it },
+      restore = { if (it.take(workOwner.size) == workOwner) it.drop(workOwner.size).toSet() else emptySet() },
+    )
+  var savedWorkKeys by rememberSaveable(fullMessageOwner, stateSaver = workSaver) { mutableStateOf(emptySet()) }
+  var previousWork by rememberSaveable(fullMessageOwner, stateSaver = workSaver) { mutableStateOf(previousReader?.expandedWorkKeys.orEmpty()) }
+  val migrated = remember(history, previousWork) { history.matchPreviousWork(previousWork) }
+  val expandedWorkKeys = if (migrated.isEmpty()) savedWorkKeys else savedWorkKeys + migrated.values.filterNotNull()
+  if (migrated.isNotEmpty()) {
+    SideEffect {
+      savedWorkKeys = expandedWorkKeys
+      previousWork -= migrated.keys
+    }
+  }
   val timeline =
     remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
@@ -1895,7 +1902,7 @@ private fun ChatMessageList(
       onRevealReadingItem = { state ->
         val folded = history.foldedReadingItem(state, olderComplete = historyPaging.olderComplete)
         if (folded != null && folded !in expandedWorkKeys) {
-          expandedWorkKeys = expandedWorkKeys + folded
+          savedWorkKeys = savedWorkKeys + folded
           true
         } else {
           false
@@ -2062,7 +2069,7 @@ private fun ChatMessageList(
                     is ChatTimelineItem.WorkedSummary -> {
                       ChatWorkedSummary(item) {
                         readerScroll.navigation.pause()
-                        expandedWorkKeys = item.toggleWorkKeys(expandedWorkKeys)
+                        savedWorkKeys = item.toggleWorkKeys(savedWorkKeys)
                       }
                     }
 

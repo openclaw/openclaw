@@ -1,10 +1,17 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.ChatTranscriptCache
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.ui.OpenClawTheme
+import ai.openclaw.app.ui.RootScreen
 import ai.openclaw.app.ui.ShellNavigation
 import ai.openclaw.app.ui.Tab
 import ai.openclaw.app.ui.chat.ChatHistoryList
@@ -17,6 +24,7 @@ import ai.openclaw.app.ui.chat.PreviousChatReader
 import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.chatReaderOwnerKey
 import ai.openclaw.app.ui.chat.chatTimelineItemKey
+import ai.openclaw.app.ui.chat.matchPreviousWork
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.provisionalMessageIndex
 import ai.openclaw.app.ui.chat.rememberChatReaderScrollController
@@ -50,14 +58,25 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -66,6 +85,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -80,8 +100,24 @@ class LegacyChatReaderActivityTest {
   private fun oldToolGroup(
     vararg open: Boolean,
     offset: Int = 23,
+    history: ChatTimeline? = null,
   ): PreviousChatReader {
-    val fields = listOf(true, session, true, "", true, false, "", false, "", false, "", "tools:reports", offset)
+    val fields =
+      listOf(
+        true,
+        session,
+        true,
+        "",
+        history == null,
+        history?.latestUserMessageId != null,
+        history?.latestUserMessageId.orEmpty(),
+        history?.latestUserMessageVersion != null,
+        history?.latestUserMessageVersion.orEmpty(),
+        history != null,
+        history?.latestContentVersion.orEmpty(),
+        "tools:reports",
+        offset,
+      )
     val flags =
       buildMap {
         put("group", listOf(mutableStateOf(true), mutableStateOf(false)))
@@ -96,15 +132,19 @@ class LegacyChatReaderActivityTest {
     return checkNotNull(PreviousChatReader.read(SaveableStateRegistry(saved) { true }))
   }
 
-  private fun reportHistory(vararg ids: String): ChatTimeline {
+  private fun reportHistory(
+    vararg ids: String,
+    reply: Int? = null,
+  ): ChatTimeline {
     val tools =
       ids.map { id ->
         ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(id, "read", "report", "done", false))
       }
     return prepareChatHistory(
-      listOf(
+      listOfNotNull(
         ChatMessage(id = "prompt", role = "user", content = listOf(ChatMessageContent(text = "Read reports")), timestampMs = 4L, idempotencyKey = "reports"),
         ChatMessage(id = "source", role = "assistant", content = tools, timestampMs = 5L),
+        reply?.let { ChatMessage(id = "reply-$it", role = "assistant", content = listOf(ChatMessageContent(type = "text", text = "Report $it")), timestampMs = 5L + it) },
       ),
       "agent:scout:reading",
       "main",
@@ -209,6 +249,63 @@ class LegacyChatReaderActivityTest {
   }
 
   @Test
+  fun unmatchedPreviousResultDoesNotHideNewReplies() = checkChangedTail(cached = false)
+
+  @Test
+  fun mismatchedCacheDoesNotDiscardAnExactLiveResult() = checkChangedTail(cached = true)
+
+  private fun checkChangedTail(cached: Boolean) {
+    val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
+    val original = reportHistory("first")
+    val previous = checkNotNull(oldToolGroup(true, history = original).forOwner(owner))
+    var timeline by mutableStateOf(reportHistory("first", reply = 1))
+    var fromCache by mutableStateOf(cached)
+    val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      activity.get().setContent {
+        reader =
+          rememberChatReaderScrollController(
+            session,
+            timeline,
+            historyLoading = false,
+            historyFromCache = fromCache,
+            ownerKey = checkNotNull(previous.state.ownerSessionKey),
+            previousReader = previous,
+          )
+        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+          items(timeline.items, key = ::chatTimelineItemKey) { BasicText(chatTimelineItemKey(it), modifier = Modifier.height(450.dp)) }
+        }
+      }
+      advanceFrames()
+      val group = original.items.first() as ChatTimelineItem.ToolActivity
+      assertEquals(1, reader.listState.firstVisibleItemIndex)
+      assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+      assertTrue(checkNotNull(reader.expandedTools[group]).openResults.isEmpty())
+      if (cached) {
+        timeline = original
+        fromCache = false
+        advanceFrames()
+        assertEquals(setOf("first" to "first"), checkNotNull(reader.expandedTools[group]).openResults)
+        return
+      }
+      timeline = reportHistory("first", reply = 2)
+      advanceFrames()
+      assertTrue(checkNotNull(reader.expandedTools[group]).openResults.isEmpty())
+      assertTrue(reader.showJumpToLatest)
+      reader.jumpToLatest()
+      advanceFrames()
+      assertEquals(
+        "message:reply-2",
+        reader.listState.layoutInfo.visibleItemsInfo
+          .first()
+          .key,
+      )
+    } finally {
+      activity.pause().stop().destroy()
+    }
+  }
+
+  @Test
   fun previousResultsRejectAChangedTailBeforeTheFirstObservation() {
     val original = reportHistory("first")
     val replacement = reportHistory("other")
@@ -291,6 +388,137 @@ class LegacyChatReaderActivityTest {
     assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)
     open.restoreResults(group.copy(tools = calls.take(1)), disclosure)
     assertEquals(setOf("first" to "first"), disclosure.openResults)
+  }
+
+  @Test
+  @Config(application = NodeApp::class, shadows = [MainActivityLifecycleTest.StartupApplication::class])
+  fun backDuringPreviousChatLookupKeepsOverviewOpen() = restorePreviousShell(leave = true)
+
+  @Test
+  @Config(application = NodeApp::class, shadows = [MainActivityLifecycleTest.StartupApplication::class])
+  fun previousChatReopensOnlyItsExpandedWorkAwayFromTheReadingRow() = restorePreviousShell(leave = false)
+
+  private fun restorePreviousShell(leave: Boolean) {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val gateway = "manual|harbor.example.test|443"
+    val key = "agent:scout:dashboard:reef"
+    app.prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway, GatewayRegistryEntryKind.MANUAL, "Harbor"))
+    app.prefs.gatewayRegistry.setActive(gateway)
+    app.prefs.gatewayRegistry.setConnectionEnabled(gateway, false)
+    app.prefs.setOnboardingCompleted(true)
+    AndroidClientDatabases.inMemory(app).use { databases ->
+      val cache = databases.transcriptCache()
+      val lookup = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val delayed =
+        object : ChatTranscriptCache by cache {
+          override suspend fun loadSessionOwners(gatewayId: String): List<ChatSessionEntry> {
+            lookup.complete(Unit)
+            release.await()
+            return cache.loadSessionOwners(gatewayId)
+          }
+        }
+      val sessionEntry = ChatSessionEntry(key, 50L, ownerAgentId = "scout", displayName = "Reef survey")
+      val messages =
+        listOf("Check the reef", "Reading tide logs", "Calm.", "Check the harbor", "Reading harbor logs", "Clear.").mapIndexed { i, text ->
+          ChatMessage(
+            id = "line-$i",
+            role = if (i % 3 == 0) "user" else "assistant",
+            content = listOf(ChatMessageContent(type = "text", text = text)),
+            timestampMs = 1_000L + i * 2_000L + if (i == 5) 1_000L else 0L,
+            phase = if (i % 3 == 1) "commentary" else null,
+            idempotencyKey = "key-$i",
+          )
+        }
+      runBlocking {
+        cache.saveLastDefaultAgentId(gateway, "main")
+        cache.saveSessions(gateway, "scout", listOf(sessionEntry))
+        cache.saveTranscript(gateway, "scout", key, messages, sessionEntry)
+      }
+      val runtime = NodeRuntime(app, app.prefs, delayed)
+      bindNodeRuntimeTestFixture(app, runtime)
+      val model = MainViewModel(app, app.prefs, SavedStateHandle())
+      val models = ViewModelStore().apply { put("navigation", model) }
+      val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+      try {
+        val fields = listOf(true, "$gateway|scout|$key", true, "LatestContent", false, false, "", false, "", false, "", "", 0)
+        val registry =
+          SaveableStateRegistry(
+            mapOf(
+              "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
+              "sidebar" to listOf(mutableStateOf(listOf("key-5"))),
+              "reader" to listOf(mutableStateOf(listOf("key-2")), mutableStateOf(fields)),
+            ),
+          ) { true }
+        val saved = checkNotNull(PreviousChatReader.read(registry))
+        var restoring by mutableStateOf(true)
+        val job =
+          model.viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            model.restorePreviousChatReader(saved)
+            restoring = false
+          }
+        activity.get().setContent { OpenClawTheme { RootScreen(model, restoringChat = restoring) } }
+        composeRule.waitUntil(10_000) { composeRule.runOnIdle { lookup.isCompleted || job.isCompleted } }
+        assertTrue(lookup.isCompleted)
+        composeRule.onNodeWithText("Loading thread").assertIsDisplayed()
+        if (leave) {
+          composeRule.runOnIdle { activity.get().onBackPressedDispatcher.onBackPressed() }
+          composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
+        }
+        release.complete(Unit)
+        composeRule.waitUntil(10_000) { composeRule.runOnIdle { job.isCompleted } }
+        assertEquals(key, model.chatSessionKey.value)
+        if (leave) {
+          composeRule.onNodeWithTag("sidebar-open-overview").assertIsDisplayed()
+          composeRule.onNodeWithTag("chat-composer-surface").assertDoesNotExist()
+        } else {
+          composeRule.waitUntil(10_000) { composeRule.runOnIdle { model.chatMessages.value.size == messages.size } }
+          composeRule.onNodeWithText("Clear.").assertIsDisplayed()
+          composeRule.onNodeWithText("Reading harbor logs").assertDoesNotExist()
+          val worked = hasText("Worked for 4s") and hasClickAction()
+          composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(worked)
+          composeRule.onNodeWithText("Reading tide logs").assertIsDisplayed()
+          composeRule.onNode(worked).assertIsDisplayed().performClick()
+          composeRule.onNodeWithText("Reading tide logs").assertDoesNotExist()
+        }
+      } finally {
+        release.complete(Unit)
+        activity.pause().stop().destroy()
+        models.clear()
+        closeNodeRuntimeTestFixture(runtime)
+        bindNodeRuntimeTestFixture(app, null)
+      }
+    }
+  }
+
+  @Test
+  fun previousWorkMatchesOnlyOneReplyWhenLiveEntryIdsArrive() {
+    val messages =
+      (1..3).flatMap { turn ->
+        listOf("user", "assistant", "assistant").mapIndexed { index, role ->
+          ChatMessage(
+            id = "local-$turn-$index",
+            entryId = "entry-$turn-$index",
+            timestampMs = null,
+            idempotencyKey =
+              when {
+                index != 2 -> null
+                turn == 1 -> "first"
+                else -> "reused"
+              },
+            role = role,
+            phase = if (index == 1) "commentary" else null,
+            content = listOf(ChatMessageContent(type = "text", text = "Step $turn-$index")),
+          )
+        }
+      }
+    val history = prepareChatHistory(messages, "main", "main")
+    val matched = history.matchPreviousWork(setOf("first", "reused", "older-page"))
+    val timeline = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = matched.values.filterNotNull().toSet())
+    val summaries = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
+    assertEquals(3, summaries.size)
+    assertEquals("entry-1-2", summaries.single { it.expanded }.key)
+    assertEquals(setOf("first", "reused"), matched.keys)
   }
 
   @Test

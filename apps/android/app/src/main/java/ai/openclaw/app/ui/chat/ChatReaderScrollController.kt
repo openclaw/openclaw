@@ -389,7 +389,7 @@ internal fun rememberChatReaderScrollController(
       val group = timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity
       val disclosure = group?.let { expandedTools[it] }
       if (group != null && disclosure != null) {
-        val restored = readerState.restoreResults(group, disclosure, timeline)
+        val restored = readerState.restoreResults(group, disclosure, timeline, historySettled = !historyFromCache && !historyLoading)
         if (restored != readerState) {
           if (disclosure.openResults.isNotEmpty()) restoring = true
           readerState = restored

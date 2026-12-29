@@ -1886,6 +1886,12 @@ class MainViewModel internal constructor(
   }
 
   private var previousChatReader: Pair<Long, PreviousChatReader>? = null
+  internal var previousChatTabPending = false
+    private set
+
+  internal fun acknowledgePreviousChatTab() {
+    previousChatTabPending = false
+  }
 
   internal suspend fun restorePreviousChatReader(
     previous: PreviousChatReader,
@@ -1893,22 +1899,27 @@ class MainViewModel internal constructor(
   ) {
     fun superseded(): Boolean = requestedHomeDestination.value != null || hasExplicitDestination()
     if (superseded()) return
-    val runtime = awaitRuntimeStartup() ?: return
-    val gateway = runtime.activeGatewayStableId.value ?: return
-    val main = runtime.mainSessionKey.value
-    val mainOwner = resolveAgentIdFromMainSessionKey(main)?.let { ChatComposerOwner(gateway, it, main) }
-    val owner =
-      currentChatComposerOwner()?.takeIf(previous::matches)
-        ?: mainOwner?.takeIf(previous::matches)
-        ?: runCatchingCancellable { runtime.cachedChatOwners(gateway).singleOrNull(previous::matches) }.getOrNull()
-        ?: return
-    val reader = previous.forOwner(owner) ?: return
-    if (superseded() || !runtime.restoreChatSession(gateway, owner.sessionKey, owner.agentId)) return
-    val generation = runtime.chat.selectionGeneration.value
-    awaitChatSelection(runtime)
-    if (!isCurrentChatSelection(owner, generation) || superseded()) return
-    previousChatReader = generation to reader
-    requestHomeDestination(HomeDestination.Chat)
+    previousChatTabPending = true
+    try {
+      val runtime = awaitRuntimeStartup() ?: return
+      val gateway = runtime.activeGatewayStableId.value ?: return
+      val main = runtime.mainSessionKey.value
+      val mainOwner = resolveAgentIdFromMainSessionKey(main)?.let { ChatComposerOwner(gateway, it, main) }
+      val owner =
+        currentChatComposerOwner()?.takeIf(previous::matches)
+          ?: mainOwner?.takeIf(previous::matches)
+          ?: runCatchingCancellable { runtime.cachedChatOwners(gateway).singleOrNull(previous::matches) }.getOrNull()
+          ?: return
+      val reader = previous.forOwner(owner) ?: return
+      if (superseded() || !runtime.restoreChatSession(gateway, owner.sessionKey, owner.agentId)) return
+      val generation = runtime.chat.selectionGeneration.value
+      awaitChatSelection(runtime)
+      if (!isCurrentChatSelection(owner, generation) || superseded()) return
+      previousChatReader = generation to reader
+      if (previousChatTabPending) requestHomeDestination(HomeDestination.Chat)
+    } finally {
+      previousChatTabPending = false
+    }
   }
 
   internal fun previousChatReaderFor(owner: ChatComposerOwner): PreviousChatReader? {

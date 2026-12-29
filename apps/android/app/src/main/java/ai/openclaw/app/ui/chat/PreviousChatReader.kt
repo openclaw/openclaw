@@ -12,6 +12,7 @@ internal data class PreviousChatPosition(
 
 internal class PreviousChatReader private constructor(
   val state: ChatReaderState,
+  val expandedWorkKeys: Set<String>,
 ) {
   fun matches(owner: ChatComposerOwner): Boolean =
     owner.gatewayStableId != null && owner.routingVerified && '|' !in owner.agentId && '|' !in owner.sessionKey &&
@@ -20,12 +21,13 @@ internal class PreviousChatReader private constructor(
   fun forOwner(owner: ChatComposerOwner): PreviousChatReader? {
     if (!matches(owner)) return null
     val parts = listOf(checkNotNull(owner.gatewayStableId), owner.agentId, owner.sessionKey)
-    return PreviousChatReader(state.copy(ownerSessionKey = chatReaderOwnerKey(parts)))
+    return PreviousChatReader(state.copy(ownerSessionKey = chatReaderOwnerKey(parts)), expandedWorkKeys)
   }
 
   companion object {
     fun read(registry: SaveableStateRegistry): PreviousChatReader? {
-      val values = registry.performSave().values.flatten()
+      val registrations = registry.performSave().values
+      val values = registrations.flatten()
       if (values.none { it is List<*> && it.size == 5 && it.first() == "Chat" && it.all { field -> field is String } }) return null
       val snapshot =
         values
@@ -38,19 +40,31 @@ internal class PreviousChatReader private constructor(
               fields[1] is String && fields[6] is String && fields[8] is String && fields[10] is String &&
               fields[11] is String && fields[12] is Int
           }?.requireNoNulls() ?: return null
+      val work =
+        registrations
+          .singleOrNull { fields -> fields.any { (it as? State<*>)?.value === snapshot } }
+          ?.mapNotNull { (it as? State<*>)?.value as? List<*> }
+          ?.singleOrNull { keys -> keys.isNotEmpty() && keys.all { it is String && it.isNotBlank() } }
+          ?.filterIsInstance<String>()
+          ?.toSet()
+          .orEmpty()
       val state = createChatReaderStateSaver().restore(snapshot) ?: return null
-      val row = state.readingItemKey
-      if (!state.initialized || state.followTarget != null || row == null) return PreviousChatReader(state)
-      if (row.startsWith("message:") && state.readingOffset >= 0) {
+      return PreviousChatReader(state.withPreviousPosition(values), work)
+    }
+
+    private fun ChatReaderState.withPreviousPosition(values: List<Any?>): ChatReaderState {
+      val row = readingItemKey
+      if (!initialized || followTarget != null || row == null) return this
+      if (row.startsWith("message:") && readingOffset >= 0) {
         val index =
           values
             .filterIsInstance<List<*>>()
-            .singleOrNull { it.size == 2 && it[0] is Int && it[1] == state.readingOffset }
+            .singleOrNull { it.size == 2 && it[0] is Int && it[1] == readingOffset }
             ?.first() as? Int
         val position = index?.takeIf { it >= 0 }?.let { PreviousChatPosition(listIndex = it) }
-        return PreviousChatReader(state.copy(previousPosition = position))
+        return copy(previousPosition = position)
       }
-      if (!row.startsWith("tools:")) return PreviousChatReader(state)
+      if (!row.startsWith("tools:")) return this
       val flags =
         values
           .filterIsInstance<Map<*, *>>()
@@ -60,7 +74,7 @@ internal class PreviousChatReader private constructor(
           .orEmpty()
       val choices = flags.filterIsInstance<List<*>>().map { list -> list.map { (it as? State<*>)?.value as? Boolean } }
       val group = choices.singleOrNull { it.size == 2 }
-      if (group?.get(0) != true || group[1] == null) return PreviousChatReader(state)
+      if (group?.get(0) != true || group[1] == null) return this
       val limit = if (group[1] == true) Int.MAX_VALUE else COMPLETED_TOOL_DETAIL_LIMIT
       val results = choices.filter { it.size == 1 }
       val pending =
@@ -69,7 +83,19 @@ internal class PreviousChatReader private constructor(
         } else {
           null
         }
-      return PreviousChatReader(state.copy(readingToolLimit = limit, previousPosition = pending))
+      return copy(readingToolLimit = limit, previousPosition = pending)
+    }
+  }
+}
+
+internal fun PreparedChatHistory.matchPreviousWork(previousKeys: Set<String>): Map<String, String?> {
+  if (previousKeys.isEmpty() || workSpans.isEmpty()) return emptyMap()
+  return buildMap {
+    for (span in workSpans) {
+      val message = span.identity
+      for (key in setOfNotNull(message.entryId, message.idempotencyKey, message.id)) {
+        if (key in previousKeys) put(key, if (containsKey(key)) null else workDisclosureKey(span))
+      }
     }
   }
 }
@@ -100,6 +126,7 @@ internal fun ChatReaderState.restoreResults(
   group: ChatTimelineItem.ToolActivity,
   disclosure: ChatToolDisclosure,
   timeline: ChatTimeline? = null,
+  historySettled: Boolean = false,
 ): ChatReaderState {
   val pending = previousPosition ?: return this
   if (pending.openResults == 0 || chatTimelineItemKey(group) != readingItemKey || disclosure.openResults.isNotEmpty()) return this
@@ -107,7 +134,7 @@ internal fun ChatReaderState.restoreResults(
   val calls = visible.mapNotNull { it.activity.toolCallId?.takeIf(String::isNotBlank) }.toSet()
   if (calls.size != visible.size || calls.size > pending.openResults || !calls.containsAll(pending.observedCalls)) return copy(previousPosition = null)
   val changed = latestContentVersion != null && (timeline == null || !matchesPreviousHistory(timeline))
-  if (changed && calls.size == pending.openResults) return this
+  if (changed && calls.size == pending.openResults) return if (historySettled) copy(previousPosition = null) else this
   if (calls.size < pending.openResults || visible.any { !completedToolResultPresentation(it.activity).expandable }) {
     return copy(previousPosition = pending.copy(observedCalls = calls))
   }

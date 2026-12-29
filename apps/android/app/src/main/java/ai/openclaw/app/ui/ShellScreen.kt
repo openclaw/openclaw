@@ -81,6 +81,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -134,7 +135,9 @@ fun ShellScreen(
   val shellDark = appearanceThemeMode.isDark(systemDark = isSystemInDarkTheme())
   OpenClawSystemBarAppearance(lightAppearance = !shellDark)
   ClawDesignTheme(dark = shellDark, family = appearanceThemeFamily, accentArgb = appearanceAccentArgb ?: gatewayAccentArgb) {
-    val nav = rememberSaveable(saver = ShellNavigation.Saver) { ShellNavigation() }
+    val previousChatTab = viewModel.previousChatTabPending
+    val nav = rememberSaveable(saver = ShellNavigation.Saver) { if (previousChatTab) ShellNavigation(Tab.Chat) else ShellNavigation() }
+    if (previousChatTab) SideEffect { viewModel.acknowledgePreviousChatTab() }
     var commandOpen by rememberSaveable { mutableStateOf(false) }
     var conversationScreenWasActive by rememberSaveable { mutableStateOf(false) }
     val pendingTrust by viewModel.pendingGatewayTrust.collectAsState()
