@@ -9,10 +9,6 @@ let pointerTargets: WeakRef<Element>[] = [];
 
 export const PRESSED_CONTROL = "a[href], button, [tabindex]:not([tabindex='-1'])";
 
-/**
- * The element last pressed anywhere on the page, or the control around it once the pressed part is
- * gone, like a badge that opening its chat removes. WebKit does not focus a clicked link or button.
- */
 export function lastPointerTarget(): Element | undefined {
   return pointerTargets.map((ref) => ref.deref()).find((target) => target?.isConnected);
 }
