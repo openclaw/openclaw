@@ -32,8 +32,6 @@ import {
   type PluginCohortRecoveryWriteBinding,
 } from "./update-plugin-cohort-schema.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
-import { readUpdateRunRecord } from "./update-run-read.kernel.js";
-import { isAcknowledgedAbandonedUpdateRun } from "./update-run-record.js";
 import { UPDATE_RECOVERY_KEY_END, UPDATE_RECOVERY_KEY_PREFIX } from "./update-run-recovery-keys.js";
 import {
   decodeUpdateRecovery,
@@ -48,13 +46,17 @@ type RecoveryDatabase = Pick<DB, "update_runs" | "config_machine_state">;
 export function readUpdateRecoveryAdmissionFacts(db: EngineConnection) {
   return runSqliteReadSnapshotSync(db, () => {
     const cohorts = inspectPluginCohortRecoveryRows(db);
-    const repairedRunIds = cohorts
-      .map(({ cohort }) => cohort.runId)
-      .filter((runId) => {
-        const run = readUpdateRunRecord(db, runId);
-        return run && isAcknowledgedAbandonedUpdateRun(run);
-      });
-    return { cohorts, recoveries: inspectRecoveryRows(db), repairedRunIds };
+    const recoveries = inspectRecoveryRows(db);
+    const runIds = recoveries.map(({ record }) => record.runId);
+    const query = getNodeSqliteKysely<RecoveryDatabase>(db)
+      .selectFrom("update_runs")
+      .select("run_id")
+      .where("status", "!=", "running")
+      .where("run_id", "in", runIds);
+    const finishedRunIds = runIds.length
+      ? executeSqliteQuerySync(db, query).rows.map((row) => row.run_id)
+      : [];
+    return { cohorts, recoveries, finishedRunIds };
   });
 }
 

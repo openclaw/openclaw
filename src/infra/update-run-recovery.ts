@@ -68,10 +68,7 @@ export function assertUpdateRecoveryAdmissionFacts(
 ): PluginCohortRecoveryPair | undefined {
   let admittedCohort: PluginCohortRecoveryPair | undefined;
   const pending = facts?.recoveries.find((entry) => {
-    if (
-      !isUpdateRecoveryPending(entry.record) ||
-      facts.repairedRunIds.includes(entry.record.runId)
-    ) {
+    if (!isUpdateRecoveryPending(entry.record)) {
       return false;
     }
     const continuation = options.pluginCohort;
@@ -80,7 +77,7 @@ export function assertUpdateRecoveryAdmissionFacts(
         ? facts.cohorts.find(({ cohort }) => cohort.runId === entry.record.runId)
         : undefined;
     if (!continuation || !pair) {
-      return true;
+      return !facts.finishedRunIds.includes(entry.record.runId);
     }
     assertPluginCohortRecoveryContinuation(pair, continuation, options);
     admittedCohort = pair;

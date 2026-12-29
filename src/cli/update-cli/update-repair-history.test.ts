@@ -22,6 +22,7 @@ import { readPluginCohortRecoveryPairRows } from "../../infra/update-run-recover
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import { beginUpdatePluginCohort } from "../../plugins/update-cohort-recovery.js";
 import { defaultRuntime } from "../../runtime.js";
+import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
@@ -171,6 +172,29 @@ it.each(["ok", "warning"] as const)(
       reconciledRuns: [foreign.run.runId, recent.runId, old.runId],
     });
     expect(await abandonedWarnings()).toEqual([expect.stringContaining(admitted!.runId)]);
+  },
+);
+
+it.each([
+  { status: "running", blocks: true },
+  { status: "failed", blocks: false },
+])(
+  "blocks the next update only for an open run ($status), even if its record is damaged",
+  async ({ status, blocks }) => {
+    const { run } = await seedForeignCohort();
+    if (status === "failed") {
+      finishUpdateRun(run.runId, { status, reason: "interrupted" });
+    }
+    runOpenClawStateWriteTransaction(
+      ({ db }) =>
+        db.prepare("UPDATE update_runs SET origin_json = '{' WHERE run_id = ?").run(run.runId),
+      { env: state.env },
+    );
+    expect(() => getUpdateRun(run.runId)).toThrow();
+    const next = expect(finalizeNextUpdate());
+    await (blocks
+      ? next.rejects.toThrow("has unfinished recovery")
+      : next.resolves.toBeUndefined());
   },
 );
 
