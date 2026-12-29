@@ -57,6 +57,7 @@ export type GatewayComputerService = ReturnType<typeof createGatewayComputerServ
 
 type HostRuntime = {
   provider: PluginNodeHostCommandRegistration;
+  readonly launchedCommand: PluginNodeHostCommandRegistration["command"];
   desktopTarget: ReturnType<typeof resolveGatewayComputerTarget>;
   consentCurrent?: (signal?: AbortSignal) => Promise<boolean>;
   assertLogin?: (signal?: AbortSignal) => Promise<void>;
@@ -313,6 +314,7 @@ export function createGatewayComputerService(options: {
     const prepared = createDeferredCore<ComputerUseCapabilityDescriptor>();
     const runtime: HostRuntime = {
       provider,
+      launchedCommand: provider.command,
       desktopTarget: configuredDesktopTarget(),
       closed: false,
       prepared: prepared.promise,
@@ -483,13 +485,14 @@ export function createGatewayComputerService(options: {
           throw new Error("Gateway desktop profile changed. Refresh status.");
         }
         const runtime = current;
+        const command = configuredProvider()?.command;
         const ready = Boolean(
           runtime?.computerUse &&
           !runtime.closed &&
           !runtime.assertLogin &&
           runtime.process?.isCurrent() &&
           runtime.desktopTarget === resolveGatewayComputerTarget(config) &&
-          runtime.provider.command === configuredProvider()?.command &&
+          runtime.launchedCommand === command &&
           !paused &&
           !stopped,
         );
@@ -500,22 +503,29 @@ export function createGatewayComputerService(options: {
           desktopTests,
           ready,
           signal,
+          command !== undefined,
         );
         signal?.throwIfAborted();
         if (
           config !== options.getConfig() ||
+          command !== configuredProvider()?.command ||
           path !== resolveConfigPath() ||
           source !== options.getAcceptedSource?.()
         ) {
           throw new Error("Gateway desktop settings changed. Refresh status.");
         }
-        if (runtime !== current || runtime?.closed) {
+        if (
+          runtime !== current ||
+          runtime?.closed ||
+          paused ||
+          stopped ||
+          runtime?.process?.isCurrent() === false
+        ) {
           desktop.availability = "unknown";
         }
         return {
           configured:
-            configuredProvider() !== undefined ||
-            (source?.config ?? config).desktop?.computer !== undefined,
+            command !== undefined || (source?.config ?? config).desktop?.computer !== undefined,
           available: desktop.availability === "available",
           desktop,
         };

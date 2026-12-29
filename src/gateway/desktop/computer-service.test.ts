@@ -459,6 +459,65 @@ describe("Gateway computer service", () => {
     expect(startHost).not.toHaveBeenCalled();
   });
 
+  it("reports the selected manual computer without probing or granting bundled access", async () => {
+    f.config.desktop = undefined;
+    f.registry.plugins[0]!.origin = "config";
+    f.config.plugins!.allow = ["fixture"];
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+    const passive = () => f.service.status({ probe: false, includeDesktop: true });
+    expect((await passive()).desktop).toMatchObject({
+      target: "manual",
+      availability: "unknown",
+      actions: [],
+    });
+    f.calls({ start: 0 });
+    expect((await f.service.status()).computerUse?.provider.id).toBe("fixture");
+    await f.invoke();
+    expect(await passive()).toMatchObject({
+      configured: true,
+      available: true,
+      desktop: {
+        target: "manual",
+        selection: "unset",
+        availability: "available",
+        approval: "missing",
+        actions: [],
+      },
+    });
+    const entry = f.registry.nodeHostCommands.find(
+      ({ command }) => command.command === "computer.act",
+    )!;
+    stored.mockImplementationOnce(async () => {
+      entry.command = { ...entry.command };
+      return false;
+    });
+    await expect(passive()).rejects.toThrow("settings changed");
+    expect((await passive()).desktop?.availability).toBe("unknown");
+    f.config.plugins!.entries!.fixture!.enabled = false;
+    expect(await passive()).toMatchObject({
+      configured: false,
+      available: false,
+      desktop: { target: "none", availability: "unavailable", actions: [] },
+    });
+    f.calls({ start: 1, snapshot: 1, leases: 0 });
+  });
+
+  it("drops manual readiness when the worker closes during the saved approval read", async () => {
+    f.config.desktop = undefined;
+    f.registry.plugins[0]!.origin = "config";
+    expect((await f.service.status()).available).toBe(true);
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockImplementation(async () => {
+      await f.children[0]!.close();
+      return false;
+    });
+    expect(await f.service.status({ probe: false, includeDesktop: true })).toMatchObject({
+      available: false,
+      desktop: { target: "manual", availability: "unknown", actions: ["setup"] },
+    });
+    expect(stored).toHaveBeenCalledOnce();
+    f.calls({ start: 1, snapshot: 0 });
+  });
+
   it("keeps live manual availability separate from saved Off and rejects stale source reads", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();

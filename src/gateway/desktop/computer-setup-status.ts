@@ -44,6 +44,7 @@ export async function readDesktopSetupStatus(
   facts: ReturnType<typeof createDesktopTestFacts>,
   ready: boolean,
   signal?: AbortSignal,
+  hasProvider = false,
 ): Promise<GatewayDesktopStatus> {
   const computer = config.desktop?.computer;
   const selection = computer === "off" ? "off" : computer ? "on" : "unset";
@@ -70,7 +71,7 @@ export async function readDesktopSetupStatus(
           ? "manual"
           : runtime.desktop?.computer
             ? "interactive"
-            : runtimeEnabled
+            : hasProvider
               ? "manual"
               : "none";
   let approval: GatewayDesktopStatus["approval"] = "unknown";
