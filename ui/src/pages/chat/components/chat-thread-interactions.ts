@@ -45,6 +45,7 @@ import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-pre
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type {
   ChatContextHandoff,
+  ChatRunContinuation,
   CompactionStatus,
   RunOutputUsage,
 } from "../tool-stream-contract.ts";
@@ -83,6 +84,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];
   transcriptRenderContext: {
+    artworkFrame?: readonly unknown[];
     actions?: Pick<
       ChatThreadProps,
       | "onOpenSidebar"
@@ -171,6 +173,7 @@ export type ChatThreadProps = Omit<
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
     contextHandoff?: ChatContextHandoff | null;
+    continuation?: ChatRunContinuation | null;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;

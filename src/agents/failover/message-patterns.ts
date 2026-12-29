@@ -170,6 +170,7 @@ const ERROR_PATTERNS = {
     /\bconcurrency limit\b.*\b(?:breached|reached)\b/i,
     "model_cooldown",
     "exceeded your current quota",
+    /^you have exceeded your monthly quota\b/i,
     /\bresource[_ -]?exhausted\b/i,
     /\bquota[_ -]?exceeded\b/i,
     "usage limit",

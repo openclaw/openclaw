@@ -4,8 +4,9 @@ import { listen } from "./reactive/listener.ts";
 
 let clipboardWriteAttempt = 0;
 
-export function beginClipboardCopy(): number {
-  return ++clipboardWriteAttempt;
+export function beginClipboardCopy(): () => boolean {
+  const attempt = ++clipboardWriteAttempt;
+  return () => attempt === clipboardWriteAttempt;
 }
 
 export function copySelection(data: { text: string; html: string }): boolean {
@@ -31,12 +32,20 @@ export function copySelection(data: { text: string; html: string }): boolean {
   }
 }
 
-export async function copyToClipboard(
+export function copyToClipboard(
   text: string,
   shouldFallback?: () => boolean,
   onFailure?: () => void,
 ): Promise<boolean> {
-  const attempt = beginClipboardCopy();
+  const current = beginClipboardCopy();
+  return writeClipboardText(text, () => current() && (shouldFallback?.() ?? true), onFailure);
+}
+
+export async function writeClipboardText(
+  text: string,
+  current: () => boolean,
+  onFailure?: () => void,
+): Promise<boolean> {
   if (!text) {
     return false;
   }
@@ -52,7 +61,7 @@ export async function copyToClipboard(
       return true;
     } catch {}
   }
-  if (attempt !== clipboardWriteAttempt || (shouldFallback && !shouldFallback())) {
+  if (!current()) {
     return false;
   }
   const copied = copyWithExecCommand(

@@ -1132,21 +1132,18 @@ it("writes pasted API keys to the requested agent store", async () => {
 
   expectNoCalls(mocks.clackPassword, mocks.resolveDefaultAgentId);
   expect(mocks.upsertAuthProfileWithLock).toHaveBeenCalledWith({
-    profileId: "openai:manual",
+    profileId: expect.stringMatching(/^openai:agent-key-/),
     credential: { type: "api_key", provider: "openai", key: "sk-openai-chat-api-key-value" },
     agentDir: "/tmp/openclaw/agents/coder",
     preserveApiKeyMetadata: true,
     resetFailureState: true,
     validateCurrentCredential: expect.any(Function),
   });
-  expect(currentConfig.auth?.profiles?.["openai:manual"]).toEqual({
-    provider: "openai",
-    mode: "api_key",
-  });
-  expect(runtime.log).toHaveBeenCalledWith("Auth profile: openai:manual (openai/api_key)");
-  expect(runtime.error).toHaveBeenCalledWith(
-    expect.stringContaining("Gateway has not confirmed applying the provider settings"),
+  expect(currentConfig.auth).toBeUndefined();
+  expect(runtime.log).toHaveBeenCalledWith(
+    expect.stringMatching(/^Auth profile: openai:agent-key-.* \(openai\/api_key\)$/),
   );
+  expect(runtime.error).toHaveBeenCalledWith("Saved for coder only.");
   expectRefresh("coder");
 });
 
@@ -1209,4 +1206,18 @@ it("keeps the requested agent store when interactive auth add falls back to past
     credential: { type: "token", provider: "openai", token: "openai-token" },
     agentDir: "/tmp/openclaw/agents/coder",
   });
+});
+
+it("leaves the free start to setup, which also selects its model", async () => {
+  useProvider("openrouter", "OpenRouter", [
+    { id: "free", label: "OpenRouter free models", kind: "oauth", run: runProviderAuth },
+    { id: "oauth", label: "OpenRouter OAuth", kind: "oauth", run: runProviderAuth },
+  ]);
+  await expect(loginCommand({ provider: "openrouter", method: "free" })).rejects.toThrow(
+    "openclaw onboard --auth-choice openrouter-free",
+  );
+  expectNoCalls(runProviderAuth);
+
+  await loginCommand({ provider: "openrouter" });
+  expect(runProviderAuth).toHaveBeenCalledOnce();
 });

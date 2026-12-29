@@ -82,10 +82,19 @@ it("admin control edits retain the owner's standing source without authorizing e
   expect(
     await fixture.requestFromUi("cron.update", {
       id: fixture.selected.id,
-      patch: { payload: { kind: "agentTurn", message: "Unapproved executable change" } },
+      patch: { payload: { kind: "agentTurn", message: "Admin's executable change" } },
     }),
-  ).toMatchObject({ ok: false, error: { message: expect.stringContaining("original requester") } });
-  expect(await fixture.execution.readJob(fixture.selected.id)).toEqual(saved);
+  ).toMatchObject({ ok: true });
+  const takenOver = expectDefined(
+    await fixture.execution.readJob(fixture.selected.id),
+    "taken-over job",
+  );
+  expect(takenOver).toMatchObject({
+    ownerProfileId: controller,
+    enabled: saved.enabled,
+    payload: { message: "Admin's executable change" },
+  });
+  expect(takenOver.operatorSource?.source).not.toEqual(previous.source);
 });
 
 it.each([false, true])(

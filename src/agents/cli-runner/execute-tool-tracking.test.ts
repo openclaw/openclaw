@@ -7,13 +7,18 @@ import {
 } from "../../gateway/mcp-http.loopback-runtime.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
+import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 type Tracking = ReturnType<typeof createCliToolTracking>;
 
-function createTracking() {
+function createTracking(modelWorkState?: RunModelWorkState) {
   const context = buildPreparedCliRunContext();
+  if (modelWorkState) {
+    context.params.trigger = "cron";
+    context.params.modelWorkState = modelWorkState;
+  }
   context.preparedBackend.mcpClientGrantCapture = {
     transportToken: "test-token",
     adoptProcessToken: vi.fn(),
@@ -183,6 +188,38 @@ describe("CLI conversation delivery evidence", () => {
       }
     },
   );
+});
+
+it.each([0, 1])("settles a cron denial from a loopback exec exit %i", (exitCode) => {
+  const work: RunModelWorkState = {
+    hasModelWork: true,
+    pendingCronExecDenial: {
+      kind: "execution_denied",
+      source: "tool",
+      toolName: "exec",
+      code: "SYSTEM_RUN_DENIED",
+      message: "allowlist miss",
+      fatalForCron: true,
+    },
+  };
+  const tracking = createTracking(work);
+  const call = { toolName: "exec", args: {} };
+  const capture = markMcpLoopbackToolCallStarted({ captureKey: "deadline-test", ...call });
+  if (!capture) {
+    throw new Error("expected captured exec call");
+  }
+  try {
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      ...call,
+      outcome: "completed",
+      result: { details: { status: "completed", exitCode } },
+    });
+    expect(work.pendingCronExecDenial === undefined).toBe(exitCode === 0);
+  } finally {
+    markMcpLoopbackToolCallFinished(capture);
+    tracking.finalizeCapture(() => {});
+  }
 });
 
 it("carries a loopback tool's sign-in button to the CLI reply", () => {

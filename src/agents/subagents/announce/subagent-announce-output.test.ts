@@ -1,17 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { textAssistant } from "../../test-helpers/sparse-transcript.test-support.js";
+import { latestSubagentRun } from "../registry/subagent-run-generation.js";
 import {
   dedupeLatestChildCompletionRows,
   readSubagentOutput,
   captureSubagentCompletionReply,
   readLatestSubagentOutputWithRetry,
+  selectCurrentRequesterCompletionRows,
 } from "./subagent-announce-output.js";
 import { outputTesting as testing } from "./subagent-announce-overrides.test-support.js";
 import {
   type ChildCompletionRow,
   prepareChildCompletionFindings,
 } from "./subagent-announce-result.js";
+import {
+  makeSettledChild,
+  REQUESTER,
+} from "./subagent-announce.requester-settle-wake.test-support.js";
 import * as announceRuntime from "./subagent-announce.runtime.js";
 
 describe("captureSubagentCompletionReply", () => {
@@ -174,6 +180,39 @@ describe("dedupeLatestChildCompletionRows", () => {
       "main-run",
       "research-run",
     ]);
+  });
+});
+
+describe("selectCurrentRequesterCompletionRows", () => {
+  const child = (runId: string, generation: number, taskRunId?: string) =>
+    makeSettledChild({ runId, generation, taskRunId, childSessionKey: childKey });
+
+  it.each([false, true])(
+    "keeps each current task on a reused child session (frozenBatch=%s)",
+    (frozenBatch) => {
+      const first = child("first", 1, "task-1");
+      const second = child("second", 2, "task-2");
+      const stale = child("stale", 3, "task-3");
+      const runs = [first, second, stale, child("replacement", 4, "task-3")];
+      const selected = selectCurrentRequesterCompletionRows({
+        rows: [first, second, stale],
+        requesterSessionKey: REQUESTER,
+        frozenBatch,
+        latestForSession: (_, matches) => latestSubagentRun(runs, matches) ?? null,
+      });
+      expect(selected).toEqual([first, second]);
+    },
+  );
+
+  it("supersedes a live row without a task ID when the session is reused", () => {
+    const rows = [child("legacy", 1), child("current", 2, "task-2")];
+    const selected = selectCurrentRequesterCompletionRows({
+      rows,
+      requesterSessionKey: REQUESTER,
+      frozenBatch: false,
+      latestForSession: (_, matches) => latestSubagentRun(rows, matches) ?? null,
+    });
+    expect(selected.map((row) => row.runId)).toEqual(["current"]);
   });
 });
 

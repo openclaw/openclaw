@@ -328,6 +328,7 @@ describe("worker placement startup cleanup ownership", () => {
         placements,
         environments,
         failure: createPlacementFailureActions({ placements, environments }),
+        runnerAvailability: { read: () => undefined },
         workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
         ...createWorkerWorkspaceRecoveryFixture({ resolveWorkspace }),
       },

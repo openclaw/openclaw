@@ -411,6 +411,21 @@ it("uses effective terminal availability instead of raw restart-pending config",
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
 });
 
+it("allows WebAssembly in the ML-DSA worker without allowing it on the page", async () => {
+  const tmp = await createControlUiRoot();
+  await fs.mkdir(path.join(tmp, "assets"));
+  const request = async (name: string) => {
+    await fs.writeFile(path.join(tmp, "assets", name), "");
+    const reply = await runControlUiRequest(tmp, `/assets/${name}`, { terminalEnabled: false });
+    return String(reply.headers["Content-Security-Policy"]);
+  };
+  const worker = await request("ml-dsa.worker-AbC_1-2.js");
+  expect(worker).toContain("default-src 'none'");
+  expect(worker).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  expect(worker).toContain("connect-src 'self'");
+  expect(await request("index-AbC.js")).not.toContain("wasm-unsafe-eval");
+});
+
 it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
   const tmp = await createControlUiRoot();
   const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>

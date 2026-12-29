@@ -6,6 +6,7 @@ import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js
 import * as processExec from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveVersionFromModuleUrl } from "../version.js";
 import { checkUpdateStatus, resolveUpdateInstallKind } from "./update-check.js";
 import { verifyGitUpdateRecovery } from "./update-git-runtime.js";
@@ -61,6 +62,12 @@ function holdGit(matches: (argv: string[]) => boolean) {
       if (matches(argv)) {
         started.resolve();
         await release.promise;
+      }
+      if (argv.includes("registry")) {
+        return createCommandResult({ stdout: "https://mirror.test/\n" });
+      }
+      if (argv.includes("view")) {
+        return createCommandResult({ stdout: JSON.stringify({ version: "2000.1.2" }) });
       }
       return runCommandWithTimeout(argv, options);
     });
@@ -322,10 +329,9 @@ it("uses the Dev default only for opted-in detached checkouts", async ({ base })
 it("checks the registry while Git freshness is still pending", async ({ base }) => {
   const localRoot = await cloneRepo(base);
   await runGit(localRoot, "tag", "v2000.1.1");
-  const { started, release } = holdGit((argv) => argv[0] === "git" && argv.includes("fetch"));
-  const registryFetch = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValue(Response.json({ version: "2000.1.2" }));
+  const { started, release, commands } = holdGit(
+    (argv) => argv[0] === "git" && argv.includes("fetch"),
+  );
   const resolveRegistryChannel = vi.fn(() => "stable" as const);
   const pending = checkUpdateStatus({
     root: localRoot,
@@ -342,7 +348,7 @@ it("checks the registry while Git freshness is still pending", async ({ base }) 
         git: expect.objectContaining({ branch: "main", tag: "v2000.1.1" }),
       }),
     );
-    expect(registryFetch).toHaveBeenCalledOnce();
+    expect(commands.mock.calls.filter(([argv]) => argv.includes("view"))).toHaveLength(1);
   } finally {
     release.resolve();
     await pending;

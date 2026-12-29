@@ -106,9 +106,15 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
   ],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  [
+    "src/gateway/gateway.background-compaction.live.test.ts",
+    ["OPENCLAW_LIVE_BACKGROUND_COMPACTION"],
+  ],
   ["src/gateway/node-plugin-tool-inventory.live.test.ts", ["OPENCLAW_LIVE_NODE_INVENTORY"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
+  ["test/e2e/mxc-duplex.live.test.ts", ["OPENCLAW_E2E_MXC"]],
+  ["test/e2e/mxc-plugin-command.live.test.ts", ["OPENCLAW_E2E_MXC"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
 ]);
 const SKIPPED_ASSERTION_STATUSES = new Set(["disabled", "pending", "skipped", "todo"]);

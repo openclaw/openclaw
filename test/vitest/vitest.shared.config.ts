@@ -50,6 +50,7 @@ export const sharedVitestConfig = {
       "test/setup.env.ts",
       "test/setup.shared.ts",
       "test/setup.extensions.ts",
+      "test/setup-removed-databases.ts",
       "test/setup-openclaw-runtime.ts",
       ...vitestConfigFiles,
       "test/vitest/**/*.{ts,mts,mjs}",

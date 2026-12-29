@@ -886,11 +886,14 @@ describe("Ollama non-interactive onboarding", () => {
   });
 
   it.each([
-    { status: 401, expected: "qwen3:0.6b" },
-    { status: 503, expected: "gpt-oss:120b-cloud" },
+    { customModelId: undefined, status: 401, expected: "qwen3:0.6b" },
+    { customModelId: undefined, status: 503, expected: "gpt-oss:120b-cloud" },
+    { customModelId: "qwen3:nope", status: 401, expected: "qwen3:0.6b" },
+    { customModelId: "qwen3:nope", status: 200, expected: "gpt-oss:120b-cloud" },
+    { customModelId: "qwen3:nope", status: 503, expected: "gpt-oss:120b-cloud" },
   ])(
-    "auto-selects $expected when the account check returns $status",
-    async ({ status, expected }) => {
+    "selects $expected for request $customModelId when the account check returns $status",
+    async ({ customModelId, status, expected }) => {
       const cloud = "gpt-oss:120b-cloud";
       const local = "qwen3:0.6b";
       const { configure } = startNonInteractive({
@@ -900,26 +903,41 @@ describe("Ollama non-interactive onboarding", () => {
         ],
         show: { [cloud]: 131_072, [local]: 40_960 },
         meResponse: new Response(null, { status }),
+        pullResponse: jsonResponse({ error: "model not found" }, 404),
       });
-      const config = await configure();
+      const config = await configure({ customModelId });
       expect(config.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
     },
   );
 
-  it("does not pull a signed-out Cloud alias as the suggested model during automatic fallback", async () => {
-    const { configure, fetchMock } = startNonInteractive({
-      tagModels: [
-        { name: "gemma4:latest", remote_host: "https://ollama.com" },
-        { name: "team-model", remote_host: "http://ollama.internal:11434" },
-      ],
-      meResponse: new Response(null, { status: 401 }),
-    });
-    const config = await configure();
-    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model" });
-    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-  });
+  it.each([
+    { customModelId: undefined, tagCapabilities: undefined },
+    { customModelId: "qwen3:nope", tagCapabilities: ["embedding"] },
+  ])(
+    "keeps inspected chat capabilities when skipping a Cloud alias for $customModelId",
+    async ({ customModelId, tagCapabilities }) => {
+      const { configure, fetchMock } = startNonInteractive({
+        tagModels: [
+          { name: "gemma4:latest", remote_host: "https://ollama.com" },
+          {
+            name: "team-model",
+            remote_host: "http://ollama.internal:11434",
+            capabilities: tagCapabilities,
+          },
+        ],
+        capabilities: { "team-model": ["embedding", "completion", "tools"] },
+        meResponse: new Response(null, { status: 401 }),
+        pullResponse: jsonResponse({ error: "model not found" }, 404),
+      });
+      const config = await configure({ customModelId });
+      expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model" });
+      expect(
+        fetchMock.mock.calls
+          .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
+          .map(([, init]) => JSON.parse(requestBodyText(init?.body))),
+      ).toEqual(customModelId ? [expect.objectContaining({ model: customModelId })] : []);
+    },
+  );
 
   it("rejects a signed-out Cloud-only inventory before automatic setup or destructive reset", async () => {
     const { configure, runtime, fetchMock } = startNonInteractive({

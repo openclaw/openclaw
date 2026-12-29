@@ -61,10 +61,13 @@ What changes:
 
 To upgrade:
 
-1. Open the Control UI in Chrome 160 or later, on the Gateway computer or as an admin
-   through a [personal sign-in](/concepts/experimental-features#turn-on-remote-access)
-   such as Tailscale.
-2. Choose **Upgrade remote access** in the sidebar or account menu.
+1. Open the Control UI in a [supported browser](/web/control-ui#browser-requirements), on
+   the Gateway computer or as an admin through a
+   [personal sign-in](/concepts/experimental-features#turn-on-remote-access) such as
+   Tailscale. An older browser may finish the upgrade but then can't connect to the claw's
+   address. On another device, including a phone, the page must use HTTPS.
+2. Choose **Upgrade remote access** in the sidebar or account menu. On a phone, open the
+   sidebar first.
 3. Choose the members to invite back, and check their roles.
 4. Sign in with the OpenClaw ID that owns the claw, and save the new recovery kit.
 5. Compare the address and kit ID with the downloaded file name. If either differs,
@@ -72,7 +75,9 @@ To upgrade:
 6. Confirm within two minutes. If the time runs out, choose **Sign in again** and
    keep the kit you saved.
 7. If you upgraded through a personal sign-in, choose **Open your address** and connect
-   that browser with the new kit. Approve and invite people there, in **Access**.
+   that browser with the new kit. Approve and invite people there, in **Access**. If that
+   browser can't connect, open the address in a supported browser, sign in, and choose
+   **Use your recovery kit**.
 8. Open the address on each device and sign in. Compare the codes before you approve
    each browser.
 9. Review paused automations before you turn them back on, from the Gateway computer or an
@@ -88,6 +93,44 @@ switch, check `openclaw id status`. If the upgrade is offered again, start over.
 
 For a new claw, choose **Set up remote access** instead. If setup stops after you
 confirm, reopen the Control UI and sign in again. Keep the kit you saved.
+
+## Use a recovery kit
+
+On a v2 claw, a recovery kit sets up a browser without waiting for approval.
+
+If a browser loses its saved keys, open the claw's address in it, choose
+**Use your recovery kit**, and sign in:
+
+- The browser keeps its name and its place under **Your devices**.
+- Its old keys stop working. Work it started continues, including replies in progress.
+- If you cleared its website data, it's added as a new device instead. Remove the old one.
+  At your device limit, remove it first.
+
+If someone else used your kit, removing the device isn't enough, because the kit still
+works. Open **Remote access → Something wrong?** for the steps, or:
+
+- **Members:** get a new kit or turn yours off, then remove the device, or ask the owner to do
+  both.
+- **Owners:** [reset all remote access](#reset-all-remote-access).
+
+## After you remove a device
+
+On a v2 claw, a removed device can no longer connect, send, approve or stop anything. Work it
+already started continues under the person's account until it ends, someone stops it, or that
+person is removed. The same applies when a device expires or a kit replaces its keys. If the claw
+ran tools on the removed computer, work that's using it may fail.
+
+If you don't trust what the device started, check these from another device:
+
+1. **Replies:** in **Sessions**, a spinning ring marks a chat that's working. Open each one and
+   press the red stop button.
+2. **Schedules:** open **Automations**, open each one you don't recognize, and switch **Active** off.
+   This also stops its current run, but not background commands the run started. On a phone, open
+   the menu to see the list.
+3. **Commands:** follow the steps under
+   [Check commands that are still running](#check-commands-that-are-still-running).
+
+Work isn't labelled with the device that started it, so check all recent work.
 
 ## Reset all remote access
 
@@ -110,6 +153,7 @@ A reset removes access for every OpenClaw ID device, including yours. All member
 5. Set up a device again with the new kit.
 6. Open **Automations**, review the paused ones, and choose **Turn all back on**.
    Other members must rejoin and review their own.
+7. After a theft, also [check commands that are still running](#check-commands-that-are-still-running).
 
 `--status` checks once. Running `reset` again follows the current request.
 `--cancel` works only before the reset starts to apply.
@@ -162,6 +206,28 @@ recovery kit. Run `openclaw id rebind` now. If that fails because your account i
 also compromised, link this computer again as a new claw. After any leak, also check
 **Your devices** and **People**.
 
+## Check commands that are still running
+
+When you reset or unlink a v2 claw, OpenClaw stops the background commands that remote access
+started. It can't always tell who started a command, for example when an automation started it
+and the Gateway has restarted since. It leaves those running, because they could be yours, and the
+Control UI shows how many there are. If it says that OpenClaw couldn't check, restart the Gateway
+first.
+
+Commands on paired computers and cloud workers aren't stopped selectively or counted. If you used
+any, check their chats too.
+
+To check them, open the Control UI on the computer that runs the claw:
+
+1. Above the session list, open **Filter & sort** and turn on **Show automation sessions**.
+2. In each recent chat, open the **Panels** icon at the top right, then
+   [**Processes**](/gateway/background-process#control-ui). If another tab opens instead, press
+   **+** next to it and choose **Processes**.
+3. Choose **Stop** next to anything you don't trust. On a computer, **Stop** appears when you point
+   at the command.
+
+The Gateway log also lists the counted commands, with the terminal command that stops each.
+
 ## Unlink
 
 On a v2 claw, choose **Unlink** in your OpenClaw ID account, sign in again, and
@@ -171,6 +237,7 @@ confirm the address. This works even if you lost the computer or the kit.
 All members, devices, and nodes lose access. Local data, settings, and automations
 stay, but automations that need remote access stop. You can set up remote access
 again with the same address; then invite people and pair nodes again.
+After a theft, also [check commands that are still running](#check-commands-that-are-still-running).
 
 ### Unlink a v1 claw
 

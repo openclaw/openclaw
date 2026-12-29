@@ -1,8 +1,30 @@
-import { describe, expect, it } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { parse } from "micromark";
+import { describe, expect, it, vi } from "vitest";
 import { findMarkdownCodeRegions } from "./markdown-code-regions.js";
 import { findMarkdownCodeRegions as findTreeCodeRegions } from "./reasoning-tags.js";
 
+vi.mock("mdast-util-from-markdown", { spy: true });
+vi.mock("micromark", { spy: true });
+
 describe("range-only Markdown ownership", () => {
+  it("skips short tilde runs but parses a three-tilde fence", () => {
+    vi.mocked(parse).mockClear();
+    expect(findMarkdownCodeRegions("~/report.csv ~~old~~")).toEqual([]);
+    expect(parse).not.toHaveBeenCalled();
+
+    expect(findMarkdownCodeRegions("~~~\nx\n~~~", { includeFenceBounds: true })).toEqual([
+      { start: 0, end: 9, block: true, fence: { openEnd: 3, closeStart: 6 } },
+    ]);
+    expect(parse).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fromMarkdown).mockClear();
+    expect(findTreeCodeRegions("~/report.csv ~~old~~")).toEqual([]);
+    expect(fromMarkdown).not.toHaveBeenCalled();
+    expect(findTreeCodeRegions("~~~\nx\n~~~")).toEqual([{ start: 0, end: 9, block: true }]);
+    expect(fromMarkdown).toHaveBeenCalledTimes(1);
+  });
+
   it("protects link text and unresolved image text, but not resolved image alt text", () => {
     const text = "`shown` ![`alt`](/image) [`linked`](/link) ![`pending`][id]";
     expect(findMarkdownCodeRegions(text).map(({ start, end }) => text.slice(start, end))).toEqual([

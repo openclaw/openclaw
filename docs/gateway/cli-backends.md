@@ -238,7 +238,7 @@ With `attestNativeLogin` on, OpenClaw reads the access token the Claude process 
 
 ### Reseed history cap
 
-A fresh CLI session receives at most 12,288 characters of history by default. Claude CLI backends scale this with the model's context window.
+A fresh CLI session receives at most 12,288 characters of history by default. This scales with the model's context window for Claude CLI, up to 262,144 characters, and for Gemini CLI, up to 28,500. With Gemini CLI, a long current message leaves less room for history.
 
 ## Fallback prelude from claude-cli sessions
 
@@ -248,9 +248,11 @@ A turn that called a tool and then exceeded the stream output limit (`CLI JSONL 
 
 ## Images
 
-Attached images reach Claude as native image blocks. For other backends, OpenClaw passes image paths through the plugin's image flag, or appends the paths to the prompt. Claude's automatic `@file` expansion is disabled.
+Claude gets attached images as native image blocks, with `@file` expansion disabled. Other backends get image paths via the plugin's image flag or the prompt.
 
-With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
+With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the workspace.
+
+Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
 
 <a id="plugin-owned-defaults" />
 

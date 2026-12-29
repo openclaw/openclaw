@@ -289,6 +289,11 @@ select.settings-select:not([multiple]) {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
+.settings-row--nav:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 :where(.settings-segmented) > .settings-segmented__btn:is(:disabled, [aria-disabled="true"]),
 .settings-toggle:has(input:is(:disabled, [aria-disabled="true"])),
 .settings-segmented > .settings-segmented__btn:has(> input:is(:disabled, [aria-disabled="true"])) {

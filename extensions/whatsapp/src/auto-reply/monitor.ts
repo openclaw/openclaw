@@ -165,13 +165,14 @@ export async function monitorWebChannel(
       }
 
       const connectionId = newConnectionId();
-      const shouldDebounce = (msg: WebInboundCallbackMessage) =>
-        shouldDebounceTextInbound({
-          text: msg.payload.commandBody ?? msg.payload.body,
-          cfg,
-          hasMedia: Boolean(msg.payload.media?.path || msg.payload.media?.type),
-          allowDebounce: !(msg.payload.location || msg.quote?.id || msg.quote?.body),
-        });
+      const shouldDebounce = (msg: WebInboundCallbackMessage) => {
+        const text = msg.payload.commandBody ?? msg.payload.body;
+        const hasMedia = Boolean(msg.payload.media?.path || msg.payload.media?.type);
+        const allowDebounce = !(msg.payload.location || msg.quote?.id || msg.quote?.body);
+        return msg.forwarded
+          ? allowDebounce && !hasMedia && Boolean(text.trim())
+          : shouldDebounceTextInbound({ text, cfg, hasMedia, allowDebounce });
+      };
 
       let connection;
       try {

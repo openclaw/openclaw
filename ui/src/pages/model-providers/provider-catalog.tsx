@@ -43,9 +43,11 @@ export function ProviderCatalog(props: {
   disabled: boolean;
   providerQuery?: string;
   searchRef: (element: HTMLInputElement) => void;
-  onConnect: (providerId: string) => void;
+  onConnect: (providerId: string, trigger: HTMLButtonElement) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
+  onBack?: () => void;
+  description?: string;
 }) {
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const [draft, setDraft] = createSignal<string | undefined>(() => {
@@ -80,20 +82,33 @@ export function ProviderCatalog(props: {
           props.first ? "modelProviders.catalog.firstTitle" : "modelProviders.catalog.title",
         )}
         description={
-          props.first
+          props.description ??
+          (props.first
             ? t("modelProviders.catalog.firstDescription")
-            : t("modelProviders.catalog.description", { agent: props.agentLabel })
+            : t("modelProviders.catalog.description", { agent: props.agentLabel }))
         }
         actions={
-          <button
-            type="button"
-            class="btn btn--sm btn--ghost"
-            data-models-login-discover
-            disabled={props.discoverDisabled}
-            onClick={() => props.onDiscover()}
-          >
-            {t("modelProviders.catalog.discover")}
-          </button>
+          <>
+            <Show when={props.onBack}>
+              <button
+                type="button"
+                class="btn btn--sm btn--ghost"
+                data-models-start-back
+                onClick={() => props.onBack?.()}
+              >
+                {t("modelProviders.start.back")}
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="btn btn--sm btn--ghost"
+              data-models-login-discover
+              disabled={props.discoverDisabled}
+              onClick={() => props.onDiscover()}
+            >
+              {t("modelProviders.catalog.discover")}
+            </button>
+          </>
         }
       />
       <div class="plugin-catalog-results plugin-catalog-results--rows">
@@ -160,7 +175,7 @@ export function ProviderCatalog(props: {
                             action: t("modelProviders.catalog.connect"),
                             name: provider().label,
                           })}
-                          onClick={() => props.onConnect(provider().id)}
+                          onClick={(event) => props.onConnect(provider().id, event.currentTarget)}
                         >
                           {t("modelProviders.catalog.connect")}
                         </button>

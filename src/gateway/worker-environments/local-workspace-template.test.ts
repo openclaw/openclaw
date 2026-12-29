@@ -63,6 +63,7 @@ import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const mocks = vi.hoisted(() => ({
   backend: vi.fn(),
+  identity: vi.fn<() => Promise<{ key: string; docker: { workdir: string } } | undefined>>(),
   install: vi.fn<typeof prepareSandboxDependencyTemplate>(),
   preparation: vi.fn(),
 }));
@@ -77,10 +78,7 @@ vi.mock("../../agents/worktrees/filesystem-backend.js", () => ({
 }));
 // mock-isolation: The installer writes synthetic dependencies; no real container engine is used.
 vi.mock("../../agents/sandbox/dependency-template.js", () => ({
-  resolveSandboxDependencyTemplateIdentity: async () => ({
-    key: "pinned-guest-image",
-    docker: { workdir: "/workspace" },
-  }),
+  resolveSandboxDependencyTemplateIdentity: mocks.identity,
   prepareSandboxDependencyTemplate: mocks.install,
   retireSandboxDependencyTemplate: async () => {},
 }));
@@ -176,6 +174,10 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.backend.mockResolvedValue(createCopyWorktreeBackend());
+  mocks.identity.mockResolvedValue({
+    key: "pinned-guest-image",
+    docker: { workdir: "/workspace" },
+  });
   mocks.install.mockImplementation(async ({ directory }) => {
     await expectMissing(directory, ...hostSecrets);
     return installFiles(directory, {
@@ -1028,6 +1030,44 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
     }
     clearRuntimeConfigSnapshot();
   }
+});
+
+it("asks the container engine for the image only when a template can match", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  const templateRoot = path.join(warmed.state, "worktree-projections");
+  await fs.mkdir(templateRoot, { recursive: true });
+  const select = () =>
+    prepareLocalWorkspaceTemplate({
+      source,
+      repoRoot: source,
+      baseCommit,
+      temporaryRoot: templateRoot,
+      templateRoot,
+      env: warmed.env,
+      sandbox,
+      requestForAgent: "main",
+      buildCacheInputs: [],
+      guard: {
+        signal,
+        commitGuard: () => signal.throwIfAborted(),
+        waitBudget: { remainingMs: 60_000 },
+      },
+    });
+  mocks.identity.mockClear();
+  expect(await select()).toBeUndefined();
+  expect(mocks.identity).not.toHaveBeenCalled();
+
+  mocks.identity.mockResolvedValueOnce(undefined);
+  await warmed.prepare(signal);
+  expect(mocks.install).not.toHaveBeenCalled();
+  await warmed.prepare(signal);
+  expect(mocks.install).toHaveBeenCalledOnce();
+
+  mocks.identity.mockClear();
+  const ready = await select();
+  expect(ready?.record.sourceCommit).toBe(baseCommit);
+  expect(mocks.identity).toHaveBeenCalledOnce();
+  await ready?.record.release();
 });
 
 it("defers dependency builds while maintenance reports pressure", async ({ signal }) => {

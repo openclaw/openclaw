@@ -31,6 +31,7 @@ import {
 } from "./diagnostic-support-bundle.js";
 import { sanitizeSupportLogRecord } from "./diagnostic-support-log-redaction.js";
 import {
+  hideConfigNames,
   redactPathForSupport,
   redactSupportString,
   redactTextForSupport,
@@ -234,7 +235,10 @@ function configShapeReadFailure(params: {
     shape.mtime = params.stat.mtime.toISOString();
   }
   if (params.error) {
-    shape.error = redactSupportString(params.error, params.redaction);
+    shape.error = redactSupportString(
+      hideConfigNames(params.error, params.redaction),
+      params.redaction,
+    );
   }
   return shape;
 }
@@ -351,7 +355,8 @@ function readConfigExport(configPath: string, options: SupportRedactionContext):
 }
 
 function redactErrorForSupport(error: unknown, redaction: SupportRedactionContext): string {
-  return redactSupportString(error instanceof Error ? error.message : String(error), redaction);
+  const message = error instanceof Error ? error.message : String(error);
+  return redactSupportString(hideConfigNames(message, redaction), redaction);
 }
 
 async function collectSupportSnapshot(params: {

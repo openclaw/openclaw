@@ -283,6 +283,12 @@ suite.define(() => {
       const ordinaryText = await page.evaluate(() => navigator.clipboard.readText());
       expect(ordinaryText).not.toContain("Collapsed reasoning sentinel.");
       expect(ordinaryText).not.toContain("PRIVATE_FORMULA");
+      // Raw mouse coordinates need the selected range to stay in the viewport.
+      const centerForSelection = async (target: Locator) => {
+        await target.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        await waitForChatScrollIdle(page);
+      };
+      await centerForSelection(richSelection.locator("h1"));
       const headingPoint = await richSelection.locator("h1").evaluate((element) => {
         const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
         window.getSelection()?.setBaseAndExtent(text, 0, text, 9);
@@ -292,6 +298,7 @@ suite.define(() => {
       await page.mouse.click(headingPoint.x, headingPoint.y, { button: "right" });
       await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
       expect(await clipboardHtml(page)).toMatch(/<h1[^>]*>Clipboard<\/h1>/);
+      await centerForSelection(richSelection.locator("tr").last());
       const tablePoint = await richSelection
         .locator("tr")
         .last()
@@ -311,6 +318,7 @@ suite.define(() => {
       expect(await clipboardHtml(page)).toMatch(
         /<table[^>]*>.*<tr[^>]*>.*<td[^>]*>One.*<\/td>.*<td[^>]*>.*Two.*<\/td>/s,
       );
+      await centerForSelection(richSelection.locator("ol"));
       const listPoint = await richSelection.locator("ol").evaluate((list) => {
         const items = list.querySelectorAll("li");
         const first = document.createTreeWalker(items[1]!, NodeFilter.SHOW_TEXT).nextNode()!;
@@ -363,7 +371,9 @@ suite.define(() => {
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();
-      const selectionPoint = await prose.evaluate((element) => {
+      const selectionPoint = await prose.evaluate(async (element) => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
         const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         let text = walker.nextNode();
         while (text && !text.textContent?.includes("these words")) {
