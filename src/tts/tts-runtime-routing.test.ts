@@ -236,6 +236,49 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
+  it("resolves persona config through the adapter before fallback auth", async () => {
+    installSpeechProviders([
+      createMockSpeechProvider("mock", { isConfigured: () => false }),
+      createMockSpeechProvider("other", {
+        defaultModel: "speech",
+        models: ["speech"],
+        resolveConfig: ({ rawConfig }) => {
+          const raw = requireRecord(requireRecord(rawConfig.providers, "providers").other, "other");
+          return { ...raw, baseUrl: String(raw.baseUrl).replace(/\/+$/u, "") };
+        },
+        isConfigured: ({ providerConfig }) => Boolean(providerConfig.apiKey),
+      }),
+    ]);
+    const cfg = createTtsConfig("adapter-owned-fallback-destination", {
+      providers: { other: { baseUrl: "https://base.example.test/" } },
+      persona: "reader",
+      personas: {
+        reader: {
+          fallbackPolicy: "provider-defaults",
+          providers: { other: { baseUrl: "https://speech.example.test/route/" } },
+        },
+      },
+    });
+    cfg.agents = { defaults: { voiceModel: { fallbacks: ["other/speech"] } } };
+    const saved = JSON.stringify(cfg);
+    const resolveSavedKey = vi.fn(async () => "synthetic-saved-key");
+    const result = await textToSpeechCore(
+      { text: "Use the adapter's resolved destination.", cfg },
+      async () => "fixture-audio.ogg",
+      resolveSavedKey,
+    );
+    expect(result).toMatchObject({ success: true, provider: "other" });
+    expect(resolveSavedKey).toHaveBeenCalledExactlyOnceWith({
+      provider: "other",
+      cfg: expect.any(Object),
+      providerConfig: expect.objectContaining({ baseUrl: "https://speech.example.test/route" }),
+    });
+    expect(requireFirstSynthesisRequest("resolved fallback").providerConfig.baseUrl).toBe(
+      "https://speech.example.test/route",
+    );
+    expect(JSON.stringify(cfg)).toBe(saved);
+  });
+
   it("tries eligible normalized voice models in configured order when a fallback returns to the primary provider", async () => {
     installSpeechProviders([
       createMockSpeechProvider("mock", { models: ["primary", "last"] }),

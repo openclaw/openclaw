@@ -1,3 +1,4 @@
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
@@ -388,6 +389,28 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
+        if (
+          params.resolveFallbackApiKey &&
+          voiceModel &&
+          provider !== primaryProvider &&
+          candidateProvider.resolveConfig
+        ) {
+          context.providerConfig = {
+            ...context.providerConfig,
+            ...candidateProvider.resolveConfig({
+              cfg,
+              rawConfig: {
+                ...config.rawConfig,
+                [candidateProvider.id]: context.providerConfig,
+                providers: {
+                  ...asNonArrayRecord(config.rawConfig?.providers),
+                  [candidateProvider.id]: context.providerConfig,
+                },
+              },
+              timeoutMs: context.timeoutMs,
+            }),
+          };
+        }
         const isConfigured = () =>
           candidateProvider.isConfiguredAsync
             ? candidateProvider.isConfiguredAsync(context)
