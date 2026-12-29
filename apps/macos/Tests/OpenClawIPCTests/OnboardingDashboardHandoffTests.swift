@@ -21,6 +21,7 @@ private actor OnboardingMethodRecorder {
 private actor DesktopWizardFixture {
     private var selection = "unset"
     private var followUpFailed = false
+    private var readAfterOff = false
 
     private func failure(_ receipt: String) -> String {
         """
@@ -49,8 +50,13 @@ private actor DesktopWizardFixture {
                 default: break
                 }
             }
-            if self.selection == "off", scenario == "off-unavailable" { return #"{"desktop":{}}"# }
-            if self.selection == "off", scenario == "off-stale" { visible = "on" }
+            if self.selection == "off", ["off-unavailable", "off-stale"].contains(scenario) {
+                if !self.readAfterOff {
+                    self.readAfterOff = true
+                    if scenario == "off-unavailable" { return #"{"desktop":{}}"# }
+                }
+                visible = "on"
+            }
             var actions = visible == "on" ? #"["test","repair","off"]"# : #"["setup"]"#
             if visible == "off", scenario == "off-incomplete" { actions = #"["setup","off"]"# }
             let pending = visible == "off" && scenario == "off-manual"
@@ -157,6 +163,7 @@ private actor DesktopWizardFixture {
                 #expect(params["sessionId"] as? String == "disable")
                 #expect(answer["stepId"] as? String == "off")
                 #expect(answer["value"] as? String == "off")
+                if scenario == "off-interrupted" { return self.failure("unknown") }
                 self.selection = "off"
                 if scenario == "off-incomplete" { return self.failure("unknown") }
                 return #"{"done":false,"step":{"id":"disabled","type":"note","executor":"client"}}"#
@@ -366,7 +373,8 @@ struct OnboardingDashboardHandoffTests {
         "skip", "cancel", "off", "remote", "returning", "close", "read-only",
         "cancel-stale", "cancel-unavailable", "continue-stale", "newer-off", "inline-off",
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
-        "off-stale", "off-manual", "off-unknown", "follow-up-cancel", "follow-up-error", "model-failed",
+        "off-interrupted", "off-stale", "off-manual", "off-unknown",
+        "follow-up-cancel", "follow-up-error", "model-failed",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
@@ -626,7 +634,12 @@ struct OnboardingDashboardHandoffTests {
                         let confirmation = try #require(setup.step)
                         await setup.answer(confirmation, value: AnyCodable("off"))
                         expectedMethods += ["wizard.start", "wizard.next", "wizard.next"]
-                        if scenario == "off-incomplete" {
+                        if scenario == "off-interrupted" {
+                            #expect(setup.operationFailed)
+                            #expect(setup.outcome == "unknown")
+                            #expect(setup.canTurnOff)
+                            #expect(setup.needsRefresh)
+                        } else if scenario == "off-incomplete" {
                             try await self.checkDesktopView(setup, recovery: "Finish clearing approval")
                         } else {
                             let disabled = try #require(setup.step)
@@ -636,11 +649,22 @@ struct OnboardingDashboardHandoffTests {
                         expectedMethods.append("computer.status")
                     }
                 }
-                #expect(setup.outcome == "off")
-                let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable", "off-unknown"]
-                #expect(setup.offConfirmed == !uncertain.contains(scenario))
-                #expect(setup.operationFailed == (scenario == "off-incomplete"))
-                #expect(setup.canTurnOff == (scenario == "off-incomplete"))
+                if scenario != "off-interrupted" {
+                    #expect(setup.outcome == "off")
+                    let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable", "off-unknown"]
+                    #expect(setup.offConfirmed == !uncertain.contains(scenario))
+                    #expect(setup.operationFailed == (scenario == "off-incomplete"))
+                    #expect(setup.canTurnOff == (scenario == "off-incomplete"))
+                }
+                if ["off-stale", "off-unavailable", "off-interrupted"].contains(scenario) {
+                    #expect(setup.needsRefresh)
+                    await setup.refresh()
+                    expectedMethods.append("computer.status")
+                    #expect(setup.outcome == "saved")
+                    #expect(setup.canTurnOff)
+                    #expect(!setup.operationFailed)
+                    #expect(!setup.needsRefresh)
+                }
                 if scenario == "off" {
                     try await self.checkDesktopView(setup, name: "onboarding-desktop-off")
                 }

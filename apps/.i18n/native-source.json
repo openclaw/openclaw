@@ -4667,6 +4667,7 @@
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.9fb8c7ff85d4f5c1","source":"Off was saved, but the previous approval still needs to be cleared."},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.3be0d889cb2ca2a1","source":"Off was saved. Access may still be active. Check Settings → Gateway → Computer Control."},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.2829975810c2eba6","source":"Off was saved. This desktop is managed separately and may still be active."},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.7e6400aac5e10ff8","source":"Refresh Computer Control"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.9ca169e8541a999a","source":"Repair and test"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.812df118c67f31ea","source":"Retry"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.cb424369884cacdc","source":"Skip for now"},

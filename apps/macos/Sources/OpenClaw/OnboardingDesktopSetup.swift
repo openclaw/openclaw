@@ -199,7 +199,17 @@ final class OnboardingDesktopSetup {
         await self.reconcile()
     }
 
-    private func reconcile() async {
+    var needsRefresh: Bool {
+        self.outcome == "unknown" || (self.outcome == "off" && !self.offConfirmed)
+    }
+
+    func refresh() async {
+        guard !self.closed, !self.busy, self.needsRefresh else { return }
+        self.busy = true
+        await self.reconcile(refreshing: true)
+    }
+
+    private func reconcile(refreshing: Bool = false) async {
         let attempt = self.generation
         if !self.closed, await !(self.gateway.isCurrentServerLease(self.lease)),
            let replacement = try? await self.gateway.acquireServerLease(ifSameRouteAs: self.lease, timeoutMs: 5000)
@@ -218,9 +228,15 @@ final class OnboardingDesktopSetup {
             self.outcome = "unknown"
             return
         }
+        if refreshing, current?.selection == "on" || current?.selection == "off" {
+            self.terminalReceipt = nil
+            self.operationFailed = false
+        }
         if current?.selection == "off" || self.terminalReceipt == "off" {
             self.savedGrant = false
             self.outcome = "off"
+        } else if self.terminalReceipt == "unknown" {
+            self.outcome = "unknown"
         } else if self.savedGrant || self.terminalReceipt == "saved" ||
             (current?.selection == "on" && current?.approval == "valid")
         {
@@ -330,7 +346,7 @@ struct OnboardingDesktopSetupView: View {
 
     @ViewBuilder
     private func result(_ outcome: String) -> some View {
-        if self.model.operationFailed {
+        if self.model.operationFailed, outcome != "unknown" {
             Text("The Gateway couldn’t complete this operation.").font(.headline)
             Text("Try again or review access in Settings → Gateway → Computer Control.")
         }
@@ -362,6 +378,10 @@ struct OnboardingDesktopSetupView: View {
         case "unchanged": Text("Computer settings are unchanged.")
         default:
             Text("Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again.")
+        }
+        if self.model.needsRefresh {
+            Button("Refresh Computer Control") { Task { await self.model.refresh() } }
+                .disabled(self.model.busy)
         }
         if let desktop = self.model.desktop, outcome != "off" {
             if desktop.actions.contains("test") {
