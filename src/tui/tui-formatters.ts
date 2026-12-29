@@ -346,11 +346,15 @@ function extractTextBlocks(content: unknown, opts?: { includeThinking?: boolean 
   });
 }
 
-function extractUserAttachmentText(record: Record<string, unknown>): string {
+function extractUserAttachmentText(record: Record<string, unknown>, includeImages = true): string {
   const attachments: string[] = [];
   if (Array.isArray(record.content)) {
     for (const block of record.content) {
       const entry = asMessageRecord(block);
+      if (!includeImages && entry && resolveTuiAttachmentBlockKind(entry) === "image") {
+        attachments.push("");
+        continue;
+      }
       if (entry?.type === "image") {
         attachments.push("Attached image");
       } else if (entry?.type === "attachment") {
@@ -366,11 +370,12 @@ function extractUserAttachmentText(record: Record<string, unknown>): string {
     }
   }
   if (attachments.length > 0) {
-    return attachments.join("\n");
+    return attachments.filter(Boolean).join("\n");
   }
 
   return (readPersistedMediaFacts(record) ?? [])
     .filter((fact) => fact.path || fact.url || fact.contentType || fact.kind)
+    .filter((fact) => includeImages || !isImageMediaFact(fact))
     .map((fact) => (isImageMediaFact(fact) ? "Attached image" : "Attached file"))
     .join("\n");
 }
@@ -400,7 +405,12 @@ export function extractTextFromMessage(
   const text = extractTextBlocks(record.content, opts);
   if (text) {
     if (record.role === "user" || record.command === true) {
-      return stripLeadingInboundMetadata(text);
+      const visible = stripLeadingInboundMetadata(text);
+      const attached =
+        record.role === "user" && record.command !== true && opts?.includeAttachments !== false
+          ? extractUserAttachmentText(record, false)
+          : "";
+      return attached ? `${visible}\n${attached}` : visible;
     }
     return text;
   }
