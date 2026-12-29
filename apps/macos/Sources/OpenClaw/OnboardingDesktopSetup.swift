@@ -209,7 +209,8 @@ final class OnboardingDesktopSetup {
     }
 
     var needsRefresh: Bool {
-        self.outcome == "unknown" || (self.outcome == "off" && !self.offConfirmed) || self.turnOffFailed
+        self.outcome == "unknown" || (self.outcome == "off" && !self.offConfirmed) ||
+            (self.outcome == "saved" && self.terminalReceipt == "saved") || self.turnOffFailed
     }
 
     func refresh() async {
@@ -378,6 +379,10 @@ struct OnboardingDesktopSetupView: View {
             } else {
                 Text("Desktop control has not been verified.")
             }
+            if self.model.desktop?.availability != "available" {
+                Text("Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway.")
+            }
+            Text("Ask an agent with vision and the computer tool to use this desktop.")
         case "off" where self.model.offConfirmed:
             Text("Gateway computer control is off. macOS permissions are unchanged.")
         case "off" where self.model.desktop?.approval == "unknown":

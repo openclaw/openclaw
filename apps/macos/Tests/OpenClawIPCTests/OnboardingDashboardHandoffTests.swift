@@ -62,9 +62,11 @@ private actor DesktopWizardFixture {
             var actions = visible == "on" ? #"["test","repair","off"]"# : #"["setup"]"#
             if visible == "off", scenario == "off-incomplete" { actions = #"["setup","off"]"# }
             let pending = visible == "off" && scenario == "off-manual"
-            let target = pending ? "manual" : (visible == "on" ? "interactive" : "none")
-            let availability = pending ? "available" : "unavailable"
-            let lastTest = self.followUpFailed && visible == "on" ? #"{"outcome":"failed"}"# : "null"
+            let delayed = scenario == "saved-reload" && visible == "on"
+            let target = pending ? "manual" : (visible == "on" && !delayed ? "interactive" : "none")
+            let availability = delayed ? "unknown" : (pending ? "available" : "unavailable")
+            var lastTest = self.followUpFailed && visible == "on" ? #"{"outcome":"failed"}"# : "null"
+            if delayed { lastTest = #"{"outcome":"passed"}"# }
             var approval = visible == "on" ? "valid" : "missing"
             if visible == "off", scenario == "off-unknown" { approval = "unknown" }
             if let reads = self.interruptedReads {
@@ -117,6 +119,9 @@ private actor DesktopWizardFixture {
                 #expect(params["sessionId"] as? String == "setup")
                 #expect(params["answer"] == nil)
                 self.selection = "on"
+                if !scenario.hasPrefix("cancel-"), !scenario.hasPrefix("inline-off"), scenario != "continue-stale" {
+                    return #"{"done":true,"status":"done","desktopOutcome":"saved"}"#
+                }
                 return """
                 {"done":false,"step":{"id":"saved","executor":"client","type":"select","initialValue":"continue",
                 "message":"Gateway desktop access was saved. Desktop test passed on Fixture Mac.",
@@ -390,7 +395,7 @@ struct OnboardingDashboardHandoffTests {
         "cancel-stale", "cancel-unavailable", "continue-stale", "newer-off", "inline-off",
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
         "off-interrupted", "off-stale", "off-manual", "off-unknown", "off-cleared",
-        "follow-up-cancel", "follow-up-error", "model-failed",
+        "follow-up-cancel", "follow-up-error", "model-failed", "saved-reload",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
@@ -423,7 +428,8 @@ struct OnboardingDashboardHandoffTests {
         recovery: String? = nil) async throws
     {
         let directory = ProcessInfo.processInfo.environment["OPENCLAW_TEST_MENU_CAPTURE_DIR"]
-        guard recovery != nil || directory != nil else { return }
+        let savedReload = name == "onboarding-desktop-saved-reload"
+        guard recovery != nil || directory != nil || savedReload else { return }
         _ = AppKitTestSupport.application
         let hosting = NSHostingView(rootView: OnboardingDesktopSetupView(model: setup, complete: {})
             .frame(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight)
@@ -440,13 +446,20 @@ struct OnboardingDashboardHandoffTests {
             window.close()
         }
         hosting.layoutSubtreeIfNeeded()
-        if let recovery {
+        if recovery != nil || savedReload {
             let elements = try await AppKitTestSupport.accessibilityElements(in: hosting)
             let labels = elements.flatMap { element -> [String] in
                 let value: Any? = element.accessibilityValue?()
                 return [AppKitTestSupport.accessibilityName(of: element), value as? String].compactMap { $0 }
             }
-            if setup.outcome == "cleared" {
+            if savedReload {
+                #expect(labels.contains("Gateway computer access was saved."))
+                #expect(labels.contains("The desktop test passed."))
+                #expect(labels.contains { $0.contains("restart the Gateway") })
+                #expect(labels.contains("Refresh Computer Control"))
+                #expect(labels.contains("Turn off Gateway computer control"))
+                #expect(labels.contains("Continue"))
+            } else if setup.outcome == "cleared" {
                 #expect(!labels.contains("Computer settings are unchanged."))
                 #expect(!labels.contains("Gateway computer control is off. macOS permissions are unchanged."))
             } else if recovery == "Refresh Computer Control" {
@@ -459,9 +472,11 @@ struct OnboardingDashboardHandoffTests {
                 #expect(labels.contains { $0.contains("Couldn’t turn off Gateway computer control.") })
                 #expect(labels.contains("Refresh Computer Control"))
             }
-            #expect(labels.contains(recovery))
-            #expect(!labels.contains("Gateway computer access was saved."))
-            #expect(!labels.contains("The desktop test passed."))
+            if let recovery {
+                #expect(labels.contains(recovery))
+                #expect(!labels.contains("Gateway computer access was saved."))
+                #expect(!labels.contains("The desktop test passed."))
+            }
             #expect(!labels.contains { $0.contains("Private fixture detail") })
         }
         guard let name, let directory else { return }
@@ -592,32 +607,47 @@ struct OnboardingDashboardHandoffTests {
                     try await self.checkDesktopView(setup, name: "onboarding-desktop-consent")
                 }
                 await setup.answer(step, value: AnyCodable("allow"))
-                let saved = try #require(setup.step)
-                #expect(saved.id == "saved")
+                let savedStep = setup.step
                 expectedMethods += ["wizard.next", "wizard.next"]
                 if scenario == "inline-off" {
+                    let saved = try #require(savedStep)
+                    #expect(saved.id == "saved")
                     await setup.answer(saved, value: AnyCodable("off"))
                     let disabled = try #require(setup.step)
                     await setup.answer(disabled)
                     expectedMethods += ["wizard.next", "wizard.next", "computer.status"]
                 } else {
                     if scenario.hasPrefix("cancel-") {
+                        #expect(savedStep?.id == "saved")
                         await setup.cancel()
                         expectedMethods += ["wizard.cancel", "computer.status"]
                     } else if scenario == "inline-off-error" {
+                        let saved = try #require(savedStep)
+                        #expect(saved.id == "saved")
                         await setup.answer(saved, value: AnyCodable("off"))
                         #expect(setup.operationFailed)
                         try await self.checkDesktopView(setup, recovery: "Turn off Gateway computer control")
                         expectedMethods += ["wizard.next", "computer.status"]
-                    } else {
+                    } else if scenario == "continue-stale" {
+                        let saved = try #require(savedStep)
+                        #expect(saved.id == "saved")
                         await setup.answer(saved, value: AnyCodable("continue"))
                         expectedMethods += ["wizard.next", "computer.status"]
+                    } else {
+                        #expect(savedStep == nil)
+                        expectedMethods.append("computer.status")
                     }
                     if scenario != "newer-off" {
                         #expect(setup.operationFailed == (scenario == "inline-off-error"))
                         #expect(setup.outcome == "saved")
                         #expect(setup.canTurnOff)
-                        #expect(setup.desktop?.lastTest == nil)
+                        if scenario == "saved-reload" {
+                            #expect(setup.desktop?.lastTest?.outcome == "passed")
+                            #expect(setup.needsRefresh)
+                            try await self.checkDesktopView(setup, name: "onboarding-desktop-saved-reload")
+                        } else {
+                            #expect(setup.desktop?.lastTest == nil)
+                        }
                         if scenario == "off" {
                             try await self.checkDesktopView(setup, name: "onboarding-desktop-saved")
                         }
@@ -697,6 +727,7 @@ struct OnboardingDashboardHandoffTests {
                     #expect(setup.outcome == "off")
                     let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable", "off-unknown"]
                     #expect(setup.offConfirmed == !uncertain.contains(scenario))
+                    if scenario == "newer-off" { #expect(!setup.needsRefresh) }
                     #expect(setup.operationFailed == (scenario == "off-incomplete"))
                     #expect(setup.canTurnOff == (scenario == "off-incomplete"))
                 }
