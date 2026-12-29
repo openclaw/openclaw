@@ -829,6 +829,8 @@ class ChatController internal constructor(
 
   private data class LiveRunTelemetryState(
     val highestSequence: Long,
+    // Assistant output may share a sequence with the lifecycle event that ends a run.
+    val retrySequence: Long = 0L,
     val outputTokens: Long? = null,
     val terminalAtHistoryRequest: Long? = null,
     val retry: ChatRunRetry? = null,
@@ -3823,8 +3825,8 @@ class ChatController internal constructor(
   private fun updateRunRetry(runId: String, sequence: Long, retry: ChatRunRetry?): Boolean {
     return synchronized(liveRunTelemetryLock) {
       val current = liveRunTelemetryByRunId[runId] ?: LiveRunTelemetryState(highestSequence = 0L)
-      if (current.terminal || sequence <= current.highestSequence) return@synchronized false
-      liveRunTelemetryByRunId[runId] = current.copy(highestSequence = sequence, retry = retry)
+      if (current.terminal || sequence <= maxOf(current.highestSequence, current.retrySequence)) return@synchronized false
+      liveRunTelemetryByRunId[runId] = current.copy(retrySequence = sequence, retry = retry)
       current.retry != retry
     }
   }
@@ -3844,6 +3846,7 @@ class ChatController internal constructor(
         LiveRunTelemetryState(
           highestSequence = sequence,
           outputTokens = nextOutputTokens,
+          retrySequence = current?.retrySequence ?: 0L,
           retry = current?.retry,
         )
       nextOutputTokens != current?.outputTokens
@@ -3864,6 +3867,8 @@ class ChatController internal constructor(
             LiveRunTelemetryState(
               highestSequence = sequence,
               outputTokens = current?.outputTokens,
+              retrySequence = current?.retrySequence ?: 0L,
+              retry = current?.retry?.takeIf { !terminal && sequence < current.retrySequence },
               terminalAtHistoryRequest = if (terminal) historyRequestSequence.get() else null,
             )
           true
@@ -3905,7 +3910,8 @@ class ChatController internal constructor(
         } else {
           LiveRunTelemetryState(
             highestSequence = maxOf(old.highestSequence, existing.highestSequence),
-            retry = if (old.highestSequence > existing.highestSequence) old.retry else existing.retry,
+            retrySequence = maxOf(old.retrySequence, existing.retrySequence),
+            retry = if (old.retrySequence > existing.retrySequence) old.retry else existing.retry,
             outputTokens = listOfNotNull(old.outputTokens, existing.outputTokens).maxOrNull(),
             terminalAtHistoryRequest = listOfNotNull(old.terminalAtHistoryRequest, existing.terminalAtHistoryRequest).maxOrNull(),
           )
