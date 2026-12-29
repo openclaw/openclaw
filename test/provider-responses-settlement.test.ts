@@ -4987,6 +4987,83 @@ it.each(
   },
 );
 
+it.each(
+  ["tracked", "last tracked", "mixed"].flatMap((schedule) =>
+    ["before", "after", "both", "escaped dollar", "dependent"].map((decoration) => ({
+      schedule,
+      decoration,
+    })),
+  ),
+)("standalone capture proof: $schedule / $decoration", async ({ schedule, decoration }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  const dependent = decoration === "dependent";
+  const before =
+    decoration === "escaped dollar"
+      ? "$"
+      : decoration === "before" || decoration === "both"
+        ? ":"
+        : "";
+  const after = decoration === "before" ? "" : ":";
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [
+        {
+          from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
+          to: (before === "$" ? "$$" : before) + "$1" + after,
+        },
+        { from: before + "H" + after, to: "" },
+      ],
+    }),
+    {
+      runId: "capture",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "capture",
+    },
+  )(model, { messages: [] });
+  for (const [ms, delta] of [
+    [20, "H"],
+    [40, "answer"],
+    [60, "!"],
+  ] as const) {
+    clock.mockReturnValue(start + ms);
+    source.push(
+      {
+        type: "text_delta",
+        contentIndex: 0,
+        delta,
+        ...(schedule === "mixed" && ms === 60 ? { buffered: true } : {}),
+      },
+      schedule === "tracked" || (schedule === "last tracked" && ms === 60)
+        ? { trackTextAppends: true }
+        : undefined,
+    );
+  }
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = [{ type: "text", text: "Hanswer!" }];
+  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push(event.delta);
+    }
+  }
+  expect(seen).toEqual(["answer!"]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: "answer!" }]);
+  expect(await exportedTiming()).toEqual(
+    dependent
+      ? { first: undefined, bound: 60, generation: undefined }
+      : { first: 40, bound: undefined, generation: 60 },
+  );
+});
+
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",
   async (mode) => {

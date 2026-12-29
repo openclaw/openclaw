@@ -62,7 +62,9 @@ function replacementWidth(
   const [start, end] = whole;
   let retained = 0;
   let copied = 0;
-  const appendLiteral = (literal: string) => {
+  let unresolvedSubstitution = false;
+  const appendLiteral = (literal: string, escaped = false) => {
+    unresolvedSubstitution ||= !escaped && literal.includes("$");
     if (copied === retained) {
       for (
         let i = 0;
@@ -112,7 +114,7 @@ function replacementWidth(
         offset--;
       }
       if (!(index > 0 && index < spans.length)) {
-        appendLiteral(key === "$" ? "$" : token[0]);
+        appendLiteral(key === "$" ? "$" : token[0], key === "$");
         continue;
       }
       span = spans[index];
@@ -153,6 +155,7 @@ function replacementWidth(
   return {
     retained,
     partial: false,
+    unresolvedSubstitution,
     prefixEnd,
     suffixStart,
     copied,
@@ -208,10 +211,7 @@ function rewrittenPrefixLength(
         prior ? sourceStart : text.length,
         to,
       );
-      if (
-        prior &&
-        (width.partial || (width.retained > 0 && !width.capture && width.copied !== width.retained))
-      ) {
+      if (prior && (width.partial || width.unresolvedSubstitution)) {
         return 0;
       }
       retained += width.retained;
