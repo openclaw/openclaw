@@ -21,7 +21,10 @@ const editMessageMatrixMock = vi.hoisted(() =>
   vi.fn(async (..._args: Parameters<typeof import("../send.js").editMessageMatrix>) => "$edited"),
 );
 const sendSingleTextMessageMatrixMock = vi.hoisted(() =>
-  vi.fn(async () => ({ messageId: "$draft1", roomId: "!room" })),
+  vi.fn(async (..._args: Parameters<typeof import("../send.js").sendSingleTextMessageMatrix>) => ({
+    messageId: "$draft1",
+    roomId: "!room",
+  })),
 );
 const reactMatrixMessageMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => {}));
 

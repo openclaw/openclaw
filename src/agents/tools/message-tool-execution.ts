@@ -594,7 +594,7 @@ function* createMessageToolSteps(
           currentChannelId: effectiveCurrentChannel.currentChannelId,
           currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
           currentThreadTs,
-          currentMessageId: options.currentMessageId,
+          currentMessageId: options?.currentMessageId,
           currentAccountId: agentAccountId,
           trustedTurnContext,
         });
