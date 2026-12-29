@@ -188,6 +188,7 @@ export type CronFailureNotificationDetail =
       code: CronTriggerFailureCode;
     }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
+  | { kind: "sender-not-owner" }
   | { kind: "agent-stall"; classification: string }
   | { kind: "token-budget"; tokenBudget: number };
 

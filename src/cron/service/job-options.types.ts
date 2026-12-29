@@ -17,6 +17,7 @@ export type CronSaver = {
   accessSource?: CronStoredJob["accessSource"];
   unsigned?: boolean;
   guestLimit?: CronStoredJob["guestLimit"];
+  channelRequester?: CronToolsAllowProvenance["channelRequester"];
 };
 
 export type CronAddOptions = {

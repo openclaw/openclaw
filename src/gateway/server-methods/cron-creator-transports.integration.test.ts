@@ -1484,10 +1484,11 @@ it.each([
   await expectAccess();
 });
 
-it("saves and edits a linked chat owner's automations as that person", async () => {
-  const profileId = ensureProfileForEmail("linked-chat-owner@example.test").id;
+async function openChatOwner(linkedProfileId?: string) {
   const sender = { channelId: "telegram", accountId: "default", senderId: "123" };
-  linkUserChannelIdentity(profileId, sender);
+  if (linkedProfileId) {
+    linkUserChannelIdentity(linkedProfileId, sender);
+  }
   onTestFinished((await prepareUserProfileCatalog()).release);
   config = { ...config, commands: { ownerAllowFrom: ["telegram:123"] } };
   setRuntimeConfigSnapshot(config);
@@ -1496,7 +1497,7 @@ it("saves and edits a linked chat owner's automations as that person", async () 
     ...expectDefined(decideChannelOwnerPrincipal(config, sender), "chat owner"),
     getRuntimeConfig: () => config,
   });
-  const turn = (runId: string, work: (tools: CreatorTransportTools) => Promise<unknown>) =>
+  return (runId: string, work: (tools: CreatorTransportTools) => Promise<unknown>) =>
     inRun(
       runId,
       undefined,
@@ -1526,6 +1527,11 @@ it("saves and edits a linked chat owner's automations as that person", async () 
       }),
       authority,
     );
+}
+
+it("saves and edits a linked chat owner's automations as that person", async () => {
+  const profileId = ensureProfileForEmail("linked-chat-owner@example.test").id;
+  const turn = await openChatOwner(profileId);
   await turn("linked-owner-create", (tools) =>
     addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
   );
@@ -1545,6 +1551,60 @@ it("saves and edits a linked chat owner's automations as that person", async () 
     payload: { message: "Edited from Telegram" },
   });
   expect(edited.scopeLimit).toBeUndefined();
+  await turn("linked-owner-command", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: created.id,
+      job: { payload: { kind: "command", argv: ["true"] } },
+    }),
+  );
+  const command = expectDefined((await fixture.read())[0], "command automation");
+  expect(command).toMatchObject({ ownerProfileId: profileId, payload: { kind: "command" } });
+  expect(command.toolsAllowProvenance?.channelRequester).toBeUndefined();
+});
+
+it("records who saved a chat owner's command", async () => {
+  ensureGatewayOwnerProfile("Shared owner");
+  const turn = await openChatOwner();
+  const saved = async (name: string) =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.name === name),
+      name,
+    );
+  const sender = { version: 1, channel: "telegram", accountId: "default", senderId: "123" };
+  await turn("chat-owner-create", async (tools) => {
+    await addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" });
+    await addJob(tools, "Stretch", {
+      enabled: false,
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "Stretch" },
+    });
+  });
+  const { id } = await saved("Garden check");
+  await turn("chat-owner-command", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: id,
+      job: { payload: { kind: "command", argv: ["true"] } },
+    }),
+  );
+  expect(await saved("Garden check")).toMatchObject({
+    ownerProfileId: GATEWAY_OWNER_PROFILE_ID,
+    toolsAllowProvenance: { channelRequester: sender },
+  });
+  expect((await saved("Stretch")).toolsAllowProvenance?.channelRequester).toBeUndefined();
+  await turn("chat-owner-reschedule", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: id,
+      job: { schedule: { kind: "every", everyMs: 7_200_000 } },
+    }),
+  );
+  expect(await saved("Garden check")).toMatchObject({
+    payload: { kind: "command" },
+    schedule: { everyMs: 7_200_000 },
+    toolsAllowProvenance: { channelRequester: sender },
+  });
 });
 
 it.each(["no person", "another person"])(

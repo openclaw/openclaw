@@ -1,3 +1,4 @@
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { checksCronOwnerAtStart, resolveScheduledRequester } from "../cron/execution-context.js";
@@ -41,6 +42,8 @@ export async function admitCronHostRun(params: {
   if (requester.kind === "unknown") {
     return undefined;
   }
+  const needsOwnerSender =
+    requester.kind === "channel" && requester.profileId === GATEWAY_OWNER_PROFILE_ID;
   try {
     if (!context) {
       throw new GatewayOperatorAccessUnavailableError();
@@ -56,6 +59,13 @@ export async function admitCronHostRun(params: {
       sandboxed: params.sandboxed,
       assertCurrent,
     });
+    if (
+      needsOwnerSender &&
+      !requester.scopeLimit &&
+      !admission.scopes.includes("operator.admin")
+    ) {
+      throw new OperatorRefusalError("requester-access-ended", { action: "run this automation" });
+    }
     noteActiveCronJobOperator(job.id, admission.profileId);
     return { ...admission, config };
   } catch (error) {
@@ -67,7 +77,10 @@ export async function admitCronHostRun(params: {
     ) {
       throw error;
     }
-    throw new CronHostRefusalError(error);
+    throw new CronHostRefusalError(
+      error,
+      needsOwnerSender && error instanceof OperatorRefusalError,
+    );
   }
 }
 

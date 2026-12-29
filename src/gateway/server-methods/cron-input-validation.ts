@@ -449,6 +449,11 @@ export async function captureCronCreatorSession(
       saver.profileId =
         (await resolveLinkedCronPerson(saver.profileId, caller.callerScope ?? creatorScope)) ??
         saver.profileId;
+      if (saver.profileId === GATEWAY_OWNER_PROFILE_ID) {
+        saver.channelRequester = (
+          caller.callerScope ?? creatorScope
+        )?.toolsAllowProvenance?.channelRequester;
+      }
       const current = caller.currentJob?.accessSource;
       const chat = creatorSession && sourceConversation?.sessionKey;
       const ordinaryChat =

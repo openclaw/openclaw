@@ -332,7 +332,9 @@ export function createCronExitWatchers(
         } catch (err) {
           await closeScope();
           if (
-            (err instanceof CronHostRefusalError && !isOperatorAuthorityUnavailable(err)) ||
+            (err instanceof CronHostRefusalError &&
+              !err.senderNotOwner &&
+              !isOperatorAuthorityUnavailable(err)) ||
             (err instanceof CronHumanOwnerUnavailableError && !err.retryable)
           ) {
             if (owns() && !slot.cancelled) {

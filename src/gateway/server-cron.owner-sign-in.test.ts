@@ -21,7 +21,7 @@ import {
 } from "../plugins/legacy-sdk-resource-host.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { ensureOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
@@ -254,6 +254,130 @@ writeFileSync(${JSON.stringify(ended)}, "");
       );
     } finally {
       runIsolatedTurn.mockRestore();
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
+
+it.each(["command", "reminder", "watched command"] as const)(
+  "checks owner access before a chat owner's %s starts",
+  async (kind) => {
+    try {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async (state) => {
+          const owner = ensureGatewayOwnerProfile("Shared owner");
+          const linked = ensureProfileForEmail("linked@example.test");
+          let cfg: OpenClawConfig;
+          const allow = (ownerAllowFrom: string[], linkedScopes: string[] = ["operator.write"]) => {
+            cfg = {
+              agents: { entries: { main: { workspace: state.workspaceDir } } },
+              commands: { ownerAllowFrom },
+              gateway: {
+                auth: {
+                  mode: "trusted-proxy",
+                  identityScopes: { "linked@example.test": linkedScopes },
+                  trustedProxy: {
+                    userHeader: "x-forwarded-user",
+                    allowUsers: ["linked@example.test"],
+                  },
+                },
+              },
+            } as OpenClawConfig;
+            setRuntimeConfigSnapshot(cfg);
+            return cfg;
+          };
+          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+          context.resolveGatewayContext = () => context;
+          const { cron } = buildGatewayCronService({
+            cfg: allow(["telegram:42"]),
+            storePath: state.path("cron", "jobs.json"),
+            scheduler: createTestGatewayScheduler(),
+            deps: createDefaultDeps(),
+            broadcast: vi.fn(),
+            resolveGatewayContext: () => context,
+          });
+          context.cron = cron;
+          const save = async (senderId?: string) =>
+            (
+              await cron.add(
+                {
+                  name: kind,
+                  enabled: true,
+                  agentId: "main",
+                  schedule:
+                    kind === "watched command"
+                      ? { kind: "on-exit", command: "true" }
+                      : { kind: "every", everyMs: 3_600_000 },
+                  sessionTarget: kind === "reminder" ? "main" : "isolated",
+                  wakeMode: "next-heartbeat",
+                  ...(kind === "reminder"
+                    ? { payload: { kind: "systemEvent", text: "Stretch" } }
+                    : {
+                        delivery: { mode: "none" },
+                        payload: { kind: "command", argv: [process.execPath, "--version"] },
+                      }),
+                },
+                {
+                  saver: {
+                    profileId: owner.id,
+                    ...(senderId
+                      ? {
+                          channelRequester: {
+                            version: 1,
+                            channel: "telegram",
+                            accountId: "default",
+                            senderId,
+                          },
+                        }
+                      : {}),
+                  },
+                },
+              )
+            ).id;
+          const run = async (id: string) => {
+            await cron.run(id, "force");
+            const { enabled, state: result } = expectDefined(
+              await cron.readJob(id),
+              "saved automation",
+            );
+            return { enabled, status: result.lastStatus, error: result.lastError };
+          };
+          const refused =
+            kind === "reminder"
+              ? { enabled: true, status: "ok" }
+              : {
+                  enabled: true,
+                  status: "error",
+                  error: expect.stringContaining(
+                    "The access of the person who started it has ended.",
+                  ),
+                };
+          try {
+            const id = await save("42");
+            const older = await save();
+            expect(await run(id)).toMatchObject({ status: "ok" });
+            allow(["telegram:7"]);
+            expect(await run(id)).toMatchObject(refused);
+            expect(await run(older)).toMatchObject({ status: "ok" });
+            linkUserChannelIdentity(linked.id, {
+              channelId: "telegram",
+              accountId: "default",
+              senderId: "42",
+            });
+            expect(await run(id)).toMatchObject(refused);
+            allow(["telegram:7"], ["operator.admin"]);
+            expect(await run(id)).toMatchObject({ status: "ok" });
+            allow(["telegram:7"]);
+            expect(await run(id)).toMatchObject(refused);
+            allow(["telegram:42"]);
+            expect(await run(id)).toMatchObject({ enabled: true, status: "ok" });
+          } finally {
+            await cron.stopAndDrain?.();
+          }
+        },
+      );
+    } finally {
       clearRuntimeConfigSnapshot();
     }
   },

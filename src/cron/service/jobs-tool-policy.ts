@@ -178,6 +178,17 @@ export function applyCronSaver(params: {
   } else if (job.guestLimit.sessionKey === saver.guestLimit.sessionKey) {
     job.guestLimit = intersectParticipationCeilings(job.guestLimit, saver.guestLimit);
   }
+  if (
+    saver.channelRequester &&
+    !cronJobUsesToolRuntime(job) &&
+    (job.payload.kind === "command" || ["on-exit", "stream"].includes(job.schedule.kind))
+  ) {
+    job.toolsAllowProvenance = {
+      version: 1,
+      source: "authenticated-requester",
+      channelRequester: saver.channelRequester,
+    };
+  }
 }
 
 export function reconcileCronChannelRequesterAuthority(params: {
@@ -251,6 +262,10 @@ export function reconcileCronChannelRequesterAuthority(params: {
       ...job,
       toolsAllowProvenance: previous,
     });
+  }
+
+  if (previousJob && !cronJobUsesToolRuntime(job) && !cronTaskChanged(previousJob, job)) {
+    channelRequester = previous?.channelRequester;
   }
 
   const operatorOrigin =

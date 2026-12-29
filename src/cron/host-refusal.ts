@@ -5,7 +5,10 @@ const CRON_OPERATOR_SOURCE_REFUSAL_PREFIX =
   "The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: ";
 
 export class CronHostRefusalError extends Error {
-  constructor(cause: unknown) {
+  constructor(
+    cause: unknown,
+    readonly senderNotOwner = false,
+  ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }
@@ -42,6 +45,8 @@ export function cronHostRefusal(error: unknown) {
             catalogUnavailable: true,
           },
         }
-      : { errorClassification: { kind: "permanent" as const } }),
+      : error.senderNotOwner
+        ? { failureNotificationDetail: { kind: "sender-not-owner" as const } }
+        : { errorClassification: { kind: "permanent" as const } }),
   };
 }
