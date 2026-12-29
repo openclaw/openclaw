@@ -1406,6 +1406,25 @@ describe("EmbeddedTuiBackend", () => {
     });
   });
 
+  it("lists models for the selected session override instead of the agent default", async () => {
+    const entry = { providerOverride: "fixture", modelOverride: "saved" };
+    loadSessionEntryMock.mockImplementation((key, opts) => localSessionEntry(key, opts, { entry }));
+    buildModelsListResultMock.mockImplementation(async ({ readScope }) => {
+      const id = readScope?.sessionEntry?.modelOverride ?? "default";
+      return { models: [{ provider: "fixture", id, name: id }] };
+    });
+    const backend = new EmbeddedTuiBackend();
+    backend.start();
+    await expect(
+      backend.listModels({ agentId: "work", sessionKey: "global" }),
+    ).resolves.toMatchObject([{ id: "saved" }]);
+    expect(loadSessionEntryMock).toHaveBeenCalledWith("global", { agentId: "work" });
+    await expect(backend.listModels({ agentId: "work" })).resolves.toMatchObject([
+      { id: "default" },
+    ]);
+    await backend.stop();
+  });
+
   it("waits for the newest publication before returning model choices", async () => {
     const initial = deferred();
     const replacement = deferred();
