@@ -111,6 +111,7 @@ export type ToolSearchCatalogRef = {
 };
 
 export type ToolSearchCatalogApplyResult = {
+  promotedToolNames?: ReadonlySet<string>;
   tools: AnyAgentTool[];
   compacted: boolean;
   catalogToolCount: number;

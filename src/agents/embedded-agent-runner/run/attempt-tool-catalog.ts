@@ -158,13 +158,16 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const reserved = normalizeReservedToolNames(legacyRefusalAliases);
       if (additive) {
         const namesFor = createSessionToolNameResolver(snapshot.bindings, reserved, () =>
-          collectAllowedToolNames({ tools, clientTools: input.bundleTools.clientTools }),
+          collectAllowedToolNames({
+            tools: current.effectiveTools,
+            clientTools: input.bundleTools.clientTools,
+          }),
         );
         for (const tool of tools) {
           if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
             continue;
           }
-          const published = namesFor(tool);
+          const published = namesFor(tool, !snapshot.requesterChanged);
           if (published.length !== 1 || published[0] !== tool.name) {
             (publishedNames ??= new Map()).set(tool.name, published);
           }

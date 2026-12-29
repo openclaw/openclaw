@@ -51,11 +51,11 @@ export function createSessionToolNameResolver(
   allowedNames: () => Iterable<string>,
 ) {
   let occupied: Set<string> | undefined;
-  return (tool: AnyAgentTool) => {
+  return (tool: AnyAgentTool, rebindSaved = false) => {
     const identity = sessionToolMcpIdentity(tool);
     const own: string[] = [];
     for (const [name, id] of bindings ?? []) {
-      if (id === identity && !reserved.has(name.toLowerCase())) {
+      if (id === identity && (rebindSaved || !reserved.has(name.toLowerCase()))) {
         own.push(name);
       }
     }

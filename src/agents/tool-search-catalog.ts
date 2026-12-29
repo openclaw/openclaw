@@ -804,6 +804,7 @@ export function applyToolCatalogCompaction(
   }
   return {
     tools: visible,
+    ...(pluginDefaults?.size ? { promotedToolNames: pluginDefaults } : {}),
     compacted: catalog.length > 0,
     catalogToolCount: catalog.length,
     catalogRegistered: true,
