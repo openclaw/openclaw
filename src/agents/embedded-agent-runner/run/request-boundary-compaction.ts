@@ -217,9 +217,16 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const requestOptions = { ...options, authProfileId: params.authProfileId };
-    const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
-      resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
-    );
+    const historyLimits = resolveEmbeddedSessionContextLimits({
+      contextTokenBudget: params.contextTokenBudget,
+    });
+    const storedPressure = params.session.sessionManager.getHistoryGuardPressure(historyLimits);
+    const historyGuard = {
+      ...storedPressure,
+      shouldCompact:
+        storedPressure.shouldCompact &&
+        !params.session.sessionManager.isHistoryGuardFilledByUnreadImages(historyLimits),
+    };
     liveHistoryDropped ||= historyGuard.historyDropped;
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
@@ -347,11 +354,8 @@ export function createRequestBoundaryCompaction(params: {
         ...(historyGuard.shouldCompact && !idle
           ? {
               reason: "history_guard" as const,
-              historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
-                resolveEmbeddedSessionContextLimits({
-                  contextTokenBudget: params.contextTokenBudget,
-                }),
-              ),
+              historyGuardLimits:
+                params.session.sessionManager.getHistoryGuardLimits(historyLimits),
             }
           : {}),
         onError: (error) => {
