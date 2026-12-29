@@ -88,18 +88,19 @@ In the Automations editor, **Prompt preview** renders the draft's Markdown. New 
 
 Ask the agent to list, inspect, update, run, or remove automations. What it can change depends on who is asking:
 
-| You are                                                       | You can                                                                                                        |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                           |
-| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                           |
-| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own or created from any chat |
-| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                                         |
-| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                                   |
+| You are                                                       | You can                                                                                             |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| The Gateway owner or an administrator (`operator.admin`)      | Manage any automation on the Gateway                                                                |
+| A verified channel sender listed in `commands.ownerAllowFrom` | Manage any automation on the Gateway                                                                |
+| A user with `operator.cron` or `operator.write`               | Create personal automations in chats you own or created, and edit automations you own from any chat |
+| A user with `operator.write`                                  | Also run your own non-command, non-stream jobs and check their history                              |
+| Any other channel sender linked to a personal profile         | Whatever that profile allows                                                                        |
 
 - When `tools.gatewayPolicy.automations.scope` is `"caller"`, agent turns stay limited to the caller's own jobs, even for administrators. `allowCommandJobs: false` also blocks agent changes to and runs of command jobs. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 - Create command jobs through the CLI or Gateway API, not in chat.
-- An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope. See [Automation troubleshooting](/automation/cron-jobs/troubleshooting#authority-refusal-turned-the-job-off) for what ends a saved authority and how to restore a stopped job.
-- Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
+- An agent-turn job needs `operator.write` authority to run. If missing, the owner saves or enables it with that scope. See [Automation troubleshooting](/automation/cron-jobs/troubleshooting#authority-refusal-turned-the-job-off) for what ends a saved authority and how to restore a stopped job.
+- Only a personal automation's owner and administrators can change it. An administrator who changes what it does on **Automations** becomes its owner when allowed. If an older one still runs as someone else, its owner saves it again.
+- Owner status is checked before each change. If access is denied, ask as an owner or administrator, or use **Automations**.
 
 ### When plans change
 
@@ -114,7 +115,7 @@ The list is part of the chat's instructions. After sending it once, OpenClaw sen
 
 ### CLI management
 
-An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner or creator can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
+An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
 
 ```bash
 # List enabled jobs

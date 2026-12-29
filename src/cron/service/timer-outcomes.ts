@@ -21,8 +21,10 @@ import type {
   CronStoredJob,
   CronTriggerEvalOutcome,
 } from "../types.js";
+import { resetFailureNotificationDelivery } from "./failure-alert-state.js";
 import {
   finalizeAutomationChecks,
+  failureNotificationDeliveryFromJobState,
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
@@ -186,8 +188,7 @@ export function applyJobResult(
   job.state.lastDeliveryStatus = primaryDelivery.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
   job.state.lastDeliveryError = primaryDelivery.error;
-  const previousAlertNotDelivered =
-    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
+  const previousAlert = failureNotificationDeliveryFromJobState(job);
   job.updatedAtMs = result.endedAt;
   const completionStatus =
     result.completionStatus ??
@@ -197,18 +198,25 @@ export function applyJobResult(
       deliveryState.status,
       deliveryState.deliverySuppressionReason,
     );
-  const pendingAlertAcrossSkip =
-    result.status === "skipped" && job.state.lastFailureNotificationDeliveryStatus === "unknown";
-  if ((!previousAlertNotDelivered && !pendingAlertAcrossSkip) || completionStatus === "succeeded") {
-    job.state.lastFailureNotificationDelivered = undefined;
-    job.state.lastFailureNotificationDeliveryStatus = "not-requested";
-    job.state.lastFailureNotificationDeliveryError = undefined;
+  // A later failure can be suppressed before alert selection (for example,
+  // below threshold). Only recovery or a new alert retires a pending renewal.
+  const pendingAlert =
+    previousAlert?.status === "unknown" &&
+    (result.status === "skipped" || job.state.failureAlertIncident?.renewalAlert !== undefined);
+  if (
+    (previousAlert?.status !== "not-delivered" && !pendingAlert) ||
+    completionStatus === "succeeded"
+  ) {
+    resetFailureNotificationDelivery(job);
   }
 
   const runFailed =
     result.status === "error" &&
     !result.interruptedByRestart &&
     result.errorClassification?.kind !== "aborted";
+  const occurrenceStopped =
+    result.errorClassification?.kind === "permanent" &&
+    result.errorClassification.recovery === "occurrence";
   const learning =
     keepsLearning(job) &&
     !opts.replaySchedule &&
@@ -322,13 +330,14 @@ export function applyJobResult(
     }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
+        eventPlan: opts.eventPlan,
         job,
         alertConfig,
         result,
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
-        previousAlertNotDelivered,
+        previousAlert,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });
@@ -383,7 +392,8 @@ export function applyJobResult(
     const canRecover =
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
-        : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
+        : permanentFailure?.recovery === "occurrence" ||
+          (isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule");
     if (
       stopsAfterRun &&
       (job.schedule.kind !== "at" || preserveOneShotSchedule) &&
@@ -440,6 +450,7 @@ export function applyJobResult(
     } else if (
       learning &&
       runFailed &&
+      !occurrenceStopped &&
       (job.state.lastErrorReason === "rate_limit" ||
         result.rateLimitResetAt !== undefined ||
         previousConsecutiveErrors >= 2)
@@ -783,7 +794,7 @@ export function applyTriggerNoFireResult(
   if (opts.triggerOwnership !== "stale") {
     job.state.consecutiveErrors = 0;
     job.state.scheduleErrorCount = 0;
-    applyTriggerEvaluationState(job, result.triggerEval, result.endedAt);
+    applyTriggerEvaluationState(job, result.triggerEval, result.endedAt, "quiet");
     resolveFailureIncident(job, { triggerOnly: true });
   }
   if (opts.scheduleMode === "immediate-preserve" || opts.scheduleMode === "stale-preserve") {

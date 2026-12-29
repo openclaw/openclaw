@@ -16,6 +16,7 @@ import {
 } from "../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../scripts/lib/vitest-worker-declarations.mts";
 import { schtasksNativeEntrypoints } from "../src/daemon/schtasks-native-entrypoints.test-support.ts";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import productionConfig from "./knip.config.ts";
 
 // Audit native entrypoints on every host without opting into their compilation.
@@ -61,6 +62,9 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/scripts/pr-review-artifacts.node.mjs!",
   // The PR cache suite launches this standalone Node regression by path.
   "test/scripts/pr-cache-deferral.node.mjs!",
+  "test/scripts/pr-cache-budget.node.mjs!",
+  "test/scripts/pr-dependency-key.node.mjs!",
+  "test/scripts/pr-dependency-capacity.node.mjs!",
   "test/scripts/pr-baseline-input.node.mjs!",
   // Compiler tests launch these dependency-hook fixtures by exact path.
   "test/scripts/fixtures/vitest-worker-build-identity.cjs!",
@@ -314,6 +318,7 @@ const config = {
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Generated subprocess fixtures also consume these shared test helpers;
     // their imports are not all statically visible to Knip.
     "src/test-utils/**": ["exports", "nsExports"],

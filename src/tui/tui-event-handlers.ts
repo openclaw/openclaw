@@ -3,7 +3,7 @@ import {
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
-import type { ChatLogOperations } from "./components/chat-log.js";
+import type { ChatLog, ChatLogOperations } from "./components/chat-log.js";
 import {
   extractTextFromMessage,
   extractTuiAbortedText,
@@ -51,7 +51,7 @@ type EventHandlerContext = Omit<
   Parameters<typeof createTuiRunLifecycle>[0],
   "runCoordinator" | "chatLog" | "btw"
 > & {
-  chatLog: ChatLogOperations;
+  chatLog: ChatLogOperations & Partial<Pick<ChatLog, "showFailureHint">>;
   btw: {
     showResult: (params: Pick<BtwEvent, "question" | "text" | "isError" | "runId">) => void;
     clear: () => void;
@@ -84,6 +84,7 @@ export function createEventHandlers(context: EventHandlerContext) {
   const runCoordinator = new TuiSessionRunCoordinator({
     state,
     loadHistory,
+    hasDisplayedFailure: (runId) => chatLog.showFailureHint?.(runId) ?? false,
     restoreTerminalError: (message) => chatLog.addSystem(message),
     requestRender: (force) => tui.requestRender(force),
     finalizeHistoryOwnedRun: ({ runId, result, previouslyDisplayed }) => {

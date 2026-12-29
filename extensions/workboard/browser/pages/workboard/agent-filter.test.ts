@@ -24,6 +24,12 @@ describe("workboard agent options", () => {
         { id: "producer", name: "Riley (editor)" },
       ],
     };
+    const filters = buildAgentFilterOptions(roster, []);
+    expect(
+      filters
+        .filter(({ id }) => ["editor", "reviewer", "producer"].includes(id))
+        .map(({ label }) => label),
+    ).toEqual(["Riley (editor)", "Riley (reviewer)", "Riley (editor) (producer)"]);
     const options = buildAssignableAgentPickerOptions(roster, "reviewer");
     expect(options.map(({ value, label }) => [value, label])).toEqual([
       ["", "Morgan"],

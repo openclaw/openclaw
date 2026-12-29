@@ -180,9 +180,6 @@ export function createWorkerPlacementMoveAbandonment(
       return failed;
     });
     authorize?.();
-    if (fenced?.state !== "failed") {
-      throw new Error(`Session ${request.sessionKey} abandonment did not fence its remote owner`);
-    }
     const local = await placements.completeAbandonedPlacementMoveSourceToLocal(
       {
         operationId: intent.operationId,

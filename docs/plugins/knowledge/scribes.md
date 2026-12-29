@@ -376,13 +376,13 @@ Each run ends its reply with a status line, such as
 
 Per-run targets:
 
-| Scribe                  | Scheduled run                                                 | One-time run          |
-| ----------------------- | ------------------------------------------------------------- | --------------------- |
-| Learn from chat history | The beginning with inventory support: up to 8 chats per batch | Every pending chat    |
-| Learn from Granola      | 4 meetings                                                    | Every pending meeting |
-| Learn from Mail         | 10 threads, oldest change first; triages at most 80           | Every listed thread   |
-| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40                | Every listed page     |
-| Learn from Slack        | 6 channels with new messages, oldest checkpoint first         | Every channel         |
+| Scribe                  | Scheduled run                                         | One-time run          |
+| ----------------------- | ----------------------------------------------------- | --------------------- |
+| Learn from chat history | Up to 8 chats per batch                               | Every pending chat    |
+| Learn from Granola      | 4 meetings                                            | Every pending meeting |
+| Learn from Mail         | 10 threads, oldest change first; triages at most 80   | Every listed thread   |
+| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40        | Every listed page     |
+| Learn from Slack        | 6 channels with new messages, oldest checkpoint first | Every channel         |
 
 A Granola run reports `needs attention` when it left meetings pending and ingested
 none. A meeting stays pending while it is being recorded or its transcript is not

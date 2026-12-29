@@ -86,14 +86,6 @@ function isStructuredTimeoutError(error: unknown): boolean {
   return false;
 }
 
-export async function agentExecCommand(
-  positionalMessage: string | undefined,
-  opts: AgentExecCliOptions,
-  runtime: RuntimeEnv,
-): Promise<AgentExecCommandResult> {
-  return (await prepareAgentExecCommand(positionalMessage, opts, runtime))();
-}
-
 export async function prepareAgentExecCommand(
   positionalMessage: string | undefined,
   opts: AgentExecCliOptions,

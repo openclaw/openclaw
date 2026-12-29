@@ -538,6 +538,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: 5.1.2
         version: 5.1.2(@vitest/browser@5.1.2)(vitest@5.1.2)
+      '@zip.js/zip.js':
+        specifier: 2.28.0
+        version: 2.28.0
       acpx:
         specifier: 0.27.2
         version: 0.27.2(@modelcontextprotocol/server@2.6.0)
@@ -7241,6 +7244,10 @@ packages:
 
   '@zag-js/vanilla@2.0.0-next.7':
     resolution: {integrity: sha512-k28VHCqW2fVK8Kja0GuU+0Wx0wM3gjVul4Mvq15X8lxD0b0KJ/JeMIvYDFpZbk9xQNb528sR2W5CQr0k1E5iAQ==}
+
+  '@zip.js/zip.js@2.28.0':
+    resolution: {integrity: sha512-yqKlftN+fOTLFoxJSHQaJ5PuZSq24insaQQOStErUUHvmkeNnCdHQVYWppfch9HHCFIOjmim8E16O6uMuuqKkw==}
+    engines: {bun: '>=0.7.0', deno: '>=1.0.0', node: '>=18.0.0'}
 
   '@zone-eu/mailsplit@5.4.31':
     resolution: {integrity: sha512-P031SeyobwXE/aZf1f/hN9RZm/t8ZSibCUYA7Us6Fory4b1p5HxNEA08YcfTynkPnvJ3nFjMFguwSp30TXc4Tw==}
@@ -14969,6 +14976,8 @@ snapshots:
       '@zag-js/utils': 2.0.0-next.7
     transitivePeerDependencies:
       - '@internationalized/date'
+
+  '@zip.js/zip.js@2.28.0': {}
 
   '@zone-eu/mailsplit@5.4.31':
     dependencies:

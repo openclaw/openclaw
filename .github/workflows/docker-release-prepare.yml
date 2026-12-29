@@ -40,6 +40,8 @@ on:
         value: ${{ github.run_id }}
       prepared_run_attempt:
         value: ${{ github.run_attempt }}
+      sealed_run_attempt:
+        value: ${{ jobs.seal.outputs.run_attempt }}
       prepared_artifact_name:
         value: ${{ jobs.resolve.outputs.artifact_name }}
       prepared_manifest_sha256:
@@ -297,6 +299,7 @@ jobs:
       contents: read
     outputs:
       manifest_sha256: ${{ steps.manifest.outputs.manifest_sha256 }}
+      run_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout trusted Docker tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

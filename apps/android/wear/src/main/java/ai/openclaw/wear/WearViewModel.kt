@@ -507,6 +507,7 @@ internal class WearViewModel(
 
   // A definite rejection of an in-flight copy says nothing about its original.
   private val originalsOfPendingCopies = IdentityHashMap<WearSendAttempt, WearPendingReply>()
+  private val acknowledgedDrafts = HashMap<WearDraftTarget, Pair<String, String>>()
   private val controlBusyOwner = WearControlBusyOwner()
   private var pendingNotificationSession: NotificationOpen? = null
   private var loadJob: Job? = null
@@ -869,8 +870,10 @@ internal class WearViewModel(
     accepted: Boolean,
     terminal: WearReplyTerminal? = null,
   ) {
-    val draft = drafts.value[target] ?: return
     if (target == null || runId == null) return
+    val draft = drafts.value[target]
+    if (terminal != null && draft?.attempt?.idempotencyKey != runId) restoreAcknowledgedDraft(target, runId, terminal)
+    if (draft == null) return
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
     if (
@@ -883,6 +886,26 @@ internal class WearViewModel(
     val keepCopy = editor?.target == target && editor.original === draft.attempt
     val keepText = !accepted || terminal?.outcome == WearReplyOutcome.Error || draft.editedAfterSend || keepCopy
     setDraft(target, if (keepText) WearComposerDraft(draft.text) else null)
+  }
+
+  private fun restoreAcknowledgedDraft(
+    target: WearDraftTarget,
+    runId: String,
+    terminal: WearReplyTerminal,
+  ) {
+    val text = acknowledgedDrafts[target]?.takeIf { it.first == runId }?.second ?: return
+    if (terminal.outcome != WearReplyOutcome.Error) {
+      acknowledgedDrafts.remove(target)
+      return
+    }
+    if (state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true) return
+    acknowledgedDrafts.remove(target)
+    val current = drafts.value[target]
+    if (current == null) {
+      setDraft(target, WearComposerDraft(text))
+    } else if (current.attempt == null) {
+      combinedDraft(target, text)?.takeIf { it.codePointCount(0, it.length) <= WearProtocol.MAX_MESSAGE_CHARS }?.let { editDraft(target, it) }
+    }
   }
 
   private fun confirmOriginalOfCopy(
@@ -990,7 +1013,9 @@ internal class WearViewModel(
             if ((!err.cancelledInput && !err.failedInput) || !stopped) throw err
             WearReplyOutcome.Canceled
           }
+        val sentText = drafts.value[target]?.takeIf { it.attempt === attempt && !it.editedAfterSend }?.text
         settleDraft(target, attempt.idempotencyKey, accepted = true)
+        if (outcome == null && sentText != null && drafts.value[target] == null) acknowledgedDrafts[target] = attempt.idempotencyKey to sentText
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
         tracker.markSucceeded(attempt)
@@ -1088,6 +1113,11 @@ internal class WearViewModel(
           ?.attempt
           ?.takeIf { it.idempotencyKey == runId }
           ?.let { WearPendingReply(it.idempotencyKey) }
+        ?: current.draftTarget
+          ?.let(acknowledgedDrafts::get)
+          ?.first
+          ?.takeIf { it == runId }
+          ?.let(::WearPendingReply)
     val replyRunId =
       if (runId == null) {
         // An anonymous live projection may cover the pending Watch send, but
@@ -1552,6 +1582,9 @@ internal class WearViewModel(
               settleDraft(target, attempt.idempotencyKey, accepted = true, terminal = terminal)
             }
           }
+          target?.let(acknowledgedDrafts::get)?.let { (runId, _) ->
+            transcript.terminalFor(runId)?.let { terminal -> settleDraft(target, runId, accepted = true, terminal = terminal) }
+          }
           if (transcript.sessionKey == session.key) {
             if (target != null && inputId != null && reply != null && drafts.value[target]?.attempt == null) {
               val text = combinedDraft(target, reply) ?: reply
@@ -1910,9 +1943,30 @@ internal class WearViewModel(
     if (loadJob?.isActive != true) loadSessions(phoneNodeId)
   }
 
+  private fun settleAcknowledgedElsewhere(
+    event: WearChatEvent,
+    sourceNodeId: String,
+    visible: WearDraftTarget?,
+  ) {
+    val outcome =
+      when (event.state) {
+        "final" -> WearReplyOutcome.Final
+        "aborted" -> WearReplyOutcome.Aborted
+        "error" -> WearReplyOutcome.Error
+        else -> return
+      }
+    val (target, saved) =
+      acknowledgedDrafts.entries.firstOrNull { (target, saved) ->
+        target != visible && saved.first == event.runId && target.sessionKey == event.sessionKey && target.phoneNodeId == sourceNodeId &&
+          (event.gatewayRoute == null || event.gatewayRoute == target.gatewayRoute)
+      } ?: return
+    restoreAcknowledgedDraft(target, saved.first, WearReplyTerminal(target.sessionKey, target.phoneNodeId, saved.first, outcome))
+  }
+
   private fun handleChatEvent(inbound: WearInboundEvent) {
     val event = parseWearChatEvent(inbound.payload) ?: return
     val snapshot = mutableState.value
+    settleAcknowledgedElsewhere(event, inbound.sourceNodeId, snapshot.draftTarget)
     val selected = snapshot.selectedSession
     if (selected == null) {
       // Traffic from the phone can recover a missing roster, but cannot confirm the chat itself.

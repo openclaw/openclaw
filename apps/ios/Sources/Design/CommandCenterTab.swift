@@ -303,22 +303,20 @@ struct CommandSessionsScreen: View {
                 }
                 .axisBehavior(.verticalPreferred)
                 .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .topBarTrailing) {
-                    self.railButton(
-                        systemName: "magnifyingglass",
-                        label: String(localized: "Search"),
-                        action: self.openSearch)
+                // The side rail holds Search only beside a drawer; the open iPhone Duo can hide its sidebar.
+                if self.headerSidebarAction?.drawerPresentation == nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: self.openSearch) {
+                            RootSidebarIcon(systemName: "magnifyingglass").rootSidebarGlassCircle()
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .accessibilityLabel(String(localized: "Search"))
                         .accessibilityIdentifier("Sessions.Search")
+                    }
+                    .axisBehavior(.verticalPreferred)
+                    .sharedBackgroundVisibility(.hidden)
                 }
-                .axisBehavior(.verticalPreferred)
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .topBarTrailing) {
-                    self.railButton(systemName: "plus", label: String(localized: "New Chat"), action: self.startNewChat)
-                        .disabled(!self.appModel.isOperatorGatewayConnected)
-                        .accessibilityIdentifier("Sessions.NewChat")
-                }
-                .axisBehavior(.verticalPreferred)
-                .sharedBackgroundVisibility(.hidden)
             }
         }
         .task(id: self.refreshID) {
@@ -398,21 +396,6 @@ struct CommandSessionsScreen: View {
         .accessibilityIdentifier("Sessions.StatusScope")
     }
 
-    private func startNewChat() {
-        self.appModel.requestNewChat()
-        self.openChat()
-    }
-
-    private func railButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            RootSidebarIcon(systemName: systemName).rootSidebarGlassCircle()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(OpenClawBrand.textStrong)
-        .accessibilityLabel(label)
-        .modifier(RootSidebarCoveredBarItem(presentation: self.headerSidebarAction?.drawerPresentation))
-    }
-
     private var bottomBar: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
@@ -430,7 +413,10 @@ struct CommandSessionsScreen: View {
 
                 Spacer(minLength: 8)
 
-                Button(action: self.startNewChat) {
+                Button {
+                    self.appModel.requestNewChat()
+                    self.openChat()
+                } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .medium))

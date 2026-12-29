@@ -201,7 +201,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       }
       if (managementAuthority && !managementAuthority.allowsMethod(`cron.${action}`)) {
         throw new Error(
-          "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
+          `OpenClaw did not run the automation ${action} action. This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.`,
         );
       }
       assertCronSelfRemoveScope(opts, action, params);

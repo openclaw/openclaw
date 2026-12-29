@@ -479,7 +479,7 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
     expectUpload(0, "/tmp/workspace", "/workspace");
     expectUpload(1, "/tmp/agent", "/agent");
-    expectUpload(2, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills");
+    expectUpload(2, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
 
     await finalize(backend, execSpec);
     expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledTimes(2);
@@ -555,7 +555,7 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.runSshSandboxCommand).not.toHaveBeenCalled();
     await backend.runShellCommand({ script: "pwd" });
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
-    expect(String(commandAt().remoteCommand)).not.toContain("openclaw-sandbox-clear");
+    expect(String(commandAt().remoteCommand)).not.toContain("openclaw-sandbox-skills-publish");
 
     await finalize(backend, execSpec);
   });
@@ -587,6 +587,7 @@ describe("ssh sandbox backend", () => {
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
       .mockResolvedValueOnce(commandResult())
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`));
 
     const backend = await createBackend({ skillsWorkspaceDir });
@@ -606,7 +607,11 @@ describe("ssh sandbox backend", () => {
       "skills upload params",
     );
     expect(skillsUploadParams.localDir).toBe(skillsWorkspaceDir);
-    expect(skillsUploadParams.remoteDir).toBe(runtimePaths.remoteSkillsWorkspaceDir);
+    expect(
+      String(skillsUploadParams.remoteDir).startsWith(
+        `${runtimePaths.remoteSkillsWorkspaceDir}/.staging/upload-`,
+      ),
+    ).toBe(true);
     expect(requirePreparedSshInvocation().stdin).toContain(skillsWorkdir);
     await finalize(backend, execSpec);
   });
@@ -615,6 +620,7 @@ describe("ssh sandbox backend", () => {
     const { skillsWorkspaceDir, skillsWorkdir } = await skillsFixture();
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`))
       .mockResolvedValueOnce(commandResult());
@@ -644,7 +650,7 @@ describe("ssh sandbox backend", () => {
     });
 
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
-    expectUpload(0, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills");
+    expectUpload(0, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
     await finalize(backend, firstExec);
     await finalize(backend, secondExec);
   });
@@ -657,8 +663,8 @@ describe("ssh sandbox backend", () => {
     const execSpec = await backend.buildExecSpec(defaultExec);
 
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
-    const commandParams = commandAt(1);
-    expect(commandParams.remoteCommand).toContain("openclaw-sandbox-clear");
+    const commandParams = commandAt(2);
+    expect(commandParams.remoteCommand).toContain("openclaw-sandbox-skills-publish");
     expect(commandParams.remoteCommand).toContain("/workspace/.openclaw/sandbox-skills");
     await finalize(backend, execSpec);
   });
