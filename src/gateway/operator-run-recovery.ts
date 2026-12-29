@@ -4,7 +4,10 @@ import {
 } from "../agents/admitted-run-context.js";
 import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  SessionAccessRefusedError,
+} from "../infra/operator-authority-error.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -219,7 +222,13 @@ export async function admitCronGuest(
     admitted.release();
     throw new OperatorRefusalError("role-denies", { action: "run this automation" });
   }
-  return admitParticipation(admitted, ceiling, context, false, scopeLimit);
+  return admitParticipation(admitted, ceiling, context, false, scopeLimit).catch(
+    (error: unknown) => {
+      throw error instanceof SessionAccessRefusedError
+        ? new OperatorRefusalError("invitation-ended", { action: "run this automation" })
+        : error;
+    },
+  );
 }
 
 async function admitParticipation<T extends RestoredGatewayOperatorAuthority>(
