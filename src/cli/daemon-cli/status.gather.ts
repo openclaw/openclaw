@@ -444,7 +444,8 @@ async function gatherDaemonStatusImpl(
       !daemonConfigSummary.valid ||
       cliCfg.gateway?.mode !== "local" ||
       (serviceTargetsProbe &&
-        (daemonPort !== summary.cliPort ||
+        (runtime?.systemd?.startRefusal ||
+          daemonPort !== summary.cliPort ||
           resolveStateDir(mergedDaemonEnv) !== resolveStateDir(process.env) ||
           (loaded && !targetServiceCommand)))
     ) {

@@ -215,6 +215,9 @@ export function buildStatusOverviewSurfaceRows(params: {
         : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);
+  const gatewayServiceValue = formatStatusServiceValue(params.gatewayService);
+  const startupAdvice =
+    startHint && !gatewayServiceValue.includes(startHint) ? terminalText` · ${startHint}` : "";
   const gatewayValue =
     params.nodeOnlyGateway?.gatewayValue ??
     `${modeLabel} · ${targetTextWithSource} · ${
@@ -225,7 +228,7 @@ export function buildStatusOverviewSurfaceRows(params: {
           : decorateWarn(reachText)
     }${
       params.gatewayReachable && !params.remoteUrlMissing && authText ? ` · ${authText}` : ""
-    }${startHint ? ` · ${startHint}` : ""}${gatewaySelfValue ? ` · ${gatewaySelfValue}` : ""}`;
+    }${startupAdvice}${gatewaySelfValue ? ` · ${gatewaySelfValue}` : ""}`;
   const dashboardUrl =
     params.advertisedControlUiLinks?.httpUrl ??
     ((params.cfg.gateway?.controlUi?.enabled ?? true)
@@ -237,7 +240,6 @@ export function buildStatusOverviewSurfaceRows(params: {
           tlsEnabled: params.cfg.gateway?.tls?.enabled === true,
         }).httpUrl
       : null);
-  const gatewayServiceValue = formatStatusServiceValue(params.gatewayService);
   const nodeServiceValue = formatStatusServiceValue(params.nodeService);
   const decorateTailscaleOff = params.decorateTailscaleOff ?? ((value: string) => value);
   const decorateTailscaleWarn = params.decorateTailscaleWarn ?? ((value: string) => value);

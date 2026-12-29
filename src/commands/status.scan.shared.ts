@@ -253,21 +253,25 @@ export async function resolveGatewayProbeSnapshot(params: {
       : readiness;
   const stoppedService =
     serviceReadiness?.waitOutcome === "stopped-free" &&
-    (serviceReadiness.canStartService || serviceReadiness.startupRecovery) &&
     serviceReadiness.runtime.status === "stopped" &&
-    serviceReadiness.portUsage.status === "free";
-  if (
-    includeStartupAdvice &&
-    !gatewayReachable &&
+    serviceReadiness.portUsage.status === "free"
+      ? serviceReadiness
+      : undefined;
+  const localFailure =
+    includeStartupAdvice && !gatewayReachable && gatewayConnection.urlSource === "local loopback";
+  if (localFailure && gatewayProbe && stoppedService?.startupRecovery) {
+    // A verified start restriction must survive even if there is no time left to inspect locks.
+    gatewayProbe = { ...gatewayProbe, startupRecovery: stoppedService.startupRecovery };
+  } else if (
+    localFailure &&
     gatewayProbe &&
-    gatewayConnection.urlSource === "local loopback" &&
-    (stoppedService || gatewayProbe.connectSocketCode === "ECONNREFUSED")
+    (stoppedService?.canStartService || gatewayProbe.connectSocketCode === "ECONNREFUSED")
   ) {
     const checked = await checkGatewayStartup({
       env: params.env,
       signal,
       deadlineMs: params.opts.gatewayProbeDeadlineMs,
-      checkLaunch: stoppedService
+      checkLaunch: stoppedService?.canStartService
         ? undefined
         : (launchSignal) =>
             checkGatewayForegroundStartup({
@@ -278,10 +282,10 @@ export async function resolveGatewayProbeSnapshot(params: {
     });
     signal?.throwIfAborted();
     if (checked) {
-      const recovery = checked === true ? serviceReadiness?.startupRecovery : checked.recovery;
-      gatewayProbe = recovery
-        ? { ...gatewayProbe, startupRecovery: recovery }
-        : { ...gatewayProbe, startupCommand: stoppedService ? "start" : "run" };
+      gatewayProbe =
+        checked === true
+          ? { ...gatewayProbe, startupCommand: stoppedService?.canStartService ? "start" : "run" }
+          : { ...gatewayProbe, startupRecovery: checked.recovery };
     }
   }
   const gatewaySelf = gatewayProbe?.presence

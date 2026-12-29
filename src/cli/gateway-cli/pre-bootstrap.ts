@@ -4,7 +4,10 @@ import {
   resetPublishedConfigRuntimeEnv,
 } from "../../config/config-env-vars.js";
 import { ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV } from "../../config/future-version-guard.js";
-import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../../config/gateway-env-selection.js";
+import {
+  GATEWAY_CONFIG_SELECTION_ENV_KEYS,
+  resolveGatewayConfigSelectionSignature,
+} from "../../config/gateway-env-selection.js";
 import { CONFIG_AUDIT_STORE_LABEL } from "../../config/io.audit.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { describeConfigSnapshotInputChange } from "../../config/snapshot-inputs.js";
@@ -107,10 +110,6 @@ const GATEWAY_RESET_SELECTION_ENV_KEYS = new Set([
   "OPENCLAW_PROFILE",
   "OPENCLAW_WORKSPACE_DIR",
 ]);
-
-function resolveGatewayConfigSelectionSignature(env: NodeJS.ProcessEnv): string {
-  return JSON.stringify([...GATEWAY_CONFIG_SELECTION_ENV_KEYS].map((key) => [key, env[key]]));
-}
 
 function snapshotGatewayConfigSelectionEnvironment(
   env: NodeJS.ProcessEnv,
@@ -264,16 +263,14 @@ async function guardGatewayRunSelectedConfig(
     { applyConfigEnvVars },
     { normalizeEnv },
     { normalizeStateDirEnv },
-    { collectEnvSecretRefIds },
-    { clearMissingManagedServiceEnvKeys, readManagedSystemdServiceEnvKeysFromEnvironment },
+    { reconcileManagedGatewayEnv },
   ] = await measureGatewayBootstrapStep("cli.environment.imports", () =>
     Promise.all([
       createTrustedGatewayEnvLoader(),
       import("../../config/config-env-vars.js"),
       import("../../infra/env.js"),
       import("../../config/paths.js"),
-      import("../../config/resolution-facts.js"),
-      import("../../daemon/service-managed-env.js"),
+      import("./trusted-env.js"),
     ]),
   );
   const invocationDestructiveOverride = resolveInvocationDestructiveOverride();
@@ -336,12 +333,11 @@ async function guardGatewayRunSelectedConfig(
     if (!snapshot.valid) {
       return snapshot;
     }
-    clearMissingManagedServiceEnvKeys({
-      environment: process.env,
-      managedKeys: readManagedSystemdServiceEnvKeysFromEnvironment(process.env),
-      presentKeys: trustedEnvLoad.dotenvPresentKeys,
-      preserveKeys: collectEnvSecretRefIds(snapshot.sourceConfig),
-    });
+    reconcileManagedGatewayEnv(
+      process.env,
+      trustedEnvLoad.dotenvPresentKeys,
+      snapshot.sourceConfig,
+    );
     const selectionSignature = resolveGatewayConfigSelectionSignature(process.env);
     applySelectedConfigEnv(snapshot);
     if (resolveGatewayConfigSelectionSignature(process.env) !== selectionSignature) {
@@ -508,34 +504,21 @@ export function clearGatewayRunConfigEnvironment(): void {
 
 async function createTrustedGatewayEnvLoader() {
   const [
-    path,
-    { isConfigRuntimeEnvVarAllowed },
+    { resolveTrustedGatewayDotEnvOptions },
     { loadGlobalRuntimeDotEnvFiles },
     { normalizeEnv },
     { normalizeStateDirEnv },
-    { resolveConfigDir },
-    { readManagedSystemdServiceEnvKeysFromEnvironment },
   ] = await Promise.all([
-    import("node:path"),
-    import("../../config/config-env-vars.js"),
+    import("./trusted-env.js"),
     import("../../infra/dotenv-global.js"),
     import("../../infra/env.js"),
     import("../../config/paths.js"),
-    import("../../utils.js"),
-    import("../../daemon/service-managed-env.js"),
   ]);
   return (invocationDestructiveOverride: string | undefined) => {
     normalizeStateDirEnv(process.env);
-    const stateEnvPath = path.join(resolveStateDir(process.env), ".env");
-    const configEnvPath = path.join(resolveConfigDir(process.env), ".env");
-    const loaded = loadGlobalRuntimeDotEnvFiles({
-      ...(gatewayRunTargetSelectedByConfig ? { entryFilter: isConfigRuntimeEnvVarAllowed } : {}),
-      overrideKeys: readManagedSystemdServiceEnvKeysFromEnvironment(process.env),
-      stateEnvPath,
-      ...(path.resolve(stateEnvPath) === path.resolve(configEnvPath)
-        ? {}
-        : { additionalEnvPaths: [configEnvPath] }),
-    });
+    const loaded = loadGlobalRuntimeDotEnvFiles(
+      resolveTrustedGatewayDotEnvOptions(process.env, gatewayRunTargetSelectedByConfig),
+    );
     normalizeStateDirEnv(process.env);
     normalizeEnv();
     applyInvocationDestructiveOverride(invocationDestructiveOverride);

@@ -208,10 +208,14 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
     if (snapshot.runtime.missingUnit) {
       return undefined;
     }
+    const refusal = snapshot.runtime.systemd?.startRefusal;
+    if (opts.checkServiceStart && refusal) {
+      return { ...snapshot, startupRecovery: refusal.message };
+    }
     // A shared config path can resolve differently under the service's environment.
     const command =
       opts.checkServiceStart && deadline.remainingMs() > 0 ? await nativeCommand : null;
-    if (command && !snapshot.runtime.systemd?.startRefusal) {
+    if (command) {
       const eligible = await deadline
         .read("diagnostic:service-start", async () => {
           if (

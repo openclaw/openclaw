@@ -230,6 +230,27 @@ describe("status-all format", () => {
     row("Gateway", params).not.toContain("Start it with");
   });
 
+  it("shows the maintenance refusal once alongside the socket error", () => {
+    const refusal = "Service openclaw-gateway.service has RefuseManualStart=yes.";
+    const params = {
+      ...refusedLocalGateway,
+      gatewayProbe: { error: "connect ECONNREFUSED 127.0.0.1:18789", startupRecovery: refusal },
+      gatewayService: {
+        label: "systemd",
+        installed: true,
+        loadedText: "enabled",
+        runtimeShort: `stopped (state inactive, ${refusal})`,
+      },
+    };
+    row("Gateway", params).toContain("connect ECONNREFUSED");
+    row("Gateway", params).not.toContain(refusal);
+    row("Gateway service", params).toContain(refusal);
+    row("Gateway", {
+      ...params,
+      gatewayService: { ...params.gatewayService, runtimeShort: "stopped" },
+    }).toContain(refusal);
+  });
+
   it("uses the verified service bind even when the caller resolves a LAN bind", () => {
     row("Gateway", {
       ...refusedLocalGateway,

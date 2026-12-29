@@ -271,6 +271,32 @@ describe("resolveGatewayProbeSnapshot", () => {
     },
   );
 
+  it("keeps the socket error and maintenance refusal without a foreground fallback", async () => {
+    const error = "connect ECONNREFUSED 127.0.0.1:18789";
+    const startRefusal = { reason: "refuse-manual-start", message: "RefuseManualStart=yes" };
+    mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
+    mocks.probeGateway.mockResolvedValueOnce({
+      ...unreachableProbe(),
+      connectSocketCode: "ECONNREFUSED",
+      error,
+    });
+    mocks.waitForGatewayDiagnosticReadiness.mockResolvedValueOnce({
+      waitOutcome: "stopped-free",
+      runtime: { status: "stopped", systemd: { startRefusal } },
+      portUsage: { status: "free" },
+      startupRecovery: startRefusal.message,
+    });
+
+    const result = await resolveGatewayProbeSnapshot({
+      gateway: { mode: "local", auth: { mode: "token" } },
+    });
+
+    expect(result.gatewayProbe).toMatchObject({ error, startupRecovery: startRefusal.message });
+    expect(result.gatewayProbe?.startupCommand).toBeUndefined();
+    expect(readLaunchConfig).not.toHaveBeenCalled();
+    expect(readLock).not.toHaveBeenCalled();
+  });
+
   it("skips extra service inspection when a credentialless probe reaches the Gateway", async () => {
     mocks.resolveGatewayProbeAuthResolution.mockResolvedValueOnce({ auth: {} });
     mocks.probeGateway.mockResolvedValueOnce({ ...unreachableProbe(), ok: true, error: null });

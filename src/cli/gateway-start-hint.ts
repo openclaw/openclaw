@@ -1,7 +1,11 @@
-import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
+import {
+  cloneEnvWithPlatformSemantics,
+  createConfigRuntimeEnv,
+} from "../config/config-env-vars.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
+import { resolveGatewayConfigSelectionSignature } from "../config/gateway-env-selection.js";
 import { formatConfigIssueLine } from "../config/issue-format.js";
-import { resolveGatewayPort } from "../config/paths.js";
+import { normalizeStateDirEnv, resolveGatewayPort } from "../config/paths.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayServiceRuntime } from "../daemon/service-runtime.js";
@@ -52,7 +56,7 @@ async function readLaunchConfig(
   const { readDaemonStatusConfig } = await import("./daemon-cli/status.config.js");
   signal?.throwIfAborted();
   const { cfg, summary } = await readDaemonStatusConfig({
-    env: { ...env },
+    env: cloneEnvWithPlatformSemantics(env),
     configPath,
     deep: true,
   });
@@ -124,12 +128,29 @@ export async function checkGatewayServiceStartup(params: {
   if (callerBlock) {
     return { recovery: [callerBlock.message, callerBlock.hints[0]].join(" ") };
   }
-  const result = await readLaunchConfig(
-    command.environment ?? {},
-    configPath,
-    params.signal,
-    "service",
-  );
+  // Match the launcher's trusted files and precedence without inheriting the caller's secrets.
+  const [
+    { loadGlobalRuntimeDotEnvFilesAsyncCore },
+    { resolveTrustedGatewayDotEnvOptions, reconcileManagedGatewayEnv },
+  ] = await Promise.all([
+    import("../infra/dotenv-global-core.js"),
+    import("./gateway-cli/trusted-env.js"),
+  ]);
+  params.signal?.throwIfAborted();
+  const serviceEnv = cloneEnvWithPlatformSemantics(command.environment ?? {});
+  normalizeStateDirEnv(serviceEnv);
+  const selection = resolveGatewayConfigSelectionSignature(serviceEnv);
+  const { dotenvPresentKeys } = await loadGlobalRuntimeDotEnvFilesAsyncCore({
+    env: serviceEnv,
+    ...resolveTrustedGatewayDotEnvOptions(serviceEnv),
+  });
+  params.signal?.throwIfAborted();
+  normalizeStateDirEnv(serviceEnv);
+  // A newly selected target is not the one we just inspected.
+  if (resolveGatewayConfigSelectionSignature(serviceEnv) !== selection) {
+    return false;
+  }
+  const result = await readLaunchConfig(serviceEnv, configPath, params.signal, "service");
   if ("recovery" in result) {
     return result;
   }
@@ -155,7 +176,12 @@ export async function checkGatewayServiceStartup(params: {
       return { recovery: [message, block.hints[0]].join(" ") };
     }
   }
-  const env = createConfigRuntimeEnv(cfg, command.environment ?? {});
+  reconcileManagedGatewayEnv(serviceEnv, dotenvPresentKeys, cfg);
+  const env = createConfigRuntimeEnv(cfg, serviceEnv);
+  normalizeStateDirEnv(env);
+  if (resolveGatewayConfigSelectionSignature(env) !== selection) {
+    return false;
+  }
   const launchPort = parseTcpPortFromArgs(command.programArguments) ?? resolveGatewayPort(cfg, env);
   return launchPort === port && isLoopbackGatewayStartupEligible(cfg, env);
 }

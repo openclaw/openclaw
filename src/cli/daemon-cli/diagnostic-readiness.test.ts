@@ -1,5 +1,8 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayService } from "../../daemon/service.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
@@ -50,11 +53,21 @@ vi.mock("./status.config.js", () => ({
         : { valid: true },
     cfg: {
       meta: { lastTouchedVersion: env.TEST_TOUCHED_VERSION },
-      gateway: { mode: env.GATEWAY_MODE, bind: "loopback", auth: { mode: env.GATEWAY_AUTH_MODE } },
+      gateway: {
+        mode: env.GATEWAY_MODE,
+        bind: "loopback",
+        auth: {
+          mode: env.GATEWAY_AUTH_MODE,
+          ...(env.TEST_PASSWORD_REF
+            ? { password: { source: "env", provider: "default", id: env.TEST_PASSWORD_REF } }
+            : {}),
+        },
+      },
     },
   }),
 }));
 const { waitForGatewayDiagnosticReadiness } = await import("./diagnostic-readiness.js");
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const noAuthConfig: OpenClawConfig = { gateway: { auth: { mode: "none" } } };
 const nativeCommand = { programArguments: ["gateway", "--port", "18789"] };
 
@@ -201,6 +214,105 @@ it.each([true, false])(
     expectNoCalls(callGateway, requestStartupProbe);
   },
 );
+
+it.each([
+  { file: ".openclaw/.env", expected: true },
+  { file: ".config/openclaw/gateway.env", expected: true },
+  { file: ".env", expected: false },
+])("checks the service password from $file without publishing it", async ({ file, expected }) => {
+  const home = tempDirs.make("gateway-status-home-");
+  const state = path.join(home, ".openclaw");
+  const env = {
+    HOME: home,
+    OPENCLAW_STATE_DIR: state,
+    GATEWAY_MODE: "local",
+    GATEWAY_AUTH_MODE: "password",
+  };
+  const filePath = path.join(home, file);
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, "OPENCLAW_GATEWAY_PASSWORD=service-fixture-value\n");
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
+  readCommand.mockResolvedValue({ ...nativeCommand, environment: env });
+
+  const result = await waitForReadiness({
+    config: { gateway: { mode: "local", auth: { mode: "password" } } },
+    checkServiceStart: true,
+    timeoutMs: 60_000,
+  });
+
+  expect(Boolean(result?.canStartService)).toBe(expected);
+  expect(env).not.toHaveProperty("OPENCLAW_GATEWAY_PASSWORD");
+  expect(process.env.OPENCLAW_GATEWAY_PASSWORD).toBeUndefined();
+  expect(JSON.stringify(result ?? null)).not.toContain("service-fixture-value");
+  expectNoCalls(callGateway, requestStartupProbe);
+});
+
+it.runIf(process.platform === "linux").each([
+  { managed: true, dotenv: "GATEWAY_MODE=local", expected: true },
+  { managed: false, dotenv: "GATEWAY_MODE=local", expected: false },
+  { managed: true, dotenv: "GATEWAY_MODE=local\nOPENCLAW_PROFILE=other", expected: false },
+])(
+  "respects managed service precedence and selection $dotenv (managed=$managed)",
+  async ({ managed, dotenv, expected }) => {
+    const state = tempDirs.make("gateway-status-state-");
+    await fs.writeFile(path.join(state, ".env"), dotenv);
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "openclaw.json"));
+    readCommand.mockResolvedValue({
+      ...nativeCommand,
+      environment: {
+        OPENCLAW_STATE_DIR: state,
+        OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+        OPENCLAW_SERVICE_MANAGED_ENV_KEYS: managed ? "GATEWAY_MODE" : "",
+        GATEWAY_MODE: "remote",
+      },
+    });
+    const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+    expect(Boolean(result?.canStartService)).toBe(expected);
+  },
+);
+
+it.runIf(process.platform === "linux").each([false, true])(
+  "keeps a managed password absent from dotenv only for a SecretRef (referenced=%s)",
+  async (referenced) => {
+    const state = tempDirs.make("gateway-status-state-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(state, "openclaw.json"));
+    vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
+    readCommand.mockResolvedValue({
+      ...nativeCommand,
+      environment: {
+        OPENCLAW_STATE_DIR: state,
+        OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
+        OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_GATEWAY_PASSWORD",
+        OPENCLAW_GATEWAY_PASSWORD: "saved-service-fixture",
+        GATEWAY_MODE: "local",
+        GATEWAY_AUTH_MODE: "password",
+        ...(referenced ? { TEST_PASSWORD_REF: "OPENCLAW_GATEWAY_PASSWORD" } : {}),
+      },
+    });
+    const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+    expect(Boolean(result?.canStartService)).toBe(referenced);
+  },
+);
+
+it("keeps a verified maintenance refusal without caller credentials", async () => {
+  const startRefusal = { reason: "refuse-manual-start", message: "RefuseManualStart=yes" } as const;
+  readRuntime.mockResolvedValue({ status: "stopped", systemd: { startRefusal } });
+  const result = await waitForReadiness({
+    config: { gateway: { mode: "local", auth: { mode: "token" } } },
+    checkServiceStart: true,
+    timeoutMs: 60_000,
+  });
+  expect(result).toMatchObject({
+    waitOutcome: "stopped-free",
+    startupRecovery: startRefusal.message,
+  });
+  expect(result?.canStartService).toBeUndefined();
+  expectNoCalls(isLoaded, callGateway, requestStartupProbe);
+});
 
 it("checks caller preflight even with valid installed channel settings", async () => {
   vi.stubEnv("TEST_TELEGRAM_POLICY", "not-a-policy");

@@ -22,6 +22,10 @@ export const GATEWAY_CONFIG_SELECTION_ENV_KEYS: ReadonlySet<string> = new Set([
   "USERPROFILE",
 ]);
 
+export function resolveGatewayConfigSelectionSignature(env: NodeJS.ProcessEnv): string {
+  return JSON.stringify([...GATEWAY_CONFIG_SELECTION_ENV_KEYS].map((key) => [key, env[key]]));
+}
+
 export function assertGatewayConfigEnvSelectionUnchanged(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
