@@ -42,7 +42,12 @@ export type PlainTextToolCallMessageNormalization =
   | undefined;
 
 export type PlainTextToolCallStreamNormalizerOptions = {
-  projectEventTiming?: (source: object, target: Record<string, unknown>, replayed: boolean) => void;
+  projectEventTiming?: (
+    source: object,
+    target: Record<string, unknown>,
+    replayed: boolean,
+    queued?: { last: object },
+  ) => void;
   createPromotedToolCallEvents(message: Record<string, unknown>): Iterable<unknown>;
   matcher: PlainTextToolCallNameMatcher;
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver;
@@ -172,9 +177,9 @@ function queuePendingEvent(
     eventContentIndex(previous) === eventContentIndex(record)
   ) {
     const firstVisible =
-      record.type === "thinking_delta"
-        ? !previous.delta.trim() && record.delta.trim()
-        : !previous.delta && record.delta;
+      (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
+      !previous.delta.trim() &&
+      record.delta.trim();
     previous.delta += record.delta;
     if (Object.hasOwn(record, "partial")) {
       previous.partial = record.partial;
@@ -490,7 +495,9 @@ export async function* normalizePlainTextToolCallStreamEvents(
     const projected = projectEventIndex(record, projection);
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
-  const auxiliarySources = options.projectEventTiming ? new WeakMap<object, object>() : undefined;
+  const auxiliarySources = options.projectEventTiming
+    ? new WeakMap<object, { first: object; last: object }>()
+    : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
     projection?: PlainTextToolCallMessageProjection,
@@ -650,7 +657,11 @@ export async function* normalizePlainTextToolCallStreamEvents(
     const record = asOptionalObjectRecord(event);
     if (record && projectionSource && record !== projectionSource) {
       const original = auxiliarySources?.get(record);
-      options.projectEventTiming?.(original ?? projectionSource, record, replayed && !original);
+      if (original) {
+        options.projectEventTiming?.(original.first, record, false, original);
+      } else {
+        options.projectEventTiming?.(projectionSource, record, replayed);
+      }
     }
     if (record?.type === "text_delta" && typeof record.delta === "string") {
       const key = eventContentIndex(record);
@@ -1164,8 +1175,16 @@ export async function* normalizePlainTextToolCallStreamEvents(
       continue;
     }
     const queued = queuePendingEvent(pending, record);
-    if (queued && projectionSource) {
-      auxiliarySources?.set(queued, projectionSource);
+    if (auxiliarySources && projectionSource) {
+      if (queued) {
+        auxiliarySources.set(queued, { first: projectionSource, last: projectionSource });
+      } else {
+        const tail = pending.entries.at(-1);
+        const timing = tail && auxiliarySources.get(tail);
+        if (timing) {
+          timing.last = projectionSource;
+        }
+      }
     }
     if (pending.entryBytes <= MAX_PAYLOAD_BYTES && pending.entries.length <= MAX_PENDING_EVENTS) {
       continue;

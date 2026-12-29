@@ -69,11 +69,16 @@ export function wrapStreamFnTrimToolCallNames(
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
       const fallbackIdByContentIndex: string[] = [];
-      const originalIdentity = new WeakMap<object, { id: unknown; name: unknown }>();
-      const rememberIdentity = (block: { id?: unknown; name?: unknown }) => {
-        if (!originalIdentity.has(block)) {
-          originalIdentity.set(block, { id: block.id, name: block.name });
-        }
+      type Identity = { id?: unknown; name?: unknown };
+      const transitions = new WeakMap<object, { from: Identity; to: Identity }>();
+      const rewrite = (block: Identity, field: "id" | "name", value: string) => {
+        const prior = transitions.get(block);
+        const from =
+          prior && prior.to.id === block.id && prior.to.name === block.name
+            ? prior.from
+            : { id: block.id, name: block.name };
+        block[field] = value;
+        transitions.set(block, { from, to: { id: block.id, name: block.name } });
       };
       let streamAttemptAlreadyCounted = false;
       const normalize = (message: unknown): ToolCallMessageState => {
@@ -111,8 +116,7 @@ export function wrapStreamFnTrimToolCallNames(
                 guardOptions?.reservedToolNames,
               );
           if (normalized && normalized !== block.name) {
-            rememberIdentity(block);
-            block.name = normalized;
+            rewrite(block, "name", normalized);
           }
           const trimmedId = rawId?.trim();
           if (trimmedId) {
@@ -158,8 +162,7 @@ export function wrapStreamFnTrimToolCallNames(
             !assignedIds.has(trimmedReplayId)
           ) {
             if (block.id !== trimmedId) {
-              rememberIdentity(block);
-              block.id = trimmedId;
+              rewrite(block, "id", trimmedId);
             }
             assignedIds.add(trimmedReplayId);
             continue;
@@ -175,8 +178,7 @@ export function wrapStreamFnTrimToolCallNames(
             fallbackId = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
           }
           fallbackIdByContentIndex[contentIndex] = fallbackId;
-          rememberIdentity(block);
-          block.id = fallbackId;
+          rewrite(block, "id", fallbackId);
           usedIds.add(replayId(fallbackId));
           assignedIds.add(replayId(fallbackId));
         }
@@ -269,8 +271,14 @@ export function wrapStreamFnTrimToolCallNames(
             typeof block.id === "string" &&
             typeof block.name === "string"
           ) {
-            const original = originalIdentity.get(block);
-            if (original && original.id === captured.id && original.name === captured.name) {
+            const change = transitions.get(block);
+            if (
+              change &&
+              change.from.id === captured.id &&
+              change.from.name === captured.name &&
+              change.to.id === block.id &&
+              change.to.name === block.name
+            ) {
               const { id, name } = block;
               copyAssistantEventTimes(event, event, false, (tool) => {
                 tool.id = id;

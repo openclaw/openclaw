@@ -370,7 +370,10 @@ function observeModelResponse(
       : undefined;
   const toolSnapshot = decision ? snapshotAt : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
-    state.lastStreamActivityAtMs = timing?.last ?? now;
+    state.lastStreamActivityAtMs = Math.max(
+      state.lastStreamActivityAtMs ?? startedAt,
+      timing?.last ?? now,
+    );
     if (
       toolIndex === undefined &&
       snapshotAt !== undefined &&
@@ -575,8 +578,9 @@ export function createModelObserver(params: {
           (isRedactedThinkingEvent(chunk) ||
             (typeof chunk.delta === "string" && !chunk.delta.trim()))) ||
         state.terminalEventEmitted ||
-        state.timeToFirstTokenMs !== undefined ||
-        state.timeToFirstTokenUpperBoundMs !== undefined
+        (state.timeToFirstTokenMs !== undefined && state.timeToFirstTokenMs <= elapsed) ||
+        (state.timeToFirstTokenUpperBoundMs !== undefined &&
+          state.timeToFirstTokenUpperBoundMs <= elapsed)
       ) {
         return;
       }
@@ -584,8 +588,10 @@ export function createModelObserver(params: {
         (state.bufferedResponse && state.bufferedResponse.toolIndex === undefined) ||
         (timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true)
       ) {
+        state.timeToFirstTokenMs = undefined;
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {
+        state.timeToFirstTokenUpperBoundMs = undefined;
         let live = timing?.liveAppend;
         while (live?.previous) {
           live = live.previous;

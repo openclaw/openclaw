@@ -292,9 +292,11 @@ export function copyAssistantEventTimes(
   source: object,
   target: Record<string, unknown>,
   replayed = false,
-  restoreTool?: (tool: ToolCall) => void,
+  projection?: ((tool: ToolCall) => void) | { last: object },
 ): void {
-  const buffered = replayed && typeof target.delta === "string";
+  const times = assistantEventTimes.get(source);
+  const queued = typeof projection === "object" ? projection : undefined;
+  const buffered = (replayed || (queued && !times)) && typeof target.delta === "string";
   if (
     buffered ||
     target.buffered === true ||
@@ -305,11 +307,13 @@ export function copyAssistantEventTimes(
   ) {
     markBuffered(target);
   }
-  const times = assistantEventTimes.get(source);
   if (times) {
-    if (restoreTool && times.toolPreview && !buffered) {
+    if (queued) {
+      const last = assistantEventTimes.get(queued.last)?.last;
+      assistantEventTimes.set(target, last === undefined ? times : { ...times, last });
+    } else if (typeof projection === "function" && times.toolPreview && !buffered) {
       const toolPreview = { ...times.toolPreview };
-      restoreTool(toolPreview);
+      projection(toolPreview);
       assistantEventTimes.set(target, { ...times, toolPreview });
     } else {
       assistantEventTimes.set(target, buffered ? replayTiming(times) : times);

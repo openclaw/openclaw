@@ -4324,15 +4324,27 @@ it.each(terminalToolCases)(
 
 it.each(
   ["immediate", "queued"].flatMap((schedule) =>
-    ["live", "buffered", "multiple", "separator"].map((mode) => ({ schedule, mode })),
+    ["live", "buffered", "multiple", "separator", "result only", "replay", "unmarked"].map(
+      (mode) => ({ schedule, mode }),
+    ),
   ),
 )("queued tool repair reasoning: $schedule / $mode", async ({ schedule, mode }) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const source = createAssistantMessageEventStream();
   const model = openRouterModel;
+  const unmarked = mode === "unmarked";
+  const replay = mode === "replay";
+  const plain: StreamFn = () => ({
+    result: () => source.result(),
+    async *[Symbol.asyncIterator]() {
+      for await (const event of source) {
+        yield { ...event };
+      }
+    },
+  });
   const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+    wrapStreamFnPromoteStandaloneTextToolCalls(unmarked ? plain : () => source, new Set(["read"])),
     {
       runId: "repair",
       provider: model.provider,
@@ -4342,9 +4354,9 @@ it.each(
       nextCallId: () => "repair",
     },
   )(model, { messages: [] });
-  const marker = "<function=read><parameter=path>pending";
+  const marker = replay ? "analysis" : "<function=read><parameter=path>pending";
   const pieces =
-    mode === "multiple"
+    mode === "multiple" || mode === "result only"
       ? ["still ", "thinking"]
       : mode === "separator"
         ? ["\n\n", "thinking"]
@@ -4352,7 +4364,7 @@ it.each(
   const message = makeAssistantMessageFixture({
     stopReason: "stop",
     content: [
-      { type: "text", text: marker },
+      { type: "text", text: replay ? "analysis is ordinary prose" : marker },
       { type: "thinking", thinking: pieces.join("") },
     ],
   });
@@ -4362,7 +4374,7 @@ it.each(
       if (event.type === "thinking_delta") {
         seen.push(event.delta);
       }
-      if (event.type === "text_delta") {
+      if (event.type === "text_delta" && !replay) {
         expect(event.delta).not.toContain(marker);
       }
     }
@@ -4381,7 +4393,12 @@ it.each(
     });
   }
   clock.mockReturnValue(start + 100);
-  source.push({ type: "done", reason: "stop", message });
+  if (replay) {
+    source.push({ type: "text_delta", contentIndex: 0, delta: " is ordinary prose" });
+  }
+  if (mode !== "result only") {
+    source.push({ type: "done", reason: "stop", message });
+  }
   source.end(message);
   if (!reader) {
     clock.mockReturnValue(start + 500);
@@ -4389,14 +4406,151 @@ it.each(
   await (reader ?? drain());
   expect(seen.join("")).toBe(pieces.join(""));
   expect((await stream.result()).content).toEqual([
+    ...(replay ? [{ type: "text", text: "analysis is ordinary prose" }] : []),
     { type: "thinking", thinking: pieces.join("") },
   ]);
-  const first = mode === "buffered" ? undefined : mode === "separator" ? 70 : 60;
+  const first = unmarked || mode === "buffered" ? undefined : mode === "separator" ? 70 : 60;
   expect(await exportedTiming()).toEqual({
     first,
-    bound: mode === "buffered" ? 60 : undefined,
-    generation: first === undefined ? undefined : 100 - first,
+    bound: unmarked ? (schedule === "queued" ? 500 : 100) : mode === "buffered" ? 60 : undefined,
+    generation: first === undefined ? undefined : (mode === "result only" ? 70 : 100) - first,
   });
+});
+
+it.each([false, true])(
+  "queued tool repair arguments: whitespace=$whitespace",
+  async (whitespace) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+      {
+        runId: "queued-tool",
+        provider: openRouterModel.provider,
+        api: openRouterModel.api,
+        model: openRouterModel.id,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "queued-tool",
+      },
+    )(openRouterModel, { messages: [] });
+    const marker = "<function=read><parameter=path>pending";
+    const tool: ToolCall = {
+      type: "toolCall",
+      id: "actual",
+      name: "read",
+      arguments: { path: "here" },
+    };
+    const message = makeAssistantMessageFixture({
+      stopReason: "toolUse",
+      content: [{ type: "text", text: marker }, tool],
+    });
+    clock.mockReturnValue(start + 20);
+    source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+    clock.mockReturnValue(start + 40);
+    if (whitespace) {
+      source.push({
+        type: "toolcall_delta",
+        contentIndex: 1,
+        partial: message,
+        delta: "  ",
+        buffered: true,
+      });
+    }
+    clock.mockReturnValue(start + 60);
+    source.push({
+      type: "toolcall_delta",
+      contentIndex: 1,
+      partial: message,
+      delta: JSON.stringify(tool.arguments),
+    });
+    clock.mockReturnValue(start + 100);
+    source.push({ type: "done", reason: "toolUse", message });
+    source.end(message);
+    const deltas = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta") {
+        deltas.push(event.delta);
+      }
+    }
+    expect(deltas).toEqual([(whitespace ? "  " : "") + JSON.stringify(tool.arguments)]);
+    expect((await stream.result()).content).toEqual([tool]);
+    expect(await exportedTiming()).toEqual({ first: 60, bound: undefined, generation: 40 });
+  },
+);
+
+it.each(["replaced", "renamed"])("runner identity transition: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const tool: ToolCall = {
+    type: "toolCall",
+    name: "read",
+    id: "reused",
+    arguments: { q: "ready" },
+    async: true,
+  };
+  const prior = makeAssistantMessageFixture({ stopReason: "toolUse", content: [{ ...tool }] });
+  const message = makeAssistantMessageFixture({
+    stopReason: "length",
+    content: [tool, { type: "text", text: "live" }],
+  });
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    wrapStreamFnTrimToolCallNames(
+      (_m, _c, options) => {
+        const observation = providerRequestObservation.get(options);
+        if (observation) {
+          observation.admittedToolAt = () => tool;
+          observation.allowsToolTiming = () => true;
+        }
+        return source;
+      },
+      new Set(["read"]),
+    ),
+    {
+      runId: "transition",
+      provider: openRouterModel.provider,
+      api: openRouterModel.api,
+      model: openRouterModel.id,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "transition",
+    },
+  )(openRouterModel, { messages: [prior] });
+  const reader = stream[Symbol.asyncIterator]();
+  source.push({ type: "start", partial: message });
+  if (mode === "renamed") {
+    await reader.next();
+    expect(tool.id).not.toBe("reused");
+    tool.name = " read ";
+  }
+  clock.mockReturnValue(start + 60);
+  source.push(
+    {
+      type: "toolcall_delta",
+      contentIndex: 0,
+      partial: message,
+      delta: JSON.stringify(tool.arguments),
+    },
+    { toolAcceptance: { confirmed: true } },
+  );
+  if (mode === "replaced") {
+    await reader.next();
+    expect(tool.id).not.toBe("reused");
+    tool.id = "replacement";
+  }
+  expect((await reader.next()).value).toMatchObject({ type: "toolcall_delta" });
+  clock.mockReturnValue(start + 80);
+  source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+  clock.mockReturnValue(start + 100);
+  source.push({ type: "done", reason: "length", message });
+  source.end(message);
+  while (!(await reader.next()).done) {}
+  expect((await stream.result()).content[0]).toMatchObject({
+    name: "read",
+    id: mode === "replaced" ? "replacement" : expect.stringMatching(/^call_/u),
+  });
+  const first = mode === "replaced" ? 80 : 60;
+  expect(await exportedTiming()).toEqual({ first, bound: undefined, generation: 100 - first });
 });
 
 it.each(
