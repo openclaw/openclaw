@@ -197,7 +197,12 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
       },
     };
     const result = await fileWriteObserver.run(
-      (filePath) => (path.resolve(filePath) === identity ? observer : undefined),
+      (filePath) => {
+        const target = ctx.sandbox
+          ? ctx.sandbox.bridge.resolvePath({ filePath, cwd: ctx.sandbox.root }).hostPath
+          : path.resolve(filePath);
+        return target === identity ? observer : undefined;
+      },
       () => tool.execute(...args),
     );
     if (change) {

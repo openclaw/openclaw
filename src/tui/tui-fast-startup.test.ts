@@ -119,12 +119,12 @@ function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
 
   return {
     backend,
-    resolveAgents() {
+    resolveAgents(name?: string) {
       agentsGate.resolve({
         defaultId: "main",
         mainKey: "main",
         scope: "per-sender",
-        agents: [{ id: "main" }],
+        agents: [{ id: "main", name }],
       });
     },
     resolveMainHistory() {
@@ -224,10 +224,11 @@ describe("runTui progressive non-blocking startup", () => {
       messages: [],
       sessionInfo: { key: sessionKey },
     }));
+    const subscription = createDeferredCore<void>();
+    vi.mocked(ctrl.backend.subscribeSessionEvents!).mockReturnValueOnce(subscription.promise);
     ctrl.backend.onConnected?.();
-    ctrl.resolveAgents();
+    ctrl.resolveAgents("Molty");
     try {
-      await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
       for (const [field, main, other] of [
         ["main", "Clawtrice", "Robin"],
         ["main.identity.name", "Nova", "Robin"],
@@ -255,6 +256,11 @@ describe("runTui progressive non-blocking startup", () => {
         await vi.waitFor(() =>
           expect(term.renderedText()).toContain(`agent ${agent} | session main`),
         );
+        if (field === "main") {
+          subscription.resolve();
+          await vi.waitFor(() => expect(term.renderedText()).toContain("local ready"));
+          expect(term.renderedText()).not.toContain("agent main (Molty)");
+        }
       }
     } finally {
       term.emitInput("\u0004");

@@ -193,7 +193,9 @@ export async function saveAgentIdentityEdit(
   const readName = (content: string) =>
     sanitizeAgentIdentityLine(parseIdentityMarkdown(content)?.name ?? "");
   const name = readName(edit.content);
-  if (!name || name === sanitizeAgentIdentityLine(previous ?? "")) {
+  const before = edit.before === undefined ? undefined : readName(edit.before);
+  const live = name === sanitizeAgentIdentityLine(previous ?? "");
+  if (!name || (live && (!assertCurrent || before === undefined || before === name))) {
     return undefined;
   }
   if (!assertCurrent) {
@@ -203,13 +205,15 @@ export async function saveAgentIdentityEdit(
     "I couldn’t confirm the name in agent settings. Check the saved name before confirming the rename.";
   const pending =
     "The name was saved in settings. Restart the Gateway to apply it before confirming the live name.";
+  const confirmed = "OpenClaw saved the new name in agent settings.";
+  const savedNotice = live ? confirmed : pending;
   const checkSavedName = async () => {
     const saved = await readConfigFileSnapshot();
     return saved.valid && resolveAgentConfig(saved.sourceConfig, agentId)?.identity?.name === name
-      ? pending
+      ? savedNotice
       : failed;
   };
-  if (edit.before === undefined || readName(edit.before) === name) {
+  if (before === undefined || before === name) {
     return checkSavedName();
   }
   const file = await readWorkspaceFileWithGuards({
@@ -235,7 +239,7 @@ export async function saveAgentIdentityEdit(
             throw new AgentConfigPreconditionError("Agent workspace changed");
           }
           const current = resolveAgentConfig(latest, agentId)?.identity?.name;
-          if (current !== previous) {
+          if (current === name || (current !== previous && current !== before)) {
             alreadySaved = current === name;
             throw new AgentConfigPreconditionError("Agent identity changed");
           }
@@ -245,14 +249,14 @@ export async function saveAgentIdentityEdit(
     );
   } catch (error) {
     if (alreadySaved && error instanceof AgentConfigPreconditionError) {
-      return pending;
+      return savedNotice;
     }
     throw new Error(failed, { cause: error });
   }
   if (!application.claimed || (await application.result) !== "applied") {
     return checkSavedName();
   }
-  return "OpenClaw saved the new name in agent settings.";
+  return confirmed;
 }
 
 export async function deleteAgentConfigEntry(params: {

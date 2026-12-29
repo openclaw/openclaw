@@ -2429,6 +2429,7 @@ async function runConfiguredTui(
     return undefined;
   });
 
+  let rosterRevision = 0;
   const handleConfigChanged = (payload: unknown) => {
     const paths = asOptionalObjectRecord(payload)?.changedPaths;
     if (
@@ -2442,7 +2443,8 @@ async function runConfiguredTui(
       return;
     }
     const generation = connectionGeneration;
-    const current = () => isCurrentConnection(generation);
+    const revision = ++rosterRevision;
+    const current = () => isCurrentConnection(generation) && revision === rosterRevision;
     void refreshAgents(current).then(() => {
       if (current()) {
         tui.requestRender();
@@ -2484,6 +2486,7 @@ async function runConfiguredTui(
       setActivityStatus("starting up");
     }
     void (async () => {
+      const revision = rosterRevision;
       const prefetchedAgents = client.listAgents();
       void prefetchedAgents.catch(() => undefined);
 
@@ -2524,7 +2527,7 @@ async function runConfiguredTui(
         reconnectStreamingWatchdog();
       }
 
-      await refreshAgents(isCurrent, prefetchedAgents);
+      await refreshAgents(() => isCurrent() && revision === rosterRevision, prefetchedAgents);
       if (!isCurrent()) {
         return;
       }
@@ -2740,11 +2743,11 @@ async function runConfiguredTui(
       updateFooter();
       tui.start();
       osc5522Clipboard.probeSupport();
+      tui.renderNow(true);
       if (hasInjectedBackend) {
         startBackgroundAutocompleteHydration();
         client.start();
       } else {
-        tui.renderNow(true);
         backgroundStartupTimer = setTimeout(() => {
           backgroundStartupTimer = null;
           if (exitRequested) {
