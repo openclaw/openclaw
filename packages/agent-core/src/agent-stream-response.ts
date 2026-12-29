@@ -31,6 +31,7 @@ import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-c
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
 import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import { createFailureMessage } from "./turn-interruption.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
   AgentContext,
@@ -353,10 +354,30 @@ export async function streamAgentResponse(
           committedContentCount === 0
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
-        const commitFragment = async (message: AssistantMessage, responseContinues?: true) => {
+        const settleAnswer = (message: AssistantMessage): AssistantMessage => {
+          if (!message.openclawSplitAnswer || !signal?.aborted) {
+            return message;
+          }
+          return prepareAssistantMessage({
+            ...createFailureMessage(
+              config.model,
+              signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
+              true,
+            ),
+            responseId: message.responseId,
+            turnId: message.turnId,
+            usage: message.usage,
+          });
+        };
+        const commitFragment = async (fragment: AssistantMessage, responseContinues?: true) => {
+          let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
-            context.messages.push(message);
+            const index = context.messages.push(message) - 1;
             await emit({ type: "message_start", message: { ...message } });
+            if (message.openclawSplitAnswer && signal?.aborted) {
+              message = settleAnswer(message);
+              context.messages[index] = message;
+            }
           } else {
             context.messages.splice(partialIndex, 1);
             context.messages.push(message);
@@ -368,6 +389,7 @@ export async function streamAgentResponse(
             message,
             ...(responseContinues ? { responseContinues } : {}),
           });
+          return message;
         };
 
         function projectEvent(
@@ -584,7 +606,8 @@ export async function streamAgentResponse(
             const original = finalMessage;
             enqueueTools(original, async (hasDenial) => {
               if (!hasDenial || executionFailure) {
-                return commitFragment(original);
+                await commitFragment(original);
+                return;
               }
               const boundary =
                 original.content.findLastIndex((block) => block.type === "toolCall") + 1;
@@ -606,13 +629,13 @@ export async function streamAgentResponse(
             });
             await executions;
             if (finalMessage !== original && !executionFailure) {
-              await commitFragment(finalMessage);
+              finalMessage = await commitFragment(finalMessage);
             }
           } else {
             if (canFinish && committedContentCount > 0) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
             }
-            await commitFragment(finalMessage);
+            finalMessage = await commitFragment(finalMessage);
             if (executedIds.size > 0) {
               enqueueTools(finalMessage);
             }

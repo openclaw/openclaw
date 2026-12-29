@@ -769,6 +769,77 @@ describe("agent loop repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 
+  it.each(["lookup", "answer-start"])(
+    "does not publish a delayed answer when Stop interrupts %s",
+    async (when) => {
+      const executed: string[] = [];
+      const sibling = {
+        ...makeTool("lookup"),
+        execute: async () => {
+          if (when === "lookup") {
+            agent.abort();
+          }
+          return { content: [], details: {} };
+        },
+      };
+      let requests = 0;
+      const { agent, events } = captureAgent([makeTool("read", executed), sibling], {
+        streamFn: () => {
+          if (++requests === 1) {
+            return reply(
+              makeAssistantMessage(
+                Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+              ),
+            );
+          }
+          const response = makeAssistantMessage([
+            makeCall("read", "denied"),
+            makeCall("lookup", "sibling"),
+            ...answer,
+          ]);
+          return reply({
+            ...response,
+            usage: { ...response.usage, input: 100, output: 20, totalTokens: 120 },
+          });
+        },
+      });
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      agent.subscribe((event) => {
+        if (
+          when === "answer-start" &&
+          event.type === "message_start" &&
+          event.message.role === "assistant" &&
+          event.message.openclawSplitAnswer
+        ) {
+          agent.abort();
+        }
+      });
+      await agent.prompt("start");
+      expect(requests).toBe(2);
+      expect(executed).toHaveLength(19);
+      expect(agent.state.messages.filter((m) => m.role === "toolResult").slice(-2)).toMatchObject([
+        { toolCallId: "denied", isError: true },
+        { toolCallId: "sibling" },
+      ]);
+      const assistants = agent.state.messages.filter((m) => m.role === "assistant");
+      expect(assistants.some((m) => m.stopReason === "stop")).toBe(false);
+      expect(assistants.at(-1)).toMatchObject({
+        stopReason: "aborted",
+        content: [{ type: "text", text: "" }],
+        usage: { totalTokens: 120 },
+      });
+      expect(assistants.filter((m) => m.stopReason === "aborted")).toHaveLength(1);
+      expect(
+        events.some(
+          (e) =>
+            (e.type === "message_end" || e.type === "turn_end") &&
+            e.message.role === "assistant" &&
+            e.message.stopReason === "stop",
+        ),
+      ).toBe(false);
+    },
+  );
+
   it("respects Stop before another model request", async () => {
     const { agent, requests } = captureAgent([makeTool("read")], {}, [
       ...turns(20, (i) => makeCall("read", String(i))),
