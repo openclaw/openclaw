@@ -140,7 +140,7 @@ export function handleMessageEnd(
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
   const suppressVisibleAssistantOutput =
     assistantPhase === "commentary" ||
-    (evt.type === "message_end" && evt.responseContinues === true);
+    (evt.type === "message_end" && evt.holdForToolSettlement === true);
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx, assistantMessage);
   const canEmitReply = () =>

@@ -407,7 +407,10 @@ export async function streamAgentResponse(
             usage: message.usage,
           });
         };
-        const commitFragment = async (fragment: AssistantMessage, responseContinues?: true) => {
+        const commitFragment = async (
+          fragment: AssistantMessage,
+          delivery?: "prefix" | "progress",
+        ) => {
           let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
             const index = context.messages.push(message) - 1;
@@ -425,7 +428,10 @@ export async function streamAgentResponse(
           await emit({
             type: "message_end",
             message,
-            ...(responseContinues ? { responseContinues } : {}),
+            ...(delivery === "prefix" ? { responseContinues: true as const } : {}),
+            ...(delivery || (message.openclawSplitAnswer && message.endTurn === false)
+              ? { holdForToolSettlement: true as const }
+              : {}),
           });
           return message;
         };
@@ -593,7 +599,7 @@ export async function streamAgentResponse(
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
                   const progressOnly = shouldHoldForSettlement(message.content, unfinishedCalls);
-                  await commitFragment(prefix, progressOnly ? true : undefined);
+                  await commitFragment(prefix, progressOnly ? "prefix" : undefined);
                   committedContentCount = event.contentIndex + 1;
                   enqueueTools(prefix);
                 }
@@ -652,8 +658,8 @@ export async function streamAgentResponse(
             ),
           );
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
-          const canFinish =
-            shouldHoldForSettlement(result.content) && hasFinalAnswerAfterToolCalls(finalMessage);
+          const hold = shouldHoldForSettlement(result.content);
+          const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
           if (
             canFinish &&
             finalMessage.content.some(
@@ -680,7 +686,7 @@ export async function streamAgentResponse(
                   content: original.content.slice(0, boundary),
                   usage: createEmptyTransportUsage(),
                 },
-                true,
+                "prefix",
               );
               finalMessage = {
                 ...original,
@@ -698,7 +704,7 @@ export async function streamAgentResponse(
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;
             } else {
-              await commitFragment(finalMessage);
+              await commitFragment(finalMessage, hold && !canFinish ? "progress" : undefined);
               if (executedIds.size > 0) {
                 enqueueTools(finalMessage);
               }

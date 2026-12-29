@@ -10,7 +10,7 @@ import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/inter
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { buildReplyPayloads } from "../auto-reply/reply/agent-runner-payloads.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
 import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
@@ -304,6 +304,8 @@ const deliveryCases = [
   { path: "unfinished-fresh", attempts: 1, stop: false },
   { path: "narration", attempts: 1, stop: false },
   { path: "narration", attempts: 1, stop: true },
+  { path: "continuation", attempts: 1, stop: false },
+  { path: "continuation", attempts: 1, stop: true },
 ] as const;
 
 it.each(
@@ -317,7 +319,8 @@ it.each(
   async ({ blockReplyBreak, mode, asyncCall, deferred, path, attempts, stop }) => {
     const ordinary = path === "ordinary";
     const unfinished = path === "unfinished" || path === "unfinished-fresh";
-    const denied = path === "denied" || path === "unfinished" || path === "narration";
+    const continuing = path === "continuation";
+    const denied = continuing || path === "denied" || path === "unfinished" || path === "narration";
     const reads: string[] = [];
     const sent: string[] = [];
     const previews: string[] = [];
@@ -390,6 +393,9 @@ it.each(
             Array.from({ length: 19 }, (_, i) => syncLookup(i)),
           );
         }
+        if (continuing && count === 3) {
+          return responsesStream("resp_followup", answer);
+        }
         if (targetRequest === 3 && count === 2) {
           return responsesStream("resp_denied", [syncLookup(19)]);
         }
@@ -402,6 +408,12 @@ it.each(
         }
         if (path === "independent") {
           call.name = "inspect";
+        }
+        if (continuing) {
+          return responsesStream("resp_answer", {
+            items: [call, finalAnswer("msg_pending", "Not finished yet.")],
+            endTurn: false,
+          });
         }
         return responsesStream(
           "resp_answer",
@@ -448,9 +460,9 @@ it.each(
       subscription.unsubscribe();
     });
     if (denied) {
-      await withTestTimeout(
+      await awaitGateBeforeSettlement(
         Promise.all([entered.promise, textEnded.promise]),
-        3000,
+        run,
         "Missing denial or text_end",
       );
       expect(sent).toEqual([]);
@@ -459,9 +471,9 @@ it.each(
       }
       release.resolve();
     }
-    await withTestTimeout(run, 3000, "Read was not admitted");
+    await run;
     await subscription.waitForPendingEvents();
-    expect(count).toBe(targetRequest);
+    expect(count).toBe(continuing && !stop ? 3 : targetRequest);
     expect(reads).toEqual([
       ...Array<string>(ordinary ? 1 : 19).fill("counter.txt"),
       ...(targetRequest === 3 || path === "unfinished-fresh" ? ["fresh.txt"] : []),

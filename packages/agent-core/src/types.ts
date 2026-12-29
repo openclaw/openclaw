@@ -281,7 +281,12 @@ export type AgentEvent =
       assistantMessageEvent: AssistantMessageEvent;
       holdForToolSettlement?: true;
     }
-  | { type: "message_end"; message: AgentMessage; responseContinues?: true }
+  | {
+      type: "message_end";
+      message: AgentMessage;
+      responseContinues?: true;
+      holdForToolSettlement?: true;
+    }
   | {
       type: "tool_execution_start";
       toolCallId: string;
