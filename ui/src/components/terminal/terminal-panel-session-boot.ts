@@ -198,9 +198,13 @@ export async function bootTerminalPanelSession(params: {
         }
       }
     },
-    onReplay: ({ data, newlyObservedFrom, mode, signal }) => {
+    onReplay: ({ data, newlyObservedFrom, mode, signal, replacement }) => {
       if (tab.cancelled || signal.aborted) {
         return undefined;
+      }
+      if (replacement) {
+        tab.pendingInput.drain();
+        delete tab.stagedInput;
       }
       tab.defaultColorQueries.primeFromReplay(data.slice(0, newlyObservedFrom));
       tab.defaultColorQueries.observe(data.slice(newlyObservedFrom));
@@ -215,6 +219,12 @@ export async function bootTerminalPanelSession(params: {
       if (mode === "recovery") {
         return replaceTerminalController(tab, createController, data, signal).then((replaced) => {
           if (replaced && !tab.cancelled && !signal.aborted) {
+            if (replacement) {
+              tab.gatewaySessionId = replacement.sessionId;
+              tab.cwd = replacement.cwd;
+              tab.shell = replacement.shell;
+              tab.shellName = shellBasename(replacement.shell);
+            }
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);

@@ -19,6 +19,13 @@ export const TerminalOpenParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   catalog: Type.Optional(SessionCatalogLocatorSchema),
+  restart: Type.Optional(
+    closedObject({
+      previousSessionId: NonEmptyString,
+      cwd: NonEmptyString,
+      ownerSessionId: Type.Optional(NonEmptyString),
+    }),
+  ),
   cols: TerminalDimension,
   rows: TerminalDimension,
 });
@@ -118,6 +125,15 @@ export const TerminalExitEventSchema = withSince(
       ]),
     ),
     error: Type.Optional(Type.String()),
+    restart: Type.Optional(
+      closedObject({
+        agentId: NonEmptyString,
+        cwd: NonEmptyString,
+        owner: Type.Optional(
+          closedObject({ sessionKey: NonEmptyString, sessionId: NonEmptyString }),
+        ),
+      }),
+    ),
   }),
 );
 export type TerminalExitEvent = Static<typeof TerminalExitEventSchema>;

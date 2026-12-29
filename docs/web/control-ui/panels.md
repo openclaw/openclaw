@@ -154,7 +154,11 @@ A Gateway running on Bun may need Node on its `PATH` for terminals. See
 - A terminal opened from a chat's side panel belongs to that conversation. Closing
   its tab only detaches your browser. It ends when its shell exits, the agent closes
   it, the session is archived, an Incognito session is reset, or the Gateway stops.
-- A Gateway restart ends every terminal.
+- A Gateway restart ends the shell and interrupts running commands. If the open
+  tab receives the shutdown notice, it starts a new shell when you reconnect.
+  It uses the last known folder, or the starting folder if the Gateway couldn't
+  read it. It never replays commands. Catalog terminals and tabs that missed the
+  notice stay closed.
 
 ### Agent access to terminals
 

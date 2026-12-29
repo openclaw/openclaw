@@ -160,6 +160,29 @@ it("retries an unapplied resume suffix after its replay fails", async () => {
   expect(data.join("")).toBe("helloagain!");
 });
 
+it("starts a fresh stream without sending the previous command after Gateway shutdown", async () => {
+  await openSession();
+  emitData(4, "work");
+  client.emit("terminal.exit", {
+    sessionId: "s1",
+    reason: "disconnected",
+    restart: { agentId: "main", cwd: "/work/src" },
+  });
+  conn.suspend();
+  client.nextResponse = sessionResult({ sessionId: "s2", buffer: "new shell", seq: 9 });
+  expect((await conn.resume()).size).toBe(0);
+  expect(client.requests.slice(1).map(({ method }) => method)).toEqual([
+    "terminal.open",
+    "terminal.attach",
+  ]);
+  expect(client.requests[1]?.params).toMatchObject({
+    restart: { previousSessionId: "s1", cwd: "/work/src" },
+  });
+  expect(replays).toEqual(["new shell"]);
+  emitData(10, "!", "s2");
+  expect(data).toEqual(["work", "!"]);
+});
+
 it("delivers the received tail and exit when recovery loses the finished session", async () => {
   await openSession();
   const recovery = createDeferred<never>();

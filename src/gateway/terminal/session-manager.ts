@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readProcessWorkingDirectories } from "../../infra/gateway-process-argv.js";
 import {
   ensureTerminalUploadCleanup,
   stageTerminalUpload,
@@ -63,6 +64,7 @@ function gatewayLocalTerminalBlockReason(options: TerminalSessionManagerOptions)
 
 export class TerminalSessionManager {
   private readonly sessions = new Map<string, TerminalSession>();
+  private readonly restarts = new Map<string, Promise<TerminalOpenOutcome>>();
   private readonly pendingOpens = new Map<TerminalPendingOpen, TerminalOwner>();
   private readonly agentSessionDrain = new AgentTerminalSessionDrainTracker();
   private readonly sessionConnections = new TerminalConnectionIndex<string>();
@@ -97,8 +99,43 @@ export class TerminalSessionManager {
 
   async open(request: TerminalOpenRequest): Promise<TerminalOpenOutcome> {
     return this.withOpenAdmission
-      ? await this.withOpenAdmission(request, (admitted) => this.openAdmitted(admitted))
-      : await this.openAdmitted(request);
+      ? await this.withOpenAdmission(request, (admitted) => this.openOnce(admitted))
+      : await this.openOnce(request);
+  }
+
+  private async openOnce(request: TerminalOpenRequest): Promise<TerminalOpenOutcome> {
+    const previous = request.previousSessionId;
+    if (!previous) {
+      return this.openAdmitted(request);
+    }
+    const existing = this.restarts.get(previous);
+    if (existing) {
+      const result = await existing;
+      if (!result.ok) {
+        return result;
+      }
+      const session = this.sessions.get(result.sessionId);
+      if (
+        !session ||
+        session.agentId !== request.agentId ||
+        (request.owner.kind === "agent"
+          ? !agentTerminalOwnerMatches(session.owner, request.owner)
+          : session.owner?.kind === "agent")
+      ) {
+        return { ok: false, code: "closed", message: "terminal session is no longer available" };
+      }
+      return { ...result, reused: true };
+    }
+    if (this.sessions.has(previous) || this.restarts.size >= this.maxSessions) {
+      return { ok: false, code: "closed", message: "terminal session cannot be reopened" };
+    }
+    const opening = this.openAdmitted(request);
+    this.restarts.set(previous, opening);
+    const result = await opening;
+    if (!result.ok) {
+      this.restarts.delete(previous);
+    }
+    return result;
   }
 
   private async openAdmitted(request: TerminalOpenRequest): Promise<TerminalOpenOutcome> {
@@ -227,6 +264,7 @@ export class TerminalSessionManager {
       shell: request.shell,
       ...(request.title ? { title: request.title } : {}),
       backend,
+      restartable: request.restartable === true,
       stageUpload: request.stageUpload ?? stageTerminalUpload,
       closed: false,
       createdAtMs: Date.now(),
@@ -244,7 +282,11 @@ export class TerminalSessionManager {
       this.sessionConnections.add(request.viewerConnId, session.id);
     }
     if (request.owner.kind === "conn" || request.viewerConnId) {
-      session.output.push(composeTerminalIntroBanner());
+      session.output.push(
+        request.previousSessionId
+          ? "\r\nGateway restarted. Any running command was interrupted. This is a new shell.\r\n\r\n"
+          : composeTerminalIntroBanner(),
+      );
     }
 
     backend.onData((chunk) => {
@@ -562,6 +604,32 @@ export class TerminalSessionManager {
     }
   }
 
+  notifyShutdown(): void {
+    const sessions = [...this.sessions.values()].filter(
+      (session) => session.restartable && terminalSessionRecipientIds(session).length > 0,
+    );
+    const directories = readProcessWorkingDirectories(
+      sessions.flatMap(({ backend }) => backend.pid ?? []),
+    );
+    for (const session of sessions) {
+      const owner = session.owner;
+      const restart = {
+        agentId: session.agentId,
+        cwd: (session.backend.pid && directories.get(session.backend.pid)) || session.cwd,
+        ...(owner?.kind === "agent"
+          ? { owner: { sessionKey: owner.agentSessionKey, sessionId: owner.agentSessionId } }
+          : {}),
+      };
+      for (const connId of terminalSessionRecipientIds(session)) {
+        this.emit(connId, TERMINAL_EVENT_EXIT, {
+          sessionId: session.id,
+          reason: "disconnected",
+          restart,
+        });
+      }
+    }
+  }
+
   disposeAll(): void {
     for (const pending of this.pendingOpens.keys()) {
       pending.abort("gateway closed during terminal open");
@@ -683,6 +751,9 @@ export function createGatewayTerminalSessions(
     updateDetachGraceMs(graceMs: number) {
       detachGraceMs = graceMs;
       manager?.updateDetachGraceMs(graceMs);
+    },
+    notifyShutdown() {
+      manager?.notifyShutdown();
     },
     disposeAll() {
       manager?.disposeAll();

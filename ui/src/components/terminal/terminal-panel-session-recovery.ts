@@ -97,6 +97,7 @@ export class TerminalPanelSessionRecovery {
       }
     }
     if (failures.size === 0) {
+      this.persist();
       return;
     }
     const listed = await this.listSessions(operation);
@@ -144,14 +145,15 @@ export class TerminalPanelSessionRecovery {
     this.batch = restore;
     this.host.setBooting(true);
     try {
-      const listed = await this.host.connectionFor(operation).list();
+      const connection = this.host.connectionFor(operation);
+      const listed = await connection.list();
       if (!this.host.isCurrent(operation, restore)) {
         return false;
       }
       const known = new Map(listed.map((session) => [session.sessionId, session]));
       for (const sessionId of restore.pending.keys()) {
         const session = known.get(sessionId);
-        if (!session) {
+        if (!session && !connection.restartFor(sessionId)) {
           const { tab } = await this.host.boot(sessionId, restore);
           if (!this.host.isCurrent(restore.operation, restore) || tab.cancelled) {
             this.host.discard(tab);
@@ -162,7 +164,7 @@ export class TerminalPanelSessionRecovery {
           const attached = await this.host.attach(
             sessionId,
             operation,
-            session.owner?.startsWith("agent:") === true,
+            session?.owner?.startsWith("agent:") === true,
             restore,
           );
           if (!attached && restore.pending.has(sessionId)) {

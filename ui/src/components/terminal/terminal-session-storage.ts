@@ -1,9 +1,53 @@
+import type { TerminalExitEvent } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { TerminalPanelAction } from "./terminal-panel-session-types.ts";
 
 const TERMINAL_SESSIONS_KEY = "openclaw.terminal.sessions.v1";
 const TERMINAL_ACTIONS_KEY = "openclaw.terminal.actions.v1";
+const TERMINAL_RESTART_KEY = "openclaw.terminal.restart.v1:";
+
+export function persistTerminalRestart(
+  sessionId: string,
+  scope: string | undefined,
+  restart?: TerminalExitEvent["restart"],
+): void {
+  try {
+    const key = TERMINAL_RESTART_KEY + sessionId;
+    if (restart && scope) {
+      globalThis.sessionStorage?.setItem(key, JSON.stringify({ scope, ...restart }));
+    } else {
+      globalThis.sessionStorage?.removeItem(key);
+    }
+  } catch {}
+}
+
+export function loadTerminalRestart(
+  sessionId: string,
+  scope: string | undefined,
+): TerminalExitEvent["restart"] {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(TERMINAL_RESTART_KEY + sessionId);
+    const value: unknown = raw && JSON.parse(raw);
+    if (
+      !scope ||
+      !isRecord(value) ||
+      value.scope !== scope ||
+      !nonEmptyString(value.agentId) ||
+      !nonEmptyString(value.cwd)
+    ) {
+      return undefined;
+    }
+    const { agentId, cwd, owner } = value;
+    if (owner === undefined) {
+      return { agentId, cwd };
+    }
+    if (isRecord(owner) && nonEmptyString(owner.sessionKey) && nonEmptyString(owner.sessionId)) {
+      return { agentId, cwd, owner: { sessionKey: owner.sessionKey, sessionId: owner.sessionId } };
+    }
+  } catch {}
+  return undefined;
+}
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;

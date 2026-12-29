@@ -37,6 +37,7 @@ export type TerminalSession = {
   shell: string;
   title?: string;
   backend: TerminalBackend;
+  restartable: boolean;
   stageUpload: (file: TerminalUploadFile) => Promise<TerminalUploadResult>;
   closed: boolean;
   createdAtMs: number;
@@ -75,12 +76,14 @@ export type TerminalOpenRequest = {
   env: Record<string, string>;
   signal?: AbortSignal;
   executionHost?: "gateway" | "node";
+  restartable?: boolean;
+  previousSessionId?: string;
   createBackend?: () => Promise<TerminalBackend>;
   stageUpload?: (file: TerminalUploadFile) => Promise<TerminalUploadResult>;
 };
 
 export type TerminalOpenOutcome =
-  | ({ ok: true } & Omit<TerminalOpenResult, "confined" | "title">)
+  | ({ ok: true; reused?: boolean } & Omit<TerminalOpenResult, "confined" | "title">)
   | { ok: false; code: "limit" | "spawn_failed" | "closed" | "disabled"; message: string };
 
 export type TerminalAgentActionOutcome =

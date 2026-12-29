@@ -422,6 +422,7 @@ export async function prepareGatewayLifecycle(params: {
     talkClose.beginClose();
     void runtimeState.maintenance?.stopPeriodicTasks();
     healthWork.beginClose();
+    terminalSessions.notifyShutdown();
     broadcast("shutdown", notice);
     connectionDependentSidecarStopOwner.beginClose();
     void runtimeState.stopDeliveryRecovery();

@@ -7,6 +7,7 @@ import {
 import {
   ErrorCodes,
   errorShape,
+  type TerminalOpenParams,
   type TerminalUploadResult,
   validateTerminalAttachParams,
   validateTerminalCloseParams,
@@ -137,6 +138,7 @@ type TerminalSessionOpenRequest = {
   cols: number;
   rows: number;
   requiredCwd?: string;
+  restart?: TerminalOpenParams["restart"];
   requireCliAgents?: boolean;
   catalogNodeId?: string;
   resolveCatalogPlan?: (agentId: string) => Promise<SessionCatalogTerminalPlan>;
@@ -431,7 +433,20 @@ async function openTerminalSessionWithSource(
         params: relay.params,
       });
   }
-  const spawnPlan = resolveTerminalOpenSpawnPlan(refreshedLaunch.plan, catalogPlan);
+  if (
+    request.restart &&
+    (request.restart.ownerSessionId !== agentOwner?.agentSessionId ||
+      request.agentId !== refreshedLaunch.plan.agentId)
+  ) {
+    invalidPlan("terminal owner changed; open a new terminal");
+    return;
+  }
+  const spawnPlan = resolveTerminalOpenSpawnPlan(
+    request.restart
+      ? { ...refreshedLaunch.plan, cwdOverride: request.restart.cwd }
+      : refreshedLaunch.plan,
+    catalogPlan,
+  );
   if (request.requiredCwd !== undefined && spawnPlan.cwd !== request.requiredCwd) {
     invalidPlan("cwd is no longer available; recreate or choose the worktree and retry");
     return;
@@ -455,6 +470,8 @@ async function openTerminalSessionWithSource(
         owner: agentOwner ?? { kind: "conn", connId },
         ...(agentOwner ? { viewerConnId: connId } : {}),
         agentId: spawnPlan.agentId,
+        restartable: !catalogPlan && !request.requireCliAgents,
+        ...(request.restart ? { previousSessionId: request.restart.previousSessionId } : {}),
         cwd: spawnPlan.cwd,
         shell: spawnPlan.shell,
         ...(title ? { title } : {}),
@@ -473,7 +490,7 @@ async function openTerminalSessionWithSource(
       if (openingTerminal) {
         void openingTerminal.then(
           (lateOutcome) => {
-            if (lateOutcome.ok) {
+            if (lateOutcome.ok && !lateOutcome.reused) {
               closeOpenedSession(lateOutcome.sessionId);
             }
           },
@@ -497,11 +514,15 @@ async function openTerminalSessionWithSource(
   try {
     source?.assertCurrent();
   } catch (error) {
-    closeOpenedSession(outcome.sessionId);
+    if (!outcome.reused) {
+      closeOpenedSession(outcome.sessionId);
+    }
     throw error;
   }
   if (context.isConnectionActive?.(connId) === false) {
-    closeOpenedSession(outcome.sessionId);
+    if (!outcome.reused) {
+      closeOpenedSession(outcome.sessionId);
+    }
     unavailable("terminal connection closed");
     return;
   }
@@ -552,6 +573,10 @@ export const terminalHandlers: GatewayRequestHandlers = {
       return;
     }
     let resolveCatalogPlan: ((agentId: string) => Promise<SessionCatalogTerminalPlan>) | undefined;
+    if (params.restart && params.catalog) {
+      invalid(respond, "cannot restart a catalog terminal");
+      return;
+    }
     if (params.catalog) {
       const provider = resolveSessionCatalogProvider(params.catalog.catalogId);
       if (!provider) {
@@ -574,6 +599,7 @@ export const terminalHandlers: GatewayRequestHandlers = {
         });
     }
     await openTerminalSession(opts, {
+      ...(params.restart ? { restart: params.restart } : {}),
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
       cols: params.cols,

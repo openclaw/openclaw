@@ -5,6 +5,7 @@ export type TerminalBackendExit = {
 };
 
 export interface TerminalBackend {
+  readonly pid?: number;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   pause(): void;
