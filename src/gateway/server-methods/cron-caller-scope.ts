@@ -565,13 +565,12 @@ export function cronJobMatchesDeclarationScope(params: {
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );
     }
+    const editor = params.callerScope.personalProfileId ?? params.creatorProfileId;
     return (
       (Boolean(params.callerScope.manageAll) ||
-        (params.job.scheduledToolPolicy?.mode !== "trusted" &&
-          !isAnotherPersonsCronJob(
-            params.job,
-            params.callerScope.personalProfileId ?? params.creatorProfileId,
-          ))) &&
+        params.job.scheduledToolPolicy?.mode !== "trusted") &&
+      (!isAnotherPersonsCronJob(params.job, editor) ||
+        (Boolean(params.callerScope.manageAll) && editor === undefined)) &&
       cronJobMatchesCallerScope(params)
     );
   }

@@ -296,14 +296,18 @@ export function humanCronUpdatePatch(
   return { patch, passiveHost };
 }
 
-export function keepPromptName(job: CronStoredJob, patch: CronJobPatch): void {
+export function keepPromptName(
+  job: CronStoredJob,
+  patch: CronJobPatch,
+  restoresName = false,
+): void {
   if (!nameEntersPrompt(job) || patch.name === undefined) {
     return;
   }
   const label = patch.name.trim();
   if (patch.displayName === undefined && label !== job.name) {
     patch.displayName = label;
-  } else if (patch.displayName === undefined && job.displayName) {
+  } else if (restoresName && patch.displayName === undefined && job.displayName) {
     patch.displayName = null;
   }
   delete patch.name;

@@ -408,14 +408,25 @@ it("edits the requester’s personal automations from any conversation without b
     (await fixture.read()).find((job) => job.name === "Alice declared"),
     "Alice declared",
   );
-  await turn(bob, byAlice, async (tools) => {
-    await addJob(tools, "Bob's declaration", {
-      ...declared,
-      payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
-    });
-  });
-  expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(aliceDeclared);
   const admin = ["operator.admin", "operator.write"];
+  for (const scopes of [undefined, admin]) {
+    await turn(
+      bob,
+      byAlice,
+      async (tools) => {
+        await addJob(tools, "Bob's declaration", {
+          ...declared,
+          payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
+        });
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+    expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(
+      aliceDeclared,
+    );
+  }
   for (const job of [
     { enabled: true },
     { name: "Admin's label" },
@@ -429,6 +440,9 @@ it("edits the requester’s personal automations from any conversation without b
       source: before.operatorSource?.source,
       executionRevision: resolveCronOperatorExecutionRevision(kept),
     });
+    if ("name" in job) {
+      expect(kept.displayName).toBe(job.name === original.name ? undefined : job.name);
+    }
   }
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });

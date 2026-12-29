@@ -123,7 +123,7 @@ function changesWhatCronJobDoes(
   patch: CronJobPatch,
   options: Parameters<typeof applyJobPatch>[2],
 ): boolean {
-  if (patch.state?.triggerState !== undefined) {
+  if (patch.state?.triggerState !== undefined && job.payload.kind !== "script") {
     return true;
   }
   const next = structuredClone(job);
@@ -604,7 +604,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
         keepExecutionSource = true;
         if (patch.name !== undefined) {
-          keepPromptName(currentJob, definitionPatch);
+          keepPromptName(currentJob, definitionPatch, Boolean(callerScope));
           nextJob = await validateUpdate(currentJob);
         }
       }
