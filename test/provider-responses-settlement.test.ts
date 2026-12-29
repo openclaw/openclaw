@@ -1161,7 +1161,18 @@ async function observeInterruptedResponses() {
 
 it.each(
   ["text", "reasoning", "text part", "reasoning part"].flatMap((seed) =>
-    ["failed", "error", "eof", "return", "live", "confirmed", "sibling"].map((ending) => ({
+    [
+      "failed",
+      "error",
+      "eof",
+      "return",
+      "live",
+      "confirmed",
+      "sibling",
+      "confirmed return",
+      "tied seed first",
+      "tied live first",
+    ].map((ending) => ({
       seed,
       ending,
     })),
@@ -1170,6 +1181,8 @@ it.each(
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+  const returning = ending.endsWith("return");
+  const tied = ending.startsWith("tied");
   const reasoning = seed.startsWith("reasoning");
   const part = seed.endsWith("part");
   const item = (id: string, text: string) =>
@@ -1188,16 +1201,26 @@ it.each(
         delivered.push(event.delta);
       } else if (event.type === "thinking_end" || event.type === "text_end") {
         delivered.push(event.content);
-      } else if (
-        ending === "return" &&
-        (event.type === "text_start" || event.type === "thinking_start")
-      ) {
+      } else if (returning && (event.type === "text_start" || event.type === "thinking_start")) {
         break;
       }
     }
   };
+  function* otherLive() {
+    yield { type: "response.output_item.added", output_index: 1, item: item("other", "") };
+    yield {
+      type: reasoning ? "response.reasoning_text.delta" : "response.output_text.delta",
+      output_index: 1,
+      item_id: "other",
+      content_index: 0,
+      delta: "live",
+    };
+  }
   async function* wire() {
     clock.mockReturnValue(start + 40);
+    if (ending === "tied live first") {
+      yield* otherLive();
+    }
     yield {
       type: "response.output_item.added",
       output_index: 0,
@@ -1215,6 +1238,9 @@ it.each(
     if (ending === "return") {
       await consume();
     }
+    if (ending === "tied seed first") {
+      yield* otherLive();
+    }
     clock.mockReturnValue(start + 60);
     if (ending === "live") {
       yield {
@@ -1224,8 +1250,11 @@ it.each(
         content_index: 0,
         delta: "live",
       };
-    } else if (ending === "confirmed") {
+    } else if (ending.startsWith("confirmed") || tied) {
       yield { type: "response.output_item.done", output_index: 0, item: item("seed", "draft") };
+      if (returning) {
+        await consume();
+      }
     } else if (ending === "sibling") {
       yield { type: "response.output_item.added", output_index: 1, item: item("other", "kept") };
       clock.mockReturnValue(start + 80);
@@ -1258,7 +1287,7 @@ it.each(
     ending === "eof" ? "before a terminal response" : "interrupted",
   );
   failTransportStream({ stream: source, output: message, error: failure });
-  if (ending !== "return") {
+  if (!returning) {
     await consume();
     const result = await stream.result();
     expect(result.stopReason).toBe("error");
@@ -1269,20 +1298,108 @@ it.each(
     }
   }
   expect(delivered).toEqual(
-    ending === "live"
-      ? ["live"]
-      : ending === "confirmed"
-        ? ["draft"]
-        : ending === "sibling"
-          ? ["kept"]
-          : [],
+    tied
+      ? ["live", "draft"]
+      : ending === "live"
+        ? ["live"]
+        : ending === "confirmed"
+          ? ["draft"]
+          : ending === "sibling"
+            ? ["kept"]
+            : [],
   );
   expect(await exportedTiming()).toEqual({
-    first: ending === "live" ? 60 : undefined,
-    bound: ending === "confirmed" ? 40 : ending === "sibling" ? 60 : undefined,
+    first: ending === "live" ? 60 : ending === "tied live first" ? 40 : undefined,
+    bound:
+      ending.startsWith("confirmed") || ending === "tied seed first"
+        ? 40
+        : ending === "sibling"
+          ? 60
+          : undefined,
     generation: undefined,
   });
 });
+
+it.each(
+  [false, true].flatMap((projected) => [false, true].map((admitted) => ({ projected, admitted }))),
+)(
+  "interrupted deferred Responses tool: projected=$projected admitted=$admitted",
+  async ({ projected, admitted }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    if (!requestObservation) {
+      throw new Error("missing request observer");
+    }
+    requestObservation.allowsToolTiming = (index) => admitted && index === 2;
+    const pending = { type: "reasoning", id: "reasoning", summary: [] };
+    const tool = { type: "function_call", id: "tool", name: "read", call_id: "call", async: true };
+    async function* wire() {
+      clock.mockReturnValue(start + 40);
+      yield { type: "response.output_item.added", output_index: 0, item: pending };
+      yield {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: {
+          type: "message",
+          id: "seed",
+          role: "assistant",
+          content: [{ type: "output_text", text: "draft", annotations: [] }],
+        },
+      };
+      yield {
+        type: "response.output_item.added",
+        output_index: 2,
+        item: { ...tool, arguments: "" },
+      };
+      clock.mockReturnValue(start + 60);
+      yield {
+        type: "response.output_item.done",
+        output_index: 2,
+        item: { ...tool, status: "completed", arguments: '{"q":"read"}' },
+      };
+      clock.mockReturnValue(start + 80);
+      yield { type: "response.output_item.done", output_index: 0, item: pending };
+      clock.mockReturnValue(start + 100);
+      yield {
+        type: "response.failed",
+        response: {
+          id: "resp",
+          status: "failed",
+          error: { code: "server_error", message: "interrupted" },
+        },
+      };
+    }
+    const message = makeAssistantMessageFixture({
+      content: [],
+      stopReason: "stop",
+      errorMessage: undefined,
+    });
+    const failure = await processResponsesStream(wire(), message, source, model, {
+      requestObservation,
+      asyncToolExecution: true,
+      projectSnapshotText: projected ? (text) => text : undefined,
+    }).catch((error: unknown) => error);
+    expect(String(failure)).toContain("interrupted");
+    failTransportStream({ stream: source, output: message, error: failure });
+    const delivered = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_end") {
+        delivered.push([event.contentIndex, event.toolCall.arguments]);
+      }
+      if (event.type === "text_end" || event.type === "thinking_end") {
+        delivered.push(event.content);
+      }
+    }
+    expect(delivered).toEqual(["", [2, { q: "read" }]]);
+    expect((await stream.result()).stopReason).toBe("error");
+    expect(await exportedTiming()).toEqual({
+      bound: admitted ? 60 : undefined,
+      first: undefined,
+      generation: undefined,
+    });
+  },
+);
 
 it.each(
   [

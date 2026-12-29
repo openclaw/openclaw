@@ -254,7 +254,7 @@ function settleTextRanges(
 }
 
 export function createResponsesOutputTracker(
-  message: Pick<AssistantMessage, "content">,
+  message: Pick<AssistantMessage, "content" | "stopReason">,
   options?: Pick<
     ResponsesStreamOptions,
     | "canRetryIdentityConflict"
@@ -278,6 +278,7 @@ export function createResponsesOutputTracker(
   let observedOutput = false;
   let observedLiveOutput = false;
   let snapshot: Snapshot | undefined;
+  let deferredTool: Snapshot | undefined;
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, Snapshot[]>();
@@ -425,11 +426,29 @@ export function createResponsesOutputTracker(
         this.observeSnapshot(item, { text: value, index: 0, refusal: false });
       }
     },
-    observeSnapshot(item?: ResponsesOutputIdentityItem, part?: SnapshotPart, compactable = false) {
+    observeDeferredTool(contentIndex: number) {
+      const request = options?.requestObservation;
+      if (!request || snapshot?.confirmed) {
+        return;
+      }
+      const timestamp = Date.now();
+      const ordinal = ++snapshotCount;
+      (request.toolSnapshots ??= []).push({ contentIndex, ordinal, timestamp });
+      if (!deferredTool) {
+        deferredTool = {
+          ordinal,
+          timestamp,
+          kind: observedOutput ? "subsequent" : "initial",
+          confirmed: false,
+        };
+        (candidates ??= new Set()).add(deferredTool);
+      }
+    },
+    observeSnapshot(item: ResponsesOutputIdentityItem, part: SnapshotPart, compactable = false) {
       if (
         !options?.requestObservation ||
         snapshot?.confirmed ||
-        !sameIdentity(item?.id, part?.itemId)
+        !sameIdentity(item.id, part.itemId)
       ) {
         return;
       }
@@ -437,24 +456,17 @@ export function createResponsesOutputTracker(
         ordinal: ++snapshotCount,
         kind: observedOutput ? "subsequent" : "initial",
         timestamp: Date.now(),
-        confirmed: !item,
-        projected: item?.type === "message" && options?.projectSnapshotText ? true : undefined,
+        confirmed: false,
+        projected: item.type === "message" && options.projectSnapshotText ? true : undefined,
         part,
         compactable,
       };
-      if (item) {
-        const entries = byItem.get(item) ?? [];
-        entries.push(candidate);
-        byItem.set(item, entries);
-        if (item.type === "function_call") {
-          return;
-        }
-      }
-      if (item || candidates) {
+      const entries = byItem.get(item) ?? [];
+      entries.push(candidate);
+      byItem.set(item, entries);
+      if (item.type !== "function_call") {
         (candidates ??= new Set()).add(candidate);
-      }
-      if (!snapshot || candidate.confirmed) {
-        snapshot = candidate;
+        snapshot ??= candidate;
       }
     },
     completeSnapshot(
@@ -546,8 +558,9 @@ export function createResponsesOutputTracker(
           }
         } else {
           candidate.confirmed = true;
-          if (!snapshot?.confirmed || candidate.ordinal < snapshot.ordinal) {
+          if (!snapshot?.confirmed || candidate.ordinal <= snapshot.ordinal) {
             snapshot = candidate;
+            publishSnapshot(candidate);
           }
         }
       }
@@ -555,14 +568,14 @@ export function createResponsesOutputTracker(
       if (earliest?.confirmed) {
         candidates = undefined;
       } else if (!snapshot?.confirmed) {
-        snapshot = earliest;
+        snapshot = earliest === deferredTool ? undefined : earliest;
       }
     },
     settleSnapshots() {
-      if (!candidates && snapshot?.confirmed) {
-        publishSnapshot(snapshot);
-      }
       if (candidates) {
+        if (deferredTool && message.stopReason === "toolUse") {
+          deferredTool.confirmed = true;
+        }
         const visibility: TextVisibility = new Map();
         if (options?.projectSnapshotText) {
           for (const [key, ranges] of groups) {
