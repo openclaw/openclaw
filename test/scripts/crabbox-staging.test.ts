@@ -406,7 +406,12 @@ process.kill(process.pid,'SIGKILL');`,
     wrapper,
     recover,
     inventory,
-    initialize,
+    createRepository(name: string) {
+      const directory = join(root, name);
+      mkdirSync(directory);
+      initialize(directory);
+      return directory;
+    },
     commit,
     git: (...args: string[]) => gitAt(source, ...args),
     waitForPhase,
@@ -454,6 +459,23 @@ function seed(owner) {
   owner.staging.prepared({files:[{path:'source.txt',mode:'100644',blob}],deleted:[]});
   return source;
 }`;
+
+function preloadEnv(path: string) {
+  return {
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(path).href}`]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+function stagedSlotKey(staging: string) {
+  const mirrors = join(staging, "mirrors");
+  return readdirSync(mirrors).find((name) => existsSync(join(mirrors, name, "stage")))!;
+}
+
+function disposalPath(staging: string, { root, receipt: { id } }: Stage) {
+  return join(staging, basename(root).replace(id, "disposal-" + id));
+}
 
 function holdDatabase(path: string) {
   const database = new DatabaseSync(path);
@@ -519,11 +541,7 @@ describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownershi
         preload,
         "process.stdout.cork(); process.once('beforeExit', () => process.stdout.uncork());\n",
       );
-      const result = await f.wrapper(["inspect"], {
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-          .filter(Boolean)
-          .join(" "),
-      });
+      const result = await f.wrapper(["inspect"], preloadEnv(preload));
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({ entries: [], incomplete: false });
     }));
@@ -532,9 +550,7 @@ describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownershi
     signal,
   }) =>
     withFixture("empty", async (f) => {
-      const other = join(f.root, "other-repository");
-      mkdirSync(other);
-      f.initialize(other);
+      const other = f.createRepository("other-repository");
       const [, warm] = await idleMirrors(f, [f.source, other]);
       const unlock = holdDatabase(join(f.staging, "mirrors", ".allocation.lock"));
       const ready = join(f.root, "allocation-waiting");
@@ -632,12 +648,8 @@ DatabaseSync.prototype.exec=function(sql){
     async (mode, { signal }) =>
       withFixture("empty", async (f) => {
         const eviction = mode === "eviction";
-        const other = join(f.root, "other-repository");
-        const newcomer = join(f.root, "new-repository");
-        for (const sourceRepository of eviction ? [other, newcomer] : [other]) {
-          mkdirSync(sourceRepository);
-          f.initialize(sourceRepository);
-        }
+        const other = f.createRepository("other-repository");
+        const newcomer = eviction ? f.createRepository("new-repository") : undefined;
         const [slow, warm] = await idleMirrors(f, [f.source, other], eviction);
         const unlock = holdDatabase(join(f.root, "io-gate.sqlite"));
         try {
@@ -691,9 +703,7 @@ console.log(JSON.stringify({victimAdopted:Boolean(victim),reused:next?.reused,ro
 
   it("records interrupted eviction for recovery and rejects changed disposal metadata", async () =>
     withFixture("empty", async (f) => {
-      const newcomer = join(f.root, "new-repository");
-      mkdirSync(newcomer);
-      f.initialize(newcomer);
+      const newcomer = f.createRepository("new-repository");
       const [victim] = await idleMirrors(f, [f.source], true);
       const interrupted = await f.program(
         `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('eviction did not reach disposal');`,
@@ -733,10 +743,7 @@ fs.fsyncSync=(fd)=>{if(receiptDescriptors.has(fd))throw Object.assign(new Error(
           (name) => name !== ".allocation.lock",
         )!;
         const slot = join(f.staging, "mirrors", key);
-        const tombstone = join(
-          f.staging,
-          basename(victim!.root).replace(victim!.receipt.id, "disposal-" + victim!.receipt.id),
-        );
+        const tombstone = disposalPath(f.staging, victim!);
         const target = {
           receipt: join(victim!.root, "staging.json"),
           root: victim!.root,
@@ -820,9 +827,7 @@ fs.opendirSync=(path,...args)=>{const directory=open(path,...args);if(resolve(pa
     "recovers receipt-less disposal interrupted at %s without adopting replacements",
     async (phase, { signal }) =>
       withFixture("empty", async (f) => {
-        const newcomer = join(f.root, "new-repository");
-        mkdirSync(newcomer);
-        f.initialize(newcomer);
+        const newcomer = f.createRepository("new-repository");
         const unexpectedRoot = join(f.root, "unexpected-root");
         const unexpectedSlot = join(f.root, "unexpected-slot");
         for (const directory of [unexpectedRoot, unexpectedSlot]) {
@@ -838,14 +843,8 @@ console.log(JSON.stringify(stage));`);
         expect(discarded.status, discarded.stderr).toBe(0);
         const victim = JSON.parse(discarded.stdout) as Stage;
         expect(existsSync(victim.root)).toBe(false);
-        const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
-          existsSync(join(f.staging, "mirrors", name, "stage")),
-        )!;
-        const slot = join(f.staging, "mirrors", key);
-        const tombstone = join(
-          f.staging,
-          basename(victim.root).replace(victim.receipt.id, "disposal-" + victim.receipt.id),
-        );
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const tombstone = disposalPath(f.staging, victim);
         const target = {
           "before-stage": join(slot, "stage"),
           stage: join(slot, "stage"),
@@ -924,9 +923,7 @@ console.log(JSON.stringify(stage));`);
     "retires an old disposal when a recorded successor reuses its inode (receipt=$receipt, locked=$locked)",
     async ({ receipt, locked }) =>
       withFixture("empty", async (f) => {
-        const newcomer = join(f.root, "new-repository");
-        mkdirSync(newcomer);
-        f.initialize(newcomer);
+        const newcomer = f.createRepository("new-repository");
         const initial = await f.program(`${seedMirror}
 const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
 if(${receipt})owner.finish();
@@ -936,16 +933,10 @@ for(let i=1;i<32;i++)fs.mkdirSync(join(ctx.staging,'mirrors',String(i).padStart(
 console.log(JSON.stringify(stage));`);
         expect(initial.status, initial.stderr).toBe(0);
         const victim = JSON.parse(initial.stdout) as Stage;
-        const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
-          existsSync(join(f.staging, "mirrors", name, "stage")),
-        )!;
-        const slot = join(f.staging, "mirrors", key);
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
         const before = lstatSync(slot);
         const saved = join(f.root, "empty-original-slot");
-        const tombstone = join(
-          f.staging,
-          basename(victim.root).replace(victim.receipt.id, "disposal-" + victim.receipt.id),
-        );
+        const tombstone = disposalPath(f.staging, victim);
         const interrupted = await f.program(
           `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('disposal was not interrupted');`,
           `const remove=fs.rmdirSync;fs.rmdirSync=(path,...args)=>{if(path===${JSON.stringify(slot)}){fs.renameSync(path,${JSON.stringify(saved)});process.kill(process.pid,'SIGKILL');}return remove(path,...args);};`,
@@ -1316,10 +1307,7 @@ for(const owner of owners)owner.finish();`);
   it("does not bypass a held idle slot when admitting a 33rd key", async () =>
     withFixture("empty", async (f) => {
       const [stage] = await idleMirrors(f, [f.source], true);
-      const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
-        existsSync(join(f.staging, "mirrors", name, "stage")),
-      )!;
-      const unlock = holdDatabase(join(f.staging, "mirrors", key, "lock"));
+      const unlock = holdDatabase(join(f.staging, "mirrors", stagedSlotKey(f.staging), "lock"));
       try {
         const result = await f.program(`
 const repo=join(ctx.root,'new');fs.mkdirSync(repo);
@@ -1539,11 +1527,7 @@ cp.spawn=(binary,args,options)=>{
 syncBuiltinESMExports();
 `,
           );
-          const recovered = await f.recover(stage, [], {
-            NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-              .filter(Boolean)
-              .join(" "),
-          });
+          const recovered = await f.recover(stage, [], preloadEnv(preload));
           expect(recovered.status, recovered.stderr + recovered.stdout).toBe(0);
           expect(existsSync(marker)).toBe(true);
           expect(recovered.report).toMatchObject({ id: stage.receipt.id, recovered: true });
@@ -1601,11 +1585,7 @@ fs.openSync=(path,...args)=>{
 syncBuiltinESMExports();
 `,
         );
-        const result = await f.recover(stage, [], {
-          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-            .filter(Boolean)
-            .join(" "),
-        });
+        const result = await f.recover(stage, [], preloadEnv(preload));
         expect(existsSync(marker)).toBe(true);
         expect(result.report).toMatchObject({
           recovered: false,
@@ -1689,14 +1669,7 @@ registerHooks({ load(url, context, nextLoad) {
 } });
 `,
           );
-          const localRecoveryEnv = {
-            NODE_OPTIONS: [
-              process.env.NODE_OPTIONS,
-              `--import=${pathToFileURL(localRecoveryGuard).href}`,
-            ]
-              .filter(Boolean)
-              .join(" "),
-          };
+          const localRecoveryEnv = preloadEnv(localRecoveryGuard);
           writeFileSync(callback, "#!/bin/sh\nprintf 'fixture-token\\000'\n", { mode: 0o700 });
           let first: Stage | undefined;
           for (const [section, key] of [
@@ -1878,9 +1851,7 @@ registerHooks({ load(url, context, nextLoad) {
               `fs.mkdirSync(join(cap.directory,'.openclaw','tmp'),{recursive:true});fs.writeFileSync(join(cap.directory,${JSON.stringify(output)}),Buffer.from([0,255,128,10,65]));`,
           );
           const manifest = readFileSync(join(stage.root, "manifest.json"));
-          const witness = join(f.root, "retained-output");
-          mkdirSync(witness);
-          f.initialize(witness);
+          const witness = f.createRepository("retained-output");
           writeFileSync(join(witness, "source.txt"), "retained source\n");
           f.commit(witness);
           const selected = ["--witness-repo", witness, "--witness-ref", "refs/heads/main"];
@@ -2065,9 +2036,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
             recovered: false,
             reason: expect.stringContaining("source.txt"),
           });
-          const witness = join(f.root, "retained-source");
-          mkdirSync(witness);
-          f.initialize(witness);
+          const witness = f.createRepository("retained-source");
           writeFileSync(join(witness, "source.txt"), "unique dirty source\n");
           writeFileSync(join(witness, "exec.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
           symlinkSync("wrong-target", join(witness, "link"));
@@ -2231,11 +2200,7 @@ registerHooks({load(url,context,nextLoad){
 }});
 `,
           );
-          const recovered = await f.recover(stage, [], {
-            NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
-              .filter(Boolean)
-              .join(" "),
-          });
+          const recovered = await f.recover(stage, [], preloadEnv(preload));
           expect(existsSync(marker)).toBe(true);
           expect(recovered.report.recovered).toBe(false);
           const lock = join(stage.root, "recovery.lock", "owner.json");
