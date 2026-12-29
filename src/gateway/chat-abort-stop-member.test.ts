@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import {
@@ -352,6 +353,36 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(current).not.toHaveBeenCalled();
     expect(local).not.toHaveBeenCalled();
     expect(unknownCancel).not.toHaveBeenCalled();
+    await setImmediate();
+    expect(logGateway.warn).toHaveBeenCalledTimes(source === "known" ? 0 : 1);
+
+    const late = restored("late", {
+      v: 2,
+      clawId: "claw",
+      generation: "g1",
+      grantId: "grant",
+    });
+    const lateUnknown = createProcessSessionFixture({ id: "late-unknown", backgrounded: true });
+    Object.assign(lateUnknown, {
+      unitWithoutRequester: "late-unknown-unit",
+      durable: { cancel: unknownCancel, observe: async () => {} },
+    });
+    addSession(lateUnknown);
+    const known = source === "known" ? 0 : 1;
+    for (const _ of [1, 2]) {
+      await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+      await setImmediate();
+      expect(late).toHaveBeenCalledOnce();
+      expect(unknownCancel).not.toHaveBeenCalled();
+      expect(effects.countUnknownCommands!()).toBe(known + 1);
+      expect(logGateway.warn).toHaveBeenCalledTimes(known + 1);
+      expect(logGateway.warn).toHaveBeenLastCalledWith(
+        expect.stringContaining("late-unknown-unit"),
+      );
+    }
+    await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g3" });
+    await setImmediate();
+    expect(logGateway.warn).toHaveBeenCalledTimes(known + 2);
   },
 );
 

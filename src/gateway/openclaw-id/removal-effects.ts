@@ -120,10 +120,15 @@ export function createOpenClawIdRemovalEffects(params: {
       }
     }
   };
-  const warnAboutServicesWithoutRequester = (change: string) =>
+  const warned = new Set<string>();
+  const warnAboutServicesWithoutRequester = (change: string, generation?: string) =>
     listServicesWithoutRequester().then(
       (units) => {
-        if (units.length > 0) {
+        const unreported = units.filter((unit) => !warned.has(`${generation}/${unit}`));
+        if (unreported.length > 0) {
+          if (generation) {
+            unreported.forEach((unit) => warned.add(`${generation}/${unit}`));
+          }
           params
             .context()
             .logGateway.warn(
@@ -142,7 +147,7 @@ export function createOpenClawIdRemovalEffects(params: {
       if (!("v" in openclawIdLineage)) {
         return running;
       }
-      void warnAboutServicesWithoutRequester("remote access ended");
+      void warnAboutServicesWithoutRequester("remote access ended", openclawIdLineage.generation);
       const [result, restored] = await Promise.all([
         running,
         stopRestoredServicesOfGeneration(openclawIdLineage).then(
