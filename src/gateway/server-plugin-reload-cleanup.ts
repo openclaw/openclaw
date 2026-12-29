@@ -579,7 +579,9 @@ export function createPluginReloadCleanup({
         }
         if (
           heldInstances.has(instance) &&
-          !(caller?.canHandOver?.() && pluginHandsOverTurns(instance.owner?.record))
+          !(
+            caller?.canYieldPreparedWork?.(instance) && pluginHandsOverTurns(instance.owner?.record)
+          )
         ) {
           throw new Error(
             `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,

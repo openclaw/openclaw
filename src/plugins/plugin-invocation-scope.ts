@@ -50,7 +50,8 @@ export class PluginInvocationScope {
   private readonly bindings: Map<PluginInstanceHandle, PluginInvocationBinding>;
   private readonly consumers?: Map<PluginInstanceHandle, PluginInstanceConsumer>;
   private readonly work?: {
-    instances: ReadonlySet<PluginInstanceHandle>;
+    instances: Iterable<PluginInstanceHandle>;
+    prepared?: ReadonlySet<PluginInstanceHandle>;
     retain: (instance: PluginInstanceHandle) => void;
   };
   private readonly parent?: PluginInvocationContext;
@@ -109,6 +110,13 @@ export class PluginInvocationScope {
       throw error;
     }
   }
+
+  readonly canYieldPreparedWork = (instance: PluginInstanceHandle): boolean =>
+    !this.released &&
+    this.ownTurn?.() === true &&
+    this.work?.prepared?.has(instance) === true &&
+    !this.consumers?.has(instance) &&
+    !this.parent?.retainedInstances?.includes(instance);
 
   readonly canHandOver = (): boolean =>
     this.ownTurn

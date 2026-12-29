@@ -356,8 +356,6 @@ export class PluginInstance {
 
   waitForCurrentWork(signal: AbortSignal, { beforeReservation = false } = {}): Promise<void> {
     const pending = () => [
-      // A handover-capable lease needs the retry's reservation to yield. The
-      // reservation rechecks eligibility; actual calls and consumers still wait.
       ...[...this.retainedWork].filter(({ canHandOver }) => !beforeReservation || !canHandOver?.()),
       ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
       ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
@@ -508,7 +506,9 @@ export class PluginInstance {
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
-    pluginInvocationContext.getStore()?.retainInvocation?.(this);
+    if (!this.calls.get(token)?.cleanup) {
+      pluginInvocationContext.getStore()?.retainInvocation?.(this);
+    }
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {

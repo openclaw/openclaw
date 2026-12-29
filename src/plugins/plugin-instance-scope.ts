@@ -91,6 +91,7 @@ export type PluginInvocationBinding = {
 
 export type PluginInvocationContext = {
   readonly canHandOver?: () => boolean;
+  readonly canYieldPreparedWork?: (instance: PluginInstanceHandle) => boolean;
   readonly admitTurn?: (canHandOver: () => boolean) => (() => void) | undefined;
   readonly retainedInstances?: readonly PluginInstanceHandle[];
   readonly holdsPendingReplacement?: boolean;

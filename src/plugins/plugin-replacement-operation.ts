@@ -1,5 +1,5 @@
 import { createDeferredCore } from "../shared/deferred.js";
-import { announcePluginReplacement } from "./plugin-replacement-watchers.js";
+import { announcePluginReplacementChange } from "./plugin-replacement-watchers.js";
 
 export type PluginReplacementOutcome = Readonly<{
   kind: "applied" | "restored" | "unchanged" | "failed";
@@ -38,12 +38,15 @@ export function createPluginReplacementReservation(instance: {
       if (!alreadyPending && operation) {
         replacementOperations.set(instance, operation);
       }
-      announcePluginReplacement(instance, alreadyPending);
+      if (!alreadyPending) {
+        announcePluginReplacementChange(instance);
+      }
       return () => {
         if (settlement === settled) {
           settlement = undefined;
           replacementOperations.delete(instance);
           settled.resolve();
+          announcePluginReplacementChange(instance);
         }
       };
     },
