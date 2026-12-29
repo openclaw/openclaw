@@ -1331,7 +1331,7 @@ async function powerShellDownloadArguments(text: string) {
         line[startIndex - 1] !== "`" &&
         (open || close || role === "punctuation.terminator.statement.powershell" || value === "|")
       ) {
-        code += "\n";
+        code += "\n".padStart(value.length);
         statementStart = code.length;
       } else {
         code += mask ? mask.repeat(value.length) : value;
@@ -1340,16 +1340,17 @@ async function powerShellDownloadArguments(text: string) {
         blocks.pop();
       }
     }
+    const lineEnd = physical.slice(line.length) + (index + 1 < lines.length ? "\n" : "");
     if (continued) {
       const separator = /[^\s:]`$/u.test(line) && /^\S/u.test(lines[index + 1] ?? "") ? "~" : " ";
-      code += separator.repeat(physical.length - line.length + 2);
+      code += separator.repeat(lineEnd.length + 1);
     } else {
-      code += " ".repeat(physical.length - line.length) + "\n";
+      code += lineEnd;
       statementStart = code.length;
     }
   }
   const direct =
-    /^[ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))[-\w$:/\\.~?=%+]+)*[ \t]+$/iu;
+    /^[ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))(?:@\w+|[-\w$:/\\.~?=%+]+))*[ \t]+$/iu;
   for (const [source, executable] of [
     [code, true],
     [text, false],
