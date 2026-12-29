@@ -506,13 +506,15 @@ it.each(["docker", "podman"] as const)(
 );
 
 it.each([
-  { previous: false, cancel: false },
-  { previous: true, cancel: false },
-  { previous: false, cancel: true },
-  { previous: true, cancel: true },
+  { previous: false, failure: "engine" },
+  { previous: true, failure: "engine" },
+  { previous: false, failure: "abort" },
+  { previous: true, failure: "abort" },
+  { previous: false, failure: "guard" },
+  { previous: true, failure: "guard" },
 ])(
-  "isolates an unavailable engine with previous=$previous and first request canceled=$cancel",
-  async ({ previous, cancel }) => {
+  "isolates an unavailable engine with previous=$previous and first request failure=$failure",
+  async ({ previous, failure }) => {
     listed = false;
     if (previous) {
       await updateRegistry({
@@ -536,9 +538,15 @@ it.each([
     });
     const selected = resolveSandboxWorkspaceAdmissionConfig(config);
     const request = new AbortController();
+    const revoked = new Error("Request is no longer current");
+    let current = true;
     const first = prepareSandboxWorkspaceAdmission(
       { ...selected, engines: ["podman"] },
-      () => {},
+      () => {
+        if (!current) {
+          throw revoked;
+        }
+      },
       request.signal,
     );
     try {
@@ -548,14 +556,18 @@ it.each([
         () => {},
       );
       const outcomes = Promise.allSettled([first, healthy]);
-      if (cancel) {
+      if (failure === "abort") {
         request.abort();
+      } else if (failure === "guard") {
+        current = false;
       }
       inventory.release();
       const [podman, docker] = await outcomes;
       expect(podman.status).toBe("rejected");
-      if (cancel) {
+      if (failure === "abort") {
         expect(podman).toMatchObject({ reason: { name: "AbortError" } });
+      } else if (failure === "guard") {
+        expect(podman).toMatchObject({ reason: revoked });
       }
       if (previous) {
         expect(docker.status).toBe("rejected");

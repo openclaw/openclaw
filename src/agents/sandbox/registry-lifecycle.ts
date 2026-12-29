@@ -53,7 +53,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceCheck:
     | {
         engines: readonly EngineId[];
-        initiatorSignal?: AbortSignal;
+        callerOwned: boolean;
         privatePrune: Promise<true | { error: unknown } | undefined>;
         result: Promise<{ error: unknown } | undefined>;
         assertCurrent: () => void;
@@ -180,6 +180,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
           return true;
         }
+        const startedCheck = !workspaceCheck;
         if (!workspaceCheck) {
           const controller = workspaceController;
           const gatewayOwned = work.hasGateways;
@@ -240,7 +241,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           });
           workspaceCheck = {
             engines: [...engines],
-            initiatorSignal: gatewayOwned ? undefined : signal,
+            callerOwned: !gatewayOwned,
             privatePrune: privatePrune.promise,
             result,
             assertCurrent: assertCheckCurrent,
@@ -275,7 +276,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           const ownerRequired = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED");
           if (
             !ownerRequired &&
-            check.initiatorSignal?.aborted &&
+            !startedCheck &&
+            check.callerOwned &&
             workspaceSelection === selection
           ) {
             admission.assertCurrent();
