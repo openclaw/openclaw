@@ -16,7 +16,7 @@ type ApprovalRecord = {
 type RemoteRun = {
   profileId: string;
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
-  device?: { deviceId: string };
+  openclawIdDeviceId?: string;
 };
 const startedBy = new WeakMap<ApprovalRecord, RemoteRun>();
 
@@ -41,9 +41,9 @@ export function acceptRemoteApprovalRequester(record: ApprovalRecord): void {
   }
   const principal = run?.openclawIdPrincipal;
   if (
-    run?.device &&
+    run?.openclawIdDeviceId &&
     reviewers?.length === 1 &&
-    reviewers[0] === run.device.deviceId &&
+    reviewers[0] === run.openclawIdDeviceId &&
     principal?.authority &&
     principal.kind !== "node" &&
     "v" in principal.authority

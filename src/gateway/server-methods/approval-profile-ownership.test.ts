@@ -195,7 +195,7 @@ describe("approval profile ownership", () => {
         operatorRunAuthority: createTestOperatorAuthority({
           profileId: "person",
           scopes: ["operator.approvals"],
-          device: { deviceId: "old-laptop", key: "key" },
+          openclawIdDeviceId: "old-laptop",
           ...(authority ? { openclawIdPrincipal: principalOf(authority) } : {}),
         }),
       };
