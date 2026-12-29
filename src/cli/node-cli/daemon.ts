@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
@@ -241,7 +242,13 @@ function resolveServiceConfigPath(
   ) {
     return undefined;
   }
-  return path.resolve(managed.workingDirectory, relative);
+  let physicalWorkingDirectory: string;
+  try {
+    physicalWorkingDirectory = realpathSync(managed.workingDirectory);
+  } catch {
+    return undefined;
+  }
+  return path.resolve(physicalWorkingDirectory, relative);
 }
 
 function checkNodeServiceConfig(
