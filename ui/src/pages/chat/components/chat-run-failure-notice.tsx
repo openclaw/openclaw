@@ -1,8 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
-import { ErrorDetails } from "../../../components/config-error.tsx";
-import { LinkedText } from "../../../components/solid/linked-text.tsx";
+import { ErrorDetails, LinkedText } from "../../../components/config-error.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { usePresentedTime } from "../../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";

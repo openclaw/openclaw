@@ -19,11 +19,11 @@ import {
   isStaleChunkImportError,
   retryStaleChunkReloadWhenReachable,
 } from "../../app/stale-chunk-reload.ts";
+import { LinkedText } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { LinkedText } from "../../components/solid/linked-text.tsx";
 import "../../components/modal-dialog.tsx";
 import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
