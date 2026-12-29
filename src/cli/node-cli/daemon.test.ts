@@ -1258,12 +1258,12 @@ describe("runNodeDaemonInstall", () => {
       fallback: "0",
       expected: "1",
     },
-    {
-      name: "uses a valid system CA fallback when no choice is saved",
+    ...["0", "1"].map((fallback) => ({
+      name: `leaves dotenv-only system CA ${fallback} out of the service`,
       installed: null,
-      fallback: "1",
-      expected: "1",
-    },
+      fallback,
+      expected: undefined,
+    })),
     {
       name: "ignores a multiline system CA fallback when no choice is saved",
       installed: null,
