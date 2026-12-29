@@ -517,6 +517,28 @@ describe("runSetupWizard", () => {
     readInitialConfig,
   });
 
+  it.each([true, false])(
+    "respects the hosted desktop offer during full local setup: %s",
+    async (local) => {
+      readExistingModel();
+      const desktop = await import("./setup.desktop.js");
+      using setup = vi
+        .spyOn(desktop, "setupGatewayDesktop")
+        .mockImplementation(async ({ config }) => config);
+      await runWizard({
+        mode: "local",
+        nonInteractive: false,
+        desktopSetupScope: {
+          signal: new AbortController().signal,
+          assertCurrent: vi.fn(),
+          canOffer: () => local,
+        },
+      });
+      expect(persistedWizardConfigs().length).toBeGreaterThan(0);
+      expect(setup).toHaveBeenCalledTimes(local ? 1 : 0);
+    },
+  );
+
   it("leaves the saved configuration alone when the existing agent needs migration", async () => {
     const stateDir = await makeCaseDir("old-agent-");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);

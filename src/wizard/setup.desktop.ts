@@ -17,6 +17,7 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 const provider = "cua-computer";
 
 export type DesktopSetupScope = {
+  canOffer?: () => boolean;
   signal: AbortSignal;
   assertCurrent: () => void;
   onDesktopCommit?: (

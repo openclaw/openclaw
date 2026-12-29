@@ -9,7 +9,10 @@ import {
   validateComputerStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { computerRunOwner } from "../desktop/computer-owner.js";
-import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
+import {
+  hasCurrentPersonalGatewaySource,
+  isLocalDesktopClient,
+} from "./gateway-personal-caller.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -82,6 +85,12 @@ export const computerHandlers: GatewayRequestHandlers = {
         : { available: false, configured: false };
       caller.assertCurrent();
       const client = options.client;
+      if (result.desktop && !isLocalDesktopClient(client)) {
+        result.desktop = {
+          ...result.desktop,
+          actions: result.desktop.actions.filter((action) => action === "off"),
+        };
+      }
       const supportsSteps =
         client?.internal?.syntheticClient === true ||
         client?.connect.caps?.includes(GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS) === true;

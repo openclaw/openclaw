@@ -756,7 +756,12 @@ async function runSetupWizardOnce(
   nextConfig = committed.nextConfig;
   onboardingTarget = resolveOnboardingSetupTarget(nextConfig);
   await commitAppRecommendationResult?.();
-  if (!opts.nonInteractive && !usedImportFlow && !baseConfig.wizard?.lastRunAt) {
+  if (
+    !opts.nonInteractive &&
+    !usedImportFlow &&
+    !baseConfig.wizard?.lastRunAt &&
+    opts.desktopSetupScope?.canOffer?.() !== false
+  ) {
     const { setupGatewayDesktop } = await import("./setup.desktop.js");
     nextConfig = await setupGatewayDesktop({
       config: nextConfig,

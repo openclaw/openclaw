@@ -24,11 +24,13 @@ import {
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import {
   canAccessWizardSession,
+  hasOnlyLocalDesktopReaders,
   holdWizardTerminalResult,
   noteWizardReader,
   takeWizardTerminalResult,
 } from "../server-wizard-sessions.js";
 import { formatForLog } from "../ws-log.js";
+import { isLocalDesktopClient } from "./gateway-personal-caller.js";
 import {
   noteWizardExternalUrlHandoff,
   startGatewayWizard,
@@ -148,14 +150,8 @@ export const wizardHandlers: GatewayRequestHandlers = {
       flow === "channels" ? await resolveChannelSetupOperatorProfile(request) : undefined;
     const action = params.desktopAction;
     const service = context.gatewayComputerService;
-    if (
-      flow === "desktop" &&
-      (!service ||
-        !action ||
-        (action !== "off" &&
-          (request.client?.internal?.isLocalClient !== true ||
-            request.client.internal.remoteIngressPrincipal)))
-    ) {
+    const local = isLocalDesktopClient(request.client);
+    if (flow === "desktop" && (!service || !action || (action !== "off" && !local))) {
       respond(
         false,
         undefined,
@@ -182,12 +178,17 @@ export const wizardHandlers: GatewayRequestHandlers = {
               prompter,
             );
           }
+          const canOffer = () => local && hasOnlyLocalDesktopReaders(wizardSession);
           const desktopSetupScope: NonNullable<OnboardOptions["desktopSetupScope"]> = {
+            canOffer,
             onDesktopCommit: (result, enabled, recovery) =>
               wizardSession.trackDesktopCommit(result, enabled, recovery),
             signal: authority ? AbortSignal.any([signal, authority]) : signal,
             assertCurrent() {
               authority?.throwIfAborted();
+              if (flow === "setup" && !canOffer()) {
+                throw new Error("Continue desktop setup on the Gateway computer.");
+              }
               assertCurrent();
               wizardSession.assertPersistentEffectCurrent();
             },

@@ -15,6 +15,10 @@ export function isSyntheticGatewayCaller(client: GatewayClient | null): boolean 
   return isSyntheticGatewayConnection(client) || Boolean(getGatewayToolCallerIdentity());
 }
 
+export function isLocalDesktopClient(client: GatewayClient | null): boolean {
+  return client?.internal?.isLocalClient === true && !client.internal.remoteIngressPrincipal;
+}
+
 export function isAttendedSessionCreator(client: GatewayClient | null): boolean {
   return Boolean(
     client?.authenticatedUserProfile?.profileId &&

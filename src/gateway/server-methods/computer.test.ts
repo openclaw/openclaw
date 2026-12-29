@@ -144,6 +144,35 @@ describe("Gateway computer RPC", () => {
     );
   });
 
+  it("only offers Off remotely and preserves local desktop choices", async () => {
+    const desktop: import("../../../packages/gateway-protocol/src/schema/computer.js").GatewayDesktopStatus =
+      {
+        hostName: "Studio",
+        platform: "darwin",
+        target: "interactive",
+        selection: "on",
+        approval: "valid",
+        availability: "unknown",
+        permissions: [],
+        lastTest: null,
+        actions: ["test", "repair", "off"],
+      };
+    const service = {
+      status: async () => ({ configured: true, available: false, desktop }),
+      invoke: vi.fn(),
+    };
+    const status = async (client: GatewayClient) =>
+      (
+        await invoke("computer.status", { probe: false, includeDesktop: true }, service, { client })
+      )?.[1];
+    expect(await status(createClient())).toMatchObject({ desktop: { actions: ["off"] } });
+    expect(await status({ ...createClient(), internal: { isLocalClient: true } })).toMatchObject({
+      desktop: { actions: ["test", "repair", "off"] },
+    });
+    desktop.actions = ["setup"];
+    expect(await status(createClient())).toMatchObject({ desktop: { actions: [] } });
+  });
+
   it("keeps the status action list readable by older clients", async () => {
     const computerUse = computerCapabilities({ id: "test", label: "Desktop", generation: "test" }, [
       "type",

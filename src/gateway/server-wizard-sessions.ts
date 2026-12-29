@@ -1,5 +1,6 @@
 import type { WizardSession } from "../wizard/session.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
+import { isLocalDesktopClient } from "./server-methods/gateway-personal-caller.js";
 
 const loginOwners = new WeakMap<WizardSession, GatewayClient>();
 
@@ -21,6 +22,10 @@ export function noteWizardReader(session: WizardSession, client: GatewayClient |
   if (client) {
     readers.set(session, (readers.get(session) ?? new Set()).add(client));
   }
+}
+
+export function hasOnlyLocalDesktopReaders(session: WizardSession): boolean {
+  return [...(readers.get(session) ?? [])].every(isLocalDesktopClient);
 }
 
 export function isWizardSessionUnwatched(session: WizardSession): boolean {
