@@ -76,6 +76,7 @@ type DiscordComponentSendOpts = Omit<
 > & {
   sessionKey?: string;
   agentId?: string;
+  requiresActivityLaunch?: boolean;
 };
 
 export function registerBuiltDiscordComponentMessage(params: {
@@ -137,6 +138,11 @@ async function writeDiscordComponentMessage(
   const { channelId } = await resolveChannelId(rest, recipient, request);
   if (creating) {
     const channel = await resolveDiscordChannel(rest, channelId);
+    if (opts.requiresActivityLaunch && channel?.type === ChannelType.PublicThread) {
+      throw new Error(
+        "Discord Activities cannot launch in public threads. Ask for the widget in a regular text channel.",
+      );
+    }
     if (channel && DISCORD_FORUM_LIKE_TYPES.has(channel.type)) {
       throw new Error("Discord components are not supported in forum-style channels");
     }

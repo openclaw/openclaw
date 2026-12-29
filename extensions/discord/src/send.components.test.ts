@@ -112,6 +112,20 @@ it.each(["send", "edit"] as const)("awaits registry settlement after %s", async 
   }
 });
 
+it("still posts ordinary buttons in public threads", async () => {
+  const { rest, getMock, postMock } = makeDiscordRest();
+  getMock.mockResolvedValueOnce({ id: "789", type: ChannelType.PublicThread });
+  postMock.mockResolvedValueOnce({ id: "1002", channel_id: "789" });
+
+  await expect(
+    sendDiscordComponentMessage("channel:789", BUTTON, { ...OPTIONS, rest }),
+  ).resolves.toMatchObject({
+    channelId: "789",
+    messageId: "1002",
+  });
+  expect(postMock).toHaveBeenCalledOnce();
+});
+
 it("rechecks delivery authority before each retried component post", async () => {
   let authorityActive = true;
   const loopback = await loopbackRest({

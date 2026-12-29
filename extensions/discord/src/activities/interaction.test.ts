@@ -1,4 +1,4 @@
-import { InteractionResponseType } from "discord-api-types/v10";
+import { ChannelType, InteractionResponseType } from "discord-api-types/v10";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -13,6 +13,7 @@ import {
 } from "../internal/test-builders.test-support.js";
 import type { AgentComponentContext } from "../monitor/agent-components.types.js";
 import { createDiscordSendResult } from "../send.receipt.js";
+import { makeDiscordRest } from "../send.test-harness.js";
 import { buildDiscordPresentationComponents } from "../shared-interactive.js";
 import { createDiscordActivityButton } from "./interaction.js";
 import { setDiscordActivitiesRuntime } from "./runtime.js";
@@ -241,12 +242,23 @@ describe("Discord Activity presenter", () => {
     });
   });
 
-  it("rolls back only the undelivered widget when component delivery fails", async () => {
+  it("rejects public threads before posting and rolls back only the undelivered widget", async () => {
     const existingId = await store.createWidget(storedWidget);
     await store.markWidgetDelivered(existingId, "1000000000000000000");
-    const failure = new Error("send failed");
-    sendRuntime.send.mockRejectedValueOnce(failure);
-    await expect(present()).rejects.toBe(failure);
+    const createWidget = vi.spyOn(store, "createWidget");
+    const { rest, getMock, postMock } = makeDiscordRest();
+    getMock.mockResolvedValue({ id: context.nativeChannelId, type: ChannelType.PublicThread });
+    postMock.mockResolvedValue({ id: delivery.messageId, channel_id: context.nativeChannelId });
+    const { sendDiscordComponentMessage } =
+      await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
+    sendRuntime.send.mockImplementationOnce((to, spec, opts) =>
+      sendDiscordComponentMessage(to, spec, { ...opts, rest }),
+    );
+
+    await expect(present()).rejects.toThrow(/public thread.*regular text channel/i);
+    expect(postMock).not.toHaveBeenCalled();
+    const rejectedId = await createWidget.mock.results[0]!.value;
+    await expect(store.lookupWidget(rejectedId)).resolves.toBeUndefined();
     await expect(latestWidget()).resolves.toMatchObject({
       id: existingId,
       widget: { title: "Existing" },
