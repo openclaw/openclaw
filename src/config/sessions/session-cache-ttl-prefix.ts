@@ -1,10 +1,7 @@
 import { sql } from "kysely";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { engineUnboundedRowLimit } from "../../infra/database-engine/row-limit.js";
-import {
-  executeSqliteQueryTakeFirstSync,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
 import type {
@@ -38,8 +35,13 @@ export function readCacheTtlProjectionPrefix(
   return collectCacheTtlProjectionPrefix(
     anchor,
     (function* () {
-      const recent = Math.max(0, anchor.activePosition - RECENT_POSITIONS);
-      if (recent === 0 || !hasDenseControls(projection)) {
+      const { activeEventCount, activeMessageCount } = projection.state;
+      const recent = anchor.activePosition - RECENT_POSITIONS;
+      if (
+        recent <= 0 ||
+        projection.hasUnindexedPrefix ||
+        activeEventCount - activeMessageCount <= RECENT_POSITIONS
+      ) {
         yield* iterateControlEntries(projection, anchor);
         return;
       }
@@ -49,43 +51,26 @@ export function readCacheTtlProjectionPrefix(
   );
 }
 
-function selectControlIdentities(projection: CurrentTranscriptProjection) {
-  const indexed = getActiveTranscriptKysely(projection.database)
-    .selectFrom("transcript_event_identities")
-    .select(["session_id", "seq", "event_type"])
-    .where("session_id", "=", projection.resolved.sessionId);
-  return indexed
-    .where("event_type", "in", ["custom", "reset"])
-    .unionAll(indexed.where("event_type", "is", null));
-}
-
-function hasDenseControls(projection: CurrentTranscriptProjection): boolean {
-  return (
-    !projection.hasUnindexedPrefix &&
-    executeSqliteQueryTakeFirstSync(
-      projection.database.db,
-      selectControlIdentities(projection).limit(1).offset(RECENT_POSITIONS),
-    ) !== undefined
-  );
-}
-
 function* iterateControlEntries(
   projection: CurrentTranscriptProjection,
   before: { activePosition: number; beforeRawSeq?: number },
   fromPosition?: number,
-): Generator<unknown> {
+): Generator {
   const entryType =
     /* kysely-allow-raw: exact-row identities carry the parsed kind; legacy rows retain native navigation. */
     sql`coalesce(marker.event_type, ${transcriptPredicateSql(projection.database.db, "navigation_last_type", "event")})`;
   const db = getActiveTranscriptKysely(projection.database);
+  const indexed = db
+    .selectFrom("transcript_event_identities")
+    .select(["session_id", "seq", "event_type"])
+    .where("session_id", "=", projection.resolved.sessionId);
   const scanPositions = projection.hasUnindexedPrefix || fromPosition !== undefined;
   const candidates = scanPositions
     ? db
         .selectFrom("session_transcript_active_events as active")
         .leftJoin(
-          db
-            .selectFrom("transcript_event_identities")
-            .select(["session_id", "seq", "event_type"])
+          indexed
+            .clearWhere()
             .modifyEnd(
               engineIndexHint(
                 projection.database.db,
@@ -99,7 +84,12 @@ function* iterateControlEntries(
               .onRef("identity.seq", "=", "active.event_seq"),
         )
     : db
-        .selectFrom(selectControlIdentities(projection).as("identity"))
+        .selectFrom(
+          indexed
+            .where("event_type", "in", ["custom", "reset"])
+            .unionAll(indexed.where("event_type", "is", null))
+            .as("identity"),
+        )
         .crossJoin("session_transcript_active_events as active")
         .whereRef("identity.session_id", "=", "active.session_id")
         .whereRef("identity.seq", "=", "active.event_seq");
