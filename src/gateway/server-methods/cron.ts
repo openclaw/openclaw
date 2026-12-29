@@ -112,7 +112,7 @@ function changesWhatCronJobDoes(
   patch: CronJobPatch,
   options: Parameters<typeof applyJobPatch>[2],
 ): boolean {
-  if (patch.state?.triggerState !== undefined && job.payload.kind !== "script") {
+  if (patch.state?.triggerState !== undefined) {
     return true;
   }
   const next = structuredClone(job);
