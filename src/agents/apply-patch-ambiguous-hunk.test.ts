@@ -62,7 +62,8 @@ describe("apply_patch ambiguous hunk matching", () => {
 
   it("only suggests lines the hunk could still match", async () => {
     const source = "value = compute(a,b)\nsection B\nvalue = compute(a, b)\n";
-    const error = await applyTo(source, "@@ section B\n-value = compute(a,b)\n+value = 1").catch(
+    const error = await applyTo(source, "@@ section B\n-value = compute(a,b)\n+value = 1").then(
+      () => "applied",
       (err: unknown) => String(err),
     );
 
@@ -83,6 +84,20 @@ describe("apply_patch ambiguous hunk matching", () => {
     await expect(applyTo("unrelated\n", "@@\n-old\n-\n+")).rejects.not.toThrow(
       /may already be applied/,
     );
+  });
+
+  it("keeps the closest-line hint when a long hunk does not match", async () => {
+    const removed = Array.from({ length: 300 }, (_, index) => `-old line ${index} value`).join(
+      "\n",
+    );
+    const outcome = await applyTo("section\nold line 0 valve\n", `@@\n${removed}\n+new`).catch(
+      (err: unknown) => err,
+    );
+    const error = String(outcome);
+
+    expect(error.length).toBeLessThan(2_000);
+    expect(error).toMatch(/Failed to find expected lines in [\s\S]*\.\.\. \(truncated\)/);
+    expect(error).toContain("Closest matching lines:");
   });
 
   it("does not call a change from an earlier section of the same patch already applied", async () => {

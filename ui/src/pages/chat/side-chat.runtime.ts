@@ -27,7 +27,7 @@ import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { openPendingSplitPane, openSplitPane } from "./side-chat-split.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
-type SideChatInput = CreationComposer["inputs"][number];
+type SideChatInput = Omit<CreationComposer["inputs"][number], "id">;
 
 type SideChatTurn = {
   message: string;
@@ -268,15 +268,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
       creation,
       displayName,
       canDisplay,
-      message: buildLocalUserMessage(
-        {
-          text: input.text,
-          mentions: input.mentions,
-          attachments: input.attachments,
-          createdAt: input.createdAt,
-        },
-        "available",
-      ),
+      message: buildLocalUserMessage(input, "available"),
     });
     options.create(pending, input.text, turn);
   }
@@ -326,16 +318,14 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
 function openPending(
   host: SideChatHost,
   key: string,
-  question: string,
+  input: SideChatInput,
 ): PendingSideChat | undefined {
   const { context } = host;
   const scope = gatewayPresentationScope(context.gateway);
   const creation = { sessionKey: key, admitted: false };
   const handle = context.chatSubmissions.beginBackgroundCreate({
     creation,
-    message: question
-      ? buildLocalUserMessage({ text: question, createdAt: Date.now() }, "available")
-      : null,
+    message: input.attachments.length ? null : buildLocalUserMessage(input, "available"),
     displayName: t("chat.sidePanel.companion"),
     canDisplay: () => gatewayPresentationScope(context.gateway) === scope,
   });
@@ -399,6 +389,13 @@ async function create(
       return fail(state.sessionsError ?? t("newSession.createFailed"));
     }
     const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
+    if (
+      turn?.attachments?.length &&
+      !pendingPane?.handoff &&
+      created.initialRun.status !== "started"
+    ) {
+      return fail(rejected?.error ?? t("chat.sendErrors.sendFailed"));
+    }
     const handoff = pendingPane?.handoff?.(rejected !== undefined);
     const nextDraft = handoff?.draft ?? (rejected ? question : draft);
     let opened: boolean | void = true;
@@ -428,14 +425,18 @@ export function openSideChat(
   host: SideChatHost,
   question: string,
   draft: string,
+  images: SideChatInput["attachments"],
 ): Promise<boolean> {
   if (forking.has(host.owner)) {
+    if (images.length) {
+      showToast({ severity: "error", message: t("chat.sendErrors.newSessionLoading") });
+    }
     return Promise.resolve(false);
   }
   const key = isIncognitoSessionKey(host.parentSessionKey)
     ? undefined
     : `agent:${host.agentId}:dashboard:${generateUUID()}`;
-  if (key && !question && !draft) {
+  if (key && !question && !draft && !images.length) {
     return Promise.resolve(
       openDraft(host, {
         key,
@@ -444,6 +445,8 @@ export function openSideChat(
       }),
     );
   }
-  const pendingPane = key ? openPending(host, key, question) : undefined;
-  return create(host, key, pendingPane, question, undefined, draft);
+  const input = { text: question, attachments: images, createdAt: Date.now() };
+  const turn = images.length ? prepareTurn(host.context, input) : undefined;
+  const pendingPane = key ? openPending(host, key, input) : undefined;
+  return create(host, key, pendingPane, question, turn, draft);
 }

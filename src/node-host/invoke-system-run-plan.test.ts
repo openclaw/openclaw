@@ -703,6 +703,7 @@ describe("hardenApprovedExecutionPaths", () => {
       expect((await shellPlan("env LANG=C /bin/sh -c 'echo okay'", cwd)).ok).toBe(true);
       expect((await shellPlan("command env LANG=C echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("bash -c 'echo okay'", cwd)).ok).toBe(true);
+      expect((await shellPlan("sh -c 'printf %s '\\$", cwd)).ok).toBe(true);
     },
   );
 

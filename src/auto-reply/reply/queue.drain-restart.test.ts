@@ -17,8 +17,10 @@ import {
   stopReplyOperationForRestart,
 } from "../../sessions/session-controller.js";
 import {
+  holdSessionControllerSourceWithdrawal,
   releaseSessionControllerClaim,
   reserveSessionControllerSource,
+  trackSessionControllerSourceWork,
   tryClaimSessionControllerTask,
 } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -140,6 +142,53 @@ it.each(
     } finally {
       release.resolve();
       vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["policy", "ingress", "cleanup", "late cleanup", "overflow", "overflow cleanup"] as const)(
+  "settles a returned claim after %s",
+  async (kind) => {
+    const unavailable =
+      kind === "ingress"
+        ? new GatewayDispatchUnavailableError("chat.send", true)
+        : new GatewayOperatorAccessUnavailableError();
+    const cleanup = new Error("independent source cleanup failed");
+    const queued = createRun({ prompt: "withdraw after a transient refusal" });
+    const attempted = createDeferred();
+    const overflow = kind === "overflow" || kind === "overflow cleanup";
+    const settings = overflow ? { ...defaults, cap: 1, dropPolicy: "old" as const } : defaults;
+    enqueueFollowupRun(key, queued, settings);
+    const input = queued.controllerInput!;
+    scheduleFollowupDrain(key, async (run) => {
+      input.custody.failure = kind === "cleanup" ? cleanup : unavailable;
+      attempted.resolve();
+      rejectQueuePreparation(run, unavailable);
+    });
+    await attempted.promise;
+    await waitForRoots();
+    expect(input.putBack).toBe(true);
+    expect(input.custody.failure).toBe(kind === "cleanup" ? cleanup : unavailable);
+    if (kind === "late cleanup" || kind === "overflow cleanup") {
+      const work = createDeferred();
+      trackSessionControllerSourceWork(input, work.promise);
+      work.reject(cleanup);
+      await expect(work.promise).rejects.toBe(cleanup);
+    }
+    if (overflow) {
+      input.mailbox.stalled = false;
+      input.mailbox.dispatchEnabled = false;
+      const next = createRun({ prompt: "replacement" });
+      expect(enqueueFollowupRun(key, next, settings, "none", undefined, false)).toBe(true);
+      expect(queuedState()?.items.map((item) => item.prompt)).toEqual(["replacement"]);
+      expect(input.custody.completed).toBe(true);
+    } else {
+      expect(holdSessionControllerSourceWithdrawal(input).commit("rpc")).toBe(true);
+    }
+    if (kind === "cleanup" || kind === "late cleanup" || kind === "overflow cleanup") {
+      await expect(input.settlement.promise).rejects.toBe(cleanup);
+    } else {
+      await expect(input.settlement.promise).resolves.toBeUndefined();
     }
   },
 );
