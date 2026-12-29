@@ -313,7 +313,12 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
   const scheduled = amounts && wording.amounts && setup.mode === "ongoing";
   if ("scope" in options) {
     const which = options.scope === "all" ? "active and archived" : "active only";
-    return [`Conversations: ${which}, ${SINCE_WORDS[options.since] ?? options.since}.`];
+    return [
+      `Conversations: ${which}, ${SINCE_WORDS[options.since] ?? options.since}.`,
+      ...(scheduled && (wording === CURRENT_WORDING || (options.since === "all" && wording.batch))
+        ? [`${EACH_RUN} learn up to 8 pending conversations.`]
+        : []),
+    ];
   }
   if ("meetings" in options) {
     const since = GRANOLA_SINCE_WORDS[options.since] ?? options.since;
@@ -558,18 +563,21 @@ export function runPrompt(
   keepCaughtUp = false,
 ) {
   const scribe = scribeById(setup.scribe)!;
-  const batch =
+  const allTime =
     setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
-  const wording = version ?? (batch ? CURRENT_WORDING : EARLIER_WORDINGS.at(-1)!);
+  const wording = version ?? CURRENT_WORDING;
   const settings = workSettings(setup, wording, amounts);
-  if (batch && wording.batch) {
-    settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
-    if (keepCaughtUp && setup.mode === "ongoing" && "scope" in setup.options) {
-      settings.push(
-        KEEP_CAUGHT_UP,
-        `List this agent only with archived: ${setup.options.scope === "all" ? '"all"' : "false"}, excludeSubagents: true, limit: 200 and no other filters. Read independent chats in pairs. Publish one at a time. Finish other chats if a read fails.`,
-      );
-    }
+  if (
+    allTime &&
+    wording.batch &&
+    keepCaughtUp &&
+    setup.mode === "ongoing" &&
+    "scope" in setup.options
+  ) {
+    settings.push(
+      KEEP_CAUGHT_UP,
+      `List this agent only with archived: ${setup.options.scope === "all" ? '"all"' : "false"}, excludeSubagents: true, limit: 200 and no other filters. Read independent chats in pairs. Publish one at a time. Finish other chats if a read fails.`,
+    );
   }
   return [
     `Scheduled run of the Knowledge scribe "${scribe.title}". ${UNATTENDED}`,
@@ -759,12 +767,7 @@ export function checkRunMessage(
     ),
   );
   const target = named ?? scheduled ?? defaultOptions(id);
-  const current = wordingParts(
-    id,
-    id === "conversations" && !("since" in target && target.since === "all")
-      ? EARLIER_WORDINGS.at(-1)!
-      : CURRENT_WORDING,
-  );
+  const current = wordingParts(id, CURRENT_WORDING);
   const replaced = EARLIER_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>

@@ -117,7 +117,7 @@ export function useQueuedCollectorFixture() {
         entries: { main: { workspace: state.workspaceDir } },
       },
     });
-    await captureRuntimeConfigAsyncReader()();
+    await captureRuntimeConfigAsyncReader({ observe: false })();
     await loadOrCreateProcessDeviceIdentityAsync();
     spawnTesting.setDepsForTest({
       hasInProcessGatewayContext: () => true,

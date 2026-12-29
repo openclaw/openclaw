@@ -159,7 +159,7 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   goalUsage?: RunEntryGoalUsage;
   resumedCollector?: Pick<SessionEntry, "swarmCollector" | "swarmOutputSchema">;
-  recoveryMemoryFlushAttempted?: boolean;
+  recoveryMemoryFlushFailed?: boolean;
   implicitChildSettlement?: "turn-end";
   completionSource?: "reply-dispatch";
   /** Continuation (karmaterminal): get-reply-run's wake marker; queued follow-ups carry none. */

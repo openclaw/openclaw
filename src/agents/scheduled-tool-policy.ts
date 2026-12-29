@@ -7,6 +7,8 @@ import {
 } from "../cron/scheduled-tool-policy.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 
+export type ScheduledOwnerSender = Readonly<{ messageProvider: string; senderId: string }>;
+
 export type ScheduledToolPolicyContext = (
   | Extract<CronScheduledToolPolicy, { mode: "trusted" }>
   | (Extract<CronScheduledToolPolicy, { mode: "account" }> & {
@@ -14,6 +16,7 @@ export type ScheduledToolPolicyContext = (
     })
 ) & {
   execTarget?: { host: "gateway"; ask?: "always" };
+  ownerSender?: ScheduledOwnerSender;
 };
 
 export function resolveScheduledToolCallerContext(params: {
@@ -43,6 +46,7 @@ export function resolveScheduledToolPolicyContext(params: {
   scheduledToolPolicy?: unknown;
   callerOrigin?: unknown;
   execTarget?: unknown;
+  ownerSender?: ScheduledOwnerSender;
 }): ScheduledToolPolicyContext | undefined {
   if (params.toolsAllow === undefined) {
     return undefined;
@@ -76,8 +80,9 @@ export function resolveScheduledToolPolicyContext(params: {
           },
         }
       : {};
+  const owner = params.ownerSender ? { ownerSender: params.ownerSender } : {};
   if (policy.mode === "trusted") {
-    return { ...policy, ...pinned };
+    return { ...policy, ...pinned, ...owner };
   }
   return {
     ...policy,
@@ -85,5 +90,6 @@ export function resolveScheduledToolPolicyContext(params: {
       params.callerOrigin ?? policyRecord?.ownerOrigin,
     ),
     ...pinned,
+    ...owner,
   };
 }

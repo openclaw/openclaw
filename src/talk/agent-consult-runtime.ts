@@ -282,6 +282,7 @@ type ConsultRealtimeVoiceAgentParams = SessionWorkTargetOptions & {
       | "agentAccountId"
       | "approvalReviewerDeviceId"
       | "clientCaps"
+      | "gatewayUiCommandTarget"
       | "execOverrides"
       | "bashElevated"
       | "currentChannelId"
