@@ -189,6 +189,7 @@ it("enables for the selected agent through the shared consent wizard", async () 
         background: true,
         signal: expect.any(AbortSignal),
         retainSentResultOnAbort: true,
+        onLateResponse: expect.any(Function),
       },
     );
     expect(enabled).toBe(false);
@@ -459,6 +460,7 @@ it("signs an app's own CLI in from its row through the setup dialog", async () =
         background: true,
         signal: expect.any(AbortSignal),
         retainSentResultOnAbort: true,
+        onLateResponse: expect.any(Function),
       },
     );
     const input = wizard(page)!.querySelector<HTMLInputElement>("input[name='wizard-text']")!;

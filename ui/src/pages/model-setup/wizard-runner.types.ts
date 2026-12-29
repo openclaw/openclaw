@@ -55,6 +55,7 @@ export type WizardSession = {
   retirementGeneration: number;
   terminalResult?: ModelSetupWizardResult;
   cancellationRequested?: boolean;
+  cancellationSettled?: boolean;
   cancellationPromise?: Promise<WizardStatusResult>;
   inputClosurePromise?: Promise<WizardStatusResult>;
   abortController: AbortController;

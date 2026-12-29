@@ -360,32 +360,36 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
         keys: OpenClawIDOwnerDeviceKeys,
-        timeout: TimeInterval = NativeTimeouts.seconds("id.ownerAdmissionWait", default: 120)) async throws
+        timeout: TimeInterval? = NativeTimeouts.overrideMilliseconds("id.ownerAdmissionWait").map { Double($0) / 1000 },
+        pollNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) async throws
         -> OpenClawIDOwnerEnrolled
     {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let deadline = pollNow().advanced(by: .seconds(timeout ?? 120))
+        @Sendable func checkWait() throws {
+            if timeout != nil, pollNow() >= deadline { throw OpenClawIDOwnerEnrollmentError.expired }
+            try Task.checkCancellation()
+        }
         let admission = try await AsyncTimeout.withTimeout(
-            seconds: timeout,
+            seconds: timeout ?? 0,
             onTimeout: { OpenClawIDOwnerEnrollmentError.expired },
             operation: {
-                while ContinuousClock.now < deadline {
+                while pollNow() < deadline {
                     if let admission = try await self.admitted(
                         session: session,
                         claw: claw,
                         rootFingerprint: rootFingerprint,
                         keys: keys,
-                        deadline: deadline)
+                        checkWait: checkWait)
                     {
                         return admission
                     }
-                    let remaining = ContinuousClock.now.duration(to: deadline)
-                    guard remaining > .zero else { break }
-                    try await self.sleep(UInt64(min(.seconds(3), remaining) / .nanoseconds(1)))
+                    let delay = min(.seconds(3), pollNow().duration(to: deadline))
+                    guard delay > .zero else { break }
+                    try await self.sleep(UInt64(delay / .nanoseconds(1)))
                 }
                 throw OpenClawIDOwnerEnrollmentError.expired
             })
-        guard ContinuousClock.now < deadline else { throw OpenClawIDOwnerEnrollmentError.expired }
-        try Task.checkCancellation()
+        try checkWait()
         return try await self.commit(admission)
     }
 
@@ -408,17 +412,11 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
         keys: OpenClawIDOwnerDeviceKeys,
-        deadline: ContinuousClock.Instant? = nil) async throws -> Admission?
+        checkWait: @Sendable () throws -> Void = {}) async throws -> Admission?
     {
-        func checkDeadline() throws {
-            guard let deadline else { return }
-            guard ContinuousClock.now < deadline else { throw OpenClawIDOwnerEnrollmentError.expired }
-            try Task.checkCancellation()
-        }
-
-        try checkDeadline()
+        try checkWait()
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
-        try checkDeadline()
+        try checkWait()
         try await self.deviceStore.prepareEnrollment(.init(
             hostname: claw.hostname,
             clawID: claw.id,
@@ -434,7 +432,7 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             listed: (keys.peer.peerKey, Self.member(claw) ? .member : .owner),
             previous: self.deviceStore.load(hostname: claw.hostname),
             now: self.now())
-        try checkDeadline()
+        try checkWait()
         if let observation = device.observation {
             try await self.deviceStore.observe(hostname: claw.hostname, state: observation)
         }

@@ -52,6 +52,7 @@ async function startAndCancelSignIn(
         background: true,
         signal: expect.any(AbortSignal),
         retainSentResultOnAbort: true,
+        onLateResponse: expect.any(Function),
       },
     ),
   );

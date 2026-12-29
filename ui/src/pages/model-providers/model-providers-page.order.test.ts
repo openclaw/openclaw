@@ -625,6 +625,7 @@ describe("Models account recovery", () => {
           background: true,
           signal: expect.any(AbortSignal),
           retainSentResultOnAbort: true,
+          onLateResponse: expect.any(Function),
         },
       );
       activation.resolve({ done: true, status: "done", modelActivation: { modelRef } });

@@ -8,7 +8,10 @@ struct QuickChatFocusedTextCollectorTests {
     func `capture reserves time to return partial text after reading the title`(seconds: Double) throws {
         let start = ContinuousClock.now
         let window = QuickChatCaptureWindow(seconds: seconds, start: start)
+        #expect(try window.messageTimeout(1, now: start) == min(1, Float(seconds)))
         let titleRead = start.advanced(by: .seconds(seconds / 8))
+        #expect(try window.messageTimeout(10, now: titleRead) == Float(seconds * 7 / 8))
+        #expect(throws: URLError.self) { try window.messageTimeout(1, now: window.outerDeadline) }
         #expect(try window.remainingSeconds(now: titleRead) == seconds * 7 / 8)
         #expect(try window.remainingSeconds(now: window.walkDeadline) == min(1, seconds / 4))
         #expect(throws: URLError.self) { try window.remainingSeconds(now: window.outerDeadline) }

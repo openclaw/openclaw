@@ -113,6 +113,7 @@ describe("ModelSetupWizardRunner", () => {
           background: true,
           signal: expect.any(AbortSignal),
           retainSentResultOnAbort: true,
+          onLateResponse: expect.any(Function),
         },
       );
       expect(getAgentId).not.toHaveBeenCalled();
@@ -169,6 +170,7 @@ describe("ModelSetupWizardRunner", () => {
           background: true,
           signal: expect.any(AbortSignal),
           retainSentResultOnAbort: true,
+          onLateResponse: expect.any(Function),
         },
       );
       expect(getAgentId).not.toHaveBeenCalled();
@@ -480,6 +482,7 @@ describe("ModelSetupWizardRunner", () => {
         background: true,
         signal: expect.any(AbortSignal),
         retainSentResultOnAbort: true,
+        onLateResponse: expect.any(Function),
       },
     );
     expect(runner.state).toMatchObject({ phase: "step" });
@@ -622,6 +625,7 @@ describe("ModelSetupWizardRunner", () => {
   );
 
   it.each([
+    [undefined, undefined, false],
     [750, 450, false],
     [45_000, 35_000, false],
     [750, 450, true],
@@ -632,7 +636,9 @@ describe("ModelSetupWizardRunner", () => {
       onTestFinished(() => {
         vi.useRealTimers();
       });
-      useWizardTimeouts(startMs, cancelMs);
+      if (startMs !== undefined && cancelMs !== undefined) {
+        useWizardTimeouts(startMs, cancelMs);
+      }
       const pending = new GatewayPendingRequests({ createRequestId: () => "wizard" });
       const send = vi.fn<(frame: string) => void>();
       let running: string | undefined;
@@ -669,7 +675,7 @@ describe("ModelSetupWizardRunner", () => {
       const client = createTestGatewayClient(request);
       const runner = createRunner({ getClient: () => client });
       const start = runner.startMcpLogin("first");
-      await vi.advanceTimersByTimeAsync(startMs + cancelMs + 1);
+      await vi.advanceTimersByTimeAsync((startMs ?? 30_000) + (cancelMs ?? 30_000) + 1);
       await start;
       expect(runner.state).toEqual({ phase: "error", message: "not responding" });
       expect(pending.hasPending).toBe(false);
@@ -679,20 +685,140 @@ describe("ModelSetupWizardRunner", () => {
             name === "wizard.cancel" && (raw as { sessionId: string }).sessionId === firstId,
         ),
       ).toBe(true);
+      const before = request.mock.calls.length;
       running = firstId;
       const { id } = JSON.parse(send.mock.calls[0]![0]);
-      pending.handleResponse({
-        type: "res",
+      const frame = {
+        type: "res" as const,
         id,
         ok: true,
         payload: { sessionId: firstId, done: false, status: "running" },
-      });
-      runner.close({ retireOwner: retire });
+      };
+      pending.handleResponse(frame);
+      pending.handleResponse(frame);
+      if (retire) {
+        runner.close({ retireOwner: true });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request.mock.calls.slice(before)).toEqual(
+        retire
+          ? []
+          : [
+              [
+                "wizard.cancel",
+                { sessionId: firstId, closeInput: true },
+                {
+                  timeoutMs: cancelMs ?? 30_000,
+                  ...(cancelMs === undefined ? { defaultTimeout: true } : {}),
+                },
+              ],
+            ],
+      );
+      expect(running).toBe(retire ? firstId : undefined);
+      runner.close();
       const replacement = await runner.startMcpLogin("replacement");
       expect(running).toBe(retire ? firstId : undefined);
       expect(replacement).toEqual(retire ? null : { startMethod: method });
       expect(request.mock.calls.filter(([name]) => name === method)).toHaveLength(2);
       expect(pending.hasPending).toBe(false);
+    },
+  );
+
+  it.each([
+    ["running", "missing"],
+    ["running", "cancelled"],
+    ["running", "scope changed"],
+    ["running", "client rebound"],
+    ["error", "missing"],
+    ["done", "missing"],
+    ["cancelled", "cancelled"],
+  ] as const)(
+    "handles retired %s admission while its cancellation is pending (%s)",
+    async (status, cancellation) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      useWizardTimeouts(750, 450);
+      const wire = new GatewayPendingRequests({
+        createRequestId: () => "wizard",
+        createRequestError: (error) => new GatewayRequestError(error),
+      });
+      const frames: { id: string; method: string; params: { sessionId: string } }[] = [];
+      const client = createTestGatewayClient((method, params, options) =>
+        wire.request({ send: (frame) => frames.push(JSON.parse(frame)) }, method, params, options),
+      );
+      let activeClient = client;
+      const replacementRequest = vi.fn();
+      const terminal = vi.fn();
+      const runner = createRunner({ getClient: () => activeClient, onStart: () => terminal });
+      const start = runner.startMcpLogin("docs");
+      const admission = frames[0]!;
+      const missing = {
+        code: "INVALID_REQUEST",
+        message: "wizard not found",
+        details: { code: "WIZARD_NOT_FOUND" },
+      };
+      await vi.advanceTimersByTimeAsync(750);
+      await expect(start).resolves.toBeNull();
+      wire.handleResponse({ type: "res", id: frames[1]!.id, ok: false, error: missing });
+      await vi.advanceTimersByTimeAsync(450);
+      expect(frames.map((f) => f.method)).toEqual([
+        "mcp.authLogin",
+        "wizard.cancel",
+        "wizard.cancel",
+      ]);
+      const activeCancel = frames[2]!;
+      const payload = { sessionId: admission.params.sessionId, done: status !== "running", status };
+      wire.handleResponse({ type: "res", id: admission.id, ok: true, payload });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(frames).toHaveLength(3);
+      if (cancellation === "scope changed") {
+        Object.defineProperty(client, "recoveryScope", { get: () => "other-scope" });
+      } else if (cancellation === "client rebound") {
+        activeClient = createTestGatewayClient(replacementRequest);
+      }
+      wire.handleResponse(
+        cancellation === "cancelled"
+          ? { type: "res", id: activeCancel.id, ok: true, payload: { status: "cancelled" } }
+          : { type: "res", id: activeCancel.id, ok: false, error: missing },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      if (
+        status === "running" &&
+        (cancellation === "missing" || cancellation === "client rebound")
+      ) {
+        expect(frames.slice(3)).toEqual([
+          {
+            type: "req",
+            method: "wizard.cancel",
+            id: expect.any(String),
+            params: { sessionId: admission.params.sessionId, closeInput: true },
+          },
+        ]);
+        wire.handleResponse({
+          type: "res",
+          id: frames[3]!.id,
+          ok: true,
+          payload: { status: "cancelled" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        expect(frames).toHaveLength(3);
+      }
+      if (cancellation === "scope changed" || status === "done") {
+        expect(terminal).not.toHaveBeenCalled();
+      } else {
+        expect(terminal).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            done: true,
+            status: status === "error" ? "error" : "cancelled",
+          }),
+        );
+      }
+      expect(runner.state).toEqual({ phase: "error", message: "not responding" });
+      expect(replacementRequest).not.toHaveBeenCalled();
+      expect(wire.hasPending).toBe(false);
     },
   );
 

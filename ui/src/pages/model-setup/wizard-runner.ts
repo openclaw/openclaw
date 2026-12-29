@@ -1,6 +1,7 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import type {
   WizardStartResult,
@@ -45,6 +46,10 @@ const expiredAdmissions = new WeakMap<
   WizardSession["client"],
   Map<WizardSession, () => Promise<boolean>>
 >();
+
+function isSettledCancellation(result: WizardStatusResult | undefined): boolean {
+  return result?.status === "cancelled" || result?.status === "done" || result?.status === "error";
+}
 
 function forgetExpiredAdmission(session: WizardSession): void {
   const pending = expiredAdmissions.get(session.client);
@@ -265,6 +270,7 @@ export class ModelSetupWizardRunner {
         "ui.model-setup.wizard-cancel",
         MODEL_SETUP_AUTH_START_TIMEOUT_MS,
       );
+      const scope = client.recoveryScope;
       const sendStart = () => {
         dispatched = true;
         session.onTerminalResult = this.options.onStart?.(
@@ -284,6 +290,7 @@ export class ModelSetupWizardRunner {
             timeoutMs: addTimerTimeoutGraceMs(startMs, cleanupMs),
             signal: session.abortController.signal,
             retainSentResultOnAbort: true,
+            onLateResponse: (payload) => void this.handleRetiredStart(session, scope, payload),
             background: true,
           },
         );
@@ -498,6 +505,7 @@ export class ModelSetupWizardRunner {
         if (
           error instanceof GatewayProtocolRequestTimeoutError &&
           error.requestSent &&
+          !session.cancellationSettled &&
           remember()
         ) {
           void this.cancelSession(session);
@@ -534,6 +542,33 @@ export class ModelSetupWizardRunner {
       }
       throw new Error(this.options.gatewayNotRespondingMessage());
     });
+  }
+
+  private async handleRetiredStart(
+    session: WizardSession,
+    scope: string,
+    payload: unknown,
+  ): Promise<void> {
+    const result = asNullableRecord(payload);
+    if (result?.sessionId !== session.sessionId || typeof result.done !== "boolean") {
+      return;
+    }
+    await (session.inputClosurePromise ?? session.cancellationPromise)?.catch(() => undefined);
+    if (
+      this.isRetired(session) ||
+      session.client.recoveryScope !== scope ||
+      session.cancellationSettled
+    ) {
+      return;
+    }
+    if (result.done) {
+      forgetExpiredAdmission(session);
+      if (result.status === "cancelled" || result.status === "error") {
+        this.reportTerminalResult(session, { ...result, done: true, status: result.status });
+      }
+    } else {
+      await this.cancelSession(session);
+    }
   }
 
   private async requestNext(
@@ -747,11 +782,7 @@ export class ModelSetupWizardRunner {
           session.startMethod === "mcp.authLogin" ||
           session.startMethod === "openclaw.setup.runtime.start",
       );
-      if (
-        result?.status !== "cancelled" &&
-        result?.status !== "done" &&
-        result?.status !== "error"
-      ) {
+      if (!isSettledCancellation(result)) {
         return false;
       }
     } catch (error) {
@@ -770,6 +801,7 @@ export class ModelSetupWizardRunner {
     }
     const promiseKey = closeInput ? "inputClosurePromise" : "cancellationPromise";
     if (!session[promiseKey]) {
+      const scope = session.client.recoveryScope;
       session[promiseKey] = session.client
         .request<WizardStatusResult>(
           "wizard.cancel",
@@ -780,7 +812,13 @@ export class ModelSetupWizardRunner {
           ),
         )
         .then((result) => {
-          if (result.status === "cancelled" || result.status === "error") {
+          if (isSettledCancellation(result)) {
+            session.cancellationSettled = true;
+          }
+          if (
+            session.client.recoveryScope === scope &&
+            (result.status === "cancelled" || result.status === "error")
+          ) {
             this.reportTerminalResult(session, { done: true, ...result });
           }
           return result;

@@ -198,13 +198,13 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
 
     public convenience init(
         databaseURL: URL,
-        busyTimeoutMilliseconds: Int32? = nil,
+        busyTimeoutMilliseconds: Int32 = 0,
         createIfMissing: Bool = true,
         readOnly: Bool = false) throws
     {
         try self.init(
             databaseURL: databaseURL,
-            busyTimeoutMilliseconds: busyTimeoutMilliseconds ?? Self.defaultBusyTimeoutMilliseconds,
+            busyTimeoutMilliseconds: busyTimeoutMilliseconds,
             createIfMissing: createIfMissing,
             readOnly: readOnly,
             nativeCredentialSource: false)

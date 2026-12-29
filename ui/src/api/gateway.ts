@@ -1108,7 +1108,7 @@ export class GatewayBrowserClient {
       } else if (discussionTitleMs !== undefined) {
         watchBudgetMs = resolveSafeTimeoutDelayMs(discussionTitleMs + 10_000);
       } else if (
-        !options?.defaultTimeout ||
+        (!options?.defaultTimeout && !longOperation) ||
         method === "sessions.messages.subscribe" ||
         method === "sessions.messages.unsubscribe"
       ) {

@@ -231,6 +231,7 @@ it.each(["needs-sign-in", "configured"] as const)("refreshes sign-in from %s", a
       background: true,
       signal: expect.any(AbortSignal),
       retainSentResultOnAbort: true,
+      onLateResponse: expect.any(Function),
     },
   );
   text(page).toContain("Finish signing in?");

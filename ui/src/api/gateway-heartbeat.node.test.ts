@@ -545,6 +545,29 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves the final login wait with a generic RPC deadline (receipts=%s)",
+    async (receipts) => {
+      onTestFinished(bindUiTimeouts((key) => (key === "ui.gateway.request" ? 30_000 : undefined)));
+      const client = createClient();
+      const ws = await connect(client, 30_000, receipts ? ["long-operation-receipts-v1"] : []);
+      const result = client
+        .request("web.login.wait", { channel: "whatsapp", timeoutMs: 180_000 })
+        .catch((error: unknown) => error);
+      const id = JSON.parse(ws.sent.at(-1)!).id;
+      if (receipts) {
+        ws.emitMessage({ type: "res", id, ok: true, payload: { status: "accepted" } });
+      }
+      for (let seq = 1; seq <= 8; seq++) {
+        await vi.advanceTimersByTimeAsync(4_000);
+        ws.emitMessage({ type: "event", event: "tick", seq });
+      }
+      ws.emitMessage({ type: "res", id, ok: true, payload: { connected: true } });
+      expect(await result).toEqual({ connected: true });
+      expect(ws.lastClose).toBeNull();
+    },
+  );
+
   it.each([
     ["ollama.pull.start", { provider: "ollama", model: "local", pullId: "op" }, null],
     ["worktrees.restore", { id: "work" }, 310_000],

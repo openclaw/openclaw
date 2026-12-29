@@ -497,7 +497,7 @@ describe("channels controller WhatsApp provider selection", () => {
     expect(request).toHaveBeenCalledWith(
       "web.login.start",
       expect.objectContaining({ channel: "whatsapp" }),
-      { signal: expect.any(AbortSignal) },
+      { signal: expect.any(AbortSignal), defaultTimeout: true },
     );
     expect(request).toHaveBeenCalledWith(
       "web.login.wait",

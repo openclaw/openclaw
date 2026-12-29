@@ -93,13 +93,14 @@ export function createWhatsAppLogin(owner: {
                 timeoutMs: timeoutMs ?? 30_000,
                 ...(accountId ? { accountId } : {}),
               },
-              {
-                signal,
-                timeoutMs:
-                  timeoutMs === undefined
-                    ? undefined
-                    : addTimerTimeoutGraceMs(Math.max(timeoutMs, WHATSAPP_QR_START_MIN_WAIT_MS)),
-              },
+              timeoutMs === undefined
+                ? { signal, defaultTimeout: true }
+                : {
+                    signal,
+                    timeoutMs: addTimerTimeoutGraceMs(
+                      Math.max(timeoutMs, WHATSAPP_QR_START_MIN_WAIT_MS),
+                    ),
+                  },
             );
           },
           {

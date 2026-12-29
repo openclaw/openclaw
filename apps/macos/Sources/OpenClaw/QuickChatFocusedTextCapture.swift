@@ -52,6 +52,10 @@ struct QuickChatCaptureWindow: Sendable {
         guard now < self.outerDeadline else { throw URLError(.timedOut) }
         return now.duration(to: self.outerDeadline) / .seconds(1)
     }
+
+    func messageTimeout(_ limit: Float, now: ContinuousClock.Instant = .now) throws -> Float {
+        try min(limit, Float(self.remainingSeconds(now: now)))
+    }
 }
 
 enum QuickChatFocusedTextCollector {
@@ -198,37 +202,38 @@ enum QuickChatFocusedTextCaptureService {
         guard !Task.isCancelled else { return .cancelled }
         let messageTimeout = Float(AppTimeouts.seconds("macos.quickChat.axMessage", default: 1))
         let appElement = AXUIElementCreateApplication(application.processIdentifier)
-        // Bound the very first read too; the focused-window copy below otherwise waits
-        // for the system default (~6s) on a hung target.
-        AXUIElementSetMessagingTimeout(appElement, messageTimeout)
-        var focusedWindowValue: CFTypeRef?
-        let focusedWindowError = AXUIElementCopyAttributeValue(
-            appElement,
-            kAXFocusedWindowAttribute as CFString,
-            &focusedWindowValue)
-        guard focusedWindowError == .success,
-              let focusedWindowValue,
-              CFGetTypeID(focusedWindowValue) == AXUIElementGetTypeID()
-        else {
-            return .failed(String(format: String(localized: "No focused window is available in %@."), appName))
+        let configuredWindow = AppTimeouts.overrideMilliseconds("macos.quickChat.capture").map {
+            QuickChatCaptureWindow(seconds: Double($0) / 1000)
         }
-        let focusedWindow = unsafeDowncast(focusedWindowValue, to: AXUIElement.self)
-        // A hung target app would otherwise block each AX message for the system default
-        // (~6s); a short per-message timeout keeps worst-case walks near the deadline.
-        let root = QuickChatAXTextTreeNode(element: focusedWindow, messageTimeout: messageTimeout)
-
-        let window = QuickChatCaptureWindow(seconds: AppTimeouts.seconds("macos.quickChat.capture", default: 4))
-        let walk = Task.detached(priority: .userInitiated) {
-            let title = root.title()?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                ?? String(localized: "Focused Window")
-            let collection = QuickChatFocusedTextCollector.collect(
-                root: root,
-                deadline: window.walkDeadline,
-                isCancelled: { Task.isCancelled })
-            return (title, collection)
-        }
-        defer { walk.cancel() }
         do {
+            let focusTimeout = try configuredWindow?.messageTimeout(messageTimeout) ?? messageTimeout
+            AXUIElementSetMessagingTimeout(appElement, focusTimeout)
+            var focusedWindowValue: CFTypeRef?
+            let focusedWindowError = AXUIElementCopyAttributeValue(
+                appElement,
+                kAXFocusedWindowAttribute as CFString,
+                &focusedWindowValue)
+            guard focusedWindowError == .success,
+                  let focusedWindowValue,
+                  CFGetTypeID(focusedWindowValue) == AXUIElementGetTypeID()
+            else {
+                return .failed(String(format: String(localized: "No focused window is available in %@."), appName))
+            }
+            let focusedWindow = unsafeDowncast(focusedWindowValue, to: AXUIElement.self)
+            let window = configuredWindow ?? QuickChatCaptureWindow(seconds: 4)
+            let root = try QuickChatAXTextTreeNode(
+                element: focusedWindow,
+                messageTimeout: window.messageTimeout(messageTimeout))
+            let walk = Task.detached(priority: .userInitiated) {
+                let title = root.title()?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? String(localized: "Focused Window")
+                let collection = QuickChatFocusedTextCollector.collect(
+                    root: root,
+                    deadline: window.walkDeadline,
+                    isCancelled: { Task.isCancelled })
+                return (title, collection)
+            }
+            defer { walk.cancel() }
             // AsyncTimeout does not join a hung AX walk. Forward its cancellation
             // to the detached worker so cooperative traversal also stops.
             let (title, collection) = try await AsyncTimeout.withTimeout(

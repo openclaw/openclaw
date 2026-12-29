@@ -265,6 +265,46 @@ struct OpenClawIDOwnerEnrollmentTests {
         #expect(await discovery.rootStatements.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func `only an explicit wait expires a listed admission already in flight`(strict: Bool) async throws {
+        let vectors = try Vectors()
+        let keys = try vectors.keys
+        let discovery = try Discovery(vectors: vectors)
+        try await discovery.publish(seq: 2, listed: true)
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        await discovery.onSnapshot { clock.withLock { $0 = start.advanced(by: .seconds(124)) } }
+        let deviceStore = TrustStore()
+        let nodeStore = TrustStore()
+        let client = try OpenClawIDOwnerEnrollmentClient(
+            discoveryOrigin: #require(URL(string: "https://discovery.example.test")),
+            deviceStore: deviceStore,
+            nodeStore: nodeStore,
+            http: discovery,
+            now: { (try? vectors.now) ?? 0 })
+        func wait() async throws -> OpenClawIDOwnerEnrolled {
+            try await client.awaitAdmission(
+                session: Self.session,
+                claw: vectors.claw,
+                rootFingerprint: vectors.text("kit", "root_fp"),
+                keys: keys,
+                timeout: strict ? 120 : nil,
+                pollNow: { clock.withLock { $0 } })
+        }
+
+        if strict {
+            await #expect(throws: OpenClawIDOwnerEnrollmentError.expired) { try await wait() }
+            #expect(await deviceStore.saved == nil)
+            #expect(await nodeStore.saved == nil)
+        } else {
+            let enrolled = try await wait()
+            #expect(try enrolled.rootFingerprint == vectors.text("kit", "root_fp"))
+            #expect(await deviceStore.saved?.peerKey == keys.peer.peerKey)
+            #expect(await nodeStore.saved?.peerKey == keys.node?.peerKey)
+        }
+        #expect(await discovery.snapshotReads == 1)
+    }
+
     @Test func `an expired admission read does not pin a listed device`() async throws {
         let vectors = try Vectors()
         let discovery = try Discovery(vectors: vectors)
