@@ -60,7 +60,7 @@ type WireItem = typeof lookupCall | typeof reasoning | ReturnType<typeof finalAn
 type Request =
   | string
   | readonly WireItem[]
-  | { readonly items: readonly WireItem[]; readonly endTurn: false };
+  | { readonly items: readonly WireItem[]; readonly endTurn?: boolean };
 function responsesStream(id: string, request: Request) {
   const items: readonly WireItem[] =
     typeof request === "string"
@@ -68,7 +68,7 @@ function responsesStream(id: string, request: Request) {
       : "items" in request
         ? request.items
         : request;
-  const endTurn = typeof request === "object" && "endTurn" in request ? request.endTurn : true;
+  const endTurn = typeof request === "object" && "items" in request ? request.endTurn : true;
   async function* wire() {
     for (const [outputIndex, item] of items.entries()) {
       yield {
@@ -91,7 +91,12 @@ function responsesStream(id: string, request: Request) {
     }
     yield {
       type: "response.completed",
-      response: { id, status: "completed", output: items, end_turn: endTurn },
+      response: {
+        id,
+        status: "completed",
+        output: items,
+        ...(endTurn === undefined ? {} : { end_turn: endTurn }),
+      },
     };
   }
   const output = createResponsesAssistantOutput(model);
@@ -148,18 +153,22 @@ const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {})
   ...overrides,
 });
 it.each([
-  ...["final_answer", null].map((phase) =>
-    scenario(
-      "a synchronous repeat block needs no extra request after an answer (phase=" +
-        (phase ?? "absent") +
-        ")",
-      {
-        repeatRecovery: true,
-        requests: [
-          Array.from({ length: 19 }, (_, i) => syncLookup(i)),
-          [syncLookup(19), finalAnswer("msg_sync", answer, phase)],
-        ],
-      },
+  ...["final_answer", null].flatMap((phase) =>
+    [true, undefined].map((endTurn) =>
+      scenario(
+        "no extra request after a synchronous repeat block and answer (phase=" +
+          (phase ?? "absent") +
+          ", endTurn=" +
+          (endTurn ?? "absent") +
+          ")",
+        {
+          repeatRecovery: true,
+          requests: [
+            Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+            { items: [syncLookup(19), finalAnswer("msg_sync", answer, phase)], endTurn },
+          ],
+        },
+      ),
     ),
   ),
   scenario("a later NO_REPLY keeps the completed answer"),
@@ -347,10 +356,12 @@ it.each([
       isError: true,
       details: { deniedReason: "tool_repeat_limit" },
     });
-    expect(messages.findLast((message) => message.role === "assistant")).toMatchObject({
-      stopReason: "toolUse",
-      endTurn: true,
-    });
+    const wire = requests.at(-1);
+    const original = messages.findLast((message) => message.role === "assistant");
+    expect(original?.stopReason).toBe("toolUse");
+    expect(original?.endTurn).toBe(
+      typeof wire === "object" && "items" in wire ? wire.endTurn : true,
+    );
   }
   const completed = subscription.getCurrentAttemptAssistant();
   if (row.repeatRecovery) {
