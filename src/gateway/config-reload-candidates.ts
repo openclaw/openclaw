@@ -125,7 +125,9 @@ export function reportConfigReloadFailure(params: {
     ...deferred.instances.map((instance) =>
       handsOver(instance)
         ? instance.waitForCurrentWork(retrySignal, {
-            beforeReservation: !(deferred instanceof PluginAdmittedWorkTimeoutError),
+            // A newer config write can supersede a timed-out retry on this same instance.
+            beforeReservation:
+              !heldRetries.has(instance) && !(deferred instanceof PluginAdmittedWorkTimeoutError),
           })
         : instance.waitForIdle(retrySignal),
     ),
