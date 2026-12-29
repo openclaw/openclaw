@@ -4,6 +4,7 @@ import { Errored, For, Loading, Show, createMemo, lazy, useContext } from "solid
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
 import { readToolApprovalReviews } from "../../../lib/chat/tool-approval-reviews.ts";
@@ -152,6 +153,16 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
     activityCards().some(
       (item) => resolveToolCardOutcome(item, props.options.runActive) === "running",
     );
+  const label = () =>
+    operationCopy.label(
+      props.card,
+      outcome(),
+      addressedSession(
+        props.card,
+        props.options.subagents?.subagentSessions,
+        props.options.subagents?.recordedStopNames,
+      ),
+    );
   return (
     <LoadingToolRow
       iconLabel={display().name}
@@ -176,21 +187,17 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
             {}
             <Loading on={props.card}>
               <Errored fallback={() => null}>
-                {operationCopy.label(
-                  props.card,
-                  outcome(),
-                  addressedSession(
-                    props.card,
-                    props.options.subagents?.subagentSessions,
-                    props.options.subagents?.recordedStopNames,
-                  ),
-                )}
+                {label()}
+                <ShimmerLight active={running()} text={label()} />
               </Errored>
             </Loading>
           </span>
         }
       >
-        <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>{verb()}</span>
+        <span class={["chat-tool-row__verb", { "text-shimmer": running() }]}>
+          {verb()}
+          <ShimmerLight active={running()} text={verb()} />
+        </span>
         <span class="chat-tool-row__target">{pathDisplayName(input().path!)}</span>
         <Show when={stat()}>{(value) => <DiffStatChips stat={value()} />}</Show>
       </Show>

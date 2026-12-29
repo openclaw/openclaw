@@ -4,6 +4,7 @@ import {
   isProviderAuthFailureReason,
   resolveProviderAuthRecovery,
 } from "../../../../src/plugins/provider-auth-failure.js";
+import { LinkedText } from "../../components/config-error.tsx";
 import {
   LazyModelSetupSignIn,
   LazyWizardProgress,
@@ -43,7 +44,8 @@ export type WizardViewProps = {
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
-  recovery?: { onRetry: () => void; onOpenSettings: () => void };
+  /** Without `onRetry`, the page no longer knows which sign-in failed, so none is offered again. */
+  recovery?: { readonly onRetry?: () => void; onOpenSettings: () => void };
 };
 
 export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
@@ -112,10 +114,17 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   const errorState = () =>
     props.state.phase === "error" || props.state.phase === "cancelled" ? props.state : undefined;
   const recovery = () => {
-    const reason = props.state.phase === "error" ? props.state.reason : undefined;
-    return props.recovery && isProviderAuthFailureReason(reason)
+    if (!props.recovery || props.state.phase !== "error") {
+      return undefined;
+    }
+    const { reason } = props.state;
+    const action = isProviderAuthFailureReason(reason)
       ? resolveProviderAuthRecovery(reason)
-      : undefined;
+      : props.mode === "auth"
+        ? "restart"
+        : undefined;
+    const retries = action === "retry" || action === "restart" || action === "fix-paste";
+    return retries && !props.recovery.onRetry ? undefined : action;
   };
   return (
     <Show when={displayPhase() !== "idle"}>
@@ -227,7 +236,9 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                       }
                     >
                       <InlineAlert tone="danger" class="model-setup-wizard__error" role="alert">
-                        <p class="model-setup-wizard__error-text">{state().message}</p>
+                        <p class="model-setup-wizard__error-text">
+                          <LinkedText text={state().message} />
+                        </p>
                         <Show when={recovery() === "wait" || recovery() === "admin"}>
                           <p class="model-setup-wizard__error-text">
                             {t(
@@ -335,7 +346,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                   onClick={() =>
                     recovery() === "open-settings"
                       ? props.recovery?.onOpenSettings()
-                      : props.recovery?.onRetry()
+                      : props.recovery?.onRetry?.()
                   }
                 >
                   {t(

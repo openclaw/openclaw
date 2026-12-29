@@ -271,7 +271,7 @@ query_repository() {
       done
       return 1 ;;
     blobless)
-      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
+      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow|diff[.]submodule)$' 2>/dev/null) || return 1
       remote_settings="
 $remote_settings
 "
@@ -426,7 +426,7 @@ EOF
         esac
         if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
           raw_url=$url
-          case $remote_settings in *"
+          case $prepared_show_fetch:$remote_settings in 1:*|*"
 remote.$remote.url "*)
             # Git uses the first URL, before any insteadOf substitution. Swap NUL
             # and LF so head selects a complete value even across embedded lines.
@@ -438,6 +438,7 @@ remote.$remote.url "*)
           esac
           "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
         fi
+        [ "$prepared_show_fetch:$remote" != 1:origin ] || continue
         for setting in promisor:true partialclonefilter:blob:none; do
           key=remote.$remote.\${setting%%:*}
           value=\${setting#*:}
@@ -1180,7 +1181,8 @@ check_shared_shallow() {
   fi
 }
 fetch_defaults() {
-  if query_repository blobless "$@" && query_repository shared "$@"; then
+  if [ "$prepared_show_fetch" = 1 ] ||
+      { query_repository blobless "$@" && query_repository shared "$@"; }; then
     if [ "$unfiltered_fetch" = 1 ]; then
       echo 'OpenClaw: unfiltered fetch would add ordinary packs to the shared partial clone; command not run. Fetch with --filter=blob:none instead.' >&2
       return 1
@@ -1242,6 +1244,13 @@ check_local_prefetch() {
 case $0 in
   */openclaw-prefetch.????????/git)
     if [ "$0" = "\${GIT_EXEC_PATH-}/git" ]; then handle_prefetch_git "$@"; fi ;;
+esac
+prepared_show_fetch=
+case \${OPENCLAW_GIT_LOG_ACTIVE-} in
+  show:*)
+    show_pid=\${OPENCLAW_GIT_LOG_ACTIVE#show:}
+    unset OPENCLAW_GIT_LOG_ACTIVE
+    if [ "$show_pid:\${4-}" = "\${PPID:-0}:origin" ] && is_lazy_blob_fetch "$@"; then prepared_show_fetch=1; fi ;;
 esac
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ] || [ "$command" = bundle ]; then
@@ -1314,6 +1323,20 @@ if ! is_probe "$@"; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi
+  fi
+  if [ "$command:$log_repository" = show:shared ] && [ -z "\${OPENCLAW_GIT_LOG_ACTIVE-}" ]; then
+    origin_promisor=\${remote_settings##*"
+remote.origin.promisor "}
+    origin_filter=\${remote_settings##*"
+remote.origin.partialclonefilter "}
+    case $origin_promisor:$origin_filter in true"
+"*:blob:none"
+"*)
+      case $remote_settings in *'
+diff.submodule '*) ;;
+        *) export OPENCLAW_GIT_LOG_ACTIVE=show:$$ ;;
+      esac ;;
+    esac
   fi
   exec "$git" "$@"
 fi
