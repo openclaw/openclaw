@@ -2273,6 +2273,76 @@ it("compares shell deadlines independently and blocks direct PowerShell download
       ["2 fixed -TimeoutSec 32", "3 fixed -TimeoutSec 34"],
     ],
     [
+      "scripts/positional-targets.ps1",
+      [
+        "Invoke-RestMethod -Uri $releaseApi -TimeoutSec 30",
+        "Invoke-WebRequest 'https://example.test/A' -OperationTimeoutSeconds 31",
+        "Invoke-RestMethod -OperationTimeoutSeconds:32 $oldApi",
+        "Invoke-WebRequest https://example.test/start -TimeoutSec 33",
+        "Invoke-WebRequest -Uri $uri -TimeoutSec 34",
+      ].join("\n"),
+      [
+        "$r = INVOKE-RESTMETHOD -ConnectionTimeoutSeconds:030 `",
+        '  "$RELEASEAPI"',
+        'Invoke-WebRequest -OperationTimeoutSeconds 31 -Uri "https://example.test/A"',
+        "Invoke-RestMethod -OperationTimeoutSeconds:032 $nextApi",
+        "Invoke-WebRequest https://example.test/next -TimeoutSec:033",
+        "Invoke-WebRequest -UseBasicParsing $URI -TimeoutSec 34",
+      ].join("\r\n"),
+      ["4 fixed -OperationTimeoutSeconds 032", "5 fixed -TimeoutSec 033"],
+    ],
+    [
+      "scripts/positional-controls.ps1",
+      [
+        "Invoke-RestMethod -Headers $first @request -TimeoutSec 35",
+        "Invoke-WebRequest @options -OperationTimeoutSeconds 36",
+        "Invoke-WebRequest -OutFile $artifact -TimeoutSec 37",
+        "Invoke-RestMethod @sources -TimeoutSec 38",
+        "Invoke-RestMethod -TimeoutSec 39",
+      ].join("\n"),
+      [
+        "Invoke-RestMethod -Headers $second @request -TimeoutSec 35",
+        "Invoke-WebRequest @other -OperationTimeoutSeconds 36",
+        "Invoke-WebRequest $artifact -TimeoutSec 37",
+        "Invoke-RestMethod $sources -TimeoutSec 38",
+        "Invoke-RestMethod -ConnectionTimeoutSeconds:039",
+        "irm $releaseApi -TimeoutSec 40; iwr $uri -OperationTimeoutSeconds 41",
+      ].join("\n"),
+      ["3 fixed -TimeoutSec 37", "4 fixed -TimeoutSec 38"],
+      ["6 fixed -TimeoutSec 40", "6 fixed -OperationTimeoutSeconds 41"],
+    ],
+    ...(["\n", "\r\n"] as const).map(
+      (eol) =>
+        [
+          `scripts/hashtable-values-${eol === "\n" ? "lf" : "crlf"}.ps1`,
+          "",
+          [
+            "$result = @{ Releases = @(Invoke-RestMethod -Uri $releaseApi -OperationTimeoutSeconds 50) }",
+            "$r = Invoke-WebRequest $uri -Headers @{",
+            "  Accept = $(Invoke-RestMethod $types -TimeoutSec:051)",
+            "  Trace = (Invoke-WebRequest $probe -TimeoutSec 52)",
+            "  Nested = @(@{ Sample = 'Invoke-RestMethod -TimeoutSec 53'; Active = $(Invoke-RestMethod $other -TimeoutSec 54) })",
+            "  Deferred = @({ Invoke-WebRequest $later -TimeoutSec 55 })",
+            '  Example = "Example: @(Invoke-WebRequest -TimeoutSec 56)"',
+            "} -ConnectionTimeoutSeconds:057",
+            "$opts = @{ OperationTimeoutSeconds = 58; Label = 'Invoke-WebRequest -TimeoutSec 59' }; Invoke-WebRequest @opts",
+          ].join(eol),
+          [
+            "1 fixed -OperationTimeoutSeconds 50",
+            "3 fixed -TimeoutSec 051",
+            "4 fixed -TimeoutSec 52",
+            "5 fixed -TimeoutSec 54",
+            "8 fixed -ConnectionTimeoutSeconds 057",
+          ],
+          [
+            "5 fixed -TimeoutSec 53",
+            "6 fixed -TimeoutSec 55",
+            "7 fixed -TimeoutSec 56",
+            "9 fixed -TimeoutSec 59",
+          ],
+        ] as const,
+    ),
+    [
       "scripts/bound-seconds.ps1",
       [
         "Invoke-RestMethod -OperationTimeoutSeconds 30 -ConnectionTimeoutSeconds 22",

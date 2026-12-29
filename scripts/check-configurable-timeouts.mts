@@ -1284,12 +1284,18 @@ const powerShellTimeoutBinding = new RegExp(
   "gimu",
 );
 
-function powerShellRequestTarget(statement: string, text: string, start: number) {
-  const uri = /[ \t]-Uri(?:[ \t]+|:[ \t]*)(\S+)/iu.exec(statement);
+const powerShellPositionalUri = new RegExp(
+  String.raw`^(?:[ \t]+(?:-UseBasicParsing|(?:${powerShellTimeoutParameter.source}|-(?:Body|Headers|Method|OutFile))(?:[ \t]+|:[ \t]*)(?![-@])\S+))*[ \t]+(?<word>[^-@#\s]\S*)`,
+  "iu",
+);
+
+function powerShellRequestTarget(args: string, text: string, start: number) {
+  const uri =
+    /[ \t]-Uri(?:[ \t]+|:[ \t]*)(?<word>\S+)/iu.exec(args) ?? powerShellPositionalUri.exec(args);
   if (!uri) {
     return undefined;
   }
-  const word = uri[1]!;
+  const word = uri.groups!.word!;
   const at = start + uri.index + uri[0].length - word.length;
   const raw = text.slice(at, at + word.length);
   const variable = /^\$(\w+)$/u.exec(raw) ?? /^"\$(\w+)"$/u.exec(raw);
@@ -1330,12 +1336,13 @@ async function powerShellDownloadArguments(text: string) {
         continue;
       }
       const end = source.indexOf("\n", binding.index);
+      const argsStart = command ? source.indexOf(command, lineStart) + command.length : lineStart;
       const target =
         command &&
         powerShellRequestTarget(
-          source.slice(lineStart, end === -1 ? undefined : end),
+          source.slice(argsStart, end === -1 ? undefined : end),
           text,
-          start + lineStart,
+          start + argsStart,
         );
       offsets.set(at, {
         line: 0,
@@ -1364,9 +1371,12 @@ async function powerShellDownloadArguments(text: string) {
     for (const { startIndex, endIndex, scopes } of tokens.tokens) {
       const value = line.slice(startIndex, endIndex);
       const role = scopes.at(-1);
-      const brace = scopes.at(-2) === "meta.scriptblock.powershell";
-      const open = brace && role === "punctuation.section.braces.begin.powershell";
-      const close = brace && role === "punctuation.section.braces.end.powershell";
+      const section = scopes.at(-2);
+      const table = section === "meta.hashtable.powershell";
+      const braceStart = role === "punctuation.section.braces.begin.powershell";
+      const braceEnd = role === "punctuation.section.braces.end.powershell";
+      const open = section === "meta.scriptblock.powershell" && braceStart;
+      const close = section === "meta.scriptblock.powershell" && braceEnd;
       if (open) {
         const statement =
           /^\s*(?:\}\s*)?(?:function\s+[\w:-]+|(?:if|elseif|while|for|foreach|switch)\s*\([^{}]*\)|else|do|try|catch|finally)\s*$/iu;
@@ -1379,14 +1389,13 @@ async function powerShellDownloadArguments(text: string) {
       const mask =
         blocks.at(-1) === false || scopes.some((scope) => scope.startsWith("comment."))
           ? "#"
-          : scopes.some(
-                (scope, i) =>
-                  scope === "meta.hashtable.powershell" ||
-                  (i > embedded && scope.startsWith("string.")),
-              )
+          : scopes.some((scope, i) => i > embedded && scope.startsWith("string."))
             ? "~"
             : undefined;
-      if (!mask && scopes.includes("punctuation.section.group.begin.powershell")) {
+      if (
+        !mask &&
+        ((table && braceStart) || scopes.includes("punctuation.section.group.begin.powershell"))
+      ) {
         groups.push({
           code,
           start,
@@ -1396,10 +1405,13 @@ async function powerShellDownloadArguments(text: string) {
         start += code.length + value.length;
         code = "";
         statementStart = 0;
-      } else if (!mask && scopes.includes("punctuation.section.group.end.powershell")) {
+      } else if (
+        !mask &&
+        ((table && braceEnd) || scopes.includes("punctuation.section.group.end.powershell"))
+      ) {
         const parent = groups.pop();
         if (parent) {
-          if (parent.executable) {
+          if (!table && parent.executable) {
             scan(code, start, true);
           }
           code = parent.code + "~".repeat(code.length + 2);
@@ -1423,6 +1435,7 @@ async function powerShellDownloadArguments(text: string) {
       } else {
         const sigil =
           role === "keyword.other.array.begin.powershell" ||
+          role === "keyword.other.hashtable.begin.powershell" ||
           role === "punctuation.definition.subexpression.powershell" ||
           role === "punctuation.section.embedded.substatement.begin.powershell";
         code += mask ? mask.repeat(value.length) : sigil ? "~" : value;
