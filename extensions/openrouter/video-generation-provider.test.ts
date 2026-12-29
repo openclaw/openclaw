@@ -309,6 +309,24 @@ describe("openrouter video generation provider", () => {
     expect(await limit(["first_frame", "last_frame"])).toBe(1);
   });
 
+  it("submits reference images without requiring frame support", async () => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([{ id: provider.defaultModel, supported_frame_images: [] }]);
+    mockDownload();
+    const inputImages = Array.from({ length: 5 }, (_, index) => ({
+      url: `https://example.test/reference-${index}.png`,
+      role: "reference_image",
+    }));
+
+    await generateWithImageRoles(provider, inputImages);
+
+    const body = requireRecord(requirePostJsonParams().body, "OpenRouter request body");
+    expect(body.input_references).toEqual(
+      inputImages.map(({ url }) => ({ type: "image_url", image_url: { url } })),
+    );
+    expect(body).not.toHaveProperty("frame_images");
+  });
+
   it.each(["unavailable", "missing model"])(
     "preserves a serialized last frame when discovery is %s",
     async (catalogState) => {
