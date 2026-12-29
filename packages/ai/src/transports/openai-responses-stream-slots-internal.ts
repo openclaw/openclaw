@@ -638,8 +638,21 @@ function alignTextSnapshots(
     terminal ??= alignTextParts(ordered, parts, unclaimedParts);
     const match = terminal(slot, fragment, at);
     if (
+      !projected &&
+      ordered.length === 1 &&
+      parts.length > 1 &&
+      origin === source &&
+      source.text === fragment &&
+      indexed &&
+      match !== undefined &&
+      match >= indexed.text.length
+    ) {
+      return undefined;
+    }
+    if (
       match === undefined &&
       retained &&
+      uniquePosition(source.text, fragment) === at &&
       unclaimedParts.has(origin.index) &&
       (!projected || (origin.revision && source === origin && source.text === fragment))
     ) {
@@ -1092,17 +1105,9 @@ export function createResponsesOutputTracker(
         offset += part.text.length;
         return start;
       });
-      const alignment =
-        current &&
-        (project ||
-          history.priorParts ||
-          current.size > 1 ||
-          entries.some(
-            ({ part, source }) =>
-              source?.next || (part && (part.index > 0 || (source && source.text !== part.text))),
-          ))
-          ? alignTextSnapshots(current, history.priorParts, parts, Boolean(project))
-          : undefined;
+      const alignment = current
+        ? alignTextSnapshots(current, history.priorParts, parts, Boolean(project))
+        : undefined;
       for (const candidate of entries) {
         const seed = candidate.part;
         if (!sameMessage || !seed || !sameIdentity(seed.itemId, completed.id)) {

@@ -1365,9 +1365,16 @@ it.each(
 });
 
 it.each(
-  ["omitted", "null", "suffix", "suffix compacted"].flatMap((mode) =>
-    [false, true].map((projected) => ({ mode, projected })),
-  ),
+  [
+    "omitted",
+    "null",
+    "suffix",
+    "suffix compacted",
+    "suffix punctuation",
+    "suffix compacted punctuation",
+    "split",
+    "split empty",
+  ].flatMap((mode) => [false, true].map((projected) => ({ mode, projected }))),
 )("Responses rendered source: $mode projected=$projected", async ({ mode, projected }) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -1376,18 +1383,29 @@ it.each(
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
   const item = { id: "msg", type: "message", role: "assistant" };
   const suffix = mode.startsWith("suffix");
-  const compacted = mode === "suffix compacted";
+  const compacted = mode.startsWith("suffix compacted");
+  const split = mode.startsWith("split");
+  const ending = mode.endsWith("punctuation") ? "." : "";
   const live = "Status: ready";
   const final = {
     ...item,
-    content: suffix ? [block(live), ...(compacted ? [block("footer")] : [])] : [block("Draft")],
+    content: split
+      ? [block("Hello "), block("world")]
+      : suffix
+        ? [block(live + ending), ...(compacted ? [block("footer")] : [])]
+        : [block("Draft")],
   };
   async function* wire() {
     clock.mockReturnValue(start + 20);
     yield {
       type: "response.output_item.added",
       output_index: 0,
-      item: { ...item, content: [block(suffix ? "ready" : "Draft")] },
+      item: {
+        ...item,
+        content: split
+          ? [block("Hello world"), ...(mode === "split empty" ? [block(""), block("")] : [])]
+          : [block(suffix ? "ready" : "Draft")],
+      },
     };
     clock.mockReturnValue(start + 40);
     if (suffix) {
@@ -1410,7 +1428,7 @@ it.each(
           };
         }
       }
-    } else {
+    } else if (!split) {
       yield {
         type: "response.output_text.done",
         output_index: 0,
@@ -1423,7 +1441,7 @@ it.each(
     yield {
       type: "response.output_item.done",
       output_index: 0,
-      item: suffix ? final : mode === "null" ? { ...item, content: null } : item,
+      item: suffix || split ? final : mode === "null" ? { ...item, content: null } : item,
     };
     yield {
       type: "response.completed",
@@ -1443,7 +1461,11 @@ it.each(
       seen.push(event.content);
     }
   }
-  const expected = suffix ? live + (compacted ? "footer" : "") : "Draft";
+  const expected = split
+    ? "Hello world"
+    : suffix
+      ? live + ending + (compacted ? "footer" : "")
+      : "Draft";
   expect(seen).toEqual([expected]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
   expect(await exportedTiming()).toEqual({
