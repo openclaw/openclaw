@@ -9321,6 +9321,157 @@ it.each(
   },
 );
 
+it.each(
+  [
+    {
+      name: "prepend copy and erase original",
+      seed: "draft",
+      delta: ":internal",
+      raw: "draft answer\ndraft:internal",
+      from: "draft:internal",
+      visible: "draft answer\n",
+      bound: undefined,
+    },
+    {
+      name: "prepend copy and keep original",
+      seed: "draft",
+      delta: ":internal",
+      raw: "draft answer\ndraft:internal",
+      from: "draft answer\n",
+      visible: "draft:internal",
+      bound: 20,
+    },
+    {
+      name: "shift accumulated part",
+      seed: "A",
+      delta: "+A",
+      raw: " A+A",
+      from: " ",
+      visible: "A+A",
+      bound: 20,
+    },
+    {
+      name: "shift and remove original",
+      seed: "A",
+      delta: "+A",
+      raw: " A+A",
+      from: " A",
+      visible: "+A",
+      bound: undefined,
+    },
+    {
+      name: "unchanged accumulation",
+      seed: "A",
+      delta: "+A",
+      raw: "A+A",
+      from: " ",
+      visible: "A+A",
+      bound: 20,
+    },
+  ].flatMap(({ name, seed, delta, raw, from, visible, bound }) =>
+    ["item", "response"].flatMap((boundary) =>
+      [false, true].map((part) => ({
+        name,
+        seed,
+        delta,
+        raw,
+        from,
+        visible,
+        bound,
+        boundary,
+        part,
+      })),
+    ),
+  ),
+)(
+  "Responses displaced original: $name / $boundary part=$part",
+  async ({ seed, delta, raw, from, visible, bound, boundary, part }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const model = makeProviderModelFixture({
+      provider: "synthetic",
+      baseUrl: "https://example.test/v1",
+      id: "test",
+      api: "openai-responses",
+    });
+    let options: Parameters<StreamFn>[2];
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: (_m, _c, opts) => {
+          options = opts;
+          return source;
+        },
+        output: [{ from, to: "" }],
+      }),
+      {
+        runId: "displaced",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "displaced",
+      },
+    )(model, { messages: [] });
+    const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+    const item = (text: string) => ({
+      id: "m",
+      type: "message",
+      role: "assistant",
+      content: text ? [block(text)] : [],
+    });
+    async function* wire() {
+      clock.mockReturnValue(start + 20);
+      yield { type: "response.output_item.added", item: item(part ? "" : seed), output_index: 0 };
+      if (part) {
+        yield {
+          type: "response.content_part.added",
+          output_index: 0,
+          item_id: "m",
+          content_index: 0,
+          part: block(seed),
+        };
+      }
+      clock.mockReturnValue(start + 60);
+      yield {
+        type: "response.output_text.delta",
+        item_id: "m",
+        content_index: 0,
+        output_index: 0,
+        delta,
+      };
+      clock.mockReturnValue(start + 100);
+      if (boundary === "item") {
+        yield { type: "response.output_item.done", output_index: 0, item: item(raw) };
+      }
+      yield {
+        type: "response.completed",
+        response: { id: "resp", status: "completed", output: [item(raw)] },
+      };
+    }
+    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+      requestObservation: providerRequestObservation.get(options),
+      projectSnapshotText: providerSnapshotText.get(options),
+    });
+    source.push({ type: "done", reason: "stop", message }, terminalAt);
+    source.end(message);
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push(event.delta);
+      }
+    }
+    expect(seen.join("")).toBe(delta);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: visible }]);
+    expect(await exportedTiming()).toEqual({
+      first: bound === undefined ? 60 : undefined,
+      generation: bound === undefined ? 40 : undefined,
+      bound,
+    });
+  },
+);
+
 const liveRewrites = [
   {
     prefix: "live stacked context",
