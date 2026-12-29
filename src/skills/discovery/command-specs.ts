@@ -38,6 +38,7 @@ import type {
   SkillSnapshot,
 } from "../types.js";
 import { resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
+import { resolveSkillCommandInvocation } from "./chat-command-invocation.js";
 import { sanitizeSkillCommandName, SKILL_COMMAND_MAX_LENGTH } from "./command-name.js";
 import { normalizeSkillFilter } from "./filter.js";
 import {
@@ -208,13 +209,15 @@ function recoverNamedCommands(
   unrestricted: SkillCommandSpec[],
   missing: ReadonlySet<string>,
 ): SkillCommandSpec[] {
-  const selectedNames = new Set(specs.flatMap(({ name, skillName }) => [name, skillName]));
   return specs.concat(
     unrestricted.filter(
       (command) =>
         isNamedBundleCommand(command) &&
         missing.has(command.skillName) &&
-        !selectedNames.has(command.name),
+        !resolveSkillCommandInvocation({
+          commandBodyNormalized: `/skill ${command.name}`,
+          skillCommands: specs,
+        }),
     ),
   );
 }
@@ -491,6 +494,16 @@ function assembleWorkspaceSkillCommandSpecs(
   for (const spec of specs) {
     missing.delete(spec.name);
     missing.delete(spec.skillName);
+  }
+  for (const name of missing) {
+    if (
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: `/skill ${name}`,
+        skillCommands: specs,
+      })
+    ) {
+      missing.delete(name);
+    }
   }
   return { specs, missingNamedCommands: missing.size > 0 ? missing : undefined };
 }
