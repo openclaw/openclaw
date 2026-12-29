@@ -502,7 +502,11 @@ it("keeps rows flipping at the edge of the sidebar watched and ages them out on 
 
   await show([a, e]);
   expectSubscription(harness, [a.key, e.key, d.key]);
+});
 
+it("keeps a returning row's badge when the watch limit drops a lingering row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
   const foregroundKeys = Array.from(
     { length: CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS - 2 },
     (_, index) => `agent:main:0-foreground-${index}`,
@@ -511,8 +515,24 @@ it("keeps rows flipping at the edge of the sidebar watched and ages them out on 
   const store = sessionPullRequestsForGateway(harness.gateway);
   store.watch(foregroundOwner, foregroundKeys, { foreground: true });
   onTestFinished(() => store.unwatch(foregroundOwner));
+  const a = sessionRow("agent:main:a", "wt-a");
+  const y = sessionRow("agent:main:y", "wt-y");
+  const z = sessionRow("agent:main:z", "wt-z");
+  let rows = [y, z];
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const show = async (next: SidebarRecentSession[]) => {
+    rows = next;
+    host.setInputs({});
+    await settle(host);
+  };
   await settle(host);
-  expectSubscription(harness, [a.key, e.key], foregroundKeys.toSorted());
+  harness.publish(z.key, { pullRequests: [{ number: 7, state: "open" }] });
+  await show([y]);
+
+  await show([z, a]);
+
+  expectSubscription(harness, [a.key, z.key], foregroundKeys.toSorted());
+  expect(host.querySelector(`[data-session-key="${z.key}"]`)?.textContent).toBe("7");
 });
 
 it("clears a rendered fallback after the visible snapshot leaves the bounded watch union", async () => {

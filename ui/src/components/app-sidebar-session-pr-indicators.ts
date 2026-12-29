@@ -77,7 +77,6 @@ export function createSessionPullRequestIndicators(options: {
     }
     const store = sessionPullRequestsForGateway(current.gateway);
     const watchOwner = {};
-    const lingerOwner = {};
     let watchedKeys = new Set<string>();
     let hiddenSinceLastChange = new Set<string>();
     const scopedKey = (key: string) =>
@@ -116,7 +115,6 @@ export function createSessionPullRequestIndicators(options: {
     onCleanup(() => {
       projection.dispose();
       store.unwatch(watchOwner);
-      store.unwatch(lingerOwner);
     });
     return {
       projection,
@@ -143,8 +141,10 @@ export function createSessionPullRequestIndicators(options: {
           watchedKeys = new Set([...visibleKeys, ...lingering]);
           hiddenSinceLastChange = new Set(lingering);
         }
-        store.watch(lingerOwner, [...watchedKeys], { lingering: true });
-        store.watch(watchOwner, [...visibleKeys], { passive: true });
+        store.watch(watchOwner, [...visibleKeys], {
+          passive: true,
+          lingeringKeys: [...watchedKeys],
+        });
         reconcileRemoved();
       },
     };

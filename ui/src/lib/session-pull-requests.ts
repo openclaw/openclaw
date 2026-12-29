@@ -56,7 +56,12 @@ export type SessionPullRequestSnapshotStore = {
   watch: (
     owner: object,
     sessionKeys: readonly string[],
-    options?: { foreground?: boolean; passive?: boolean; lingering?: boolean; automatic?: boolean },
+    options?: {
+      foreground?: boolean;
+      passive?: boolean;
+      lingeringKeys?: readonly string[];
+      automatic?: boolean;
+    },
   ) => void;
   unwatch: (owner: object) => void;
   load: (
@@ -91,9 +96,9 @@ export function sessionPullRequestsForGateway(
     object,
     {
       keys: Set<string>;
+      lingeringKeys: Set<string>;
       foreground: boolean;
       passive: boolean;
-      lingering: boolean;
       explicit: boolean;
     }
   >();
@@ -164,8 +169,11 @@ export function sessionPullRequestsForGateway(
       if (watched.passive && !canReadAllPullRequests()) {
         continue;
       }
+      for (const key of watched.lingeringKeys) {
+        keys.set(key, Math.max(keys.get(key) ?? 0, 0));
+      }
       for (const key of watched.keys) {
-        const priority = watched.lingering ? 0 : watched.passive ? 1 : watched.foreground ? 3 : 2;
+        const priority = watched.passive ? 1 : watched.foreground ? 3 : 2;
         keys.set(key, Math.max(keys.get(key) ?? 0, priority));
       }
     }
@@ -509,37 +517,41 @@ export function sessionPullRequestsForGateway(
     options: {
       foreground?: boolean;
       passive?: boolean;
-      lingering?: boolean;
+      lingeringKeys?: readonly string[];
       automatic?: boolean;
     } = {},
   ) => {
     const wasActive = isActive();
     const next = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
+    const lingering = new Set(
+      (options.passive ? (options.lingeringKeys ?? []) : [])
+        .map((key) => key.trim())
+        .filter((key) => key && !next.has(key)),
+    );
     const current = watchedByOwner.get(owner);
     const explicit = options.foreground === true && !options.automatic;
-    const lingering = options.lingering === true;
-    const passive = lingering || options.passive === true;
     const unchanged =
       current === undefined
-        ? next.size === 0
+        ? next.size === 0 && lingering.size === 0
         : current.keys.size === next.size &&
+          current.lingeringKeys.size === lingering.size &&
+          [...lingering].every((sessionKey) => current.lingeringKeys.has(sessionKey)) &&
           current.foreground === (options.foreground === true) &&
           current.explicit === explicit &&
-          current.passive === passive &&
-          current.lingering === lingering &&
+          current.passive === (options.passive === true) &&
           [...next].every((sessionKey) => current.keys.has(sessionKey));
     if (unchanged) {
       return;
     }
-    if (next.size === 0) {
+    if (next.size === 0 && lingering.size === 0) {
       watchedByOwner.delete(owner);
     } else {
       watchedByOwner.set(owner, {
         keys: next,
+        lingeringKeys: lingering,
         foreground: options.foreground === true,
         explicit,
-        passive,
-        lingering,
+        passive: options.passive === true,
       });
     }
     orderedWatchedKeys = undefined;
