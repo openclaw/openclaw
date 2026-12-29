@@ -443,6 +443,7 @@ final class NodeAppModel {
     }
 
     private(set) var isSceneActive = false
+    @ObservationIgnored private var hasActivatedScene = false
     var isBackgrounded: Bool = false
     private let camera: any CameraServicing
     private(set) var preferredCameraFacing: OpenClawCameraFacing
@@ -885,6 +886,12 @@ final class NodeAppModel {
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
     private(set) var completionConfirmationPending = false
     private var pendingCompletion: AgentFinishedNotification?
+    enum CompletionLaunch: Equatable {
+        case resolving
+        case opening(String)
+    }
+
+    private(set) var completionLaunch: CompletionLaunch?
     private var apnsLastRegisteredGatewayStableID: String?
     private struct RelayPublicationKey: Equatable {
         let route: GatewayNodeSessionRoute
@@ -1789,6 +1796,7 @@ final class NodeAppModel {
 
     func setScenePhase(_ phase: ScenePhase) {
         self.isSceneActive = phase == .active
+        if self.isSceneActive { self.hasActivatedScene = true }
         self.isEnteringForeground = false
         let keepTalkActive = UserDefaults.standard.bool(forKey: "talk.background.enabled")
         if phase != .active {
@@ -3859,6 +3867,10 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
+        if self.completionLaunch != nil {
+            self.pendingCompletion = nil
+            self.completionLaunch = .opening(self.chatSessionKey)
+        }
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -4420,11 +4432,13 @@ extension NodeAppModel {
                 self.lastGatewayProblem = nil
             }
         }
-        if self.connection.isPaused {
-            switch event {
-            case .failed, .dropped: self.stopReconnectingSessions()
-            default: break
+        switch event {
+        case .failed, .dropped:
+            if self.completionLaunch == .resolving, role == .operator || self.connection.operator == .idle {
+                self.pendingCompletion = nil
             }
+            if self.connection.isPaused { self.stopReconnectingSessions() }
+        default: break
         }
         return true
     }
@@ -8526,16 +8540,46 @@ extension NodeAppModel {
 
     func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
         guard AgentFinishedNotification.enabled else { return }
+        if !self.hasActivatedScene || self.completionLaunch != nil { self.completionLaunch = .resolving }
         self.pendingCompletion = completion
         Task { await self.openPendingCompletion() }
     }
 
+    enum CompletionLaunchResult {
+        case ready
+        case unavailable
+    }
+
+    var completionLaunchResult: CompletionLaunchResult? {
+        guard let completionLaunch else { return nil }
+        switch completionLaunch {
+        case .resolving:
+            if self.pendingCompletion == nil { return .unavailable }
+        case let .opening(key):
+            guard self.chatSessionKey == key else { return .unavailable }
+            if self.chatPresentation.viewModel?.sessionKey == key { return .ready }
+        }
+        switch GatewayStatusBuilder.buildChat(appModel: self) {
+        case .connected, .connecting: return nil
+        case .disconnected: return self.isSceneActive ? .unavailable : nil
+        case .error: return .unavailable
+        }
+    }
+
+    func finishCompletionLaunch() {
+        self.pendingCompletion = nil
+        self.completionLaunch = nil
+    }
+
     private func openPendingCompletion() async {
         guard let completion = self.pendingCompletion, self.operatorConnected,
-              self.chatSessionRoutingRestoreTask == nil,
-              let route = await self.operatorGateway.currentRoute(),
-              self.pendingCompletion == completion
+              self.chatSessionRoutingRestoreTask == nil
         else { return }
+        guard let route = await self.operatorGateway.currentRoute() else {
+            if self.completionLaunch != nil, self.pendingCompletion == completion { self.pendingCompletion = nil }
+            return
+        }
+        guard self.pendingCompletion == completion else { return }
         let requestID = self.openChatRequestID
         let generation = self.operatorAuthorityGeneration
         defer {

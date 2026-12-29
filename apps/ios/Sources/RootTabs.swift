@@ -183,7 +183,7 @@ struct RootTabs: View {
     var body: some View {
         self.rootPresentation(
             self.rootLifecycle(
-                self.rootOverlays(self.sidebarSplitContent)))
+                self.rootOverlays(self.launchContent)))
             .overlay(alignment: .topLeading) {
                 self.uiTestReadinessMarker
             }
@@ -205,6 +205,21 @@ struct RootTabs: View {
             }
             // Pages that can't reach the Gateway, sheets included, offer the same recovery as the chat.
             .environment(\.gatewayPageRecovery, self.gatewayPageRecovery)
+    }
+
+    @ViewBuilder
+    private var launchContent: some View {
+        if self.appModel.completionLaunch != nil {
+            OpenClawProBackground()
+                .overlay { OpenClawChatView.loadingTranscript }
+                .onChange(of: self.appModel.completionLaunchResult, initial: true) { _, result in
+                    guard let result else { return }
+                    if result == .unavailable { self.selectSidebarDestination(.sessions) }
+                    self.appModel.finishCompletionLaunch()
+                }
+        } else {
+            self.sidebarSplitContent
+        }
     }
 
     private var chatOwnerTaskIdentity: ChatOwnerTaskIdentity {

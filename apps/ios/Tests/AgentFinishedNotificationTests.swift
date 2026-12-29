@@ -124,10 +124,37 @@ struct AgentFinishedNotificationTests {
         }
     }
 
-    @Test func `resolves only an existing chat from an opaque session ID`() throws {
+    @Test @MainActor func `resolves only an existing chat from an opaque session ID`() throws {
         let id = UUID().uuidString
         var payload = ["kind": "agent.finished", "gatewayDeviceId": "gateway", "sessionId": id]
         let push = try #require(AgentFinishedNotification(userInfo: ["openclaw": payload]))
+        let defaults = UserDefaults.standard
+        let keys = [NotificationServingPreference.storageKey, AgentFinishedNotification.storageKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                defaults.set(value, forKey: key)
+            }
+        }
+        for key in keys {
+            defaults.set(true, forKey: key)
+        }
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        model.handleAgentFinishedTap(push)
+        #expect(model.completionLaunch == .resolving)
+        model.apply(.attemptStarted, to: .operator, route: nil)
+        model.openChat(sessionKey: "agent:main:target")
+        #expect(model.completionLaunch == .opening("agent:main:target"))
+        #expect(model.completionLaunchResult == nil)
+        model.handleAgentFinishedTap(push)
+        model.setScenePhase(.active)
+        #expect(model.completionLaunchResult == nil)
+        model.apply(.failed(nil), to: .operator, route: nil)
+        #expect(model.completionLaunchResult == .unavailable)
+        model.finishCompletionLaunch()
+        model.setScenePhase(.background)
+        model.handleAgentFinishedTap(push)
+        #expect(model.completionLaunch == nil)
         #expect(push.gatewayDeviceID == "gateway")
         #expect(push.lookupJSON == #"{"sessionId":"\#(id)","allowMissing":true}"#)
         #expect(AgentFinishedNotification.resolvedKey(Data(#"{"ok":true,"key":"agent:main:target"}"#.utf8)) ==

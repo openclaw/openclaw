@@ -1,5 +1,15 @@
 import SwiftUI
 
+#if os(iOS)
+extension OpenClawChatView {
+    public static var loadingTranscript: some View {
+        GeometryReader { proxy in
+            ChatTranscriptLoadingPlaceholder(columnLayout: ChatColumnLayout(paneWidth: proxy.size.width))
+        }
+    }
+}
+#endif
+
 /// An existing chat's transcript while its history loads. iOS draws the skeleton; macOS chat
 /// windows keep the delayed spinner, because their transcript uses different type and spacing.
 struct ChatTranscriptLoadingPlaceholder: View {
