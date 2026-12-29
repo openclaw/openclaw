@@ -34,6 +34,7 @@ import {
   createCapturedModelLookup,
   findModelCatalogEntry,
   findModelInCatalog,
+  resolveLiteralCatalogModel,
 } from "./model-catalog-lookup.js";
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
@@ -873,6 +874,10 @@ function buildAllowedModelSetFromPrepared(
   const allowAny = !visibility.hasEntries;
   const defaultKey = defaultRef ? modelKey(defaultRef.provider, defaultRef.model) : undefined;
   const resolvePolicyModelRef = (raw: string) => {
+    const literal = resolveLiteralCatalogModel(raw, catalog, params.cfg?.auth?.profiles);
+    if (literal) {
+      return literal;
+    }
     const trimmed = raw.trim();
     const defaultProvider = !trimmed.includes("/")
       ? resolveBareModelDefaultProvider({

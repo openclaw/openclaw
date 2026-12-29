@@ -19,6 +19,7 @@ import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
 } from "../agents/harness/runtime-plugin-load-plan.js";
+import { resolveLiteralCatalogModel } from "../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
@@ -136,7 +137,7 @@ type SessionPatchPreparation =
   | { kind: "complete"; result: SessionPatchProjectionResult }
   | {
       kind: "model-catalog";
-      finish: (catalog: ModelCatalogSnapshot | undefined) => SessionPatchProjectionResult;
+      finish: (catalog: ModelCatalogSnapshot | undefined) => Promise<SessionPatchProjectionResult>;
     };
 
 export async function prepareSessionsPatchEntry(
@@ -165,21 +166,32 @@ export async function prepareSessionsPatchEntry(
     : undefined;
   const pinnedProfile =
     "model" in params.patch && params.existingEntry?.authProfileOverride?.trim();
-  const recordedProvider =
-    pinnedProfile && !splitTrailingAuthProfile(params.patch.model ?? "").profile
-      ? await prepareAuthProfileProvider({
-          agentDir: resolveAgentDir(params.cfg, sessionAgentId),
-          profileId: pinnedProfile,
-        })
+  const preparePinned = (profileId: string) =>
+    prepareAuthProfileProvider({
+      agentDir: resolveAgentDir(params.cfg, sessionAgentId),
+      profileId,
+    });
+  const raw = params.patch.model ?? "";
+  let recordedProvider =
+    pinnedProfile && !splitTrailingAuthProfile(raw).profile
+      ? await preparePinned(pinnedProfile)
       : undefined;
-  const projection = projectSessionPatchSteps(params, acpMeta, recordedProvider);
+  const projection = projectSessionPatchSteps(params, acpMeta, () => recordedProvider);
   const first = projection.next();
   if (first.done) {
     return { kind: "complete", result: first.value };
   }
   return {
     kind: "model-catalog",
-    finish: (catalog) => {
+    finish: async (catalog) => {
+      if (
+        pinnedProfile &&
+        !recordedProvider &&
+        catalog &&
+        resolveLiteralCatalogModel(raw, catalog.entries, params.cfg.auth?.profiles)
+      ) {
+        recordedProvider = await preparePinned(pinnedProfile);
+      }
       const completed = projection.next(catalog);
       if (!completed.done) {
         throw new Error("Session patch preparation requested the catalog more than once");
@@ -208,7 +220,7 @@ export async function projectSessionsPatchEntry(
 function* projectSessionPatchSteps(
   params: SessionPatchProjectionParams,
   acpMeta: SessionAcpMeta | undefined,
-  recordedProvider: { provider: string | undefined } | undefined,
+  getRecordedProvider: () => { provider: string | undefined } | undefined,
 ): Generator<void, SessionPatchProjectionResult, ModelCatalogSnapshot | undefined> {
   const { cfg, storeKey, patch, creation } = params;
   const now = Date.now();
@@ -675,7 +687,7 @@ function* projectSessionPatchSteps(
         selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
-        recordedProvider,
+        recordedProvider: getRecordedProvider(),
         markLiveSwitchPending: statusModelPatch || raw !== null,
       });
       if (raw === null && !statusModelPatch) {

@@ -1,3 +1,4 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -190,6 +191,25 @@ export function findSelectedCatalogEntry<
     (entry) =>
       normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
   );
+}
+
+export function resolveLiteralCatalogModel(
+  raw: string,
+  catalog: readonly ModelCatalogEntry[],
+  profiles?: Readonly<Record<string, unknown>>,
+) {
+  const ref = raw.includes("@") ? parseProviderModelRef(raw) : null;
+  if (!ref || !findSelectedCatalogEntry({ catalog, ...ref })) {
+    return undefined;
+  }
+  const { profile } = splitTrailingAuthProfile(raw);
+  if (
+    profile &&
+    (profile.startsWith(`${ref.provider}:`) || Object.hasOwn(profiles ?? {}, profile))
+  ) {
+    return undefined;
+  }
+  return ref;
 }
 
 export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" | "id">>(

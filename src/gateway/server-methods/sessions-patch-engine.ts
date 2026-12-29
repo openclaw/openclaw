@@ -3,7 +3,9 @@ import type {
   ErrorShape,
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveLiteralCatalogModel } from "../../agents/model-catalog-lookup.js";
 import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import {
   resolveSessionModelRef,
   resolveSessionSubmittedModelRef,
@@ -17,6 +19,7 @@ import type { SessionEntryCanonicalReplacement } from "../../config/sessions/ses
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
+import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -81,12 +84,6 @@ type ArchiveTransition = Awaited<ReturnType<typeof prepareSessionPatchArchiveTra
 export async function executeSessionPatchMutations(params: ExecuteSessionPatchMutationsParams) {
   const { client } = params;
   const timing = params.diagnostics?.scope("preflight");
-  let personalModelSelection: UserModelAccountSelection | undefined;
-  try {
-    personalModelSelection = await preparePersonalModelSelection(params, params.patch.model);
-  } catch (error) {
-    return { ok: false as const, error: unexpectedPatchError(params.targets[0]?.key ?? "", error) };
-  }
   const getCurrentConfig = params.context.getRuntimeConfig;
   const cfg = getCurrentConfig();
   const operatorCreation = resolveOperatorSessionCreation(client);
@@ -210,6 +207,43 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     preparedByIndex[index] = preparedTarget;
   }
 
+  const catalogWait = createSessionModelCatalogWait(
+    [
+      params.signal,
+      client?.connectionSignal,
+      client?.internal?.operatorRunAuthority?.signal,
+      client?.internal?.operatorAccessAuthority?.signal,
+    ],
+    "The session was not changed",
+  );
+  const catalogs = createSessionPatchCatalogPreparation(
+    async (agentId) =>
+      catalogWait.run(
+        () => params.context.loadGatewayModelCatalogSnapshot({ agentId }),
+        (await params.operatorAuthority)?.authority.signal,
+      ),
+    params.diagnostics,
+  );
+  let personalModelSelection: UserModelAccountSelection | undefined;
+  const raw = params.patch.model;
+  const profile = raw && splitTrailingAuthProfile(raw).profile;
+  if (raw && profile && isUserModelAuthProfileId(profile)) {
+    try {
+      for (const { targetAgentId } of prepared) {
+        const catalog = await catalogs.load(targetAgentId);
+        if (!resolveLiteralCatalogModel(raw, catalog.entries, cfg.auth?.profiles)) {
+          personalModelSelection = await preparePersonalModelSelection(params, raw);
+          break;
+        }
+      }
+    } catch (error) {
+      return {
+        ok: false as const,
+        error: unexpectedPatchError(params.targets[0]?.key ?? "", error),
+      };
+    }
+  }
+
   await using preparation = await sessionPatchExpectations.prepareSessionPatchTargets({
     cfg,
     getCurrentConfig,
@@ -227,21 +261,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     operatorAuthority,
     prepared: activePrepared,
   } = preparation;
-
-  const catalogWait = createSessionModelCatalogWait(
-    [
-      params.signal,
-      client?.connectionSignal,
-      operatorAuthority?.signal,
-      client?.internal?.operatorRunAuthority?.signal,
-      client?.internal?.operatorAccessAuthority?.signal,
-    ],
-    "The session was not changed",
-  );
-  const catalogs = createSessionPatchCatalogPreparation(
-    (agentId) => catalogWait.run(() => params.context.loadGatewayModelCatalogSnapshot({ agentId })),
-    params.diagnostics,
-  );
 
   if (activePrepared.length > 0) {
     const releaseArchiveDrains = async () => {

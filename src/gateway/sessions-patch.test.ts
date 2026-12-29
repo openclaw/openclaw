@@ -1526,6 +1526,59 @@ describe("gateway sessions patch", () => {
     expect(entry.liveModelSwitchPending).toBe(existing ? true : undefined);
   });
 
+  test("preserves a provider-qualified profile when its spelling is also a catalog ID", async () => {
+    const entry = await patchOk({
+      cfg: modelConfig(OPENAI_GPT_MODEL),
+      model: "demo/x@demo:work",
+      loadGatewayModelCatalog: loadCatalog("demo/x", "demo/x@demo:work"),
+    });
+    expectModelSelection(entry, "demo", "x");
+    expectAuthOverride(entry, { profile: "demo:work" });
+  });
+
+  test("applies an exact allowlist entry only to the full catalog ID", async () => {
+    const options = {
+      cfg: modelConfig(OPENAI_GPT_MODEL, { modelPolicy: { allow: ["demo/x@test"] } }),
+      loadGatewayModelCatalog: loadCatalog("demo/x", "demo/x@test"),
+    };
+    const entry = await patchOk({ ...options, model: "demo/x@test" });
+    expectModelSelection(entry, "demo", "x@test");
+    expectAuthOverride(entry, { profile: undefined });
+    expectPatchError(await runPatch({ ...options, model: "demo/x" }), "model not allowed: demo/x");
+  });
+
+  test("trims the provider of a dated model without a prepared spawn selection", async () => {
+    const entry = await patchOk({
+      cfg: modelConfig(OPENAI_GPT_MODEL),
+      model: "demo /x@20261229",
+      loadGatewayModelCatalog: loadCatalog("demo/x@20261229"),
+    });
+    expectModelSelection(entry, "demo", "x@20261229");
+    expectAuthOverride(entry, { profile: undefined });
+  });
+
+  test("prepares the existing profile asynchronously for a literal catalog ID", async () => {
+    using previousProfile = vi
+      .spyOn(authStore, "prepareAuthProfileProvider")
+      .mockResolvedValue({ provider: "demo" });
+    const entry = await applyMainModelPatch({
+      cfg: modelConfig(OPENAI_GPT_MODEL),
+      store: mainStoreEntry({
+        providerOverride: "demo",
+        modelOverride: "x",
+        authProfileOverride: "demo:work",
+        authProfileOverrideSource: "user",
+      }),
+      model: "demo/x@test",
+      catalogRefs: ["demo/x", "demo/x@test"],
+    });
+    expect(previousProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: "demo:work" }),
+    );
+    expectModelSelection(entry, "demo", "x@test");
+    expectAuthOverride(entry, { profile: "demo:work" });
+  });
+
   test("persists a literal catalog ID containing @ without a profile override", async () => {
     const entry = await patchOk({
       cfg: modelConfig(OPENAI_GPT_MODEL),
