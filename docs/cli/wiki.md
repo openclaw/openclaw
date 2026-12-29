@@ -133,6 +133,10 @@ openclaw wiki search "strong route Teams" --mode raw-claim --json
 `matchedClaimId`, `matchedClaimStatus`, `matchedClaimConfidence`, `evidenceKinds`,
 and `evidenceSourceIds`.
 
+An unavailable native shared-memory provider is reported on stderr. Any local
+matches remain in the normal output or JSON array. Search errors still exit
+non-zero.
+
 ### `wiki get <lookup>`
 
 Read a page by ID or relative path. `--from <line>` and `--lines <n>` select a part.

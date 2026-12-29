@@ -102,6 +102,7 @@ export type SharedMemorySearchParams = {
   memoryContext?: MemoryCallerContext;
   signal?: AbortSignal;
   query: string;
+  onUnavailable?: (message: string, failed: boolean) => void;
 };
 
 export type SharedMemorySearchOptions<M extends string> = {
@@ -115,8 +116,11 @@ export async function searchSharedMemory<M extends string>(
   options: SharedMemorySearchOptions<M>,
 ): Promise<SharedMemorySearchResult<M>[]> {
   if (await usesNativeMemoryProvider(params)) {
-    return await withActiveMemoryProvider(params, async ({ provider }) => {
+    return await withActiveMemoryProvider(params, async ({ provider, error }) => {
       if (!provider) {
+        if (error) {
+          params.onUnavailable?.(error, false);
+        }
         return [];
       }
       const page = await provider.search({
@@ -124,6 +128,9 @@ export async function searchSharedMemory<M extends string>(
         maxResults: options.maxResults,
         ...(options.protectedSessionRecall ? { sources: ["sessions" as const] } : {}),
       });
+      if (!page.coverage && !page.hits.length && page.warning) {
+        params.onUnavailable?.(page.warning, false);
+      }
       return page.hits.map((result) => {
         const citation = result.citations?.[0];
         const hit: SharedMemorySearchResult<M> = {
@@ -147,6 +154,15 @@ export async function searchSharedMemory<M extends string>(
         }
         return hit;
       });
+    }).catch((error: unknown) => {
+      params.signal?.throwIfAborted();
+      params.memoryContext?.signal?.throwIfAborted();
+      params.memoryContext?.assertCurrent();
+      if (!params.onUnavailable || (error instanceof Error && error.name === "AbortError")) {
+        throw error;
+      }
+      params.onUnavailable(String(error), true);
+      return [];
     });
   }
   const sharedMemoryManager = await resolveActiveMemoryManager(params);

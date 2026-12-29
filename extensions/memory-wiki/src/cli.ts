@@ -689,6 +689,10 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         searchBackend: opts.backend,
         searchCorpus: opts.corpus,
         mode: opts.mode,
+        onUnavailable: (message, failed) => {
+          process.stderr.write(terminalText`${message}\n`);
+          process.exitCode = failed ? 1 : process.exitCode;
+        },
       });
       writeOutput(formatJsonOrText(results, opts.json, renderWikiSearchResults));
     });
