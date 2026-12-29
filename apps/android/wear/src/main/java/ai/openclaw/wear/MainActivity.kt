@@ -300,6 +300,12 @@ internal fun OpenClawWearApp(
   val sessionSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchSessions)
   val modelSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchModels)
 
+  fun speakReply(reply: WearChatMessage) {
+    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+    val text = if (reply.textTruncated == true) view.context.getString(R.string.spoken_reply_preview, reply.text) else reply.text
+    speaker.speak(text)
+  }
+
   fun leaveConversationContext() {
     awaitingReply = null
     interaction = WearInteractionState.READY
@@ -395,7 +401,7 @@ internal fun OpenClawWearApp(
     interaction = WearInteractionState.READY
     if (reply != null) {
       view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-      if (autoSpeak && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) speaker.speak(reply.text)
+      if (autoSpeak) speakReply(reply)
     }
   }
 
@@ -590,11 +596,7 @@ internal fun OpenClawWearApp(
             }
           }
         },
-        onSpeakLatest = {
-          if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            snapshot.latestAssistantMessage()?.text?.let(speaker::speak)
-          }
-        },
+        onSpeakLatest = { snapshot.latestAssistantMessage()?.let(::speakReply) },
         onStopSpeaking = speaker::stop,
       )
       if (dialogActions != null) {

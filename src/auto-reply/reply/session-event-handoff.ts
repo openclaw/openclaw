@@ -15,6 +15,7 @@ import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   isAgentRunRestartAbortReason,
+  isAgentRunResetAbortReason,
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -225,26 +226,52 @@ export function enqueueSessionEventForHost(
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
-    canReadmit: (attempt: number) => !staysOwed && input.configPolicy.canReadmit(attempt),
+    canReadmit: (attempt: number) =>
+      options.execResultStored !== true && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
+  let ownedSignal: AbortSignal | undefined;
   let staysOwed = false;
-  const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
-    staysOwed ||=
-      options.execResultStored === true &&
-      !recorder?.isPendingInputConsumed?.() &&
-      ((admissionPolicy.changed && !signal.aborted) ||
-        isQueueClearedWithoutStop(
-          (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
-        ));
-    if (staysOwed) {
-      recorder?.relinquishPendingInput?.();
-      await recorder?.waitForPendingInputSettlement?.();
+  const settleInput = async (
+    recorder: UserTurnTranscriptRecorder | undefined,
+    currentSignal: AbortSignal,
+    error: unknown,
+    admitted = false,
+  ) => {
+    const deleted = isDeletionBlocked?.();
+    let stopped: AbortSignal | undefined;
+    if (options.execResultStored && !deleted && !recorder?.isPendingInputConsumed?.()) {
+      const interrupted = [signal, operation?.abortSignal, queuedInputSignal, ownedSignal].filter(
+        (candidate): candidate is AbortSignal => candidate?.aborted === true,
+      );
+      stopped = interrupted.find(
+        (candidate) => resolveStoppedResultEndCause(candidate.reason) !== undefined,
+      );
+      if (
+        !stopped &&
+        ((admissionPolicy.changed && !signal.aborted) ||
+          (interrupted.every((candidate) => isQueueClearedWithoutStop(candidate.reason)) &&
+            (interrupted.length > 0 ||
+              (startedAtMs === undefined && isAgentRunResetAbortReason(error)))))
+      ) {
+        staysOwed = true;
+        recorder?.relinquishPendingInput?.();
+        await recorder?.waitForPendingInputSettlement?.();
+        return;
+      }
     }
-    return staysOwed;
+    await settleUserTurnPendingInput(
+      recorder,
+      stopped ?? currentSignal,
+      error,
+      deleted,
+      "cancelled",
+      admitted,
+      stopped ? resolveStoppedResultEndCause(stopped.reason) : undefined,
+    );
   };
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
@@ -288,6 +315,9 @@ export function enqueueSessionEventForHost(
       operation &&
       (operation.abortSignal.aborted || !isCurrentSessionControllerOperation(operation))
     ) {
+      if (options.execResultStored && startedAtMs === undefined) {
+        operation.abortSignal.throwIfAborted();
+      }
       throw new Error("Session event admission no longer owns its destination");
     }
   };
@@ -477,24 +507,14 @@ export function enqueueSessionEventForHost(
     const complete = async () => {
       let inputSettled = true;
       try {
-        const recorder = (await leaveOwed(inputRecorder)) ? undefined : inputRecorder;
-        const stopped = [signal, operation?.abortSignal ?? queuedInputSignal].find(
-          (candidate) => candidate?.aborted,
-        );
-        await settleUserTurnPendingInput(
-          recorder,
-          // A restart cancels waiting input before it has a turn; its saved row must stay queued.
+        await settleInput(
+          inputRecorder,
           operation?.abortSignal ??
             (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
               ? queuedInputSignal
               : signal),
           failure,
-          isDeletionBlocked?.(),
-          "cancelled",
           accepted,
-          options.execResultStored === true && stopped
-            ? resolveStoppedResultEndCause(stopped.reason)
-            : undefined,
         );
       } catch (error) {
         inputSettled = false;
@@ -932,6 +952,9 @@ export function enqueueSessionEventForHost(
         onQueuedFollowupAdmitted: options.scheduledAutomation
           ? () => prepareCurrent("rotation-only")
           : undefined,
+        onReplyOperationOwned: (owned) => {
+          ownedSignal = owned.abortSignal;
+        },
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
         },
@@ -982,15 +1005,7 @@ export function enqueueSessionEventForHost(
               assertInputCurrent();
               inputRecorder = recorder;
             } catch (error) {
-              if (await leaveOwed(recorder)) {
-                throw error;
-              }
-              await settleUserTurnPendingInput(
-                recorder,
-                sourceSignal?.aborted ? sourceSignal : signal,
-                error,
-                isDeletionBlocked?.(),
-              );
+              await settleInput(recorder, sourceSignal?.aborted ? sourceSignal : signal, error);
               throw error;
             } finally {
               if (beforeNoticeExposure) {

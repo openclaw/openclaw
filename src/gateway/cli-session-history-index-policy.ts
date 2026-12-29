@@ -190,6 +190,7 @@ export type HistoryRow = {
   text: string | null;
   drift_text: string | null;
   timestamp: number | null;
+  record_timestamp: number | null;
   external_key: string | null;
   media_key: string | null;
   media_prompt: number;
@@ -239,6 +240,10 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
+    record_timestamp:
+      localSeq !== undefined && role === "user" && !resolveImportedExternalIdentityKey(meta)
+        ? (asFiniteNumber(meta?.recordTimestampMs) ?? null)
+        : null,
     external_key:
       localSeq !== undefined &&
       meta?.importedFrom === "claude-cli" &&
@@ -273,9 +278,10 @@ export type HistoryTextMatch = {
   floor: number;
   timestamp: number | null;
 };
+export type HistoryTextMatchTime = "any" | "window" | "recorded" | "missing";
 type HistoryTextMatchers = Record<
   "withIdentity" | "withoutIdentity",
-  Record<"any" | "window" | "missing", (params: HistoryTextMatch) => HistoryMatch | undefined>
+  Record<HistoryTextMatchTime, (params: HistoryTextMatch) => HistoryMatch | undefined>
 >;
 export type CliHistoryMergeStore = {
   nativeTurns: ChatTurnVisibility;
@@ -290,6 +296,7 @@ export type CliHistoryMergeStore = {
     imported: Omit<HistoryRow, "payload">,
     matched: HistoryMatch,
     byIdentity: boolean,
+    byRecordTime?: boolean,
   ) => void;
 };
 
@@ -351,29 +358,45 @@ export function mergeCliHistoryRow(
   if (imported.media_key) {
     duplicate = matchMedia(imported.media_key);
   }
-  if (!duplicate && !imported.media_prompt) {
-    const importedFloor = imported.text ? minimumOrder(imported.role, imported.text) : 0;
-    for (const text of [imported.text, imported.drift_text]) {
-      if (!text || !imported.role) {
-        continue;
-      }
-      const floor =
-        text === imported.text
-          ? importedFloor
-          : Math.max(minimumOrder(imported.role, text), importedFloor);
-      const match = imported.external_key ? matchers.withIdentity : matchers.withoutIdentity;
-      const params = { role: imported.role, text, floor, timestamp: imported.timestamp };
-      duplicate =
-        imported.timestamp === null
-          ? match.any(params)
-          : (match.window(params) ?? match.missing(params));
-      if (duplicate) {
-        break;
+  let byRecordTime = false;
+  if (!duplicate && !imported.media_prompt && imported.role) {
+    const role = imported.role;
+    const importedFloor = imported.text ? minimumOrder(role, imported.text) : 0;
+    const candidates = [imported.text, imported.drift_text].flatMap((text) =>
+      text
+        ? [
+            {
+              role,
+              text,
+              floor:
+                text === imported.text
+                  ? importedFloor
+                  : Math.max(minimumOrder(role, text), importedFloor),
+              timestamp: imported.timestamp,
+            },
+          ]
+        : [],
+    );
+    const match = imported.external_key ? matchers.withIdentity : matchers.withoutIdentity;
+    const stages =
+      imported.timestamp === null
+        ? [match.any]
+        : [
+            (params: HistoryTextMatch) => match.window(params) ?? match.missing(params),
+            match.recorded,
+          ];
+    search: for (const stage of stages) {
+      for (const params of candidates) {
+        duplicate = stage(params);
+        if (duplicate) {
+          byRecordTime = stage === match.recorded;
+          break search;
+        }
       }
     }
   }
   if (duplicate) {
-    store.onMatch?.(imported, duplicate, Boolean(imported.media_prompt));
+    store.onMatch?.(imported, duplicate, Boolean(imported.media_prompt), byRecordTime);
     const meta: Record<string, unknown> = duplicate.metadata ? JSON.parse(duplicate.metadata) : {};
     const importedMeta: Record<string, unknown> = imported.metadata
       ? JSON.parse(imported.metadata)
