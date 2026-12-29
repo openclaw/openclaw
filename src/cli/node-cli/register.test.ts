@@ -122,12 +122,14 @@ it("passes the shell's pre-.env CA to node install", async () => {
   program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
   setProgramContext(
     program,
-    createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+    createProgramContext({
+      runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem", NODE_USE_SYSTEM_CA: "0" },
+    }),
   );
   registerNodeCli(program);
   await program.parseAsync(["node", "install"], { from: "user" });
   expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
-    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem" }),
+    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem", shellUseSystemCa: "0" }),
   );
 });
 

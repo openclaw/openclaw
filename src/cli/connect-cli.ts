@@ -288,6 +288,7 @@ export function registerConnectCli(program: Command): void {
           await runNodeJoin(resolvedTarget, {
             shellProxyUrl: shell.OPENCLAW_PROXY_URL,
             shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+            shellUseSystemCa: shell.NODE_USE_SYSTEM_CA,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -388,6 +389,7 @@ export function registerConnectCli(program: Command): void {
         await runNodeDaemonInstall({
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
           shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+          shellUseSystemCa: shell.NODE_USE_SYSTEM_CA,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,

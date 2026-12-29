@@ -1219,17 +1219,45 @@ describe("runNodeDaemonInstall", () => {
       name: "leaves an empty system CA setting in its environment file alone",
       installed: "",
       source: "file" as const,
+      fallback: "1",
       expected: "",
     },
-  ])("on reinstall $name", async ({ shell, installed = "1", source, expected, expectedSource }) => {
+    {
+      name: "lets the shell override an empty saved system CA setting",
+      installed: "",
+      source: "file" as const,
+      shell: "1",
+      fallback: "0",
+      expected: "1",
+    },
+    {
+      name: "uses a valid system CA fallback when no choice is saved",
+      installed: null,
+      fallback: "1",
+      expected: "1",
+    },
+    {
+      name: "ignores a multiline system CA fallback when no choice is saved",
+      installed: null,
+      fallback: "1\n",
+      expected: undefined,
+    },
+    {
+      name: "keeps the saved system CA setting over a malformed fallback",
+      fallback: "1\n",
+      expected: "1",
+    },
+  ])("$name", async ({ shell, fallback, installed = "1", source, expected, expectedSource }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
-      environment: { NODE_USE_SYSTEM_CA: installed },
+      environment: installed === null ? {} : { NODE_USE_SYSTEM_CA: installed },
       ...(source ? { environmentValueSources: { NODE_USE_SYSTEM_CA: source } } : {}),
     });
 
-    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell }, () => runNodeDaemonInstall({ force: true }));
+    await withEnvAsync({ NODE_USE_SYSTEM_CA: shell ?? fallback }, () =>
+      runNodeDaemonInstall({ force: true, shellUseSystemCa: shell }),
+    );
 
     expect(installedPlan().environment?.NODE_USE_SYSTEM_CA).toBe(expected);
     expect(installedPlan().environmentValueSources?.NODE_USE_SYSTEM_CA).toBe(expectedSource);

@@ -440,6 +440,7 @@ async function writeSystemdUnit(
           ...skippedShellReferenceKeys,
         ]);
         if (isNodeSystemdEnvironment(environment ?? env)) {
+          stateDirDotEnvVars.delete("NODE_USE_SYSTEM_CA");
           if (environmentValueSources?.OPENCLAW_PROXY_URL) {
             managedKeysToDrop.add("OPENCLAW_PROXY_URL");
             stateDirDotEnvVars.delete("OPENCLAW_PROXY_URL");
@@ -482,9 +483,7 @@ async function writeSystemdUnit(
             return (
               !(hasEnvironmentFileSource(source) && isUnresolvedShellReference(value)) &&
               !generated &&
-              (key === "MALLOC_ARENA_MAX" ||
-                key === "NODE_USE_SYSTEM_CA" ||
-                value.trim() !== stateDirDotEnvVars.get(key)?.trim())
+              (key === "MALLOC_ARENA_MAX" || value.trim() !== stateDirDotEnvVars.get(key)?.trim())
             );
           }),
         );

@@ -66,6 +66,7 @@ export function registerNodeCli(program: Command) {
         await runNodeJoin(link, {
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
           shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+          shellUseSystemCa: shell.NODE_USE_SYSTEM_CA,
           service: opts.service,
           discoveryUrl: opts.discoveryUrl,
           displayName: opts.displayName,
@@ -241,6 +242,7 @@ export function registerNodeCli(program: Command) {
         ...opts,
         shellProxyUrl: shell.OPENCLAW_PROXY_URL,
         shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
+        shellUseSystemCa: shell.NODE_USE_SYSTEM_CA,
         commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
         allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
       });

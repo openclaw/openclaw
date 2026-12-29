@@ -106,6 +106,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   authFromEnv?: boolean;
   shellProxyUrl?: string;
   shellExtraCaCerts?: string;
+  shellUseSystemCa?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -652,15 +653,18 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     currentProxyUrl === freshShellEnv.OPENCLAW_PROXY_URL;
   const keepProxyFile = systemd && proxyFromFile && currentProxyUrl === undefined;
   const proxyUrl = currentProxyUrl ?? savedProxy;
+  const systemCaFallback = resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA");
+  const systemCa =
+    opts.shellUseSystemCa ??
+    resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA") ??
+    (systemCaFallback && !/[\r\n]/.test(systemCaFallback) ? systemCaFallback : undefined);
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
-      NODE_USE_SYSTEM_CA:
-        resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA") ??
-        resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA"),
+      NODE_USE_SYSTEM_CA: systemCa,
       ...(wrapperPath ? { OPENCLAW_WRAPPER: programArguments[0] } : {}),
     },
     execPath: restoreServiceCli?.executable,
