@@ -70,6 +70,38 @@ describe("capability-aware provider auth", () => {
     ]);
   });
 
+  it.each([
+    ["oauth", "openai:bound", "openai:codex"],
+    ["oauth", "synthetic-config-key", "openai:codex"],
+    ["token", "openai:bound", "openai:token"],
+    ["token", "synthetic-config-key", "openai:token"],
+    [undefined, "openai:bound", "openai:codex"],
+    [undefined, "synthetic-config-key", "openai:codex"],
+  ] as const)(
+    "preserves %s profile lookup with model key %s",
+    async (profileType, apiKey, expectedProfile) => {
+      const selected = configured(apiKey);
+      await expect(
+        auth.resolveProviderAuthProfileApiKey({
+          ...selected,
+          cfg: {
+            auth: { order: { openai: ["openai:codex", "openai:token", "openai:key"] } },
+            models: {
+              providers: {
+                openai: { ...selected.cfg.models.providers.openai, auth: "api-key" },
+              },
+            },
+          },
+          profileTypes: profileType ? [profileType] : undefined,
+          capability: profileType ? "realtime-voice" : undefined,
+        }),
+      ).resolves.toBe(expectedProfile);
+      expect(resolveApiKeyForProfile.mock.calls.map(([params]) => params.profileId)).toEqual([
+        expectedProfile,
+      ]);
+    },
+  );
+
   it("resolves a compatible binding before auth order without resolving OAuth profiles", async () => {
     const selected = configured("openai:bound");
     await expect(
