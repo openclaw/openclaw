@@ -54,6 +54,7 @@ export function isModelIndependentDirectiveCommand(
 type SessionDirectiveOptions = {
   modelAliases?: string[];
   modelAliasIndex?: ModelAliasIndex;
+  isConfiguredModel?: (raw: string) => boolean;
   isKnownInlineModel?: (raw: string) => boolean;
   allowStatusDirective?: boolean;
   onRemove?: DirectiveRemoval;
@@ -185,6 +186,7 @@ export function parseInlineSessionDirectives(body: string, options?: SessionDire
     extractModelDirective(value, {
       aliases: options?.modelAliases,
       modelAliasIndex: options?.modelAliasIndex,
+      isConfiguredModel: options?.isConfiguredModel,
       isKnownInlineModel: options?.isKnownInlineModel,
       onRemove: options?.onRemove,
     }),

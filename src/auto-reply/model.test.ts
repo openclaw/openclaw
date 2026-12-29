@@ -51,6 +51,67 @@ describe("extractModelDirective", () => {
     });
   });
 
+  it.each([
+    ["openai/gpt-5.4", ",review@example.org"],
+    ["数学", "，请联系team+qa@example.org"],
+    ["数学!", "…给小白:a@b.co"],
+    ["mock/数学!!", "、review@example.org -s --runtime"],
+    ["math", ";a@example.org,b@example.org"],
+    ["math", "；https://example.org/@user"],
+    ["math", "!review@example.org/path"],
+    ["math", "？请发给a@b.example"],
+    ["openrouter/@preset/vision", "。联系我@example.org"],
+    ["local/fast@variant/vision", "…see@example.org"],
+    ["local/fast@20260101", ",dev@example.org"],
+    ["local/fast@q4_K_M", "！a@b.example"],
+    ['"math"', "?review@example.org"],
+  ])("keeps the entire task after %s in %s", (ref, task) => {
+    const aliases = ["数学", "数学!", "数学!!", "fast", "math"];
+    const parsed = extractModelDirective("/model " + ref + task, { aliases });
+    expect(parsed).toMatchObject({
+      rawModel: ref.replaceAll('"', ""),
+      rawProfile: undefined,
+      scope: undefined,
+      rawRuntime: undefined,
+      cleaned: task,
+    });
+  });
+
+  it.each([
+    ["math", "lab:work!"],
+    ["math", "20260101!"],
+    ["math", "q4_K_M!"],
+    ["math", "lab:team,review@example.org"],
+    ["math!", "user@example.org"],
+    ["math,review", "lab:work"],
+    ["math,review", '"team / ops"'],
+    ["lab/math,review", "lab:work"],
+  ])("keeps an account on the full reference %s@%s", (model, account) => {
+    const parsed = extractModelDirective(
+      "/model " + model + "@" + account + " -s contact a@b.example",
+      {
+        aliases: ["math", "math,review"],
+      },
+    );
+    expect(parsed).toMatchObject({
+      rawModel: model,
+      rawProfile: account.replaceAll('"', ""),
+      scope: "session",
+      cleaned: "contact a@b.example",
+    });
+  });
+
+  it("rejects a malformed quoted model only in command position", () => {
+    const command = String.raw`/model "google/\N" summarize this`;
+    expect(extractModelDirective(command)).toMatchObject({
+      hasDirective: true,
+      rawProfile: "",
+      cleaned: command,
+    });
+    const task = "Explain " + command;
+    expect(extractModelDirective(task)).toMatchObject({ hasDirective: false, cleaned: task });
+  });
+
   it.each(["数学!", "math?!", "İ!", "ریاضی‌دان！", "数学!@q4_K_M", "数学!@20260101"])(
     "binds the entire model before the account and scope for %s",
     (model) => {

@@ -266,12 +266,31 @@ export async function resolveReplyDirectives(params: {
       ? { kind: commandTurn.kind === "native" ? "native" : "text", name: explicitDirectiveCommand }
       : undefined;
   let preparedModelCatalog = params.preparedModelCatalog;
+  const isConfiguredModel = (raw: string) => {
+    const slash = raw.indexOf("/");
+    const candidateProvider = slash < 0 ? defaultProvider : raw.slice(0, slash).toLowerCase();
+    const candidateModel = raw.slice(slash + 1);
+    const key = candidateProvider + "/" + candidateModel;
+    return Boolean(
+      agentEntry?.models?.[key] ||
+      agentEntry?.modelPolicy?.allow?.includes(key) ||
+      cfg.agents?.defaults?.modelPolicy?.allow?.includes(key) ||
+      cfg.agents?.defaults?.models?.[key] ||
+      cfg.models?.providers?.[candidateProvider]?.models?.some(
+        (entry) => entry.id === candidateModel,
+      ) ||
+      preparedModelCatalog?.entries.some(
+        (entry) => entry.provider === candidateProvider && entry.id === candidateModel,
+      ),
+    );
+  };
   let isKnownInlineModel: ((raw: string) => boolean) | undefined;
   const parseDirectives = (text: string, onRemove?: DirectiveRemoval) =>
     startsWithSlash
       ? parseInlineSessionDirectives(text, {
           modelAliases: configuredAliases,
           modelAliasIndex: params.aliasIndex,
+          isConfiguredModel,
           isKnownInlineModel,
           allowStatusDirective: canInterpretMessageDirectives,
           command: routingCommand,

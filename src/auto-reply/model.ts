@@ -27,6 +27,8 @@ const ACCOUNT_REF_PATTERN = String.raw`@(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_TOK
 const MODEL_REF_PATTERN = String.raw`(?:${ACCOUNT_REF_PATTERN}|(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})@${QUOTED_ATOM_PATTERN}|${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})`;
 const TASK_PUNCTUATION = String.raw`[,，、;；!?！？。…]`;
 const TASK_SEPARATOR = new RegExp(`^${TASK_PUNCTUATION}`);
+const FIRST_TASK_SEPARATOR = new RegExp(TASK_PUNCTUATION);
+const ONLY_TASK_SEPARATORS = new RegExp(`^${TASK_PUNCTUATION}+$`);
 const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
 const RUNTIME_OPTION = /^(?:--runtime(?=$|\s|=)|(?:runtime|harness)=)/i;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
@@ -47,7 +49,7 @@ function maskModelArguments(text: string) {
     }
     const offset = match.index + match[0].length;
     const rest = text.slice(offset);
-    const reference = matchModelReference(rest, []);
+    const reference = matchModelReference(rest, { aliases: [] });
     const raw = reference?.[1];
     const span =
       raw?.includes('"') && !rest.slice(reference?.[0].length).startsWith('@"')
@@ -175,7 +177,41 @@ function aliasEnd(token: string, aliases: string[], index?: ModelAliasIndex) {
   return 0;
 }
 
-function matchModelReference(rest: string, aliases: string[], index?: ModelAliasIndex) {
+type ModelNames = {
+  aliases: string[];
+  index?: ModelAliasIndex;
+  isConfiguredModel?: (raw: string) => boolean;
+};
+
+function modelReferenceEnd(token: string, names: ModelNames) {
+  if (!token.includes("@")) {
+    return names.aliases.length ? aliasEnd(token, names.aliases, names.index) : 0;
+  }
+  const separator = token.search(FIRST_TASK_SEPARATOR);
+  const account = separator > 0 ? token.indexOf("@", separator) : -1;
+  if (account < 0) {
+    return 0;
+  }
+  const candidate = token.slice(0, account);
+  const alias = names.aliases.length ? aliasEnd(candidate, names.aliases, names.index) : 0;
+  if (alias === candidate.length || names.isConfiguredModel?.(candidate)) {
+    return 0;
+  }
+  const end = alias || separator;
+  const prefix = candidate.slice(0, end);
+  if (ONLY_TASK_SEPARATORS.test(candidate.slice(end))) {
+    return 0;
+  }
+  if (prefix.endsWith("@") || splitTrailingAuthProfile(prefix).profile) {
+    return 0;
+  }
+  if (!alias && MODEL_REFERENCE.exec(prefix)?.[1] !== prefix) {
+    return 0;
+  }
+  return end;
+}
+
+function matchModelReference(rest: string, names: ModelNames) {
   if (MODEL_OPTION_TOKEN.test(rest)) {
     return null;
   }
@@ -185,6 +221,13 @@ function matchModelReference(rest: string, aliases: string[], index?: ModelAlias
     return MODEL_REFERENCE.exec(rest);
   }
 
+  const boundary = modelReferenceEnd(token, names);
+  if (boundary) {
+    return [
+      word[0].slice(0, word[0].length - token.length + boundary),
+      token.slice(0, boundary),
+    ] as const;
+  }
   const at = token.lastIndexOf("@");
   if (at >= 0) {
     if (at < token.lastIndexOf("/")) {
@@ -196,10 +239,7 @@ function matchModelReference(rest: string, aliases: string[], index?: ModelAlias
       : undefined;
     return quoted ? ([word[0] + quoted, token + quoted] as const) : word;
   }
-  const end = aliases.length ? aliasEnd(token, aliases, index) : 0;
-  return end
-    ? ([word[0].slice(0, word[0].length - token.length + end), token.slice(0, end)] as const)
-    : MODEL_REFERENCE.exec(rest);
+  return MODEL_REFERENCE.exec(rest);
 }
 
 function readModelOptions(tail: string, atArgumentStart: boolean) {
@@ -220,14 +260,9 @@ function readModelOptions(tail: string, atArgumentStart: boolean) {
   };
 }
 
-function readModelArguments(
-  body: string,
-  match: RegExpExecArray,
-  aliases: string[],
-  index?: ModelAliasIndex,
-) {
+function readModelArguments(body: string, match: RegExpExecArray, names: ModelNames) {
   let end = match.index + match[0].length;
-  const reference = match[1] ? null : matchModelReference(body.slice(end), aliases, index);
+  const reference = match[1] ? null : matchModelReference(body.slice(end), names);
   end += reference?.[0].length ?? 0;
   const { consumed, ...options } = readModelOptions(body.slice(end), !reference && !match[1]);
   return { end: end + consumed, raw: match[1] ?? reference?.[1], ...options };
@@ -251,9 +286,9 @@ function selectionIntent(
   return isKnown?.(ref);
 }
 
-export function scanModelDirective(body: string, aliases: string[] = [], index?: ModelAliasIndex) {
+export function scanModelDirective(body: string, names: ModelNames = { aliases: [] }) {
   const match = findDirective(body, MODEL_DIRECTIVE_PATTERN);
-  const args = match && readModelArguments(body, match, aliases, index);
+  const args = match && readModelArguments(body, match, names);
   return {
     cleaned: match && args ? removeDirectiveSpan(body, match.index, args.end) : body,
     hasDirective: Boolean(match),
@@ -267,6 +302,7 @@ export function extractModelDirective(
   options?: {
     aliases?: string[];
     modelAliasIndex?: ModelAliasIndex;
+    isConfiguredModel?: (raw: string) => boolean;
     isKnownInlineModel?: (raw: string) => boolean;
     onRemove?: DirectiveRemoval;
   },
@@ -285,7 +321,12 @@ export function extractModelDirective(
   source?: "alias" | "model";
 } {
   const aliases = normalizeStringEntries(options?.aliases);
-  const scanned = scanModelDirective(body, aliases, options?.modelAliasIndex);
+  const names = {
+    aliases,
+    index: options?.modelAliasIndex,
+    isConfiguredModel: options?.isConfiguredModel,
+  };
+  const scanned = scanModelDirective(body, names);
   const modelMatch = scanned.match;
   const modelReference = scanned.args?.raw;
   const quotedModel = modelReference?.startsWith('"')
@@ -305,9 +346,6 @@ export function extractModelDirective(
     !scanned.args?.scope &&
     !scanned.args?.rawRuntime &&
     tail.trimStart().startsWith('"');
-  if (malformedQuotedModel && !tail.includes('@"')) {
-    return { cleaned: body, hasDirective: false, scopeConflict: false };
-  }
   const aliasPattern =
     (modelMatch && !profileSelection) || aliases.length === 0
       ? undefined
@@ -325,14 +363,16 @@ export function extractModelDirective(
     modelReference?.endsWith("@") ||
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection &&
-      ((!scanned.args?.runtimeTaskBoundary && /^\S/.test(tail)) ||
+      ((!scanned.args?.runtimeTaskBoundary &&
+        !(profileSelection === "numeric-suffix" && TASK_SEPARATOR.test(tail)) &&
+        /^\S/.test(tail)) ||
         RUNTIME_OPTION.test(scanned.args?.unexpectedOption ?? "")));
   const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern));
   if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
   const { raw, rawRuntime, scope, end, unexpectedOption } =
-    scanned.args ?? readModelArguments(body, match, aliases, options?.modelAliasIndex);
+    scanned.args ?? readModelArguments(body, match, names);
   const remaining = body.slice(end);
   if (
     (invalidQuotedProfile || invalidReference || unexpectedOption) &&
@@ -348,11 +388,7 @@ export function extractModelDirective(
     findDirective(body, MODEL_DIRECTIVE_PATTERN, {
       start: modelEnd,
       accept: (candidate) =>
-        Boolean(
-          profileSelectionKind(
-            readModelArguments(body, candidate, aliases, options?.modelAliasIndex).raw,
-          ),
-        ),
+        Boolean(profileSelectionKind(readModelArguments(body, candidate, names).raw)),
     });
   const competingSelection = profileSelection
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
@@ -361,7 +397,7 @@ export function extractModelDirective(
           return (
             selectionIntent(
               candidate,
-              readModelArguments(body, candidate, aliases, options?.modelAliasIndex),
+              readModelArguments(body, candidate, names),
               options?.isKnownInlineModel,
             ) === true
           );

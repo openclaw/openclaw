@@ -327,6 +327,49 @@ describe("reply directive resolution", () => {
     },
   );
 
+  it("binds an account across punctuation only for the configured literal on its provider", async () => {
+    const cfg: OpenClawConfig = {
+      commands: { text: true },
+      agents: {
+        defaults: {
+          models: { "anthropic/fable,review": {}, "anthropic/claude-opus-4-6": { alias: "fable" } },
+        },
+      },
+    };
+    const task = "contact a@example.org";
+    const { result } = await resolveModelDirective({
+      body: "/model anthropic/fable,review@anthropic:work -s " + task,
+      cfg,
+    });
+    expect(continued(result).directives).toMatchObject({
+      rawModelDirective: "anthropic/fable,review",
+      rawModelProfile: "anthropic:work",
+      cleaned: task,
+    });
+    const other = await resolveModelDirective({
+      body: "/model other/fable,review@example.org",
+      cfg,
+    });
+    expect(continued(other.result).directives).toMatchObject({
+      rawModelDirective: "other/fable",
+      rawModelProfile: undefined,
+      cleaned: ",review@example.org",
+    });
+  });
+
+  it.each([
+    ["/model anthropic/claude-opus-4-6", ",review@example.org"],
+    ["/model fable", "，请联系qa+ops@example.org"],
+    ["/think high/model fable", ";a@b.example,c@d.example"],
+  ])("passes the original email task to the agent after %s", async (prefix, task) => {
+    const { result, sessionCtx } = await resolveModelDirective({ body: prefix + task });
+    const turn = continued(result);
+    expect(turn.directives.hasModelDirective).toBe(true);
+    expect(turn.directives.rawModelProfile).toBeUndefined();
+    expect(turn.cleanedBody).toBe(task);
+    expect(sessionCtx.Body).toBe(task);
+  });
+
   it.each([
     [
       "/model anthropic/claude-opus-4-6 -2 + 5: explain the result",
