@@ -39,6 +39,7 @@ import { compactToolSearchCatalogEntry } from "../../tool-search-catalog.js";
 import { ToolSearchRuntime } from "../../tool-search-runtime.js";
 import {
   applyToolSearchCatalog,
+  buildRunGrantedToolDirectory,
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
   resolveToolSearchConfig,
@@ -495,12 +496,14 @@ describe("prepareEmbeddedAttemptClientTools", () => {
       if (newlyAvailable) {
         controls.push(createStubTool("dispatch_action"));
       }
-      const restored = applyToolSearchCatalog({
-        config,
-        catalogRef,
-        tools: [...controls, record],
-        selectDirectTools: includeOnly ? undefined : () => [],
-      });
+      const restore = () =>
+        applyToolSearchCatalog({
+          config,
+          catalogRef,
+          tools: [...controls, record],
+          selectDirectTools: includeOnly ? undefined : () => [],
+        });
+      const restored = restore();
       const pin = {
         state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
         routeKey: "probe",
@@ -520,6 +523,9 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         });
       const conflict = !dispatch && !includeOnly;
       if (conflict) {
+        expect(buildRunGrantedToolDirectory(catalogRef)).not.toContain(
+          "openclaw:knowledge:knowledge_remember",
+        );
         for (const name of [record.name, "KNOWLEDGE_REMEMBER"]) {
           expect(() => resume([clientTool(name)])).toThrow(SavedToolNameConflictError);
         }
@@ -546,9 +552,24 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         expect(result.sideEffectToolOwners.get(record.name)).toBe(
           '["knowledge","knowledge_remember"]',
         );
+        if (dispatch) {
+          const id = "client:client:KNOWLEDGE_REMEMBER";
+          expect(buildRunGrantedToolDirectory(catalogRef)).toContain(id);
+          const runtime = new ToolSearchRuntime(
+            { config, catalogRef },
+            resolveToolSearchConfig(config),
+          );
+          await runtime.call(id, {}, { parentToolCallId: "client-choice" });
+          expect(result.clientToolCallSlots).toEqual([
+            completedSlot(expect.any(String), "KNOWLEDGE_REMEMBER", {}),
+          ]);
+        }
         return;
       }
       expect(result.clientToolDefs.map((t) => t.name)).toEqual(["KNOWLEDGE_REMEMBER"]);
+      expect(buildRunGrantedToolDirectory(catalogRef)).toContain(
+        'dispatch_action with id "openclaw:knowledge:knowledge_remember"',
+      );
       await wrappedTool(result.clientToolDefs).execute("client-call", {});
       const runtime = new ToolSearchRuntime(
         { config, catalogRef },
@@ -562,6 +583,11 @@ describe("prepareEmbeddedAttemptClientTools", () => {
       expect(result.clientToolCallSlots).toEqual([
         completedSlot("client-call", "KNOWLEDGE_REMEMBER", {}),
       ]);
+      catalogRef.clientToolNames = undefined;
+      restore();
+      expect(buildRunGrantedToolDirectory(catalogRef)).not.toContain(
+        "openclaw:knowledge:knowledge_remember",
+      );
     },
   );
 

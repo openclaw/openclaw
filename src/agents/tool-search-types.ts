@@ -73,6 +73,7 @@ export type ToolSearchCatalogEntry = {
   description: string;
   directVisible?: boolean;
   deferredByPin?: true;
+  knowledgeClientCollision?: true;
   requiresExactId?: boolean;
   onDemand?: true;
   listedMcpInputSchema?: AnyAgentTool["parameters"] | null;

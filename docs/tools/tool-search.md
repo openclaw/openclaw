@@ -129,7 +129,8 @@ so the model can call them. With only `exclude`, ordinary plugin hints are
 ignored, but the [routine Knowledge tools](/plugins/knowledge/tools) still
 compete for the shared budget. Tools that match `exclude` normally stay direct
 and outside the catalog. When a saved MCP alias reserves a name, the conflicting
-operation stays searchable and callable by its exact catalog ID.
+operation stays searchable by its exact catalog ID. Calling it in tools mode
+requires an available `dispatch_action`.
 
 ## MCP tool directory
 

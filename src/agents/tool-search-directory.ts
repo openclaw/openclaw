@@ -144,12 +144,32 @@ export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | 
   const rows = entries
     .filter(
       (entry) =>
-        !entry.directVisible &&
-        isRunGrantedDirectoryEntry(entry) &&
+        (entry.knowledgeClientCollision ||
+          (!entry.directVisible && isRunGrantedDirectoryEntry(entry))) &&
         isAgentToolExecutionAvailable(entry.tool),
     )
     .map((entry) => {
       const row = prepareToolDirectoryRow(entry);
+      if (row && entry.knowledgeClientCollision) {
+        const client = entries.find(
+          (candidate) =>
+            candidate.source === "client" &&
+            candidate.name.toLowerCase() === entry.name &&
+            isAgentToolExecutionAvailable(candidate.tool),
+        );
+        const clientId = client && formatToolDirectoryIdentifier(client.id);
+        if (entry.directVisible && !clientId) {
+          return undefined;
+        }
+        const nativeRoute = entry.directVisible
+          ? entry.name
+          : `dispatch_action with id "${entry.id}" and the original parameters in args`;
+        const clientRoute = clientId
+          ? ` For client function requests, use dispatch_action with id "${clientId}" and the original parameters in args.`
+          : " Do not use the bare name for Knowledge.";
+        row.label = `- For Knowledge instructions referring to ${entry.name}, use ${nativeRoute}.${clientRoute}`;
+        return row;
+      }
       if (!row || (!entry.requiresExactId && nameCounts.get(entry.name) === 1)) {
         return row;
       }

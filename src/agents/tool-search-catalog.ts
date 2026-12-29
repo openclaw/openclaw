@@ -152,6 +152,7 @@ function sameCatalogDescriptor(a: ToolSearchCatalogEntry, b: ToolSearchCatalogEn
       a.description === b.description &&
       (a.directVisible === true) === (b.directVisible === true) &&
       a.deferredByPin === b.deferredByPin &&
+      a.knowledgeClientCollision === b.knowledgeClientCollision &&
       (a.requiresExactId === true) === (b.requiresExactId === true) &&
       (a.mcp === b.mcp || stableStringify(a.mcp) === stableStringify(b.mcp)) &&
       sameCatalogSchema(a.source, a.listedMcpInputSchema, b.listedMcpInputSchema) &&
@@ -802,6 +803,9 @@ export function applyToolCatalogCompaction(
       // A complete saved listing cannot grow mid-session. Keep newly
       // available direct tools discoverable in the turn's deferred list.
       entry.directVisible = directVisible;
+      if (canDispatch && shadowedByClient(tool)) {
+        entry.knowledgeClientCollision = true;
+      }
       if (defaultDirect && !directVisible) {
         entry.deferredByPin = true;
       }
