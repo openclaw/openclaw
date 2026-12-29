@@ -653,8 +653,8 @@ extension OpenClawChatView {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
-                    Color.clear
-                        .frame(height: Layout.messageListPaddingBottom + 1)
+                    self.endOfListRow(transcript)
+                        .chatColumn(self.columnLayout)
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
@@ -858,7 +858,7 @@ extension OpenClawChatView {
         .onChange(of: self.viewModel.messageQueue.held.map(\.id)) { previous, held in
             self.queuedMessageJoinedTranscript(previous: previous, held: held)
         }
-        .onChange(of: self.viewModel.showsRunAsWorking && !self.hasVisibleStreamingAssistantText, initial: true) {
+        .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
         .onChange(of: self.viewModel.readerHistoryDeletionRevision) { _, _ in
@@ -995,7 +995,8 @@ extension OpenClawChatView {
             rows: transcript.rows,
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.viewModel.showsRunAsWorking || self.hasVisibleStreamingAssistantText,
+            hasLive: self.hasVisibleStreamingAssistantText ||
+                (self.viewModel.hasBlockingRunActivity && !self.showsWorkingAtEnd(transcript)),
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers, forwarded: inputs.forwarded)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
@@ -1079,7 +1080,7 @@ extension OpenClawChatView {
     {
         let key = ChatReadingRowKey(cell)
         let bottom = spacing.bottom(cell)
-        let working = cell.id == .live && self.showsWorkingIndicator
+        let working = cell.id == .live && self.showsWorkingIndicator && !self.showsWorkingAtEnd(transcript)
         return Group {
             if cell.group.runID != nil {
                 ChatAssistantRunFrame(
@@ -1223,19 +1224,7 @@ extension OpenClawChatView {
         ChatRunStatusContent {
             if self.showsWorkingIndicator {
                 #if os(iOS)
-                let run = self.viewModel.liveUsageRunID
-                let items = self.displayOptions.contains(.toolActivity) ? run.map {
-                    transcript.toolItems(for: $0, live: self.viewModel.toolActivities)
-                } ?? [] : []
-                let pending = items.last(where: \.isPending)
-                let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
-                ChatTypingIndicatorBubble(
-                    showsAssistantAvatar: self.showsAssistantAvatars,
-                    status: self.viewModel.runWorkingLabel,
-                    isAnswering: streaming == .response && self.viewModel.streamingAssistantRunID == run,
-                    toolLabel: pending?.stepTitle(chatName: name),
-                    openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
-                    .id(self.viewModel.workingIndicatorIdentity)
+                if !self.showsWorkingAtEnd(transcript) { self.workingLine(transcript) }
                 #else
                 ChatTypingIndicatorBubble(
                     showsAssistantAvatar: self.showsAssistantAvatars,
@@ -1247,6 +1236,50 @@ extension OpenClawChatView {
             }
         }
     }
+
+    #if os(iOS)
+    @ViewBuilder
+    private func workingLine(_ transcript: ChatTranscriptPresentation) -> some View {
+        let run = self.viewModel.liveUsageRunID
+        let items = self.displayOptions.contains(.toolActivity) ? run.map {
+            transcript.toolItems(for: $0, live: self.viewModel.toolActivities)
+        } ?? [] : []
+        let pending = items.last(where: \.isPending)
+        let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
+        ChatTypingIndicatorBubble(
+            showsAssistantAvatar: self.showsAssistantAvatars,
+            status: self.viewModel.runWorkingLabel,
+            isAnswering: self.visibleStreamingAssistantContent == .response &&
+                self.viewModel.streamingAssistantRunID == run,
+            toolLabel: pending?.stepTitle(chatName: name),
+            openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
+            .id(self.viewModel.workingIndicatorIdentity)
+    }
+
+    /// Under the person's message Working stands where the reply will start. After that it uses the
+    /// empty line that ends every chat, so the words stay put when it goes.
+    private func showsWorkingAtEnd(_ transcript: ChatTranscriptPresentation) -> Bool {
+        self.showsWorkingIndicator &&
+            (self.hasVisibleStreamingAssistantText || transcript.rows.last?.startsTurn == false)
+    }
+
+    private func endOfListRow(_ transcript: ChatTranscriptPresentation) -> some View {
+        ZStack(alignment: .leading) {
+            Text(verbatim: " ").font(OpenClawChatTypography.transcriptBody).hidden()
+            ChatRunStatusContent {
+                if self.showsWorkingAtEnd(transcript) {
+                    self.workingLine(transcript)
+                        .environment(\.openClawAssistantRunContent, true)
+                        .padding(.leading, self.showsAssistantAvatars ? 36 : 0)
+                        .padding(.top, -5)
+                        .padding(.bottom, -5 - ChatTypingIndicatorBubble.inspectionPadding)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ChatWorkingClawView.height, alignment: .leading)
+    }
+    #endif
 
     /// One value per view model. Its getters run in the leaf that calls them, so only media,
     /// widget and favicon views observe health and the source context.
@@ -1878,7 +1911,7 @@ extension OpenClawChatView {
     }
 
     private var showsWorkingIndicator: Bool {
-        self.viewModel.showsRunAsWorking &&
+        self.viewModel.hasBlockingRunActivity &&
             (!self.hasVisibleStreamingAssistantText || self.viewModel.liveUsageRunID != nil)
     }
 

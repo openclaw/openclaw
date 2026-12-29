@@ -307,23 +307,6 @@ struct ChatReadingPolicy {
         return sent.floor
     }
 
-    /// A working row still under the sent turn's finished reply, in the passes before the run clears:
-    /// its height, which the transcript does not count, so it neither rises for the row nor falls
-    /// back when it goes. Only the reply row (whose marker can register a pass late) and the
-    /// working row may sit under the turn, and the working row no longer directly under it.
-    static func settlingTail(turn: ChatReadingRow, rows: [ChatReadingRow], workingRowOnly: Bool) -> CGFloat {
-        guard workingRowOnly else { return 0 }
-        let below = rows.filter { $0.key != turn.key && $0.frame.minY >= turn.frame.maxY - 0.5 }
-            .sorted { $0.frame.minY < $1.frame.minY }
-        guard let live = below.last, below.count <= 2,
-              live.key.canShowWorking,
-              live.frame.minY > turn.frame.maxY + 1 else { return 0 }
-        for row in below.dropLast() {
-            guard case .cell(.row) = row.key else { return 0 }
-        }
-        return live.frame.height
-    }
-
     /// The offset that puts a sent turn at its rest. Rows already below it count toward the reserve.
     static func restOffset(
         _ rest: ChatSentTurnRest,
@@ -1346,15 +1329,6 @@ final class ChatReadingPosition {
         return nil
     }
 
-    private func settlingTail(in collection: UICollectionView) -> CGFloat {
-        guard self.workingRowOnly, let key = self.policy.sentTurn?.key,
-              let turn = self.row(key, in: collection) else { return 0 }
-        let rows = self.rows.compactMap { key, entry in
-            entry.marker.flatMap { Self.row(of: $0, key: key, in: collection) }
-        }
-        return ChatReadingPolicy.settlingTail(turn: turn, rows: rows, workingRowOnly: true)
-    }
-
     /// A laid-out row under this one (the reply's first row).
     private func hasRow(below key: ChatReadingRowKey, in collection: UICollectionView) -> Bool {
         guard let turn = self.row(key, in: collection) else { return false }
@@ -1580,10 +1554,8 @@ final class ChatReadingPosition {
     /// repeat notification when neither the viewport nor the rows the policy reads moved.
     private func reconcileIfNeeded(observedPrependFrame: Bool = false) {
         guard !self.reconciling, let collection = self.scroller,
-              var geometry = self.geometry(collection) else { return }
+              let geometry = self.geometry(collection) else { return }
         self.observe(collection)
-        let tail = self.settlingTail(in: collection)
-        geometry.contentHeight -= tail
         let interacting = self.readerOwnsScroll(collection)
         let sentKey = self.policy.sentTurn?.key
         let sentRow = sentKey.flatMap { self.row($0, in: collection) }
@@ -1628,7 +1600,6 @@ final class ChatReadingPosition {
         self.reconcile(
             collection,
             geometry: geometry,
-            tail: tail,
             sentRow: sentRow,
             interacting: interacting,
             observedPrependFrame: observedPrependFrame)
@@ -1639,7 +1610,6 @@ final class ChatReadingPosition {
     private func reconcile(
         _ collection: UICollectionView,
         geometry: ChatReadingGeometry,
-        tail: CGFloat,
         sentRow: ChatReadingRow?,
         interacting: Bool,
         observedPrependFrame: Bool)
@@ -1665,7 +1635,6 @@ final class ChatReadingPosition {
             // lay out any newly visible cells on the next natural pass.
             guard let adjusted = self.geometry(collection) else { return }
             geometry = adjusted
-            geometry.contentHeight -= tail
         }
         self.renameReidentifiedAnchors()
         // Read before the call: layout holds mutable access to policy through its row closure.
@@ -1772,7 +1741,7 @@ final class ChatReadingPosition {
         /// only by this identity, not by a reading key or an `.id` inside the row.
         fileprivate var listID: ChatAssistantListCell.ID?
 
-        /// Ungrouped text and Working share a List ID but occupy different native rows.
+        /// Ungrouped live rows share a List ID.
         fileprivate func readingKey(for key: ChatReadingRowKey) -> ChatReadingRowKey {
             key == .cell(.live) ? .livePart(ObjectIdentifier(self)) : key
         }

@@ -142,7 +142,7 @@ final class ChatLiveListRowsTests: XCTestCase {
         XCTAssertEqual(scroll.fullyListedSession, model.currentSessionTarget)
     }
 
-    func testUngroupedStreamingAndWorkingKeepSeparateListRows() async throws {
+    func testUngroupedStreamingKeepsWorkingOutOfItsRow() async throws {
         let scene = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .first { $0.activationState == .foregroundActive })
@@ -196,8 +196,8 @@ final class ChatLiveListRowsTests: XCTestCase {
             let liveRows = collection.visibleCells.filter { Self.containsLiveMarker(in: $0) }
             XCTAssertEqual(
                 liveRows.count,
-                2,
-                "Streaming text and Working need independent native rows; overlapping=\(overlapping)")
+                1,
+                "Working stays in the line that ends the chat; overlapping=\(overlapping)")
             let streamTop = try XCTUnwrap(liveRows.map(\.frame.minY).min())
             model.upsertQuestion(QuestionRecord(
                 id: "route-choice",
