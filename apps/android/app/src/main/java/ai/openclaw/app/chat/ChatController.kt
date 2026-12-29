@@ -41,6 +41,7 @@ import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.app.takeUtf16Safe
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -9666,8 +9667,7 @@ private fun boundedToolText(
 ): String? {
   val text = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
   if (text.length <= limit) return text
-  val end = if (Character.isSurrogatePair(text[limit - 1], text[limit])) limit - 1 else limit
-  return text.take(end).trimEnd() + "…"
+  return text.takeUtf16Safe(limit).trimEnd() + "…"
 }
 
 private fun toolResultText(element: JsonElement?): String? =

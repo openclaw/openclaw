@@ -182,6 +182,7 @@ class ChatMessageContentParsingTest {
 
     assertEquals(2_001, result?.toolActivity?.result?.length)
     assertEquals("command: $command…", call?.toolActivity?.detail)
+    assertEquals(Json.parseToJsonElement("""{"command":"$command…"}"""), call?.toolActivity?.arguments)
     assertEquals(null, call?.toolActivity?.result)
   }
 
