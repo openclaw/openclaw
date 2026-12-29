@@ -3,6 +3,7 @@ import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
+import { MobileUpdate } from "../app/mobile-update.tsx";
 import type { UnreadSessionsSource } from "../app/native-gateway-health.runtime.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
@@ -584,6 +585,7 @@ export class AppSidebarOwner
               <Show when={!this.connectionPending} fallback={<GatewaySidebarSkeleton />}>
                 {}
                 <SidebarPanelHeader host={this} toolbar={toolbar} />
+                <MobileUpdate enabled={this.navigationVisible} layer="drawer" />
                 <div
                   ref={scrollRef}
                   class={["sidebar-shell__body", `sidebar-shell__body--scroll-${scroll.state()}`]}

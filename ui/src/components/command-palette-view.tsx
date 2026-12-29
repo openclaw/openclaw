@@ -10,6 +10,7 @@ import {
   Show,
   type Accessor,
 } from "solid-js";
+import { MobileUpdate } from "../app/mobile-update.tsx";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { MAX_HUMAN_MENTIONS } from "../lib/chat/human-mentions.ts";
@@ -475,6 +476,7 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                 onOpenImage={setImage}
               />
             </Show>
+            <MobileUpdate enabled layer="palette" />
             <CommandPaletteInput
               mode={current().mode}
               onAutofocusRef={(element) => {

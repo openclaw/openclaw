@@ -35,7 +35,7 @@ import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { loadDragPreview, previewDrag } from "./drag-preview.ts";
-import { MobileUpdate, mobileUpdate } from "./mobile-update.tsx";
+import { MobileUpdateFallback, mobileUpdate } from "./mobile-update.tsx";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -444,14 +444,7 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
-        <MobileUpdate
-          enabled={
-            !view().mergedChatChrome ||
-            (view().sessionRoute
-              ? !props.host.routeState.renderedSessionKey
-              : props.host.routeState.routeId !== "new-session")
-          }
-        />
+        <MobileUpdateFallback />
         <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
             <InlineAlert

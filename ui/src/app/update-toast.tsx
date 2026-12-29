@@ -43,16 +43,17 @@ export function bindUpdateToast(
     const running = run.status === "running";
     const waiting = running && run.phase === "requested";
     const inline = running && hasShell && !isNativeEmbedHost() && isMobileNavLayout();
-    const reconnecting = running && !inline && gateway.snapshot.phase !== "connected";
+    const reconnecting = running && gateway.snapshot.phase !== "connected";
     const key = running ? (waiting ? "preparing" : "processing") : run.status;
     const message = reconnecting ? t("updates.dialog.reconnecting") : t(`updates.run.toast.${key}`);
-    const description = reconnecting
-      ? t("updates.run.reconnecting")
-      : running
-        ? waiting
-          ? undefined
-          : t(`updates.run.phase.${run.phase}`)
-        : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
+    const description =
+      reconnecting && !inline
+        ? t("updates.run.reconnecting")
+        : running
+          ? waiting
+            ? undefined
+            : t(`updates.run.phase.${run.phase}`)
+          : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
     if (inline) {
       setLabel([message, description].filter(Boolean).join(" · "));
       setMobileUpdate(() => row);
