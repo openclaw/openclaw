@@ -262,6 +262,7 @@ it.each(receiptStates)(
     const revoke = "Turn off Gateway desktop control";
     await waitForPage(() => expect(button("Enable")).toBeDefined());
     button("Enable")!.click();
+    await vi.dynamicImportSettled();
     await waitForPage(() => expect(button("Allow and test")).toBeDefined());
     button("Allow and test")!.click();
     if (state === "cancelled") {
