@@ -127,7 +127,15 @@ openclaw-modal-dialog {
 
 .oc-modal-dialog openclaw-modal-actions.confirm-dialog-actions--stacked {
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
+}
+
+openclaw-modal-dialog:has(.chat-provider-review-dialog .btn:nth-child(4)) {
+  --openclaw-modal-width: 720px;
+
+  .chat-provider-review-dialog .btn {
+    flex-grow: 1;
+  }
 }
 
 .oc-modal-dialog .confirm-dialog-choice-actions {
@@ -343,6 +351,14 @@ openclaw-modal-dialog.drawer--floating > .oc-modal-dialog {
 
   openclaw-modal-dialog.drawer--floating {
     --openclaw-drawer-inset: 12px;
+  }
+
+  .oc-modal-dialog openclaw-modal-actions :is(button, .btn, :has(> .btn)) {
+    flex-grow: 1;
+  }
+
+  .oc-modal-dialog openclaw-modal-actions > [role="status"] {
+    flex-basis: 100%;
   }
 
   .oc-modal-dialog {
