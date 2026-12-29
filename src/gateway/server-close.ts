@@ -56,8 +56,6 @@ import {
 const shutdownLog = createSubsystemLogger("gateway/shutdown");
 const GATEWAY_SHUTDOWN_HOOK_TIMEOUT_MS = 1_000;
 const GATEWAY_PRE_RESTART_HOOK_TIMEOUT_MS = 1_000;
-const getActiveSessionsShutdownDrainTimeoutMs = () =>
-  resolveTimeoutMs("gateway.active-sessions-shutdown-drain", 2_000);
 const WEBSOCKET_CLOSE_FORCE_CONTINUE_MS = 250;
 const getHttpCloseGraceMs = () => resolveTimeoutMs("gateway.server-close.http-close-grace", 1_000);
 const getHttpCloseForceWaitMs = () =>
@@ -407,13 +405,17 @@ async function closeGatewayResources(
     if (params.drainActiveSessionsForShutdown) {
       await shutdownStep("session-end-drain", async () => {
         const drainReason: "shutdown" | "restart" = restart ? "restart" : "shutdown";
+        const totalTimeoutMs = resolveTimeoutMs(
+          "gateway.active-sessions-shutdown-drain.total",
+          2_000,
+        );
         const result = await params.drainActiveSessionsForShutdown!({
           reason: drainReason,
-          totalTimeoutMs: getActiveSessionsShutdownDrainTimeoutMs(),
+          totalTimeoutMs,
         });
         if (result.timedOut) {
           shutdownLog.warn(
-            `session-end-drain timed out after ${getActiveSessionsShutdownDrainTimeoutMs()}ms after ${result.emittedSessionIds.length} sessions; continuing shutdown`,
+            `session-end-drain timed out after ${totalTimeoutMs}ms after ${result.emittedSessionIds.length} sessions; continuing shutdown`,
           );
           recordShutdownWarning(warnings, "session-end-drain");
         }

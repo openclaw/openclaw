@@ -142,6 +142,7 @@ export async function probeMcpServersOrFail(params: {
             connectionTimeoutMs: resolveTimeoutMs(
               "cli.mcp-probe-initialize",
               DEFAULT_MCP_PROBE_INITIALIZE_TIMEOUT_MS,
+              params.config,
             ),
           },
     ]),

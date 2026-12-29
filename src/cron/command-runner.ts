@@ -7,7 +7,7 @@ import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invoc
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { isScheduledBackupCommand } from "./backup-command.js";
+import { isScheduledBackupCommand, resolveScheduledBackupTimeoutMs } from "./backup-command.js";
 import {
   buildCronCommandSummary,
   isCronCommandActionCriticalLine,
@@ -136,7 +136,9 @@ export async function runCronCommandJob(params: {
         produced.result = await runCommandWithTimeout(launch.argv, {
           ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
           timeoutMs:
-            params.timeoutMs ?? secondsToMs(payload.timeoutSeconds) ?? DEFAULT_JOB_TIMEOUT_MS,
+            params.timeoutMs ??
+            secondsToMs(payload.timeoutSeconds) ??
+            (scheduledBackup ? resolveScheduledBackupTimeoutMs() : DEFAULT_JOB_TIMEOUT_MS),
           ...(payload.cwd ? { cwd: payload.cwd } : {}),
           ...(payload.input !== undefined ? { input: payload.input } : {}),
           ...(env ? { env } : {}),

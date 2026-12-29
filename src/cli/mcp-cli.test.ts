@@ -10,6 +10,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
+import { probeMcpServersOrFail } from "./mcp-cli-probe.js";
 import {
   cleanupMcpCliTestState,
   createWorkspace,
@@ -584,6 +585,39 @@ it.each([
   }
   expect(await readServer()).toEqual({ command: "node", args: [script] });
 });
+
+it.each([
+  [undefined, undefined, 5_000],
+  [950, 2_000, 950],
+  [12_000, 2_000, 12_000],
+  [0, 2_000, 2_000],
+] as const)(
+  "uses the selected MCP probe budget (config=%s, env=%s)",
+  async (setting, envMs, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "cli.mcp-probe-initialize": envMs }));
+    const servers = {
+      docs: { command: "node" },
+      fixed: { command: "node", connectionTimeoutMs: 750 },
+    };
+    setCreateSessionMcpRuntimeOverride((params) => {
+      expect(params.cfg?.mcp?.servers).toMatchObject({
+        docs: { connectionTimeoutMs: expected },
+        fixed: { connectionTimeoutMs: 750 },
+      });
+      return probeRuntime(params, "probe-budget", async () =>
+        catalog({
+          docs: { serverName: "docs", launchSummary: "node", toolCount: 0 },
+          fixed: { serverName: "fixed", launchSummary: "node", toolCount: 0 },
+        }),
+      );
+    });
+    await probeMcpServersOrFail({
+      config: setting === undefined ? {} : { timeouts: { "cli.mcp-probe-initialize": setting } },
+      servers,
+      path: configPath,
+    });
+  },
+);
 
 it("probes a new server while holding state ownership for its launch", async () => {
   const owned: boolean[] = [];

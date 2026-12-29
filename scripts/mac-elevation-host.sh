@@ -8,6 +8,7 @@ timeout_ms() {
     value="$(jq -enr --arg key "$1" 'env.OPENCLAW_TIMEOUTS | fromjson | objects | .[$key] | numbers | select(. == floor and . > 0 and . <= 2147000000) | floor' 2>/dev/null)" || value=""
   fi
   printf '%s\n' "${value:-$2}"
+  [[ "${3:-}" != "require-configured" || -n "$value" ]]
 }
 
 monotonic_ms() {
@@ -1894,9 +1895,9 @@ prepare_gateway_attestation() {
 
 verify_gateway_node_readiness() {
   local expected_version="$1" nodes_json
-  local attempt deadline remaining probe_ms request_ms started_ms probe_deadline
+  local attempt deadline remaining probe_ms request_ms started_ms probe_deadline configured_probe=1
   deadline="$(poll_deadline_ms macos.elevation-node-ready)"
-  probe_ms="$(timeout_ms macos.elevation-readiness-probe 3000)"
+  probe_ms="$(timeout_ms macos.elevation-readiness-probe 3000 require-configured)" || configured_probe=0
   for ((attempt=0; ; attempt++)); do
     poll_has_time "$deadline" "$attempt" 30 || return 1
     started_ms="$(monotonic_ms)"
@@ -1906,8 +1907,15 @@ verify_gateway_node_readiness() {
       ((remaining > 0)) || return 1
       ((request_ms <= remaining)) || request_ms="$remaining"
     fi
-    probe_deadline=$((started_ms + request_ms))
-    nodes_json="$(run_openclaw_cli --readiness-deadline "$probe_deadline" nodes status --connected --json --timeout "$request_ms" 2>/dev/null)" || nodes_json=""
+    probe_deadline="$deadline"
+    if ((configured_probe)); then
+      probe_deadline=$((started_ms + request_ms))
+    fi
+    if ((probe_deadline)); then
+      nodes_json="$(run_openclaw_cli --readiness-deadline "$probe_deadline" nodes status --connected --json --timeout "$request_ms" 2>/dev/null)" || nodes_json=""
+    else
+      nodes_json="$(run_openclaw_cli nodes status --connected --json --timeout "$request_ms" 2>/dev/null)" || nodes_json=""
+    fi
     if jq -e \
       --arg nodeId "$EXPECTED_NODE_ID" \
       --arg version "$expected_version" \
@@ -1925,7 +1933,7 @@ verify_gateway_node_readiness() {
         ($matches[0].computerUse | type) == "object"
       ' <<<"$nodes_json" >/dev/null 2>&1
     then
-      if (( $(monotonic_ms) < probe_deadline )); then
+      if (( !probe_deadline || $(monotonic_ms) < probe_deadline )); then
         return 0
       fi
     fi

@@ -131,6 +131,7 @@ it.for([
   { slow: true, total: 250, probe: 3_000 },
   { slow: true, total: 950, probe: 150 },
   { slow: false, total: 5_000, probe: 3_000 },
+  { slow: false, total: 8_000, probe: undefined },
 ])(
   "bounds the whole readiness CLI before accepting a late result (slow=$slow, overall=$total, attempt=$probe)",
   async ({ slow, total, probe }, mac) => {
@@ -152,6 +153,12 @@ it.for([
       cli,
       shellScript(
         ...(slow ? ["/usr/bin/perl -e 'select undef, undef, undef, 0.8'"] : []),
+        ...(probe === undefined
+          ? [
+              'test "$*" = "nodes status --connected --json --timeout 3000"',
+              "/usr/bin/perl -e 'select undef, undef, undef, 3.2'",
+            ]
+          : []),
         'touch "$MARKER"',
         "echo " + quoteCliArg(JSON.stringify({ nodes: [node] })),
       ),

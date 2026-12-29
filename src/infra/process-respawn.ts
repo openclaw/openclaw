@@ -192,15 +192,14 @@ export function registerGatewayRuntimeRecovery(params: {
         "a runtime recovery restart happened within the last five minutes.",
       );
     }
+    const timeoutMs = resolveTimeoutMs("infra.process-respawn.recover", 5_000);
     let service: GatewayServiceState;
     if (decision.supervisor === "launchd") {
       const { readLoadedLaunchAgentState, readCorrespondingLaunchAgentCommand } =
         await import("../daemon/launchd-runtime.js");
-      const loaded = await readLoadedLaunchAgentState(process.env, {
-        timeoutMs: resolveTimeoutMs("infra.process-respawn.recover", 5_000),
-      });
+      const loaded = await readLoadedLaunchAgentState(process.env, { timeoutMs });
       const command = loaded.launchAgent
-        ? await readCorrespondingLaunchAgentCommand(process.env, loaded.launchAgent, 5_000)
+        ? await readCorrespondingLaunchAgentCommand(process.env, loaded.launchAgent, timeoutMs)
         : null;
       service = { ...loaded, command, env: mergeGatewayServiceEnv(process.env, command) };
     } else {
@@ -210,7 +209,7 @@ export function registerGatewayRuntimeRecovery(params: {
         env: process.env,
         requireEffective: true,
         requireLoadedCommand: true,
-        timeoutMs: resolveTimeoutMs("infra.process-respawn.recover", 5_000),
+        timeoutMs,
       });
     }
     const executable = service.command?.programArguments[0];

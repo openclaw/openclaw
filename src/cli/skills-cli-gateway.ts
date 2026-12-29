@@ -38,13 +38,16 @@ export async function callSkillsGateway<T>(params: {
 }): Promise<T> {
   const { callGateway } = await import("../gateway/call.js");
   return await callGateway<T>({
-    timeoutMs: resolveTimeoutMs(
-      "cli.skills-cli-gateway.gateway-skills-status",
-      GATEWAY_SKILLS_STATUS_TIMEOUT_MS,
-    ),
     clientName: GATEWAY_CLIENT_NAMES.CLI,
     mode: GATEWAY_CLIENT_MODES.CLI,
     ...params,
+    timeoutMs:
+      params.timeoutMs ??
+      resolveTimeoutMs(
+        "cli.skills-cli-gateway.gateway-skills-status",
+        GATEWAY_SKILLS_STATUS_TIMEOUT_MS,
+        params.config,
+      ),
   });
 }
 
@@ -98,6 +101,7 @@ export async function routeSkillsCliRequest<T>(params: {
             timeoutMs: resolveTimeoutMs(
               "cli.skills-cli-gateway.gateway-skills-mutation",
               GATEWAY_SKILLS_MUTATION_TIMEOUT_MS,
+              config,
             ),
           }
         : {}),
@@ -124,6 +128,7 @@ export async function routeSkillsCliRequest<T>(params: {
       timeoutMs: resolveTimeoutMs(
         "cli.skills-cli-gateway.gateway-skills-offline-lock",
         GATEWAY_SKILLS_OFFLINE_LOCK_TIMEOUT_MS,
+        config,
       ),
     }).catch(() => undefined);
     if (!lock) {

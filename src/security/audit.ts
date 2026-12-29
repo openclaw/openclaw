@@ -989,7 +989,7 @@ async function createAuditExecutionContext(
   const deep = opts.deep === true;
   const deepTimeoutMs = Math.max(
     250,
-    opts.deepTimeoutMs ?? resolveTimeoutMs("security.audit.deep", 5000),
+    opts.deepTimeoutMs ?? resolveTimeoutMs("security.audit.deep", 5000, cfg, env),
   );
   const configPath = opts.configPath ?? resolveConfigPath(env, stateDir);
   const workspaceDir = resolvePluginControlPlaneWorkspace({

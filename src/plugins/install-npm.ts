@@ -235,7 +235,7 @@ export async function installPluginFromNpmSpec(
       },
       extensionsDir: params.extensionsDir,
       npmDir: params.npmDir,
-      timeoutMs,
+      timeoutMs: params.timeoutMs,
       workTimeoutMs,
       signal: params.signal,
       logger,

@@ -80,21 +80,25 @@ it.each([undefined, 75, 900_000])(
 );
 
 it.each([
-  [undefined, 600_000],
-  [75, 75],
-  [900_000, 900_000],
+  [undefined, 0, 600_000],
+  [75, 0, 75],
+  [900_000, 0, 600_000],
+  [900_000, 599_500, 500],
 ] as const)(
-  "ends an admitted stalled upload at its %s ms I/O preference",
-  async (preference, expected) => {
+  "ends a stalled upload at the earlier of I/O %s and remaining validity after %s ms",
+  async (preference, elapsed, expected) => {
     vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.workspace.transfer": preference }));
-    const { service } = await repositoryTransfer(() => 10_000);
+    let now = 10_000;
+    const { service } = await repositoryTransfer(() => now);
+    const token = service.prepareUpload(environmentId, manifestRef);
+    now += elapsed;
     const req = new IncomingMessage(new Socket());
     const res = new ServerResponse(req);
     const admission = await createNodeWorkspaceTransferHttpCallback(service)({
       req,
       res,
       route: uploadRoute,
-      bearer: service.prepareUpload(environmentId, manifestRef),
+      bearer: token,
     });
     assert(admission.kind === "authorized");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -105,12 +109,15 @@ it.each([
     });
     const handling = admission.handle();
     try {
+      now += expected - 1;
       await vi.advanceTimersByTimeAsync(expected - 1);
       expect(req.destroyed).toBe(false);
+      now += 1;
       await vi.advanceTimersByTimeAsync(1);
       expect(req.destroyed).toBe(true);
       await handling;
       expect(res.headersSent).toBe(false);
+      expect(() => service.prepareUpload(environmentId, manifestRef)).not.toThrow();
     } finally {
       req.destroy();
       res.destroy();

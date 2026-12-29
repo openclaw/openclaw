@@ -24,6 +24,8 @@ import { isPackageDependencyName } from "./package-json.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
+const DEFAULT_NPM_PEER_REPAIR_TIMEOUT_MS = 300_000;
+
 type ManagedNpmRootManifest = {
   private?: boolean;
   dependencies?: Record<string, string>;
@@ -770,7 +772,9 @@ export async function repairManagedNpmRootOpenClawPeer(params: {
       cwd: params.npmRoot,
       timeoutMs: resolveInstallWorkTimeoutMs(
         params.workTimeoutMs,
-        Math.max(params.timeoutMs ?? 0, resolveTimeoutMs("infra.npm-managed-root", 300_000)),
+        params.timeoutMs === undefined
+          ? resolveTimeoutMs("infra.npm-managed-root", DEFAULT_NPM_PEER_REPAIR_TIMEOUT_MS)
+          : Math.max(params.timeoutMs, DEFAULT_NPM_PEER_REPAIR_TIMEOUT_MS),
       ),
       signal: params.signal,
       env: createSafeNpmInstallEnv(process.env, {

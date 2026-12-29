@@ -414,7 +414,10 @@ export async function resolveInstallerKindReadiness(kind: string): Promise<Skill
 
 export async function installSkill(params: SkillInstallRequest): Promise<SkillInstallResult> {
   const timeoutMs = Math.min(
-    Math.max(params.timeoutMs ?? resolveTimeoutMs("skills.install.skill", 300_000), 1_000),
+    Math.max(
+      params.timeoutMs ?? resolveTimeoutMs("skills.install.skill", 300_000, params.config),
+      1_000,
+    ),
     resolveTimeoutMs("skills.install.maximum", 900_000),
   );
   const workspaceDir = resolveUserPath(params.workspaceDir);

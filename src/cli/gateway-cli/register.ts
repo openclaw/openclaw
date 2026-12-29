@@ -170,6 +170,7 @@ function renderStabilitySummary(snapshot: DiagnosticStabilitySnapshot, rich: boo
 }
 
 async function writeSupportExportFromCli(opts: {
+  command: "diagnostics" | "stability";
   json?: boolean;
   output?: string;
   logLines?: string;
@@ -183,8 +184,11 @@ async function writeSupportExportFromCli(opts: {
   if (timeout == null) {
     const { readSourceConfigBestEffort } =
       await import("../../config/read-best-effort-config.runtime.js");
+    const config = await readSourceConfigBestEffort();
     timeout = String(
-      resolveTimeoutMs("cli.gateway.diagnostics", 3_000, await readSourceConfigBestEffort()),
+      opts.command === "stability"
+        ? resolveTimeoutMs("cli.gateway.stability-export", DEFAULT_GATEWAY_RPC_TIMEOUT_MS, config)
+        : resolveTimeoutMs("cli.gateway.diagnostics", 3_000, config),
     );
   }
   const rpc = {
@@ -477,20 +481,11 @@ export function registerGatewayCli(program: Command) {
           const bundleTarget = normalizeStabilityBundleTarget(opts.bundle);
           if (opts.export) {
             await writeSupportExportFromCli({
+              command: "stability",
               json: rpcOpts.json,
               output: opts.output,
               stabilityBundle: bundleTarget ?? "latest",
-              rpc: {
-                ...rpcOpts,
-                timeout:
-                  rpcOpts.timeout ??
-                  String(
-                    resolveTimeoutMs(
-                      "cli.gateway.stability-export",
-                      DEFAULT_GATEWAY_RPC_TIMEOUT_MS,
-                    ),
-                  ),
-              },
+              rpc: rpcOpts,
             });
             return;
           }
@@ -633,6 +628,7 @@ export function registerGatewayCli(program: Command) {
       gatewayAction(async (opts, command) => {
         const rpcOpts = resolveGatewayRpcOptions(opts, command);
         await writeSupportExportFromCli({
+          command: "diagnostics",
           json: opts.json,
           output: opts.output,
           logLines: opts.logLines,

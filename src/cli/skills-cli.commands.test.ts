@@ -12,6 +12,7 @@ import {
   type AgentSelectionContext,
 } from "../agents/agent-scope-config.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
 import { ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.js";
@@ -19,6 +20,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-schema-versions
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { callSkillsGateway, routeSkillsCliRequest } from "./skills-cli-gateway.js";
 import { registerSkillsCli } from "./skills-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
@@ -687,6 +689,58 @@ describe("skills cli commands", () => {
     expectOptions(mocks.gateway, { method: "skills.status", params });
     expect(JSON.parse(stdout.at(-1) ?? "{}").workspaceDir).toBe("/gateway/research");
   });
+  it.each([
+    [undefined, 1_500, 30_000, 250],
+    [[0, 0, 0], 1_500, 30_000, 250],
+    [[900, 3_000, 100], 900, 3_000, 100],
+    [[2_500, 45_000, 600], 2_500, 45_000, 600],
+  ] as const)(
+    "uses the selected Skills gateway budgets (settings=%s)",
+    async (settings, status, mutation, lock) => {
+      const config = settings
+        ? {
+            timeouts: {
+              "cli.skills-cli-gateway.gateway-skills-status": settings[0],
+              "cli.skills-cli-gateway.gateway-skills-mutation": settings[1],
+              "cli.skills-cli-gateway.gateway-skills-offline-lock": settings[2],
+            },
+          }
+        : {};
+      mocks.config.mockReturnValue(config);
+      mocks.bestEffortConfig.mockReturnValue(config);
+      mocks.gateway.mockResolvedValue(mocks.report);
+      vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+      using acquire = vi.spyOn(gatewayLock, "acquireGatewayLock").mockResolvedValue(null);
+      await run("list --json");
+      await routeSkillsCliRequest({
+        method: "skills.workshop.archive",
+        params: {},
+        mutation: true,
+        loadLocal: () => {
+          throw new Error("unheld lock");
+        },
+      });
+      await callSkillsGateway({ config, method: "skills.status", params: {}, timeoutMs: 375 });
+      expect
+        .soft(mocks.gateway)
+        .toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ method: "skills.status", timeoutMs: status }),
+        );
+      expect.soft(acquire).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: lock }));
+      expect
+        .soft(mocks.gateway)
+        .toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ method: "skills.workshop.archive", timeoutMs: mutation }),
+        );
+      expect(mocks.gateway).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({ method: "skills.status", timeoutMs: 375 }),
+      );
+    },
+  );
+
   it("lists Gateway skills without reading newer local plugin metadata", async () => {
     await withOpenClawTestState({ label: "skills-gateway-newer-schema" }, async (state) => {
       await state.writeConfig({

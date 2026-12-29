@@ -59,12 +59,14 @@ it.each([undefined, 400, 600_000])(
 );
 
 it.each([
-  { body: "stalled", admitted: 300, budget: 400 },
-  { body: "received", admitted: 300, budget: 400 },
-  { body: "received", admitted: 240_000, budget: 600_000 },
+  { body: "stalled", admitted: 300, budget: 400, limit: 400 },
+  { body: "received", admitted: 300, budget: 400, limit: 400 },
+  { body: "received", admitted: 240_000, budget: 600_000, limit: 60_000 },
+  { body: "stalled", admitted: 299_500, budget: 600_000, limit: 500 },
+  { body: "late commit", admitted: 299_500, budget: 600_000, limit: 500 },
 ] as const)(
-  "limits only the admitted video body wait ($body, $budget ms)",
-  async ({ body, admitted, budget }) => {
+  "keeps the video reservation cutoff and bounds body waiting ($body, $budget ms)",
+  async ({ body, admitted, budget, limit }) => {
     const { client, binding, reserve, owner } = reservation(budget);
     const { id, ticket } = reserve();
     const req = new IncomingMessage(new Socket());
@@ -78,12 +80,14 @@ it.each([
       vi.advanceTimersByTime(admitted);
       const receipt = receiveChatVideo(req, res, new Set([client]));
       expect(media.save).toHaveBeenCalledOnce();
-      vi.advanceTimersByTime(budget - 1);
+      vi.advanceTimersByTime(limit - 1);
       expect(res.headersSent).toBe(false);
-      if (body === "received") {
+      if (body !== "stalled") {
         req.emit("end");
       }
-      vi.advanceTimersByTime(1);
+      if (body !== "received" || budget === limit) {
+        vi.advanceTimersByTime(1);
+      }
       expect(res.statusCode).toBe(body === "stalled" ? 408 : 200);
       write.resolve(saved);
       await receipt;
@@ -92,6 +96,7 @@ it.each([
         expect(claimChatVideo(client, binding, id)).toEqual(saved);
       } else {
         expect(media.remove).toHaveBeenCalledWith(saved.id, "inbound");
+        expect(() => claimChatVideo(client, binding, id)).toThrow("no longer available");
       }
     } finally {
       write.resolve(saved);

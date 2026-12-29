@@ -961,7 +961,16 @@ describe("subagent registry seam flow", () => {
     },
   );
 
-  it("uses running session-store start time for plain wait timeouts", async () => {
+  it("uses running session-store start time for plain wait timeouts", async ({
+    onTestFinished,
+  }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "agents.subagent-registry-run-wait.wait-timeout-deadline-skew": 30_000 }),
+    );
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const runId = "run-plain-timeout-session-store-start";
     const createdAt = Date.parse("2026-03-24T11:59:00Z");
     const observedStartedAt = createdAt + 10_000;

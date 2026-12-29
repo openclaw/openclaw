@@ -1240,25 +1240,49 @@ describe("installPluginFromNpmSpec", () => {
     },
   );
 
-  it("repairs stale managed openclaw root packages before npm plugin installs", async () => {
-    const npmProjectRoot = projectDir("@openclaw/discord");
-    writeHostProject(npmProjectRoot, "2026.5.4", true);
-    mockPackage({
-      spec: "@openclaw/discord@beta",
-      version: "2026.5.5-beta.1",
-      pluginId: "discord",
-      peerDependencies: { openclaw: ">=2026.5.5-beta.1" },
-      expectedDependencySpec: "2026.5.5-beta.1",
-    });
-    const result = await installNpm("@openclaw/discord@beta");
-    expect(result.ok).toBe(true);
-    const manifest = readManifest(npmProjectRoot);
-    expect(manifest.dependencies).not.toHaveProperty("openclaw");
-    expect(manifest.dependencies?.["@openclaw/discord"]).toBe("2026.5.5-beta.1");
-    const lockfile = readLockfile(npmProjectRoot);
-    expect(lockfile.packages?.["node_modules/openclaw"]).toBeUndefined();
-    expect(lockfile.dependencies?.openclaw).toBeUndefined();
-  });
+  it.each([
+    ["registry", 50_000, undefined, 50_000],
+    ["archive", 50_000, undefined, 50_000],
+    ["registry", 600_000, 360_000, 360_000],
+  ] as const)(
+    "repairs stale managed openclaw root packages before %s installs (setting=%s, timeout=%s)",
+    async (source, configuredMs, timeoutMs, expectedMs) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "infra.npm-managed-root": configuredMs }));
+      const archivePath = source === "archive" ? path.join(makeTempDir(), "plugin.tgz") : undefined;
+      if (archivePath) {
+        writeText(archivePath, "fixture archive");
+      }
+      const npmProjectRoot = projectDir("@openclaw/discord");
+      writeHostProject(npmProjectRoot, "2026.5.4", true);
+      mockPackage({
+        spec: "@openclaw/discord@beta",
+        version: "2026.5.5-beta.1",
+        pluginId: "discord",
+        peerDependencies: { openclaw: ">=2026.5.5-beta.1" },
+        expectedDependencySpec: archivePath ? undefined : "2026.5.5-beta.1",
+        packArchivePath: archivePath,
+      });
+      const result = archivePath
+        ? await installPackArchive({ archivePath, timeoutMs })
+        : await installNpm("@openclaw/discord@beta", { timeoutMs });
+      assert(result.ok, JSON.stringify(result));
+      expect(
+        runCommandMock.mock.calls
+          .filter(([argv]) => npmCommandArgs(argv)?.[0] === "uninstall")
+          .map(([, options]) => options.timeoutMs),
+      ).toEqual([expectedMs]);
+      const manifest = readManifest(npmProjectRoot);
+      expect(manifest.dependencies).not.toHaveProperty("openclaw");
+      if (archivePath) {
+        expect(manifest.dependencies?.["@openclaw/discord"]).toMatch(/^file:/);
+      } else {
+        expect(manifest.dependencies?.["@openclaw/discord"]).toBe("2026.5.5-beta.1");
+      }
+      const lockfile = readLockfile(npmProjectRoot);
+      expect(lockfile.packages?.["node_modules/openclaw"]).toBeUndefined();
+      expect(lockfile.dependencies?.openclaw).toBeUndefined();
+    },
+  );
 
   it("preserves the active host openclaw runtime package during npm plugin installs", async () => {
     const hostPackageRoot = path.join(npmRoot, "node_modules", "openclaw");

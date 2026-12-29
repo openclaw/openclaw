@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 import {
   normalizeBackupRetention,
@@ -68,6 +69,10 @@ export function isScheduledBackupCommand(
   );
 }
 
+export function resolveScheduledBackupTimeoutMs() {
+  return Math.min(resolveTimeoutSeconds("cron.backup", 24 * 60 * 60) * 1000, MAX_TIMER_TIMEOUT_MS);
+}
+
 export function buildBackupScheduleJob(spec: BackupScheduleSpec): CronJobCreate {
   const argv: string[] = [...BACKUP_COMMANDS[spec.mode]];
   if (spec.mode === "git") {
@@ -110,7 +115,6 @@ export function buildBackupScheduleJob(spec: BackupScheduleSpec): CronJobCreate 
     payload: {
       kind: "command",
       argv,
-      timeoutSeconds: resolveTimeoutSeconds("cron.backup", 24 * 60 * 60),
     },
     delivery: { mode: "none" },
   };

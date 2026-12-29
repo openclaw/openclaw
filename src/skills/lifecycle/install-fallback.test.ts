@@ -414,28 +414,41 @@ describe("skills-install fallback edge cases", () => {
     });
   });
 
-  it("preserves system uv/python env vars when running uv installs", async () => {
-    mockAvailableBinaries(["uv"]);
-    runCommand.mockResolvedValueOnce(completed("ok"));
+  it.each([
+    [undefined, undefined, 300_000],
+    [0, undefined, 300_000],
+    [12_000, undefined, 12_000],
+    [600_000, undefined, 600_000],
+    [600_000, 10_000, 10_000],
+  ] as const)(
+    "preserves the selected install budget and uv environment (config=%s, caller=%s)",
+    async (setting, timeoutMs, expected) => {
+      mockAvailableBinaries(["uv"]);
+      runCommand.mockResolvedValueOnce(completed("ok"));
 
-    await withEnvAsync(
-      {
-        UV_PYTHON: "/tmp/attacker-python",
-        UV_INDEX_URL: "https://example.invalid/simple",
-        PIP_INDEX_URL: "https://example.invalid/pip",
-        PYTHONPATH: "/tmp/attacker-pythonpath",
-        VIRTUAL_ENV: "/tmp/attacker-venv",
-      },
-      async () => {
-        const result = await install("py-tool", { timeoutMs: 10_000 });
+      await withEnvAsync(
+        {
+          OPENCLAW_TIMEOUTS: undefined,
+          UV_PYTHON: "/tmp/attacker-python",
+          UV_INDEX_URL: "https://example.invalid/simple",
+          PIP_INDEX_URL: "https://example.invalid/pip",
+          PYTHONPATH: "/tmp/attacker-pythonpath",
+          VIRTUAL_ENV: "/tmp/attacker-venv",
+        },
+        async () => {
+          const result = await install("py-tool", {
+            config: setting === undefined ? {} : { timeouts: { "skills.install.skill": setting } },
+            timeoutMs,
+          });
 
-        expect(result.ok).toBe(true);
-        const firstCall = commandCallAt(0);
-        expect(firstCall?.[0]).toEqual(["uv", "tool", "install", "example-package"]);
-        expect(firstCall?.[1]?.timeoutMs).toBe(10_000);
-        const envArg = firstCall?.[1]?.env;
-        expect(envArg).toBeUndefined();
-      },
-    );
-  });
+          expect(result.ok).toBe(true);
+          const firstCall = commandCallAt(0);
+          expect(firstCall?.[0]).toEqual(["uv", "tool", "install", "example-package"]);
+          expect(firstCall?.[1]?.timeoutMs).toBe(expected);
+          const envArg = firstCall?.[1]?.env;
+          expect(envArg).toBeUndefined();
+        },
+      );
+    },
+  );
 });

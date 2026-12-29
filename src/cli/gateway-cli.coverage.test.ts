@@ -471,6 +471,9 @@ describe("gateway-cli coverage", () => {
     ["diagnostics export", 8_000, 8_000, true],
     ["diagnostics export --timeout 3000", 8_000, 3_000, true],
     ["--port 19097 stability --bundle latest --export", undefined, 10_000, true],
+    ["stability --export", 450, 450, true],
+    ["stability --export", 24_000, 24_000, true],
+    ["stability --export --timeout 3500", 24_000, 3_500, true],
     ["diagnostics export", undefined, 3_000, false],
     ["--port 19097 stability --bundle latest --export", undefined, 10_000, false],
   ] as const)(
@@ -488,7 +491,13 @@ describe("gateway-cli coverage", () => {
       const outputPath = path.join(tempDir, directory, "diagnostics.zip");
       fs.mkdirSync(path.dirname(outputPath));
       const configPath = path.join(tempDir, "openclaw.json");
-      writeFixtureJsonSync(configPath, { timeouts: { "cli.gateway.diagnostics": configured } });
+      const stability = command.includes("stability");
+      writeFixtureJsonSync(configPath, {
+        timeouts: {
+          "cli.gateway.diagnostics": stability ? 700 : configured,
+          "cli.gateway.stability-export": stability ? configured : 800,
+        },
+      });
       await withEnvAsync(
         {
           OPENCLAW_STATE_DIR: tempDir,

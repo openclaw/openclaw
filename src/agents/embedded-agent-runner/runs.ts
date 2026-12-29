@@ -551,13 +551,10 @@ export function captureEmbeddedRunDrainTarget(
             () => getDetachedNativeAttachment(sessionId) === registration,
           );
     },
-    waitForEnd: async (timeoutMs: number | null) =>
+    waitForEnd: async (timeoutMs: number | null = resolveTimeoutMs("agents.runs.end", 100)) =>
       timeoutMs === null
         ? await ended
-        : await settlesWithin(
-            ended,
-            resolveTimerTimeoutMs(timeoutMs, resolveTimeoutMs("agents.runs.end", 100), 100),
-          ),
+        : await settlesWithin(ended, resolveTimerTimeoutMs(timeoutMs, 100, 100)),
     release: () => {
       released = true;
     },

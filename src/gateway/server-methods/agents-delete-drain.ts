@@ -172,17 +172,16 @@ export async function drainAgentDeletionRuns(
       }
     }
     assertCurrent();
+    const drainTimeoutMs = resolveTimeoutMs(
+      "sessions.session-controller-contracts.session-controller-drain",
+      SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
+      cfg,
+    );
+    const runEndMs = resolveTimeoutMs("agents.runs.end", drainTimeoutMs, cfg);
     const sessionless = sessionlessRuns.map(async (run) => {
       assertCurrent();
       run.abort();
-      if (
-        !(await run.waitForEnd(
-          resolveTimeoutMs(
-            "sessions.session-controller-contracts.session-controller-drain",
-            SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
-          ),
-        ))
-      ) {
+      if (!(await run.waitForEnd(Math.min(runEndMs, drainTimeoutMs)))) {
         throw new Error(
           `Embedded run in session ${run.sessionId} did not end. Wait for the run to end, then retry agents.delete; agent storage has been preserved.`,
         );
@@ -233,10 +232,7 @@ export async function drainAgentDeletionRuns(
           }),
         ),
       ),
-      resolveTimeoutMs(
-        "sessions.session-controller-contracts.session-controller-drain",
-        SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
-      ),
+      drainTimeoutMs,
     );
     if (failures.length === 1) {
       throw failures[0];

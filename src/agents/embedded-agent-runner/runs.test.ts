@@ -426,6 +426,34 @@ describe("embedded run ownership", () => {
     unused(firstAbort, secondAbort);
   });
 
+  it.each([
+    [undefined, 450],
+    [200, 200],
+  ] as const)(
+    "resolves the captured run-end default without masking %s",
+    async (explicit, expected) => {
+      vi.useFakeTimers();
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "agents.runs.end": 450 }));
+      const handle = createRunHandle({ runId: "run-end" });
+      setActiveEmbeddedRun(sessionId, handle, sessionKey);
+      const target = captureEmbeddedRunDrainTarget(sessionId, { agentId: "main" })!;
+      try {
+        const finished = vi.fn();
+        const pending = target.waitForEnd(explicit).then(finished);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(finished).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        expect(finished).toHaveBeenCalledWith(false);
+      } finally {
+        target.release();
+        clearActiveEmbeddedRun(sessionId, handle);
+        vi.unstubAllEnvs();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("joins the original producer after replacement even if the observer releases", async () => {
     const original = createRunHandle({ runId: "original" });
     const replacementAbort = vi.fn();

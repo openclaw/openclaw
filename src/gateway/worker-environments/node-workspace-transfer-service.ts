@@ -505,8 +505,12 @@ export function createNodeWorkspaceTransferService(options: {
     isAuthorizationCurrent: authorizationCurrent,
 
     authorizationSignal(authorization: TransferAuthorization): AbortSignal {
-      const signal = authorization.context.signal;
       const capability = authorization.capability;
+      const remainingMs = capability.expiresAtMs - now();
+      const signal = AbortSignal.any([
+        authorization.context.signal,
+        remainingMs > 0 ? AbortSignal.timeout(remainingMs) : AbortSignal.abort(),
+      ]);
       return capability.direction === "download" && capability.signal
         ? AbortSignal.any([signal, capability.signal])
         : capability.direction === "upload"

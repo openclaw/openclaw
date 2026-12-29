@@ -1,5 +1,6 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import type { CronConfig } from "../../config/types.cron.js";
+import { isScheduledBackupCommand, resolveScheduledBackupTimeoutMs } from "../backup-command.js";
 import { resolveCronScriptTimeoutMs } from "../script-payload.js";
 import type { CronJob } from "../types.js";
 
@@ -19,6 +20,9 @@ export function resolveCronJobTimeoutMs(job: CronJob, config?: CronConfig): numb
     typeof job.payload.timeoutSeconds === "number"
   ) {
     return finiteSecondsToTimerSafeMilliseconds(job.payload.timeoutSeconds);
+  }
+  if (isScheduledBackupCommand(job)) {
+    return resolveScheduledBackupTimeoutMs();
   }
   if (job.payload.kind === "agentTurn") {
     return config?.agentTurnTimeoutMs ?? AGENT_TURN_SAFETY_TIMEOUT_MS;

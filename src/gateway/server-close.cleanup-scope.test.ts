@@ -53,6 +53,23 @@ function closeGateway(
   );
 }
 
+it.each([undefined, 500, 12_000])(
+  "passes the total session drain setting %s during shutdown",
+  async (totalMs) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "gateway.active-sessions-shutdown-drain.total": totalMs }),
+    );
+    try {
+      const drain = vi.fn(async () => ({ timedOut: false, emittedSessionIds: [] }));
+      await closeGateway(createGatewayCloseTestDeps({ drainActiveSessionsForShutdown: drain }));
+      expect(drain).toHaveBeenCalledWith({ reason: "shutdown", totalTimeoutMs: totalMs ?? 2_000 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 async function observeMediaDrain(entered: Deferred) {
   const media = await import("./server-media-cleanup-lifecycle.js");
   const wait = media.waitForMediaCleanupDrainsToSettle;

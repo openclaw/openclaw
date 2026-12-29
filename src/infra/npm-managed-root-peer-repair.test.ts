@@ -13,7 +13,10 @@ import {
 import * as openclawRoot from "./openclaw-root.js";
 
 const makeTempRoot = useManagedNpmRootFixture();
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 async function expectPathMissing(targetPath: string): Promise<void> {
   await expect(fs.lstat(targetPath)).rejects.toThrow(
@@ -75,12 +78,18 @@ async function expectPeerMetadataRemoved(
 
 describe("managed npm root peer repair", () => {
   it.each([
-    { workTimeoutMs: undefined, expectedTimeoutMs: 300_000 },
-    { workTimeoutMs: null, expectedTimeoutMs: undefined },
-    { workTimeoutMs: 50, expectedTimeoutMs: 50 },
-  ])(
-    "repairs stale managed peer state with work deadline $workTimeoutMs",
-    async ({ workTimeoutMs, expectedTimeoutMs }) => {
+    [undefined, undefined, undefined, 300_000],
+    [50_000, undefined, undefined, 50_000],
+    [600_000, undefined, undefined, 600_000],
+    [-1, undefined, undefined, 300_000],
+    [600_000, 360_000, undefined, 360_000],
+    [50_000, 90_000, undefined, 300_000],
+    [600_000, 360_000, null, undefined],
+    [600_000, 360_000, 50, 50],
+  ] as const)(
+    "repairs stale managed peer state (setting=%s, timeout=%s, work=%s, expected=%s)",
+    async (configuredMs, timeoutMs, workTimeoutMs, expectedTimeoutMs) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "infra.npm-managed-root": configuredMs }));
       const npmRoot = await makeTempRoot();
       await fs.mkdir(path.join(npmRoot, "node_modules", "openclaw"), { recursive: true });
       await writeManagedPeerMetadata(npmRoot, "2026.5.4", "@openclaw/discord", "2026.5.4");
@@ -93,9 +102,9 @@ describe("managed npm root peer repair", () => {
       const runCommand = vi
         .spyOn(processExec, "runCommandWithTimeout")
         .mockResolvedValue(successfulSpawn);
-      await expect(repairManagedNpmRootOpenClawPeer({ npmRoot, workTimeoutMs })).resolves.toBe(
-        true,
-      );
+      await expect(
+        repairManagedNpmRootOpenClawPeer({ npmRoot, timeoutMs, workTimeoutMs }),
+      ).resolves.toBe(true);
       expect(runCommand).toHaveBeenCalledExactlyOnceWith(
         expectedNpmCommand([
           "uninstall",
