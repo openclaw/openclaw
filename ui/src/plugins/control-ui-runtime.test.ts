@@ -86,6 +86,12 @@ function connectedContext(
       subscribe: () => () => undefined,
       subscribeEvents: () => () => undefined,
     },
+    ...Object.fromEntries(
+      ["sessions", "agents", "agentSelection", "theme"].map((name) => [
+        name,
+        { subscribe: () => () => undefined },
+      ]),
+    ),
   } as unknown as ApplicationContext;
 }
 const pluginDescriptor = (revision = "one", entryUrl = "/review.js") => ({
@@ -137,6 +143,21 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
+function notifyGatewayListeners(context: ApplicationContext) {
+  const listeners = new Set<Parameters<ApplicationContext["gateway"]["subscribe"]>[0]>();
+  context.gateway.subscribe = (listener) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  return (snapshot: ApplicationContext["gateway"]["snapshot"]) => {
+    for (const listener of listeners) {
+      listener(snapshot);
+    }
+  };
+}
+
 function startRecoveryRuntime(config = configForRuntime()) {
   const request = vi.fn(async (method: string) =>
     method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
@@ -147,12 +168,9 @@ function startRecoveryRuntime(config = configForRuntime()) {
     recoveryScopeReady: false,
   };
   const context = connectedContext(client, config);
-  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
-  context.gateway.subscribe = (listener) => {
-    onConnection = listener;
-    return () => {};
-  };
+  const onConnection = notifyGatewayListeners(context);
   initializeWith((host) => {
+    host.subscribe(() => {});
     host.ui.registerNavigation(navigation());
     host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
     host.ui.registerReplacement({ ...view("personal"), surface: "workspace" });
@@ -1056,14 +1074,11 @@ it.each([
     method === "plugins.controlUi.list" ? catalog(plugins) : { ok: true },
   );
   const context = connectedContext(clientFor(request));
-  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
-  context.gateway.subscribe = (listener) => {
-    onConnection = listener;
-    return () => {};
-  };
+  const onConnection = notifyGatewayListeners(context);
   let abort: AbortController | undefined;
   initializeWith((host, owner) => {
     abort = owner.abort;
+    host.subscribe(() => {});
     host.ui.registerNavigation(navigation());
   });
   const runtime = runtimeFor(context);
@@ -1103,6 +1118,38 @@ it.each([
   }
   expect(runtime.registrations("navigation")).toEqual([]);
   expect(abort?.signal.aborted).toBe(true);
+});
+
+it("rebuilds a plugin that does not follow connection changes once the connection returns", async () => {
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+  );
+  const context = connectedContext(clientFor(request));
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  const aborts: AbortController[] = [];
+  initializeWith((host, owner) => {
+    aborts.push(owner.abort);
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const [page] = runtime.registrations("navigation");
+  const { snapshot } = context.gateway;
+  Object.assign(snapshot, { phase: "reconnecting" });
+  onConnection(snapshot);
+  expect(runtime.registrations("navigation")).toEqual([page]);
+  Object.assign(snapshot, { phase: "connected" });
+  onConnection(snapshot);
+  expect(aborts[0]?.signal.aborted).toBe(true);
+  await vi.waitFor(() => expect(aborts).toHaveLength(2));
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(runtime.registrations("navigation")[0]?.signal).not.toBe(page?.signal);
+  expect(aborts[1]?.signal.aborted).toBe(false);
 });
 
 it("keeps the mounted plugin when its update is still loading as the connection drops", async () => {

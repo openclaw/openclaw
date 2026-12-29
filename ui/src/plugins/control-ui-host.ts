@@ -150,7 +150,15 @@ export function createControlUiPluginHost(
         i18n,
         ...(dock ? [dock] : []),
       ].map((source) => source.subscribe(notify));
-      return retain(() => stops.forEach((stop) => stop()));
+      owner.subscribers = (owner.subscribers ?? 0) + 1;
+      let subscribed = true;
+      return retain(() => {
+        if (subscribed) {
+          subscribed = false;
+          owner.subscribers! -= 1;
+        }
+        stops.forEach((stop) => stop());
+      });
     },
     sessions: {
       get rows() {

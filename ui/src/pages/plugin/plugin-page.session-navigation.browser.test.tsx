@@ -208,7 +208,7 @@ it("rejects live descriptor, scope, client, and grant changes before a render", 
   expect([navigate, setSessionKey].map((fn) => fn.mock.calls)).toEqual([[], []]);
 });
 
-it("keeps a reconnecting frame but ignores it until its access is confirmed again", async () => {
+it("keeps a reconnecting frame, ignores it until its access is confirmed, then reloads it", async () => {
   const { config, frame, getFrame, navigate, notify, refresh, snapshot } = await mount();
   const renewal = createDeferred();
   refresh.mockImplementationOnce(async () => {
@@ -225,11 +225,11 @@ it("keeps a reconnecting frame but ignores it until its access is confirmed agai
   dispatch(frame.contentWindow);
   expect(navigate).not.toHaveBeenCalled();
   renewal.resolve();
-  await waitForSolid(() => {
-    dispatch(frame.contentWindow);
-    expect(navigate).toHaveBeenCalled();
-  });
-  expect(getFrame()).toBe(frame);
+  await waitForSolid(() => expect(getFrame() !== null && getFrame() !== frame).toBe(true));
+  dispatch(frame.contentWindow);
+  expect(navigate).not.toHaveBeenCalled();
+  dispatch(getFrame()!.contentWindow);
+  expect(navigate).toHaveBeenCalledOnce();
 });
 
 it.each(["client", "descriptor"] as const)("retires %s frames", async (change) => {

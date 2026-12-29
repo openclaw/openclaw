@@ -111,6 +111,7 @@ export class PluginPageOwner {
   private externalAuthExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private externalAuthRefreshedAt = 0;
   private externalAuthRenewed = false;
+  private reloadFrameAfterRenewal = false;
   private pluginThemeFrame: HTMLIFrameElement | null = null;
   private releasePluginTheme: (() => void) | null = null;
   private readonly handleVisibilityChange = () => {
@@ -415,6 +416,10 @@ export class PluginPageOwner {
         }
         this.externalAuthProbeAbortController = null;
         if (available) {
+          if (this.reloadFrameAfterRenewal) {
+            this.reloadFrameAfterRenewal = false;
+            this.pluginFrameGeneration = {};
+          }
           this.externalAuthReadyKey = targetKey;
           this.externalAuthRenewed = true;
           this.externalAuthRefreshedAt = refreshedAt;
@@ -582,6 +587,7 @@ export class PluginPageOwner {
     this.externalAuthRenewed = false;
     if (sameClient && this.externalAuthReadyKey) {
       if (connected) {
+        this.reloadFrameAfterRenewal = true;
         this.requestExternalTabAuthRestart(this.externalAuthReadyKey);
       }
       return;

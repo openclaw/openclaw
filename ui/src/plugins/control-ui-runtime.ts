@@ -55,6 +55,7 @@ export type ControlUiPluginOwner = {
   };
   selections: Map<ControlUiSurface, string | null>;
   activation?: { landing?: PluginLanding };
+  subscribers?: number;
   host: ControlUiHost;
 };
 
@@ -316,15 +317,27 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private reloadAfterReconnect(client: GatewayBrowserClient): void {
     const reply = pendingReconnectReply(client);
     if (!reply) {
+      this.retireUnsubscribedOwners();
       void this.loadCatalog(false);
       return;
     }
     const generation = this.refreshGeneration;
     void reply.then((resume) => {
       if (resume && this.refreshGeneration === generation && !this.disposed) {
+        this.retireUnsubscribedOwners();
         void this.refresh();
       }
     });
+  }
+
+  private retireUnsubscribedOwners(): void {
+    for (const [id, owner] of this.owners) {
+      if (!owner.subscribers) {
+        this.holdChoices(id);
+        this.owners.delete(id);
+        this.disposeOwner(owner);
+      }
+    }
   }
 
   refresh(reuseBootstrap = false): Promise<void> {
@@ -749,6 +762,28 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
+  private holdChoices(pluginId?: string): void {
+    for (const [surface, choice] of this.choices) {
+      if (!choice) {
+        continue;
+      }
+      const view = this.selectedReplacement(surface);
+      if (pluginId !== undefined && view?.pluginId !== pluginId) {
+        continue;
+      }
+      if (view) {
+        this.choices.set(surface, {
+          key: choice.key,
+          signal: null,
+          pluginId: view.pluginId,
+          deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
+        });
+      } else {
+        this.choices.delete(surface);
+      }
+    }
+  }
+
   private retireOwners(keepChoices = false): void {
     this.refreshGeneration += 1;
     this.catalogStatus = "pending";
@@ -760,22 +795,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const owners = [...this.owners.values(), ...this.loadingOwners];
     this.pluginDefaults.clear();
     if (keepChoices) {
-      for (const [surface, choice] of this.choices) {
-        if (!choice) {
-          continue;
-        }
-        const view = this.selectedReplacement(surface);
-        if (view) {
-          this.choices.set(surface, {
-            key: choice.key,
-            signal: null,
-            pluginId: view.pluginId,
-            deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
-          });
-        } else {
-          this.choices.delete(surface);
-        }
-      }
+      this.holdChoices();
     } else {
       this.choices.clear();
     }
