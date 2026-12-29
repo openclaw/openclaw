@@ -126,7 +126,7 @@ source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_run_command() { "$@"; }
 export PATH="$FIXTURE_ROOT:$PATH"
 (
-  npm() { [[ "$1" == install ]]; }
+  npm() { printf '%s\\0' npm "$@" >> "$ARGV_LOG"; printf '\\n' >> "$ARGV_LOG"; }
   install_source="$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC"
   OPENCLAW_E2E_NPM_INSTALL_TIMEOUT=0
   OPENCLAW_NPM_TELEGRAM_INSTALL_PUBLISHED_BASELINE=0
@@ -160,6 +160,8 @@ ${hotpath}`,
     .split("\0\n")
     .slice(0, -1)
     .map((line) => line.split("\0"));
+  expect(calls.shift()).toEqual(["npm", "install", "-g", packageSpec, "--no-fund", "--no-audit"]);
+  expect(calls.some(([command]) => command === "npm")).toBe(false);
   if (result.status !== 0) {
     expect(calls).toEqual([]);
     throw result.error ?? new Error(result.stderr);
