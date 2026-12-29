@@ -169,8 +169,16 @@ it.each(["npm", "pnpm"] as const)(
       await expect(select("gateway", "restart")).resolves.toBeNull();
       service.mockResolvedValueOnce(null);
       await expect(select("dashboard")).resolves.toBeNull();
-      await fs.appendFile(launcher, "// local edit");
+      const build = '{"buildId":"matching-build"}';
+      await fs.writeFile(path.join(selected, "dist/build-info.json"), build);
+      await fs.writeFile(path.join(root, "dist/build-info.json"), build);
+      service.mockClear();
       await expect(select("--version")).resolves.toBeNull();
+      expect(service).not.toHaveBeenCalled();
+      const shared = path.join(home, ".openclaw", "git-install", "openclaw-launcher.mjs");
+      await expect(resolveProfileLauncher(root, shared)).resolves.toBe(launcher);
+      await fs.appendFile(launcher, "// local edit");
+      await expect(resolveProfileLauncher(root, shared)).resolves.toBeNull();
     }
   },
 );

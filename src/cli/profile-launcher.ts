@@ -34,13 +34,24 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   applyCliProfileEnv({ env, profile });
   const prefix = resolveGitReleasePrefix(env);
   const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-  const entry = path.join(gitReleaseSlot(prefix), "dist", "entry.js");
+  const slot = gitReleaseSlot(prefix);
+  const entry = path.join(slot, "dist", "entry.js");
   if (marker === launcher || !statSync(entry, { throwIfNoEntry: false })?.isFile()) {
     return null;
   }
   const cli = resolveExecutablePath("openclaw");
   if (!cli || normalizePathForComparison(cli) !== path.join(root, "openclaw.mjs")) {
     return null;
+  }
+  if (!marker) {
+    const { readBuiltGatewayBuildId } = await import("../infra/update-git-runtime.js");
+    const [installed, selected] = await Promise.all([
+      readBuiltGatewayBuildId(root),
+      readBuiltGatewayBuildId(slot),
+    ]);
+    if (installed && installed === selected) {
+      return null;
+    }
   }
   const { usesProfileLauncher } = await import("../update/attach-launcher.js");
   if (!(await usesProfileLauncher(launcher, env))) {
