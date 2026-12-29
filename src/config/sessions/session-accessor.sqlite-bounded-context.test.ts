@@ -806,6 +806,26 @@ it("reports lost kept history by chat order when replies are stored before quest
   }
 });
 
+it("keeps what the last boundary keeps when boundaries are stored out of order", async ({
+  scope,
+}) => {
+  const events = [
+    { type: "session", version: CURRENT_SESSION_VERSION, id: scope.sessionId },
+    storedMessage("old", null, "user", "old"),
+    storedMessage("kept", "old", "user", "kept"),
+    storedMessage("later", "kept", "assistant", "later"),
+    compaction("last", "first", "kept", "earlier work"),
+    compaction("first", "later", "later", "earlier work"),
+    storedMessage("next", "last", "user", "next"),
+    { type: "leaf", id: "end", parentId: "next", targetId: "next", appendParentId: "next" },
+  ].map((event) => ({ ...event, timestamp: "2026-08-30T00:00:00.000Z", appendMode: "side" }));
+  await withTranscriptWriteSequence(scope, (writer) => writer.replaceEvents(events));
+  await waitProjection(scope);
+
+  const limits = { maxBytes: 65_536, maxEvents: 5, omitReplacedMessages: true as const };
+  expect(eventIds(boundedContext(scope, limits).events)).toContain("kept");
+});
+
 it("keeps a summary-only checkpoint restored at the event limit", async ({ scope }) => {
   await persist(scope, [user("old", null)]);
   await appendTranscriptEvent(scope, compaction("summary", "old", "summary", "earlier work"));
