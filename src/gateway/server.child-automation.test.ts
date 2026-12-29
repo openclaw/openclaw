@@ -123,6 +123,17 @@ it.for([
           { signal },
         );
         await withinTest(finished.promise, signal);
+        await expect
+          .poll(
+            async () => {
+              const { sessions } = await sender.request<{
+                sessions: Array<{ hasActiveRun?: boolean }>;
+              }>("sessions.list", { agentId: "main" }, { signal });
+              return sessions.some((row) => row.hasActiveRun);
+            },
+            { timeout: 30_000 },
+          )
+          .toBe(false);
         const database = openNodeSqliteDatabase(resolveOpenClawStateSqlitePath(state.env));
         try {
           const rows = database.prepare("SELECT job_json FROM cron_jobs").all();
