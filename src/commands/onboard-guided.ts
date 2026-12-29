@@ -483,16 +483,12 @@ async function runGuidedOnboardingFlow(
     // Every fresh guided setup asks before installing a persistent service.
     let keepGatewayRunning = false;
     if (!skippedInference && (await canOfferGatewayServiceForOnboarding())) {
-      const installCommand = await formatUserRecoveryCliCommand("gateway install");
-      await prompter.note(
-        t(
-          hostsForegroundGatewayOnDecline
-            ? "wizard.guided.quickstartKeepRunningDetailsForeground"
-            : "wizard.guided.quickstartKeepRunningDetails",
-          { installCommand },
-        ),
-        t("wizard.guided.quickstartKeepRunningTitle"),
-      );
+      const details = hostsForegroundGatewayOnDecline
+        ? t("wizard.guided.quickstartKeepRunningDetailsForeground")
+        : t("wizard.guided.quickstartKeepRunningDetails", {
+            installCommand: await formatUserRecoveryCliCommand("gateway install"),
+          });
+      await prompter.note(details, t("wizard.guided.quickstartKeepRunningTitle"));
       keepGatewayRunning = await prompter.confirm({
         message: t("wizard.guided.quickstartKeepRunningQuestion"),
         initialValue: true,

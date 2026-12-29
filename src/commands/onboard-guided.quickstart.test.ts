@@ -100,9 +100,9 @@ describe("runGuidedOnboarding quick start", () => {
       "Yes: Installs and starts the Gateway as a background service",
     );
     expect(backgroundServiceNote).toContain(
-      "No: Keeps the Gateway in this terminal until you press Ctrl+C.",
+      "No: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
     );
-    expect(backgroundServiceNote).toContain("`openclaw gateway install`");
+    expect(backgroundServiceNote).not.toContain("gateway install");
     expect(
       vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
     ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[0]!);

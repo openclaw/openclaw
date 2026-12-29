@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { wrapNoteMessage } from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { VERSION } from "../version.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
@@ -114,12 +116,19 @@ describe("runGuidedOnboarding", () => {
   });
 
   it.each([
-    ["skip-ui", "skipUi", undefined, "`openclaw gateway install`"],
-    ["skip-ui", "skipUi", "default", "`openclaw --profile default gateway install`"],
-    ["tui", "tui", undefined, "`openclaw gateway install`"],
+    ["skip-ui", "skipUi", "durable", undefined, "openclaw gateway install"],
+    ["skip-ui", "skipUi", "durable", "default", "openclaw --profile default gateway install"],
+    [
+      "skip-ui",
+      "skipUi",
+      "npx",
+      "default",
+      `npx openclaw@${VERSION} --profile default gateway install`,
+    ],
+    ["tui", "tui", "durable", undefined, "openclaw gateway install"],
   ] as const)(
-    "keeps --%s after declining the background service (profile=%s)",
-    async (_flag, option, profile, expectedInstallCommand) => {
+    "keeps --%s after declining the background service (%s, profile=%s)",
+    async (_flag, option, entrypointKind, profile, expectedInstallCommand) => {
       const prompter = createWizardPrompter();
       const deps: GuidedOnboardingDeps = setupDeps({
         prompter,
@@ -137,7 +146,7 @@ describe("runGuidedOnboarding", () => {
           OPENCLAW_LOCALE: "en",
         },
         async () => {
-          await setEntrypoint(tempDirs.make("openclaw-guided-no-fg-"), "durable");
+          await setEntrypoint(tempDirs.make("openclaw-guided-no-fg-"), entrypointKind);
           await runGuidedOnboarding(
             { acceptRisk: true, workspace: "/tmp/work", [option]: true },
             makeRuntime(),
@@ -156,7 +165,10 @@ describe("runGuidedOnboarding", () => {
         "Yes: Installs and starts the Gateway as a background service",
       );
       expect(backgroundServiceNote).toContain("No: Skips installing the background service.");
-      expect(backgroundServiceNote).toContain(expectedInstallCommand);
+      expect(backgroundServiceNote.split("\n")).toContain(expectedInstallCommand);
+      expect(wrapNoteMessage(backgroundServiceNote, { columns: 80 }).split("\n")).toContain(
+        expectedInstallCommand,
+      );
       expect(backgroundServiceNote).not.toContain("until you press Ctrl+C");
       const confirmIndex = vi
         .mocked(prompter.confirm)

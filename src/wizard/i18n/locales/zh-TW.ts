@@ -333,9 +333,9 @@ export const zh_TW = {
       quickstartKeepRunningQuestion: "讓 OpenClaw 在背景持續執行？",
       quickstartKeepRunningTitle: "背景服務",
       quickstartKeepRunningDetailsForeground:
-        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：讓 Gateway 在此終端機前景執行，直到按下 Ctrl+C。稍後可透過 `{installCommand}` 安裝背景服務。",
+        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：讓 Gateway 在此終端機前景執行，直到按下 Ctrl+C。稍後可隨時安裝背景服務。",
       quickstartKeepRunningDetails:
-        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：略過安裝背景服務。稍後可透過 `{installCommand}` 安裝。",
+        "是：將 Gateway 安裝並啟動為背景服務，讓你的應用程式與瀏覽器保持連線。\n否：略過安裝背景服務。稍後可執行以下指令安裝：\n{installCommand}",
       quickstartDashboard: "儀表板：{url}",
       quickstartForeground: "閘道正在前景執行。按 Ctrl+C 停止。",
       quickstartBackground: "如需日後讓閘道在背景持續執行，請執行：{command}",
