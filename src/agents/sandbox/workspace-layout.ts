@@ -121,7 +121,6 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     const sandboxRoots = new Set<string>();
     if (params.shared) {
       const { config, agentWorkspaceDir } = params.shared;
-      agentWorkspaces.add(agentWorkspaceDir);
       if (config) {
         sandboxRoots.add(
           config.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
@@ -136,6 +135,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           }
         });
       }
+      agentWorkspaces.add(agentWorkspaceDir);
     }
     const configuredRoots = [...sandboxRoots]
       .map((root) => resolveUserPath(root))

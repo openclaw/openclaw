@@ -450,18 +450,28 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         }
         cfg.agents!.defaults!.sandbox!.workspaceAccess = "none";
         const adminKey = "agent:main:dashboard:admin-files";
-        await save(adminKey, {
+        const adminEntry: InternalSessionEntry = {
           sessionId: "admin-files-session",
           updatedAt: 1,
           visibility: "shared",
           createdActor: createdBy(admin),
           sessionRoot: state.workspaceDir,
-        });
+        };
+        await save(adminKey, adminEntry);
         await expectContent("host-only.txt", "host private bytes", admin, adminKey);
         {
           const defaults = cfg.agents!.defaults!;
           const previous = defaults.sandbox!;
           defaults.sandbox = { ...previous, mode: "all", scope: "shared", workspaceAccess: "ro" };
+          const otherKey = "agent:other:dashboard:admin-files";
+          const otherWorkspace = state.path("other-workspace");
+          await fs.mkdir(otherWorkspace, { recursive: true });
+          cfg.agents!.entries!.other = { workspace: otherWorkspace };
+          setRuntimeConfigSnapshot(cfg);
+          await upsertSessionEntryCore(
+            { agentId: "other", sessionKey: otherKey },
+            { ...adminEntry, sessionId: "other-admin-files", sessionRoot: otherWorkspace },
+          );
           const shared = resolveSandboxWorkspaceLayoutPaths({
             cfg: resolveSandboxConfigForAgent(cfg, "main"),
             rawSessionKey: adminKey,
@@ -490,6 +500,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           try {
             await write(shared.sandboxWorkspaceDir, "shared.txt", "shared bytes");
             await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            await expectContent("shared.txt", "shared bytes", admin, otherKey);
             await save(key, libraryEntry);
             await expectContent("library.txt", "library session work");
             const reservedSibling = path.join(
@@ -503,6 +514,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             defaults.sandbox.workspaceAccess = "ro";
             await expectContent("host-only.txt", "host private bytes", admin, adminKey);
             defaults.sandbox.workspaceAccess = "none";
+            await expectContent("shared.txt", "shared bytes", admin, otherKey);
             await expectContent("shared.txt", "shared bytes", admin, adminKey);
             await expectContent("library.txt", "library session work");
             expect(layoutRead.mock.calls.filter(([file]) => file === reservedSibling)).toHaveLength(
