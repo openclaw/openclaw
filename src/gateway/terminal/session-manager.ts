@@ -705,7 +705,11 @@ export class TerminalSessionManager {
     session.closed = true;
     if (session.previousSessionId) {
       this.restarts.delete(session.previousSessionId);
-      this.closedRestarts.set(session.previousSessionId, true);
+      const cancelledOpen =
+        session.unadoptedViewerConnId && (reason === "closed" || reason === "disconnected");
+      if (!cancelledOpen) {
+        this.closedRestarts.set(session.previousSessionId, true);
+      }
     }
     if (session.reaper) {
       clearTimeout(session.reaper);

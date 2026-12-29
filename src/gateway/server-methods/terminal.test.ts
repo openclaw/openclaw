@@ -308,6 +308,10 @@ describe("terminal gateway policy", () => {
     expect(spawn).toHaveBeenCalledOnce();
     await reopen("conn-1", agentOwner.agentSessionId, "another-tab");
     expect(spawn).toHaveBeenCalledTimes(2);
+    const pending = expectDefined(restarted.listAgent(agentOwner)[0], "pending terminal");
+    expect(restarted.close("conn-1", pending.sessionId)).toBe(true);
+    await reopen("conn-2", agentOwner.agentSessionId, "another-tab");
+    expect(restarted.listAgent(agentOwner)).toHaveLength(1);
     restarted.disposeAll();
   });
 
