@@ -1693,12 +1693,8 @@ it.each([true, false])(
     pane.sessionHydration = { resume: vi.fn() };
     request.mockClear();
     pane.presented = true;
-    if (imported) {
-      expect(getChatRefreshSendTarget(state)).toMatchObject({ leaf: "leaf", refreshing: true });
-    }
+    expect(getChatRefreshSendTarget(state)).toMatchObject({ leaf: "leaf", refreshing: true });
     await vi.dynamicImportSettled();
-    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
-      Number(imported),
-    );
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
   },
 );

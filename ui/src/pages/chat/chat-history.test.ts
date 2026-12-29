@@ -981,25 +981,24 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
-  it.each(["offline", "unanchored", "byte-limited"])(
+  it.each(["offline", "unanchored", "byte-limited", "slow"])(
     "keeps the retryable boundary for a %s gap read",
     async (kind) => {
       let reads = 0;
       const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
+        if (kind === "slow") {
+          return createDeferred<ChatHistoryResult>().promise;
+        }
+        const partial = { messages: transcript.slice(1, 2), hasMore: true, sessionInfo };
         if (kind === "byte-limited" && ++reads <= 7) {
-          return {
-            messages: transcript.slice(1, 2),
-            olderCursor: "older:tail",
-            hasMore: true,
-            sessionInfo,
-          };
+          return { ...partial, olderCursor: "older:tail" };
         }
         if (kind === "unanchored") {
-          return { messages: transcript.slice(1, 2), hasMore: true, sessionInfo };
+          return partial;
         }
         throw new Error("offline");
       });
-      expect(reads).toBe(kind === "byte-limited" ? 6 : 0);
+      expect(reads).toBe(kind === "byte-limited" ? 5 : 0);
       expect(state.chatMessages).not.toContainEqual(prompt);
       expect(state.chatHistoryPagination).toEqual({
         hasMore: true,
@@ -1255,9 +1254,10 @@ it.each([
   );
 });
 
-it.each([false, true])(
-  "uses the latest page after cursor retirement (replacement=%s)",
-  async (replacement) => {
+it.each(["repeat", "replace", "last"])(
+  "uses the latest page after cursor retirement (%s)",
+  async (kind) => {
+    let reads = 0;
     const rows = Array.from({ length: 200 }, (_, index) =>
       message("assistant", `row ${index}`, { id: `row-${index}`, seq: index + 1 }),
     );
@@ -1267,22 +1267,24 @@ it.each([false, true])(
     state.currentSessionId = "session";
     state.chatMessages = rows.slice(20, 40);
     state.chatHistoryPagination = { ...page, nextOffset: 20, totalMessages: 40 };
-    const request = vi
-      .spyOn(state.client!, "request")
+    vi.spyOn(state.client!, "request")
       .mockResolvedValueOnce({
         ...latest,
+        olderCursor: "retired",
         messages: rows.slice(119, 199),
         inFlightRun: activeHistory("previous").inFlightRun,
       })
-      .mockImplementation(async (_, params) =>
-        "cursor" in (params as object)
-          ? { messages: [], windowReset: true, sessionInfo: historySession }
-          : { ...latest, windowReset: replacement },
-      );
+      .mockImplementation(async (_, params) => {
+        if (!("cursor" in (params as object))) {
+          return { ...latest, windowReset: kind === "replace" };
+        }
+        if (++reads < 5 && kind === "last") {
+          return { ...latest, messages: [rows[119 - reads]], olderCursor: "page:" + reads };
+        }
+        return { messages: [], windowReset: true, sessionInfo: historySession };
+      });
     await loadChatHistory(state);
-    expect(request.mock.calls.filter(([, params]) => "cursor" in (params as object))).toHaveLength(
-      replacement ? 1 : 3,
-    );
+    expect(reads).toBe(kind === "replace" ? 1 : kind === "last" ? 5 : 3);
     expect(state.chatMessages).toEqual(latest.messages);
     expect(state.chatHistoryPagination).toEqual(page);
     expect(state.chatRunId).toBeNull();

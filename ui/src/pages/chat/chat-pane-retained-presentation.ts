@@ -1,5 +1,4 @@
 import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-protocol";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { claimControlUiSessionSwitch } from "../../app/interaction-timing.ts";
@@ -568,12 +567,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     );
     if (
       (reconcileBeforeSend && !this.transcriptHydrationPending) ||
-      (getChatHistoryLoadState(state).phase === "committed" &&
-        state.chatMessages.some(
-          (message) =>
-            asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.importedFrom ===
-            "claude-cli",
-        ))
+      getChatHistoryLoadState(state).phase === "committed"
     ) {
       void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend });
     }

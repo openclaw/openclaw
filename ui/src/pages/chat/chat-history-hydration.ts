@@ -422,7 +422,7 @@ export async function hydrateChatHistory(
         )
     );
   };
-  const request = async (cursor?: string, compactOpening = false) => {
+  const request = async (cursor?: string, compactOpening = false, signal = read.signal) => {
     const matchesReceipt = matchesOpeningReceipt(compactOpening);
     const requestedCursor = matchesReceipt ? undefined : cursor;
     const initialHistory = requests.initialHistory;
@@ -443,7 +443,7 @@ export async function hydrateChatHistory(
       state,
       {
         isCurrent,
-        signal: read.signal,
+        signal,
         onDispatch: inputSnapshot.issue,
         canReusePendingInputs: () =>
           !getChatPendingInputs(state)?.ownOnly && !requests.ownInputLookup?.current(),
@@ -647,9 +647,9 @@ export async function hydrateChatHistory(
         sessionKey,
         requestAgentId,
         response,
-        async () => {
-          const newest = await request();
-          if (!isCurrent() || isHistoryCursor(newest)) {
+        async (signal) => {
+          const newest = await request(undefined, false, signal);
+          if (signal.aborted || !isCurrent() || isHistoryCursor(newest)) {
             return undefined;
           }
           retireInvalidTarget(newest);

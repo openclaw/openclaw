@@ -1,6 +1,7 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { findUniqueSnapshotTerminalMatch } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
 import {
   readSessionMessageIdentity,
@@ -670,7 +671,7 @@ export async function fillHeldHistoryGap(
   sessionKey: string,
   requestAgentId: string | undefined,
   tail: ObservedChatHistoryResult,
-  restart: () => Promise<ObservedChatHistoryResult | undefined>,
+  restart: (signal: AbortSignal) => Promise<ObservedChatHistoryResult | undefined>,
   isCurrent: () => boolean,
   signal: AbortSignal,
   cursorReset: boolean,
@@ -698,25 +699,31 @@ export async function fillHeldHistoryGap(
   let limit = Math.min(gap.rows, CHAT_HISTORY_OLDER_PAGE_LIMIT);
   let messages = tail.messages ?? [];
   let left = gap.rows + CHAT_HISTORY_OLDER_PAGE_LIMIT;
+  // Reserve one request for a fresh boundary if the last cursor expires.
   let remainingReads = 6;
-  while (selector && left > 0 && remainingReads > 0) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(1200)]);
+  const withinDeadline = <T>(pending: Promise<T>) =>
+    racePromiseWithAbortSignal(pending, deadline, (aborted) => aborted.reason);
+  while (selector && left > 0 && remainingReads > 1 && !deadline.aborted) {
     remainingReads -= 1;
-    const older: ChatHistoryResult | undefined = await requestOlderChatHistoryPage(
-      client,
-      sessionKey,
-      requestAgentId,
-      selector,
-      isCurrent,
-      signal,
-      false,
-      limit,
+    const older: ChatHistoryResult | undefined = await withinDeadline(
+      requestOlderChatHistoryPage(
+        client,
+        sessionKey,
+        requestAgentId,
+        selector,
+        isCurrent,
+        deadline,
+        false,
+        limit,
+      ),
     ).catch(() => undefined);
-    if (older?.windowReset && "cursor" in selector && remainingReads > 0) {
+    if (older?.windowReset && "cursor" in selector) {
       // A late entry changes the transcript revision and retires the cursor. The
       // pages already read are from the prior revision, so restart from a fresh
       // newest page bound to the current transcript instead of keeping them.
       remainingReads -= 1;
-      const fresh = await restart().catch(() => undefined);
+      const fresh = await withinDeadline(restart(deadline)).catch(() => undefined);
       if (!fresh) {
         break;
       }
