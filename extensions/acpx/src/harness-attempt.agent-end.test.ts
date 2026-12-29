@@ -5624,3 +5624,59 @@ describe("runAcpHarnessAttempt execution phases", () => {
     ]);
   });
 });
+
+describe("runAcpHarnessAttempt Antigravity wrapped executor notices", () => {
+  async function runNotice(notice: string) {
+    const prompts: string[] = [];
+    const onPartialReply = vi.fn();
+    streamMock.consume.mockImplementation(
+      async (params: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        prompts.push(params.turn.text);
+        await params.onPromptStarted?.({ authoritative: true });
+        await params.onOutputEvent?.({ type: "text_delta", stream: "output", text: notice });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const runtime = makeRuntime();
+    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    const result = await runAttempt(
+      makeInput({ onPartialReply }),
+      runtime,
+      ["fixture"],
+      "antigravity",
+    );
+    return { result, prompts, onPartialReply };
+  }
+
+  it("classifies multiline generation exhaustion without leaking the warning or retrying in place", async () => {
+    const { result, prompts, onPartialReply } = await runNotice(
+      "⚠ agent executor error: generating and executing: A response attempt was discarded due to a generation error\nOutput retries exhausted after 4 attempts",
+    );
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      source: "prompt",
+      error: { status: 503, code: "AGY_GENERATION_ERROR" },
+    });
+    expect(prompts).toHaveLength(1);
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠ agent executor error");
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+
+  it("unwraps a coded error nested inside the executor notice", async () => {
+    const { result, onPartialReply } = await runNotice(
+      "⚠ agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+    );
+    expect(result.terminal).toMatchObject({
+      kind: "failed",
+      source: "prompt",
+      error: {
+        status: 400,
+        code: "INVALID_ARGUMENT",
+        message:
+          "Fixture ACP backend error: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      },
+    });
+    expect(JSON.stringify(onPartialReply.mock.calls)).not.toContain("⚠ agent executor error");
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
+});
