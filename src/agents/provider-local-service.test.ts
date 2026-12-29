@@ -350,7 +350,7 @@ describe("provider local service", () => {
     }
   });
 
-  it.each(["abort", "authority"])(
+  it.each(["abort", "abort-reject", "authority"])(
     "does not probe when %s is lost while resolving readiness headers",
     async (kind) => {
       const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
@@ -364,6 +364,10 @@ describe("provider local service", () => {
           baseUrl: "http://127.0.0.1:11434",
           service: { command: process.execPath },
           resolveReadinessHeaders: async () => {
+            if (kind === "abort-reject") {
+              controller.abort(stopped);
+              throw new Error("Readiness credential resolution failed");
+            }
             await Promise.resolve();
             if (kind === "abort") {
               controller.abort(stopped);
@@ -425,6 +429,8 @@ describe("provider local service", () => {
       "X-Tenant": "acme",
       "X-API-Key": "provider-only",
     }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    onTestFinished(() => fetchSpy.mockRestore());
     const deferredLease = await configuredAcquirer(
       "local-auth",
       baseUrl(port),
@@ -439,6 +445,10 @@ describe("provider local service", () => {
     expectDefined(lease, "Expected local service lease");
     expectDefined(deferredLease, "Expected deferred-header service lease");
     expect(resolveReadinessHeaders).toHaveBeenCalledOnce();
+    const probe = expectDefined(fetchSpy.mock.calls[0], "Expected deferred readiness probe");
+    expect(probe[0] instanceof Request ? probe[0].url : probe[0].toString()).toBe(healthUrl);
+    expect(new Headers(probe[1]?.headers).get("X-API-Key")).toBe("provider-only");
+    await expect(fetchSpy.mock.results[0]?.value).resolves.toMatchObject({ status: 200 });
     expect((await fetch(healthUrl)).status).toBe(401);
     expect(
       (

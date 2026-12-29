@@ -216,7 +216,14 @@ async function acquireProviderLocalService(
   let readinessHeaders = target.headers;
   if (target.resolveReadinessHeaders) {
     assertProviderAuthAuthority(target);
-    readinessHeaders = await waitForAbort(target.resolveReadinessHeaders(), signal);
+    readinessHeaders = await racePromiseWithAbortSignal(
+      target.resolveReadinessHeaders.bind(target),
+      signal ?? undefined,
+      toAbortError,
+    ).catch((error: unknown) => {
+      throwIfAborted(signal);
+      throw error;
+    });
     throwIfAborted(signal);
     assertProviderAuthAuthority(target);
   }
