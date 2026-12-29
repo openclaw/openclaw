@@ -223,7 +223,7 @@ type InFlightRunBudget = {
   messagesBytes?: number;
   maxBytes: number;
   preambleSource?: TranscriptPreambleSource;
-  onBudgetMiss?: (minimumSnapshotBytes: number, source?: TranscriptPreambleSource) => void;
+  onBudgetMiss?: (minimumSnapshotBytes: number, miss: "wake" | TranscriptPreambleSource) => void;
 };
 
 export function boundInFlightRunSnapshotForChatHistory(
@@ -247,12 +247,12 @@ export function boundInFlightRunSnapshotForChatHistory(
       : bounded;
   const retainIfWithinBudget = (
     candidate: InFlightRunSnapshot,
-    miss?: { source?: TranscriptPreambleSource },
+    miss?: "wake" | TranscriptPreambleSource,
   ): boolean => {
     const { bytes, json } = stringifyJsonWithUtf8Bytes(candidate);
     if (!(messagesBytes + bytes <= params.maxBytes)) {
       if (miss) {
-        params.onBudgetMiss?.(bytes, miss.source);
+        params.onBudgetMiss?.(bytes, miss);
       }
       return false;
     }
@@ -279,7 +279,7 @@ export function boundInFlightRunSnapshotForChatHistory(
   };
   bounded = minimum;
   const wakeStart = params.snapshot.events?.find(isWakeStartEvent);
-  if (wakeStart && retainIfWithinBudget({ ...minimum, events: [wakeStart] }, {})) {
+  if (wakeStart && retainIfWithinBudget({ ...minimum, events: [wakeStart] }, "wake")) {
     minimum = bounded;
   }
 
@@ -325,7 +325,7 @@ export function boundInFlightRunSnapshotForChatHistory(
         retainIfWithinBudget({ ...receipt, text }) ||
         (native !== undefined && retainIfWithinBudget({ ...minimum, text: params.snapshot.text }));
       if (!completeTail && !retainIfWithinBudget({ ...bounded, textFromMessage })) {
-        retainIfWithinBudget(receipt, { source: preamble.source });
+        retainIfWithinBudget(receipt, preamble.source);
       }
     }
   }

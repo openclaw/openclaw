@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cliNativeReplyKey } from "../agents/cli-runner/assistant-identity.js";
 import type { TranscriptPreambleSource } from "../config/sessions/transcript-tool-preamble.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import type { RpcSourceAdapter, RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
@@ -11,6 +12,7 @@ import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-s
 import { boundInFlightRunSnapshotForChatHistory } from "./chat-history-budget.js";
 import { projectInFlightRunSnapshot, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { selectInFlightRun } from "./chat-inflight-snapshot.runtime.js";
+import { nativeReplySource } from "./chat-native-reply.js";
 import { SerializedJsonArray } from "./serialized-json.js";
 import {
   readChatRunProgressEvents,
@@ -61,6 +63,40 @@ it.each([2, 50])("keeps the newest %i progress events with bounded serialization
   expect(2 + Buffer.byteLength(JSON.stringify(result))).toBe(maxBytes);
   expect(JSON.stringify(snapshot)).toBe(original);
   expect(serializedBytes).toBeLessThan(inputBytes * 3);
+});
+
+it("does not ask for a smaller page when only a native reply receipt is left out", () => {
+  const native = { cliSessionId: "cli", externalId: "reply" };
+  const messages = [
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Amber marks the first swatch." }],
+      __openclaw: { importedFrom: "claude-cli", ...native },
+    },
+  ];
+  const text = "Amber marks the first swatch.";
+  const snapshot: InFlightRunSnapshot = {
+    runId: "run-native",
+    text,
+    events: [],
+    [nativeReplySource]: new Map([
+      [native.externalId, { key: cliNativeReplyKey(native), end: text.length }],
+    ]),
+  };
+  const budget = (extra: number, onBudgetMiss = vi.fn()) => ({
+    result: boundInFlightRunSnapshotForChatHistory({
+      snapshot,
+      messages,
+      maxBytes: jsonUtf8Bytes(messages) + extra,
+      onBudgetMiss,
+    }),
+    onBudgetMiss,
+  });
+  expect(budget(4096).result).toMatchObject({ text: "", textFromMessage: 0 });
+  const minimum = { runId: "run-native", text: "", events: [] };
+  const packed = budget(jsonUtf8Bytes(minimum));
+  expect(packed.result).toEqual(minimum);
+  expect(packed.onBudgetMiss).not.toHaveBeenCalled();
 });
 
 it("keeps one background wake marker when a reload drops older progress", () => {

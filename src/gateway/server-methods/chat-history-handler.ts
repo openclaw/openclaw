@@ -553,8 +553,8 @@ export async function handleChatHistoryRequest({
               messagesBytes: delta.messagesBytes,
               encodeSnapshot: encodeResponse,
               maxBytes: maxResponseBytes - delta.activityBytes,
-              onBudgetMiss: (_bytes, source) => {
-                wakeOmitted ||= !source;
+              onBudgetMiss: (_bytes, miss) => {
+                wakeOmitted ||= miss === "wake";
               },
             });
             if (wakeOmitted) {
@@ -590,7 +590,7 @@ export async function handleChatHistoryRequest({
         encodeSnapshot: encodeResponse,
         maxBytes: maxResponseBytes,
         preambleSource,
-        onBudgetMiss: (bytes, source) => {
+        onBudgetMiss: (bytes, miss) => {
           if (
             !messageId &&
             !offset &&
@@ -599,7 +599,7 @@ export async function handleChatHistoryRequest({
             runReserve + bytes + 2 <= maxResponseBytes
           ) {
             runReserve += bytes;
-            preambleSource = source;
+            preambleSource = miss === "wake" ? preambleSource : miss;
           }
         },
       });
