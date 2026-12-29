@@ -112,6 +112,11 @@ describe("exec control command guard", () => {
   });
 
   it("distinguishes literal argument data from ambiguous shell source", async () => {
+    const heredoc = "cat - <<'EOF'\nhello\nEOF";
+    await expect(detectUnsafeExecControlShellCommand(heredoc)).resolves.toBe(null);
+    await expect(detectUnsafeExecControlShellCommand(`${heredoc} `)).resolves.toBe(
+      "ambiguous-command",
+    );
     await expect(
       detectUnsafeExecControlShellCommand("echo 'a\rb'", { platform: "win32" }),
     ).resolves.toBe("unsupported-control-character");

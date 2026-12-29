@@ -107,6 +107,9 @@ function trimShellBoundaryWhitespace(command: string): string {
   while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
     start += 1;
   }
+  if (command.includes("<<")) {
+    return command.slice(start);
+  }
   while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
     end -= 1;
   }
