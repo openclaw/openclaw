@@ -232,7 +232,7 @@ export function ensurePageState(page: Page): PageState {
     }
     const actionCapture = state.actionDownloadCapture;
     const browserPath = download.path?.bind(download);
-    const managedSave = saveBrowserDownload(download, actionCapture);
+    const managedSave = saveBrowserDownload(download, actionCapture ?? { claimableLater: true });
     managedSave.catch(() => {
       if (canReadDownloadAgain(download)) {
         return;

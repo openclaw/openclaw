@@ -44,6 +44,7 @@ export type BrowserDownloadCaptureOptions = {
   beforeSave?: (download: BrowserDownloadCandidate, signal?: AbortSignal) => Promise<void> | void;
   pendingDownload?: PendingBrowserDownload;
   cancelOnBeforeSaveError?: (error: unknown) => boolean;
+  claimableLater?: boolean;
   mode?: "passive" | "explicit";
   outputPath?: string;
   outputRoot?: string;
@@ -245,9 +246,17 @@ export async function saveBrowserDownload(
       opts.signal?.throwIfAborted();
       onReadyToPublish?.();
     },
-  }).catch((error: unknown) => {
+  }).catch(async (error: unknown) => {
     if (!opts.pendingDownload && !opts.signal?.aborted) {
-      void download.cancel().catch(() => {});
+      const inSandbox =
+        opts.claimableLater &&
+        !(error instanceof DownloadGoneError) &&
+        isSandboxBrowser(download.page().context().browser());
+      if (inSandbox && (await download.failure().catch(() => "")) === null) {
+        browserDownloads.add(download);
+      } else {
+        void download.cancel().catch(() => {});
+      }
     }
     throw error;
   });

@@ -261,16 +261,22 @@ describe("downloads that finish on the browser's own filesystem", () => {
     browser.openPages = [page];
     vi.mocked(pwSession.getPageForTargetId).mockResolvedValue(page as never);
     vi.mocked(isSandboxBrowser).mockReturnValue(sandbox);
-    const emit = () =>
+    const cancel = vi.fn(async () => {});
+    const emit = ({
+      url = "https://93.184.216.34/report.bin",
+      failure = null as string | null,
+    } = {}) =>
       page.emit("download", {
-        url: () => "https://93.184.216.34/report.bin",
+        url: () => url,
         suggestedFilename: () => "report.bin",
         page: () => page,
         path: async () => browserPath,
         saveAs: async (output: string) => await fs.copyFile(browserPath, output),
-        cancel: async () => {},
+        failure: async () => failure,
+        cancel,
       });
-    return { page, newPage, state: ensurePageState(page as never), browser, emit, rootDir };
+    const state = ensurePageState(page as never);
+    return { page, newPage, state, browser, emit, cancel, rootDir };
   }
 
   it("recovers a late download from either copy, until both are gone", async () => {
@@ -332,6 +338,54 @@ describe("downloads that finish on the browser's own filesystem", () => {
       const result = await waitForDownloadViaPlaywright({ ...target, ...named });
       onTestFinished(async () => await fs.rm(result.path, { force: true }));
       await expect(fs.readFile(result.path)).resolves.toEqual(contents);
+      expect(state.unreportedDownloads).toEqual([]);
+    },
+  );
+
+  it.each([
+    { browserCopy: "complete", sandbox: true, kept: true },
+    { browserCopy: "refused by policy", sandbox: true, kept: false },
+    { browserCopy: "failed", sandbox: true, kept: false },
+    { browserCopy: "complete", sandbox: false, kept: false },
+  ])(
+    "claims a late download whose first save fails before the read: %o",
+    async ({ browserCopy, sandbox, kept }) => {
+      const { state, emit, cancel, rootDir } = await openRemotePage(undefined, undefined, {
+        sandbox,
+      });
+      const write = vi
+        .spyOn(outputFiles, "writeExternalFileWithinOutputRoot")
+        .mockRejectedValueOnce(new Error("download directory unavailable"));
+      onTestFinished(() => write.mockRestore());
+      const refused = browserCopy === "refused by policy";
+      if (refused) {
+        vi.mocked(pwSession.withPageNavigationRequestGuard).mockImplementationOnce(
+          async ({ action }) => await action("http://127.0.0.1/"),
+        );
+      }
+      emit({
+        ...(refused ? { url: "http://127.0.0.1/report.bin" } : {}),
+        failure: browserCopy === "failed" ? "canceled" : null,
+      });
+      const first = state.unreportedDownloads![0]!.saved;
+      await expect(first).rejects.toThrow("download directory unavailable");
+      expect(cancel).toHaveBeenCalledTimes(kept || refused ? 0 : 1);
+      expect(state.unreportedDownloads).toHaveLength(kept || refused ? 1 : 0);
+      const output = path.join(rootDir, "claimed.bin");
+      const ssrfPolicy = { dangerouslyAllowPrivateNetwork: false };
+      const wait = waitForDownloadViaPlaywright({
+        ...target,
+        ...(refused ? { ssrfPolicy } : {}),
+        rootDir,
+        path: output,
+        timeoutMs: 50,
+      });
+      if (kept) {
+        await wait;
+        await expect(fs.readFile(output)).resolves.toEqual(contents);
+      } else {
+        await expect(wait).rejects.toThrow(refused ? /private|internal/i : "Timeout");
+      }
       expect(state.unreportedDownloads).toEqual([]);
     },
   );
