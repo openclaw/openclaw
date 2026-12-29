@@ -54,6 +54,10 @@ self.addEventListener("message", (event) => {
     if (OFFLINE_BOOT) {
       event.waitUntil(prepareOfflineShell());
       if (event.data.offlinePrecache) {
+        signedIn = event.data.signedIn === true;
+        if (!signedIn) {
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.delete(EARLY_OPEN_URL)));
+        }
         const { saveData, effectiveType } = event.data.offlinePrecache;
         const skip = saveData
           ? "save-data"
@@ -73,6 +77,7 @@ self.addEventListener("message", (event) => {
 });
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
+const EARLY_OPEN_URL = new URL(`${SCOPE_PATH}__early_open__`, SCOPE_URL).href;
 
 function cacheableResponse(response) {
   return (
@@ -221,6 +226,7 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
   }
 }
 
+let signedIn = false;
 let deferredAllowed = false;
 let deferredPreparation;
 let deferredController;
@@ -290,6 +296,18 @@ function prepareDeferredAssets() {
           return;
         }
         index += 4;
+      }
+      const signedOut = await fetch(SCOPE_URL.href, {
+        method: "HEAD",
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "manual",
+        signal: AbortSignal.timeout(NAVIGATION_TIMEOUT_MS),
+      });
+      if (!signedIn || isHttpSignIn(signedOut)) {
+        await cache.delete(EARLY_OPEN_URL);
+      } else {
+        await cache.put(EARLY_OPEN_URL, new Response());
       }
     })()
       .catch(() => {})
@@ -488,6 +506,10 @@ async function fetchChatNavigation(request, url, signal = request.signal) {
     : response;
 }
 
+function isHttpSignIn(response) {
+  return response.status === 401 && response.headers.has("WWW-Authenticate");
+}
+
 async function fetchNavigation(request, url, sessionEntry) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
@@ -497,14 +519,8 @@ async function fetchNavigation(request, url, sessionEntry) {
       ? undefined
       : setTimeout(async () => {
           try {
-            const cache = await caches.open(CACHE_NAME);
-            const saved = new Set((await cache.keys()).map((entry) => entry.url));
-            const complete =
-              saved.has(OFFLINE_SHELL_URL) &&
-              OFFLINE_BOOT.deferredAssets.every((asset) =>
-                saved.has(new URL(asset.path, new URL(SCOPE_PATH, SCOPE_URL)).href),
-              );
-            if (complete && waiting) {
+            const early = await caches.match(EARLY_OPEN_URL, { cacheName: CACHE_NAME });
+            if (early && waiting) {
               controller.abort();
             }
           } catch {}
@@ -513,7 +529,7 @@ async function fetchNavigation(request, url, sessionEntry) {
     const response = await (sessionEntry
       ? fetchChatNavigation(request, url, controller.signal)
       : fetch(request, { signal: controller.signal }));
-    if (response.status === 401 && response.headers.has("WWW-Authenticate")) {
+    if (isHttpSignIn(response)) {
       url.searchParams.set(NATIVE_AUTH_PARAM, "1");
       return Response.redirect(url.href);
     }

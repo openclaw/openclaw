@@ -386,7 +386,7 @@ describe("Control UI offline app shell", () => {
         );
       }
       expect(worker.fetch).toHaveBeenCalledTimes(
-        offlineBootFixture.assets.length + offlineBootFixture.deferredAssets.length,
+        offlineBootFixture.assets.length + offlineBootFixture.deferredAssets.length + 1,
       );
     } finally {
       vi.useRealTimers();
@@ -612,7 +612,7 @@ describe("Control UI offline app shell", () => {
       await vi.runAllTimersAsync();
       await resumed;
       expect(worker.cache.has(worker.scope + corrupt!.path)).toBe(true);
-      expect(worker.fetch).toHaveBeenCalledTimes(2);
+      expect(worker.fetch.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -922,15 +922,25 @@ describe("Control UI offline app shell", () => {
   it.each([
     ["complete", "", 3_000],
     ["partial", "", 10_000],
+    ["password-protected", "", 10_000],
+    ["signed-out", "", 10_000],
     ["complete", "?offset=100", 10_000],
   ])("opens a %s copy of a stalled chat%s after %i ms", async (copy, query, waitMs) => {
     vi.useFakeTimers();
     try {
       const worker = createFetchServiceWorker();
       worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
-      for (const asset of offlineBootFixture.deferredAssets.slice(copy === "partial" ? 1 : 0)) {
-        worker.cache.set(worker.scope + asset.path, new Response("build asset"));
+      worker.fetch.mockImplementation(async (_url, options) =>
+        options?.credentials === "omit" && copy === "password-protected"
+          ? new Response("", { status: 401, headers: { "WWW-Authenticate": "Basic" } })
+          : new Response("build asset", { status: copy === "partial" ? 404 : 200 }),
+      );
+      for (const signedIn of copy === "signed-out" ? [true, false] : [true]) {
+        const preparation = worker.probe({ saveData: false }, signedIn);
+        await vi.runAllTimersAsync();
+        await preparation;
       }
+      worker.fetch.mockClear();
       worker.fetch.mockImplementation(
         (_request, options) =>
           new Promise((_resolve, reject) => {

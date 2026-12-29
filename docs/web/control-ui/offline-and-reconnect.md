@@ -196,8 +196,9 @@ If the app cannot start, it retries up to three times, then offers **Try again**
 After your first visit, reloading a built-in page can open it from the browser cache
 when the Gateway is unreachable. The browser tries the network first and falls back
 after 3 seconds if the whole current version is saved, or after 10 seconds otherwise.
-Opening a chat behind proxy login, or older messages in a published chat, always allows
-10 seconds.
+It always allows 10 seconds when this browser is signed out, behind a proxy that asks for
+an HTTP password, for a chat behind [trusted proxy sign-in](/gateway/trusted-proxy-auth),
+and for older messages in a published chat.
 
 While the browser is idle, it also caches the rest of the built-in interface. It
 skips this on Save-Data and 2G connections. It does not cache language files other than

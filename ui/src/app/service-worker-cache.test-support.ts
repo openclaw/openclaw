@@ -54,6 +54,7 @@ type ServiceWorkerFetchEventStub = {
   data?: {
     type: string;
     active?: boolean;
+    signedIn?: boolean;
     offlinePrecache?: { saveData?: boolean; effectiveType?: string };
   };
   source?: { id: string; type: string; url: string };
@@ -140,16 +141,14 @@ export function createFetchServiceWorker(
     TextEncoder,
     btoa,
     AbortController,
+    AbortSignal,
     setTimeout,
     clearTimeout,
     console: { info },
     Date,
     caches: {
       match: cacheMatch,
-      open: async (name: string) => ({
-        put: cachePut,
-        keys: async () => [...(generations.get(name)?.keys() ?? [])].map((url) => ({ url })),
-      }),
+      open: async () => ({ put: cachePut, delete: async (url: string) => cache.delete(url) }),
       keys: async () => [...generations.keys()],
       delete: cacheDelete,
     },
@@ -219,10 +218,10 @@ export function createFetchServiceWorker(
       });
       await Promise.all(pendingWrites);
     },
-    probe(offlinePrecache?: { saveData?: boolean; effectiveType?: string }) {
+    probe(offlinePrecache?: { saveData?: boolean; effectiveType?: string }, signedIn = true) {
       const start = pendingWrites.length;
       listeners.get("message")?.({
-        data: { type: "sw-version-probe", offlinePrecache },
+        data: { type: "sw-version-probe", signedIn, offlinePrecache },
         ports: [{ postMessage: probeReply }],
         request: createLifecycleRequest(),
         clientId: "requesting-window",
