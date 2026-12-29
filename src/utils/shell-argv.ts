@@ -1,5 +1,30 @@
 const DOUBLE_QUOTE_ESCAPES = new Set(["\\", '"', "$", "`", "\n", "\r"]);
 
+const lineJoins = String.raw`(?:\\\n)*`;
+const bashFd = String.raw`(?:\d${lineJoins})*`;
+const bashRedirect = new RegExp(
+  `&${lineJoins}>${lineJoins}>?|${bashFd}(?:>${lineJoins}[>&|]?|<(?!${lineJoins}<)${lineJoins}[>&]?)`,
+  "uy",
+);
+
+function startsDollarExpansion(
+  raw: string,
+  dollar: number,
+  quoted: boolean,
+  zsh: boolean,
+): boolean {
+  let index = dollar + 1;
+  while (raw.startsWith("\\\n", index)) {
+    index += 2;
+  }
+  const next = raw.charAt(index);
+  return (
+    /[\w@*#?$!({[-]/u.test(next) ||
+    (!quoted && (next === "'" || next === '"')) ||
+    (zsh && /[+=^~\p{L}]/u.test(next))
+  );
+}
+
 function isDoubleQuoteEscape(next: string | undefined): next is string {
   return Boolean(next && DOUBLE_QUOTE_ESCAPES.has(next));
 }
@@ -87,11 +112,9 @@ function splitQuotedArgs(
   const rejectShellSyntax = options?.rejectShellSyntax;
   const redirects = rejectShellSyntax && options?.fileRedirects;
   const redirect =
-    redirects &&
-    (redirects.zsh
-      ? /&>>?[!|]?|\d?(?:>>?&?[!|]?|<(?!<)[>&]?)/uy
-      : /&>>?|\d*(?:>[>&|]?|<(?!<)[>&]?)/uy);
-  let dollarBoundary = redirects ? /[ \t<>&]/u : /[ \t]/u;
+    redirects && (redirects.zsh ? /&>>?[!|]?|\d?(?:>>?&?[!|]?|<(?!<)[>&]?)/uy : bashRedirect);
+  let requiresRedirect = false;
+  let sawRedirect = false;
   let redirectTarget = false;
   const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
@@ -121,7 +144,21 @@ function splitQuotedArgs(
       continue;
     }
     if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
+      if (redirect && raw[i + 1] === "\n") {
+        requiresRedirect = true;
+        i += 1;
+        continue;
+      }
       return null;
+    }
+    if (rejectShellSyntax && quote !== "'" && ch === "$") {
+      const next = raw.charAt(i + 1);
+      if (quote ? next !== '"' : next && !/[ \t]/u.test(next)) {
+        if (!redirects || startsDollarExpansion(raw, i, quote === '"', redirects.zsh)) {
+          return null;
+        }
+        requiresRedirect = true;
+      }
     }
     if (backslashEscapes && !quote && ch === "\\") {
       escaped = true;
@@ -140,7 +177,7 @@ function splitQuotedArgs(
       if (ch === quote) {
         quote = undefined;
       } else {
-        if (rejectShellSyntax && quote === '"' && ((ch === "$" && next !== '"') || ch === "`")) {
+        if (rejectShellSyntax && quote === '"' && ch === "`") {
           return null;
         }
         buf += ch;
@@ -160,8 +197,7 @@ function splitQuotedArgs(
           return null;
         }
         redirectTarget = true;
-        dollarBoundary = /[ \t<>&;\n]/u;
-        redirects.onRedirect();
+        sawRedirect = true;
         i = redirect.lastIndex - 1;
         continue;
       }
@@ -218,11 +254,7 @@ function splitQuotedArgs(
         return null;
       }
       options.onUnquotedTilde(tokens.length, buf);
-    } else if (
-      rejectShellSyntax &&
-      (/[;&|<>`\r\n(){}]/u.test(ch) ||
-        (ch === "$" && i + 1 < raw.length && !dollarBoundary.test(raw.charAt(i + 1))))
-    ) {
+    } else if (rejectShellSyntax && /[;&|<>`\r\n(){}]/u.test(ch)) {
       return null;
     }
     if (/\s/.test(ch)) {
@@ -236,9 +268,15 @@ function splitQuotedArgs(
     wordStarted = true;
   }
 
-  if (escaped || (!allowUnclosedQuotes && quote)) {
+  if (escaped || (!allowUnclosedQuotes && quote) || (requiresRedirect && !sawRedirect)) {
     return null;
   }
   pushToken();
-  return redirectTarget ? null : tokens;
+  if (redirectTarget) {
+    return null;
+  }
+  if (sawRedirect && redirects) {
+    redirects.onRedirect();
+  }
+  return tokens;
 }
