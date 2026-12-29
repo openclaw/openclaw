@@ -139,13 +139,14 @@ it.each([
   "wrong-path",
   "repository",
   "retained",
+  "deleted",
   "oversized",
   "unavailable",
   "directory",
 ] as const)("reveals only an existing off-page file (%s)", async (status) => {
   const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
   const workspace = getSessionWorkspace(state);
-  const retained = status === "retained";
+  const retained = status === "retained" || status === "deleted";
   const folder = status === "repository" || retained ? "" : "./@team";
   const target = folder ? `${folder}/last.md` : retained ? "@report.md" : "./@report.md";
   workspace.browserPath = folder ? "@team" : "";
@@ -158,7 +159,10 @@ it.each([
     browser: { path: folder, entries: [], truncated: true },
   };
   if (retained) {
-    page.files = [workspaceFile(target, "modified", { workspacePath: target })];
+    page.gitCheckout = true;
+    page.files = [
+      workspaceFile(target, "modified", { workspacePath: target, missing: status === "deleted" }),
+    ];
   }
   if (status === "directory") {
     page.browser = {
@@ -210,7 +214,8 @@ it.each([
   createSessionWorkspaceProps(state, { expanded: true });
   await settled();
   expect(props().error).toBeNull();
-  if (status === "directory") {
+  if (status === "directory" || status === "deleted") {
+    expect(props().list?.browser).toEqual(page.browser);
     expect(props().activeId).toBeNull();
     expect(props().list?.revealPath).toBeUndefined();
     expect(getFile).not.toHaveBeenCalled();

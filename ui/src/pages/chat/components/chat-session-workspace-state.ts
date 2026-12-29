@@ -423,9 +423,14 @@ export function loadSessionWorkspace(
             (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)) &&
             !files?.files.some((file) => file.workspacePath === name));
         const target = entry?.path ?? (literal ? `./${pendingReveal}` : pendingReveal);
+        const deleted =
+          !files?.root &&
+          files?.gitCheckout &&
+          files.files.some((file) => file.missing && file.workspacePath === target);
         const confirmed = entry
           ? entry.kind === "file"
           : browser.truncated &&
+            !deleted &&
             (await confirmWorkspaceFile(state, workspace, files?.root, target));
         if (!isCurrentListing() || workspace.pendingReload) {
           return;
