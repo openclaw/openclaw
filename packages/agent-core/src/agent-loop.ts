@@ -160,6 +160,7 @@ async function runLoop(
   const turnTaint = createLoopTurnTaint(state.context.messages);
   const toolRepeatState = initialConfig.toolRepeatState ?? createToolRepeatState();
   let pendingMessages: AgentMessage[] = [];
+  let pendingRepeatStop: ToolRepeatVerdict | undefined;
   const stopIfAborted = async (): Promise<boolean> => {
     if (!signal?.aborted) {
       return false;
@@ -202,6 +203,7 @@ async function runLoop(
       signal,
       () => {
         turnTaint.reset();
+        pendingRepeatStop = undefined;
         resetToolRepeatState(toolRepeatState);
       },
     );
@@ -223,6 +225,22 @@ async function runLoop(
 
       const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
       if (await stopIfAborted()) {
+        return newMessages;
+      }
+      if (pendingRepeatStop) {
+        const reason = formatToolRepeatStopMessage(pendingRepeatStop);
+        const terminalMessage = {
+          ...createFailureMessage(config.model, new Error(reason), false),
+          errorCode: TOOL_REPEAT_LIMIT_CODE,
+          content: [{ type: "text" as const, text: reason }],
+        };
+        state.context.messages.push(terminalMessage);
+        newMessages.push(terminalMessage);
+        await emit({ type: "message_start", message: terminalMessage });
+        await emit({ type: "message_end", message: terminalMessage });
+        await emit({ type: "turn_end", message: terminalMessage, toolResults: [] });
+        turnOpen = false;
+        await emit({ type: "agent_end", messages: newMessages });
         return newMessages;
       }
       if (!injectedMessage && !hasMoreToolCalls) {
@@ -384,22 +402,19 @@ async function runLoop(
         return newMessages;
       }
       if (executedToolBatch?.repeatStop) {
-        const reason = formatToolRepeatStopMessage(executedToolBatch.repeatStop);
-        const terminalMessage = {
-          ...createFailureMessage(config.model, new Error(reason), false),
-          errorCode: TOOL_REPEAT_LIMIT_CODE,
-          content: [{ type: "text" as const, text: reason }],
-        };
-        state.context.messages.push(terminalMessage);
-        newMessages.push(terminalMessage);
-        await emit({ type: "turn_start" });
-        turnOpen = true;
-        await emit({ type: "message_start", message: terminalMessage });
-        await emit({ type: "message_end", message: terminalMessage });
-        await emit({ type: "turn_end", message: terminalMessage, toolResults: [] });
-        turnOpen = false;
-        await emit({ type: "agent_end", messages: newMessages });
-        return newMessages;
+        pendingRepeatStop = executedToolBatch.repeatStop;
+        if (toolRepeatState.recovery && pendingMessages.length === 0) {
+          const steering = getSteeringAtCheckpoint(config);
+          pendingMessages = Array.isArray(steering) ? steering : await steering;
+          if (pendingMessages.length === 0) {
+            pendingMessages = (await config.getFollowUpMessages?.()) ?? [];
+          }
+        }
+        if (!toolRepeatState.recovery || !pendingMessages.some((input) => input.role === "user")) {
+          pendingMessages = [];
+          hasMoreToolCalls = true;
+          continue;
+        }
       }
 
       if (providerFailed) {

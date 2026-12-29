@@ -146,19 +146,30 @@ export async function settleEmbeddedAttemptStream(input: {
   const preCompactionSnapshot = wasCompacting ? null : snapshot;
   const preCompactionSessionId = activeSession.sessionId;
   const aggregateTimeoutMs = 60_000;
+  const readCurrentAssistant = (messagesSnapshot: typeof snapshot) => {
+    const transcriptAssistant = findCurrentAttemptAssistantMessage({
+      messagesSnapshot,
+      prePromptMessageCount: input.prePromptMessageCount,
+    });
+    const currentAttemptCompletedAssistant = subscription.getCurrentAttemptAssistant();
+    const currentAttemptAssistant = isSettledToolAnswer(
+      transcriptAssistant,
+      currentAttemptCompletedAssistant,
+    )
+      ? currentAttemptCompletedAssistant
+      : transcriptAssistant;
+    return { currentAttemptAssistant, currentAttemptCompletedAssistant };
+  };
 
   try {
     if (input.onBlockReplyFlush) {
-      const currentAssistant = findCurrentAttemptAssistantMessage({
-        messagesSnapshot: snapshot,
-        prePromptMessageCount: input.prePromptMessageCount,
-      });
+      const { currentAttemptAssistant } = readCurrentAssistant(snapshot);
       const attemptAccepted =
         !state.promptError &&
         !input.readLifecycleState().aborted &&
         !input.readLifecycleState().timedOut &&
         !state.yieldAborted &&
-        currentAssistant?.stopReason === "stop";
+        currentAttemptAssistant?.stopReason === "stop";
       await joinWithRunLivenessDeadline({
         joinWork: () => input.onBlockReplyFlush?.({ reason: "pre_compaction", attemptAccepted }),
         runAbortSignal: input.runAbortSignal,
@@ -223,17 +234,8 @@ export async function settleEmbeddedAttemptStream(input: {
     }
     const messagesSnapshot = snapshotSelection.messagesSnapshot;
     const lastAssistant = messagesSnapshot.findLast((message) => message.role === "assistant");
-    const transcriptAssistant = findCurrentAttemptAssistantMessage({
-      messagesSnapshot,
-      prePromptMessageCount: input.prePromptMessageCount,
-    });
-    const currentAttemptCompletedAssistant = subscription.getCurrentAttemptAssistant();
-    const currentAttemptAssistant = isSettledToolAnswer(
-      transcriptAssistant,
-      currentAttemptCompletedAssistant,
-    )
-      ? currentAttemptCompletedAssistant
-      : transcriptAssistant;
+    const { currentAttemptAssistant, currentAttemptCompletedAssistant } =
+      readCurrentAssistant(messagesSnapshot);
     const attemptUsage = subscription.getUsageTotals();
     const transcriptUsageSnapshot = findLatestUncompactedAttemptUsageSnapshot({
       messagesSnapshot,

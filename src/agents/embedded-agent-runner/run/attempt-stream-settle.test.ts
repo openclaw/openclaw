@@ -133,6 +133,33 @@ describe("settleEmbeddedAttemptStream liveness", () => {
     }
   });
 
+  it.each([true, false])(
+    "uses the settled answer for the pre-compaction flush only on a matching response (%s)",
+    async (matching) => {
+      const assistant = createAssistant(testModel, "Done.");
+      assistant.responseId = "resp_current";
+      assistant.stopReason = "toolUse";
+      assistant.endTurn = true;
+      assistant.content.unshift({ type: "toolCall", id: "blocked", name: "read", arguments: {} });
+      const flushed = vi.fn();
+      const input = createSettleFixture({
+        onBlockReplyFlush: flushed,
+        subscription: {
+          getCurrentAttemptAssistant: () => ({
+            ...assistant,
+            stopReason: "stop",
+            responseId: matching ? "resp_current" : "resp_prior",
+          }),
+        },
+      });
+      input.activeSession.messages.push(assistant);
+      const result = await settleEmbeddedAttemptStream(input);
+      expect(flushed).toHaveBeenCalledWith({ reason: "pre_compaction", attemptAccepted: matching });
+      expect(result.currentAttemptAssistant?.stopReason).toBe(matching ? "stop" : "toolUse");
+      expect(assistant.stopReason).toBe("toolUse");
+    },
+  );
+
   it("keeps the last request observation separate from billing totals", async () => {
     const input = createSettleFixture();
     input.subscription.getUsageTotals = () => ({ input: 300, cacheRead: 30_000 });

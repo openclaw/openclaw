@@ -611,30 +611,67 @@ describe("agent loop repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
-  it("drops pending recovery guidance when a new user message is committed", async () => {
-    const executed: string[] = [];
-    const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
-      ...turns(21, (i) => makeCall("read", String(i))),
-      [makeCall("read", "fresh")],
-      answer,
-    ]);
-    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+  it.each([
+    { attempts: 2, queue: "steer" },
+    { attempts: 1, queue: "steer" },
+    { attempts: 1, queue: "followUp" },
+  ] as const)(
+    "honors new user input on the second denial ($queue, attempts=$attempts)",
+    async ({ attempts, queue }) => {
+      const executed: string[] = [];
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+        ...turns(21, (i) => makeCall("read", String(i))),
+        [makeCall("read", "fresh")],
+        answer,
+      ]);
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
+      agent.subscribe((event) => {
+        if (
+          event.type === "turn_end" &&
+          event.toolResults.some((result) => result.toolCallId === "20")
+        ) {
+          agent[queue]({ role: "user", content: "Read it again", timestamp: 2 });
+        }
+      });
+
+      await agent.prompt("start");
+
+      expect(requests[21]?.at(-1)).toMatchObject({ role: "user", content: "Read it again" });
+      expect(requests[21]?.slice(0, requests[20]?.length)).toEqual(requests[20]);
+      expect(JSON.stringify(requests[21])).not.toContain("without calling tools");
+      expect(
+        agent.state.messages.some(
+          (message) => message.role === "assistant" && message.errorCode === TOOL_REPEAT_LIMIT_CODE,
+        ),
+      ).toBe(false);
+      expect(executed).toHaveLength(20);
+      expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+    },
+  );
+
+  it("keeps the exhausted stop if the queued steer is withdrawn before commit", async () => {
+    const { agent, requests } = captureAgent(
+      [makeTool("read")],
+      {},
+      turns(21, (i) => makeCall("read", String(i))),
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    const steer = { role: "user" as const, content: "Withdrawn", timestamp: 2 };
     agent.subscribe((event) => {
       if (
         event.type === "turn_end" &&
         event.toolResults.some((result) => result.toolCallId === "20")
       ) {
-        agent.steer({ role: "user", content: "Read it again", timestamp: 2 });
+        agent.steer(steer);
+      }
+      if (event.type === "message_start" && event.message === steer) {
+        agent.cancelSteeringMessage((message) => message === steer);
       }
     });
-
     await agent.prompt("start");
-
-    expect(requests[21]?.at(-1)).toMatchObject({ role: "user", content: "Read it again" });
-    expect(requests[21]?.slice(0, requests[20]?.length)).toEqual(requests[20]);
-    expect(JSON.stringify(requests[21])).not.toContain("without calling tools");
-    expect(executed).toHaveLength(20);
-    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+    expect(requests).toHaveLength(21);
+    expect(agent.state.messages).not.toContain(steer);
+    expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 
   it("respects Stop before another model request", async () => {
