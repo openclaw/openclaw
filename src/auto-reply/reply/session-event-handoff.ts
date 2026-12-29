@@ -910,6 +910,10 @@ export function enqueueSessionEventForHost(
         ? wakeOrigin
         : undefined;
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
+    const repairOwner =
+      options.source === "cron_failure_repair"
+        ? readSessionEventTargetScheduledRequester(target)
+        : undefined;
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
     const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
       requesterGateway
@@ -958,6 +962,14 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        ...(repairOwner?.principal?.kind === "profile" && repairOwner.grant?.automations !== "none"
+          ? {
+              repairCronOwner: {
+                personalProfileId: repairOwner.principal.profileId,
+                personalScopes: repairOwner.ceiling?.scopes ?? ["operator.admin"],
+              },
+            }
+          : {}),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority: options.scheduledAutomation ? undefined : operatorAuthority,
         admittedSessionSettings: settings,

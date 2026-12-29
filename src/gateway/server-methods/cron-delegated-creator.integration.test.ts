@@ -110,48 +110,57 @@ it.each([
   },
 );
 
-it.each(["causal-human", undefined])(
-  "saves an automation without access when the turn does not carry any (person=%s)",
-  async (delegatedCreatorProfileId) => {
-    const fixture = createCronFixture(undefined, config);
-    const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
-    client.internal = { isLocalClient: true };
-    const runId = "unconfirmed-cron";
-    const origin = { sessionKey: SESSION, delegatedCreatorProfileId };
-    await inRun(
-      runId,
-      admission(runId, client),
-      async (_identity, admitted, creator) => {
-        bindGatewayContextResolver(admitted, () => fixture.context);
-        try {
-          const tools = await createCreatorTransportTools({
+const refusal = "OpenClaw did not save this automation. This turn does not carry your confirmed access.";
+
+async function withUnconfirmedTurn(
+  fixture: ReturnType<typeof createCronFixture>,
+  run: (tools: Awaited<ReturnType<typeof createCreatorTransportTools>>) => Promise<void>,
+) {
+  const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
+  client.internal = { isLocalClient: true };
+  const runId = "unconfirmed-cron";
+  const origin = { sessionKey: SESSION, delegatedCreatorProfileId: "causal-human" };
+  await inRun(
+    runId,
+    admission(runId, client),
+    async (_identity, admitted, creator) => {
+      bindGatewayContextResolver(admitted, () => fixture.context);
+      try {
+        await run(
+          await createCreatorTransportTools({
             transport: "embedded",
             config,
             admitted,
             creator,
             requesterOrigin: origin,
             senderIsOwner: true,
-          });
-          await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-            action: "add",
-            job: {
-              name: "Unconfirmed cron",
-              enabled: false,
-              schedule: { kind: "every", everyMs: 60_000 },
-              sessionTarget: "current",
-              payload: { kind: "agentTurn", message: "Check status" },
-              delivery: { mode: "none" },
-            },
-          });
-          expect(await fixture.read()).toMatchObject([
-            { ownerProfileId: delegatedCreatorProfileId ?? CREATOR.id, scopeLimit: [] },
-          ]);
-        } finally {
-          clearGatewayContextResolver(admitted);
-        }
-      },
-      undefined,
-      origin,
-    );
-  },
-);
+          }),
+        );
+      } finally {
+        clearGatewayContextResolver(admitted);
+      }
+    },
+    undefined,
+    origin,
+  );
+}
+
+it("asks for the person's own chat when a turn does not carry their access", async () => {
+  const fixture = createCronFixture(undefined, config);
+  await withUnconfirmedTurn(fixture, async (tools) => {
+    await expect(
+      tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "add",
+        job: {
+          name: "Unconfirmed cron",
+          enabled: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "current",
+          payload: { kind: "agentTurn", message: "Check status" },
+          delivery: { mode: "none" },
+        },
+      }),
+    ).rejects.toThrow(refusal);
+  });
+  expect(await fixture.read()).toEqual([]);
+});

@@ -171,21 +171,45 @@ it.for(
   },
 );
 
-const ownedOutcomes = {
-  "full rights": { update: "ok", description: "fixed by repair" },
-  "limited rights": { update: "gated", description: "original" },
-} as const;
+const ownedScopes = { "full rights": undefined, "limited rights": ["operator.write"] } as const;
 
-it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
-  "repairs a person's job with its owner's %s",
-  async (scenario) => {
+it.for([
+  ["full rights", "admin"],
+  ["full rights", "member"],
+  ["limited rights", "admin"],
+  ["limited rights", undefined],
+  ["full rights", undefined],
+  ["limited rights", "reader"],
+] as const)(
+  "repairs a person's job with its owner's %s and role %s",
+  async ([scenario, role]) => {
+    const email = "repair-operator@example.test";
+    const definition = (scopes: string[]) => ({ agents: "*", scopes, sessions: { others: "none" } });
     const config = {
       agents: { entries: { main: { model: "openai/gpt-4.1" } } },
       plugins: { enabled: false },
+      ...(role
+        ? {
+            gateway: {
+              auth: {
+                mode: "trusted-proxy",
+                trustedProxy: { userHeader: "x-forwarded-user", allowUsers: [email] },
+              },
+              roles: {
+                default: role,
+                definitions: {
+                  admin: definition(["operator.admin"]),
+                  member: definition(["operator.write"]),
+                  reader: definition(["operator.read"]),
+                },
+              },
+            },
+          }
+        : {}),
     } as OpenClawConfig;
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    const profileId = ensureProfileForEmail("repair-operator@example.test").id;
+    const profileId = ensureProfileForEmail(email).id;
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
@@ -210,7 +234,7 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
         saver: {
           profileId,
-          ...(scenario === "limited rights" ? { scopeLimit: ["operator.write"] } : {}),
+          ...(ownedScopes[scenario] ? { scopeLimit: [...ownedScopes[scenario]] } : {}),
         },
       },
     );
@@ -236,7 +260,10 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
         .execute("operator-repair-update", {
           action: "update",
           jobId: job.id,
-          job: { description: "fixed by repair" },
+          job: {
+            description: "fixed by repair",
+            payload: { kind: "agentTurn", message: "Check the new dashboard." },
+          },
         })
         .then(
           (result) => ((result.details as { gated?: boolean } | undefined)?.gated ? "gated" : "ok"),
@@ -254,9 +281,25 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
       sessionKey: SESSION,
       message: "Automation repair request from the scheduler, not a user message.",
     });
+    const before = await read();
+    if (role === "reader") {
+      await expect(repaired).rejects.toThrow("Your role on this Gateway does not allow it");
+      expect({ update, jobs: await read() }).toEqual({ update: "not run", jobs: before });
+      return;
+    }
     await repaired;
 
     const stored = (await read()).find((candidate) => candidate.id === job.id);
-    expect({ update, description: stored?.description }).toEqual(ownedOutcomes[scenario]);
+    expect({ update, stored }).toMatchObject({
+      update: "ok",
+      stored: {
+        description: "fixed by repair",
+        ownerProfileId: profileId,
+        payload: { message: "Check the new dashboard." },
+      },
+    });
+    expect(stored?.scopeLimit).toEqual(
+      ownedScopes[scenario] ?? (role === "member" ? ["operator.write"] : undefined),
+    );
   },
 );

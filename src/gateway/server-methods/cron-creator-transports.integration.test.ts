@@ -1411,7 +1411,7 @@ it.each([
 });
 
 it.each(["no person", "another person"])(
-  "saves an automation without access when the run has %s",
+  "saves no new task and keeps the stored one when the run has %s",
   async (kind) => {
     const other =
       kind === "another person"
@@ -1426,6 +1426,19 @@ it.each(["no person", "another person"])(
         : undefined;
     onTestFinished(() => other?.release());
     const profileId = ensureProfileForEmail("telegram-person@example.test").id;
+    const stored = await fixture.context.cron.add(
+      {
+        name: "Stored check",
+        enabled: false,
+        agentId: "main",
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: "Original" },
+        delivery: { mode: "none" },
+      },
+      { saver: { profileId } },
+    );
     const creator = expectDefined(
       createReplyCronAuthorityFactory(
         {},
@@ -1452,12 +1465,33 @@ it.each(["no person", "another person"])(
             senderIsOwner: false,
             turnSourceChannel: "telegram",
           });
-          await addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" });
+          await expect(
+            addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
+          ).rejects.toThrow("This turn does not carry your confirmed access");
+          const update = (job: Record<string, unknown>) =>
+            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: stored.id, job });
+          await expect(
+            update({ payload: { kind: "agentTurn", message: "Changed" } }),
+          ).rejects.toThrow("This turn does not carry your confirmed access");
+          await update({ schedule: { kind: "every", everyMs: 7_200_000 } });
+          await update({ name: "Renamed check" });
+          await update({ enabled: true });
         });
       }),
       other?.authority,
     );
-    expect(await fixture.read()).toMatchObject([{ ownerProfileId: profileId, scopeLimit: [] }]);
+    const jobs = await fixture.read();
+    expect(jobs).toMatchObject([
+      {
+        id: stored.id,
+        name: "Renamed check",
+        enabled: true,
+        ownerProfileId: profileId,
+        schedule: { everyMs: 7_200_000 },
+        payload: { message: "Original" },
+      },
+    ]);
+    expect(jobs[0]).not.toHaveProperty("scopeLimit");
   },
 );
 

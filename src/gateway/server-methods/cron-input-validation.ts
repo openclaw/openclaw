@@ -6,11 +6,7 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
-import {
-  attributeDelegatedSessionCreator,
-  sessionCreatorProfileId,
-  sessionIsolationProfileId,
-} from "../../config/sessions/session-entry-provenance.js";
+import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   assertValidCronAnnounceDelivery,
@@ -54,7 +50,7 @@ import {
 } from "../../sessions/agent-harness-session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
-import { operatorRefusalText } from "../operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -303,24 +299,25 @@ function resolveCronSaver(
   client: GatewayRequestHandlerOptions["client"],
   authority: AdmittedRunOperatorAuthority | undefined,
   callerScope: CronCallerScope | undefined,
-  createdActor?: CronStoredJob["createdActor"],
+  unchanged: boolean | undefined,
 ): CronSaver | undefined {
   const admitted = authority ?? client?.internal?.scheduledRequesterCeiling;
   const profileId =
     callerScope?.personalProfileId ??
     admitted?.profileId ??
     callerScope?.creatorProfileId ??
-    client?.authenticatedUserProfile?.profileId ??
-    sessionCreatorProfileId(createdActor) ??
-    sessionIsolationProfileId(createdActor);
+    client?.authenticatedUserProfile?.profileId;
   if (!profileId) {
     return undefined;
   }
-  const scopes =
-    callerScope?.personalScopes ??
-    admitted?.scopes ??
-    (callerScope ? undefined : client?.connect?.scopes) ??
-    (callerScope && !callerScope.manageAll ? [] : undefined);
+  const scopes = callerScope?.personalProfileId
+    ? callerScope.personalScopes
+    : (admitted?.scopes ?? (callerScope ? undefined : client?.connect?.scopes));
+  if (callerScope && !callerScope.manageAll && !scopes && !unchanged) {
+    throw new OperatorRefusalError("automation-access-unrecorded", {
+      action: "save this automation",
+    });
+  }
   return {
     profileId,
     ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
@@ -414,7 +411,7 @@ export async function captureCronCreatorSession(
         client,
         operatorAuthority,
         caller.callerScope ?? creatorScope,
-        creatorScope && !caller.callerScope ? createdActor : undefined,
+        caller.unchanged,
       ),
       admin: operatorAuthority?.grant.owner === true,
       operatorAuthority,

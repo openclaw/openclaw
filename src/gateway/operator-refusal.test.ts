@@ -80,7 +80,7 @@ const SENTENCES = {
   "automation-owner-catalog-unavailable":
     "OpenClaw did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
   "automation-access-unrecorded":
-    "OpenClaw did not start this request. It was saved without anyone's confirmed access. Change its instructions or tools from your own chat or on the Automations page, then run it again.",
+    "OpenClaw did not start this request. This turn does not carry your confirmed access. Ask for it in your own chat, or make the change on the Automations page.",
   "automation-owner-removed":
     "OpenClaw did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":

@@ -1012,11 +1012,6 @@ export async function admitScheduledRequesterGrant(
     }
   | undefined
 > {
-  if (requester.scopeLimit?.length === 0) {
-    throw new OperatorRefusalError("automation-access-unrecorded", {
-      action: "run this automation",
-    });
-  }
   let enforced = false;
   try {
     let facts: Extract<Facts, { kind: "person" | "recorded" }>;

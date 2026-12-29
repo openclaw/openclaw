@@ -160,9 +160,8 @@ const refusalCauses = {
     nextStep: "Retry when the Gateway is ready.",
   },
   "automation-access-unrecorded": {
-    why: "It was saved without anyone's confirmed access.",
-    nextStep:
-      "Change its instructions or tools from your own chat or on the Automations page, then run it again.",
+    why: "This turn does not carry your confirmed access.",
+    nextStep: "Ask for it in your own chat, or make the change on the Automations page.",
   },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",

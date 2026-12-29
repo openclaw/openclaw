@@ -720,6 +720,7 @@ export async function prepareSessionEventTargetForHost(
         grant: admission?.grant,
         gatewayAccessGrant: admission?.gatewayAccessGrant,
         principal: admission?.principal,
+        ceiling: admission?.ceiling,
       };
     }
     if (scope?.commandOwner) {
@@ -1023,6 +1024,7 @@ export type SessionEventScheduledRequester = Readonly<{
   grant?: TurnGrant;
   gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
   principal?: NonNullable<Awaited<ReturnType<typeof admitScheduledRequesterGrant>>>["principal"];
+  ceiling?: NonNullable<Awaited<ReturnType<typeof admitScheduledRequesterGrant>>>["ceiling"];
 }>;
 
 export function readSessionEventTargetScheduledRequester(

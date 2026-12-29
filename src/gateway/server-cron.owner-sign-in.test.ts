@@ -321,16 +321,18 @@ it.each(["isolated turn", "session turn", "condition"] as const)(
           };
           const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
           context.resolveGatewayContext = () => context;
+          const scheduler = createTestGatewayScheduler();
           const { cron } = buildGatewayCronService({
             cfg: allow(["operator.read", "operator.write"]),
             storePath: state.path("cron", "jobs.json"),
-            scheduler: createTestGatewayScheduler(),
+            scheduler,
             deps: createDefaultDeps(),
             broadcast: vi.fn(),
             resolveGatewayContext: context.resolveGatewayContext,
           });
           context.cron = cron;
           const sdkResources = new LegacyPluginSdkResourceHost();
+          sdkResources.bindScheduler(scheduler);
           bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, sdkResources);
           const sessionKey = "agent:main:garden";
           await replaceSessionEntry({ sessionKey }, { sessionId: "garden", updatedAt: 1 });

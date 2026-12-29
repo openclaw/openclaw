@@ -314,8 +314,7 @@ export function readCronCallerScope(
           personalProfileId: grantProvenance.personalProfileId,
           personalScopes:
             grantProvenance.personalScopes ??
-            readPersonalScopes(grantProvenance.personalProfileId, operator) ??
-            [],
+            readPersonalScopes(grantProvenance.personalProfileId, operator),
           ...(grantProvenance.personalProfileId === GATEWAY_OWNER_PROFILE_ID &&
           operator?.canonicalIdentity?.profileId === GATEWAY_OWNER_PROFILE_ID &&
           operator.openclawIdPrincipal?.kind === "owner" &&
