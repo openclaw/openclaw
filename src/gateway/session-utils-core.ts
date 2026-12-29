@@ -11,6 +11,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
+import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { estimateAggregateUsageCost } from "../utils/usage-format.js";
@@ -204,6 +205,15 @@ function hasDurableChildLink(rest: string | undefined, entry: SessionEntry): boo
   );
 }
 
+/** A chat someone opened from another chat stays under it; only spawned work ages out. */
+function hasDurableParentLink(key: string, rest: string | undefined, entry: SessionEntry): boolean {
+  return (
+    Boolean(entry.parentSessionKey) &&
+    (rest?.startsWith("dashboard:") === true ||
+      isExplicitChatFork(key, entry.createdVia, entry.spawnDepth))
+  );
+}
+
 export function sessionChildLinkExpiresAt(
   key: string,
   entry: SessionEntry,
@@ -213,7 +223,7 @@ export function sessionChildLinkExpiresAt(
   const parsed = parseAgentSessionKey(key);
   if (
     hasDurableChildLink(parsed?.rest, entry) ||
-    (entry.parentSessionKey && parsed?.rest.startsWith("dashboard:")) ||
+    hasDurableParentLink(key, parsed?.rest, entry) ||
     (!entry.parentSessionKey && !entry.spawnedBy)
   ) {
     return Infinity;
@@ -286,7 +296,7 @@ export function resolveSessionChildOwners(params: {
         : shouldKeepStoreOnlyChildLink(entry, now);
     }
     const explicitParent =
-      keep || rest?.startsWith("dashboard:")
+      keep || hasDurableParentLink(key, rest, entry)
         ? normalizeOptionalString(entry.parentSessionKey)
         : undefined;
     const spawner = keep ? normalizeOptionalString(entry.spawnedBy) : undefined;
