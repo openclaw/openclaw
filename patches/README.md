@@ -369,6 +369,11 @@ so each advertiser owns its diagnostics. Callers without a logger still share
 responders. Both entries share Ciao’s debug setup, including the empty
 `DEBUG=` opt-out. The package root and conformance CLI keep stack trace handling.
 
+When a probe fails after a name conflict, Ciao retries with the new name
+but loses the pending rename event. The patch keeps the event with the
+service until probing succeeds. Bonjour then updates the `lanHost` TXT
+record before Ciao announces the new SRV target.
+
 [Ciao 1.4.0](https://github.com/homebridge/ciao/releases/tag/v1.4.0) closes
 sockets when shutdown overlaps binding and no longer loads the root entry
 through `CiaoService`. The patch no longer changes that import or macOS
@@ -379,13 +384,15 @@ The JavaScript, declarations, and source maps were regenerated from
 [the published source](https://github.com/homebridge/ciao/tree/d55359c92c1529d505a7d449257fa3de2889d24b)
 with its locked TypeScript 6.0.3. Check the unmodified build against npm first.
 The patch SHA-256 is
-`ca5d689c03e242b5a44b27fd75a0b6bf0ec75825fedaaeb759a5aaee046f06be`.
+`c01023ccfed91b70b64921640a1ac064fef0e083853bf9423ff79713d9876b78`.
 
 Track [upstream support for a native entry and per-responder logging](https://github.com/homebridge/ciao/issues/87).
-Remove the patch and its registration once a release supports both and passes
+Remove the patch and its registration when Ciao supports both, preserves
+rename events across probe retries, and passes
 `extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
 without it. Verify shutdown during binding, logger isolation, default pooling,
-and TXT entries at and above the limit. Both the root and Bonjour packages
+a failed broadcast after a conflict, and TXT entries at and above the limit.
+Both the root and Bonjour packages
 bundle Ciao so installed artifacts retain the same behavior as source installs.
 
 `proper-lockfile@4.1.2` protects Crabline recorder writes and the CLI ready file.

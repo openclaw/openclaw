@@ -219,6 +219,53 @@ describe("gateway bonjour advertiser", () => {
     }
   });
 
+  it("updates the advertised LAN host when a renamed service needs another probe", async () => {
+    const ciao = await vi.importActual<typeof import("@homebridge/ciao/native.js")>(
+      "@homebridge/ciao/native.js",
+    );
+    const { MDNSServer } = await import("@homebridge/ciao/lib/MDNSServer.js");
+    vi.useFakeTimers();
+    const responder = ciao.getResponder({
+      interface: "127.0.0.1",
+      advertiseIpv4: false,
+      advertiseIpv6: false,
+    });
+    getResponder.mockReturnValueOnce(responder);
+    try {
+      const existing = responder.createService({
+        name: "Studio",
+        type: "openclaw-gw",
+        port: 18788,
+      });
+      const announced = existing.advertise();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await announced;
+      const probes = vi
+        .spyOn(MDNSServer.prototype, "sendQueryBroadcast")
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { interface: "lo", status: "rejected", reason: new Error("send failed") },
+        ]);
+
+      await startAdvertiser({ instanceName: "Studio" });
+      await vi.advanceTimersByTimeAsync(6_000);
+      const gateway = required([...responder.getAnnouncedServices()].find((s) => s !== existing));
+      expect(probes).toHaveBeenCalledTimes(5);
+      expect(gateway.srvRecord().hostname).toBe("test-host-(2).local.");
+      expect(gateway.txtRecord().txt.map((entry) => entry.toString())).toContain(
+        "lanHost=test-host-(2).local",
+      );
+      expectWarnContaining('name conflict resolved; newName="Studio (2)"');
+      expectWarnContaining('hostname conflict resolved; newHostname="test-host-(2)"');
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+      expect(logger.info).toHaveBeenCalledTimes(1);
+    } finally {
+      const stopped = advertiser?.stop() ?? responder.shutdown();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopped;
+    }
+  });
+
   it("leaves a suffix across a line break alone like Ciao", async () => {
     const hostname = `${"h".repeat(59)}-(1)`;
     const name = "OpenClaw\u2028Lab (10)";
