@@ -752,7 +752,8 @@ export async function prepareAgentRunDispatch(
         agentId: params.activeSessionAgentId,
         sessionKey: params.resolvedSessionKey,
         sessionId: params.getAdmittedSessionId(),
-        storePath: activeRunAbort.entry?.input.target?.physicalStorePath ?? lifecycleStorePath,
+        admittedTarget: activeRunAbort.entry?.input.target,
+        storePath: lifecycleStorePath,
         runId: params.runId,
         userTurn: true,
       });

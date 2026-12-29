@@ -250,18 +250,22 @@ describe("gateway server agent", () => {
     const launch = async (turnId: string, requestId = "call") =>
       reserveTaskLaunch({ ...target, turnId, requestId, entry: await read(), limit: 1 });
     const runId = "direct-before-yield";
+    const paths = await import("../config/sessions/session-store-path.js");
+    using prepare = vi.spyOn(paths, "preparePhysicalSessionStorePath");
     const admitted = await acceptedAgent(runId, { sessionKey: key, deliver: false });
     expect(admitted).toMatchObject({ runId, sessionId: target.sessionId, sessionKey: key });
     const before = (await read())?.subagentTaskLaunches?.find((row) => row.taskId === runId);
-    expect(before?.requests.length ?? 0).toBe(0);
+    expect(before?.requests).toEqual([]);
+    const lookups = () => prepare.mock.calls.filter(([scope]) => scope.sessionKey === key).length;
+    expect(lookups()).toBe(0);
     await prepareLaunchTurn({ ...target, runId: "wake" }, runId);
+    expect(lookups()).toBe(1);
     const first = await launch("wake");
     expect(first).toMatchObject({ origin: { taskId: runId } });
     if ("error" in first) {
       throw new Error(first.error);
     }
     first.dispatch();
-    expect(before?.requests).toEqual([]);
     expect(await launch("wake")).toEqual({ error: expect.stringContaining("already reserved") });
     await prepareLaunchTurn({ ...target, runId: "next-wake" }, "wake");
     expect(await launch("next-wake")).toEqual({

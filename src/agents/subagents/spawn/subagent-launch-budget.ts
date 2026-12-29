@@ -12,6 +12,7 @@ import {
   resolveAgentIdFromSessionKey,
 } from "../../../routing/session-key.js";
 import { forEachRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
+import type { SessionTarget } from "../../../sessions/session-controller.target.js";
 import { resolveTaskLaunchAdmission } from "../../child-admission.js";
 import { hasOutstandingSubagentCompletion } from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -116,14 +117,14 @@ function patchLaunchEntry(scope: LaunchScope, update: SessionEntryUpdater) {
   );
 }
 
-function inheritedOrigin(
-  entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">,
-  agentId: string,
-  sessionKey: string,
-  runId: string,
-) {
+type LaunchEntry = Pick<
+  InternalSessionEntry,
+  "sessionId" | "subagentLaunchTurns" | "subagentLaunchHistoryPruned"
+>;
+
+function inheritedOrigin(entry: LaunchEntry, agentId: string, sessionKey: string, runId: string) {
   const saved = entry.subagentLaunchTurns?.find((row) => row.runId === runId)?.origin;
-  if (saved) {
+  if (saved || entry.subagentLaunchHistoryPruned === "untracked-turn") {
     return saved;
   }
   const registered = subagentRuns.get(runId);
@@ -192,7 +193,7 @@ function taskHistoryPatch(
 }
 
 function resolveLaunchTask(
-  entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">,
+  entry: LaunchEntry,
   turn: LaunchTurn & { agentId: string },
   predecessor?: string,
 ) {
@@ -273,11 +274,22 @@ function sharesLaunchTask(
 }
 
 export async function prepareLaunchTurn(
-  turn: LaunchTurn & { agentId: string; userTurn?: boolean; sharedWith?: LaunchPeer },
+  turn: LaunchTurn & {
+    agentId: string;
+    userTurn?: boolean;
+    sharedWith?: LaunchPeer;
+    admittedTarget?: SessionTarget;
+  },
   resumesRunId?: string,
 ) {
   let owner: SubagentLaunchOrigin | undefined;
-  const scope = await launchScope(turn);
+  const { admittedTarget, agentId, sessionKey } = turn;
+  const scope =
+    admittedTarget?.physicalStorePath &&
+    admittedTarget.agentId === agentId &&
+    admittedTarget.sessionKey === sessionKey
+      ? { agentId, sessionKey, storePath: admittedTarget.physicalStorePath }
+      : await launchScope(turn);
   await patchLaunchEntry(scope, (entry) => {
     if (entry.sessionId !== turn.sessionId || entry.swarmCollector) {
       return null;
@@ -368,7 +380,7 @@ export async function reserveTaskLaunch(params: {
   limit: number;
   sessionKey: string;
   agentId: string;
-  entry?: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">;
+  entry?: LaunchEntry;
   storePath?: string;
   turnId?: string;
   requestId: string;
