@@ -3560,7 +3560,9 @@ node scripts/perf/empty-source-fork-fixture.mjs /path/to/new-fixture
 
 To reuse a synthetic bare history, add `--history /path/to/origin.git`. The
 fixture borrows that repository's objects without updating them, so keep it
-available for the trials.
+available for the trials. Writing an existing loose Git object can refresh its
+modification time in the borrowed repository. The generator writes only missing
+commits.
 
 On macOS, the original sequential-fork benchmark accepts a saved publication
 transport as `--base-file`. Use the same reference transport for both fixtures:
@@ -3571,6 +3573,8 @@ node --import ./scripts/tsx.mjs scripts/perf/publication-fetch-measure.ts \
   --base-file /path/to/reference-transport.ts
 ```
 
+Run five interleaved A/B/A2 trials, each with a fresh output directory.
+`first.git.perf` records the cold acquisition outside successor timing.
 The reference from commit `f5d0c194fcd1` supports this local Git fixture. The
 current publication transport requires HTTPS and refuses the fixture's file URL.
 

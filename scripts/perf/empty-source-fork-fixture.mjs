@@ -15,10 +15,17 @@ See scripts/perf/README.md for the macOS sequential-fork measurement. Use a new
 output directory for each trial. The successor should offer the first commit,
 fetch only the new commit and preserve HEAD.`;
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: { history: { type: "string" }, help: { type: "boolean", short: "h" } },
-});
+let args;
+try {
+  args = parseArgs({
+    allowPositionals: true,
+    options: { history: { type: "string" }, help: { type: "boolean", short: "h" } },
+  });
+} catch (error) {
+  console.error(error.message, "\n" + usage);
+  process.exit(2);
+}
+const { positionals, values } = args;
 if (values.help) {
   console.log(usage);
   process.exit(0);
@@ -66,18 +73,16 @@ function commit(repo, tree, parent, message) {
   const raw = headers.join("\n");
   const args = ["hash-object", "-t", "commit", "--stdin"];
   const id = git(repo, args, raw);
-  // Writing an existing loose object refreshes its mtime even through the
-  // shared clone's alternate. Leave the source history untouched on reuse.
   if (git(repo, ["cat-file", "--batch-check=%(objectname)"], id + "\n") === id) {
     return id;
   }
   return git(repo, [...args, "-w"], raw);
 }
 
-const root = path.resolve(positionals[0]);
-mkdirSync(root);
+mkdirSync(positionals[0]);
+const root = realpathSync.native(positionals[0]);
 const remote = path.join(root, "origin.git");
-const history = values.history === undefined ? null : realpathSync(values.history || ".");
+const history = values.history === undefined ? null : realpathSync.native(values.history || ".");
 if (history) {
   git(root, ["clone", "--bare", "--shared", history, remote]);
 } else {
