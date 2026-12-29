@@ -104,4 +104,14 @@ it("keeps a returned iterator done after hub or filter errors", async () => {
   errored.hub.publish("trigger");
   await expect(errored.iterator.return?.()).resolves.toEqual(done);
   await expect(errored.iterator.next()).resolves.toEqual(done);
+  const reentrantHub = new EventHub<string>();
+  let returnedInFilter: Promise<IteratorResult<string>> | undefined;
+  const reentrantStream = reentrantHub.stream(() => {
+    returnedInFilter = reentrant.return?.();
+    throw new Error("reentrant filter boom");
+  });
+  const reentrant = reentrantStream[Symbol.asyncIterator]();
+  reentrantHub.publish("trigger");
+  await expect(returnedInFilter).resolves.toEqual(done);
+  await expect(reentrant.next()).resolves.toEqual(done);
 });
