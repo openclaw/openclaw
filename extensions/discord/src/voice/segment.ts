@@ -78,10 +78,10 @@ export async function processDiscordVoiceSegment(
   }
   const cfg = params.cfg;
   const agentId = entry.route.agentId;
-  const { transcribeAudioFile } =
+  const media =
     getOptionalDiscordRuntime()?.mediaUnderstanding ??
     (await import("openclaw/plugin-sdk/media-understanding-runtime"));
-  const result = await transcribeAudioFile({
+  const result = await media.transcribeAudioFile({
     filePath: wavPath,
     cfg,
     agentDir: resolveAgentDir(cfg, agentId),

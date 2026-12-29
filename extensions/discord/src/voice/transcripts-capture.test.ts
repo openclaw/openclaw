@@ -44,7 +44,7 @@ defineDiscordVoiceTests(
       const manager = recognizer.run("old", () => createAgentProxyManager());
       const onUtterance = vi.fn();
       const media = await import("openclaw/plugin-sdk/media-understanding-runtime");
-      const transcribe = vi.spyOn(media, "transcribeAudioFile");
+      using transcribe = vi.spyOn(media, "transcribeAudioFile");
       joinVoiceChannelMock.mockImplementationOnce(() => {
         transcribe.mockImplementationOnce(
           AsyncLocalStorage.bind(async () => ({ text: recognizer.getStore() ?? "missing" })),
