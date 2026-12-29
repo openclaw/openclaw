@@ -224,7 +224,7 @@ struct ConfigStoreTests {
     }
 
     @Test(arguments: [
-        ("ConfigStoreTests", 1), ("GatewayEndpoint", 1),
+        ("ConfigStoreTests", 1), ("ConfigStoreTests", 8), ("GatewayEndpoint", 1),
         (NSPOSIXErrorDomain, Int(POSIXErrorCode.EACCES.rawValue)),
     ])
     func `unknown load failure cannot authorize local editing`(domain: String, code: Int) async throws {
@@ -253,6 +253,47 @@ struct ConfigStoreTests {
             OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
             let document = await ConfigStore.load(gateway: gateway)
             #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+        }
+    }
+
+    @Test func `event gap during route bound config read permits offline editing`() async throws {
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+                guard GatewayWebSocketTestSupport.requestMethod(from: message) == "config.get" else { return }
+                socket.emitReceiveSuccess(.data(Data(#"{"type":"event","event":"tick","seq":1,"payload":{}}"#.utf8)))
+                socket.emitReceiveSuccess(.data(Data(#"{"type":"event","event":"tick","seq":3,"payload":{}}"#.utf8)))
+            }, receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport
+                    .connectOkData(id: socket.snapshotConnectRequestID() ?? "connect"))
+            })
+        })
+        let gateway = GatewayConnection(
+            configProvider: { (url: URL(string: "ws://127.0.0.1:1")!, token: nil, password: nil) },
+            sessionBox: WebSocketSessionBox(session: session))
+        do {
+            try await self.withOverrides(mode: .local, .init()) {
+                OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
+                let route = try await gateway.captureRequiredRoute()
+                do {
+                    _ = try await gateway.request(method: "config.get", params: nil, ifCurrentRoute: route)
+                    Issue.record("Expected event gap to retire the socket")
+                } catch {
+                    #expect((error as NSError).domain == "Gateway")
+                    #expect((error as NSError).code == 8)
+                }
+                #expect(await gateway.isCurrentRoute(route))
+                var document = await ConfigStore.load(gateway: gateway)
+                #expect(await gateway.isCurrentRoute(route))
+                #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+                document.root["browser"] = ["enabled": true]
+                try await ConfigStore.save(document)
+                #expect((OpenClawConfigFile.loadDict()["browser"] as? [String: Any])?["enabled"] as? Bool == true)
+            }
+            await gateway.shutdown()
+        } catch {
+            await gateway.shutdown()
+            throw error
         }
     }
 

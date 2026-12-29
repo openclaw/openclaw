@@ -53,9 +53,7 @@ export function respondConfigMutationConflict(
   respond: RespondFn,
   error: ConfigMutationConflictError,
 ): void {
-  if (error.retryable) {
-    invalidateConfigGetResponseCache();
-  }
+  invalidateConfigGetResponseCache();
   respondError(
     respond,
     ErrorCodes.INVALID_REQUEST,

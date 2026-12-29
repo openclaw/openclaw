@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  resolveExpectedRootBoundIncludeFile,
+  writeRootBoundJsonFile,
+} from "../config/mutate.include-io.js";
+import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import { makeSnapshot } from "../config/redact-snapshot.test-helpers.js";
 import {
@@ -12,6 +18,8 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
+import { respondConfigMutationConflict } from "./server-methods/config-write-snapshot.js";
 
 const mocks = vi.hoisted(() => ({
   pluginRegistryVersion: 1,
@@ -356,4 +364,71 @@ it.each(["read failure", "metadata generation"])("rebuilds after %s", async (rea
     appliedConfigHash: "resolved-token:applied-1",
   });
   expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes the real config read cache after a terminal include-target refusal", async () => {
+  await withTestDir({ prefix: "config-get-target-" }, async (dir) => {
+    const configPath = path.join(dir, "openclaw.json");
+    const original = path.join(dir, "original.json");
+    const replacement = path.join(dir, "replacement.json");
+    const includePath = path.join(dir, "include.json");
+    const before = JSON.stringify({ port: 19001 });
+    await fs.promises.writeFile(configPath, "{}");
+    await fs.promises.writeFile(original, before);
+    await fs.promises.writeFile(replacement, before);
+    await fs.promises.symlink(original, includePath);
+    mocks.snapshot.mockImplementation(async () => {
+      const raw = await fs.promises.readFile(includePath, "utf8");
+      return {
+        ...makeSnapshot({ gateway: JSON.parse(raw) }),
+        hash: await fs.promises.realpath(includePath),
+      };
+    });
+    const cached = await readWatched();
+    await fs.promises.unlink(includePath);
+    await fs.promises.symlink(replacement, includePath);
+    const respond = vi.fn();
+    try {
+      await resolveExpectedRootBoundIncludeFile({
+        configPath,
+        includePath,
+        allowedRoots: [],
+        expectedAbsolutePath: original,
+      });
+      throw new Error("Expected target conflict");
+    } catch (error) {
+      if (!(error instanceof ConfigMutationConflictError)) {
+        throw error;
+      }
+      respondConfigMutationConflict(respond, error);
+    }
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ retryable: false }),
+    );
+    expect(await fs.promises.readFile(replacement, "utf8")).toBe(before);
+    const fresh = await readWatched();
+    expect(fresh.hash).not.toBe(cached.hash);
+    expect(fresh.hash).toBe(`raw-token:${replacement}`);
+    expect(mocks.snapshot).toHaveBeenCalledTimes(2);
+    await writeRootBoundJsonFile({
+      env: {},
+      databaseAccess: "none",
+      configPath,
+      includePath,
+      allowedRoots: [],
+      expectedTargetPath: replacement,
+      expectedRaw: before,
+      value: { port: 19002 },
+      includeGraph: { hashes: {}, targets: {} },
+      skipBackup: true,
+      skipOutputLogs: true,
+      assertIncludeGraphForWrite: async () => undefined,
+      assertConfigPathForWrite: () => undefined,
+      assertOwnerForRollback: () => undefined,
+    });
+    expect(JSON.parse(await fs.promises.readFile(replacement, "utf8"))).toEqual({ port: 19002 });
+    expect(await fs.promises.readFile(original, "utf8")).toBe(before);
+  });
 });

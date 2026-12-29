@@ -191,7 +191,7 @@ enum ConfigStore {
             return nativeError.code == Int(POSIXErrorCode.ECONNRESET.rawValue) ||
                 nativeError.code == Int(POSIXErrorCode.ENOTCONN.rawValue)
         }
-        if nativeError.domain == "Gateway", [4, 5, 7, 9, 10, 12].contains(nativeError.code) {
+        if nativeError.domain == "Gateway", [4, 5, 7, 8, 9, 10, 12].contains(nativeError.code) {
             return true
         }
         guard let error = error as? URLError else { return false }
