@@ -385,6 +385,9 @@ export function readShellView(host: ShellViewHost) {
   };
   const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
   const settingsSidebarProps: SettingsSidebarFallbackProps = {
+    get drawerOpen() {
+      return navDrawerOpen();
+    },
     get embeddedPluginTitle() {
       return nativeEmbed && activeRoute === "plugin" ? registeredPluginTitle() : undefined;
     },

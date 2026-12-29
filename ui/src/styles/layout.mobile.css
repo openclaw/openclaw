@@ -280,11 +280,7 @@
 
 .mobile-update {
   grid-area: update;
-  margin: var(--floating-header-clearance, 4px) 12px 4px;
-}
-
-:has(.mobile-header__notices) ~ .mobile-update {
-  margin-top: calc(var(--floating-header-clearance, 0px) + 42px);
+  margin: 4px 12px;
 }
 
 .mobile-header__notice-divider {
@@ -470,6 +466,7 @@
       scroll-padding-top: var(--floating-header-clearance);
     }
 
+    & > .mobile-update,
     & .shell-config-read-only {
       margin-top: var(--floating-header-clearance);
     }
@@ -483,6 +480,10 @@
       padding-top: 8px;
     }
   }
+}
+
+.shell--mobile-nav :has(.mobile-header__notices) ~ .mobile-update {
+  margin-top: calc(var(--floating-header-clearance, 0px) + 42px);
 }
 
 html.openclaw-native-macos body .shell--mobile-nav {

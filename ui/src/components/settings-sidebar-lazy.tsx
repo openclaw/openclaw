@@ -1,5 +1,6 @@
 import { createSignal, Errored, For, lazy, Loading, Show } from "solid-js";
 import { titleForRoute, visibleSettingsNavigationGroups } from "../app-navigation.ts";
+import { MobileUpdate } from "../app/mobile-update.tsx";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import type { SettingsSidebarProps } from "./settings-sidebar.tsx";
@@ -14,6 +15,7 @@ const SettingsFeedback = lazy(() => import("./settings-sidebar-shell.tsx"), {
 });
 export type SettingsSidebarFallbackProps = Pick<
   SettingsSidebarProps,
+  | "drawerOpen"
   | "presentation"
   | "activeRouteId"
   | "pluginTabs"
@@ -130,6 +132,7 @@ function SettingsSidebarFallback(props: {
               </div>
             </Show>
           </header>
+          <MobileUpdate enabled={Boolean(props.sidebarProps.drawerOpen)} layer="drawer" />
           <Show when={props.failed} fallback={<SettingsSidebarSkeleton {...props.sidebarProps} />}>
             <div class="settings-sidebar__empty" role="alert">
               {t("nav.settingsLoadFailed")}

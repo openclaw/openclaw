@@ -15,6 +15,7 @@ import {
 import { pathForRoute, pluginTabLocation, type RouteId, pluginTabKey } from "../app-route-paths.ts";
 import type { AgentSelectionCapability } from "../app/agent-selection.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
+import { MobileUpdate } from "../app/mobile-update.tsx";
 import type { NativeDeviceSettingsCapability } from "../app/native-device-settings.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { i18n } from "../i18n/index.ts";
@@ -64,6 +65,7 @@ registerSettingsSidebarEnglish();
 type AgentRosterRow = AgentsListResult["agents"][number];
 
 export type SettingsSidebarProps = {
+  drawerOpen?: boolean;
   presentation?: "sidebar" | "embed-list" | "embed-page";
   basePath: string;
   activeRouteId: RouteId;
@@ -693,6 +695,7 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
             <h1 class="settings-sidebar__title">{t("nav.settings")}</h1>
             <SettingsAgentSelector {...props} inHeader />
           </header>
+          <MobileUpdate enabled={Boolean(props.drawerOpen)} layer="drawer" />
           <SettingsSearch />
           <SettingsNavigation />
           <footer class="settings-sidebar__footer">
