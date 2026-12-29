@@ -1454,6 +1454,7 @@
     "native.android.b6a850f75a8ff0d7": "Wklej współdzielony token Gateway lub token wydany przez operatora.",
     "native.android.b6b59c587196816e": "Przed",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
+    "native.android.b6d478bc81620948": "Oto początek odpowiedzi. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Odśwież czat",
     "native.android.b6fe88c88e3b6e43": "Gateway nie zidentyfikował aktywnego dostawcy ${issue.target.title}",
     "native.android.b703bcf5f901c629": "Nagraj wideo",

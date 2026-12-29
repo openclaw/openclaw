@@ -1448,6 +1448,7 @@
     "native.android.b6a850f75a8ff0d7": "साझा Gateway टोकन या ऑपरेटर द्वारा जारी टोकन पेस्ट करें.",
     "native.android.b6b59c587196816e native.apple.cefeeeec72339bc3": "पहले",
     "native.android.b6cbb8ccb07243d6": "${thousands} हज़ार",
+    "native.android.b6d478bc81620948": "जवाब की शुरुआत यह है। %1$s",
     "native.android.b6d4a2bc10e2a8e9": "चैट रीफ़्रेश करें",
     "native.android.b6fe88c88e3b6e43": "Gateway ने सक्रिय ${issue.target.title} प्रदाता की पहचान नहीं की",
     "native.android.b703bcf5f901c629": "वीडियो रिकॉर्ड करें",

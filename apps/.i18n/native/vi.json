@@ -1447,6 +1447,7 @@
     "native.android.b6a850f75a8ff0d7": "Dán mã thông báo Gateway dùng chung hoặc mã thông báo do người vận hành cấp.",
     "native.android.b6b59c587196816e": "Trước",
     "native.android.b6cbb8ccb07243d6": "${thousands} nghìn",
+    "native.android.b6d478bc81620948": "Đây là phần đầu của câu trả lời. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Làm mới cuộc trò chuyện",
     "native.android.b6fe88c88e3b6e43": "Gateway không xác định được nhà cung cấp ${issue.target.title} đang hoạt động",
     "native.android.b703bcf5f901c629": "Quay video",
