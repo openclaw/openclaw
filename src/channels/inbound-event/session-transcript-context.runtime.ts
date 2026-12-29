@@ -230,8 +230,8 @@ export async function filterAnsweredChannelHistory(params: {
       if (turn.messageIds) {
         const parts = resolveAnsweredBatchBodies(turn.text, turn.messageIds, bodies);
         if (parts) {
-          for (const [index, id] of turn.messageIds.entries()) {
-            const body = parts[index];
+          for (const [partIndex, id] of turn.messageIds.entries()) {
+            const body = parts[partIndex];
             if (body !== undefined) {
               answered.set(id, body);
             }
