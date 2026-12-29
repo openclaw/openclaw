@@ -60,20 +60,25 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
   return urls;
 }
 
-const NOT_IN_URL = String.raw`\s[\]<>"\x60\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069`;
-const URL_CHAR = String.raw`(?:[^${NOT_IN_URL}{}\\]|\\(?![\s\w"'\x60\\]|$))`;
+const NOT_IN_URL = String.raw`\s[\]<>\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069`;
 const PLACEHOLDER = String.raw`\{\{[^\s{}]*\}\}|\{[^\s{}]*\}`;
-const QUOTED_IN_URL = String.raw`(?<![,;|])(?:"${URL_CHAR}*"|\x60${URL_CHAR}*\x60)`;
-const URL_PART = `${URL_CHAR}|${PLACEHOLDER}|${QUOTED_IN_URL}`;
-const CODE_URL = String.raw`https?://(?:\[[0-9a-f:.]+\])?(?:(?!\?)(?:${URL_PART}))*(?:\?(?:${URL_PART}|\[[^\s[\]]*\])*)?`;
+const QUOTED_IN_URL = String.raw`(?:"[^${NOT_IN_URL}"]*"|\x60[^${NOT_IN_URL}\x60]*\x60)`;
+const LITERAL_IN_URL = String.raw`(?:(?<![,;|])["\x60]|<+(?!/?[a-z!][^<>]*>)|\{+|(?<!\{[^{}\n]*)\}+)(?=[/?#&=%+._~-]*[\p{L}\p{N}])`;
+const urlPart = (escapes: string) =>
+  String.raw`[^${NOT_IN_URL}"\x60\\{}]|\\+(?![\s"'\x60\\${escapes}]|$)|${PLACEHOLDER}|(?<![,;|])${QUOTED_IN_URL}|${LITERAL_IN_URL}`;
+const codeUrl = (part: string) =>
+  String.raw`https?://(?:\[[0-9a-f:.]+\])?(?:(?!\?)(?:${part}))*(?:\?(?:${part}|\[[^\s[\]]*\])*)?`;
+const ONLY_URL = `^https?://[^${NOT_IN_URL}]+$`;
 const LINK_DESTINATION = String.raw`(?<=\]\(<?)(${URL_PATH_WITH_PARENS.source})(?=>?(?:\s+["'(]|\s*\)))`;
 const LETTER = String.raw`[\p{L}\p{N}_]`;
 const NESTED_QUOTE = String.raw`(?:(?<=[=(,+]|%20)'[\p{L}\p{N}{][^'"\x60\s]*'|'https?://[^'\s]*'|"https?://[^"\s]*")`;
-const QUOTE_START = String.raw`(?<!\\)(?=\\*["'\x60])(?:(?<!${LETTER})|(?<=(?:^|\s)-\w+|(?<!\w)[bfru]{1,2})|(?=\\*'https?://))`;
+const QUOTE_START = String.raw`(?<!\\)(?=\\*["'\x60])(?:(?<!${LETTER})|(?<=(?:^|\s)-\w+|(?<!\w)[bfru]{1,2})|(?=\\*["'\x60]https?://))`;
 const QUOTE_END = String.raw`(?<!\\)(?!${NESTED_QUOTE})\1(?<!${LETTER}\\*'(?=${LETTER}))`;
 const QUOTED_TEXT = String.raw`${QUOTE_START}(\\*["'\x60])((?:${NESTED_QUOTE}|(?!${NESTED_QUOTE})[\s\S])*?)(?:${QUOTE_END}|$)`;
 const MAX_QUOTE_DEPTH = 5;
-const CODE_PART_RE = new RegExp(`${QUOTED_TEXT}|${LINK_DESTINATION}|${CODE_URL}`, "giu");
+const codePartRe = (url: string) => new RegExp(`${QUOTED_TEXT}|${LINK_DESTINATION}|${url}`, "giu");
+const CODE_PART_RE = codePartRe(`${ONLY_URL}|${codeUrl(urlPart(""))}`);
+const QUOTED_PART_RE = codePartRe(codeUrl(urlPart(String.raw`\w`)));
 
 const CODE_LINK_START = "\x1b]8;id=code;";
 const CODE_LINK_CLOSE = "\x1b]8;;\x07";
@@ -84,11 +89,14 @@ const CODE_SUFFIX_RE = new RegExp(
   String.raw`\x1b\]8;id=code;([^\x07]*)\x07((?:[^\x1b]|${SGR})*)\x1b\]8;;\x07([^\x00-\x1f]*)\x01((?:${SGR}|[^\s\x00-\x1f])+)(?=(\x1b\]8;|\x01)?)`,
   "g",
 );
+const OTHER_SCRIPT = String.raw`[^\p{ASCII}\p{P}\p{Z}\p{C}]`;
 const URL_SUFFIX_RE = new RegExp(
-  String.raw`(?:[\w.~:/?#@!$&()*+,;=%-]|${PLACEHOLDER}|[\p{LC}\p{M}\p{N}]|(?<![\p{L}\p{N}\])}?!.,:;*])[^\p{ASCII}\p{P}\p{Z}\p{C}])[^${NOT_IN_URL}]*`,
+  String.raw`(?=[\w.~:/?#@!$&()*+,;=%-]|${PLACEHOLDER}|[\p{LC}\p{M}\p{N}]|(?<![\p{L}\p{N}\])}?!.,:;*])${OTHER_SCRIPT}|(?:'\p{L}*|${OTHER_SCRIPT}+)[/?#=&%._-][A-Za-z\d])(?:${urlPart("")})*`,
   "uy",
 );
-const TRAILING_PUNCTUATION_RE = /(?:[?!.,:;*_~]|(?!\p{ASCII})[\p{P}\p{C}])+$/u;
+const JOINS_NEXT_LINK_RE =
+  /(?!(?:[\p{Lo}\p{M}]+|(?<=[\p{L}\p{N}])[\p{L}\p{N}]+)$).*[\p{L}\p{N}]\/?$/uy;
+const TRAILING_PUNCTUATION_RE = /(?:[?!.,:;*_~(]|(?!\p{ASCII})[\p{P}\p{C}])+$/u;
 
 function codeLink(url: string, text: string): string {
   return `${CODE_LINK_START}${url}\x07${text}${CODE_LINK_CLOSE}`;
@@ -96,7 +104,7 @@ function codeLink(url: string, text: string): string {
 
 export function linkCodeUrls(code: string, depth = 0): string {
   return code.replace(
-    CODE_PART_RE,
+    depth ? QUOTED_PART_RE : CODE_PART_RE,
     (part: string, quote?: string, quoted = "", destination?: string) => {
       if (quote) {
         const links = depth < MAX_QUOTE_DEPTH ? linkCodeUrls(quoted, depth + 1) : quoted;
@@ -116,11 +124,11 @@ export function linkCodeSuffixes(inline: string): string {
     (match, url: string, text: string, trimmed: string, after: string, nextLink?: string) => {
       const code = url + trimmed;
       const visible = code + stripAnsi(after);
-      URL_SUFFIX_RE.lastIndex = code.length;
+      URL_SUFFIX_RE.lastIndex = JOINS_NEXT_LINK_RE.lastIndex = code.length;
       const continued = code + (URL_SUFFIX_RE.exec(visible)?.[0] ?? "");
       const target = trimUrlTrailingPunctuation(continued.replace(TRAILING_PUNCTUATION_RE, ""));
       const length = target.length - code.length;
-      if (length <= 0 || (nextLink && target === visible)) {
+      if (length <= 0 || (nextLink && target === visible && !JOINS_NEXT_LINK_RE.test(visible))) {
         return match;
       }
       const [suffix = ""] = new RegExp(`^(?:(?:${SGR})*.){${length}}`).exec(after) ?? [];

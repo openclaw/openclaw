@@ -20,15 +20,16 @@ interface MarkdownToken {
   type: string;
   raw: string;
   text?: string;
+  lang?: string;
   tokens?: MarkdownToken[];
   header?: { tokens: MarkdownToken[] }[];
   rows?: { tokens: MarkdownToken[] }[][];
 }
 
 function sourceOutsideCode(token: MarkdownToken): string {
-  const { type, raw, text = "", tokens, header = [], rows = [] } = token;
+  const { type, raw, text = "", lang = "", tokens, header = [], rows = [] } = token;
   if (type === "code" || type === "codespan") {
-    return text.includes("://") ? " " : text;
+    return (lang && `${lang}\n`) + (text.includes("://") ? " " : text);
   }
   if (type === "table") {
     return [...header, ...rows.flat()]

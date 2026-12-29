@@ -136,6 +136,40 @@ describe("HyperlinkMarkdown", () => {
     ["an escaped ampersand", 120, fence(`curl ${list}?x=1\\&y=2 -O`), [link(`${list}?x=1\\&y=2`)]],
     ["an escape after the address", 120, fence(`printf "${item}\\n"`), [link(item)]],
     ["quoted neighbors", 120, `\`['${list}',f'${item}']\``, [link(list), link(item)]],
+    ["a letter before double quotes", 120, fence(`x"${item}"y`), [link(item)]],
+    [
+      "an escaped quote before it",
+      120,
+      fence(`echo "5\\"" ${list}?q=5"x`),
+      [link(`${list}?q=5"x`)],
+    ],
+    ["an open quotation", 120, fence(`echo "${list}\\n${item}`), [link(list), link(item)]],
+    [
+      "a quote that closes nothing",
+      120,
+      fence(`See ${list}" or ${item}", then`),
+      [link(list), link(item)],
+    ],
+    ["an odd double quote in it", 120, fence(`open ${list}?q=5"x7 now`), [link(`${list}?q=5"x7`)]],
+    ["an odd backtick in it", 120, fence(`open ${list}?q=5\`x7 now`), [link(`${list}?q=5\`x7`)]],
+    ["quotes at its end", 120, fence(`open ${list}?q="x" now`), [link(`${list}?q="x"`)]],
+    ["a quote at the end of a line", 120, fence(`${list}?q=5"`), [link(`${list}?q=5"`)]],
+    [
+      "odd braces in it",
+      120,
+      fence(`open ${list}?q=}x\nopen ${list}?q={x`),
+      [link(`${list}?q=}x`), link(`${list}?q={x`)],
+    ],
+    ["a closing brace after the address", 120, fence(`a{background:${item}}b{x:y}`), [link(item)]],
+    ["a backslash in it", 120, fence(`open ${list}\\b now`), [link(`${list}\\b`)]],
+    ["a less-than sign in it", 120, fence(`open ${list}?x<5 now`), [link(`${list}?x<5`)]],
+    ["tags after the address", 120, fence(`${list}<br>${item}</p>`), [link(list), link(item)]],
+    [
+      "the header of a code block",
+      22,
+      fence("echo hi").replace("\n", `text ${item}\n`),
+      [link(item, list), link(item, "/b")],
+    ],
     ["one that extends another", 120, `\`${list}\` or \`${item}\``, [link(list), link(item)]],
     [
       "one that continues elsewhere",
@@ -192,6 +226,11 @@ describe("HyperlinkMarkdown", () => {
     ["`see https://example.test/a?`page=2", "https://example.test/a?page=2"],
     ["`https://example.test/`caf\u00e9", "https://example.test/caf\u00e9"],
     ["`https://example.test/wiki/`\u5317\u4eac", "https://example.test/wiki/\u5317\u4eac"],
+    [
+      "`https://example.test/guide`\u5317\u4eac/index.html",
+      "https://example.test/guide\u5317\u4eac/index.html",
+    ],
+    ["`https://example.test/Rubik`'s_Cube", "https://example.test/Rubik's_Cube"],
   ])("links the whole address that continues after inline code: %s", (text, url) => {
     const markdown = new HyperlinkMarkdown(`Open ${text} now.`, 0, 0, markdownTheme);
 
@@ -232,6 +271,13 @@ describe("HyperlinkMarkdown", () => {
       [link(`${list}/docs`), link(`${list}/docs.`, "Other")],
     ],
     ["other scripts", `\`${list}\`を参照`, [link(list)]],
+    ["a slash between other scripts", `\`${list}\`和/或`, [link(list)]],
+    ["a word before a link", `\`${list}\`and[1](${path})`, [link(list), link(path, "1")]],
+    [
+      "a word in another script before a link",
+      `\`${list}/\`或[1](${path})`,
+      [link(`${list}/`), link(path, "1")],
+    ],
     ["a link", `\`${list}\`[1](${path})`, [link(list), link(path, "1")]],
   ])("keeps text after inline code out of the address: %s", (_name, text, links) => {
     expect(renderLinks(text, 120, true)).toEqual(links);
@@ -263,6 +309,14 @@ describe("HyperlinkMarkdown", () => {
     ],
     ["after a slash", `\`${list}\`/${path}`, 120, [link(list), link(path)]],
     ["after a label", `\`${list}\`/[1](${path})`, 120, [link(list), link(path)]],
+    ["after a path", `\`${list}\`/docs[1](${path})`, 120, [link(`${list}/docs`), link(path)]],
+    ["after a file", `\`${list}/\`b[1](${path})`, 120, [link(item), link(path)]],
+    [
+      "after a path and a parenthesis",
+      `\`${list}\`/docs([1](${path}))`,
+      120,
+      [link(`${list}/docs`), link(path)],
+    ],
     ["after a port", `\`${list}\`:80 or ${path}`, 120, [link(`${list}:80`), link(path)]],
     [
       "after a port and a comma",
