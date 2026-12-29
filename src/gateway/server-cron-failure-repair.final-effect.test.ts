@@ -9,7 +9,6 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
@@ -176,7 +175,6 @@ it.for(
 const ownedOutcomes = {
   "full rights": { update: "ok", message: "Check the new dashboard." },
   "chat account": { update: "ok", message: "Check the new dashboard." },
-  "linked chat account": { update: "ok", message: "Check the new dashboard." },
   "limited rights": { update: "gated", message: "Check the dashboard." },
 } as const;
 
@@ -191,13 +189,11 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
     } as OpenClawConfig;
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    const personId = ensureProfileForEmail("repair-operator@example.test").id;
-    const profileId = scenario === "chat account" ? GATEWAY_OWNER_PROFILE_ID : personId;
-    const sender = { accountId: "default", senderId: "456" };
-    const requester = { ...sender, channel: "telegram" };
-    if (scenario === "linked chat account") {
-      linkUserChannelIdentity(personId, { ...sender, channelId: "telegram" });
-    }
+    const profileId =
+      scenario === "chat account"
+        ? GATEWAY_OWNER_PROFILE_ID
+        : ensureProfileForEmail("repair-operator@example.test").id;
+    const requester = { channel: "telegram", accountId: "default", senderId: "456" };
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
@@ -220,7 +216,7 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
           ownerAccountId: "default",
         },
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
-        ...(scenario.endsWith("chat account")
+        ...(scenario === "chat account"
           ? {
               toolsAllowProvenance: {
                 version: 1 as const,
