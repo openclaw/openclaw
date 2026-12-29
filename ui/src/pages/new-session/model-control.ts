@@ -539,6 +539,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         linkedModel,
       },
       !linkedModel &&
+        !this.metadataState.refreshFailed &&
+        !this.metadataState.pendingProviders?.length &&
         !policy?.restricted &&
         this.modelDefaultsPolicy !== "configured" &&
         this.modelDefaultsPolicy !== null,

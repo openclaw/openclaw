@@ -45,7 +45,10 @@ export type AccessModel = {
       done?: (result: T, mayFocus: () => boolean) => void;
     },
   ) => Promise<T | undefined>;
-  apply: (change: MembershipMutation, options: { notice: string; leaveTo?: AccessParams }) => void;
+  apply: (
+    change: MembershipMutation,
+    options: { notice: string; checkRunning?: boolean; leaveTo?: AccessParams },
+  ) => void;
   getKit: () => void;
   addComputer: () => void;
   reviewComputer: (inviteId: string) => void;
