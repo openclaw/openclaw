@@ -179,6 +179,11 @@ review_guard() {
   echo "head=$head_sha"
 }
 
+review_artifact_stamp_matches() {
+  jq -e --argjson number "$1" --arg head "$2" \
+    '.pr.number == $number and .pr.headSha == $head' .local/review.json >/dev/null 2>&1
+}
+
 review_artifacts_init() {
   local pr="$1"
   enter_worktree "$pr" false || return 1
@@ -199,8 +204,7 @@ review_artifacts_init() {
   fi
 
   if [ -f .local/review.json ] &&
-    jq -e --argjson number "$meta_number" --arg head "$head_sha" \
-      '.pr.number == $number and .pr.headSha == $head' .local/review.json >/dev/null 2>&1
+    pr_runtime_phase review-artifact-stamp-check review_artifact_stamp_matches "$meta_number" "$head_sha"
   then
     echo "review artifacts already stamped for PR #$meta_number at $head_sha"
     echo "file=.local/review.json (rendered summary: review-validate-artifacts)"
@@ -223,7 +227,8 @@ review_artifacts_init() {
     echo "moved aside .local/review.$ext -> $superseded_dir/review.$ext (not authored for PR #$meta_number at $head_sha)"
   done
 
-  node "$(review_artifacts_helper_path)" template "$meta_number" "$head_sha" > .local/review.json
+  pr_runtime_phase review-artifact-template \
+    node "$(review_artifacts_helper_path)" template "$meta_number" "$head_sha" > .local/review.json
 
   echo "review artifact templates are ready"
   echo "file=.local/review.json (rendered summary: review-validate-artifacts)"

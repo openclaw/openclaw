@@ -370,9 +370,15 @@ command, for example `OPENCLAW_PR_PHASE_TIMINGS=1 scripts/pr review-init <PR>`.
 Look for `openclaw-pr-timing` lines on stderr. They report elapsed seconds for
 the wrapper bootstrap, export, verification, dependency handoff, PR lock
 acquisition, and review setup steps that ran. A review setup step can include
-Git and GitHub work. A retained workflow without timing support can emit fewer
-phases. A shell that exits during a phase can also omit that timing. Use the
-existing command exit status to determine the result.
+Git and GitHub work. Use the nested `git-fetch`, `git-restore`, and
+`git-checkout` timings to distinguish Git operations inside those steps.
+`dependency-cache-metadata-wait` isolates lock acquisition from other
+dependency handoff work. The artifact stamp check can reuse an existing
+template. A separate `review-artifact-template` timing marks fresh generation.
+Nested timings are included in their enclosing phases. A retained workflow
+without timing support can emit fewer phases. A shell that exits during a
+phase can also omit that timing. Use the existing command exit status to
+determine the result.
 
 Before the first `review-init`, run:
 
