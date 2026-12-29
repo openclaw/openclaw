@@ -1457,7 +1457,6 @@
     "native.android.b6a850f75a8ff0d7": "Klistra in en delad Gateway-token eller en token utfärdad av en operatör.",
     "native.android.b6b59c587196816e": "Före",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
-    "native.android.b6d478bc81620948": "Här är början av svaret. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Uppdatera chatten",
     "native.android.b6fe88c88e3b6e43": "Gateway identifierade inte den aktiva leverantören för ${issue.target.title}",
     "native.android.b703bcf5f901c629": "Spela in video",
