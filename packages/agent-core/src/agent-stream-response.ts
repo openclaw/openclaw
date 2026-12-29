@@ -405,18 +405,16 @@ export async function streamAgentResponse(
           committedContentCount === 0
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
-        const interruptedDelivery = (message: AssistantMessage) =>
-          (heldNarration || canRecoverToolCalls || message.openclawSplitAnswer) &&
-          (signal?.aborted || message.stopReason === "aborted" || message.stopReason === "error");
+        const canHoldAnswer = (message: AssistantMessage) =>
+          heldNarration || canRecoverToolCalls || message.openclawSplitAnswer;
         const settleAnswer = (message: AssistantMessage): AssistantMessage => {
-          if (!interruptedDelivery(message)) {
+          if (!signal?.aborted || !canHoldAnswer(message)) {
             return message;
           }
           if (message.stopReason === "aborted") {
             return { ...message, content: [{ type: "text", text: "" }] };
           }
           if (
-            !signal?.aborted ||
             message.stopReason === "error" ||
             message.content.some((block) => block.type === "toolCall")
           ) {
@@ -460,7 +458,9 @@ export async function streamAgentResponse(
             message,
             ...(delivery === "prefix" ? { responseContinues: true as const } : {}),
             ...(delivery ||
-            interruptedDelivery(message) ||
+            (signal?.aborted && canHoldAnswer(message)) ||
+            (heldNarration &&
+              (message.stopReason === "aborted" || message.stopReason === "error")) ||
             (message.openclawSplitAnswer && message.endTurn === false)
               ? { holdForToolSettlement: true as const }
               : {}),

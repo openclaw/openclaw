@@ -560,6 +560,7 @@ it.each([
   { prior: 19, attempts: 1, kind: "stop-marked", live: false },
   { prior: 18, attempts: 1, kind: "stop-completion", live: false },
   { prior: 18, attempts: 1, kind: "stop-provider", live: false },
+  { prior: 18, attempts: 1, kind: "provider-abort", live: false },
   { prior: 18, attempts: 1, kind: "silent", live: false },
 ] as const)(
   "settles a $kind answer after $prior reads (attempts=$attempts)",
@@ -577,6 +578,7 @@ it.each([
       "stop-marked": [finalAnswer("msg_text", answer)],
       "stop-completion": [result],
       "stop-provider": [result],
+      "provider-abort": [result],
       silent: [note, finalAnswer("msg_silent", "NO_REPLY", null)],
     }[kind];
     const sent: string[] = [];
@@ -602,7 +604,7 @@ it.each([
               Array.from({ length: prior }, (_, i) => syncLookup(i)),
             );
           }
-          if (kind === "stop-provider") {
+          if (kind === "stop-provider" || kind === "provider-abort") {
             const partial = makeAssistantMessage([{ type: "text", text: answer }]);
             return completedResponse(
               {
@@ -659,6 +661,16 @@ it.each([
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
     expect(atTextEnd).toEqual(live ? [answer] : []);
+    if (kind === "provider-abort") {
+      expect(sent).toEqual([]);
+      expect(agent.state.messages.findLast((m) => m.role === "assistant")).toMatchObject({
+        stopReason: "aborted",
+        errorMessage: "Provider stopped",
+        content: [{ type: "text", text: answer }],
+        usage: { input: 10, output: 2, totalTokens: 12 },
+      });
+      return;
+    }
     if (kind.startsWith("stop-")) {
       expect(sent).toEqual([]);
       const assistants = agent.state.messages.filter((m) => m.role === "assistant");
