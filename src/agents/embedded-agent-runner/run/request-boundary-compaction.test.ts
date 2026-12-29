@@ -3025,7 +3025,7 @@ describe("idle summary held by keep-warm", () => {
       config: { agents: { defaults: { compaction: { idle: false } } } },
     });
     const cancel = vi.fn();
-    promptCacheKeepWarmState.early.set(idleKey, {
+    promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
@@ -3034,7 +3034,10 @@ describe("idle summary held by keep-warm", () => {
       },
       cancel,
       cancelIfReplaced: () => {},
-      done: new Promise<boolean>(() => {}),
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
     });
     try {
       replies = ["summary"];
@@ -3043,7 +3046,7 @@ describe("idle summary held by keep-warm", () => {
       expect(requests.map(isSummaryRequest)).toEqual([true]);
       expect(compactionEntries(f.manager)).toHaveLength(1);
     } finally {
-      promptCacheKeepWarmState.early.delete(idleKey);
+      promptCacheKeepWarmState.summaries.delete(idleKey);
     }
   });
 
@@ -3070,7 +3073,7 @@ describe("idle summary held by keep-warm", () => {
       content: [{ type: "text", text: evidence }],
       details: {},
     });
-    promptCacheKeepWarmState.early.set(idleKey, {
+    promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
@@ -3079,7 +3082,10 @@ describe("idle summary held by keep-warm", () => {
       },
       cancel: vi.fn(),
       cancelIfReplaced: () => {},
-      done: new Promise<boolean>(() => {}),
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
     });
     try {
       replies = ["tool", "done"];
@@ -3089,7 +3095,7 @@ describe("idle summary held by keep-warm", () => {
       expect(compactionEntries(f.manager)).toHaveLength(0);
       expect(heldFor(f.manager)).toBeDefined();
     } finally {
-      promptCacheKeepWarmState.early.delete(idleKey);
+      promptCacheKeepWarmState.summaries.delete(idleKey);
     }
   });
 

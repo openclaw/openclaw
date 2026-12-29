@@ -49,21 +49,24 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
 /** One summary request at the provider: the last message it covers and when it ended. */
 type SummaryRequest = { throughEntryId: string; ended: Promise<void>; end: () => void };
 
-export type EarlySummary = {
+/** A summary being written in the background for one chat. */
+export type BackgroundSummary = {
   route: { provider: string; model: string };
   /** The summary request now at the provider; absent while one is queued. */
   sent?: SummaryRequest;
+  /** Settles when the idle summary ends; absent when an early one started without it. */
+  idle?: Promise<void>;
+  /** An early summary runs, or continues once the idle one ends. */
+  early?: true;
+  /** A turn waits to apply it, so it stays usable beside that turn's message. */
+  awaited?: true;
+  signal: AbortSignal;
+  /** Runs when an attempt is queued, and again once its model call starts. */
+  onAttempt: (throughEntryId: string, sent: boolean) => void;
+  end: () => void;
   cancel: () => void;
   /** Cancels the summary when its chat was reset or deleted. */
   cancelIfReplaced: () => void;
-  done: Promise<boolean>;
-};
-
-/** An idle summary being written, and the early summary that waits to use it. */
-type RunningIdleSummary = {
-  sent?: SummaryRequest;
-  early?: EarlySummary;
-  cancel: () => void;
   done: Promise<void>;
 };
 
@@ -295,9 +298,7 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
-    early: new Map<string, EarlySummary>(),
-    /** An early summary waits for its chat's idle summary instead of sending a second request. */
-    idleSummaries: new Map<string, RunningIdleSummary>(),
+    summaries: new Map<string, BackgroundSummary>(),
     /** Chats whose last early summary was unusable, by the time of the next attempt. */
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
@@ -341,7 +342,7 @@ export function notePromptCacheKeepWarmChange(
     facts?.kind === "removed" ||
     (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
   ) {
-    promptCacheKeepWarmState.early
+    promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
   }

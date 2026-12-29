@@ -396,12 +396,16 @@ export function createRequestBoundaryCompaction(params: {
       }
     };
     const manager = params.session.sessionManager;
-    const settleEarlySummary = async (): Promise<AnnouncedCompaction | undefined> => {
-      const early = idleKey ? promptCacheKeepWarmState.early.get(idleKey) : undefined;
-      if (early && early.route.provider === model.provider && early.route.model === model.id) {
+    const settleRunningSummary = async (): Promise<AnnouncedCompaction | undefined> => {
+      const running = idleKey ? promptCacheKeepWarmState.summaries.get(idleKey) : undefined;
+      if (
+        running &&
+        running.route.provider === model.provider &&
+        running.route.model === model.id
+      ) {
         if (
-          early.sent &&
-          manager[sessionManagerReadTranscriptEntry](early.sent.throughEntryId) &&
+          running.sent &&
+          manager[sessionManagerReadTranscriptEntry](running.sent.throughEntryId) &&
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
           const waitedFrom = Date.now();
@@ -409,10 +413,11 @@ export function createRequestBoundaryCompaction(params: {
             Boolean(params.hookContext),
           );
           let settled = false;
+          running.awaited = true;
           try {
-            while (early.sent && !settled) {
+            while (running.sent && !settled) {
               settled = await racePromiseWithAbortSignal(
-                Promise.race([early.done.then(() => true), early.sent.ended.then(() => false)]),
+                Promise.race([running.done.then(() => true), running.sent.ended.then(() => false)]),
                 requestOptions.signal,
               );
               assertActive();
@@ -423,7 +428,7 @@ export function createRequestBoundaryCompaction(params: {
           }
           // A rewrite can queue behind another chat's summary, so this request writes its own.
           if (!settled) {
-            early.cancel();
+            running.cancel();
           }
           log.info("Waited for the early compaction summary", {
             sessionKeyHash: redactIdentifier(sessionKey),
@@ -431,7 +436,7 @@ export function createRequestBoundaryCompaction(params: {
           });
           return announced;
         }
-        early.cancel();
+        running.cancel();
       }
       return undefined;
     };
@@ -777,7 +782,7 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const mayUseHeldSummary = boundarySafe && !historyGuard.shouldCompact && !heldSummaryTried;
-    using announced = mayUseHeldSummary ? await settleEarlySummary() : undefined;
+    using announced = mayUseHeldSummary ? await settleRunningSummary() : undefined;
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);
     }

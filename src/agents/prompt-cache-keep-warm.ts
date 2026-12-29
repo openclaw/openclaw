@@ -102,7 +102,7 @@ import {
   trackSummaryRequest,
   type PromptCacheKeepWarmCandidate as Candidate,
   type PromptCacheIdleCompaction,
-  type EarlySummary,
+  type BackgroundSummary,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
@@ -1141,7 +1141,7 @@ async function processCandidate(
     return undefined;
   }
   const { key, entry, target } = session;
-  if (state.early.get(key)?.sent) {
+  if (state.summaries.get(key)?.sent) {
     return Date.now() + EARLY_SUMMARY_RECHECK_MS;
   }
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1242,7 +1242,7 @@ async function processCandidate(
   if (!source) {
     return undefined;
   }
-  const early = state.early.get(key);
+  const early = state.summaries.get(key);
   if (early?.sent) {
     return now + EARLY_SUMMARY_RECHECK_MS;
   }
@@ -1251,7 +1251,9 @@ async function processCandidate(
   using preparation = summarize
     ? state.held.prepare(key, target, source.storePath, source)
     : undefined;
-  using writing = summarize ? trackIdleSummary(key) : undefined;
+  using writing = summarize
+    ? trackSummary(candidate, series.route, signal, source.entryId)
+    : undefined;
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   const heldNow = state.held.get(key, target);
   if (!fork || state.candidates.get(key) !== candidate || (heldNow && heldNow !== held)) {
@@ -1301,8 +1303,8 @@ async function processCandidate(
         compaction: summarize,
         series,
         expiresAt,
-        signal: writing ? AbortSignal.any([signal, writing.signal]) : signal,
-        onAttempt: (sent) => writing?.onAttempt(sent ? source.entryId : undefined),
+        signal: writing?.signal ?? signal,
+        onAttempt: (sent) => writing?.onAttempt(source.entryId, sent),
       })
     : await ping();
   if (
@@ -1354,7 +1356,8 @@ async function processCandidate(
     outcome.summary &&
     state.held.get(key, target) === heldNow &&
     current &&
-    !signal.aborted &&
+    !writing?.signal.aborted &&
+    !isIdleSummaryDisabled(getRuntimeConfig()) &&
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
@@ -1396,7 +1399,7 @@ async function processCandidate(
           source,
           manager,
           manager.getBranch(),
-          Boolean(writing?.summary.early),
+          Boolean(writing?.early || writing?.awaited),
         )
       ) {
         preparation.hold(idle);
@@ -1465,28 +1468,68 @@ async function recordCacheTouch(
 const earlyPauseKey = (session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>) =>
   `${session.key}\0${session.entry.lifecycleRevision ?? ""}`;
 
-function trackIdleSummary(key: string) {
+/** Registers the one summary that may be written for a chat at a time. */
+function trackSummary(
+  candidate: Candidate,
+  route: BackgroundSummary["route"],
+  signal: AbortSignal,
+  /** The last message that an idle summary covers. */
+  idleThroughEntryId?: string,
+) {
+  const key = candidateKey(candidate.agentId, candidate.sessionKey);
+  const idle = idleThroughEntryId ? Promise.withResolvers<void>() : undefined;
   const { promise: done, resolve } = Promise.withResolvers<void>();
   const cancelled = new AbortController();
-  const summary: NonNullable<ReturnType<typeof state.idleSummaries.get>> = {
-    cancel: () => cancelled.abort(),
-    done,
-  };
-  state.idleSummaries.set(key, summary);
-  return {
-    summary,
-    signal: cancelled.signal,
-    onAttempt: (throughEntryId: string | undefined) => {
-      trackSummaryRequest(summary, throughEntryId);
-      if (summary.early) {
-        trackSummaryRequest(summary.early, throughEntryId);
-      }
+  const work = AbortSignal.any([signal, cancelled.signal]);
+  let throughEntryId = idleThroughEntryId;
+  const summary: BackgroundSummary & Disposable = {
+    route,
+    idle: idle?.promise,
+    signal: work,
+    onAttempt: (entryId, sent) => {
+      throughEntryId = entryId;
+      trackSummaryRequest(summary, sent ? entryId : undefined);
     },
-    [Symbol.dispose]: () => {
-      state.idleSummaries.delete(key);
+    cancel: () => cancelled.abort(),
+    cancelIfReplaced: () => {
+      void readCandidateSession(candidate, work)
+        .then(async (current) => {
+          const manager =
+            current &&
+            (await SessionManager.openModelContextAsync(current.target, {
+              signal: work,
+              limits: TRANSCRIPT_LIMITS,
+            }));
+          const branch = manager?.getBranch() ?? [];
+          const covered = branch.findIndex(({ id }) => id === throughEntryId);
+          if (
+            throughEntryId &&
+            (covered < 0 ||
+              branch
+                .slice(covered + 1)
+                .some(({ type }) => type === "reset" || type === "compaction"))
+          ) {
+            cancelled.abort();
+          }
+        })
+        .catch(() => {});
+    },
+    done,
+    end: () => {
+      if (state.summaries.get(key) === summary) {
+        state.summaries.delete(key);
+      }
       resolve();
     },
+    [Symbol.dispose]: () => {
+      idle?.resolve();
+      if (!summary.early) {
+        summary.end();
+      }
+    },
   };
+  state.summaries.set(key, summary);
+  return summary;
 }
 
 async function writeEarlySummary(
@@ -1662,34 +1705,30 @@ export async function startEarlySummary(
   if (!model) {
     return undefined;
   }
+  const running = state.summaries.get(key);
   if (
-    state.early.has(key) ||
-    state.early.size >= MAX_EARLY_SUMMARIES ||
+    (running && (!running.idle || running.early)) ||
+    [...state.summaries.values()].filter(({ early }) => early).length >= MAX_EARLY_SUMMARIES ||
     state.earlyPausedUntil.has(earlyPauseKey(session))
   ) {
     return undefined;
   }
-  const cancelled = new AbortController();
-  const work = AbortSignal.any([signal, cancelled.signal]);
-  const idleSummary = state.idleSummaries.get(key);
-  let throughEntryId = idleSummary?.sent?.throughEntryId;
-  const done = runWithGatewayIndependentRootWorkAdmission(
+  const source = { ...candidate, dueAtMs: 0 };
+  const summary = running ?? trackSummary(source, model, signal);
+  summary.early = true;
+  const work = AbortSignal.any([signal, summary.signal]);
+  const ready = await runWithGatewayIndependentRootWorkAdmission(
     async () => {
-      const source = { ...candidate, dueAtMs: 0 };
       let latest: typeof session | undefined = session;
-      if (idleSummary) {
-        await racePromiseWithAbortSignal(idleSummary.done, work);
-        trackSummaryRequest(early);
+      if (running) {
+        await racePromiseWithAbortSignal(running.idle ?? Promise.resolve(), work);
+        trackSummaryRequest(summary);
+        summary.route = model;
         latest = state.earlyPausedUntil.has(earlyPauseKey(session))
           ? undefined
           : await readCandidateSession(source, work);
       }
-      return latest
-        ? await writeEarlySummary(cfg, source, latest, work, (entryId, sent) => {
-            throughEntryId = entryId;
-            trackSummaryRequest(early, sent ? entryId : undefined);
-          })
-        : false;
+      return latest ? await writeEarlySummary(cfg, source, latest, work, summary.onAttempt) : false;
     },
     "early-compaction-summary",
     work,
@@ -1702,44 +1741,8 @@ export async function startEarlySummary(
       }
       return false;
     })
-    .finally(() => {
-      state.early.delete(key);
-    });
-  const early: EarlySummary = {
-    route: model,
-    cancel: () => cancelled.abort(),
-    cancelIfReplaced: () => {
-      void readCandidateSession({ ...candidate, dueAtMs: 0 }, work)
-        .then(async (current) => {
-          const manager =
-            current &&
-            (await SessionManager.openModelContextAsync(current.target, {
-              signal: work,
-              limits: TRANSCRIPT_LIMITS,
-            }));
-          const branch = manager?.getBranch() ?? [];
-          const covered = branch.findIndex(({ id }) => id === throughEntryId);
-          if (
-            throughEntryId &&
-            (covered < 0 ||
-              branch
-                .slice(covered + 1)
-                .some(({ type }) => type === "reset" || type === "compaction"))
-          ) {
-            cancelled.abort();
-            idleSummary?.cancel();
-          }
-        })
-        .catch(() => {});
-    },
-    done,
-  };
-  if (idleSummary) {
-    idleSummary.early = early;
-    trackSummaryRequest(early, throughEntryId);
-  }
-  state.early.set(key, early);
-  return (await done) && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
+    .finally(summary.end);
+  return ready && !isIdleSummaryDisabled(getRuntimeConfig()) ? compactionCount : undefined;
 }
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
