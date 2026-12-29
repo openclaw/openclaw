@@ -887,3 +887,31 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   expect(result).toEqual(winner);
   expect(f.files()).toEqual(originalFiles);
 });
+
+it("records truncation metadata in conversation checkpoints while marking the source covered", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:oversized-chat";
+  const through = 1_800_000_000_000;
+  const updatedAt = through + 40;
+  const lesson = {
+    kind: "fact" as const,
+    text: "Normal messages in the same chat still publish.",
+    excerpt: "Normal messages in the same chat still publish.",
+  };
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => ({ listedAt: updatedAt, truncatedCount: 1 }),
+  };
+  const saved = await f.service.finish_conversation(
+    { sessionKey, through, lessons: [lesson] },
+    f.owner,
+  );
+  expect(saved.state).toBe("published");
+  const checkpointId = saved.items![0]!.id;
+  expect((await f.record(checkpointId)).record?.body).toContain("truncated=1");
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt, through, requestId: saved.requestId }],
+  });
+});

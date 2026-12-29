@@ -298,6 +298,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
+    truncatedCount?: number,
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, input) ||
@@ -411,7 +412,19 @@ export class StorageConversations extends StorageIngestion {
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
-    const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
+    const truncatedNote =
+      typeof truncatedCount === "number" &&
+      Number.isSafeInteger(truncatedCount) &&
+      truncatedCount > 0
+        ? `truncated=${truncatedCount}`
+        : undefined;
+    const row = [
+      input.sessionKey,
+      when,
+      listedAt ?? "",
+      requestId,
+      ...(truncatedNote ? [truncatedNote] : []),
+    ].join("\t");
     if (cursor) {
       for (const index of cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);

@@ -97,11 +97,12 @@ owner's time zone).
    Discard the incomplete attempt and consume the replacement page and its
    continuation. The 80 KiB result budget still applies: an oversized placeholder
    or still-clipped message is not recovered by reducing the count again.
-   If that retry remains incomplete, leave the source's checkpoint unchanged,
-   count it as incomplete, and continue with the next pending source. Do not
-   publish lessons or a checkpoint for any part of that incomplete window, even
-   if newer messages are readable. Do not retry it again in this run. This is
-   not a failed step, but it is not a learned or missing conversation either.
+   After that targeted `limit: 1`, `maxChars: 64000` retry at the affected offset
+   still returns an oversized placeholder or clipped text, continue paging the
+   remaining offsets for that conversation so normal messages can be learned and
+   the checkpoint can advance with a recorded truncation note. If an offset fails
+   without that retry, leave the source's checkpoint unchanged, count it as
+   incomplete, and continue with the next pending source.
    If this key's entry in `previousCursors` has `recoverBoundary: true` and the
    complete read returns only the message at its saved `through` timestamp,
    call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
