@@ -14,7 +14,7 @@ it.each(["isolated", "current"] as const)(
     const signal = AbortSignal.timeout(110_000);
     await withInvitedGuestGateway(
       signal,
-      async ({ state, sender, invited, carol, providerReplies }) => {
+      async ({ state, sender, invited, carol, events, providerReplies }) => {
         const parent = await sender.request<{ key: string }>(
           "sessions.create",
           { agentId: "main", label: "Garden", visibility: "shared" },
@@ -105,6 +105,16 @@ it.each(["isolated", "current"] as const)(
         expect(job).not.toHaveProperty("guestLimit");
 
         const started = await sender.request("cron.run", { id, mode: "force" }, { signal });
+        const asked = () =>
+          events.sender.find(({ event }) => event === "plugin.approval.requested")?.payload;
+        await expect.poll(asked, { timeout: 45_000 }).toMatchObject({
+          request: { toolName: "write" },
+        });
+        await sender.request(
+          "plugin.approval.resolve",
+          { id: (asked() as { id: string }).id, decision: "deny" },
+          { signal },
+        );
         await expect
           .poll(async () => (await read()).state.lastRunStatus, { timeout: 45_000 })
           .toBeDefined()

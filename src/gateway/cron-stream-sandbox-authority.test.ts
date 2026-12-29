@@ -218,6 +218,7 @@ async function withAuthorityFixture(
       const job: CronStoredJob = {
         ...makeCronJob({ schedule: { kind: "stream", command: ["watch-source"] } }),
         ownerProfileId: profile.id,
+        accessSource: { kind: "gateway" },
         streamSandbox: target,
       };
       replaceSessionEntrySync({ agentId: target.agentId, sessionKey: target.sessionKey }, session);
