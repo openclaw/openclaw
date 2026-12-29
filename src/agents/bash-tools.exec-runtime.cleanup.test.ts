@@ -494,6 +494,7 @@ it.each([
   "missing scanner Stop and artifact error",
   "archive without scanner",
   "agent deletion without scanner",
+  "shutdown during finalization",
   "archive during finalization",
   "agent deletion during finalization",
   "empty during shutdown",
@@ -511,6 +512,7 @@ it.each([
 ])("sandbox launcher exit: %s", async (mode) => {
   const release = vi.fn();
   const retainSurvivors = vi.fn(() => release);
+  const lateShutdown = mode === "shutdown during finalization";
   const lateDrain = mode.endsWith("during finalization");
   const lifecycleDrain = lateDrain || mode.endsWith("without scanner");
   const confirmStopped = vi.fn(async () => false);
@@ -523,6 +525,9 @@ it.each([
   const identity = { runId: "sandbox-handoff", sessionKey: "agent:main:handoff" };
   const terminate = vi.fn(async () => {});
 
+  if (lateShutdown) {
+    terminate.mockRejectedValueOnce(new Error("engine disconnected"));
+  }
   if (scannerStop) {
     terminate.mockRejectedValueOnce(new SandboxScanUnavailableError());
   }
@@ -552,7 +557,7 @@ it.each([
       }
       return mode !== "empty" && mode !== "empty during shutdown";
     });
-    if (mode === "overlap") {
+    if (mode === "overlap" || lateShutdown) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       onTestFinished(() => {
         vi.useRealTimers();
@@ -615,15 +620,25 @@ it.each([
           : drainAgentExecProcesses("main", vi.fn());
       if (lifecycleDrain) {
         await probeGate.waitForEntry(run.promise, "launcher did not reach drain gate");
-        const first = drain();
+        const first = lateShutdown ? stopReleasedProcesses() : drain();
         probeGate.release();
-        await expect(first).rejects.toThrow(/command cleanup is still draining/);
+        if (lateShutdown) {
+          await first;
+          expect(terminate).toHaveBeenCalledOnce();
+          expect(confirmStopped).toHaveBeenCalledOnce();
+          await vi.advanceTimersByTimeAsync(90_000);
+          expect(confirmStopped).toHaveBeenCalledOnce();
+        } else {
+          await expect(first).rejects.toThrow(/command cleanup is still draining/);
+        }
       }
       await run.promise;
       expect(Boolean(run.session.finalizationFailed)).toBe(artifactError);
       const pending = listRunningSessions().filter((item) => item.scopeKey === "sandbox-handoff");
       expect(pending).toHaveLength(1);
       expect(pending[0]?.cleanupUncertain).toBe(true);
+      expect(run.session.cleanupUncertain).toBe(true);
+      expect(run.session.aggregated).toContain(pending[0]!.id);
       if (!artifactError) {
         deleteSession(run.session.id);
       }
@@ -637,6 +652,10 @@ it.each([
         await expect(drain()).resolves.toBeUndefined();
       }
       expect(pending[0]?.exited).toBe(true);
+      expect(run.session.cleanupUncertain).toBe(false);
+      if (lateShutdown) {
+        return;
+      }
       if (scannerStop) {
         expect(terminate).toHaveBeenCalledOnce();
         return;

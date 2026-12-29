@@ -173,7 +173,8 @@ function resetPollRetrySuggestion(sessionId: string): void {
 function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
   return {
     status:
-      finished.terminalStatus === "completed" || isConfirmedRequestedStop(finished)
+      (finished.terminalStatus === "completed" && !finished.cleanupUncertain) ||
+      isConfirmedRequestedStop(finished)
         ? "completed"
         : "failed",
     sessionId,
@@ -204,6 +205,9 @@ function finishedSessionText(finished: ProcessSession): string {
   }
   return (
     `Process exited with ${renderExecExitLabel(finished)}.` +
+    (finished.cleanupUncertain
+      ? " Stop not confirmed; see process log for the recovery session and retry process kill there."
+      : "") +
     (finished.finalizationFailed ? " Cleanup failed; use process log for details." : "")
   );
 }
@@ -408,34 +412,36 @@ export function createProcessTool(
         for (const session of listRunningSessions().filter((record) => isInScope(record))) {
           await session.durable?.observe();
         }
-        const sessions = [...listRunningSessions(), ...listFinishedSessions()]
+        const records = [...listRunningSessions(), ...listFinishedSessions()]
           .filter((s) => isInScope(s))
-          .toSorted(compareProcessSessionStartOrder)
-          .map((s) =>
-            Object.assign(
-              {
-                sessionId: s.id,
-                status: isConfirmedRequestedStop(s) ? "completed" : (s.terminalStatus ?? "running"),
-                startedAt: s.startedAt,
-                runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
-                cwd: s.cwd,
-                command: s.command,
-                name: deriveSessionName(s.command),
-                tail: s.tail,
-                truncated: s.truncated,
-              },
-              s.endedAt !== undefined
-                ? {
-                    ...finishedSessionDetails(s.id, s),
-                    status: isConfirmedRequestedStop(s)
+          .toSorted(compareProcessSessionStartOrder);
+        const sessions = records.map((s) =>
+          Object.assign(
+            {
+              sessionId: s.id,
+              status: s.terminalStatus ?? "running",
+              startedAt: s.startedAt,
+              runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
+              cwd: s.cwd,
+              command: s.command,
+              name: deriveSessionName(s.command),
+              tail: s.tail,
+              truncated: s.truncated,
+            },
+            s.endedAt !== undefined
+              ? {
+                  ...finishedSessionDetails(s.id, s),
+                  status: s.cleanupUncertain
+                    ? "failed"
+                    : isConfirmedRequestedStop(s)
                       ? "completed"
                       : (s.terminalStatus ?? "running"),
-                    endedAt: s.endedAt,
-                  }
-                : Object.assign({ pid: s.pid ?? undefined }, describeRunningSession(s)),
-            ),
-          );
-        const lines = sessions.map((s) => {
+                  endedAt: s.endedAt,
+                }
+              : Object.assign({ pid: s.pid ?? undefined }, describeRunningSession(s)),
+          ),
+        );
+        const lines = sessions.map((s, index) => {
           const label = formatProcessListLabel(s.command);
           const timeoutReason =
             "exitReason" in s &&
@@ -444,9 +450,11 @@ export function createProcessTool(
               : undefined;
           const timeoutMarker = timeoutReason ? ` [${timeoutReason}]` : "";
           const stopMarker =
-            s.status === "completed" && "exitReason" in s && s.exitReason === "manual-cancel"
-              ? " [stopped by request]"
-              : "";
+            records[index]?.exited && records[index]?.cleanupUncertain
+              ? " [stop not confirmed; see process log for retry instructions]"
+              : s.status === "completed" && "exitReason" in s && s.exitReason === "manual-cancel"
+                ? " [stopped by request]"
+                : "";
           const marker = "waitingForInput" in s && s.waitingForInput ? " [input-wait]" : "";
           const wakeMarker = "followUp" in s ? " [no exit wake]" : "";
           return `${s.sessionId} ${s.status.padEnd(9)} ${

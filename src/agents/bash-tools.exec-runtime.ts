@@ -559,8 +559,6 @@ export async function runExecProcess({
         );
       }
       await sandboxTermination;
-      releasePendingStop?.();
-      releasePendingStop = undefined;
       const [artifacts] = await Promise.allSettled([
         finalizeSandboxExec({
           status: outcome.status,
@@ -574,12 +572,13 @@ export async function runExecProcess({
       // Only a failed Stop or waiting drain needs a recovery owner. A successful
       // Stop supersedes the scan warning; artifact failures remain independent.
       const recovery =
-        missingScanner || (scanUnavailable && session.requestCancelled && !sandboxTermination)
+        missingScanner ||
+        (scanUnavailable && (failedStop || (session.requestCancelled && !sandboxTermination)))
           ? confirmSandboxStopped
           : undefined;
-      if (recovery) {
-        adoptUnconfirmedSandbox(session, recovery);
-      }
+      const retryCleanup = recovery ? adoptUnconfirmedSandbox(session, recovery) : undefined;
+      releasePendingStop?.(retryCleanup);
+      releasePendingStop = undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
         ...(failedStop && !recovery ? [failedStop.error] : []),

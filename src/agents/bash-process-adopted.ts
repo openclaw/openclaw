@@ -214,19 +214,37 @@ function sandboxStopFailure(error: unknown): string {
 // A missing scanner cannot identify a worker. Keep only a read-only recovery
 // handle in the same registry as other unsettled groups, never on launcher output.
 export function adoptUnconfirmedSandbox(parent: ProcessSession, confirm: () => Promise<boolean>) {
-  const group = adoptSandboxGroup(
-    parent,
-    async () => !(await confirm()),
-    async () => {
-      if (!(await confirm())) {
-        throw new Error("Sandbox termination not confirmed");
-      }
-    },
-    undefined,
-    "Unconfirmed sandbox cleanup",
-  );
+  const launcher = new WeakRef(parent);
+  const group = adoptSurvivor(parent, { command: "Unconfirmed sandbox cleanup" }, (onExit) => {
+    let done = false;
+    return {
+      async stop(): Promise<StopOutcome> {
+        if (!done) {
+          if (!(await confirm().catch(() => false))) {
+            return {
+              status: "uncertain",
+              reason: "Stop the original sandbox manually, then retry Stop on this cleanup session",
+            };
+          }
+          done = true;
+          unregister();
+          const owner = launcher.deref();
+          if (owner) {
+            owner.cleanupUncertain = false;
+          }
+          onExit();
+        }
+        return { status: "stopped" };
+      },
+    };
+  })!;
+  const unregister = registerSandboxStop(group.adopted!.stop);
+  parent.cleanupUncertain = true;
   group.cleanupUncertain = true;
-  appendOutput(group, "stderr", "Stop the original sandbox manually, then retry cleanup.\n");
+  const note = `\nSandbox cleanup unconfirmed. Stop the original sandbox manually, then retry Stop on cleanup session ${group.id}.\n`;
+  appendOutput(parent, "stderr", note);
+  appendOutput(group, "stderr", note);
+  return group.adopted!.stop;
 }
 
 export function adoptSandboxGroup(
@@ -234,9 +252,8 @@ export function adoptSandboxGroup(
   probe: () => Promise<boolean>,
   terminate: () => Promise<void>,
   release?: () => void,
-  command = parent.command,
 ) {
-  const group = adoptSurvivor(parent, { command }, (onExit) => {
+  const group = adoptSurvivor(parent, { command: parent.command }, (onExit) => {
     let done = false;
     let stopping = false;
     let failedScans = 0;
