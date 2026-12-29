@@ -10,6 +10,7 @@ import {
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { explainMovedFolder } from "./foreign-agent-folder.js";
+import { replaceSessionEntry } from "./session-accessor.sqlite-entry.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 
 const note = vi.hoisted(() => vi.fn());
@@ -68,8 +69,8 @@ it.each<{ layout: string; databases: Record<string, string>; agents: string[] }>
   const { gateway, doctor } = await refuse({ agents: { entries } }, fixture);
   expect(gateway).toBe(
     [
-      `Agent folder "${path.join(fixture.agentsDir, "former")}" holds the chat database of agent "scribe", but OpenClaw looks for it in "${path.join(fixture.agentsDir, "scribe")}". OpenClaw does not start, so that nothing is lost.`,
-      "Do not move the folder away and start OpenClaw without it: worktrees and remote machines of these chats can then be removed",
+      `Agent folder "${path.join(fixture.agentsDir, "former")}" holds the chat database of agent "scribe", but OpenClaw looks for it in "${path.join(fixture.agentsDir, "scribe")}". OpenClaw did not open it, so that nothing is lost.`,
+      "Do not move the folder away and run OpenClaw without it: worktrees and remote machines of these chats can then be removed",
     ].join("\n"),
   );
   expect(doctor).toEqual([gateway]);
@@ -95,8 +96,38 @@ it("keeps the old message with a custom session store", async () => {
   expect(doctor).toEqual([]);
 });
 
-it("says nothing when the folder name already stands for its owner", async () => {
-  const { env, database } = await createDatabases({ "Retired Agent": "retired-agent" });
-  const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
-  expect(await explainMovedFolder(cfg, env, database)).toBeUndefined();
+it("does not blame the folder when Doctor opens it for its owner", async () => {
+  const { env, stateDir, database } = await createDatabases({ "../retained": "scribe" });
+  await replaceSessionEntry(
+    { agentId: "scribe", env, sessionKey: "agent:scribe:old", storePath: database },
+    { sessionId: "old", updatedAt: 1 },
+  );
+  openOpenClawAgentDatabase({ agentId: "scribe", env, path: database }).db.exec(
+    "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.room', 'lobby')",
+  );
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  const targets = [{ agentId: "scribe", sqlitePath: database, storePath: database }];
+  await expect(
+    repairLegacySessionEntryStates({ apply: true, cfg: {}, env, targets }),
+  ).rejects.toThrow('Session field "room"');
+  expect(note).not.toHaveBeenCalled();
+});
+
+it("does not call the folder misplaced when agentDir names it", async () => {
+  const { env, database } = await createDatabases({ former: "scribe" });
+  const agentDir = path.dirname(database);
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, scribe: { agentDir } } } };
+  const log = { info: vi.fn(), warn: vi.fn() };
+  await runSessionStartupMigration({ cfg, env, log });
+  await expect(repairLegacySessionEntryStates({ apply: true, cfg, env })).rejects.toThrow(
+    "Doctor stopped",
+  );
+  expect(note).not.toHaveBeenCalled();
+});
+
+it("does not describe a separate backup as the live agent folder", async () => {
+  const { env, database } = await createDatabases({ "../backup/agents/former": "scribe" });
+  expect(
+    await explainMovedFolder({}, { agentId: "former", env, storePath: database }),
+  ).toBeUndefined();
 });

@@ -208,7 +208,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         deferredWarnings.push(warning);
         continue;
       }
-      const foreign = await explainMovedFolder(params.cfg, params.env, scope.storePath);
+      const foreign = await explainMovedFolder(params.cfg, scope);
       if (foreign) {
         note(foreign.message, "Doctor warning");
       }

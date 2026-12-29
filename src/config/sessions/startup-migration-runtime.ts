@@ -153,12 +153,13 @@ export async function runSessionStartupMigration(params: {
           `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
         );
       }
+      const scope = { agentId: options.agentId, env, storePath: databasePath };
       const repaired = await repairLegacyStartupSessionEntries(
-        { agentId: options.agentId, env, storePath: databasePath },
+        scope,
         () => params.assertCurrent?.(),
         params.log.warn,
       ).catch(async (error: unknown) => {
-        throw (await explainMovedFolder(params.cfg, env, databasePath)) ?? error;
+        throw (await explainMovedFolder(params.cfg, scope)) ?? error;
       });
       repairedSessions += repaired.repaired;
       if (repaired.terminalUnmatched > 0) {
