@@ -11,7 +11,7 @@ import type { CronAccessSource } from "../types.js";
 const GUEST_JOB_ERROR =
   "This automation was created by a guest. Guests can no longer run automations. An owner can review and enable it.";
 const UNKNOWN_PERSON_ERROR =
-  "This automation does not say who it belongs to. An owner can review and enable it.";
+  "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;

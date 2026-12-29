@@ -254,7 +254,7 @@ const automationEditMessages = {
   separately: "Change this automation’s owner and what it does in separate saves.",
   enableSeparately: "Save this change first, then turn the automation on.",
   ownAuthorization:
-    "This automation has its own app or process authorization, so only its owner can change what it does. Make your own copy instead.",
+    "Only this automation’s owner can change what it does. Choose Clone on the Automations page to make your own copy.",
 };
 
 export class AutomationEditError extends TypeError {

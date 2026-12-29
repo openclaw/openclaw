@@ -68,7 +68,7 @@ export function resolveCronOwnerTransferError(
   job: Pick<CronStoredJob, "ownerTransferPending" | "payload" | "trigger">,
 ): string | undefined {
   return job.ownerTransferPending && (job.payload.kind !== "command" || job.trigger)
-    ? "This automation was given to a new owner who has not accepted it. The new owner must save or enable it before it can run."
+    ? "This automation is waiting for its new owner. They can open it on the Automations page and choose “Accept and use my account”."
     : undefined;
 }
 

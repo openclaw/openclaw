@@ -92,6 +92,6 @@ it("disables a stream whose saved login names no person", () => {
   };
   expect(decode(native)).toMatchObject({
     enabled: false,
-    state: { lastError: expect.stringContaining("does not say who it belongs to") },
+    state: { lastError: expect.stringContaining("This automation has no owner") },
   });
 });

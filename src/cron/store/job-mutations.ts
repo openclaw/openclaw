@@ -246,7 +246,7 @@ export function planCronJobMutation(
       previousJob = matches[0];
       if (previousJob?.openClawIdSuspension) {
         throw new TypeError(
-          "Reauthorize this automation after the OpenClaw ID reset before replacing it.",
+          "This automation is paused because the OpenClaw ID was reset. Open the OpenClaw ID settings, review the paused automations and choose “Turn all back on”.",
         );
       }
       if (previousJob && options.keepDeclarationFor) {

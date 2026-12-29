@@ -83,7 +83,7 @@ it("switches off a guest's job whose limits cannot be read", () => {
 it("switches off a job whose person cannot be read", () => {
   const retired = retireSavedCronLogin({ ...job, operatorSource: { source: "damaged" } });
   expect(retired.config).toEqual({ ...job, enabled: false, accessSource: { kind: "gateway" } });
-  expect(retired.disabledError).toContain("who it belongs to");
+  expect(retired.disabledError).toContain("This automation has no owner");
 });
 
 it("keeps a job that records its chat sender", () => {

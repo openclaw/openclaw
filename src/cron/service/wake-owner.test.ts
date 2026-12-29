@@ -201,7 +201,7 @@ it("refuses executable script follow-ups for a job with no owner", async () => {
   delete job.scheduledToolPolicy;
   expect(await execute()).toMatchObject({
     status: "error",
-    error: expect.stringContaining("has no owner for a follow-up"),
+    error: expect.stringContaining("could not start its follow-up because it has no owner"),
   });
   expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   expect(state.deps.deferSessionEvent).not.toHaveBeenCalled();

@@ -518,7 +518,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           currentJob.schedule.kind === "on-exit")
       ) {
         throw new TypeError(
-          "This automation has a separate app or process authorization. The current owner and schedule have not changed.",
+          "This automation can't be handed over because it uses its owner's access. The new owner can choose Clone on the Automations page to make their own copy.",
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
@@ -593,7 +593,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         throw new AutomationEditError("owner");
       }
       if (takingOwnership && saver?.profileId !== transferTo) {
-        throw new TypeError("Accept the transfer from the new owner’s signed-in account.");
+        throw new TypeError("Only the new owner can accept this automation. Ask them to open it on the Automations page.");
       }
       if (
         !sharedOffer &&
