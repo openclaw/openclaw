@@ -46,10 +46,7 @@ function sourceOutsideCode(token: MarkdownToken): string {
   return raw.replace(content, () => tokens?.map(sourceOutsideCode).join("") ?? "");
 }
 
-const MAY_JOIN_NEIGHBORS_RE = /[^\p{ASCII}\p{LC}\p{P}\p{Ideographic}]/u;
-
 export class HyperlinkMarkdown extends Markdown {
-  private urls = new Set<string>();
   private readonly codeLinks: CodeLinks;
   private cachedRender?: { width: number; lines: string[] };
 
@@ -62,7 +59,11 @@ export class HyperlinkMarkdown extends Markdown {
     options?: MarkdownOptions,
   ) {
     const displayText = sanitizeMarkdownDisplayText(text);
-    const codeLinks: CodeLinks = { mark: findUnusedLinkMark(displayText), targets: [] };
+    const codeLinks: CodeLinks = {
+      mark: findUnusedLinkMark(displayText),
+      targets: [],
+      urls: new Set(),
+    };
     const markCode = (code: string) => markCodeLinks(linkCodeUrls(code), codeLinks);
     const linkedTheme: MarkdownTheme = {
       ...theme,
@@ -84,7 +85,7 @@ export class HyperlinkMarkdown extends Markdown {
     renderer.renderToken = (token, ...args) => {
       if (token.type !== "list" && token.type !== "blockquote") {
         const source = codeLinks.mark ? sourceOutsideCode(token) : token.raw;
-        extractUrls(source).forEach((url) => this.urls.add(url));
+        extractUrls(source).forEach((url) => codeLinks.urls.add(url));
       }
       if (token.type !== "table") {
         return renderToken(token, ...args);
@@ -114,31 +115,17 @@ export class HyperlinkMarkdown extends Markdown {
     if (this.cachedRender?.width === width) {
       return this.cachedRender.lines;
     }
-    let { rows, urls, ranges } = this.renderRows(width);
-    const { mark, targets } = this.codeLinks;
-    if (targets.length > 0 && rows.some((row) => MAY_JOIN_NEIGHBORS_RE.test(row))) {
-      this.codeLinks.mark = "";
-      super.invalidate();
-      const unmarked = this.renderRows(width);
-      this.codeLinks.mark = mark;
-      if (unmarked.rows.join("\n") !== rows.join("\n")) {
-        ({ rows, urls, ranges } = unmarked);
-      }
-    }
-    const lines = addOsc8Hyperlinks(rows, urls, ranges).map(isolateRtlRenderedLine);
+    const { codeLinks } = this;
+    codeLinks.urls.clear();
+    codeLinks.targets.length = 0;
+    const rows = super.render(width).map((line) => takeCodeLinks(line, codeLinks));
+    const lines = addOsc8Hyperlinks(
+      rows.map(({ line }) => line),
+      codeLinks.urls,
+      rows.map(({ ranges }) => ranges),
+    ).map(isolateRtlRenderedLine);
     this.cachedRender = { width, lines };
     return lines;
-  }
-
-  private renderRows(width: number) {
-    this.urls = new Set();
-    this.codeLinks.targets.length = 0;
-    const taken = super.render(width).map((line) => takeCodeLinks(line, this.codeLinks));
-    return {
-      rows: taken.map(({ line }) => line),
-      urls: this.urls,
-      ranges: taken.map(({ ranges }) => ranges),
-    };
   }
 
   override setText(text: string): void {

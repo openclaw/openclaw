@@ -436,14 +436,49 @@ describe("HyperlinkMarkdown", () => {
   });
 
   it.each([
-    ["two halves of a flag", `\`${list}/\u{1f1e6}\`\u{1f1f9} \`${item}\``],
-    ["a digit and its keycap", `\`${list}/1\`\ufe0f\u20e3 \`${item}\``],
-    ["a letter that joins the next space", `\`${list}\`\u0d4e \`${item}\``],
-  ])("keeps the rows when the end of the code joins the text after it: %s", (_name, text) => {
-    for (const theme of [coloredTheme, plainTheme]) {
-      for (const width of [20, 21, 22, 23, 24, 25, 120]) {
-        expect(renderLinks(text, width, true, theme)).not.toEqual([]);
+    ["a flag that ends after the code", `${list}/\u{1f1e6}`, "\u{1f1f9}", true],
+    [
+      "a second flag that ends after the code",
+      `${list}/\u{1f1e6}\u{1f1f9}\u{1f1e6}`,
+      "\u{1f1f9}",
+      true,
+    ],
+    ["a digit whose keycap is after the code", `${list}/1`, "\ufe0f\u20e3", true],
+    ["a letter that joins the next space", `${list}/\u0d4e`, "", true],
+    ["such a letter after the code", list, "\u0d4e", false],
+  ])("links every address exactly: %s", (_name, code, after, joined) => {
+    const url = joined ? code + after : code;
+    for (const [text, urls] of [
+      [`\`${code}\`${after} and \`curl "${item}"\``, [url, item]],
+      [`\`curl "${item}"\` and \`${code}\`${after}`, [item, url]],
+    ] as const) {
+      for (const theme of [coloredTheme, plainTheme]) {
+        for (const hyperlinks of [true, false]) {
+          const links = renderLinks(text, 120, hyperlinks, theme);
+          expect(links).toEqual(urls.map((target) => link(target)));
+        }
+        for (const width of [20, 21, 22, 23, 24, 25, 40]) {
+          const links = renderLinks(text, width, true, theme);
+          expect(linkedText(links)).toEqual(urls.map((target) => [target, target]));
+        }
       }
+    }
+  });
+
+  it("keeps the rows of a table when an address ends in a letter that joins the next space", () => {
+    const url = `${list}/\u0d4e`;
+    const text = `|A|B|\n|---|---|\n|\`${url}\`|x|\n|\`${item}\`|y|`;
+    for (const theme of [coloredTheme, plainTheme]) {
+      expect(renderLinks(text, 40, true, theme)).toEqual([link(url), link(item)]);
+    }
+  });
+
+  it("links every address exactly when an emoji continues after the code", () => {
+    const url = `${list}/\u{1f469}`;
+    const text = `\`${url}\`\u200d\u{1f469} and \`curl "${item}"\``;
+    for (const theme of [coloredTheme, plainTheme]) {
+      const links = renderLinks(text, 120, true, theme);
+      expect(links).toEqual([link(url, `${url}\u200d\u{1f469}`), link(item)]);
     }
   });
 

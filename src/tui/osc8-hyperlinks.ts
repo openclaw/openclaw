@@ -89,8 +89,12 @@ const INNER_CODE_LINK_END_RE = new RegExp(
   String.raw`${CODE_LINK_END}(?=[^\p{L}\p{N}]*[\p{L}\p{N}])`,
   "gu",
 );
-const CODE_LINK_RE = new RegExp(String.raw`\x1b\]8;id=code;([^\x07]*)\x07(.*?)\x1b\]8;;\x07`, "g");
 const SGR = String.raw`\x1b\[[\d;]*m`;
+const CODE_LINK_RE = new RegExp(
+  String.raw`\x1b\]8;id=code;([^\x07]*)\x07(.*?)\x1b\]8;;\x07(?=(?:${SGR}|\x1b\]8;[^\x07]*\x07|[\x01\x02])*([\s\S]?))`,
+  "gu",
+);
+const SGR_RE = new RegExp(SGR, "g");
 const SGR_OR_TEXT_RE = new RegExp(String.raw`${SGR}|[^\x1b]+`, "g");
 const CODE_SUFFIX_RE = new RegExp(
   String.raw`\x1b\]8;id=code;([^\x07]*)\x07((?:[^\x1b]|${SGR})*)\x1b\]8;;\x07([^\x00-\x1f]*)\x01((?:${SGR}|[^\s\x00-\x1f])+)(?=(\x1b\]8;|\x01)?)`,
@@ -167,13 +171,24 @@ const LINK_MARKS = Array.from({ length: 204 }, (_value, index) =>
 export interface CodeLinks {
   mark: string;
   targets: { url: string; standsFor?: string }[];
+  urls: Set<string>;
 }
 
 export function findUnusedLinkMark(text: string): string {
   return LINK_MARKS.find((mark) => !text.includes(mark)) ?? "";
 }
 
-export function markCodeLinks(styled: string, { mark, targets }: CodeLinks): string {
+const MAY_JOIN_NEIGHBORS_RE = /[^\p{ASCII}\p{LC}\p{P}\p{Ideographic}]/u;
+
+function marksWouldSplitCharacter(text: string, next: string): boolean {
+  if (!MAY_JOIN_NEIGHBORS_RE.test(text + next)) {
+    return false;
+  }
+  const parts = [...text.split(SGR_RE), next || " "];
+  return splitGraphemes(parts.join("")).length !== parts.flatMap(splitGraphemes).length;
+}
+
+export function markCodeLinks(styled: string, { mark, targets, urls }: CodeLinks): string {
   const markNumber = (index: number) =>
     mark +
     Array.from(index.toString(36), (digit) =>
@@ -181,8 +196,12 @@ export function markCodeLinks(styled: string, { mark, targets }: CodeLinks): str
     ).join("") +
     mark;
   return styled
-    .replace(CODE_LINK_RE, (_match, url: string, text: string) => {
+    .replace(CODE_LINK_RE, (_match, url: string, text: string, next: string) => {
       if (!mark) {
+        return text;
+      }
+      if (marksWouldSplitCharacter(text, next)) {
+        urls.add(url);
         return text;
       }
       const linkMark = markNumber(targets.push({ url }) - 1);
