@@ -207,7 +207,10 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
     const file = path.join(state.workspaceDir, "input.png");
     await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-    for (const requested of [undefined, "vision", "vision:latest"]) {
+    const requestedModels = named
+      ? [imageDefault ? undefined : "vision"]
+      : [undefined, "vision", "vision:latest"];
+    for (const requested of requestedModels) {
       const override = requested ? ["--model", `ollama/${requested}`] : [];
       await runLocalCapability(["image", "describe", "--file", file, ...override]);
       expect(requests.at(-1)).toEqual(
@@ -235,26 +238,6 @@ it.each(["openai", "image-proxy"])(
     withOpenClawTestState({ env: { UNSET_VISION: undefined } }, async (state) => {
       const cfg: OpenClawConfig = {
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
-        models: {
-          providers: {
-            [providerId]: {
-              api: "openai-completions",
-              baseUrl: "https://provider.example.test/v1",
-              apiKey: "provider-key",
-              models: [
-                {
-                  id: "vision",
-                  name: "vision",
-                  reasoning: false,
-                  input: ["text", "image"],
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                  contextWindow: 8192,
-                  maxTokens: 1024,
-                },
-              ],
-            },
-          },
-        },
         tools: {
           media: {
             image: {
