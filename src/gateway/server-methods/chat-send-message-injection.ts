@@ -276,6 +276,7 @@ export function createChatSendMessageInjectionStarter(params: {
         ctx,
         sessionEntry: {
           spawnedBy: entry?.spawnedBy,
+          $creatorSession: entry?.$creatorSession,
           permissionMode: params.admittedSessionSettings?.permissionMode,
           toolOverrides: params.admittedSessionSettings?.toolOverrides,
         },

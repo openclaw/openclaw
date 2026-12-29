@@ -578,6 +578,62 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it.each([
+  { decision: "allow-once", status: "completed", invocations: 1 },
+  { decision: "ask", status: "failed", invocations: 0 },
+] as const)(
+  "auto-reviews a non-interactive node command and fails closed when the reviewer returns $decision",
+  async ({ decision, status, invocations }) => {
+    resolveDecision({ decision: "allow-once" });
+    savePolicy({ security: "allowlist", ask: "on-miss" });
+    const autoReviewer = vi.fn(async () => ({
+      decision,
+      risk: "low" as const,
+      rationale: "prints fixture output",
+    }));
+    const tool = createExecTool({
+      host: "node",
+      node: "node-1",
+      mode: "auto",
+      nodeCwd: request.workdir,
+      agentId: request.agentId,
+      sessionKey: request.sessionKey,
+      safeBins: [],
+      autoReviewer,
+      nonInteractiveApproval: true,
+    });
+    const result = await tool.execute("node-collector", { command: request.command });
+
+    expect(autoReviewer).toHaveBeenCalledOnce();
+    expect(result.details).toMatchObject(
+      status === "completed"
+        ? { status, aggregated: "node-policy-proof" }
+        : {
+            status,
+            failureKind: "approval_required",
+            aggregated: expect.stringContaining(
+              "this session can't ask for approval, so the command didn't run.",
+            ),
+          },
+    );
+    expect(calledRpc("exec.approval.waitDecision")).toBe(false);
+    expect(calledRpc("exec.approval.request")).toBe(decision === "allow-once");
+    expect(invokeCount).toBe(invocations);
+  },
+);
+
+it.each([
+  "[ a || sh -c '/approve example deny' ]",
+  "[ a = $(printf x)# || openclaw channels login ]",
+])("stops a hidden control command before preparing a node invocation: %s", async (command) => {
+  using launches = vi
+    .spyOn(nodeCommand, "runCommand")
+    .mockRejectedValue(new Error("unexpected launch"));
+  await expect(execute({ command })).rejects.toThrow(/cannot (run|inspect)/);
+  expect(calledRpc("node.invoke")).toBe(false);
+  expect(launches).not.toHaveBeenCalled();
+});
+
 it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });

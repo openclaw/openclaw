@@ -75,12 +75,22 @@ it.each(["sync", "async"] as const)(
     const source = createPluginMetadataSnapshotFixture({
       plugins: [{ id: "shared", providers: ["shared"], configSchema }],
     });
-    loadRegistry.mockImplementation(({ workspaceDir }: { workspaceDir: string }) => ({
-      snapshot: { ...source.index, workspaceDir },
-      source: "derived",
-      diagnostics: [],
-      manifestRegistry: source.manifestRegistry,
-    }));
+    const sharedWarning = {
+      level: "warn" as const,
+      code: "configured-plugin-path-unavailable" as const,
+      message: "Configured plugin load path is unavailable: /missing",
+      source: "/missing",
+    };
+    loadRegistry.mockImplementation(({ workspaceDir }: { workspaceDir: string }) => {
+      const diagnostics = [{ ...sharedWarning }, { ...sharedWarning, source: workspaceDir }];
+      return {
+        snapshot: { ...source.index, workspaceDir, diagnostics },
+        source: "derived",
+        diagnostics: [],
+        discovery: { candidates: [], diagnostics },
+        manifestRegistry: source.manifestRegistry,
+      };
+    });
     const config = {
       agents: {
         ownership: "explicit" as const,
@@ -106,6 +116,13 @@ it.each(["sync", "async"] as const)(
         expect(snapshot.plugins.map((plugin) => plugin.id)).toEqual(["shared"]);
         expect(snapshot.owners.providers.get("shared")).toEqual(["shared"]);
         expect(snapshot.registryIndex.workspaceDir).toBe("/fleet/first");
+        expect(snapshot.manifestRegistry.diagnostics).toEqual([
+          sharedWarning,
+          { ...sharedWarning, source: "/fleet/first" },
+          { ...sharedWarning, source: "/fleet/second" },
+          { ...sharedWarning, source: "/fleet/third" },
+        ]);
+        expect(snapshot.discovery?.diagnostics).toEqual(snapshot.manifestRegistry.diagnostics);
         expect(snapshot.manifestRegistry.plugins[0]?.configSchema).toBe(configSchema);
         expect(Object.isFrozen(source.index)).toBe(false);
         expect(selectWorkspaces).toHaveBeenCalledTimes(1);

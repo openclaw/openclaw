@@ -57,10 +57,15 @@ async function renderResult(
   result: McpTaskResult,
   session: ProcessSession,
   call: { serverName: string; toolName: string },
+  finalStatus?: string,
 ): Promise<string> {
+  const status = result.isError && finalStatus ? `${shortenToolStatus(finalStatus)}\n` : "";
   const { content } = presentToolErrorResult(
     projectMcpCallToolResult(result, { mcpServer: call.serverName }),
-    { toolName: `${call.serverName}/${call.toolName}` },
+    {
+      toolName: `${call.serverName}/${call.toolName}`,
+      reservedChars: JSON.stringify(status).length - 2,
+    },
   );
   const rendered = await Promise.all(
     content.map(async (block) => {
@@ -77,7 +82,7 @@ async function renderResult(
   session.mcpTaskImages = rendered
     .filter((_, index) => content[index]?.type === "image")
     .join("\n");
-  return rendered.join("\n");
+  return `${status}${rendered.join("\n")}`;
 }
 
 export async function followMcpTask(
@@ -212,17 +217,7 @@ export async function followMcpTask(
     defaults.sessionKey,
   );
   const complete = async (result: McpTaskResult) => {
-    const reported =
-      result.isError && finalStatus
-        ? {
-            ...result,
-            content: [
-              { type: "text" as const, text: shortenToolStatus(finalStatus) },
-              ...result.content,
-            ],
-          }
-        : result;
-    const text = session.backgrounded ? await renderResult(reported, session, call) : "";
+    const text = session.backgrounded ? await renderResult(result, session, call, finalStatus) : "";
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
     if (result.isError) {
       await finish(failure(text));

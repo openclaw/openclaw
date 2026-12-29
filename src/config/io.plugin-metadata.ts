@@ -1,7 +1,9 @@
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { getCompatibleProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
 import { adoptSharedPluginDiscovery } from "../plugins/discovery.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-record-reader.js";
@@ -37,12 +39,29 @@ import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import type { PluginInstallRecord } from "./types.plugins.js";
 
+function dedupeConfiguredPathDiagnostics(diagnostics: PluginManifestRegistry["diagnostics"]) {
+  const seen = new Set<string>();
+  return diagnostics.filter((diagnostic) => {
+    if (!isConfiguredPluginPathDiagnosticCode(diagnostic.code)) {
+      return true;
+    }
+    const key = stableStringify(diagnostic);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
+
 function mergeRegistries(registries: readonly PluginManifestRegistry[]): PluginManifestRegistry {
   const grouped = new Map<
     string,
     { plugin: PluginManifestRegistry["plugins"][number]; sources: Set<string> }
   >();
-  const diagnostics = registries.flatMap((registry) => registry.diagnostics);
+  const diagnostics = dedupeConfiguredPathDiagnostics(
+    registries.flatMap((registry) => registry.diagnostics),
+  );
   for (const registry of registries) {
     for (const plugin of registry.plugins) {
       const id = normalizePluginPolicyId(plugin.id);
@@ -295,7 +314,9 @@ function resolveConfigWidePluginMetadataSnapshotImpl(
             ),
           ).values(),
         ],
-        diagnostics: snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
+        diagnostics: dedupeConfiguredPathDiagnostics(
+          snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
+        ),
       }
     : undefined;
   const sumMetric = (key: keyof PluginMetadataSnapshot["metrics"]) =>

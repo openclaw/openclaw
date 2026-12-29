@@ -1,4 +1,4 @@
-import type { TUI } from "@earendil-works/pi-tui";
+import { getCapabilities, type TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
@@ -13,8 +13,10 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
+import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
+import { MAX_MESSAGE_IMAGE_PREVIEWS } from "./components/message-images.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
 import {
   formatPrimitiveString,
@@ -533,6 +535,22 @@ export function createSessionActions(context: SessionActionContext) {
       );
       for (const entry of projection.entries) {
         const message = entry.message as Record<string, unknown>;
+        if (
+          message.role === "custom" &&
+          message.customType === "run-failed-before-reply" &&
+          message.display === true
+        ) {
+          const notice = readRunFailureNotice(message);
+          const text = notice?.summary ?? extractTextFromMessage(message);
+          if (text) {
+            const runId = notice?.runId ?? entry.identity?.runId ?? undefined;
+            chatLog.addFailure(`run error: ${text}`, runId);
+            if (runId) {
+              chatLog.showFailureHint(runId, state.liveTerminalErrors?.get(runId));
+            }
+          }
+          continue;
+        }
         if (isCommandMarkedMessage(message)) {
           const text = extractTextFromMessage(message);
           if (text) {
@@ -541,7 +559,11 @@ export function createSessionActions(context: SessionActionContext) {
           continue;
         }
         if (message.role === "user") {
-          const text = extractTextFromMessage(message);
+          const limit =
+            getCapabilities().images && client.loadImage ? MAX_MESSAGE_IMAGE_PREVIEWS : 0;
+          const text = extractTextFromMessage(message, {
+            imagePreviewLimit: entry.pending || entry.live ? undefined : limit,
+          });
           if (text) {
             const liveUserMessage = readTuiSessionUserMessage({ message });
             if (entry.pending && entry.pendingRunId) {

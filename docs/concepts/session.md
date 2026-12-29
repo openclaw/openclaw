@@ -140,7 +140,7 @@ On the Codex runtime, the Codex app-server still writes each message you submit 
 Incognito does not make everything private:
 
 - The agent's tools work as usual. A tool that writes a file, or a request to save something, still leaves data behind.
-- Long tool results are shortened without saving the full text, so the agent cannot open the rest later. A turn hosted by a remote worker can still save the full text on that worker.
+- Long tool results are shortened without saving the full text, so the agent cannot open the rest later.
 - Your model provider still processes your messages.
 - The person who runs the Gateway can still see live sessions. Other users cannot, unless they have admin scope.
 - Message content stays out of ordinary logs. OpenClaw still records audit metadata without content.

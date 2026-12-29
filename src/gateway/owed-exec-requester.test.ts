@@ -1294,12 +1294,18 @@ describe("a running command's result", () => {
         authorities.set(undefined, authority);
         processes.push(await start());
       },
-      finish: async (duringTurn?: Parameters<typeof wakesDuring>[1], afterNotify?: () => void) => {
+      finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
         try {
-          return await wakesDuring(
-            afterNotify ? () => notify().finally(afterNotify) : notify,
-            duringTurn,
-          );
+          return await wakesDuring(() => {
+            if (processes.length < 2) {
+              return notify();
+            }
+            // The first scaled sleep can end before the second exit saves its result.
+            // Wait for the batch to register its wakes before either turn can start.
+            const notified = createDeferred();
+            backoffSleep?.waitBeforeNextSleep([notified.promise]);
+            return notify().finally(() => notified.resolve());
+          }, duringTurn);
         } finally {
           endTurn();
         }
@@ -1932,8 +1938,6 @@ describe("a running command's result", () => {
             held: { commands: 2, source: "saved" },
             role: accessRole,
           });
-          const notified = createDeferred();
-          backoffSleep?.waitBeforeNextSleep([notified.promise]);
           const saved: Promise<unknown>[] = [];
           authorize.mockClear();
           authorize.mockImplementationOnce(() => {
@@ -1945,7 +1949,7 @@ describe("a running command's result", () => {
             backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
-          const [wake, ...others] = await exec.finish(undefined, () => notified.resolve());
+          const [wake, ...others] = await exec.finish();
           expect(await Promise.all(saved)).toEqual([["queued", "queued"]]);
           expect(others).toEqual([]);
           expect(wake?.text.split("\n")).toHaveLength(2);

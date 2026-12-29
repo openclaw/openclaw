@@ -4,15 +4,20 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { BROWSER_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mockDocumentVisibility } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
+import { expectRequestCounts } from "./chat-host.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneView } from "./chat-pane.tsx";
+import { openAIMessage, toolResult } from "./chat-thread-fixtures.test-support.ts";
+import { createAssistantMessage, createToolCall } from "./components/chat-message.test-support.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -20,9 +25,11 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
-const sessionKey = "agent:main:older-chat";
+const sessionKey = scopedSessionArtifactKey("dashboard:rainfall-example", "main");
 
 function mountHistory(messages: unknown[]) {
+  const gate = Promise.withResolvers<void>();
+  const misses: string[] = [];
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionInfo: GatewaySessionRow = {
@@ -53,6 +60,9 @@ function mountHistory(messages: unknown[]) {
   const client = expectDefined(fixture.context.gateway.snapshot.client, "pane Gateway client");
   const originalRequest = client.request.bind(client);
   const request = vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
+    if (method === "tools.effective" && misses.length) {
+      return misses.shift() === "empty" ? { groups: [] } : Promise.reject(new Error("Unavailable"));
+    }
     if (method === "tools.effective") {
       return {
         agentId: "main",
@@ -77,6 +87,7 @@ function mountHistory(messages: unknown[]) {
       };
     }
     if (method === "plugins.list") {
+      await gate.promise;
       return {
         plugins: [
           {
@@ -112,7 +123,20 @@ function mountHistory(messages: unknown[]) {
     { container },
   );
   onTestFinished(view.unmount);
-  return { view, request, artworkRequested, fixture };
+  const icon = () => view.container.querySelector('img[src="blob:tool-icon"]');
+  const counts = (count: number, images = count, plugins = count) => {
+    expectRequestCounts(request, { "tools.effective": count, "plugins.list": plugins });
+    expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(images);
+  };
+  const openRow = async (count = 0, images = count, plugins = count) => {
+    const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
+    const button = () => view.container.querySelector<HTMLButtonElement>(selector);
+    await waitForSolid(() => expect(button()?.disabled).toBe(false));
+    button()?.closest<HTMLButtonElement>("button[aria-expanded=true]")?.click();
+    await vi.dynamicImportSettled().then(() => waitForSolid(() => counts(count, images, plugins)));
+    button()!.click();
+  };
+  return { view, request, artworkRequested, fixture, gate, misses, counts, icon, openRow };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -123,15 +147,23 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
   flush();
 }
 
-it("renders plugin artwork for accepted history absent from the capped session list", async () => {
-  const { view, request, artworkRequested, fixture } = mountHistory([
+const mountTool = () =>
+  mountHistory([
     {
       role: "assistant",
       timestamp: 1,
       content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
     },
   ]);
+
+it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (result) => {
+  const { view, request, artworkRequested, fixture, openRow, gate, counts, misses } = mountTool();
+  gate.resolve();
+  misses.push(result);
+  await openRow();
+  await openRow(1, 0);
   await artworkRequested.promise;
+  const plugins = result === "empty" ? 2 : 1;
   expect(request).toHaveBeenCalledWith(
     "tools.effective",
     { sessionKey, agentId: "main" },
@@ -141,13 +173,121 @@ it("renders plugin artwork for accepted history absent from the capped session l
     expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull(),
   );
   reconnect(fixture);
+  expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
+  await openRow(2, 1, plugins);
   await waitForSolid(() =>
     expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(2),
   );
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
+  misses.push(result);
+  await openRow(3, 2, plugins + 1);
+  await waitForSolid(() => counts(4, 2, plugins + 2));
+  expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
 });
 
+it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async (scenario) => {
+  const setVisibility = mockDocumentVisibility();
+  const { view, fixture, openRow, counts, gate, icon } = mountTool();
+  await openRow();
+  const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
+  const present = async (visible: boolean) => {
+    if (scenario === "pane") {
+      Object.assign(pane, { active: visible, presented: visible });
+    } else if (scenario === "panel") {
+      const detail = { sessionKey, open: !visible, expanded: !visible };
+      window.dispatchEvent(new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail }));
+      await waitForSolid(() => expect(pane.conversationHidden).toBe(!visible));
+    } else {
+      setVisibility(visible ? "visible" : "hidden");
+    }
+    flush();
+    await vi.dynamicImportSettled();
+  };
+  await waitForSolid(() => counts(1, 0));
+  await present(false);
+  gate.resolve();
+  await vi.dynamicImportSettled();
+  expect(iconLoader.fetchPluginActivityIconBlobUrl).not.toHaveBeenCalled();
+  await present(true);
+  await waitForSolid(() => expect(icon()).not.toBeNull());
+  await present(false);
+  await present(true);
+  expect(icon()).not.toBeNull();
+  const snapshot = fixture.context.gateway.snapshot;
+  for (const visible of [true, false]) {
+    await present(visible);
+    fixture.pane.applyGatewaySnapshot({ ...snapshot, phase: "reconnecting", accessLost: false });
+    flush();
+    fixture.pane.applyGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello! } });
+    flush();
+    await vi.dynamicImportSettled();
+    await present(true);
+    expect(icon()).toBeNull();
+  }
+  await present(false);
+  for (const visibility of ["hidden", "visible"] as const) {
+    setVisibility(scenario === "document" ? "hidden" : visibility);
+    reconnect(fixture);
+    await vi.dynamicImportSettled();
+  }
+  await present(true);
+  const download = vi.mocked(iconLoader.fetchPluginActivityIconBlobUrl).mockResolvedValueOnce(null);
+  await openRow(1);
+  await waitForSolid(() => counts(2));
+  await present(false);
+  await present(true);
+  const image = Promise.withResolvers<string | null>();
+  download.mockReturnValueOnce(image.promise);
+  await openRow(2);
+  await waitForSolid(() => counts(3));
+  await present(false);
+  expect(download.mock.calls[2]?.[0].signal?.aborted).toBe(true);
+  if (scenario === "pane") {
+    reconnect(fixture);
+    image.reject(new Error("offline"));
+    await present(true);
+    await openRow(3);
+  } else {
+    image.resolve("blob:retired");
+    const calls = () => vi.mocked(URL).revokeObjectURL.mock.calls;
+    await waitForSolid(() => expect(calls()).toContainEqual(["blob:retired"]));
+    await present(true);
+  }
+  await waitForSolid(() => expect(icon()).not.toBeNull());
+  counts(scenario === "pane" ? 4 : 3, 4);
+});
+
+it("refreshes retained tool artwork when Worked reopens after reconnect", async () => {
+  const { view, gate, fixture, counts, icon } = mountHistory([
+    { role: "user", content: "Check the report", timestamp: 1_000 },
+    toolResult("report", "example_tool", "Report ready", 2_000),
+    openAIMessage("Done", 3_000),
+  ]);
+  gate.resolve();
+  const work = () => view.container.querySelector<HTMLButtonElement>(".chat-work-group > button");
+  const row = () => view.container.querySelector<HTMLButtonElement>("button.chat-tool-msg-summary");
+  await waitForSolid(() => expect(work()?.getAttribute("aria-expanded")).toBe("false"));
+  counts(0);
+  work()!.click();
+  await waitForSolid(() => expect(row()?.getAttribute("aria-expanded")).toBe("false"));
+  await waitForSolid(() => counts(1));
+  row()!.click();
+  await waitForSolid(() => counts(2, 1));
+  expect(row()?.contains(icon()) && row()?.ariaExpanded).toBe("true");
+  work()!.click();
+  await waitForSolid(() => expect(row()).toBeNull());
+  reconnect(fixture);
+  await vi.dynamicImportSettled();
+  counts(2, 1);
+  work()!.click();
+  await waitForSolid(() => expect(row()?.contains(icon()) && row()?.ariaExpanded).toBe("true"));
+  counts(3, 2);
+});
+
+const note = (name: string) => createToolCall(name, name, { markdown: name });
+const notes = createAssistantMessage(["progress_card", "mcp__openclaw__progress_card"].map(note));
 it.each([
+  { label: "fixed progress receipts", message: notes, detail: "Progress note updated" },
   {
     label: "helper progress",
     message: {
