@@ -313,7 +313,7 @@ To support compaction in your own backend, see [CLI backend plugins](/plugins/cl
 
 With `bundleMcp: true`, OpenClaw starts a loopback HTTP MCP server for the CLI process and merges enabled bundle-MCP servers into the backend's MCP config. Its token (`OPENCLAW_MCP_TOKEN`) is valid only for the current run, session, account, and channel.
 
-- `claude-cli` checks the `openclaw` connection before sending your message. If the connection fails or stays pending, OpenClaw tries one fresh process. If both attempts fail, you see an error and the message stays unsent. Optional servers can fail without stopping the turn.
+- On startup, `claude-cli` retries a failed or persistently pending `openclaw` connection once in a fresh process before sending your message. Optional server failures don't stop the turn.
 - `google-gemini-cli` uses a generated system settings file. Gemini CLI 0.60.0 and later ignore it for non-root runs on macOS or Linux, so OpenClaw puts the servers in user settings there. A run with an exact tool list denies every other tool and does not run hooks from the workspace `.gemini/settings.json`.
 
 **Automations** created through the bridge without a finite `toolsAllow` follow the owner session's tool policy. A finite list is capped to the bridge's tools. To change a saved automation's tools, run `openclaw cron edit <id> --tools <list>`; this replaces the whole list.

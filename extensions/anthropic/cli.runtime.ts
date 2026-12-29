@@ -27,6 +27,7 @@ import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transpo
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
+const MCP_STATUS_TIMEOUT_MS = 5_000;
 const MCP_STARTUP_TIMEOUT_MS = 30_000;
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
@@ -407,25 +408,26 @@ function openClawMcpStatus(servers: unknown) {
 
 async function waitForOpenClawMcp(transport: ClaudeCliTransport, signal: AbortSignal) {
   const deadline = Date.now() + MCP_STARTUP_TIMEOUT_MS;
+  let status: string | undefined;
   let interval = 25;
   do {
     const reply = await raceWithTimeout(
       transport.mcpStatus(),
-      deadline - Date.now(),
+      status === "pending" ? deadline - Date.now() : MCP_STATUS_TIMEOUT_MS,
       () => undefined,
       { signal },
     );
     if (!reply) {
-      break;
+      return status;
     }
-    const status = openClawMcpStatus(reply.mcpServers);
+    status = openClawMcpStatus(reply.mcpServers);
     if (status !== "pending") {
       return status;
     }
     await delay(Math.min(interval, deadline - Date.now()), undefined, { signal });
     interval = Math.min(interval * 2, 500);
   } while (Date.now() < deadline);
-  return "pending";
+  return status;
 }
 
 async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
@@ -800,7 +802,7 @@ async function openSessionTransport(
     if (attempt === 2 || (status !== "failed" && status !== "pending")) {
       const attempts = attempt === 2 ? " after two attempts" : "";
       throw new Error(
-        `Claude Code could not connect to the OpenClaw MCP server${attempts} (status ${status}). Your message was not sent.`,
+        `Claude Code could not connect to the OpenClaw MCP server${attempts} (status ${status}). Your message was not sent. Resend it when the connection is available.`,
       );
     }
     transport.close();
