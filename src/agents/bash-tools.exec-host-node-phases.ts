@@ -432,12 +432,14 @@ export async function prepareNodeSystemRun(params: {
           ),
         )
       : params.target.env;
+  const prepareTimeoutMs = 15_000;
   const prepareRaw = await callGatewayTool(
     "node.invoke",
-    { timeoutMs: 15_000 },
+    { timeoutMs: prepareTimeoutMs },
     {
       nodeId: params.target.nodeId,
       command: "system.run.prepare",
+      timeoutMs: prepareTimeoutMs,
       params: {
         command: params.target.argv,
         security: params.request.security,

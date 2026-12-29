@@ -288,16 +288,15 @@ Allowlist patterns:
 
 For `host=node`, the Gateway cannot see the node's `PATH`. Use a full path or **Always allow here**.
 
-Use the agent id `main`; writes with `agents.default` are rejected. `openclaw doctor --fix` migrates older policies. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+Use agent ID `main`. Writes to `agents.default` fail. `openclaw doctor --fix`
+[migrates older policies](/gateway/doctor/config-migrations#exec-approval-policy).
 
 Commands that OpenClaw cannot analyze never match automatically. Some are rejected in every mode; see
 [Commands exec rejects](/tools/exec#commands-exec-rejects).
 
 ### Restricting arguments with argPattern
 
-`argPattern` tests a JavaScript regular expression against arguments joined with single spaces.
-Use `^` and `$` for an exact match.
+`argPattern` tests arguments joined with single spaces. Anchor exact JavaScript regex matches with `^` and `$`.
 
 ```json
 {
@@ -312,11 +311,15 @@ Use `^` and `$` for an exact match.
 
 Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
 
-**Always allow here** binds arguments and working directory. Update Gateway, nodes and macOS
-companion together. On macOS/Linux, `openclaw approvals get` marks retained generated `cwd-argv:v1`
-entries `renew` (`renew on POSIX` for unknown targets). Pause jobs relying solely on these entries.
-Review a planned run interactively with the same host, agent and directory
-(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs the command. Verify before resuming.
+Update Gateway, nodes and macOS companion together. On macOS/Linux, `openclaw approvals get`
+marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets). Pause jobs
+relying solely on them. Review interactively on the same host, agent and directory
+(`ask: "on-miss"`, `allowAlways: true`). **Always allow here** runs the command and binds
+arguments and directory. Verify before resuming.
+
+Before downgrading, [back up each host](/install/backups) with `openclaw backup create --verify`.
+Older versions cannot use renewed rules, and `openclaw doctor --fix` can delete them.
+After recovery, verify affected jobs before resuming.
 
 `openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 entries.
 

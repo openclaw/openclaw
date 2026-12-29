@@ -8,6 +8,7 @@ import { EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
 
 const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
+const EXEC_HOST_APPROVAL_PROBE_TIMEOUT_MS = 1_000;
 
 export type ExecHostRequest = {
   command: string[];
@@ -60,15 +61,20 @@ function signedExecHostMessage(
 export async function supportsExecHostApprovalFormat(
   { socketPath, token }: { socketPath: string; token: string },
   signal?: AbortSignal,
+  deadline = Infinity,
 ): Promise<boolean> {
-  if (!socketPath || !token) {
+  const timeoutMs = Math.min(
+    EXEC_HOST_APPROVAL_PROBE_TIMEOUT_MS,
+    Math.floor((deadline - performance.now()) / 2),
+  );
+  if (!socketPath || !token || timeoutMs <= 0) {
     return false;
   }
   const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(CWD_ARG_V2));
   const supported = await requestJsonlSocket({
     socketPath,
     requestLine: JSON.stringify(query),
-    timeoutMs: EXEC_HOST_RESPONSE_GRACE_MS,
+    timeoutMs,
     signal,
     accept: (value) =>
       isRecord(value) &&

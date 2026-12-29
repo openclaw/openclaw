@@ -27,6 +27,7 @@ import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
+import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
@@ -163,6 +164,7 @@ beforeEach(async ({ onTestFinished }) => {
         nodeId: "node-1",
         command: params.command,
         paramsJSON: JSON.stringify(params.params),
+        timeoutMs: params.timeoutMs,
       },
       {
         async request<T>(name: string, value?: unknown): Promise<T> {
@@ -1010,8 +1012,8 @@ it.each(["older app", "older node", "updated", "changed after prepare"])(
     });
     saveRules([]);
     using capability = vi
-      .spyOn(execHost, "supportsExecHostApprovalFormat")
-      .mockResolvedValue(version === "updated");
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(version === "updated" ? true : null);
     if (version === "changed after prepare") {
       capability.mockResolvedValueOnce(true);
     }
@@ -1028,6 +1030,11 @@ it.each(["older app", "older node", "updated", "changed after prepare"])(
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
     const result = await executeWithApproval();
+    const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
+    const probeTimeout = capability.mock.calls[0]?.[0].timeoutMs;
+    expect(probeTimeout).toBeGreaterThan(0);
+    expect(probeTimeout).toBeLessThan(prepare?.[1].timeoutMs);
+    expect(prepare?.[2].timeoutMs).toBe(prepare?.[1].timeoutMs);
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
     if (once) {
       expect(approval).toMatchObject({
