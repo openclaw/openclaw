@@ -1,15 +1,5 @@
 import { Portal } from "@solidjs/web";
-import {
-  Errored,
-  For,
-  Loading,
-  Show,
-  createEffect,
-  createMemo,
-  lazy,
-  onSettled,
-  type Element,
-} from "solid-js";
+import { Errored, For, Loading, Show, createMemo, lazy, onSettled, type Element } from "solid-js";
 import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import {
   isStaleChunkImportError,
@@ -24,8 +14,6 @@ import "../../styles/chat/mobile-host.css";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { observeResize } from "../../lib/reactive/observers.ts";
-import { reserveChatPanel } from "../../lib/right-dock-width.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type {
   RegionProps,
@@ -88,33 +76,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   let region!: HTMLDivElement;
   let header!: HTMLDivElement;
   let primary!: HTMLDivElement;
-  const measurePanel = () => {
-    if (!region || !primary) {
-      return;
-    }
-    const sideBySide =
-      props.presentation !== "mobile" &&
-      props.layout.open === true &&
-      props.layout.expanded !== true &&
-      sidebarDock(props.layout) !== "bottom";
-    const width = primary.offsetWidth;
-    reserveChatPanel(
-      primary,
-      sideBySide && width > 0 ? Math.max(0, region.clientWidth - width) : 0,
-    );
-  };
-  createEffect(
-    () =>
-      [props.presentation, props.layout.open, props.layout.expanded, props.layout.dock] as const,
-    measurePanel,
-  );
-  onSettled(() => {
-    const stop = observeResize([region, primary], measurePanel);
-    return () => {
-      stop();
-      reserveChatPanel(primary, 0);
-    };
-  });
   let outlet!: HTMLDivElement;
   const elements: NonNullable<RegionProps["elements"]> = {
     get shell() {

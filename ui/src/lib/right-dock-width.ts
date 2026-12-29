@@ -112,7 +112,12 @@ export function hasSessionRightDock() {
   );
 }
 
-type ChatPanelFootprint = { width: number; fraction: number };
+type ChatPanelFootprint = {
+  width: number;
+  fraction: number;
+  project: (paneWidth: number) => number;
+  key: unknown;
+};
 
 const chatPanels = new Map<Element, ChatPanelFootprint>();
 const chatPanelListeners = new Set<() => void>();
@@ -123,13 +128,18 @@ export function chatPanelWidth() {
 
 export function chatPanelAvailableWidth(centerWidth: number) {
   let available = centerWidth;
-  for (const { width, fraction } of chatPanels.values()) {
-    available = Math.min(available, centerWidth * fraction - width);
+  for (const { fraction, project } of chatPanels.values()) {
+    available = Math.min(available, centerWidth * fraction - project(centerWidth * fraction));
   }
   return available;
 }
 
-export function reserveChatPanel(chat: Element, width: number) {
+export function reserveChatPanel(
+  chat: Element,
+  width: number,
+  project?: (paneWidth: number) => number,
+  key: unknown = project,
+) {
   const previous = chatPanels.get(chat);
   if (width <= 0) {
     if (!previous) {
@@ -143,10 +153,10 @@ export function reserveChatPanel(chat: Element, width: number) {
       region && split && split.clientWidth > 0
         ? Math.min(1, region.clientWidth / split.clientWidth)
         : 1;
-    if (previous?.width === width && previous.fraction === fraction) {
+    if (previous?.width === width && previous.fraction === fraction && previous.key === key) {
       return;
     }
-    chatPanels.set(chat, { width, fraction });
+    chatPanels.set(chat, { width, fraction, project: project ?? (() => width), key });
   }
   chatPanelListeners.forEach((listener) => listener());
 }

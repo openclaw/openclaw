@@ -74,7 +74,14 @@ function Region(props: RegionProps, host: RegionElement) {
       if (key === "elements") {
         bindHostedTabsRoot();
       }
-      if (key === "elements" || key === "layout" || key === "panelDefinitions") {
+      if (
+        key === "elements" ||
+        key === "layout" ||
+        key === "panelDefinitions" ||
+        key === "availableWidth" ||
+        key === "narrow" ||
+        key === "presentation"
+      ) {
         geometry.schedule();
       }
       if (key === "elements" || key === "sideFocusLocked") {

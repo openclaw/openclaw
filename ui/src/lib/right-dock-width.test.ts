@@ -2,6 +2,11 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  fitSidebarLayout,
+  SIDEBAR_DIVIDER_WIDTH_PX,
+} from "../pages/chat/sidebar-layout-geometry.ts";
+import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
+import {
   chatPanelAvailableWidth,
   chatPanelWidth,
   hasSessionRightDock,
@@ -31,6 +36,28 @@ describe("chat panel navigation fit", () => {
       reserveChatPanel(chat, 0);
     }
     expect(chatPanelAvailableWidth(1520)).toBe(1520);
+  });
+
+  it("recalculates a saved wide dock at the width Sessions would leave", () => {
+    const chat = document.createElement("div");
+    const layout = {
+      dock: "right",
+      columns: [{ id: "column", width: 900, panels: [], activePanelId: "panel" }],
+    } as unknown as SidebarLayout;
+    const project = (paneWidth: number) => {
+      const column = fitSidebarLayout(layout, paneWidth)?.columns[0];
+      return column ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX) : paneWidth;
+    };
+
+    try {
+      reserveChatPanel(chat, 839);
+      expect(chatPanelAvailableWidth(1120)).toBeLessThan(400);
+
+      reserveChatPanel(chat, 839, project, layout);
+      expect(chatPanelAvailableWidth(1120)).toBe(436);
+    } finally {
+      reserveChatPanel(chat, 0);
+    }
   });
 
   it("notifies fit listeners when any affected pane changes", () => {
