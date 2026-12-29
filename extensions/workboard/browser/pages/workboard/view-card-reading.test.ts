@@ -123,6 +123,33 @@ it("keeps the saved tab when a card opened offline is only painted, then saves a
   expect(storage.tab()).toBe("details");
 });
 
+it("ignores layout shifts of the board while a card opened offline is untouched", () => {
+  const storage = recoveryStorage();
+  const workboard = {};
+  storage.open(workboard).update(storage.body, undefined, "activity", "todo");
+  const board = document.body.appendChild(document.createElement("div"));
+  board.className = "workboard-board";
+  const column = board.appendChild(document.createElement("div"));
+  column.className = "workboard-column__cards";
+  const row = column.appendChild(document.createElement("div"));
+  onTestFinished(() => board.remove());
+
+  storage.disconnect();
+  const offline = storage.open(workboard);
+  offline.update(storage.body, row, "overview", "todo");
+  board.scrollLeft = 40;
+  offline.update(storage.body, row, "overview", "todo");
+  storage.connect();
+  settleWorkboardBookmark(workboard, storage.getStorage());
+  column.scrollTop = 25;
+  offline.update(storage.body, row, "overview", "todo");
+  expect(storage.tab()).toBe("activity");
+
+  storage.body.scrollTop = 120;
+  offline.update(storage.body, row, "overview", "todo");
+  expect(storage.tab()).toBe("overview");
+});
+
 it("clears a reading position dismissed while offline before the next card opens", () => {
   const storage = recoveryStorage();
   const workboard = {};

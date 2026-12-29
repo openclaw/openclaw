@@ -113,8 +113,9 @@ export function cardReadingPosition(
         left: board?.scrollLeft,
       });
       if (openedOffline) {
-        offlineDefault ??= next;
-        if (next === offlineDefault) {
+        const chosen = `${tab}:${body.scrollTop}`;
+        offlineDefault ??= chosen;
+        if (chosen === offlineDefault) {
           return;
         }
         openedOffline = false;
