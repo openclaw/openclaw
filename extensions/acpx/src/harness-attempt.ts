@@ -664,6 +664,8 @@ export async function runAcpHarnessAttempt(params: {
     } else if (segmentText.trim()) {
       text = joinedText();
       lastVisibleAt = segmentLastAt;
+    } else if (preserveSegmentSpacing) {
+      text += segmentText;
     }
     segmentFirstAt = -1;
     segmentText = "";
