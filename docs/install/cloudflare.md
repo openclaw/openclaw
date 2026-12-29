@@ -229,9 +229,7 @@ openclaw backup create --to offsite --namespace cloudflare-complete
 
 A restart restores only the Litestream replicas, not this archive. To recover it, follow
 [Restore a full archive](/install/backups#restore-a-full-archive), and do not overwrite its
-databases with newer replicas, which lack trajectories and cold transcripts. The steps for a
-newer database in [Restore a database](/install/backups#restore-a-database) are for Git
-backups and SQLite snapshots.
+databases with newer replicas, which lack trajectories and cold transcripts.
 
 ## Update
 
