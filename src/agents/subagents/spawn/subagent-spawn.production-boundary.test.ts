@@ -173,7 +173,10 @@ describe("recursive spawn production boundary", () => {
 
   async function childLauncher(
     bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
-    params: Parameters<typeof runEmbeddedAgent>[0],
+    params: Pick<
+      Parameters<typeof runEmbeddedAgent>[0],
+      "runId" | "sessionKey" | "sessionId" | "admittedRunContext" | "preparedRunAdmission"
+    >,
   ) {
     const admitted = await resolvePreparedRunAdmission({
       runId: params.runId,
@@ -194,7 +197,7 @@ describe("recursive spawn production boundary", () => {
       requesterTurnRunId: params.runId,
       requesterRunId: params.runId,
     });
-    return (id: string) =>
+    return (id: string, visible = false) =>
       withPluginRuntimeGatewayRequestScope(
         {
           context: bound.resolveGatewayContext(),
@@ -205,6 +208,7 @@ describe("recursive spawn production boundary", () => {
           withGatewayToolCallerIdentity(caller, () =>
             tool.execute(id, {
               task: "inspect",
+              ...(visible ? { visible } : {}),
               context: "isolated",
               expectsCompletionMessage: false,
             }),
@@ -1226,7 +1230,13 @@ describe("recursive spawn production boundary", () => {
   it("keeps a full pinned worker child on its task across an exec wake and replay", () =>
     pinnedFollowup(true));
 
-  async function pinnedFollowup(overflow: boolean) {
+  const prunablePaths = ["native", "visible", "omitted", "logical"] as const;
+  it.each(prunablePaths)(
+    "keeps pinned task membership when a denied spawn can save a pruned binding (%s)",
+    (store) => pinnedFollowup(true, store),
+  );
+
+  async function pinnedFollowup(overflow: boolean, store?: (typeof prunablePaths)[number]) {
     const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
     const { executeWorkerSessionSend } =
       await import("../../../gateway/worker-environments/worker-session-tool-send.js");
@@ -1465,15 +1475,49 @@ describe("recursive spawn production boundary", () => {
         expect(subagentRuns.has(source.runId)).toBe(false);
         expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         const denied = { error: expect.stringContaining("cannot safely track this continuation") };
-        expect(
-          await reserveTaskLaunch({
-            ...child,
-            entry: current(),
-            turnId: source.runId,
-            requestId: "blocked",
-            limit: 2,
-          }),
-        ).toEqual(denied);
+        if (store) {
+          const links = expectDefined(current()?.subagentLaunchTurns, "full at wake");
+          const updatedAt = Date.now() - DEDUPE_TTL_MS - 1;
+          await upsertSessionEntryCore(child, {
+            subagentLaunchTurns: links.map(({ runId, origin }) => ({ runId, origin, updatedAt })),
+          });
+        }
+        if (store === "visible" || store === "native") {
+          const agentScope = await import("../../agent-scope.js");
+          const actual = await vi.importActual<typeof agentScope>("../../agent-scope.js");
+          const resolver = vi
+            .spyOn(agentScope, "resolveSessionAgentIds")
+            .mockImplementation(actual.resolveSessionAgentIds);
+          onTestFinished(() => resolver.mockRestore());
+          const { resolveGatewaySessionStoreTargetInWorker } =
+            await import("../../../gateway/session-utils-store-worker.js");
+          const selected = await resolveGatewaySessionStoreTargetInWorker({
+            cfg: bound.cfg,
+            key: childKey,
+            ...(store === "native" ? { projection: "full" as const } : {}),
+          });
+          expect(selected.store[selected.canonicalKey]?.sessionId).toBe(child.sessionId);
+          expect(selected.readSource?.path).toBe(cmd.waiter()?.storePath);
+          expect(selected.readSource?.path).not.toBe(bound.storePath);
+          const launch = await childLauncher(bound, source);
+          const result = await launch("blocked", store === "visible");
+          expect(result.details).toMatchObject({ status: "forbidden", ...denied });
+        } else {
+          expect(
+            await reserveTaskLaunch({
+              ...child,
+              storePath: store === "omitted" ? undefined : child.storePath,
+              entry: current(),
+              turnId: source.runId,
+              requestId: "blocked",
+              limit: 2,
+            }),
+          ).toEqual(denied);
+        }
+        if (store) {
+          const saved = current()?.subagentLaunchTurns?.find((row) => row.runId === source.runId);
+          expect.soft(saved).toMatchObject({ origin: null, restrictedOrigin: first.origin });
+        }
         for (const [target, id, calls] of [
           [peer, "same-task", 2],
           [other, "different-task", 3],
@@ -1509,6 +1553,39 @@ describe("recursive spawn production boundary", () => {
         ]);
         expect(task()?.requests).toHaveLength(1);
         expect(subagentRuns.has(followup)).toBe(false);
+        if (store === "logical") {
+          const { join } = await import("node:path");
+          const foreign = {
+            ...child,
+            storePath: join(
+              boundSpawnFixture.stateDir(),
+              "other",
+              "agents",
+              "main",
+              "agent",
+              "openclaw-agent.sqlite",
+            ),
+          };
+          await upsertSessionEntryCore(foreign, {
+            sessionId: child.sessionId,
+            subagentLaunchHistoryPruned: "untracked-turn",
+            updatedAt: Date.now(),
+          });
+          expect(
+            await reserveTaskLaunch({
+              ...foreign,
+              entry: loadSessionEntry(foreign),
+              limit: 2,
+              turnId: source.runId,
+              requestId: "other-store",
+            }),
+          ).toEqual(denied);
+          const saved = loadSessionEntry(foreign)?.subagentLaunchTurns?.find(
+            (row) => row.runId === source.runId,
+          );
+          expect(saved?.origin).toBeNull();
+          expect(saved?.restrictedOrigin).toBeUndefined();
+        }
         await cmd.settle();
         return;
       }

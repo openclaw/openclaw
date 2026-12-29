@@ -177,6 +177,16 @@ it.each([false, true])(
         runId: "branch-turn",
       });
       const entry = expectDefined(owner.readSession(childKey, authority)?.entry, "incognito child");
+      const { resolveGatewaySessionStoreTargetInWorker } =
+        await import("../../../gateway/session-utils-store-worker.js");
+      const selected = await resolveGatewaySessionStoreTargetInWorker({
+        cfg: {},
+        key: childKey,
+        agentId: owner.agentId,
+        projection: "full",
+      });
+      expect(selected.readSource?.path).toBe(owner.path);
+      expect(selected.store[selected.canonicalKey]?.sessionId).toBe(entry.sessionId);
       const claim = (requestId: string) =>
         reserveTaskLaunch({
           limit: 2,
