@@ -631,7 +631,7 @@ export type NotificationRunFacts = Readonly<{
   > & { sessionId: string; sessionKey: string; agentId?: string };
   automation: boolean;
   replied?: true;
-  taskContinues?: boolean;
+  hiddenHelper?: boolean;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
 }>;
 

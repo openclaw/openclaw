@@ -40,10 +40,12 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
   if (!run) {
     return undefined;
   }
+  const userAwaitsReply = Boolean(
+    readReplyOperationAcceptedUserReply(findSessionControllerOperationByRunId(runId)),
+  );
   return {
     automation:
-      !readReplyOperationAcceptedUserReply(findSessionControllerOperationByRunId(runId)) &&
-      (Boolean(run.cronRunsByJobId?.size) || isCronSessionKey(run.sessionKey)),
+      !userAwaitsReply && (Boolean(run.cronRunsByJobId?.size) || isCronSessionKey(run.sessionKey)),
     ...(run.iosCompletion && run.sessionId && run.sessionKey
       ? {
           iosCompletion: {
@@ -55,7 +57,7 @@ export function captureNotificationRunFacts(runId: string): NotificationRunFacts
         }
       : {}),
     ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
-    ...(run.taskContinues ? { taskContinues: run.taskContinues } : {}),
+    ...(run.hiddenHelper && !userAwaitsReply ? { hiddenHelper: true } : {}),
   };
 }
 

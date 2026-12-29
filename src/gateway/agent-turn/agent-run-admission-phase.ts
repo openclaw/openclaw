@@ -355,7 +355,7 @@ export async function prepareAgentRunDispatch(
         !params.request.deliver &&
         params.request.sessionEffects !== "visible" &&
         isSubagentSessionKey(params.resolvedSessionKey)
-          ? { taskContinues: true }
+          ? { hiddenHelper: true }
           : {}),
       });
       admittedRunContext = getAgentRunContext(params.runId);

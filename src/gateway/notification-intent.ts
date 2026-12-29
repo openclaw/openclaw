@@ -63,7 +63,6 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
   replyOrigin?: NotificationRunFacts["replyOrigin"];
-  taskContinues?: NotificationRunFacts["taskContinues"];
   iosCompletion?: NotificationRunFacts["iosCompletion"];
   detail?: string;
   summarySource?: NotificationSummarySource;
@@ -202,7 +201,7 @@ export function resolveEventNotificationIntent(
   ) {
     const sessionKey = normalizeOptionalString(value.sessionKey);
     const run = opts?.notificationRun;
-    if (!run || run.automation) {
+    if (!run || run.automation || run.hiddenHelper) {
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
@@ -221,7 +220,6 @@ export function resolveEventNotificationIntent(
       sessionScoped: true,
       ...(run.iosCompletion ? { iosCompletion: run.iosCompletion } : {}),
       ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
-      ...(run.taskContinues ? { taskContinues: run.taskContinues } : {}),
       ...(sessionKey && reply
         ? {
             summarySource: {
