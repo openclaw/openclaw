@@ -276,6 +276,10 @@ describe("failover-error", () => {
       status: undefined,
     });
     expectReason(abort.message, "interrupted");
+    expectReason(
+      { status: 400, type: "invalid_request_error", message: "Request was aborted" },
+      "format",
+    );
     const watchdog = coerceToFailoverError(createCausedAbortError("watchdog"));
     expect(readAgentRunAbortCause(watchdog)).toBe("watchdog");
     expectReason(createCausedAbortError("user-stop"), null);

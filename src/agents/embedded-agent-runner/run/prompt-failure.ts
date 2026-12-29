@@ -199,7 +199,7 @@ export async function handleEmbeddedPromptFailure(input: {
   );
   const promptTimeoutFallbackSafe =
     terminal.promptErrorSource === "prompt" &&
-    promptFailoverReason === "timeout" &&
+    (promptFailoverReason === "timeout" || promptFailoverReason === "interrupted") &&
     !normalizedAttempt.attempt.codexAppServerFailure &&
     normalizedAttempt.attempt.promptTimeoutOutcome?.replayInvalid !== true &&
     normalizedAttempt.attempt.replayMetadata.replaySafe;

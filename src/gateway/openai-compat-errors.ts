@@ -92,6 +92,9 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (!type) {
     return undefined;
   }
+  if (reason === "interrupted") {
+    return { status: 502, error: { message: "upstream request interrupted", type } };
+  }
   let status =
     described.status ??
     (reason === "route_unavailable" ? 503 : resolveFailoverStatus(reason)) ??

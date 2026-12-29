@@ -89,6 +89,9 @@ export function chatFailureRunId(
   }
   const latest = messages.at(-1);
   const receipt = readRunFailureNotice(latest);
+  if (error?.runId && receipt && receipt.runId !== error.runId) {
+    return error.runId;
+  }
   if (!receipt && !error && readChatThreadMessageIdentity(latest)?.role === "assistant") {
     return undefined;
   }

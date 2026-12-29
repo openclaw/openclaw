@@ -119,7 +119,6 @@ const GENERAL_MESSAGE_CLASSIFIERS: ReadonlyArray<
   [isCloudCodeAssistFormatError, "format"],
   [isExactUnknownNoDetailsError, "no_error_details"],
   [isTimeoutErrorMessage, "timeout"],
-  [(raw) => /\b(?:operation was aborted|request (?:was )?aborted)\b/i.test(raw), "interrupted"],
   [(raw) => matchesContextOverflowMessage(raw, "assistant-error"), "context_overflow"],
 ];
 function isTransportHtmlErrorStatus(status: number | undefined): boolean {
@@ -420,6 +419,13 @@ export function classifyFailoverSignalCore(
     if (!hasTransientProse && !/^throttling_?exception$/i.test(signal.code ?? info?.code ?? "")) {
       return { ...classification, sameModelRetry: false };
     }
+  }
+  if (
+    !classification &&
+    inferredStatus === undefined &&
+    /\b(?:operation was aborted|request (?:was )?aborted)\b/i.test(signal.message ?? "")
+  ) {
+    return toReasonClassification("interrupted");
   }
   return classification;
 }
