@@ -285,6 +285,23 @@ fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still
 For Xiaomi `mimo-v2.5-tts-voicedesign`, omit `speakerVoice` and set `style` to
 the voice-design prompt.
 
+### OpenAI Realtime Mini
+
+To use [GPT Realtime Mini](https://developers.openai.com/api/docs/guides/text-to-speech)
+for spoken replies, set `tts.providers.openai.model` to `"gpt-realtime-2.1-mini"`
+and choose a Realtime voice such as `marin` or `cedar`. Keep the default OpenAI
+base URL and supply an OpenAI Platform API key. Each reply uses a billable
+WebSocket request to `wss://api.openai.com/v1/realtime`. No microphone or
+live Talk session is required.
+
+Install FFmpeg with the encoders for your output format on the Gateway host.
+Voice notes use Ogg Opus (`libopus`) and audio files use MP3 (`libmp3lame`)
+by default. OpenClaw waits for the complete recording before playback, even
+for streaming callers. If the connection drops, it discards partial audio.
+
+Use `instructions` for reading style. OpenClaw adjusts `speed` locally with
+FFmpeg. Phone calls at normal speed use the original 24 kHz PCM audio.
+
 ### Local Speech Swift and speech-core
 
 [Speech Swift](https://github.com/soniqo/speech-swift) and

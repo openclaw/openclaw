@@ -92,6 +92,19 @@ describe("buildOpenAISpeechProvider", () => {
     vi.restoreAllMocks();
   });
 
+  it("offers Realtime Mini without changing the default or redirecting compatible endpoints", async () => {
+    const model = "gpt-realtime-2.1-mini";
+    expect(provider.defaultModel).toBe("gpt-4o-mini-tts");
+    expect(provider.models).toContain(model);
+    expect(parseDirective("model", model)).toMatchObject({ overrides: { model } });
+    const baseUrl = "https://speech.example.test/v1";
+    const fetchMock = mockSpeechFetch({ model });
+    await provider.synthesize(
+      speechRequest({ providerConfig: { model, baseUrl, apiKey: "test-key" } }),
+    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${baseUrl}/audio/speech`);
+  });
+
   it.each([
     ["wav", "audio-file", {}, "wav"],
     ["wav", "voice-note", {}, "opus"],
