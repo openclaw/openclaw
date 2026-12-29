@@ -73,12 +73,28 @@ type ResolvedExecWorkdirPreparedState = {
 };
 
 const resolvedExecEnvPreparedStates = new WeakMap<ExecToolArgs, ResolvedExecEnvPreparedState>();
-const execHookContexts = new WeakMap<ExecToolArgs, HookContext | undefined>();
+const execCallStates = new WeakMap<ExecToolArgs, { hookContext?: HookContext; note?: string }>();
 const resolvedExecWorkdirPreparedStates = new WeakMap<
   ExecToolArgs,
   ResolvedExecWorkdirPreparedState
 >();
 const XML_ARG_VALUE_EXEC_PARAM_KEYS = ["command", "workdir", "host", "ask", "node"] as const;
+
+function convertExecParameterNames(args: unknown): { args: unknown; note?: string } {
+  if (!isRecord(args) || (args.cwd === undefined && args.timeout === undefined)) {
+    return { args };
+  }
+  const { cwd, timeout, ...converted } = args;
+  if (cwd !== undefined) {
+    const matches = typeof cwd === "string" && (converted.workdir ?? cwd) === cwd;
+    converted[matches ? "workdir" : "cwd"] = cwd;
+  }
+  const ignored = timeout !== undefined && converted.timeoutSeconds === undefined;
+  return {
+    args: converted,
+    note: ignored ? "timeout was ignored; use timeoutSeconds (in seconds)." : undefined,
+  };
+}
 
 export function assertSupportedExecParams(args: unknown): void {
   if (!isRecord(args)) {
@@ -309,13 +325,14 @@ export function createExecRequestPreparation(params: {
     args: unknown,
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
-    assertSupportedExecParams(args);
-    const execParams = await prepareParamsWithResolvedExecWorkdir(args);
+    const { args: converted, note } = convertExecParameterNames(args);
+    assertSupportedExecParams(converted);
+    const execParams = await prepareParamsWithResolvedExecWorkdir(converted);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;
     }
     const hookContext = context.hookContext as HookContext | undefined;
-    execHookContexts.set(execParams, hookContext);
+    execCallStates.set(execParams, { hookContext, note });
     const workdirState = resolvedExecWorkdirPreparedStates.get(execParams);
     if (
       workdirState?.resolution.kind === "unavailable" ||
@@ -328,9 +345,9 @@ export function createExecRequestPreparation(params: {
 
   const finalizeBeforeToolCallParams = (rawParams: unknown, preparedParams: unknown) => {
     const envState = resolvedExecEnvPreparedStates.get(preparedParams as ExecToolArgs);
-    const hookContext = execHookContexts.get(preparedParams as ExecToolArgs);
+    const callState = execCallStates.get(preparedParams as ExecToolArgs);
     const workdirState = resolvedExecWorkdirPreparedStates.get(preparedParams as ExecToolArgs);
-    if (!envState && !hookContext && !workdirState) {
+    if (!envState && !callState && !workdirState) {
       return rawParams;
     }
     if (!isExecToolArgsObject(rawParams)) {
@@ -339,7 +356,7 @@ export function createExecRequestPreparation(params: {
     const execParams = rawParams;
     const invalidatePreparedParams = () => {
       const invalidated = { ...execParams };
-      execHookContexts.set(invalidated, hookContext);
+      execCallStates.set(invalidated, callState ?? {});
       return invalidated;
     };
     let host: ExecHost | undefined;
@@ -364,8 +381,8 @@ export function createExecRequestPreparation(params: {
     if (envState) {
       resolvedExecEnvPreparedStates.set(execParams, envState);
     }
-    if (hookContext) {
-      execHookContexts.set(execParams, hookContext);
+    if (callState) {
+      execCallStates.set(execParams, callState);
     }
     if (workdirState) {
       resolvedExecWorkdirPreparedStates.set(execParams, workdirState);
@@ -385,7 +402,7 @@ export function createExecRequestPreparation(params: {
             allowMissingWorkspace: true,
           })
         : undefined,
-    getExecHookContext: (args: ExecToolArgs) => execHookContexts.get(args),
+    getExecCallState: (args: ExecToolArgs) => execCallStates.get(args),
     getResolvedExecWorkdirPreparedState: (args: ExecToolArgs) =>
       resolvedExecWorkdirPreparedStates.get(args),
     getResolvedExecEnvPreparedState: (args: ExecToolArgs) =>
