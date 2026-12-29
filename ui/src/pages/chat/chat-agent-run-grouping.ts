@@ -13,7 +13,7 @@ import {
   chatItemStartsUserTurn,
   hasForwardedSource,
   assistantGroupIsIndependentBoundary,
-  readProjectedContinuation,
+  type ProjectedContinuationSource,
 } from "./chat-turn-boundary.ts";
 import {
   joinActivityRuns,
@@ -67,10 +67,6 @@ export function chatItemGroups(
     return item.groups;
   }
   return [];
-}
-
-function partContinuation(item: AgentRunFrameInput | ChatItem) {
-  return readProjectedContinuation(chatItemGroups(item)[0]?.messages[0]?.message);
 }
 
 function itemRunId(item: AgentRunFramePart): string | undefined {
@@ -188,14 +184,15 @@ export function coalesceAgentRunFrames(
   let opened: { runId: string; boundaryId: string | undefined } | undefined;
   let resuming = false;
   let afterHandoff = false;
+  let wake: ProjectedContinuationSource | undefined;
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
-    const wake = afterHandoff && last ? partContinuation(item) : undefined;
     const joined =
       afterHandoff && last && (!wake || (wake === "exec" && opts.showToolCalls !== false))
         ? joinActivityRuns(last, item)
         : undefined;
     afterHandoff = false;
+    wake = undefined;
     if (joined) {
       parts[parts.length - 1] = joined;
     } else {
@@ -209,6 +206,7 @@ export function coalesceAgentRunFrames(
     opened = undefined;
     resuming = false;
     afterHandoff = false;
+    wake = undefined;
     if (!runId || !frameRunId || parts.length === 0) {
       return;
     }
@@ -222,12 +220,6 @@ export function coalesceAgentRunFrames(
       opts.session?.abortedLastRun === true &&
       opts.session.lastRunId === runId;
     const actionOwner = active || failed ? null : completedFrameActionOwner(parts);
-    if (!openedBoundaryId && !active && !actionOwner && !interrupted) {
-      result.push(...parts);
-      parts = [];
-      runId = undefined;
-      return;
-    }
     const frameBoundaryId = openedBoundaryId ?? `send:${frameRunId}`;
     const frameSegmentId =
       segmentId ??
@@ -273,6 +265,7 @@ export function coalesceAgentRunFrames(
       opened ??= { runId, boundaryId };
       resuming = true;
       afterHandoff = true;
+      wake = item.continuationSource ?? wake;
       continue;
     }
     if (
@@ -306,28 +299,24 @@ export function coalesceAgentRunFrames(
       }
       boundaryId = nextBoundaryId;
     }
-    const candidateBoundaryId = item.kind === "stream-run" ? item.boundaryId : undefined;
     const candidateRunId = itemRunId(item);
     if (
       resuming &&
       !candidateRunId &&
-      ((item.kind === "stream-run" && !candidateBoundaryId) ||
-        (item.kind === "group" && item.role === "assistant"))
+      (item.kind === "stream-run" || (item.kind === "group" && item.role === "assistant"))
     ) {
       addPart(item);
       continue;
     }
     if (resuming && candidateRunId && candidateRunId !== runId) {
-      boundaryId = candidateBoundaryId;
+      boundaryId = undefined;
       runId = candidateRunId;
       resuming = false;
     }
-    if (candidateBoundaryId) {
-      const effectiveBoundaryId = boundaryId ?? (runId ? `send:${runId}` : undefined);
-      if (candidateBoundaryId !== effectiveBoundaryId) {
-        flush();
-      }
-      boundaryId = candidateBoundaryId;
+    if (runId && candidateRunId && runId !== candidateRunId) {
+      flush();
+      boundaryId = undefined;
+      segmentId = undefined;
     }
     if (!candidateRunId) {
       flush();
@@ -354,15 +343,14 @@ export function coalesceAgentRunFrames(
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
       chatItemGroups(item).some(groupEndsRunInFailure);
-    if (runId && runId !== candidateRunId) {
-      flush();
-    }
     runId = candidateRunId;
     addPart(item);
     if (failed) {
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
+    } else if (item.kind === "group" && item.recipientSession) {
+      flush();
     }
   }
   flush();

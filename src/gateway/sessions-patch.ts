@@ -94,7 +94,10 @@ import {
   isSessionStatusModelPatchOrigin,
 } from "./session-model-patch-origin.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
-import { shouldClearSessionModelPin } from "./session-utils-model-selection.js";
+import {
+  resolveEffectiveSessionModelRef,
+  shouldClearSessionModelPin,
+} from "./session-utils-model-selection.js";
 import { validateSessionPatchAdmission } from "./sessions-patch-admission.js";
 import { applySessionContextWindowPatch } from "./sessions-patch-context-window.js";
 import { applySessionsPatchDisplayMetadata } from "./sessions-patch-display-metadata.js";
@@ -513,7 +516,12 @@ function* projectSessionPatchSteps(
   }
   if ("model" in patch) {
     const statusModelPatch = isSessionStatusModelPatchOrigin();
-    const previousModel = resolveSessionModelRef(cfg, next, sessionAgentId);
+    const previousModel = resolveEffectiveSessionModelRef({
+      cfg,
+      agentId: sessionAgentId,
+      entry: next,
+      sessionKey: storeKey,
+    });
     const speedModel = resolveSessionSpeedModelRef(cfg, existing, sessionAgentId);
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
@@ -601,6 +609,8 @@ function* projectSessionPatchSteps(
         cfg,
         provider: selection.provider,
         previousProvider: previousModel?.provider,
+        model: selection.model,
+        previousModel: previousModel?.model,
         rawRuntime: patch.agentRuntime ?? undefined,
         sessionEntry: next,
       });

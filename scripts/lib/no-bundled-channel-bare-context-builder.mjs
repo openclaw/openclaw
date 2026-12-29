@@ -1,20 +1,5 @@
+import { indexReferences, unwrap } from "./oxlint-expressions.mjs";
 const BUILDERS = new Set(["buildChannelInboundEventContext", "finalizeInboundContext"]);
-const WRAPPERS = new Set([
-  "ChainExpression",
-  "ParenthesizedExpression",
-  "TSAsExpression",
-  "TSNonNullExpression",
-  "TSSatisfiesExpression",
-  "TSTypeAssertion",
-]);
-
-function unwrap(node) {
-  let current = node;
-  while (current && WRAPPERS.has(current.type)) {
-    current = current.expression;
-  }
-  return current;
-}
 
 export default {
   meta: {
@@ -62,11 +47,7 @@ export default {
     }
     return {
       Program() {
-        for (const scope of context.sourceCode.scopeManager.scopes) {
-          for (const reference of scope.references) {
-            references.set(reference.identifier.start, reference.resolved);
-          }
-        }
+        indexReferences(context, references);
       },
       CallExpression(node) {
         if (isBuilder(node.callee)) {

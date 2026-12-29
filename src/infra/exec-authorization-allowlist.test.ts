@@ -13,6 +13,7 @@ import {
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
 } from "./exec-approvals.js";
+import { getTrustedSafeBinDirs } from "./exec-safe-bin-trust.js";
 
 function evaluate(
   command: string,
@@ -28,6 +29,97 @@ function evaluate(
 }
 
 describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
+  it.each([
+    'sh -c $$";node -e 0"',
+    'sh -c "true "$$"#; other"',
+    "sh -c true' '$$'#; other'",
+    "sh -c 'true'\\$x'; other'",
+    "sh -c 'true \"'$\"(other)\"'\"'",
+    "[ a || sh -c other ]",
+    "[ x =\nsh -c other ]",
+    "[ a | sh -c other ]",
+    "[ a > output ]",
+    "[ a = ${HOME}# > output ]",
+    "sh -c '[ a > output ]'",
+  ])("does not borrow builtin authority for %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(result.authorizationPlan).toMatchObject({ ok: false, inspection: "incomplete" });
+  });
+
+  it("distinguishes a script from inline shell code", async () => {
+    const literal = await evaluate("sh $ -c true");
+    expect(literal).toMatchObject({
+      analysisOk: true,
+      allowlistSatisfied: false,
+      segments: [{ argv: ["sh", "$", "-c", "true"] }],
+    });
+    expect(await evaluate("sh {1..1} -c true")).toMatchObject({
+      analysisOk: false,
+      allowlistSatisfied: false,
+    });
+  });
+
+  it("authorizes cut on stdin without hiding a file behind its delimiter", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    makeExecutable(cwd, "cut");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      safeBins: new Set(["cut"]),
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [cwd] }),
+    };
+    expect((await evaluate("cut -f1 -d $", options)).segmentSatisfiedBy).toEqual(["safeBins"]);
+    expect((await evaluate("cut -f1 -d $ data", options)).allowlistSatisfied).toBe(false);
+  });
+
+  it("retains literal words in both argument rules and new grants", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern, argPattern: "^input$" }],
+    };
+    expect((await evaluate("tool input", options)).allowlistSatisfied).toBe(true);
+    for (const word of ["$", "tail$", "==", "=~"]) {
+      const command = "tool " + word + " input";
+      const result = await evaluate(command, options);
+      expect(result.allowlistSatisfied, command).toBe(false);
+      const decision = await resolveAllowAlwaysPersistenceDecision({
+        ...options,
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+        commandText: command,
+      });
+      expect(decision, command).toMatchObject({
+        kind: "patterns",
+        patterns: [
+          { pattern, argPattern: buildCwdBoundHashedArgPattern(["tool", word, "input"], cwd) },
+        ],
+      });
+    }
+  });
+
+  it("matches joined quoted brace data against the real literal argument", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "tool"), argPattern: "^v\\{1\\.\\.3\\}x$" }],
+    };
+    expect(await evaluate("tool 'v{1..3}'x", options)).toMatchObject({
+      allowlistSatisfied: true,
+      segments: [{ argv: ["tool", "v{1..3}x"] }],
+    });
+    for (const command of ["tool v{1..3}x", "tool v{a..z}x"]) {
+      expect(await evaluate(command, options)).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+      });
+    }
+  });
+
   it.each([
     "bash -norc script.sh true",
     "sh -norc script.sh true",
@@ -475,6 +567,27 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       first,
       ["python3", "-c", "print(1)"],
     ]);
+  });
+
+  it("keeps locale-dependent output out of saved argument rules", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "printf"), argPattern: "^%s text$" }],
+    };
+    expect((await evaluate('printf %s "text"', options)).allowlistSatisfied).toBe(true);
+    const command = 'printf %s $"text"';
+    const result = await evaluate(command, options);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(
+      await resolveAllowAlwaysPersistenceDecision({
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+        commandText: command,
+        cwd,
+      }),
+    ).toMatchObject({ kind: "one-shot" });
   });
 
   it("keeps glued allowlisted inline-eval commands one-shot in strict mode", async () => {
