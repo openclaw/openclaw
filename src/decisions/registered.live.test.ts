@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { renderSolidColorPngBase64 } from "../../test/helpers/live-image-probe.js";
+import { renderMarkedColorPngBase64 } from "../../test/helpers/live-image-probe.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { acquireAgentRunPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
@@ -186,7 +186,10 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               // Synthetic evidence only; never print credentials or provider request headers.
               console.log(JSON.stringify({ scenario: scenario.route, model, answers, usage }));
             }
-            const png = Buffer.from(renderSolidColorPngBase64({ r: 255, g: 0, b: 0 }), "base64");
+            const png = Buffer.from(
+              renderMarkedColorPngBase64({ r: 255, g: 0, b: 0 }, { r: 0, g: 0, b: 255 }),
+              "base64",
+            );
             for (const format of ["png", "jpeg", "webp"] as const) {
               const image = await createImageProcessor().encode(png, { format });
               const batch: DecisionBatchV2 = {
