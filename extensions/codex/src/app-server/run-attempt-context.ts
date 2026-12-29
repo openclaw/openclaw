@@ -16,6 +16,7 @@ import {
   renderCodexSkillsInstructions,
 } from "./attempt-context.js";
 import { buildCodexWorkspaceBootstrapContext } from "./attempt-workspace-context.js";
+import { codexCompactedHistoryStart } from "./context-compaction-activity.js";
 import {
   resolveCodexContextEngineProjectionMaxChars,
   resolveCodexContinuityProjectionMaxChars,
@@ -68,12 +69,15 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionTarget: params.sessionTarget,
   };
-  const readFencedHistory = async () => {
+  const readFencedHistory = async (
+    startAtSecondNewest?: ReturnType<typeof codexCompactedHistoryStart>,
+  ) => {
     const transcriptReadFence = params.userTurnTranscriptRecorder?.getAdmissionReceipt();
     const messages = await readMirroredSessionHistoryMessages({
       ...activeTranscriptTarget,
       signal: connection.runAbortController.signal,
       ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
+      ...(startAtSecondNewest ? { startAtSecondNewest } : {}),
     });
     connection.runAbortController.signal.throwIfAborted();
     return await connection.withCurrent(() => {
@@ -81,11 +85,31 @@ export async function prepareCodexAttemptContext(
       return messages;
     });
   };
+  const { startupBinding: resumedBinding } = connection.mutable;
+  const coveredThrough = Date.parse(resumedBinding?.historyCoveredThrough ?? "");
+  const resumesCompactedThread =
+    resumedBinding?.threadId &&
+    Number.isFinite(coveredThrough) &&
+    (!params.hostCapabilities.prepareBoundedSeed || effectiveContextTokenBudget) &&
+    !activeContextEngine &&
+    !usesSupervisionConnection &&
+    !params.continuation &&
+    !params.pluginRuntimeRefreshMessages;
   const historyState = {
+    complete: !resumesCompactedThread,
     messages:
       !activeContextEngine && initialStartupBindingHadInactiveThreadBootstrap
         ? []
-        : ((await readFencedHistory()) ?? []),
+        : ((await readFencedHistory(
+            resumesCompactedThread ? codexCompactedHistoryStart(coveredThrough) : undefined,
+          )) ?? []),
+  };
+  const readCompleteHistory = async () => {
+    if (!historyState.complete) {
+      historyState.messages = (await readFencedHistory()) ?? historyState.messages;
+      historyState.complete = true;
+    }
+    return historyState.messages;
   };
   const hadSessionTranscriptState = historyState.messages.length > 0;
   const hookContextWindowFields = {
@@ -274,6 +298,7 @@ export async function prepareCodexAttemptContext(
     attemptTools,
     activeTranscriptTarget,
     historyState,
+    readCompleteHistory,
     hookContext,
     hookContextWindowFields,
     hookRunner,
