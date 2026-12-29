@@ -50,6 +50,7 @@ import {
 export { DEFAULT_TERMINAL_DETACH_SECONDS } from "./session-limits.js";
 
 const log = createSubsystemLogger("gateway/terminal");
+const VIEWER_DISCONNECTED = "connection closed during open";
 
 function killTerminalBackend(backend: TerminalBackend): void {
   try {
@@ -115,6 +116,14 @@ export class TerminalSessionManager {
     if (existing) {
       const result = await existing;
       if (!result.ok) {
+        if (
+          request.owner.kind === "agent" &&
+          result.code === "closed" &&
+          result.message === VIEWER_DISCONNECTED &&
+          !request.signal?.aborted
+        ) {
+          return this.openOnce(request);
+        }
         return result;
       }
       const session = this.sessions.get(result.sessionId);
@@ -516,7 +525,7 @@ export class TerminalSessionManager {
 
   handleDisconnect(connId: string): void {
     for (const pending of this.pendingConnections.get(connId) ?? []) {
-      pending.abort("connection closed during open");
+      pending.abort(VIEWER_DISCONNECTED);
     }
     const ids = this.sessionConnections.get(connId);
     if (!ids) {
@@ -612,14 +621,15 @@ export class TerminalSessionManager {
     const sessions = [...this.sessions.values()].filter(
       (session) => session.restartable && terminalSessionRecipientIds(session).length > 0,
     );
-    const directories = readProcessWorkingDirectories(
-      sessions.flatMap(({ backend }) => backend.pid ?? []),
-    );
+    const directories =
+      process.platform === "linux"
+        ? readProcessWorkingDirectories(sessions.flatMap(({ backend }) => backend.pid ?? []))
+        : undefined;
     for (const session of sessions) {
       const owner = session.owner;
       const restart = {
         agentId: session.agentId,
-        cwd: (session.backend.pid && directories.get(session.backend.pid)) || session.cwd,
+        cwd: (session.backend.pid && directories?.get(session.backend.pid)) || session.cwd,
         ...(owner?.kind === "agent"
           ? { owner: { sessionKey: owner.agentSessionKey, sessionId: owner.agentSessionId } }
           : {}),

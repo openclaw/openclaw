@@ -219,14 +219,13 @@ export function resolveTerminalSpawnPlan(plan: TerminalLaunchPlan): TerminalSpaw
 }
 
 function existingDirOrHome(dir: string, env: NodeJS.ProcessEnv): string {
-  const trimmed = dir.trim();
   const home = env.HOME?.trim() || os.homedir();
-  if (!trimmed || !path.isAbsolute(trimmed)) {
+  if (!path.isAbsolute(dir)) {
     return home;
   }
   try {
-    if (statSync(trimmed).isDirectory()) {
-      return trimmed;
+    if (statSync(dir).isDirectory()) {
+      return dir;
     }
   } catch {}
   return home;

@@ -14,7 +14,7 @@ export function persistTerminalRestart(
 ): void {
   try {
     const key = TERMINAL_RESTART_KEY + sessionId;
-    if (restart && scope) {
+    if (restart && scope && !scope.includes("?")) {
       globalThis.sessionStorage?.setItem(key, JSON.stringify({ scope, ...restart }));
     } else {
       globalThis.sessionStorage?.removeItem(key);

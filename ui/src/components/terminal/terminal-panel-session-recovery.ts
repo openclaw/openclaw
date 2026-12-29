@@ -106,11 +106,7 @@ export class TerminalPanelSessionRecovery {
     }
     for (const tab of this.host.tabs()) {
       const sessionId = tab.gatewaySessionId;
-      if (
-        failures.has(sessionId) &&
-        listed &&
-        !listed.some((session) => session.sessionId === sessionId)
-      ) {
+      if (failures.has(sessionId) && listed && !connection.isListed(sessionId, listed)) {
         connection.release(sessionId);
         this.markExited(tab, sessionId);
         failures.delete(sessionId);

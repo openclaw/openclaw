@@ -306,12 +306,18 @@ describe("terminal gateway policy", () => {
     restarted.closeAgent(agentOwner, replacement.sessionId);
     await reopen("conn-2");
     expect(spawn).toHaveBeenCalledOnce();
-    await reopen("conn-1", agentOwner.agentSessionId, "another-tab");
-    expect(spawn).toHaveBeenCalledTimes(2);
-    const pending = expectDefined(restarted.listAgent(agentOwner)[0], "pending terminal");
-    expect(restarted.close("conn-1", pending.sessionId)).toBe(true);
-    await reopen("conn-2", agentOwner.agentSessionId, "another-tab");
-    expect(restarted.listAgent(agentOwner)).toHaveLength(1);
+    const pending = createDeferred<ReturnType<typeof makeFakePty>>();
+    spawn.mockImplementationOnce(() => pending.promise);
+    const opens = vi.spyOn(restarted, "open");
+    const viewers = ["conn-1", "conn-2"].map((viewer) =>
+      reopen(viewer, agentOwner.agentSessionId, "another-tab"),
+    );
+    await waitForFast(() => expect(opens).toHaveBeenCalledTimes(2));
+    restarted.handleDisconnect("conn-1");
+    pending.resolve(makeFakePty());
+    await Promise.all(viewers);
+    const surviving = expectDefined(restarted.listAgent(agentOwner)[0], "surviving viewer");
+    expect(restarted.write("conn-2", surviving.sessionId, "pwd\n")).toBe(true);
     restarted.disposeAll();
   });
 

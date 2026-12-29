@@ -27,6 +27,8 @@ function sessionResult(overrides: Partial<TestSessionResult> = {}): TestSessionR
 }
 
 class FakeClient implements TerminalGatewayClient {
+  gatewayUrl = "wss://first.example";
+  recoveryScope = "user";
   listeners = new Set<Parameters<TerminalGatewayClient["addEventListener"]>[0]>();
   requests: Array<{ method: string; params: unknown; options?: RequestOptions }> = [];
   replies = new Map<string, (options?: RequestOptions) => unknown>();
@@ -170,11 +172,19 @@ it("starts a fresh stream without sending the previous command after Gateway shu
   });
   conn.suspend();
   client.nextResponse = sessionResult({ sessionId: "s2", buffer: "new shell", seq: 9 });
+  client.gatewayUrl = "wss://other.example";
+  expect(conn.restartFor("s1")).toBeUndefined();
+  client.gatewayUrl = "wss://first.example";
+  client.replies.set("terminal.attach", () => Promise.reject(new Error("network unavailable")));
+  expect((await conn.resume()).has("s1")).toBe(true);
+  client.replies.delete("terminal.attach");
   expect((await conn.resume()).size).toBe(0);
   expect(client.requests.slice(1).map(({ method }) => method)).toEqual([
     "terminal.open",
     "terminal.attach",
+    "terminal.attach",
   ]);
+  expect(client.requests.at(-1)?.params).toEqual({ sessionId: "s2" });
   expect(client.requests[1]?.params).toMatchObject({
     restart: { previousSessionId: "s1", cwd: "/work/src" },
   });

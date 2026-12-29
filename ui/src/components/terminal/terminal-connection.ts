@@ -1,3 +1,4 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type {
   EventFrame,
   SessionsCatalogStartTerminalParams,
@@ -25,6 +26,7 @@ export interface TerminalGatewayClient {
   ): Promise<T>;
   addEventListener(listener: (evt: Pick<EventFrame, "event" | "payload">) => void): () => void;
   readonly recoveryScope?: string;
+  readonly gatewayUrl?: string;
   readonly recoveryScopeReady?: boolean;
   readonly offlineRecoveryRetired?: boolean;
   forceReconnect(reason: string): void;
@@ -54,6 +56,7 @@ type SessionSink = {
 
 type StreamState = {
   restart?: TerminalExitEvent["restart"];
+  restartScope?: string;
   reopening?: Promise<TerminalOpenResult>;
   abort: AbortController;
   sink: SessionSink;
@@ -119,6 +122,7 @@ function isTerminalOpenTimeout(error: unknown): boolean {
 
 export class TerminalConnection {
   private readonly streams = new Map<string, StreamState>();
+  private readonly replacements = new Map<string, string>();
   private readonly pending = new Map<string, BoundedBuffer<PendingEvent>>();
   private unsubscribe: (() => void) | null = null;
   private disposed = false;
@@ -162,9 +166,10 @@ export class TerminalConnection {
             error: payload.error,
           };
           const stream = this.streams.get(payload.sessionId);
-          if (stream && payload.reason === "disconnected" && payload.restart) {
+          if (stream && payload.reason === "disconnected" && payload.restart && this.restartScope) {
             stream.restart = payload.restart;
-            persistTerminalRestart(payload.sessionId, this.client.recoveryScope, payload.restart);
+            stream.restartScope = this.restartScope;
+            persistTerminalRestart(payload.sessionId, stream.restartScope, payload.restart);
             return;
           }
           if (stream && !stream.recovering) {
@@ -263,7 +268,7 @@ export class TerminalConnection {
     }
     stream.recovering = false;
     if (replaced) {
-      persistTerminalRestart(previousId, this.client.recoveryScope);
+      this.forgetRestart(previousId);
     }
     this.flushPending(sessionId, stream, offset);
     return result;
@@ -274,11 +279,29 @@ export class TerminalConnection {
     return result?.sessions ?? [];
   }
 
+  private get restartScope(): string | undefined {
+    const { gatewayUrl, recoveryScope } = this.client;
+    return gatewayUrl && recoveryScope
+      ? JSON.stringify([gatewayCredentialScope(gatewayUrl), recoveryScope])
+      : undefined;
+  }
+
+  private forgetRestart(sessionId: string): void {
+    this.replacements.delete(sessionId);
+    persistTerminalRestart(sessionId, undefined);
+  }
+
   restartFor(sessionId: string): TerminalExitEvent["restart"] {
-    return (
-      this.streams.get(sessionId)?.restart ??
-      loadTerminalRestart(sessionId, this.client.recoveryScope)
-    );
+    const stream = this.streams.get(sessionId);
+    const scope = this.restartScope;
+    return stream?.restart && stream.restartScope === scope
+      ? stream.restart
+      : loadTerminalRestart(sessionId, scope);
+  }
+
+  isListed(sessionId: string, sessions: TerminalSessionInfo[]): boolean {
+    const target = this.replacements.get(sessionId) ?? sessionId;
+    return sessions.some((session) => session.sessionId === target);
   }
 
   private requestReplay(
@@ -287,8 +310,9 @@ export class TerminalConnection {
     stream?: StreamState,
   ) {
     return this.requestWhileHoldingStream(async () => {
-      let sessionId = previousSessionId;
-      if (restart) {
+      const replacementId = restart && this.replacements.get(previousSessionId);
+      let sessionId = replacementId ?? previousSessionId;
+      if (restart && !replacementId) {
         const signal = stream?.abort.signal;
         const opening = this.client.request<TerminalOpenResult>(
           "terminal.open",
@@ -310,6 +334,7 @@ export class TerminalConnection {
         }
         sessionId = (await opening).sessionId;
         signal?.throwIfAborted();
+        this.replacements.set(previousSessionId, sessionId);
       }
       const result = await this.client.request<TerminalAttachResult>("terminal.attach", {
         sessionId,
@@ -378,7 +403,7 @@ export class TerminalConnection {
   ): Promise<void> {
     stream.recovering = true;
     const signal = stream.abort.signal;
-    return this.requestReplay(sessionId, gapFrame ? undefined : stream.restart, stream)
+    return this.requestReplay(sessionId, gapFrame ? undefined : this.restartFor(sessionId), stream)
       .then(async (result) => {
         if (signal.aborted) {
           return;
@@ -410,8 +435,9 @@ export class TerminalConnection {
         if (replaced) {
           this.streams.delete(sessionId);
           this.pending.delete(sessionId);
-          persistTerminalRestart(sessionId, this.client.recoveryScope);
+          this.forgetRestart(sessionId);
           delete stream.restart;
+          delete stream.restartScope;
           delete stream.reopening;
           this.streams.set(result.sessionId, stream);
         }
@@ -563,14 +589,14 @@ export class TerminalConnection {
   }
 
   release(sessionId: string): void {
-    persistTerminalRestart(sessionId, this.client.recoveryScope);
+    this.forgetRestart(sessionId);
     this.removeStream(sessionId);
     this.pending.delete(sessionId);
     this.maybeUnsubscribe();
   }
 
   async close(sessionId: string): Promise<void> {
-    persistTerminalRestart(sessionId, this.client.recoveryScope);
+    this.forgetRestart(sessionId);
     const reopening = this.streams.get(sessionId)?.reopening;
     this.removeStream(sessionId);
     this.pending.delete(sessionId);
@@ -595,6 +621,7 @@ export class TerminalConnection {
       stream.abort.abort();
     }
     this.streams.clear();
+    this.replacements.clear();
     this.pending.clear();
     this.dropSubscriptions();
   }
