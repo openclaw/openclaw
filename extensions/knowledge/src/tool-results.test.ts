@@ -288,7 +288,10 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
   await expect(tool("knowledge_remember", update)).rejects.toThrow(/knowledge_correct/);
   const correct = registeredTools().find((entry) => entry.name === "knowledge_correct")!;
   await expect(
-    correct.execute("missing-reference", { reason: change.reason, replacement: change.replacement }),
+    correct.execute("missing-reference", {
+      reason: change.reason,
+      replacement: change.replacement,
+    }),
   ).rejects.toThrow();
   await expect(
     correct.execute("missing-replacement", { correctionRef: hit.correctionRef }),
