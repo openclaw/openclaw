@@ -11,7 +11,7 @@ const step = {
 };
 const start = { sessionId: "fixture", done: false, step };
 
-it.each(["saved", "unchanged"])(
+it.each(["saved", "unchanged", "cleared"])(
   "cancels a retained progress waiter and reconciles %s without replay",
   async (desktopOutcome) => {
     const waiting = createDeferred();
@@ -90,6 +90,26 @@ it.each([
     "computer.status",
   ]);
 });
+
+it.each(["setup", "test", "repair", "off"] as const)(
+  "keeps %s failure context on an immediate error",
+  async (action) => {
+    const request = vi.fn(async (method: string) =>
+      method === "computer.status"
+        ? { desktop: { ...status.desktop, selection: "on", actions: [action] } }
+        : { done: true, status: "error" },
+    );
+    const session = new ComputerControlSession(createTestGatewayClient(request), () => {});
+    await session.refresh();
+    await session.start(action);
+    expect(session.message).toBe(action === "off" ? "offFailed" : "failed");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "computer.status",
+      "wizard.start",
+      "computer.status",
+    ]);
+  },
+);
 
 it("cancels a late start on the original client without presenting its consent", async () => {
   const pending = createDeferred<typeof start>();

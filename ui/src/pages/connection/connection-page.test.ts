@@ -303,7 +303,9 @@ it.each(receiptStates)(
     button("Yes")!.click();
     await waitForPage(() =>
       expect(page.textContent).toContain(
-        state === "failed" ? "The desktop check failed" : "The result is uncertain",
+        state === "failed"
+          ? "Couldn’t turn off Gateway desktop control"
+          : "The result is uncertain",
       ),
     );
     if (state === "interrupted") {
@@ -388,6 +390,109 @@ it.each(["off", "on"])(
     );
     expect(page.textContent).not.toContain(warning);
     expect(status).toHaveBeenCalledTimes(6);
+  },
+);
+
+it.each(["interactive", "manual", "managed"])(
+  "retries failed Turn off without reporting a failed test: %s",
+  async (target) => {
+    const cleanup = target !== "interactive";
+    const on = {
+      desktop: {
+        ...desktopStatus.desktop,
+        selection: "on",
+        target: "interactive",
+        approval: "valid",
+        availability: "available",
+        actions: ["test", "off"],
+      },
+    };
+    const initial = cleanup
+      ? { desktop: { ...desktopStatus.desktop, target, actions: ["off"] } }
+      : on;
+    const settled = cleanup
+      ? { desktop: { ...initial.desktop, actions: [] } }
+      : { desktop: { ...desktopStatus.desktop, selection: "off" } };
+    const status = vi
+      .fn()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(settled)
+      .mockResolvedValue(on);
+    const next = vi
+      .fn()
+      .mockResolvedValueOnce({ done: true, status: "error", desktopOutcome: "unchanged" })
+      .mockResolvedValueOnce({
+        done: true,
+        status: "done",
+        desktopOutcome: cleanup ? "cleared" : "off",
+      });
+    const current = source(
+      createTestGatewayClient(async (method: string) => {
+        if (method === "computer.status") {
+          return status();
+        }
+        if (method === "wizard.start") {
+          return {
+            sessionId: "stop",
+            done: false,
+            step: { id: "off", type: "confirm", message: "Confirm?" },
+          };
+        }
+        if (method === "wizard.next") {
+          return next();
+        }
+        return deviceSystemInfo;
+      }),
+    );
+    publish(current, { hello: desktopHello("operator.admin") });
+    const { page } = await mount(current.gateway);
+    const click = async (label: string) => {
+      await waitForPage(() => expect(findButton(page, label)?.disabled).toBe(false));
+      findButton(page, label)!.click();
+    };
+    const revoke =
+      target === "manual"
+        ? "Revoke local desktop access"
+        : cleanup
+          ? "Finish clearing approval"
+          : "Turn off";
+    const fail = cleanup
+      ? "Couldn’t clear local desktop approval"
+      : "Couldn’t turn off Gateway desktop control";
+    await click(revoke);
+    await vi.dynamicImportSettled();
+    await click("Yes");
+    await waitForPage(() => expect(page.textContent).toContain(fail));
+    expect(page.textContent).not.toContain("The desktop check failed");
+    expect(page.textContent).not.toContain("Gateway desktop control is off.");
+    await click("Refresh Computer Control");
+    await click(revoke);
+    await click("Yes");
+    const success = cleanup ? "Local desktop approval cleared." : "Gateway desktop control is off.";
+    await waitForPage(() => expect(page.textContent).toContain(success));
+    expect(page.textContent).not.toContain(fail);
+    if (cleanup) {
+      expect(page.textContent).not.toContain("Gateway desktop control is off.");
+      expect(page.textContent).toContain(
+        target === "manual" ? "external driver" : "managed separately",
+      );
+    }
+    await click("Refresh Computer Control");
+    await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
+    expect(page.textContent).toContain("On · Available");
+    expect(page.textContent).not.toContain(success);
+    expect(next).toHaveBeenCalledTimes(2);
+    if (cleanup) {
+      status.mockResolvedValueOnce(initial);
+      await click("Refresh Computer Control");
+      await waitForPage(() => expect(findButton(page, revoke)).toBeDefined());
+      expect(findButton(page, "Turn off")).toBeUndefined();
+      await click("Refresh Computer Control");
+      await waitForPage(() => expect(findButton(page, "Turn off")).toBeDefined());
+      expect(findButton(page, revoke)).toBeUndefined();
+    }
   },
 );
 

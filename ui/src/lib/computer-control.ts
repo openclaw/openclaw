@@ -45,7 +45,8 @@ export class ComputerControlSession {
   hostName?: string;
   busy = false;
   reading = false;
-  message?: Outcome | "busy" | "expired" | "failed" | "cancelled";
+  message?: Outcome | "busy" | "expired" | "failed" | "offFailed" | "cleanupFailed" | "cancelled";
+  private action?: Action;
   private sessionId?: string;
   private generation = 0;
   private waiter?: AbortController;
@@ -76,6 +77,15 @@ export class ComputerControlSession {
       if (this.saved && this.desktop?.selection === "off") {
         this.saved = false;
         this.message = "off";
+      }
+      if (
+        source === "refresh" &&
+        this.desktop &&
+        (this.message === "cleared" ||
+          this.message === "offFailed" ||
+          this.message === "cleanupFailed")
+      ) {
+        this.message = undefined;
       }
       if (this.message === "off" || (source === "refresh" && this.message === "unknown")) {
         const refreshedOn =
@@ -131,6 +141,19 @@ export class ComputerControlSession {
     }
     return status.availability === "unavailable" ? "off" : "unconfirmed";
   }
+  get offAction() {
+    const status = this.status;
+    if (this.offState === "incomplete") {
+      return "finish";
+    }
+    if (status?.target === "manual" && !status.actions.includes("setup")) {
+      return "localOff";
+    }
+    if (this.saved) {
+      return "revoke";
+    }
+    return status?.selection === "unset" && status.target !== "manual" ? "finish" : "off";
+  }
   get actions(): readonly Action[] {
     if (this.message === "off" && !this.status) {
       return this.desktop?.actions.includes("off") ? ["off"] : [];
@@ -159,6 +182,7 @@ export class ComputerControlSession {
       return;
     }
     this.reading = false;
+    this.action = action;
     this.hostName = this.desktop?.hostName ?? this.hostName;
     await this.advance(action);
   }
@@ -230,16 +254,14 @@ export class ComputerControlSession {
       if (generation !== this.generation) {
         return;
       }
-      this.message =
-        result.desktopOutcome === "saved" ||
-        result.desktopOutcome === "off" ||
-        result.desktopOutcome === "unknown"
-          ? result.desktopOutcome
-          : result.status === "error"
-            ? "failed"
-            : result.status === "cancelled"
-              ? "cancelled"
-              : result.desktopOutcome;
+      this.message = result.desktopOutcome;
+      if (!this.message || this.message === "unchanged") {
+        if (result.status === "error") {
+          this.message = this.failureMessage();
+        } else if (result.status === "cancelled") {
+          this.message = "cancelled";
+        }
+      }
     } catch (error) {
       if (generation !== this.generation) {
         return;
@@ -261,6 +283,14 @@ export class ComputerControlSession {
     if (generation === this.generation) {
       await this.settle();
     }
+  }
+  private failureMessage() {
+    if (this.action !== "off") {
+      return "failed";
+    }
+    return this.offAction === "finish" || this.offAction === "localOff"
+      ? "cleanupFailed"
+      : "offFailed";
   }
   private async stop(sessionId: string) {
     try {
@@ -293,7 +323,8 @@ export class ComputerControlSession {
     await this.settle();
   }
   private settle() {
-    if (this.message === "saved" || this.message === "off") {
+    this.action = undefined;
+    if (this.message === "saved" || this.message === "off" || this.message === "cleared") {
       this.saved = this.message === "saved";
       this.desktop = undefined;
     }

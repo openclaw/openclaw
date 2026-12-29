@@ -321,15 +321,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                       onClick={() => void owner.start(action)}
                     >
                       {t(
-                        action === "off" && offState() === "incomplete"
-                          ? "connection.computer.finish"
-                          : action === "off" &&
-                              desktop()?.target === "manual" &&
-                              !desktop()?.actions.includes("setup")
-                            ? "connection.computer.localOff"
-                            : action === "off" && saved()
-                              ? "connection.computer.revoke"
-                              : `connection.computer.${action}`,
+                        `connection.computer.${action === "off" ? (current()?.offAction ?? action) : action}`,
                       )}
                     </button>
                   )}

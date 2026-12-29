@@ -995,6 +995,11 @@ const enSettings = {
       working: "Waiting for the Gateway…",
       result: {
         saved: "Access saved.",
+        cleared: "Local desktop approval cleared. Other desktop settings are unchanged.",
+        offFailed:
+          "Couldn’t turn off Gateway desktop control. Refresh Computer Control and try again.",
+        cleanupFailed:
+          "Couldn’t clear local desktop approval. Refresh Computer Control and try again.",
         cleanupUnknown: "Couldn’t check the previous local approval. Refresh to verify cleanup.",
         off: "Gateway desktop control is off.",
         restart:
