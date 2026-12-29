@@ -328,8 +328,10 @@ internal class ChatDictationController(
       }
 
       is ChatDictationRecognitionEvent.PartialTranscript -> {
+        val transcript = event.text.trim()
+        if (transcript.isEmpty()) return
         synchronized(lock) {
-          if (operation == generation && _state.value.isActive) _partialTranscript.value = event.text.trim()
+          if (operation == generation && _state.value.isActive) _partialTranscript.value = transcript
         }
       }
 
