@@ -15,7 +15,9 @@ export function stagingComparison(event, eventName, eventSha, eventRef, checkedO
       typeof eventRef !== "string" ||
       !eventRef.startsWith("refs/heads/gh-readonly-queue/merge-queue-staging/")
     ) {
-      throw new Error("Merge group does not match the staging branch, candidate SHA, and queue ref.");
+      throw new Error(
+        "Merge group does not match the staging branch, candidate SHA, and queue ref.",
+      );
     }
     base = group.base_sha;
   } else if (eventName === "pull_request") {
