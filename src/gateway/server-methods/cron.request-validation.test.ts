@@ -100,7 +100,7 @@ it.each(["cron.add", "cron.update"] as const)(
           ...createHistoryJob("main", sessionKey),
           payload: { kind: "agentTurn" as const, message: "Must not outlive the invitation" },
         };
-        const job = await cron.add(definition);
+        const job = await cron.add(definition, { saver: { profileId: "participant" } });
         const before = structuredClone(await cron.readJob(job.id));
         const client = createCronCallerClient("main", undefined, sessionKey);
         client.internal!.operatorRunAuthority = createParticipationTestAuthority(
@@ -109,8 +109,8 @@ it.each(["cron.add", "cron.update"] as const)(
         );
         const params =
           method === "cron.add"
-            ? { ...definition, payload: { kind: "script", script: "return 1" } }
-            : { id: job.id, patch: { payload: { kind: "script", script: "return 1" } } };
+            ? { ...definition, payload: { kind: "script", script: "return 1", toolsAllow: ["read"] } }
+            : { id: job.id, patch: { payload: { kind: "script", script: "return 1", toolsAllow: ["read"] } } };
         const respond = vi.fn<RespondFn>();
         await expectDefined(
           cronHandlers[method],

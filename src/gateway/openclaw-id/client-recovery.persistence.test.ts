@@ -919,7 +919,7 @@ async function addRemote(cron: CronService, enabled = true) {
   return cron.add(
     { ...timer, enabled },
     {
-      saver: { profileId },
+      saver: { profileId, accessSource: { kind: "openclaw-id" } },
     },
   );
 }
@@ -1266,6 +1266,7 @@ it("keeps scheduled work attached across a jointly signed key change", async ({ 
     const job = await cron.add(timer, {
       saver: {
         profileId: profile.id,
+        accessSource: { kind: "openclaw-id" },
       },
     });
     await cron.add(
@@ -1273,6 +1274,7 @@ it("keeps scheduled work attached across a jointly signed key change", async ({ 
       {
         saver: {
           profileId: profile.id,
+          accessSource: { kind: "openclaw-id" },
         },
       },
     );
@@ -1403,6 +1405,7 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
     const job = await cron.add(timer, {
       saver: {
         profileId: profile.id,
+        accessSource: { kind: "openclaw-id" },
       },
     });
     const stream = await cron.add(
@@ -1410,6 +1413,7 @@ it("suspends only the OpenClaw ID owner's scheduled work after a signed reset", 
       {
         saver: {
           profileId: profile.id,
+          accessSource: { kind: "openclaw-id" },
         },
       },
     );
