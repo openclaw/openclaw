@@ -1521,6 +1521,7 @@ it("writes a new summary for a request with instructions", async () => {
 }, 180_000);
 
 it("records a cached summary reply that broke off", async () => {
+  price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
   await start();
   const key = "agent:main:manual-broken";
   await fill(key, 100_000);
@@ -1528,7 +1529,15 @@ it("records a cached summary reply that broke off", async () => {
   summaries = "break once";
   expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
   expect(requests).toEqual(["answer", "summary", "summary"]);
-  expect(await billedSummaries(key)).toHaveLength(2);
+  const reply = (output: number) =>
+    expect.objectContaining({
+      usage: expect.objectContaining({
+        cacheRead: 99_890,
+        output,
+        cost: expect.objectContaining({ cacheRead: expect.closeTo(0.049945, 5) }),
+      }),
+    });
+  expect(await billedSummaries(key)).toEqual([reply(0), reply(20)]);
 }, 180_000);
 
 it.each(["before the next one", "while it arrives"])(

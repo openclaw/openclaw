@@ -1033,6 +1033,9 @@ it.each(["finished", "broken off", "stopped"] as const)(
         break;
       }
     }
+    if (ending !== "stopped") {
+      await stream.result();
+    }
     expect(onReplyUsage.mock.calls).toEqual([[reply.usage]]);
   },
 );
