@@ -211,14 +211,14 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
         // Keep the per-run markers short enough for the model to copy verbatim.
         const gatewayMarker = `gateway-${randomUUID().slice(0, 8)}`;
         const nodeMarker = `node-${randomUUID().slice(0, 8)}`;
-        const expectedToken = `MCP_LIVE_OK_${randomUUID().replaceAll("-", "")}`;
+        const expectedToken = `MCP_LIVE_OK_${randomUUID()}`;
         const sessionKey = `agent:qa:mcp-live-${randomUUID()}`;
         const idempotencyKey = randomUUID();
         const prompt =
           `Call parity_probe on MCP server gatewayLive with marker "${gatewayMarker}". ` +
           `Call nodeLive_parity_probe with marker "${nodeMarker}". ` +
           `Copy each marker exactly as written. ` +
-          `Only after both calls return successfully, reply with exactly ${expectedToken} and nothing else.`;
+          `Only after both calls succeed, copy the next line verbatim as your entire reply. Keep every character and hyphen.\n${expectedToken}`;
         const completed = (await gateway.call(
           "agent",
           { sessionKey, message: prompt, deliver: false, idempotencyKey },
