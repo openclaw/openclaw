@@ -1,4 +1,5 @@
 import type { AuthProfileStore } from "../../auth-profiles.js";
+import { bindRecordingProfileScope } from "../../auth-profiles/published-credential.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import type { RuntimeAuthState } from "./helpers.js";
 
@@ -25,6 +26,7 @@ export function createScopedAuthProfileStore(
       return credential ? [[profileId, credential] as const] : [];
     }),
   );
+  bindRecordingProfileScope(scopedProfiles, profiles);
   const filterProfiles = (ids?: readonly string[]) =>
     (ids ?? []).filter((profileId) => scopedProfiles[profileId]);
   const scopedRuntimeExternalProfileIds = filterProfiles(store.runtimeExternalProfileIds);

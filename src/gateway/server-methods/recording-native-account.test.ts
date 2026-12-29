@@ -5,6 +5,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshotCore,
   setRuntimeAuthProfileStoreSnapshot,
 } from "../../agents/auth-profiles/runtime-snapshots.js";
+import { createScopedAuthProfileStore } from "../../agents/embedded-agent-runner/run/auth-store.js";
 import {
   nativeRuntimeRejectsAudio,
   resolveAttemptProviderInput,
@@ -143,7 +144,7 @@ it.each([
   },
 );
 
-it("applies an owned key's recording restriction to its alias, not a different key", async () => {
+function recordingKeyFixture() {
   const profile = (key: string, id?: string) => ({
     type: "api_key" as const,
     provider: "openai",
@@ -167,6 +168,11 @@ it("applies an owned key's recording restriction to its alias, not a different k
     [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: work,
   };
   const agentDir = "/tmp/recording-alias-fixture";
+  return { authStore, row, agentDir };
+}
+
+it("applies an owned key's recording restriction to its alias, not a different key", async () => {
+  const { authStore, row, agentDir } = recordingKeyFixture();
   const denies = (id: string) => nativeRuntimeRejectsAudio(row, row, id, { authStore, agentDir });
   expect([work, backup, "other", "ref"].map(denies)).toEqual([true, true, false, false]);
   await prepareSharedAuthStoreOwnership();
@@ -185,4 +191,14 @@ it("applies an owned key's recording restriction to its alias, not a different k
   } finally {
     clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
   }
+});
+
+it("keeps a text-only restriction when a retry forwards only the key alias", () => {
+  const { authStore: store, row, agentDir } = recordingKeyFixture();
+  const blocked = (id: string) => {
+    const authStore = createScopedAuthProfileStore(store, [id]);
+    expect(Object.keys(authStore.profiles)).toEqual([id]);
+    return nativeRuntimeRejectsAudio(row, row, id, { authStore, agentDir });
+  };
+  expect([blocked(backup), blocked("other")]).toEqual([true, false]);
 });

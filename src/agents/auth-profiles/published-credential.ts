@@ -84,14 +84,21 @@ export function resolvePublishedProfileCredential(
   };
 }
 
+type RecordingProfiles = AuthProfileStore["profiles"];
+const recordingProfileSources = new WeakMap<RecordingProfiles, RecordingProfiles>();
+
+export function bindRecordingProfileScope(scoped: RecordingProfiles, source: RecordingProfiles) {
+  recordingProfileSources.set(scoped, recordingProfileSources.get(source) ?? source);
+}
+
 export function sameRecordingApiKey(
   firstId: string,
   secondId: string,
-  profiles: AuthProfileStore["profiles"],
+  profiles: RecordingProfiles,
   defaults: SecretDefaults,
   agentDir?: string,
 ) {
-  const first = profiles[firstId];
+  const first = profiles[firstId] ?? recordingProfileSources.get(profiles)?.[firstId];
   const second = profiles[secondId];
   if (
     first?.type !== "api_key" ||
