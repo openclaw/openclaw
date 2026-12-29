@@ -27,6 +27,7 @@ import {
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
 import {
+  mutateSubagentObservation,
   persistWatchdogDecision,
   prepareSubagentTerminalObservation,
 } from "./subagent-registry-completion-runtime.js";
@@ -39,7 +40,6 @@ import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lif
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
-  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
   hasRestartResumeCustody,
@@ -133,7 +133,8 @@ export function createSubagentRegistryListener(config: {
         subagentRegistryLog.warn("requester settlement handler failed", { err });
       });
     });
-    const uncertainStarts = new WeakMap<object, { previous?: number; startedAt: number }>();
+    type Start = { previous?: number; attempted: number; latest: number };
+    const uncertainStarts = new WeakMap<object, Start>();
     const stopAgent = onAgentEvent((evt) => {
       if (evt.stream !== "lifecycle") {
         return;
@@ -146,11 +147,7 @@ export function createSubagentRegistryListener(config: {
       }
     });
 
-    async function handleLifecycleEvent(
-      evt: AgentEventPayload,
-      original: SubagentRunRecord,
-      readbackGuard?: SubagentCompletionRequest["readbackGuard"],
-    ) {
+    async function handleLifecycleEvent(evt: AgentEventPayload, original: SubagentRunRecord) {
       const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
       const watchdogStopped = run?.watchdogStopped === true;
       // Capture before admission so emitter teardown cannot erase the event owner.
@@ -161,14 +158,14 @@ export function createSubagentRegistryListener(config: {
         let entry = original;
         const runId = entry.runId;
         const owner = getSubagentRunRuntimeKey(entry);
-        let pausePublished = false;
+        let readbackGuard: SubagentCompletionRequest["readbackGuard"];
         const isCurrent = () => {
           const current = runs.get(runId);
           return (
             isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
             current !== undefined &&
             isSameSubagentRunOwner(current, entry) &&
-            (pausePublished || readbackGuard?.(current) !== false)
+            readbackGuard?.(current) !== false
           );
         };
         if (!isCurrent()) {
@@ -187,9 +184,9 @@ export function createSubagentRegistryListener(config: {
           if (startedAt) {
             const pendingStart = uncertainStarts.get(owner);
             if (pendingStart) {
-              pendingStart.startedAt = startedAt;
+              pendingStart.latest = startedAt;
             }
-            let attempt: { previous?: number; startedAt: number } | undefined;
+            let attempt: Start | undefined;
             await mutateSubagentRuns(
               [runId],
               (rows) => {
@@ -206,7 +203,11 @@ export function createSubagentRegistryListener(config: {
                 ) {
                   return { value: undefined };
                 }
-                attempt = { previous: current.execution.startedAt, startedAt };
+                attempt = {
+                  previous: current.execution.startedAt,
+                  attempted: startedAt,
+                  latest: startedAt,
+                };
                 return {
                   value: undefined,
                   postimages: new Map([
@@ -244,8 +245,8 @@ export function createSubagentRegistryListener(config: {
         if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
           return;
         }
-        const observe = () =>
-          mutateSubagentRuns(
+        const observe = (retry?: () => boolean) =>
+          mutateSubagentObservation(
             [runId],
             (rows) => {
               const current = rows.get(runId)!;
@@ -262,6 +263,7 @@ export function createSubagentRegistryListener(config: {
               return { value: current };
             },
             { runs, context, assertCurrent },
+            retry,
           );
         let observed: SubagentRunRecord | undefined;
         if (watchdogStopped) {
@@ -282,30 +284,14 @@ export function createSubagentRegistryListener(config: {
             }
           }
         } else {
-          try {
-            observed = await observe();
-          } catch (error) {
-            if (!(error instanceof SubagentRegistryWriteError && error.readback)) {
-              throw error;
-            }
-            void error.readback
-              .then(() => {
-                assertCurrent();
-                return handleLifecycleEvent(
-                  evt,
-                  original,
-                  (current) =>
-                    current.execution.status === "running" &&
-                    !current.killIntent &&
-                    !current.killReconciliation &&
-                    !config.newerGenerationOwnsSession(current),
-                );
-              })
-              .catch((err: unknown) => {
-                subagentRegistryLog.warn("lifecycle event recovery failed", { err, runId });
-              });
-            return;
-          }
+          observed = await observe(() => {
+            readbackGuard = (current) =>
+              current.execution.status === "running" &&
+              !current.killIntent &&
+              !current.killReconciliation &&
+              !config.newerGenerationOwnsSession(current);
+            return isCurrent();
+          });
         }
         if (!observed) {
           return;
@@ -313,9 +299,9 @@ export function createSubagentRegistryListener(config: {
         const attempt = uncertainStarts.get(owner);
         const observedStart =
           attempt &&
-          attempt.previous !== undefined &&
-          attempt.previous === observed.execution.startedAt
-            ? attempt.startedAt
+          (attempt.previous === observed.execution.startedAt ||
+            attempt.attempted === observed.execution.startedAt)
+            ? attempt.latest
             : observed.execution.startedAt;
         if (startedAt !== undefined && observedStart !== undefined && observedStart !== startedAt) {
           return;
@@ -340,8 +326,9 @@ export function createSubagentRegistryListener(config: {
           runs,
           context,
           assertCurrent,
+          ownsSession: (current) => !config.newerGenerationOwnsSession(current),
           onPausePublished: () => {
-            pausePublished = true;
+            readbackGuard = undefined;
           },
           clearPending: () => pendingLifecycle.clear(runId),
           adoptPaused: config.adoptPausedSubagentRunIntoSuccessor,

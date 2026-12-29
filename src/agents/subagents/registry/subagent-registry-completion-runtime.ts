@@ -22,13 +22,16 @@ import { listCommandsAwaitedByReply } from "./subagent-registry-execution-cleanu
 import { GATEWAY_ADMISSION_RETRY_DELAY_MS } from "./subagent-registry-helpers.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
+import type { SubagentRunMutation } from "./subagent-registry-mutation.types.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   restoreSubagentRunsFromDisk,
   SubagentRegistryMutationRejectedError,
+  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
+import type { SubagentRunMutationOptions } from "./subagent-registry-persistence.types.js";
 import {
   markSubagentRunPausedAfterYield,
   plainReplyPauses,
@@ -92,6 +95,28 @@ async function listAwaitedCommands(entry: SubagentRunRecord, terminal: AgentRunT
     : [];
 }
 
+export async function mutateSubagentObservation<T>(
+  runIds: string[],
+  plan: (rows: ReadonlyMap<string, SubagentRunRecord>) => SubagentRunMutation<T>,
+  options: SubagentRunMutationOptions<SubagentRunMutation<T>>,
+  retry?: () => boolean,
+): Promise<T | undefined> {
+  for (;;) {
+    try {
+      return await mutateSubagentRuns(runIds, plan, options);
+    } catch (error) {
+      if (!retry || !(error instanceof SubagentRegistryWriteError && error.readback)) {
+        throw error;
+      }
+      await error.readback;
+      if (!retry() || isGatewayRestartDraining()) {
+        return undefined;
+      }
+      await delay(GATEWAY_ADMISSION_RETRY_DELAY_MS);
+    }
+  }
+}
+
 export async function prepareSubagentTerminalObservation(params: {
   entry: SubagentRunRecord;
   terminal: AgentRunTerminalOutcome;
@@ -100,6 +125,7 @@ export async function prepareSubagentTerminalObservation(params: {
   runs: Map<string, SubagentRunRecord>;
   context: OpenClawStateWorkerContext;
   assertCurrent: () => void;
+  ownsSession: (entry: SubagentRunRecord) => boolean;
   onPausePublished?: () => void;
   clearPending: () => void;
   adoptPaused: (entry: SubagentRunRecord) => Promise<boolean>;
@@ -116,7 +142,8 @@ export async function prepareSubagentTerminalObservation(params: {
         )
       : undefined;
   if ((params.yielded || awaitsCommand) && !entry.collect) {
-    await mutateSubagentRuns(
+    let recovering = false;
+    await mutateSubagentObservation(
       [entry.runId],
       (rows) => {
         const current = rows.get(entry.runId);
@@ -124,6 +151,7 @@ export async function prepareSubagentTerminalObservation(params: {
           throw new Error("Subagent yield lost its original run");
         }
         if (
+          (recovering && current.execution.status !== "running") ||
           current.collect ||
           current.killIntent ||
           current.killReconciliation ||
@@ -144,11 +172,33 @@ export async function prepareSubagentTerminalObservation(params: {
             : {}),
         };
       },
-      { runs, context, assertCurrent, onPublished: params.onPausePublished },
+      {
+        runs,
+        context,
+        assertCurrent: () => {
+          assertCurrent();
+          if (recovering && !params.ownsSession(entry)) {
+            throw new SubagentRegistryMutationRejectedError("Subagent pause owner changed");
+          }
+        },
+        onPublished: params.onPausePublished,
+      },
+      () => {
+        recovering = true;
+        const current = getCurrentSubagentRunOwner(runs, entry);
+        if (isSubagentPausedByYield(current) && current.execution.endedAt === terminal.endedAt) {
+          params.onPausePublished?.();
+          return false;
+        }
+        return current?.execution.status === "running" && params.ownsSession(current);
+      },
     );
     assertCurrent();
     const paused = runs.get(entry.runId);
-    if (isSubagentPausedByYield(paused)) {
+    if (
+      isSubagentPausedByYield(paused) &&
+      (!recovering || (params.ownsSession(paused) && paused.execution.endedAt === terminal.endedAt))
+    ) {
       if (awaitsCommand) {
         plainReplyPauses.set(getSubagentRunRuntimeKey(paused), awaitedCommands);
       }
@@ -374,8 +424,13 @@ export function createSubagentRegistryCompletionRuntime(config: {
               if (!current || !isHostCurrent() || !canResume(current)) {
                 return;
               }
-              if (current.execution.status === "running") {
-                readbackGuard = (row) => row.execution.status === "running" && canResume(row);
+              const unfinished = (row: SubagentRunRecord) =>
+                row.execution.status === "running" ||
+                (row.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
+                  row.killReconciliation !== undefined &&
+                  ownedParams.reason === SUBAGENT_ENDED_REASON_COMPLETE);
+              if (unfinished(current)) {
+                readbackGuard = (row) => unfinished(row) && canResume(row);
                 scheduleSubagentCompletionRetry(ownedParams, source, current, runCompletion);
                 return;
               }

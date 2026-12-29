@@ -215,7 +215,7 @@ export async function completeSubagentRunAttempt(
             (current) =>
               isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
               !current.killIntent &&
-              !current.killReconciliation &&
+              current.killReconciliation?.taskCancellationAccepted !== true &&
               !context.newerGenerationOwnsSession(current),
           );
         }
