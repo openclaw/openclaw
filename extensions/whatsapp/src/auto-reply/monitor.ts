@@ -15,6 +15,7 @@ import {
   warn,
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
+import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { enqueueSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { WHATSAPP_AUTH_UNSTABLE_CODE, WhatsAppAuthUnstableError } from "../auth-store.js";
@@ -95,17 +96,18 @@ export async function monitorWebChannel(
     accountId: tuning.accountId,
   });
   const accountLabel = `[${account.accountId}]`;
+  const selector = /^[a-z0-9_][a-z0-9_.-]*$/i.test(account.accountId)
+    ? `--account ${account.accountId}`
+    : `--account=${shellEscape(account.accountId)}`;
+  const accountCommand = (action: "login" | "logout") =>
+    formatCliCommand(`openclaw channels ${action} --channel whatsapp ${selector}`);
   const logAccountError = (message: string) => runtime.error(`${accountLabel} ${message}`);
   const heartbeatLogger = getChildLogger({
     module: "web-heartbeat",
     runId,
     accountId: account.accountId,
   });
-  const reconnectLogger = getChildLogger({
-    module: "web-reconnect",
-    runId,
-    accountId: account.accountId,
-  });
+  const reconnectLogger = getChildLogger({ module: "web-reconnect", runId });
   const loadCurrentMonitorConfig = () =>
     resolveWebMonitorConfigSnapshot({
       cfg: getRuntimeConfig(),
@@ -346,18 +348,18 @@ export async function monitorWebChannel(
             );
           } else if (decision.healthState === "logged-out") {
             logAccountError(
-              `WhatsApp session logged out during setup. Run \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` to relink.`,
+              `WhatsApp session logged out during setup. Run \`${accountCommand("login")}\` to relink.`,
             );
           } else if (decision.healthState === "conflict") {
             logAccountError(
-              `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${formatCliCommand("openclaw channels logout --channel whatsapp")}\` before \`${formatCliCommand("openclaw channels login --channel whatsapp")}\`. Stopping web monitoring.`,
+              `WhatsApp Web connection closed during setup (status ${normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${accountCommand("logout")}\` before \`${accountCommand("login")}\`. Stopping web monitoring.`,
             );
           } else {
             logAccountError(
               `WhatsApp Web connection closed during setup (${setupStatus}) after ${decision.reconnectAttempts}/${reconnectPolicy.maxAttempts} attempts. ` +
                 (setup5xx
                   ? "Restart the channel and check the disconnect reason if it fails again."
-                  : `Relink with \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` if the issue persists.`),
+                  : `Relink with \`${accountCommand("login")}\` if the issue persists.`),
             );
           }
           await controller.shutdown();
@@ -399,11 +401,12 @@ export async function monitorWebChannel(
           const errorStr = formatError(reason);
           reconnectLogger.warn(
             {
-              accountId: account.accountId,
-              connectionId: connection.connectionId,
+              reconnectAccountId: account.accountId,
+              reconnectConnectionId: connection.connectionId,
+              sourceAccountKnown: false,
               error: errorStr,
             },
-            "web reconnect: unhandled rejection from WhatsApp socket; forcing reconnect",
+            `web reconnect: forcing reconnect for ${accountLabel} after a process-wide rejection (source account unknown)`,
           );
           controller.forceClose({
             status: 499,
@@ -445,7 +448,11 @@ export async function monitorWebChannel(
           }),
         }).catch((err: unknown) => {
           reconnectLogger.warn(
-            { connectionId: connection.connectionId, error: String(err) },
+            {
+              accountId: account.accountId,
+              connectionId: connection.connectionId,
+              error: String(err),
+            },
             `${mode} drain failed`,
           );
         });
@@ -541,7 +548,7 @@ export async function monitorWebChannel(
 
         if (decision.healthState === "logged-out") {
           logAccountError(
-            `WhatsApp session logged out. Run \`${formatCliCommand("openclaw channels login --channel whatsapp")}\` to relink.`,
+            `WhatsApp session logged out. Run \`${accountCommand("login")}\` to relink.`,
           );
         } else if (decision.healthState === "conflict") {
           reconnectLogger.warn(
@@ -554,7 +561,7 @@ export async function monitorWebChannel(
             "web reconnect: non-retryable close status; stopping monitor",
           );
           logAccountError(
-            `WhatsApp Web connection closed (status ${decision.normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${formatCliCommand("openclaw channels logout --channel whatsapp")}\` before \`${formatCliCommand("openclaw channels login --channel whatsapp")}\`. Stopping web monitoring.`,
+            `WhatsApp Web connection closed (status ${decision.normalized.statusLabel}: session conflict). Resolve conflicting WhatsApp Web sessions, then restart the channel. To force a fresh QR, run \`${accountCommand("logout")}\` before \`${accountCommand("login")}\`. Stopping web monitoring.`,
           );
         } else {
           reconnectLogger.warn(

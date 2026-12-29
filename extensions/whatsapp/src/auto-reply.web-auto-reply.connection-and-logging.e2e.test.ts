@@ -287,7 +287,7 @@ it.each([
     "Boom 428",
     () => toErrorObject({ output: { statusCode: 428 } }, "Non-Error thrown"),
     10,
-    ["status 428", "Retry 1/2", "2/2 attempts"],
+    ["status 428", "Retry 1/2", "2/2 attempts", "login --channel whatsapp --account work"],
   ],
   [
     "unstable auth",
@@ -304,6 +304,7 @@ it.each([
 
     const { runtime, run, sleep } = startMonitor({
       listenerFactory,
+      accountId: "work",
       reconnect: { initialMs, maxMs: initialMs, maxAttempts: 2, factor: 1.1 },
     });
 
@@ -387,6 +388,7 @@ it.each([500, 515])(
 it("marks an opening-phase remote logout as a terminal disconnect", async () => {
   vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode: 401 } });
   const { runtime, run, listenerFactory, sleep, statuses } = startMonitor({
+    accountId: "two words",
     listenerFactory: vi.fn(async () => createMockWebListener()),
   });
 
@@ -399,7 +401,7 @@ it("marks an opening-phase remote logout as a terminal disconnect", async () => 
     ...blockedStatus("logged-out"),
     terminalDisconnect: true,
   });
-  expectErrorContaining(runtime.error, "openclaw channels login --channel whatsapp");
+  expectErrorContaining(runtime.error, "channels login --channel whatsapp --account='two words'");
 });
 
 it("drains pending deliveries while connected and stops after close", async () => {
@@ -488,6 +490,11 @@ it.each([
     expectStatus(statuses, { connected: false, healthState });
     expect(statuses.at(-1)).toMatchObject(blockedStatus(healthState));
     expectErrorContaining(runtime.error, `[${accountId}] WhatsApp`);
+    const target = `--channel whatsapp --account ${accountId}`;
+    expectErrorContaining(runtime.error, `channels login ${target}`);
+    if (status === 440) {
+      expectErrorContaining(runtime.error, `channels logout ${target}`);
+    }
   },
 );
 
