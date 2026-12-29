@@ -66,14 +66,10 @@ export function cronExecutionActor(
 
 export function resolveCronOwnerTransferError(
   job: Pick<CronStoredJob, "ownerTransferPending" | "payload" | "trigger">,
-  forNewOwner = false,
 ): string | undefined {
-  if (!job.ownerTransferPending || (job.payload.kind === "command" && !job.trigger)) {
-    return undefined;
-  }
-  return forNewOwner
-    ? "This automation was handed over to you. Turn it on on the Automations page to accept it, then run it."
-    : "This automation is waiting for its new owner. They can open it on the Automations page and turn it on.";
+  return job.ownerTransferPending && (job.payload.kind !== "command" || job.trigger)
+    ? "This automation is waiting for its new owner to accept it. The new owner can open it on the Automations page and turn it on."
+    : undefined;
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {

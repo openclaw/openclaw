@@ -65,7 +65,9 @@ export async function executeJobCore(
     return resolveAbortError();
   }
   const transferError =
-    options?.manualRun || job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent"
+    (options?.manualRun && !job.enabled) ||
+    job.payload.kind === "agentTurn" ||
+    job.payload.kind === "systemEvent"
       ? resolveCronOwnerTransferError(job)
       : undefined;
   if (transferError) {

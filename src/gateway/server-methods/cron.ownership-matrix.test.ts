@@ -325,14 +325,13 @@ describe("cron ownership access matrix", () => {
           createCronJob({ id: "cron-1", ...offered, ...changed }),
           getRuntimeConfig,
         );
-        for (const [client, message] of [
-          [previous, "waiting for its new owner"],
-          [heir, "handed over to you"],
-        ] as const) {
+        for (const client of [previous, heir]) {
           const reply = (await invokeCron("cron.run", { id: "cron-1" }, { context, client })).respond
             .mock.calls[0];
           expect(reply?.[0]).toBe(false);
-          expect(reply?.[2]).toMatchObject({ message: expect.stringContaining(message) });
+          expect(reply?.[2]).toMatchObject({
+            message: expect.stringMatching(/new owner .* turn it on/),
+          });
         }
         expect(context.cron.enqueueRun).not.toHaveBeenCalled();
       }

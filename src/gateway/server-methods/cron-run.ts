@@ -33,7 +33,7 @@ export const cronRunHandler = scopedCronJobHandler(
       respondInvalidCronParams(respond, "cron.run", "Gateway process changed after preflight");
       return;
     }
-    const transferError = resolveCronOwnerTransferError(job, human.owns(job));
+    const transferError = job.enabled ? undefined : resolveCronOwnerTransferError(job);
     if (transferError) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, transferError));
       return;
