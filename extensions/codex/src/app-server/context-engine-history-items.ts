@@ -143,7 +143,8 @@ function hasVisibleAnswer(message: Extract<AgentMessage, { role: "assistant" }>)
     })
     .join("");
   const rawText = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(text)).text;
-  return prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition === "visible";
+  const { terminalReply } = prepareAgentRunTerminalReply({ rawText });
+  return terminalReply.disposition === "visible" && terminalReply.text !== "HEARTBEAT_OK";
 }
 
 export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessage[] | undefined {
