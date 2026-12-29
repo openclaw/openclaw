@@ -66,13 +66,15 @@ private actor DesktopWizardFixture {
             if visible == "off", scenario == "off-incomplete" { actions = #"["setup","off"]"# }
             let pending = visible == "off" && scenario == "off-manual"
             let delayed = scenario == "saved-reload" && visible == "on" && self.savedReads < 3
+            let replacing = scenario == "saved-replacement" && visible == "on" && self.savedReads < 3
+            let application = replacing ? #""pendingApplication":true,"# : ""
             let target = pending ? "manual" : (visible == "on" && !delayed ? "interactive" : "none")
             let availability = visible == "on" ? "unknown" : (pending ? "available" : "unavailable")
             var lastTest = "null"
             if scenario == "model-failed", self.followUpFailed, visible == "on" {
                 lastTest = #"{"outcome":"failed","atMs":42}"#
             }
-            if visible == "on", ["saved-idle", "saved-reload", "refresh-off"].contains(scenario) {
+            if visible == "on", ["saved-idle", "saved-reload", "saved-replacement", "refresh-off"].contains(scenario) {
                 lastTest = #"{"outcome":"passed","atMs":42}"#
             }
             var approval = visible == "on" ? "valid" : "missing"
@@ -87,7 +89,7 @@ private actor DesktopWizardFixture {
             return """
             {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"\(target)",
             "availability":"\(availability)","selection":"\(visible)","approval":"\(approval)",
-            "actions":\(actions),"lastTest":\(lastTest)}}
+            \(application)"actions":\(actions),"lastTest":\(lastTest)}}
             """
         case "wizard.start":
             #expect(params["flow"] as? String == "desktop")
@@ -422,7 +424,7 @@ struct OnboardingDashboardHandoffTests {
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
         "off-interrupted", "off-stale", "off-manual", "off-unknown", "off-cleared",
         "follow-up-cancel", "follow-up-error", "model-failed", "saved-reload",
-        "saved-idle", "refresh-off", "throw-confirmed",
+        "saved-idle", "saved-replacement", "refresh-off", "throw-confirmed",
         "throw-start", "throw-unchanged", "throw-missing", "throw-off", "throw-cleared", "throw-unknown",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
@@ -453,11 +455,12 @@ struct OnboardingDashboardHandoffTests {
     private func checkDesktopView(
         _ setup: OnboardingDesktopSetup,
         name: String? = nil,
-        recovery: String? = nil) async throws
+        recovery: String? = nil,
+        waiting: Bool? = nil) async throws
     {
         let directory = ProcessInfo.processInfo.environment["OPENCLAW_TEST_MENU_CAPTURE_DIR"]
-        let savedReload = name == "onboarding-desktop-saved-reload"
-        let savedIdle = name == "onboarding-desktop-saved-idle"
+        let savedReload = waiting == true || name == "onboarding-desktop-saved-reload"
+        let savedIdle = waiting == false || name == "onboarding-desktop-saved-idle"
         guard recovery != nil || directory != nil || savedReload || savedIdle else { return }
         _ = AppKitTestSupport.application
         let hosting = NSHostingView(rootView: OnboardingDesktopSetupView(model: setup, complete: {})
@@ -488,7 +491,9 @@ struct OnboardingDashboardHandoffTests {
                 #expect(restart == savedReload)
                 let onDemand = labels.contains { $0.contains("checks desktop availability") }
                 #expect(onDemand == savedIdle)
-                #expect(labels.contains("Refresh Computer Control"))
+                let ask = labels.contains { $0.contains("Ask an agent with vision") }
+                #expect(ask == savedIdle)
+                #expect(labels.contains("Refresh Computer Control") == (waiting != false))
                 #expect(labels.contains("Turn off Gateway computer control"))
                 #expect(labels.contains("Continue"))
             } else if setup.outcome == "cleared" || (setup.outcome == "off" && !setup.canTurnOff) {
@@ -766,18 +771,22 @@ struct OnboardingDashboardHandoffTests {
                         #expect(setup.operationFailed == (scenario == "inline-off-error"))
                         #expect(setup.outcome == "saved")
                         #expect(setup.canTurnOff)
-                        if scenario == "saved-reload" || scenario == "saved-idle" {
+                        if ["saved-reload", "saved-replacement", "saved-idle"].contains(scenario) {
                             #expect(setup.desktop?.lastTest?.outcome == "passed")
                             #expect(setup.desktop?.availability == "unknown")
                             #expect(setup.needsRefresh)
-                            if scenario == "saved-reload" {
-                                #expect(setup.desktop?.target == "none")
-                                try await self.checkDesktopView(setup, name: "onboarding-desktop-saved-reload")
+                            if scenario != "saved-idle" {
+                                let replacing = scenario == "saved-replacement"
+                                #expect(setup.desktop?.target == (replacing ? "interactive" : "none"))
+                                let capture = replacing ? nil : "onboarding-desktop-saved-reload"
+                                try await self.checkDesktopView(setup, name: capture, waiting: true)
                                 await setup.refresh()
                                 #expect(setup.needsRefresh)
+                                try await self.checkDesktopView(setup, waiting: true)
                                 await setup.refresh()
                                 expectedMethods += ["computer.status", "computer.status"]
                                 #expect(!setup.needsRefresh)
+                                try await self.checkDesktopView(setup, waiting: false)
                             } else {
                                 try await self.checkDesktopView(setup, name: "onboarding-desktop-saved-idle")
                             }

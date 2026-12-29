@@ -25,13 +25,15 @@ final class OnboardingDesktopSetup {
         let availability: String
         let actions: [String]
         let lastTest: TestResult?
+        var pendingApplication: Bool?
 
         struct TestResult: Decodable {
             let outcome: String
         }
 
         var waitingForDesktop: Bool {
-            self.selection == "on" && self.approval == "valid" && self.target == "none"
+            self.selection == "on" && self.approval == "valid" &&
+                (self.target == "none" || self.pendingApplication == true)
         }
 
         var canOffer: Bool {
@@ -395,7 +397,8 @@ struct OnboardingDesktopSetupView: View {
             if self.model.desktop?.waitingForDesktop == true {
                 Text("Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway.")
             } else if let desktop = self.model.desktop, desktop.selection == "on", desktop.approval == "valid",
-                      desktop.target == "interactive", desktop.availability != "unavailable"
+                      desktop.target == "interactive", desktop.availability != "unavailable",
+                      desktop.lastTest?.outcome == "passed"
             {
                 if desktop.availability == "unknown" {
                     Text("The Gateway checks desktop availability when an agent connects.")
