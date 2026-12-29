@@ -6,6 +6,7 @@ import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import {
   isRecord,
   normalizeStringEntries,
@@ -511,6 +512,13 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       actionCommand.opts<WikiCommandOptions>().agent?.trim() ||
       wiki.opts<WikiCommandOptions>().agent?.trim() ||
       undefined;
+    if (requestedAgentId) {
+      const selected = normalizeAgentIdStrict(requestedAgentId);
+      const asciiLowercase = requestedAgentId.replace(/[A-Z]/g, (char) => char.toLowerCase());
+      if (!selected.ok || selected.value !== asciiLowercase) {
+        throw new Error(`Unknown memory-wiki agentId: ${requestedAgentId}.`);
+      }
+    }
     const currentAppConfig = registration.getAppConfig?.();
     let agentId = requestedAgentId;
     if (
