@@ -3144,6 +3144,19 @@ class NodeRuntime internal constructor(
         }
       }
       scope.launch(Dispatchers.Default) {
+        combine(gateways, gatewayConnectionDisplay, gatewayConnectionHandoff, isForeground) { _, _, _, _ ->
+          synchronized(gatewayLifecycleIntentLock) { rediscoveredRetry() }
+        }.distinctUntilChanged().collectLatest { retry ->
+          val (connection, candidate) = retry ?: return@collectLatest
+          val probe = tlsProbeRunner.probe(candidate.host, candidate.port)
+          if (!probe.matchesPin(connection.tls?.expectedFingerprint)) return@collectLatest
+          launchGatewayLifecycle {
+            if (rediscoveredRetry() != retry) return@launchGatewayLifecycle
+            connectWithAuth(candidate, resolveGatewayConnectAuth(candidate)) { connectedEndpoint = candidate }
+          }
+        }
+      }
+      scope.launch(Dispatchers.Default) {
         combine(
           prefs.gatewayRegistry.entries,
           prefs.gatewayRegistry.connectedStableIds,
@@ -3767,6 +3780,37 @@ class NodeRuntime internal constructor(
         }
       }
     }
+
+  private fun rediscoveredGateway(endpoint: GatewayEndpoint): GatewayEndpoint? {
+    val display = gatewayConnectionDisplay.value
+    if (display.isConnected || display.nodeConnected) return null
+    val discovered = gateways.value.firstOrNull { it.stableId == endpoint.stableId } ?: return null
+    if (discovered.host == endpoint.host || discovered.port != endpoint.port) return null
+    val entry = prefs.gatewayRegistry.activeEntry() ?: return null
+    if (entry.kind != GatewayRegistryEntryKind.DISCOVERED || entry.stableId != endpoint.stableId) return null
+    if (prefs.loadGatewayTlsFingerprint(entry.stableId).isNullOrBlank()) return null
+    return endpoint.copy(host = discovered.host)
+  }
+
+  private fun GatewayTlsProbeResult.matchesPin(expected: String?): Boolean {
+    val pin = expected?.let(::normalizeGatewayTlsFingerprintInput) ?: return false
+    return fingerprintSha256?.let(::normalizeGatewayTlsFingerprintInput) == pin
+  }
+
+  private fun rediscoveredRetry(): Pair<GatewayConnectionContext, GatewayEndpoint>? {
+    if (!_isForeground.value || preferredGatewayReconnectSuppressed || gatewayConnectionOperation != null ||
+      connectingEndpoint != null || _pendingGatewayTrust.value != null
+    ) {
+      return null
+    }
+    val connection = activeGatewayConnection ?: return null
+    if (connection.attempt == null || connection.attempt !== acceptedConnectAttempt.value || connection.bootstrapHandoff?.completed == false) return null
+    val candidate = rediscoveredGateway(connectedEndpoint ?: return null) ?: return null
+    synchronized(gatewayStatusLock) {
+      if (operatorConnected || _nodeConnected.value || operatorConnectionProblem?.pauseReconnect == true || nodeConnectionProblem?.pauseReconnect == true) return null
+    }
+    return (connection to candidate).takeIf { connectionManager.resolveTlsParams(candidate) == connection.tls }
+  }
 
   private fun reconnectAfterForegroundDiscovery() {
     synchronized(gatewayLifecycleIntentLock) {
@@ -4703,8 +4747,9 @@ class NodeRuntime internal constructor(
       }
       if (manualTlsTrust || !connectionManager.resolveTlsParams(endpoint)?.expectedFingerprint.isNullOrBlank()) {
         // Revisit saved-pin trust without resetting the unchanged Gateway's chat scope.
+        val retry = if (manualTlsTrust) null else rediscoveredGateway(endpoint)
         val connectAttemptId = beginConnectAttempt(endpoint, intent)
-        beginGatewayTlsCheck(endpoint, resolveGatewayConnectAuth(endpoint), intent, connectAttemptId)
+        beginGatewayTlsCheck(endpoint, resolveGatewayConnectAuth(endpoint), intent, connectAttemptId, retry)
         return@launchGatewayLifecycle
       }
       finishGatewayConnectionOperation(intent)
@@ -5053,6 +5098,7 @@ class NodeRuntime internal constructor(
     auth: GatewayConnectAuth,
     intent: GatewayConnectionOperation,
     connectAttemptId: Long,
+    rediscovered: GatewayEndpoint? = null,
   ) {
     _pendingGatewayTrust.value = null
     val tls = connectionManager.resolveTlsParams(endpoint)
@@ -5096,7 +5142,8 @@ class NodeRuntime internal constructor(
         scope.launch {
           val tlsProbe =
             try {
-              tlsProbeRunner.probe(endpoint.host, endpoint.port) {
+              val target = rediscovered ?: endpoint
+              tlsProbeRunner.probe(target.host, target.port) {
                 synchronized(gatewayLifecycleIntentLock) {
                   if (!isCurrentConnectAttempt(connectAttemptId)) throw CancellationException("Gateway request superseded")
                   // Actual TLS probing has its own network deadline. Keep this operation's
@@ -5121,6 +5168,11 @@ class NodeRuntime internal constructor(
           launchGatewayLifecycle({ isCurrentConnectAttempt(connectAttemptId) }) {
             finishGatewayConnectionOperation(intent)
             if (!isCurrentConnectAttempt(connectAttemptId)) return@launchGatewayLifecycle
+            if (rediscovered != null) {
+              val target = if (tlsProbe.matchesPin(storedFingerprint) && rediscoveredGateway(endpoint) == rediscovered) rediscovered else endpoint
+              connectAfterTlsCheckLocked(target, auth, connectAttemptId)
+              return@launchGatewayLifecycle
+            }
             val decision =
               if (browserTarget != null && storedFingerprint != null && tlsProbe.fingerprintSha256 == null) {
                 GatewayTlsTrustDecision.Failed(tlsProbe.failure ?: GatewayTlsProbeFailure.TLS_UNAVAILABLE)
