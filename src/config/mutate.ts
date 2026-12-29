@@ -596,6 +596,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             value: includedValueToWrite,
             expectedRaw: previousIncludeRaw,
             includeGraph: {
+              rootPath: params.snapshot.path,
               hashes: {
                 ...params.writeOptions?.includeFileHashesForWrite,
                 [params.snapshot.path]: hashConfigIncludeRaw(params.snapshot.raw),

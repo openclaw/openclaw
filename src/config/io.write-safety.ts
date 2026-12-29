@@ -224,7 +224,11 @@ export function createConfigFileWriteGuard(
   publication?: {
     publicationIdentity?: ConfigFileWriteIdentity | null;
     snapshot: Pick<ConfigFileSnapshot, "path" | "exists" | "raw" | "readError">;
-    includeGraph: { hashes: Record<string, string>; targets: Record<string, string> };
+    includeGraph: {
+      rootPath?: string;
+      hashes: Record<string, string>;
+      targets: Record<string, string>;
+    };
     onRootRemoved?: () => void;
     onRootPublished?: () => void;
     preserveDirectoryMode?: boolean;
@@ -376,7 +380,11 @@ export function assertBaseSnapshotStillCurrent(
   snapshot: Pick<ConfigFileSnapshot, "path" | "exists" | "raw" | "readError">,
   configPath: string,
   ioFs: typeof fs,
-  includeGraph?: { hashes: Record<string, string>; targets: Record<string, string> },
+  includeGraph?: {
+    rootPath?: string;
+    hashes: Record<string, string>;
+    targets: Record<string, string>;
+  },
   includePathProofs?: ReadonlyMap<string, ReturnType<typeof captureConfigFileWritePathProof>>,
   validateUtf8 = false,
 ): void {
@@ -417,9 +425,16 @@ export function assertBaseSnapshotStillCurrent(
       if (!isMissingPathError(error)) {
         throw error;
       }
-      throw new ConfigMutationConflictError("included config disappeared since last load", {
-        retryable: false,
-      });
+      const disappeared = new ConfigMutationConflictError(
+        "included config disappeared since last load",
+        {
+          retryable: includePath === includeGraph?.rootPath,
+        },
+      );
+      if (!disappeared.retryable) {
+        throw disappeared;
+      }
+      contentConflict ??= disappeared;
     }
   }
   if (snapshot.readError) {

@@ -955,6 +955,54 @@ describe("config mutate helpers", () => {
     },
   );
 
+  it.each(
+    (["preflight", "publication"] as const).flatMap((phase) =>
+      [false, true].map((missingInclude) => ({ phase, missingInclude })),
+    ),
+  )(
+    "keeps main-root loss retryable at $phase unless a reviewed include is also missing ($missingInclude)",
+    async ({ phase, missingInclude }) => {
+      const { file, raws, configIO, snapshot, writeOptions } = await configFixture(
+        "missing-main-root",
+        {
+          "openclaw.json": {
+            gateway: { $include: "./gateway.json" },
+            logging: { $include: "./logging.json" },
+          },
+          "gateway.json": { mode: "local", port: 19001 },
+          "logging.json": { level: "info" },
+        },
+      );
+      const remove = async () => {
+        await fs.unlink(file("openclaw.json"));
+        if (missingInclude) {
+          await fs.unlink(file("logging.json"));
+        }
+      };
+      const write = replaceConfigFile({
+        io: configIO,
+        snapshot,
+        baseHash: snapshot.hash,
+        nextConfig: { ...snapshot.sourceConfig, gateway: { mode: "local", port: 19002 } },
+        writeOptions: {
+          ...writeOptions,
+          ...(phase === "preflight"
+            ? { preCommitRuntimePreflight: remove }
+            : { beforeCommit: remove }),
+        },
+      });
+      await expect(write).rejects.toBeInstanceOf(ConfigMutationConflictError);
+      await expect(write).rejects.toHaveProperty("retryable", !missingInclude);
+      await expect(fs.stat(file("openclaw.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(file("gateway.json"), "utf8")).toBe(raws["gateway.json"]);
+      if (missingInclude) {
+        await expect(fs.stat(file("logging.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(await fs.readFile(file("logging.json"), "utf8")).toBe(raws["logging.json"]);
+      }
+    },
+  );
+
   it.each([
     {
       name: "repairs a malformed single-file top-level include",

@@ -222,7 +222,11 @@ export async function writeRootBoundJsonFile(params: {
   expectedTargetPath: string;
   value: unknown;
   expectedRaw: string | null;
-  includeGraph: { hashes: Record<string, string>; targets: Record<string, string> };
+  includeGraph: {
+    rootPath?: string;
+    hashes: Record<string, string>;
+    targets: Record<string, string>;
+  };
   assertIncludeGraphForWrite: (committedHash?: string) => Promise<void>;
   assertConfigPathForWrite: () => void;
   assertOwnerForRollback: () => void;

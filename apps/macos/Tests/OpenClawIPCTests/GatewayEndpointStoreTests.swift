@@ -1823,6 +1823,65 @@ extension GatewayEndpointStoreTests {
         }
     }
 
+    @MainActor
+    @Test func `canonical token edit before watcher refuses recovery without retiring readiness`() async throws {
+        let configPath = TestIsolation.tempConfigPath()
+        defer { try? FileManager.default.removeItem(atPath: configPath) }
+        func write(_ token: String) throws {
+            try JSONSerialization.data(withJSONObject: ["gateway": [
+                "mode": "remote", "remote": [
+                    "transport": "ssh",
+                    "sshTarget": "fixture@gateway.example.test",
+                    "token": token,
+                ],
+            ]]).write(to: URL(fileURLWithPath: configPath))
+        }
+        try write("synthetic-before")
+        try await TestIsolation.withIsolatedState(
+            env: ["OPENCLAW_CONFIG_PATH": configPath],
+            defaults: [
+                connectionModeKey: "unconfigured",
+                hostsLocalGatewayWithRemotePrimaryKey: false,
+            ]) {
+                let state = AppState(preview: true)
+                let gate = GatewayEndpointRouteLookupGate()
+                let ensures = LockIsolated(0)
+                let refusals = LockIsolated(0)
+                let store = self.makeStore(
+                    sourceSnapshot: { try await GatewayEndpointStore._testLiveSourceSnapshot(
+                        state: state,
+                        beforeConfigRead: {}) },
+                    remoteRouteIfRunning: { .init(localPort: 49218, generation: 7) },
+                    ensureRemoteTunnel: { ensures.withValue { $0 += 1 }
+                        throw CancellationError()
+                    },
+                    stopRemoteTunnel: { admitted in
+                        _ = await gate.lookup()
+                        guard await admitted() else { refusals.withValue { $0 += 1 }
+                            return
+                        }
+                        Issue.record("Obsolete canonical selection stopped a tunnel")
+                    },
+                    liveSourceIsCurrent: { source in
+                        await MainActor.run { state.gatewayRoutingGeneration == source.routingGeneration }
+                    })
+                let original = try await store.requireEndpoint()
+                let ready = await store.currentState()
+                let captured = try #require(original.sourceSelection)
+                let generation = state.gatewayRoutingGeneration
+                let recovery = Task { try await store.recoverRemoteControlTunnel(expectedSource: captured) }
+                await gate.waitUntilStarted()
+                try write("synthetic-after")
+                #expect(state.gatewayRoutingGeneration == generation)
+                await gate.release()
+                await #expect(throws: CancellationError.self) { try await recovery.value }
+                #expect(refusals.value == 1)
+                #expect(ensures.value == 0)
+                #expect(await store.currentState() == ready)
+                #expect(store.routeRevision == original.revision)
+            }
+    }
+
     @Test func `older recovery preserves newer same selection readiness when its stop is refused`() async throws {
         try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
             let source = self.source(mode: .remote, token: "same-token", transport: .ssh)
