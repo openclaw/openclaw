@@ -133,6 +133,37 @@ defineDiscordVoiceTests(
       }
     });
 
+    it.each(["reset", "next response"])(
+      "does not reuse a playback decision after %s",
+      async (boundary) => {
+        const { DiscordRealtimePlayback } = await import("./realtime-playback.js");
+        const dedupe = vi.spyOn(
+          DiscordRealtimePlayback.prototype,
+          "suppressDuplicateControlSpeech",
+        );
+        const { bridgeParams, entry, manager } = await createJoinedAgentProxyFixture({
+          cfg: ownerConfig,
+        });
+        try {
+          beginSpeakerTurn(entry, { realAdmission: true });
+          bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+          bridgeParams.onAssistantTranscriptItem!("Earlier item");
+          expect(dedupe).toHaveBeenCalledWith("Earlier item");
+          if (boundary === "reset") {
+            bridgeParams.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+            bridgeParams.onEvent?.({ direction: "client", type: "session.reconnect.ready" });
+          } else {
+            bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
+          }
+          bridgeParams.onTranscript?.("assistant", "New reply", true);
+          expect(dedupe).toHaveBeenCalledWith("New reply");
+        } finally {
+          dedupe.mockRestore();
+          await manager.destroy();
+        }
+      },
+    );
+
     it("stops repeated control speech on the item before the response ends", async () => {
       const text = "Cancelled the active OpenClaw run.";
       controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({

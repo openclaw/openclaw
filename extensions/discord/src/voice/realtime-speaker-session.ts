@@ -336,6 +336,12 @@ export class DiscordRealtimeSpeakerSession {
         if (this.isStopped()) {
           return;
         }
+        if (
+          (event.direction === "client" && event.type === "session.continuity.reset") ||
+          (event.direction === "server" && event.type === "response.created")
+        ) {
+          itemSuppressed = undefined;
+        }
         this.handleBridgeEvent(event);
         if (event.direction === "client" && event.type === "session.reconnect.ready") {
           onReady();
