@@ -756,6 +756,44 @@ describe("recoverEmbeddedRunAttempt", () => {
       "invalid_value",
     ],
     [
+      "wrapper prose beside a typed error",
+      JSON.stringify({
+        message: "Retry after 75s",
+        error: { code: "service_unavailable", message: "Retry after 2s" },
+      }),
+      true,
+      503,
+      2000,
+    ],
+    [
+      "stale quota type beside the active final error",
+      JSON.stringify({
+        attempts: [
+          { status: 503, type: "usage_limit_reached", error: { code: "service_unavailable" } },
+        ],
+      }),
+      true,
+      503,
+      2000,
+    ],
+    [
+      "typed wait beside a status-bearing explanation",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            details: [
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" },
+              { status: 503, message: "Try again in 12s" },
+            ],
+          },
+        ],
+      }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "final attempt's active typed error beats its stale message",
       JSON.stringify({
         attempts: [

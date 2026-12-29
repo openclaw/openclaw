@@ -407,6 +407,41 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         expected: 12000,
       },
       {
+        body: {
+          message: "Retry after 75s",
+          error: { code: "service_unavailable", message: "Retry after 2s" },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: {
+          attempts: [
+            { status: 503, type: "usage_limit_reached", error: { code: "service_unavailable" } },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: {
+          attempts: [
+            {
+              status: 503,
+              details: [
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" },
+                { status: 503, message: "Try again in 12s" },
+              ],
+            },
+          ],
+        },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
+      {
         body: rawRejection,
         status: 503,
         header: "2",

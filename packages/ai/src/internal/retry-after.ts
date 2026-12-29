@@ -460,6 +460,15 @@ type HttpResponseClassification = {
   attemptLabels?: { code?: string; type?: string };
 };
 
+function hasHttpDiagnosticLabels(record: Record<string, unknown> | undefined): boolean {
+  return Boolean(normalizeOptionalString(record?.code) ?? normalizeOptionalString(record?.type));
+}
+
+function discardHttpPreview(record: Record<string, unknown>): void {
+  delete record.message;
+  delete record.error_description;
+}
+
 function normalizeAttemptDetails(value: unknown, remaining: number): unknown {
   const details = timingDetails(value);
   if (!Array.isArray(details)) {
@@ -468,9 +477,7 @@ function normalizeAttemptDetails(value: unknown, remaining: number): unknown {
   const entries = details.map(timingDetails);
   const hasType = (entry: unknown) => typeof ownDataValue(entry, "@type") === "string";
   const isProviderList = entries.some(hasType);
-  // A typed detail can be accompanied by a plain explanation. Without a
-  // typed detail, a list of message objects can be competing responses.
-  return entries.every((entry) => {
+  const unambiguous = entries.every((entry) => {
     const description = asOptionalRecord(entry);
     return (
       typeof entry === "string" ||
@@ -480,9 +487,10 @@ function normalizeAttemptDetails(value: unknown, remaining: number): unknown {
         Object.keys(description).length === 1 &&
         typeof description.message === "string")
     );
-  })
+  });
+  return unambiguous
     ? entries
-    : undefined;
+    : entries.filter((entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE);
 }
 
 function normalizeHttpRetryRecord(
@@ -502,11 +510,20 @@ function normalizeHttpRetryRecord(
       normalized[key] = normalizeHttpRetryRecord(field, remaining - 1);
     }
   }
+  // Collectors share the normalized record. Its wrapper preview can disagree
+  // with the labeled error about both the failure and the minimum delay.
+  if (hasHttpDiagnosticLabels(asOptionalRecord(normalized.error))) {
+    discardHttpPreview(normalized);
+  }
   if (Array.isArray(record.attempts)) {
     const attempt = normalizeHttpRetryRecord(lastProviderAttempt(record.attempts), remaining - 1);
-    normalized.attempts = attempt
-      ? [{ ...attempt, details: normalizeAttemptDetails(attempt.details, remaining - 1) }]
-      : [];
+    if (attempt) {
+      attempt.details = normalizeAttemptDetails(attempt.details, remaining - 1);
+      if (hasHttpDiagnosticLabels(asOptionalRecord(asOptionalRecord(attempt.details)?.error))) {
+        discardHttpPreview(attempt);
+      }
+    }
+    normalized.attempts = attempt ? [attempt] : [];
   }
   return normalized;
 }
@@ -533,22 +550,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     }
     const payloadError = asOptionalRecord(payload.error);
     const attemptError = asOptionalRecord(selectedAttempt?.error);
-    const hasLabels = (error: Record<string, unknown> | undefined) =>
-      Boolean(normalizeOptionalString(error?.code) ?? normalizeOptionalString(error?.type));
-    const hasPayloadLabels = hasLabels(payloadError);
-    const collectChildren = (
-      record: Record<string, unknown> | undefined,
-      discardPreview: boolean,
-    ) =>
-      HTTP_DIAGNOSTIC_FIELDS.map((key) =>
-        discardPreview && (key === "message" || key === "error_description")
-          ? undefined
-          : collect(record?.[key], depth + 1),
-      );
-    const nested = [
-      ...collectChildren(payload, hasPayloadLabels),
-      ...collectChildren(selectedAttempt, hasPayloadLabels || hasLabels(attemptError)),
-    ];
+    const hasPayloadLabels = hasHttpDiagnosticLabels(payloadError);
+    const nested = [payload, selectedAttempt].flatMap((record) =>
+      HTTP_DIAGNOSTIC_FIELDS.map((key) => collect(record?.[key], depth + 1)),
+    );
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
     if (selectedNested) {
       return selectedNested;
@@ -559,23 +564,17 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       hasPayloadLabels ? undefined : attemptError,
       selectedAttempt,
     ];
+    const active = labels.find(hasHttpDiagnosticLabels);
+    const code = normalizeOptionalString(active?.code);
+    const type = normalizeOptionalString(active?.type);
     const parameterRejected =
-      labels.some(
-        (entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter",
-      ) ||
-      (labels.some(
-        (entry) => normalizeLowercaseStringOrEmpty(entry?.type) === "invalid_request_error",
-      ) &&
+      normalizeLowercaseStringOrEmpty(code) === "unknown_parameter" ||
+      (normalizeLowercaseStringOrEmpty(type) === "invalid_request_error" &&
         labels.some((entry) => normalizeOptionalString(entry?.param))) ||
       nested.some((entry) => entry?.parameterRejected);
     return {
       parameterRejected,
-      ...(selectedAttempt && {
-        attemptLabels: {
-          code: labels.map((entry) => normalizeOptionalString(entry?.code)).find(Boolean),
-          type: labels.map((entry) => normalizeOptionalString(entry?.type)).find(Boolean),
-        },
-      }),
+      ...(selectedAttempt && { attemptLabels: { code, type } }),
     };
   }
   const classification = collect(body, 0);
