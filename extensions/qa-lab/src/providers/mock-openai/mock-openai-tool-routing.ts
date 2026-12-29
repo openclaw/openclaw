@@ -639,7 +639,10 @@ export function readScenarioToolCompletion(
   const completedYields = new Set<string>();
   return {
     rawToolOutput,
-    currentTaskReceipt: plan !== undefined && !plan.retired,
+    currentTaskReceipt:
+      wire !== undefined &&
+      !plan?.retired &&
+      matchesMockCall(toolOutputCallId, wire.plannedToolCallId, wire.plannedToolItemId),
     // A poll may arrive after a different user task starts. Date its result by
     // the original exec or the pending receipt if compaction removed that call.
     taskOrigin:

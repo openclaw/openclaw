@@ -1777,6 +1777,28 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it("keeps a pending write through a resume with a mismatched item ID", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const id = callIdOf(write, "write");
+    const success = JSON.stringify(compactionWriteResult);
+    const wrong = toolResult(`${id}|other-item`, success);
+    const history = userInputs("Read the file.", wrong, "Continue after compaction.");
+    expectNoTool(await respondOpenAi(server, history));
+    expect(await openAiReply(server, [toolResult(id, success)])).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
+  });
+
+  it("honors an authored replacement followed by unrelated and current receipts", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+    const input = userInputs(ferryPrompt, toolResult("other", "old"), late);
+    expect(await openAiReply(server, input)).toBe("FERRY-OK");
+    expect(await openAiReply(server, [late])).not.toBe("Protocol note: replay unsafe after write.");
+  });
+
   it("rejects an ambiguous wait before restoring a pending write", async () => {
     const server = await startMockServer();
     const tools = CODE_MODE_TOOLS;
