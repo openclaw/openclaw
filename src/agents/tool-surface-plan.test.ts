@@ -730,7 +730,10 @@ describe("applyAgentToolSurfaceCatalog", () => {
       }
       if (pinned !== undefined) {
         catalogRef.hasSessionToolListing = pinned;
-        catalogRef.sessionPinnedToolNames = new Set([client ? "knowledge_record" : "unrelated"]);
+        catalogRef.sessionPinnedToolNames = new Set([
+          "dispatch_action",
+          client ? "knowledge_record" : "unrelated",
+        ]);
       }
       const pluginTool = (name: string, size: number) => {
         const tool = {

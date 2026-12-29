@@ -743,6 +743,8 @@ export function applyToolCatalogCompaction(
   });
   let reservedNativeNames: Set<string> | undefined;
   const canDispatch =
+    (!catalogRef.hasSessionToolListing ||
+      catalogRef.sessionPinnedToolNames?.has(TOOL_CALL_RAW_TOOL_NAME)) &&
     controlToolNames.has(TOOL_CALL_RAW_TOOL_NAME) &&
     tools.some(
       (tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME && isAgentToolExecutionAvailable(tool),

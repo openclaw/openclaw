@@ -439,10 +439,11 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     { direct: true, dispatch: true },
     { direct: false, dispatch: true },
     { direct: true, dispatch: false },
+    { direct: true, dispatch: false, newlyAvailable: true },
     { direct: true, dispatch: false, includeOnly: true },
   ])(
-    "restores a saved Knowledge name when client direct=$direct and dispatch=$dispatch include=$includeOnly",
-    async ({ direct, dispatch, includeOnly }) => {
+    "restores a saved Knowledge name when client direct=$direct and dispatch=$dispatch include=$includeOnly new=$newlyAvailable",
+    async ({ direct, dispatch, includeOnly, newlyAvailable }) => {
       const { prepareSessionToolSurface, createToolResultPromptProjectionState } =
         await import("../session-prompt-state.js");
       const config = {
@@ -488,7 +489,11 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         expect(first.clientToolCallSlots).toEqual([completedSlot("first", record.name, {})]);
       }
       catalogRef.hasSessionToolListing = true;
-      catalogRef.sessionPinnedToolNames = new Set([record.name]);
+      const saved = [...controls, record];
+      catalogRef.sessionPinnedToolNames = new Set(saved.map((tool) => tool.name));
+      if (newlyAvailable) {
+        controls.push(createStubTool("dispatch_action"));
+      }
       const restored = applyToolSearchCatalog({
         config,
         catalogRef,
@@ -501,7 +506,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
         toolPolicy: "unchanged",
         entries: [],
       };
-      prepareSessionToolSurface({ ...pin, tools: [...controls, record] });
+      prepareSessionToolSurface({ ...pin, tools: saved });
       const resume = (clientTools: ReturnType<typeof clientTool>[]) =>
         prepare({
           attemptConfig: config,
