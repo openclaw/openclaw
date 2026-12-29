@@ -165,9 +165,9 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       autopilotContinuation: event.data.isAutopilotContinuation === true,
       replayIncomplete: Boolean(
         event.data.attachments?.length ||
-        (event.data.agentMode !== undefined && event.data.agentMode !== "interactive") ||
-        (transformedContent !== undefined && transformedContent !== event.data.content),
+        (event.data.agentMode !== undefined && event.data.agentMode !== "interactive"),
       ),
+      transformedContent,
       message: {
         role: "user",
         content: event.data.content,

@@ -12,6 +12,7 @@ it("advertises the inherited workspace only for the restricted turn with spawn a
       expect(fragments).toEqual([
         {
           kind: "runtime-instruction",
+          purpose: "spawn-workspace",
           text: expect.stringContaining("Omit cwd, projectId, worktree"),
         },
       ]);

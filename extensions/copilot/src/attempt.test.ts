@@ -1186,6 +1186,72 @@ describe("runCopilotAttempt", () => {
     },
   );
 
+  it.each(["guided", "with clock", "read only", "transformed", "later message"] as const)(
+    "checks workspace guidance against final tools and the resumed journal (%s)",
+    async (mode) => {
+      const text = "Use the inherited workspace on this turn.";
+      const guided = text + "\n\nhello";
+      const clock = "<current_datetime>2026-12-30T00:24:41.330+01:00</current_datetime>\n\n";
+      const transformedContent = {
+        guided,
+        "with clock": clock + guided,
+        "read only": clock + "hello",
+        transformed: clock + "unexpected\n\n" + guided,
+        "later message": guided,
+      }[mode];
+      installHooks({
+        before_prompt_build: () => ({
+          toolsAllow: mode === "read only" ? ["read"] : ["read", "sessions_spawn"],
+        }),
+      });
+      stubToolBridge(() => createStubToolBridge(["read", "sessions_spawn"].map(makeSdkTool)));
+      const { sdk, run } = makeAttempt({
+        onResumeSession: (session) => {
+          session.sendAndWait.mockImplementationOnce(async () => {
+            session.emit("user.message", {
+              __eventId: "initial",
+              content: "hello",
+              transformedContent,
+            });
+            if (mode === "later message") {
+              session.emit("user.message", {
+                __eventId: "later",
+                content: "hello",
+                transformedContent: guided,
+              });
+            }
+            return makeAssistantMessageEvent("resumed");
+          });
+        },
+      });
+      const result = await run({
+        disableTools: false,
+        initialReplayState: { ...replayState("resume-1"), journalValidated: true },
+        currentInboundContext: {
+          text: "Other context\n\n" + text,
+          fragments: [
+            { kind: "runtime-instruction", text: "Other context" },
+            { kind: "runtime-instruction", purpose: "spawn-workspace", text },
+          ],
+        },
+      });
+      expect(result.terminal.kind).toBe("ok");
+      const sent = requireSession(sdk).sendAndWait.mock.calls[0]?.[0];
+      expect(sent).toMatchObject({ prompt: mode === "read only" ? "hello" : guided });
+      if (mode === "read only") {
+        expect(sent).not.toHaveProperty("displayPrompt");
+      } else {
+        expect(sent).toHaveProperty("displayPrompt", "hello");
+      }
+      expect(requireResumeSessionConfig(sdk).systemMessage).not.toEqual(
+        expect.objectContaining({ content: expect.stringContaining(text) }),
+      );
+      expect(result).toMatchObject({
+        journalValidated: mode !== "transformed" && mode !== "later message",
+      });
+    },
+  );
+
   it.each([
     "resume",
     "empty session",

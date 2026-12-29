@@ -33,6 +33,26 @@ import {
 } from "./attempt-transcript-replay.js";
 import type { AttemptParamsLike } from "./attempt-types.js";
 
+type SentPrompt = { prompt: string; displayPrompt?: string };
+
+function matchesInitialPrompt(sent: SentPrompt, content: unknown, transformed: string) {
+  if (content !== (sent.displayPrompt ?? sent.prompt)) {
+    return false;
+  }
+  if (transformed === sent.prompt) {
+    return true;
+  }
+  const clock =
+    /^<current_datetime>(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:Z|[+-]\d{2}:\d{2}))<\/current_datetime>\n\n/u.exec(
+      transformed,
+    );
+  return (
+    clock?.[1] !== undefined &&
+    Number.isFinite(Date.parse(clock[1])) &&
+    transformed.slice(clock[0].length) === sent.prompt
+  );
+}
+
 type TranscriptRecorder = NonNullable<AttemptParamsLike["userTurnTranscriptRecorder"]>;
 type AppendResult =
   | {
@@ -136,6 +156,7 @@ export function createAttemptTranscriptJournal(params: {
   let abortPromise: Promise<void> | undefined;
   let replayInvalid = false;
   let initialSdkUserObserved = false;
+  let initialPrompt: SentPrompt | undefined;
   let initialSdkUserValidated = false;
   let persistedInitialUser: Extract<AgentMessage, { role: "user" }> | undefined;
   let latestAssistantKey: string | undefined;
@@ -447,7 +468,8 @@ export function createAttemptTranscriptJournal(params: {
       assistantTranscriptIdempotencyKey = undefined;
       terminalAnchor = undefined;
     },
-    async persistInitialUser() {
+    async persistInitialUser(sent?: SentPrompt) {
+      initialPrompt = sent && { prompt: sent.prompt, displayPrompt: sent.displayPrompt };
       const recorder = params.attempt.userTurnTranscriptRecorder;
       if (!recorder) {
         captureFailure(new Error("Copilot transcript requires a user-turn recorder"));
@@ -491,14 +513,21 @@ export function createAttemptTranscriptJournal(params: {
       eventId: string;
       message: Extract<AgentMessage, { role: "user" }>;
       autopilotContinuation: boolean;
+      transformedContent?: string;
       replayIncomplete?: boolean;
     }) {
       const persistenceReceipt = sdkUserPersistenceReceipt(input.eventId);
       if (!claim(input.eventId)) {
         return;
       }
-      replayInvalid ||= input.replayIncomplete === true;
-      if (!initialSdkUserObserved && !input.autopilotContinuation) {
+      const initial = !initialSdkUserObserved && !input.autopilotContinuation;
+      replayInvalid ||=
+        input.replayIncomplete === true ||
+        (input.transformedContent !== undefined &&
+          (initial && initialPrompt
+            ? !matchesInitialPrompt(initialPrompt, input.message.content, input.transformedContent)
+            : input.transformedContent !== input.message.content));
+      if (initial) {
         initialSdkUserObserved = true;
         if (
           !persistedInitialUser ||

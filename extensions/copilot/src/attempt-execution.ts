@@ -504,7 +504,10 @@ export async function runCopilotExecution(context: {
       });
     }
     const messageOptions = await createMessageOptions(attemptInput, {
-      includeInboundContext: !settledToolFinalization && !isRawCopilotModelRun(attemptInput),
+      includeWorkspaceGuidance:
+        !settledToolFinalization &&
+        !isRawCopilotModelRun(attemptInput) &&
+        sessionSetup.toolNames.includes("sessions_spawn"),
       effectiveCwd,
       effectiveWorkspaceDir,
       provider: poolAcquire.provider,
@@ -513,7 +516,7 @@ export async function runCopilotExecution(context: {
     });
     sessionSetup.setPromptImagesCount(messageOptions.attachments?.length ?? 0);
     if (!settledToolFinalization) {
-      await transcriptJournal.persistInitialUser();
+      await transcriptJournal.persistInitialUser(messageOptions);
     }
     if (abortRequested || params.abortSignal?.aborted) {
       aborted = true;

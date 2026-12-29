@@ -19,6 +19,7 @@ export function describeSpawnWorkspaceForTurn(
   return [
     {
       kind: "runtime-instruction",
+      purpose: "spawn-workspace",
       text: "If you need a helper and sessions_spawn is available on this turn, use a hidden helper of the same agent in the inherited workspace. Omit cwd, projectId, worktree, worktreeName, and worktreeBaseRef. After a workspace refusal, retry without those fields if the task can run there.",
     },
   ];

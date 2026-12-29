@@ -29,6 +29,7 @@ export const OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE = RUNTIME_CONTEXT_CUSTOM_TYPE;
 export const STEERING_RUNTIME_CONTEXT = Symbol.for("openclaw.steeringRuntimeContext");
 
 export type RuntimeContextFragment = {
+  purpose?: "spawn-workspace";
   kind: "runtime-instruction" | "conversation-data" | "heartbeat-outcome";
   text: string;
 };

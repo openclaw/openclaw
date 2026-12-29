@@ -39,6 +39,7 @@ export interface AttemptTranscriptJournalProjection {
   }): void;
   recordSdkUser(input: {
     autopilotContinuation: boolean;
+    transformedContent?: string;
     eventId: string;
     message: Extract<AgentMessage, { role: "user" }>;
     replayIncomplete?: boolean;
