@@ -157,6 +157,7 @@ struct GatewayTLSRequestTests {
         let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
         defer { server.stop() }
         server.httpResponse = { request in
+            guard request.version == "HTTP/1.1" else { return .init(status: 426) }
             if request.target == "/start" {
                 return .init(status: 302, headers: ["Location": "/image"], body: Data(count: 20), holdBody: true)
             }
@@ -169,6 +170,30 @@ struct GatewayTLSRequestTests {
         let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 3), maximumBytes: 3)
         #expect(response.url?.path == "/image")
         #expect(data == Data([1, 2, 3]))
+    }
+
+    @Test @MainActor func `pinned downloads bound fragmented chunks and reject broken framing`() async throws {
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        let session = GatewayTLSPinningSession(params: .init(
+            required: true, expectedFingerprint: server.fingerprint, allowTOFU: false, storeKey: nil))
+        defer { session.finishTasksAndInvalidate() }
+        let url = try #require(URL(string: "https://127.0.0.1:\(server.port)/image"))
+        func download(_ wire: Data, limit: Int) async throws -> Data {
+            server.httpResponse = { _ in .init(headers: ["Transfer-Encoding": "chunked"], body: wire) }
+            return try await session.data(for: URLRequest(url: url, timeoutInterval: 3), maximumBytes: limit).0
+        }
+
+        let image = Data(repeating: 0xFF, count: 65537)
+        let chunks = Data("10001;ext=yes\r\n".utf8) + image + Data("\r\n1\r\n!\r\n0\r\nX-End: yes\r\n\r\n".utf8)
+        await #expect(throws: GatewayBoundedDataError.responseTooLarge(maximumBytes: image.count)) {
+            try await download(chunks, limit: image.count)
+        }
+        await #expect(throws: URLError(.cannotParseResponse)) {
+            try await download(Data("1\r\naXX0\r\n\r\n".utf8), limit: 1)
+        }
+        let data = try await download(chunks, limit: image.count + 1)
+        #expect(data == image + Data([0x21]))
     }
 
     @Test func `a pinned socket refuses a request cancelled before dispatch`() async throws {
