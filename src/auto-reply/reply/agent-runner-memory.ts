@@ -140,15 +140,15 @@ export async function runMemoryFlushIfNeeded(
     includeContextBoundary: true,
     includeUsage: false,
   });
-  if (contextBoundary) {
-    const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
+  const boundary = unavailable ? flushRunId : contextBoundary;
+  if (boundary) {
+    const cycle = sha256HexPrefixCore(`${boundary}\0${compactionCount}`, 12);
     compactionCount = Number.parseInt(cycle, 16);
   }
   if (
     !entry ||
-    (!unavailable &&
-      (params.attemptedCycles?.has(compactionCount) ||
-        entry.memoryFlush?.compactionCount === compactionCount))
+    params.attemptedCycles?.has(compactionCount) ||
+    entry.memoryFlush?.compactionCount === compactionCount
   ) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
