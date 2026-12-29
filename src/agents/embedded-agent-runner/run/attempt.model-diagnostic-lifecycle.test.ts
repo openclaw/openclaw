@@ -1982,6 +1982,39 @@ describe("model diagnostic lifecycle", () => {
     expect(await stream.result()).toBe(reply);
   });
 
+  it("enters only the transport context for 1000 unobserved live reads", async () => {
+    setDiagnosticsEnabledForProcess(false);
+    const source = createAssistantMessageEventStream();
+    const reply = makeAssistantMessageFixture({
+      stopReason: "stop",
+      content: [{ type: "text", text: "x".repeat(1000) }],
+    });
+    const stream = await wrap(() => source)(responsesModel(), { messages: [] });
+    const iterator = stream[Symbol.asyncIterator]();
+    const scopes = vi.spyOn(AsyncLocalStorage.prototype, "run");
+    let delivered = "";
+    let count;
+    try {
+      for (let i = 0; i < 1000; i++) {
+        const pending = iterator.next();
+        source.push({ type: "text_delta", contentIndex: 0, delta: "x" });
+        const next = await pending;
+        if (next.done || next.value.type !== "text_delta") {
+          throw new Error("missing live text");
+        }
+        delivered += next.value.delta;
+      }
+      count = scopes.mock.calls.filter(([store]) => typeof store === "boolean").length;
+    } finally {
+      scopes.mockRestore();
+    }
+    source.push({ type: "done", reason: "stop", message: reply });
+    await iterator.next();
+    expect(delivered).toBe("x".repeat(1000));
+    expect(await stream.result()).toBe(reply);
+    expect(count).toBe(0);
+  });
+
   it.each(["disabled", "hook", "metrics", "traced"])(
     "queues 1000 deltas with producer work only for a timing consumer: %s",
     async (mode) => {

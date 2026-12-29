@@ -4,7 +4,7 @@ import {
   providerRequestObservation,
   providerSnapshotText,
 } from "@openclaw/ai/internal/shared";
-import { copyAssistantEventTimes, queueToolTiming } from "@openclaw/llm-core/event-stream";
+import { copyAssistantEventTimes, captureStreamToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
   normalizePlainTextToolCallStreamEvents,
@@ -73,6 +73,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
 ): AssistantStream {
   const { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub } = policy;
+  const queueToolTiming = captureStreamToolTiming(stream, observeTools);
   const promotedIdBySource = new Map<string, string>();
   let scrubbedEndingToolName: string | undefined;
   const normalizeTerminalMessage = (params: {
@@ -143,7 +144,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     } as AsyncIterable<unknown>;
     const normalized = normalizePlainTextToolCallStreamEvents(source, {
       projectEventTiming: copyAssistantEventTimes,
-      queueToolTiming: observeTools ? queueToolTiming : undefined,
+      queueToolTiming,
       createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
       matcher,
       normalizeTerminalMessage,

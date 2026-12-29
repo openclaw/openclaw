@@ -7,7 +7,7 @@ import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import {
   getStreamTimingInterest,
   setStreamTimingInterest,
-  withStreamTimingInterest,
+  bindStreamTimingContext,
 } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -54,7 +54,10 @@ import {
   emitDiagnosticsTimelineEvent,
   modelUsageTimelineAttributes,
 } from "../../../infra/diagnostics-timeline.js";
-import { withModelTransportContext } from "../../../llm/model-transport-context.js";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../../../llm/model-transport-context.js";
 import type { HistoryUsage, ModelRequestHeaders } from "../../../llm/types.js";
 import { createModelCallStreamProgressReporter } from "../../../logging/diagnostic-model-stream-progress.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
@@ -75,6 +78,8 @@ import type {
   createModelObserver,
   ModelCallEventBase,
 } from "./attempt.model-diagnostic-observation.js";
+
+bindStreamTimingContext(getModelTransportContext);
 
 export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "callId"> & {
   config?: OpenClawConfig;
@@ -627,22 +632,17 @@ export function createModelLifecycle(params: {
     notifyFinished();
     throw error;
   }
-  let producerTiming = observeOutputTiming;
+  transportContext.observeOutputTiming = observeOutputTiming;
   return {
     eventBase,
     observer,
     propagatedOptions,
     bindStream(stream: object) {
       setStreamTimingInterest(stream, observeOutputTiming);
-      producerTiming = getStreamTimingInterest(stream) === true;
+      transportContext.observeOutputTiming = getStreamTimingInterest(stream) === true;
     },
     runInTransportContext<T>(run: () => T): T {
-      return withStreamTimingInterest(
-        producerTiming,
-        withModelTransportContext,
-        transportContext,
-        run,
-      );
+      return withModelTransportContext(transportContext, run);
     },
     startedAt,
     observeChunk(chunk: unknown) {

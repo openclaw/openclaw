@@ -27,21 +27,11 @@ export function readAssistantThinkingAppend(
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 const streamInterest = new WeakMap<object, { enabled?: boolean }>();
-let timingScope: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
+type StreamTimingContext = () => { observeOutputTiming?: boolean } | undefined;
+let readTimingContext: StreamTimingContext | undefined;
 
-export function withStreamTimingInterest<T, C>(
-  enabled: boolean,
-  enter: (context: C, run: () => T) => T,
-  context: C,
-  run: () => T,
-): T {
-  if (!timingScope && typeof process !== "undefined") {
-    const hooks = process.getBuiltinModule?.("node:async_hooks");
-    if (hooks) {
-      timingScope = new hooks.AsyncLocalStorage<boolean>();
-    }
-  }
-  return timingScope ? timingScope.run(enabled, enter, context, run) : enter(context, run);
+export function bindStreamTimingContext(read: StreamTimingContext) {
+  readTimingContext = read;
 }
 
 function streamTimingState(stream: object) {
@@ -58,7 +48,23 @@ export function setStreamTimingInterest(stream: object, enabled: boolean) {
 }
 
 export function getStreamTimingInterest(stream: object) {
-  return streamInterest.get(stream)?.enabled ?? timingScope?.getStore();
+  return streamInterest.get(stream)?.enabled ?? readTimingContext?.()?.observeOutputTiming;
+}
+
+export function shareStreamTimingInterest(source: object, target: object) {
+  const state = streamTimingState(source);
+  const targetInterest = streamInterest.get(target)?.enabled;
+  if (targetInterest !== undefined) {
+    state.enabled ||= targetInterest;
+  }
+  streamInterest.set(target, state);
+}
+
+export function captureStreamToolTiming(stream: object, requested: boolean) {
+  if (requested) {
+    setStreamTimingInterest(stream, true);
+  }
+  return getStreamTimingInterest(stream) === true ? queueToolTiming : undefined;
 }
 
 function captureToolPreview(
@@ -785,7 +791,7 @@ export function updateAssistantTextPrefix(
 
 const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
 
-export function queueToolTiming(group: object, source: object, start: number, end: number) {
+function queueToolTiming(group: object, source: object, start: number, end: number) {
   const timing = assistantEventTimes.get(source);
   if (!timing) {
     return;
@@ -903,7 +909,7 @@ export function bindAssistantMessageEventStream(
       };
     },
   };
-  streamInterest.set(bound, streamTimingState(source));
+  shareStreamTimingInterest(source, bound);
   const completion = eventStreamCompletions.get(source);
   if (completion) {
     eventStreamCompletions.set(bound, completion);
@@ -1198,7 +1204,7 @@ export class AssistantMessageEventStream
         throw new Error("Unexpected event type for final result");
       },
     );
-    const interest = timingScope?.getStore();
+    const interest = readTimingContext?.()?.observeOutputTiming;
     if (interest !== undefined) {
       setStreamTimingInterest(this, interest);
     }

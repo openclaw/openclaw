@@ -1836,13 +1836,16 @@ it("retains both producer times for queued reasoning without tool timing", async
 
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
-    [false, true].map((timingEnabled) => ({ wrapper, timingEnabled })),
+    [false, true].flatMap((timingEnabled) =>
+      [false, true].map((reader) => ({ wrapper, timingEnabled, reader })),
+    ),
   ),
 )(
-  "queued tool timing interest: $wrapper timingEnabled=$timingEnabled",
-  async ({ wrapper, timingEnabled }) => {
+  "queued tool timing interest: $wrapper timingEnabled=$timingEnabled reader=$reader",
+  async ({ wrapper, timingEnabled, reader }) => {
+    const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    setStreamTimingInterest(source, timingEnabled);
+    setStreamTimingInterest(source, reader);
     const base: StreamFn = () => source;
     const invoke =
       wrapper === "sdk"
@@ -1873,7 +1876,10 @@ it.each(
       content: [{ type: "text", text: marker }, tool],
     });
     source.push({ type: "text_delta", contentIndex: 0, delta: marker });
-    for (const delta of ['{"path":', '"here"}']) {
+    const independent = reader && !timingEnabled;
+    const fragments = independent ? ["  ", '{"path":"here"}'] : ['{"path":', '"here"}'];
+    for (const [i, delta] of fragments.entries()) {
+      clock.mockReturnValue(start + (i === 0 ? 40 : 70));
       source.push(
         { type: "toolcall_delta", contentIndex: 1, partial: message, delta },
         { toolAcceptance: { confirmed: true } },
@@ -1887,13 +1893,26 @@ it.each(
         received.push({
           delta: event.delta,
           buffered: Boolean(event.buffered),
-          arrivals: getAssistantEventTimes(event)?.toolArrivals?.length,
+          arrivals: getAssistantEventTimes(event)?.toolArrivals?.map((part) => [
+            part.timing.first - start,
+            part.visible,
+          ]),
         });
       }
     }
     expect((await stream.result()).content).toEqual([tool]);
     expect(received).toEqual([
-      { delta: '{"path":"here"}', buffered: false, arrivals: timingEnabled ? 2 : undefined },
+      {
+        delta: independent ? '  {"path":"here"}' : '{"path":"here"}',
+        buffered: false,
+        arrivals:
+          timingEnabled || reader
+            ? [
+                [40, !independent],
+                [70, true],
+              ]
+            : undefined,
+      },
     ]);
   },
 );

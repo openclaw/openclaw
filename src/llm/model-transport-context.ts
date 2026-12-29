@@ -6,6 +6,7 @@ type ModelTransportContext = {
   requestId: string;
   onEndpoint?: (endpoint: string) => void;
   onBufferedResponse?: () => void;
+  observeOutputTiming?: boolean;
   priority?: "interactive" | "background";
   onRateLimitWait?: (retryAt: number) => () => void;
   maxRetryDelayMs?: number;
