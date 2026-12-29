@@ -386,7 +386,9 @@ def wait_heading(app, launch, Atspi, GLib, deadline):
                             if name == f"FAIL: fixture verification unavailable (page {page})":
                                 remaining = max(0, deadline - time.monotonic())
                                 launch.connected.wait(min(STARTUP_TIMEOUT, remaining))
-                                raise SmokeFailure("Dashboard verification request failed")
+                                with launch.lock:
+                                    if page == launch.page_number:
+                                        raise SmokeFailure("Dashboard verification request failed")
                             if (
                                 result and result["page"] == page
                                 and result is launch.result and name == result["heading"]
