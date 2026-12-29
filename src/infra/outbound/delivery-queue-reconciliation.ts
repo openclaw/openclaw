@@ -13,6 +13,10 @@ import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
 
+export type QueuedUnknownSendReconciliationResult =
+  | ChannelMessageUnknownSendReconciliationResult
+  | { status: "refused"; error: string };
+
 export function buildReconciledSentResult(
   entry: QueuedDelivery,
   reconciliation: Extract<ChannelMessageUnknownSendReconciliationResult, { status: "sent" }>,
@@ -86,7 +90,7 @@ export async function reconcileUnknownQueuedDelivery(params: {
   cfg: OpenClawConfig;
   warn: (message: string) => void;
   assertCurrent?: () => void;
-}): Promise<ChannelMessageUnknownSendReconciliationResult | null> {
+}): Promise<QueuedUnknownSendReconciliationResult | null> {
   const adapter = await resolveOutboundChannelMessageAdapter({
     channel: params.entry.channel,
     cfg: params.cfg,
@@ -108,19 +112,18 @@ export async function reconcileUnknownQueuedDelivery(params: {
   } catch (error) {
     const message = formatErrorMessage(error);
     params.warn(`Delivery entry ${entry.id} unknown-send reconciliation failed: ${message}`);
-    return {
-      status: "unresolved",
-      error: message,
-      retryable:
-        resolveDeliveryNotSentRetryability(error) ??
-        (isRetryableDeliveryNotSentError(error) ||
-          !collectErrorGraphCandidates(error, (current) =>
-            current instanceof Error ? [current.cause] : [],
-          ).some(
-            (candidate) =>
-              candidate instanceof Error &&
-              (candidate.message === "chat not found" || candidate.message === "user not found"),
-          )),
-    };
+    const retryable =
+      resolveDeliveryNotSentRetryability(error) ??
+      (isRetryableDeliveryNotSentError(error) ||
+        !collectErrorGraphCandidates(error, (current) =>
+          current instanceof Error ? [current.cause] : [],
+        ).some(
+          (candidate) =>
+            candidate instanceof Error &&
+            (candidate.message === "chat not found" || candidate.message === "user not found"),
+        ));
+    return retryable
+      ? { status: "unresolved", error: message, retryable: true }
+      : { status: "refused", error: message };
   }
 }

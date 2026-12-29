@@ -179,6 +179,12 @@ function resolveToken(explicit: string | undefined, params: { accountId: string;
   return params.token.trim();
 }
 
+function applyTelegramDestinationGuidance(error: unknown, message: string): void {
+  if (error instanceof PlatformMessageNotDispatchedError && !error.retryable) {
+    error.message = message;
+  }
+}
+
 async function resolveChatId(
   to: string,
   params: { api: TelegramApiOverride; verbose?: boolean },
@@ -208,6 +214,10 @@ async function resolveChatId(
     return resolved;
   } catch (err) {
     const detail = formatErrorMessage(err);
+    applyTelegramDestinationGuidance(
+      err,
+      `Telegram recipient ${lookupTarget} could not be resolved. Check the Telegram username or numeric chat ID, start the bot for a DM, and verify the bot token.`,
+    );
     throw new Error(
       `Telegram recipient ${lookupTarget} could not be resolved to a numeric chat ID (${detail})`,
       { cause: err },
@@ -400,6 +410,10 @@ function wrapTelegramChatNotFoundError(err: unknown, params: { chatId: string; i
   if (!CHAT_NOT_FOUND_RE.test(errorMsg)) {
     return err;
   }
+  applyTelegramDestinationGuidance(
+    err,
+    `Telegram send failed: chat not found (chat_id=${params.chatId}). Fix: Start the bot in a DM, verify the destination and bot token, or use the new group ID after a migration.`,
+  );
   return new Error(
     [
       `Telegram send failed: chat not found (chat_id=${params.chatId}).`,

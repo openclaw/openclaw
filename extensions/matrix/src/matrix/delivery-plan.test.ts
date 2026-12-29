@@ -382,7 +382,7 @@ it.each([
   ["room", 503],
   ["resume", 503],
 ] as const)("preserves saved-plan refusal phase %s status %s", async (phase, status) => {
-  await persist();
+  const plan = await persist();
   const refusal = new MatrixError(
     { errcode: "M_FORBIDDEN", error: "Provider wording changed" },
     status,
@@ -392,6 +392,16 @@ it.each([
   } else {
     client.sendMessage.mockRejectedValueOnce(refusal);
   }
-  const result = await reconcileMatrixUnknownSend(reconciliationContext());
-  expect(result).toMatchObject({ status: "unresolved", retryable: status !== 403 });
+  if (status === 403) {
+    await expect(reconcileMatrixUnknownSend(reconciliationContext())).rejects.toMatchObject({
+      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+      retryable: false,
+    });
+    await expect(loadMatrixDeliveryPlan({ ...plan, identity: plan })).resolves.not.toBeNull();
+  } else {
+    await expect(reconcileMatrixUnknownSend(reconciliationContext())).resolves.toMatchObject({
+      status: "unresolved",
+      retryable: true,
+    });
+  }
 });

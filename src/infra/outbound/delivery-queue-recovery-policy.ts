@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelMessageUnknownSendReconciliationResult } from "../../channels/message/types.js";
 import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
+import type { QueuedUnknownSendReconciliationResult } from "./delivery-queue-reconciliation.js";
 import {
   FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
   hasActiveDeliveryOwner,
@@ -55,7 +56,7 @@ type UnknownSendRecovery =
 
 export function resolveUnknownSendRecovery(
   entry: QueuedDelivery,
-  reconciliation: ChannelMessageUnknownSendReconciliationResult | null,
+  reconciliation: QueuedUnknownSendReconciliationResult | null,
 ): UnknownSendRecovery {
   const state = `delivery state is ${entry.recoveryState}`;
   let error = `${state}; refusing blind replay without adapter reconciliation`;
@@ -66,12 +67,14 @@ export function resolveUnknownSendRecovery(
       return entry.recoveryState === "send_attempt_started"
         ? { status: "replay", mode: "proven" }
         : { status: "terminal", error: `${state}; refusing full replay after post-send evidence` };
+    case "refused":
+      return {
+        status: "terminal",
+        error: `${state} and reconciliation is unresolved: ${reconciliation.error}`,
+      };
     case "unresolved":
       if (reconciliation.error) {
         error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
-      }
-      if (reconciliation.retryable === false) {
-        return { status: "terminal", error };
       }
       if (reconciliation.retryable === true) {
         const exhausted = resolveDeliveryQueueAttemptCount(entry) >= resolveMaxRetries(entry);

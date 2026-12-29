@@ -421,10 +421,16 @@ export async function reconcileMatrixUnknownSend(
       },
     );
   } catch (error) {
-    const retryable =
-      !(error instanceof MatrixDeliveryPlanInvariantError) &&
-      !isMatrixForbiddenError(error) &&
-      !(error instanceof PlatformMessageNotDispatchedError && !error.retryable);
+    if (isMatrixForbiddenError(error)) {
+      throw new PlatformMessageNotDispatchedError(error.message, {
+        cause: error,
+        retryable: false,
+      });
+    }
+    if (error instanceof PlatformMessageNotDispatchedError && !error.retryable) {
+      throw error;
+    }
+    const retryable = !(error instanceof MatrixDeliveryPlanInvariantError);
     let cleanupError: unknown;
     if (!retryable) {
       try {

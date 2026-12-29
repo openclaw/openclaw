@@ -730,7 +730,11 @@ describe("Telegram send recovery conformance over HTTP", () => {
       ).catch((error: unknown) => error);
       if (status === 400) {
         expect(failure).toMatchObject({
-          cause: { code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED", retryable: false },
+          cause: {
+            code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+            retryable: false,
+            message: expect.stringContaining("Check the Telegram username"),
+          },
         });
       } else {
         expect(failure).not.toHaveProperty(
@@ -754,7 +758,11 @@ describe("Telegram send recovery conformance over HTTP", () => {
     rejections.push({ error_code: 400, description: "Bad Request: chat not found" });
     const failure = await sendThrough("public", "first").catch((error: unknown) => error);
     expect(failure).toMatchObject({
-      cause: { code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED", retryable: false },
+      cause: {
+        code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+        retryable: false,
+        message: expect.stringContaining("Start the bot"),
+      },
     });
     expectMethods("sendMessage");
     await sendThrough("public", "later");

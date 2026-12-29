@@ -29,3 +29,4 @@ export type {
 } from "./src/matrix/sdk/verification-manager.js";
 export { resolveMatrixMonitorAccessState } from "./src/matrix/monitor/access-state.js";
 export { setMatrixRuntime } from "./src/runtime.js";
+export { createMatrixRecoveryTestFixture } from "./src/matrix/recovery.test-support.js";

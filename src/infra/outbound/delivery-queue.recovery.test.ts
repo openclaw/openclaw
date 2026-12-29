@@ -1015,7 +1015,7 @@ describe("delivery-queue recovery", () => {
   });
 
   it.each(["returned", "thrown"] as const)(
-    "never blindly replays an eligible final after a terminal %s reconciliation refusal",
+    "preserves eligible fallback for inconclusive returned results but not definitive thrown refusals: %s",
     async (mode) => {
       const id = await enqueueUnknown({
         text: "possibly delivered original",
@@ -1043,12 +1043,16 @@ describe("delivery-queue recovery", () => {
       try {
         await recover({ deliver });
         expect(reconcile).toHaveBeenCalledOnce();
-        expect(deliver).not.toHaveBeenCalled();
+        if (mode === "returned") {
+          expect(deliver).toHaveBeenCalledOnce();
+        } else {
+          expect(deliver).not.toHaveBeenCalled();
+        }
         expectPayloadAudits(auditEvents, id, [{ outcome: "unknown" }]);
         await expectRemoved(id);
         await closeStateDatabaseForTest();
         await recover({ deliver });
-        expect(deliver).not.toHaveBeenCalled();
+        expect(deliver).toHaveBeenCalledTimes(mode === "returned" ? 1 : 0);
       } finally {
         unsubscribe();
       }

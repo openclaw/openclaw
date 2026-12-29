@@ -19,17 +19,12 @@ import { expect, it, vi } from "vitest";
 import { matrixPlugin } from "../extensions/matrix/api.js";
 import { registerMatrixFullRuntime } from "../extensions/matrix/index.js";
 import {
-  resolveMatrixAuth,
-  stopSharedClientForAccount,
-} from "../extensions/matrix/src/matrix/client.js";
-import {
-  createMatrixPlannedEvents,
-  persistMatrixDeliveryPlan,
-  resolveMatrixDurableDeliveryIdentity,
-} from "../extensions/matrix/src/matrix/delivery-plan.js";
-import { MatrixClient, setMatrixRuntime } from "../extensions/matrix/test-api.js";
+  createMatrixRecoveryTestFixture,
+  setMatrixRuntime,
+} from "../extensions/matrix/test-api.js";
 import { getDeliveryQueueEntryStatus } from "../src/infra/delivery-queue-sqlite.test-support.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../src/infra/outbound/delivery-queue-media-staging.js";
+import * as deliveryQueueStorage from "../src/infra/outbound/delivery-queue-storage.js";
 import { setQueuedEntryState } from "../src/infra/outbound/delivery-queue.test-helpers.js";
 import { getPluginInstance } from "../src/plugins/plugin-instance-scope.js";
 import { createPluginRegistry } from "../src/plugins/registry.js";
@@ -42,7 +37,14 @@ const closeDatabases = () => {
   closeOpenClawStateDatabaseForTest();
 };
 
-it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
+it.each([
+  "wire",
+  "wire-ambiguous",
+  "media",
+  "saved",
+  "saved-settlement-failure",
+  "transient",
+] as const)(
   "recovers production Matrix plugin %s with queue ordering and database reopen",
   async (mode) => {
     const room = "!room:example.org";
@@ -203,7 +205,13 @@ it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
             log,
             selectEntry: (entry) => ({ match: entry.channel === "matrix", bypassBackoff: true }),
           });
+        let recoveryFixture:
+          | Awaited<ReturnType<typeof createMatrixRecoveryTestFixture>>
+          | undefined;
         try {
+          recoveryFixture = await instance.run(() =>
+            createMatrixRecoveryTestFixture({ cfg, roomId: room }),
+          );
           for (const id of [first, later]) {
             const staged = await sendDurableMessageBatch({
               cfg,
@@ -239,43 +247,10 @@ it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
               JSON.stringify(staged),
             ).toBe("pending");
           }
-          if (mode === "saved" || mode === "transient") {
-            const probe = new MatrixClient(transport.url, token, {
-              userId: user,
-              deviceId: "FIXTURE",
-              ssrfPolicy: { allowPrivateNetwork: true },
-            });
-            const scope = await probe.getTransactionScopeId();
-            probe.stop();
-            const identity = resolveMatrixDurableDeliveryIdentity({
-              queueId: first,
-              partIndex: 0,
-              partCount: 1,
-            });
-            if (!identity) {
-              throw new Error("Matrix fixture identity missing");
-            }
-            const events = createMatrixPlannedEvents({
-              identity,
-              events: [{ receiptKind: "text", content: { msgtype: "m.text", body: "fixture" } }],
-            });
-            const transactionId = events[0]!.transactionId;
-            await instance.run(() =>
-              persistMatrixDeliveryPlan({
-                identity,
-                accountId: "default",
-                roomId: room,
-                transactionScopeId: scope,
-                wireEventType: "m.room.message",
-                events,
-                dispatch: {
-                  roomId: room,
-                  eventType: "m.room.message",
-                  transactionId,
-                  requestPath: `/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.room.message/${transactionId}`,
-                },
-              }),
-            );
+          let savedPlan: { transactionId: string; planExists(): Promise<boolean> } | undefined;
+          if (mode === "saved" || mode === "saved-settlement-failure" || mode === "transient") {
+            const fixture = recoveryFixture;
+            savedPlan = await instance.run(() => fixture.seedSavedDelivery(first));
             setQueuedEntryState(stateDir, first, {
               retryCount: 0,
               recoveryState: "unknown_after_send",
@@ -283,35 +258,70 @@ it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
               availableAt: Date.now() - 1,
             });
           }
+          using settlementFailure = vi.spyOn(
+            deliveryQueueStorage,
+            "stageDeliveryFailureSettlement",
+          );
+          if (mode === "saved-settlement-failure") {
+            settlementFailure.mockRejectedValueOnce(new Error("Injected settlement write failure"));
+          }
           await drain();
+          const retainedPlan = savedPlan;
+          const planRetainedBeforeRetry = retainedPlan
+            ? await instance.run(() => retainedPlan.planExists())
+            : undefined;
+          if (retainedPlan) {
+            expect(planRetainedBeforeRetry).toBe(mode !== "saved");
+          }
           expect(checks, JSON.stringify(log.warn.mock.calls)).toBeGreaterThan(0);
           expect(
             getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             JSON.stringify(log.warn.mock.calls),
-          ).toBe(mode === "transient" || mode === "wire-ambiguous" ? "pending" : "failed");
-          expect(uploads).toBe(0);
-          expect(sends).toBe(
-            mode === "transient" ? 0 : mode === "wire-ambiguous" ? 3 : mode === "wire" ? 2 : 1,
+          ).toBe(
+            mode === "transient" || mode === "wire-ambiguous" || mode === "saved-settlement-failure"
+              ? "pending"
+              : "failed",
           );
+          expect(uploads).toBe(0);
+          if (mode === "saved-settlement-failure" && retainedPlan) {
+            expect(
+              wirePaths.some((route) => route.endsWith("/" + retainedPlan.transactionId)),
+            ).toBe(false);
+          } else {
+            expect(sends).toBe(
+              mode === "transient" ? 0 : mode === "wire-ambiguous" ? 3 : mode === "wire" ? 2 : 1,
+            );
+          }
           const afterInitial = {
             first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),
             sends,
           };
           closeDatabases();
-          using clock = mode === "wire-ambiguous" ? vi.spyOn(Date, "now") : undefined;
+          using clock =
+            mode === "wire-ambiguous" || mode === "saved-settlement-failure"
+              ? vi.spyOn(Date, "now")
+              : undefined;
           clock?.mockReturnValue(Date.now() + 60_000);
           fault = false;
           await drain();
           expect(
             getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             JSON.stringify({ warnings: log.warn.mock.calls, info: log.info.mock.calls }),
-          ).toBe(mode === "transient" || mode === "wire-ambiguous" ? "completed" : "failed");
+          ).toBe(
+            mode === "transient" || mode === "wire-ambiguous" || mode === "saved-settlement-failure"
+              ? "completed"
+              : "failed",
+          );
           expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir)).toBe(
             "completed",
           );
           expect(sends).toBe(
-            mode === "wire-ambiguous" ? 4 : mode === "transient" || mode === "wire" ? 2 : 1,
+            mode === "wire-ambiguous"
+              ? 4
+              : mode === "transient" || mode === "wire" || mode === "saved-settlement-failure"
+                ? 2
+                : 1,
           );
           if (mode === "wire-ambiguous") {
             expect([wirePaths[0], wirePaths[1], wirePaths[3]]).toEqual([
@@ -320,6 +330,11 @@ it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
               wirePaths[0],
             ]);
             expect(wirePaths[2]).not.toBe(wirePaths[0]);
+          }
+          if (mode === "saved-settlement-failure" && retainedPlan) {
+            expect(
+              wirePaths.filter((route) => route.endsWith("/" + retainedPlan.transactionId)),
+            ).toHaveLength(1);
           }
           expect(wireStatuses).toHaveLength(sends);
           console.info(
@@ -330,6 +345,7 @@ it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
                 roomChecks: checks,
                 uploads,
                 afterInitial,
+                planRetainedBeforeRetry,
                 afterReopen: {
                   first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
                   later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),
@@ -339,14 +355,15 @@ it.each(["wire", "wire-ambiguous", "media", "saved", "transient"] as const)(
                   mode === "wire-ambiguous"
                     ? wirePaths[0] === wirePaths[1] && wirePaths[0] === wirePaths[3]
                     : null,
-                recoveryClockAdvancedMs: mode === "wire-ambiguous" ? 60000 : 0,
+                recoveryClockAdvancedMs:
+                  mode === "wire-ambiguous" || mode === "saved-settlement-failure" ? 60000 : 0,
               }),
           );
         } finally {
-          await instance.run(async () => {
-            const auth = await resolveMatrixAuth({ cfg, accountId: "default" });
-            await stopSharedClientForAccount(auth);
-          });
+          const fixture = recoveryFixture;
+          if (fixture) {
+            await instance.run(() => fixture.stop());
+          }
           await instance.dispose();
           for (const response of held) {
             response.destroy();
