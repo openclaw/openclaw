@@ -8,6 +8,8 @@ import {
   resetSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { capturePreparedTranscriptModelPromptProjection } from "../config/sessions/session-message-rewrite.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { withPreparedTranscriptCorrection } from "../config/sessions/session-transcript-correction.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import * as codeModeJson from "./code-mode-json.js";
@@ -101,6 +103,24 @@ it("reuses committed encodings across admitted turns while isolating loads and b
     expect(stringify).not.toHaveBeenCalled();
     expect(second).toEqual({ value: { z: "🦞\n", a: [1, null] }, networkContent: false });
     expect(second.value).not.toBe(first.value);
+
+    await admitted(async () => {
+      const source = await SessionManager.openAsync(scope);
+      const entryId = await source.appendMessageAsync(makeUserMessage("Later prompt", 2));
+      assert(entryId);
+      const anchor = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
+      assert(anchor);
+      const result = await capturePreparedTranscriptModelPromptProjection(
+        anchor,
+        "Recorded prompt",
+        () => {},
+      );
+      assert(result);
+      expect(result.generation).not.toBe(anchor.generation);
+    });
+    stringify.mockClear();
+    await expect(loadDurableStore(scope)).resolves.toEqual(second);
+    expect(stringify).not.toHaveBeenCalled();
 
     await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
     stringify.mockClear();

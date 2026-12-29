@@ -1,4 +1,5 @@
 import { sessionActorReplicaTargetKey } from "../config/sessions/session-actor-replica-index.js";
+import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type {
   SessionTranscriptMaintenanceFacts,
   SessionTranscriptMaintenanceCheckpoint,
@@ -45,6 +46,7 @@ const stores = new WeakMap<ToolSearchCatalogRef, SessionStore>();
 
 type ReplaySnapshot = {
   checkpoint: SessionTranscriptMaintenanceCheckpoint;
+  source?: { sessionId: string; databaseIdentity: string };
   projection: Projection;
   sessionKey: string;
   bytes: number;
@@ -155,6 +157,29 @@ function replayAdmitted(
           discardReplaySnapshot(scope);
         }
       }
+      return;
+    }
+    if (change.scope !== "transcript") {
+      return;
+    }
+    for (const snapshot of replaySnapshots.entries.values()) {
+      const { sessionKey, source, checkpoint } = snapshot;
+      if (!source || sessionKey !== change.sessionKey) {
+        continue;
+      }
+      const prefix = readCommittedTranscriptPrefix(
+        change,
+        {
+          sessionId: source.sessionId,
+          generation: checkpoint.generation,
+          rawSeq: checkpoint.rawSeq,
+        },
+        source.databaseIdentity,
+      );
+      if (prefix && prefix.rawSeq !== null && prefix.rawSeq >= checkpoint.rawSeq) {
+        // Keep the old leaf and sequence so replay still verifies the entire suffix.
+        snapshot.checkpoint = { ...checkpoint, generation: prefix.generation };
+      }
     }
   });
   const unregister = registerOpenClawAgentDatabaseSyncResource({
@@ -163,10 +188,15 @@ function replayAdmitted(
     revoke: () => discardReplaySnapshot(key),
     close: () => discardReplaySnapshot(key),
   });
+  const { database, sessionKey } = binding.actor.target;
   replaySnapshots.entries.set(key, {
     checkpoint: { generation: version.generation, rawSeq: version.rawSeq, leafEntryId },
     projection,
-    sessionKey: binding.actor.target.sessionKey,
+    sessionKey,
+    source:
+      database.kind === "file" && target.sessionId
+        ? { sessionId: target.sessionId, databaseIdentity: database.physicalIdentity }
+        : undefined,
     bytes,
     retention,
     unregister,
