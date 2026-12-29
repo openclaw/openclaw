@@ -1285,6 +1285,7 @@ for line in sys.stdin:
         }
       }
       await assertPrivatePodmanStore(JSON.parse(engine(["info", "--format", "json"])));
+      await expectRecoveryHold(["--original-podman-store", storageRoot], /runtime is present/u);
       assert.equal(inspect(id).State.Running, true);
       assert.equal(engine(["exec", id, "cat", containerPrivateFile]), privateMarker);
     }
@@ -1433,6 +1434,7 @@ for line in sys.stdin:
       ...(backend === "podman" && {
         alternateStoreRequiredRecovery: true,
         alternateStoreNamedRecoveryHeld: true,
+        originalStorePresentRetained: true,
         originalStoreConfirmedAbsence: true,
       }),
       retained: true,
