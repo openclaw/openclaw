@@ -177,31 +177,78 @@ describe("replaceDirectoryContents", () => {
     await expectFiles(target, { report: "host edit" });
   });
 
-  it("keeps a host save while a sandbox directory replaces the file and reports the sandbox copy", async () => {
-    const report = path.join(target, "report");
-    await writeFiles(target, { report: "original" });
-    const baseline = new Map<string, string>();
-    await captureMirrorBaseline(target, { entries: baseline }, target);
-    await writeFiles(source, { "report/new.txt": "sandbox dir" });
-    const rm = fs.rm;
-    using remove = vi.spyOn(fs, "rm");
-    remove.mockImplementation(async (...args) => {
-      await rm(...args);
-      if (args[0] === report) {
-        await fs.writeFile(report, "host edit");
+  it.each<{
+    change: string;
+    file: string;
+    save: "before" | "after";
+    sandbox: Record<string, string>;
+    recovered?: string;
+  }>([
+    {
+      change: "replaces the file with a folder",
+      file: "report",
+      save: "before",
+      sandbox: { "report/new.txt": "sandbox" },
+      recovered: "sandbox-version/new.txt",
+    },
+    {
+      change: "replaces the file with a folder",
+      file: "report",
+      save: "after",
+      sandbox: { "report/new.txt": "sandbox" },
+      recovered: "sandbox-version/new.txt",
+    },
+    { change: "deletes the file", file: "report", save: "before", sandbox: {} },
+    { change: "deletes the file", file: "report", save: "after", sandbox: {} },
+    { change: "deletes its folder", file: "dir/report", save: "before", sandbox: {} },
+    {
+      change: "replaces its folder with a file",
+      file: "dir/report",
+      save: "before",
+      sandbox: { dir: "sandbox" },
+      recovered: "sandbox-version",
+    },
+  ])(
+    "keeps a host save just $save removal when the sandbox $change",
+    async ({ file, save, sandbox, recovered }) => {
+      const report = path.join(target, file);
+      await writeFiles(target, { [file]: "original" });
+      const baseline = new Map<string, string>();
+      await captureMirrorBaseline(target, { entries: baseline }, target);
+      await writeFiles(source, sandbox);
+      const { rename, rm } = fs;
+      const saveAround = async (removed: unknown, remove: () => Promise<void>) => {
+        if (removed === report && save === "before") {
+          await fs.writeFile(report, "host edit");
+        }
+        await remove();
+        if (removed === report && save === "after") {
+          await fs.writeFile(report, "host edit");
+        }
+      };
+      using renameSpy = vi.spyOn(fs, "rename");
+      renameSpy.mockImplementation((...args) => saveAround(args[0], () => rename(...args)));
+      using rmSpy = vi.spyOn(fs, "rm");
+      rmSpy.mockImplementation((...args) => saveAround(args[0], () => rm(...args)));
+
+      await expect(
+        replaceDirectoryContents({
+          sourceDir: source,
+          targetDir: target,
+          merge: { baseline, recoveryRoot: outside },
+        }),
+      ).rejects.toThrow(`OpenShell mirror conflict at "${file}": kept the host version`);
+
+      await expectFiles(target, { [file]: "host edit" });
+      expect(await fs.readdir(path.dirname(report))).toEqual(["report"]);
+      const [recovery] = await fs.readdir(outside);
+      if (recovered) {
+        await expectFiles(outside, { [`${recovery}/${recovered}`]: "sandbox" });
+      } else {
+        expect(recovery).toBeUndefined();
       }
-    });
-    const result = replaceDirectoryContents({
-      sourceDir: source,
-      targetDir: target,
-      merge: { baseline, recoveryRoot: outside },
-    });
-    await expect(result).rejects.toThrow(/OpenShell mirror could not publish "report"/);
-    const [recovery] = await fs.readdir(outside);
-    await expect(result).rejects.toThrow(path.join(outside, `${recovery}/sandbox-version`));
-    await expectFiles(outside, { [`${recovery}/sandbox-version/new.txt`]: "sandbox dir" });
-    await expectFiles(target, { report: "host edit" });
-  });
+    },
+  );
 
   it.runIf(process.platform !== "win32").each(["symlink", "fifo"] as const)(
     "recovers a sandbox edit when the host replaces its uploaded file with a %s",
