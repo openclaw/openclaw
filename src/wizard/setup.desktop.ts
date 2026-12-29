@@ -14,11 +14,10 @@ import type { ComputerUseCapabilityDescriptor } from "../plugins/computer-use-co
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WizardPrompter } from "./prompts.js";
+import type { DesktopCommitOutcome } from "./session.js";
 import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.js";
 
 const provider = "cua-computer";
-
-export type DesktopCommitOutcome = "saved" | "off" | "cleared";
 
 export type DesktopSetupScope = {
   onTest?: (target: OpenClawConfig, path: string, result: DesktopTestResult) => void;

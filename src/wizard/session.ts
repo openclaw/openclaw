@@ -18,9 +18,12 @@ import {
   type WizardSelectParams,
   type WizardMultiSelectParams,
 } from "./prompts.js";
-import type { DesktopCommitOutcome } from "./setup.desktop.js";
 
 export type WizardStep = ProtocolWizardStep;
+export type DesktopCommitOutcome = Extract<
+  ProtocolWizardNextResult["desktopOutcome"],
+  "saved" | "off" | "cleared"
+>;
 
 export function wizardStepAwaitsInput(step: WizardStep): boolean {
   switch (step.type) {
