@@ -582,7 +582,7 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     }
     captures.delete(key);
     publishCaptureEpoch(key);
-    await Promise.all([...capture.recordingDrains].map((drain) => drain()));
+    await Promise.all([...capture.recordingDrains].map((drain) => drain("stop")));
     notifyCaptureRetired(capture);
     if (!captures.has(key)) {
       await managersByAccountId.get(accountId)?.stopTranscriptsCapture(source);

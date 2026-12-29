@@ -4,7 +4,7 @@ export type DiscordVoiceTranscriptCapture = {
   sessionId: string;
   warning?: string;
   onAcceptedUtterance: (utterance: TranscriptUtterance) => void | Promise<void>;
-  readonly recordingDrains: Set<() => Promise<void> | undefined>;
+  readonly recordingDrains: Set<(boundary?: "stop") => Promise<void> | undefined>;
   isCurrent: () => boolean;
   onBatchUnavailable?: () => void;
   onUtterance: (utterance: TranscriptUtterance) => void | Promise<void>;

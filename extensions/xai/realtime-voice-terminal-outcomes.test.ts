@@ -363,3 +363,12 @@ it("delivers playback text before the terminal recording callback", async () => 
   expect(result.callbackOrder).toEqual(["item:Stop now", "transcript", "outcome", "terminal"]);
   expect(result.transcripts).toEqual([{ speaker: "assistant", text: "Stop now", final: true }]);
 });
+
+it("notifies an item-only observer without delaying legacy transcript delivery", async () => {
+  const result = await captureRealtimeOutcome(
+    { type: "response.output_text.done", item_id: "first", text: "Stop now" },
+    { observeItem: true },
+  );
+  expect(result.transcripts).toEqual([{ speaker: "assistant", text: "Stop now", final: true }]);
+  expect(result.callbackOrder).toEqual(["item:Stop now", "transcript"]);
+});

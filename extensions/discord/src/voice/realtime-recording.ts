@@ -348,7 +348,15 @@ export class DiscordRealtimeRecording {
     }
   }
 
-  private readonly drain = (): Promise<void> | undefined => {
+  private readonly drain = (boundary?: "stop"): Promise<void> | undefined => {
+    // The capture epoch has ended. Later microphone packets belong to the conversation only.
+    if (boundary === "stop") {
+      for (const row of this.rows) {
+        if (row.input?.receiving) {
+          row.input.seal("audio");
+        }
+      }
+    }
     this.draining = true;
     this.settleRows();
     this.close();

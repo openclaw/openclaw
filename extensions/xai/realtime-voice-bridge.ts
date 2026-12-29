@@ -396,7 +396,7 @@ export class XaiRealtimeVoiceBridge
         return;
       case "response.text.done":
       case "response.output_text.done":
-      case "response.output_audio_transcript.done":
+      case "response.output_audio_transcript.done": {
         if (this.isCurrentInputResponse(event)) {
           this.flushPendingInputTranscript();
           if (!this.acceptsEvent(connection)) {
@@ -404,17 +404,20 @@ export class XaiRealtimeVoiceBridge
           }
         }
         // An item can finish before the enclosing response fails.
+        const itemText =
+          event.transcript || event.text || this.assistantTranscript.get(event.item_id ?? "");
+        if (itemText) {
+          this.config.onAssistantTranscriptItem?.(itemText);
+        }
         if (this.config.onIncompleteTranscript) {
-          const text =
-            event.transcript || event.text || this.assistantTranscript.get(event.item_id ?? "");
-          if (text) {
-            this.assistantTranscript.set(event.item_id ?? "", text);
-            this.config.onAssistantTranscriptItem?.(text);
+          if (itemText) {
+            this.assistantTranscript.set(event.item_id ?? "", itemText);
           }
         } else {
           this.flushAssistantTranscript(event.transcript ?? event.text);
         }
         return;
+      }
       case "conversation.item.input_audio_transcription.delta":
         if (event.delta) {
           this.config.onTranscript?.("user", event.delta, false);

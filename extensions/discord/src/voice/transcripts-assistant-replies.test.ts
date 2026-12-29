@@ -72,6 +72,36 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
+  it("finishes Stop while conversation audio continues on the same open microphone", async () => {
+    const f = await fixture();
+    await startTranscripts(f.manager, f.sink);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.has(OWNER)).toBe(true));
+    const stream = f.streams.get(OWNER)!;
+    stream.write(Buffer.alloc(96000, 1));
+    await vi.waitFor(() => expect(harness.realtimeSessionMock.sendAudio).toHaveBeenCalled());
+    const provider = lastRealtimeBridgeParams();
+    provider.onTranscript?.("assistant", "Before stop", true);
+    const done = vi.fn();
+    const stopping = Promise.resolve(stopTranscripts()).then(done);
+    try {
+      const calls = harness.realtimeSessionMock.sendAudio.mock.calls.length;
+      stream.write(Buffer.alloc(96000, 2));
+      await vi.waitFor(() =>
+        expect(harness.realtimeSessionMock.sendAudio.mock.calls.length).toBeGreaterThan(calls),
+      );
+      await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+      expect(stream.writableEnded).toBe(false);
+      provider.onTranscript?.("assistant", "After stop", true);
+      expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Before stop"]);
+    } finally {
+      stream.end();
+      await receiving;
+      await stopping;
+    }
+    expect(f.sink.mock.calls.map(([u]) => u.text)).toEqual(["Before stop"]);
+  });
+
   it("uses a fresh speaker recording after Stop without leaving the room", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "First answer", true);
