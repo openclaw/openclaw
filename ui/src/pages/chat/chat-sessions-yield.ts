@@ -30,6 +30,7 @@ import {
   projectedContinuationBoundary,
   readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
+import type { ChatRunContinuation } from "./tool-stream-contract.ts";
 
 function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   const details = asRecord(card.details);
@@ -381,9 +382,33 @@ function keepsRowWithToolsHidden(item: ChatItem): boolean {
   );
 }
 
-function projectContinuations(items: ChatItem[]): ChatItem[] {
+function projectContinuations(items: ChatItem[], live?: ChatRunContinuation | null): ChatItem[] {
   let continued: string | undefined | null = null;
+  let wake = live;
+  let answered = false;
+  const opensLiveWake = (item: ChatItem) => {
+    const starts = chatItemStartsUserTurn(item);
+    const runId =
+      item.kind === "message"
+        ? transcriptRunId(item.message)
+        : item.kind === "stream" || item.kind === "reading-indicator"
+          ? item.runId
+          : undefined;
+    const reached = !starts && runId !== undefined && runId === wake?.runId;
+    const opens =
+      reached &&
+      answered &&
+      !(item.kind === "message" && readProjectedContinuation(item.message) !== undefined);
+    if (reached) {
+      wake = null;
+    }
+    answered = starts ? false : answered || item.kind === "message";
+    return opens;
+  };
   return items.flatMap<ChatItem>((item) => {
+    if (opensLiveWake(item)) {
+      return [projectedContinuationBoundary(item.key, 0), item];
+    }
     if (item.kind !== "message") {
       return [item];
     }
@@ -401,9 +426,10 @@ export function projectSessionsYieldItems(
   items: ChatItem[],
   showToolCalls = true,
   complete?: readonly ChatItem[],
+  live?: ChatRunContinuation | null,
 ): ChatItem[] {
   const shown = showToolCalls ? items : items.filter(keepsRowWithToolsHidden);
-  const projected = scanSessionsYieldItems(projectContinuations(shown), showToolCalls).items;
+  const projected = scanSessionsYieldItems(projectContinuations(shown, live), showToolCalls).items;
   const status = complete?.find(isTurnStatus);
   const completeKeys = complete && new Set(complete.map((item) => item.key));
   const visible = completeKeys

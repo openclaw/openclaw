@@ -233,6 +233,7 @@ export function createPageState(
     compactionStatus: null,
     fallbackStatus: null,
     chatContextHandoff: null,
+    chatRunContinuation: null,
     observerDigest: null,
     knownAgentRunIds: new Set(),
     waitingApprovalStatuses: new Map(),
