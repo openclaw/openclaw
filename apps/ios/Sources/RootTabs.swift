@@ -209,13 +209,13 @@ struct RootTabs: View {
 
     @ViewBuilder
     private var launchContent: some View {
-        if self.appModel.completionLaunch != nil {
+        if let launch = self.appModel.completionLaunch, launch != .deferred {
             OpenClawProBackground()
                 .overlay { OpenClawChatView.loadingTranscript }
                 .onChange(of: self.appModel.completionLaunchResult, initial: true) { _, result in
                     guard let result else { return }
-                    if result == .unavailable { self.selectSidebarDestination(.sessions) }
-                    self.appModel.finishCompletionLaunch()
+                    if result != .ready { self.selectSidebarDestination(.sessions) }
+                    self.appModel.finishCompletionLaunch(result)
                 }
         } else {
             self.sidebarSplitContent

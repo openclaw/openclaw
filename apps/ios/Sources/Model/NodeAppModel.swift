@@ -888,6 +888,7 @@ final class NodeAppModel {
     private var pendingCompletion: AgentFinishedNotification?
     enum CompletionLaunch: Equatable {
         case resolving
+        case deferred
         case opening(String)
     }
 
@@ -8540,6 +8541,7 @@ extension NodeAppModel {
 
     func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
         guard AgentFinishedNotification.enabled else { return }
+        if self.completionLaunch == .deferred { self.completionLaunch = nil }
         if !self.hasActivatedScene || self.completionLaunch != nil { self.completionLaunch = .resolving }
         self.pendingCompletion = completion
         Task { await self.openPendingCompletion() }
@@ -8547,12 +8549,14 @@ extension NodeAppModel {
 
     enum CompletionLaunchResult {
         case ready
+        case offline
         case unavailable
     }
 
     var completionLaunchResult: CompletionLaunchResult? {
         guard let completionLaunch else { return nil }
         switch completionLaunch {
+        case .deferred: return nil
         case .resolving:
             if self.pendingCompletion == nil { return .unavailable }
         case let .opening(key):
@@ -8561,12 +8565,16 @@ extension NodeAppModel {
         }
         switch GatewayStatusBuilder.buildChat(appModel: self) {
         case .connected, .connecting: return nil
-        case .disconnected: return self.isSceneActive ? .unavailable : nil
+        case .disconnected: return self.isSceneActive ? .offline : nil
         case .error: return .unavailable
         }
     }
 
-    func finishCompletionLaunch() {
+    func finishCompletionLaunch(_ result: CompletionLaunchResult) {
+        if result == .offline, self.pendingCompletion != nil {
+            self.completionLaunch = .deferred
+            return
+        }
         self.pendingCompletion = nil
         self.completionLaunch = nil
     }
@@ -8583,7 +8591,10 @@ extension NodeAppModel {
         let requestID = self.openChatRequestID
         let generation = self.operatorAuthorityGeneration
         defer {
-            if self.pendingCompletion == completion { self.pendingCompletion = nil }
+            if self.pendingCompletion == completion {
+                self.pendingCompletion = nil
+                if self.completionLaunch == .deferred { self.completionLaunch = nil }
+            }
         }
         do {
             let identity = try await self.fetchPushRelayGatewayIdentity(ifCurrentRoute: route)
