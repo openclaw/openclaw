@@ -1,5 +1,4 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
-import { setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -112,7 +111,7 @@ function observeModelCallStream(
   stream: MutableAssistantMessageEventStream,
   lifecycle: ModelCallLifecycle,
 ): MutableAssistantMessageEventStream {
-  setStreamTimingInterest(stream, lifecycle.observeCompletion);
+  lifecycle.bindStream(stream);
   const observedResult = createSharedResultObserver(stream, lifecycle);
   const observedIterator = () => {
     try {

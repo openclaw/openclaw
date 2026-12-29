@@ -1914,7 +1914,7 @@ describe("model diagnostic lifecycle", () => {
     expect(JSON.stringify(events)).not.toContain("private preparation fixture");
   });
 
-  it.each(["lazy", "pre-bound", "mixed"])(
+  it.each(["lazy", "pre-bound", "lazy pre-bound", "mixed"])(
     "preserves stream interest through %s delivery",
     async (mode) => {
       setDiagnosticsEnabledForProcess(false);
@@ -1925,9 +1925,8 @@ describe("model diagnostic lifecycle", () => {
         content: [{ type: "text", text: expected }],
       });
       const source = createAssistantMessageEventStream();
-      if (mode === "pre-bound") {
-        setStreamTimingInterest(source, true);
-      }
+      const prebound = mode.endsWith("pre-bound");
+      const deferred = mode.startsWith("lazy");
       const produce = (target: typeof source) => {
         if (mode === "mixed") {
           target.push({ type: "text_delta", contentIndex: 0, delta: "held", buffered: true });
@@ -1938,28 +1937,35 @@ describe("model diagnostic lifecycle", () => {
           for (let i = 1; i < text.length; i++) {
             target.push({ type: "text_delta", contentIndex: 0, delta: "x" });
           }
-          expect(clock).toHaveBeenCalledTimes(mode === "pre-bound" ? 999 : 0);
+          expect(clock).toHaveBeenCalledTimes(prebound ? 999 : 0);
         } finally {
           clock.mockRestore();
         }
         target.push({ type: "done", reason: "stop", message: reply });
       };
-      const lazy: StreamFn = () => ({
+      const lazy = {
         result: async () => reply,
         async *[Symbol.asyncIterator]() {
           const inner = createAssistantMessageEventStream();
           produce(inner);
           yield* inner;
         },
-      });
-      const stream = await wrap(mode === "lazy" ? lazy : () => source)(responsesModel(), {
+      };
+      const producer = deferred ? lazy : source;
+      if (prebound) {
+        setStreamTimingInterest(producer, true);
+      }
+      const stream = await wrap(() => producer)(responsesModel(), {
         messages: [],
       });
-      if (mode !== "lazy") {
+      if (!deferred) {
         produce(source);
       }
       const events = await collectStream(stream);
       expect(events[0]).toMatchObject({ type: "text_delta", delta: expected });
+      if (prebound && events[0]) {
+        expect(getAssistantEventTimes(events[0])?.first).toBeTypeOf("number");
+      }
       expect(await stream.result()).toBe(reply);
     },
   );
