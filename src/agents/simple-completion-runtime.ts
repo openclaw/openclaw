@@ -1,4 +1,6 @@
 import { prepareModelForSimpleCompletion } from "@openclaw/ai/transports";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
@@ -22,7 +24,12 @@ import {
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureAgentDatabaseAdmission } from "../state/agent-database-admission.js";
-import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
+import {
+  resolveAgentDir,
+  resolveAgentNativeModelPrimary,
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
+} from "./agent-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { reconcileAuthProfileQuotaBlocks } from "./auth-profiles/usage.js";
 import {
@@ -536,7 +543,7 @@ export async function acquireSimpleCompletionModelForAgent(
 
 type SimpleCompletionAcquisitionParams = Omit<
   PrepareSimpleCompletionModelForAgentParams,
-  "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
+  "agentId" | "modelRef" | "useAsyncModelResolution"
 > & {
   agentId?: string;
   profileFailover?: boolean;
@@ -568,9 +575,22 @@ async function acquireCommittedSimpleCompletionModel(
   }
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
   const agentDir = params.agentDir?.trim() || resolveAgentDir(params.cfg, agentId);
+  const noModelConfiguredError = () => {
+    if (params.useUtilityModel === "required") {
+      return `No model configured for agent ${agentId}.`;
+    }
+    const agentModelPrimary = resolveAgentNativeModelPrimary(params.cfg, agentId);
+    if (agentModelPrimary) {
+      const setAgentModel = formatRecoveryCommand(
+        `openclaw config set agents.entries.${agentId}.model.primary <provider/model>`,
+      );
+      return `Model "${sanitizeForLog(agentModelPrimary)}" configured for agent ${agentId} could not be resolved. Run \`${setAgentModel}\` to set that agent's model.`;
+    }
+    return `No model is configured. Choose one in Settings → Models, or run \`${formatRecoveryCommand("openclaw models set <provider/model>")}\`.`;
+  };
   const tentativeRequest = resolveRequest();
   if (!tentativeRequest) {
-    return { error: `No model configured for agent ${agentId}.` };
+    return { error: noModelConfiguredError() };
   }
   const tentativeSelection = tentativeRequest.selection;
   const workspaceDir = resolveAgentWorkspaceDir(params.cfg, agentId);
@@ -600,7 +620,7 @@ async function acquireCommittedSimpleCompletionModel(
   };
   let selection = resolveSelection();
   if (!selection) {
-    return { error: `No model configured for agent ${agentId}.` };
+    return { error: noModelConfiguredError() };
   }
   if (
     selection.provider !== tentativeSelection.provider ||
@@ -609,7 +629,7 @@ async function acquireCommittedSimpleCompletionModel(
     metadataSnapshot = resolveMetadata(resolvePluginIdScope(selection));
     selection = resolveSelection();
     if (!selection) {
-      return { error: `No model configured for agent ${agentId}.` };
+      return { error: noModelConfiguredError() };
     }
   }
   params.assertSelectionAllowed?.(selection);

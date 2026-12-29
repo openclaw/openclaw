@@ -4,6 +4,7 @@ import * as manifestNormalization from "../plugins/manifest-model-id-normalizati
 import * as metadata from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import * as agentScope from "./agent-scope.js";
 import * as pluginLoadPlan from "./harness/runtime-plugin-load-plan.js";
 import * as preparedRuntime from "./prepared-model-runtime.js";
@@ -177,6 +178,24 @@ it.each([
       acquireSimpleCompletionModelForAgent({ ...params, modelResolver }),
     ).resolves.toEqual({ error: "No model configured for agent main." });
     expect(modelResolver).not.toHaveBeenCalled();
+  },
+);
+
+it.each([undefined, "work", "default"] as const)(
+  "returns CLI-only no-model guidance for profile %s",
+  async (profile) => {
+    const prefix = profile ? `openclaw --profile ${profile}` : "openclaw";
+    await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+      await expect(
+        acquireSimpleCompletionModelForAgent({ cfg: {}, agentId: "main" }),
+      ).resolves.toEqual({
+        error: `No model is configured. Choose one in Settings → Models, or run \`${prefix} models set <provider/model>\`.`,
+      });
+      const cfg = withAgents({ model: "fixture/primary" }, { ops: { model: "/" } });
+      await expect(acquireSimpleCompletionModelForAgent({ cfg, agentId: "ops" })).resolves.toEqual({
+        error: `Model "/" configured for agent ops could not be resolved. Run \`${prefix} config set agents.entries.ops.model.primary <provider/model>\` to set that agent's model.`,
+      });
+    });
   },
 );
 
