@@ -229,7 +229,8 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         isLocalClient: request.client?.internal?.isLocalClient === true,
         activation: { ...activation, kind: "provider-auth" },
         askForSaved: async (prompter) => {
-          const { askForSavedFreeStartChoice } = await import("./saved-free-start.js");
+          const { askForSavedFreeStartChoice } =
+            await import("../../system-agent/saved-free-start.js");
           return await askForSavedFreeStartChoice({
             authChoice: activation.authChoice,
             config: request.context.getRuntimeConfig(),

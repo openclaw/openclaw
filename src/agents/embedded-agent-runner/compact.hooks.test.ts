@@ -24,6 +24,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
+import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
 import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import {
@@ -2461,8 +2462,11 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
             : withSessionTurn(wrappedCompactionArgs(), async () => {
                 events.push("message started");
               });
-        await new Promise((resolve) => {
-          setTimeout(resolve, 50);
+        await vi.waitFor(() => {
+          const mailbox = findSessionControllerEntries(TEST_SESSION_KEY)[0]?.mailbox;
+          const waiting = mailbox?.entries.filter((input) => input.phase === "waiting") ?? [];
+          expect(waiting).toHaveLength(1);
+          expect(mailbox?.claim?.inputs).not.toContain(waiting[0]);
         });
         expect(events).toEqual(["compaction started", "failure reported"]);
       } finally {

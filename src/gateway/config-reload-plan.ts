@@ -328,7 +328,7 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
     actions: ["reloadPlugins"],
     replaceChannelPlugins: true,
   },
-  { prefixes: ["gateway", "discovery", "database"], kind: "restart" },
+  { prefixes: ["gateway", "discovery", "database", "timeouts"], kind: "restart" },
 ];
 
 let cachedBundledChannelIds: readonly string[] | undefined;

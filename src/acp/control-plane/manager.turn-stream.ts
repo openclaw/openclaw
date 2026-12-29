@@ -59,6 +59,7 @@ type AcpTurnEventGate = {
 type AcpTurnStreamOutcome = {
   sawOutput: boolean;
   terminalStatus?: "completed" | "cancelled";
+  stopReason?: string;
 };
 
 async function consumeAcpTurnEvents(params: {
@@ -70,6 +71,7 @@ async function consumeAcpTurnEvents(params: {
   let streamError: AcpRuntimeError | null = null;
   let sawOutput = false;
   let terminalStatus: AcpTurnStreamOutcome["terminalStatus"];
+  let stopReason: string | undefined;
 
   for await (const event of params.events) {
     if (!params.eventGate.open) {
@@ -77,6 +79,7 @@ async function consumeAcpTurnEvents(params: {
     }
     let forwardedEvent = event;
     if (event.type === "done") {
+      stopReason = event.stopReason;
       terminalStatus =
         event.status ??
         (event.stopReason === "cancel" ||
@@ -114,6 +117,7 @@ async function consumeAcpTurnEvents(params: {
   return {
     sawOutput,
     terminalStatus,
+    ...(stopReason ? { stopReason } : {}),
   };
 }
 
@@ -127,7 +131,7 @@ export async function emitCancelledAcpTurn(
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void,
 ): Promise<AcpTurnStreamOutcome> {
   await onEvent?.({ type: "done", status: "cancelled", stopReason: "cancel" });
-  return { sawOutput: false, terminalStatus: "cancelled" };
+  return { sawOutput: false, terminalStatus: "cancelled", stopReason: "cancel" };
 }
 
 export async function consumeAcpTurnStream(params: {
@@ -279,6 +283,7 @@ export async function consumeAcpTurnStream(params: {
     return {
       sawOutput: eventOutcome.sawOutput,
       terminalStatus: result.status,
+      ...(result.stopReason ? { stopReason: result.stopReason } : {}),
     };
   }
 

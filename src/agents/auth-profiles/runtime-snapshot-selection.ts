@@ -8,7 +8,7 @@ import { reportCommittedInlineAuthFailure } from "./constants.js";
 import { observeCachedCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import { assertAuthProfileMigrationStateAtDatabasePath } from "./legacy-source-diagnostic.js";
 import { resolveRuntimeStoreKey } from "./mutation-lineage.js";
-import type { OAuthRenewal } from "./oauth-shared.js";
+import { resolveOAuthRenewal, type OAuthRenewal } from "./oauth-shared.js";
 import {
   getPreparedSharedAuthStoreOwnership,
   getSharedAuthStoreOwnershipAtPath,
@@ -168,7 +168,16 @@ export function createRuntimeAuthProfileSnapshotSelection(
         ...Object.keys(published.usageStats ?? {}).filter((id) => id.startsWith("inline-api-key:")),
       ]);
       for (const profileId of profileIds) {
-        if (!isDeepStrictEqual(workerProfiles[profileId], publishedProfiles[profileId])) {
+        const worker = workerProfiles[profileId];
+        const latest = publishedProfiles[profileId];
+        if (
+          !isDeepStrictEqual(worker, latest) &&
+          !(
+            worker &&
+            latest &&
+            resolveOAuthRenewal({ [profileId]: worker }, { [profileId]: latest })
+          )
+        ) {
           continue;
         }
         const usageOwner =
