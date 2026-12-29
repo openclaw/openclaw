@@ -1960,6 +1960,73 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests[0]?.max_tokens).toBe(512);
   });
 
+  it.each([
+    { cause: "leaves room for a summary", promptTokens: 300_500, cached: true },
+    { cause: "leaves too little room", promptTokens: 342_000, cached: false },
+    {
+      cause: "leaves room and the provider sends no reply limit",
+      promptTokens: 300_500,
+      cached: true,
+      resolveOutputTokens: () => undefined,
+    },
+    {
+      cause: "leaves room but the provider limit is unknown",
+      promptTokens: 300_500,
+      cached: false,
+      resolveOutputTokens: () => null,
+    },
+    {
+      cause: "holds a reply that includes its thinking",
+      promptTokens: 328_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-6", reasoning: true },
+    },
+    {
+      cause: "holds the configured reply limit",
+      promptTokens: 328_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-6", reasoning: true },
+      limit: 16_000,
+    },
+    {
+      cause: "holds the reply and its thinking budget",
+      promptTokens: 320_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-5", reasoning: true },
+    },
+    {
+      cause: "cannot hold the thinking budget too",
+      promptTokens: 328_000,
+      cached: false,
+      thinking: { id: "claude-sonnet-4-5", reasoning: true },
+    },
+  ])(
+    "summarizes a full chat from its cached prefix when it fits: the window $cause",
+    async ({ promptTokens, cached, thinking, limit, resolveOutputTokens }) => {
+      const f = await fixture({
+        model: { ...model, ...thinking, contextWindow: 353_000, maxTokens: 128_000 },
+        contextTokenBudget: 353_000,
+        maxOutputTokens: limit,
+        resolveOutputTokens,
+      });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      await f.prepareRequest(promptTokens, thinking ? { reasoning: "high" } : {});
+      const warm = expectDefined(compact.mock.calls[0]?.[0], "cached summary");
+      replies = ["summary"];
+      const attempt = warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+      if (!cached) {
+        await expect(attempt).rejects.toThrow("exceed the context window");
+        expect(requests).toHaveLength(0);
+        return;
+      }
+      await attempt;
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(requests[0]?.max_tokens).toBeLessThanOrEqual(limit ?? 353_000 - promptTokens);
+    },
+  );
+
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
     replies = ["summary"];
     const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
