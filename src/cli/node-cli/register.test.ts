@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 import { createProgramContext } from "../program/context.js";
@@ -52,6 +52,9 @@ const expiredCode = encodePairingSetupCode({ ...pairingPayload, expiresAtMs: 1 }
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.loadNodeHostConfig.mockResolvedValue(null);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 it.each([
@@ -117,13 +120,17 @@ it.each([
   );
 });
 
-it("passes the shell's pre-.env CA to node install", async () => {
+it.each(["linux", "win32"] as const)("passes pre-.env CA on %s", async (platform) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
   setProgramContext(
     program,
     createProgramContext({
-      runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem", NODE_USE_SYSTEM_CA: "0" },
+      runtimeRecoveryEnv: {
+        NODE_EXTRA_CA_CERTS: "./shell-ca.pem",
+        [platform === "win32" ? "node_use_system_ca" : "NODE_USE_SYSTEM_CA"]: "0",
+      },
     }),
   );
   registerNodeCli(program);

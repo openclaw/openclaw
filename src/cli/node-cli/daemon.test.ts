@@ -1210,6 +1210,11 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps the installed system CA setting", expected: "1" },
     { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
     {
+      name: "ignores process-local system CA placeholders from the shell",
+      shell: "oc-sent-v2.synthetic-fixture.end",
+      expected: "1",
+    },
+    {
       name: "keeps the installed system CA setting in its environment file",
       source: "file" as const,
       expected: "1",

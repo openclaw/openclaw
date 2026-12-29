@@ -655,7 +655,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const proxyUrl = currentProxyUrl ?? savedProxy;
   const systemCaFallback = resolveEnvironmentValue(shellCaEnv, "NODE_USE_SYSTEM_CA");
   const systemCa =
-    opts.shellUseSystemCa ??
+    omitProcessLocalServiceEnv({ NODE_USE_SYSTEM_CA: opts.shellUseSystemCa }).NODE_USE_SYSTEM_CA ??
     resolveEnvironmentValue(installedEnv, "NODE_USE_SYSTEM_CA") ??
     (systemCaFallback && !/[\r\n]/.test(systemCaFallback) ? systemCaFallback : undefined);
   const environment = buildNodeServiceEnvironment({
