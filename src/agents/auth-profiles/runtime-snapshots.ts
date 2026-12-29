@@ -16,6 +16,7 @@ import {
   recordRuntimeAuthProfileStorePersistedMutation,
   resolveRuntimeStoreKey,
 } from "./mutation-lineage.js";
+import { resolveOAuthRenewal, type OAuthRenewal } from "./oauth-shared.js";
 import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { captureAuthProfileOwnerScope } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
@@ -102,6 +103,7 @@ type RuntimeAuthProfileStoreMutationListener = (event: {
   affectsInheritedStores: boolean;
   profileSetChanged: boolean;
   availabilityOnly: boolean;
+  oauthRenewal?: OAuthRenewal;
 }) => void;
 const runtimeAuthStoreMutationListeners = new Set<RuntimeAuthProfileStoreMutationListener>();
 let pendingSnapshotNotifications: Array<() => void> | undefined;
@@ -214,6 +216,7 @@ function recordChangedSnapshotRevisions(next: ReadonlyMap<string, OwnedRuntimeSn
     agentDir?: string;
     profileSetChanged: boolean;
     availabilityOnly: boolean;
+    oauthRenewal?: OAuthRenewal;
   }> = [];
   for (const key of keys) {
     const previous = runtimeAuthStoreSnapshots.get(key);
@@ -234,6 +237,9 @@ function recordChangedSnapshotRevisions(next: ReadonlyMap<string, OwnedRuntimeSn
         agentDir: shared ? undefined : path.dirname(key),
         profileSetChanged: authProfileSetChanged(previous?.store, candidate?.store),
         availabilityOnly: change === "availability",
+        ...(change === "renewal" && previous && candidate
+          ? { oauthRenewal: resolveOAuthRenewal(previous.store.profiles, candidate.store.profiles) }
+          : {}),
       });
     }
     runtimeAuthStoreSnapshotsRevision += 1;
@@ -252,12 +258,14 @@ function notifyRuntimeAuthStoreMutation(
   agentDir?: string,
   profileSetChanged = false,
   availabilityOnly = false,
+  oauthRenewal?: OAuthRenewal,
 ): void {
   const event = {
     ...(agentDir ? { agentDir } : {}),
     affectsInheritedStores: agentDir === undefined,
     profileSetChanged,
     availabilityOnly,
+    ...(oauthRenewal ? { oauthRenewal } : {}),
   };
   const notify = () => {
     for (const listener of runtimeAuthStoreMutationListeners) {
@@ -412,8 +420,8 @@ export function replaceOwnedRuntimeAuthProfileStoreSnapshots(
       mutations.every(({ availabilityOnly }) => availabilityOnly),
     );
   } else {
-    for (const { agentDir, profileSetChanged, availabilityOnly } of mutations) {
-      notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged, availabilityOnly);
+    for (const { agentDir, profileSetChanged, availabilityOnly, oauthRenewal } of mutations) {
+      notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged, availabilityOnly, oauthRenewal);
     }
   }
 }
@@ -507,7 +515,14 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
     legacyCandidates,
   });
   if (changedMetadata !== "unchanged") {
-    notifyRuntimeAuthStoreMutation(agentDir, profileSetChanged, changedMetadata === "availability");
+    notifyRuntimeAuthStoreMutation(
+      agentDir,
+      profileSetChanged,
+      changedMetadata === "availability",
+      changedMetadata === "renewal" && previousStore
+        ? resolveOAuthRenewal(previousStore.profiles, store.profiles)
+        : undefined,
+    );
   }
 }
 
@@ -636,7 +651,12 @@ export function noteRuntimeAuthProfileStorePersistedMutation(
     }
   }
   if (mutation.credentialsChanged || mutation.profileSetChanged) {
-    notifyRuntimeAuthStoreMutation(agentDir, mutation.profileSetChanged === true);
+    notifyRuntimeAuthStoreMutation(
+      agentDir,
+      mutation.profileSetChanged === true,
+      false,
+      mutation.oauthRenewal,
+    );
   }
   return revision;
 }

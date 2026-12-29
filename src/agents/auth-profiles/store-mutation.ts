@@ -6,7 +6,11 @@ import {
   copyAuthProfileAuthorizationInheritance,
 } from "./authorization-lifetime.js";
 import { isLegacyOAuthRef } from "./legacy-oauth-ref.js";
-import { buildPersistedAuthProfileSecretsStore } from "./persisted.js";
+import { resolveOAuthRenewal } from "./oauth-shared.js";
+import {
+  buildPersistedAuthProfileSecretsStore,
+  mergePersistedAuthProfileState,
+} from "./persisted.js";
 import { runtimeAuthMetadataState } from "./runtime-snapshot-owner.js";
 import { buildPersistedAuthProfileState, coerceAuthProfileState } from "./state.js";
 import type { AuthProfileState, AuthProfileStore } from "./types.js";
@@ -92,6 +96,12 @@ export function prepareAuthProfileStoreMutation(params: {
       selectionProfiles,
     });
   const credentialsChanged = !isDeepStrictEqual(existingRaw, payload);
+  const existingStore =
+    credentialsChanged && !stateChanged
+      ? mergePersistedAuthProfileState(existingRaw, () => null)
+      : null;
+  const oauthRenewal =
+    existingStore && resolveOAuthRenewal(existingStore.profiles, payload.profiles);
   return {
     payload,
     statePayload,
@@ -102,6 +112,7 @@ export function prepareAuthProfileStoreMutation(params: {
       availabilityOnly: !credentialsChanged && availabilityOnly,
       stateChanged,
       selectionChanged,
+      ...(oauthRenewal ? { oauthRenewal } : {}),
     },
   };
 }

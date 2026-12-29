@@ -918,7 +918,7 @@ describe("prepared model auth publication", () => {
     }
   });
 
-  it("serves replies while an identified OAuth account renews its token", async ({ signal }) => {
+  async function publishOAuthOwner() {
     const snapshots = await vi.importActual<typeof import("./auth-profiles/runtime-snapshots.js")>(
       "./auth-profiles/runtime-snapshots.js",
     );
@@ -931,10 +931,10 @@ describe("prepared model auth publication", () => {
       refresh: `synthetic-refresh-${index}`,
       expires: Date.now() + 3_600_000 + index,
     });
-    const publishStore = (credential: OAuthCredential) => {
+    const publishStore = (credential?: OAuthCredential) => {
       const store: RuntimeAuthProfileStore = {
         version: 1,
-        profiles: { "test:primary": credential },
+        profiles: credential ? { "test:primary": credential } : {},
       };
       mocks.preparedAuthStore = store;
       snapshots.setRuntimeAuthProfileStoreSnapshot(store, agentDir);
@@ -945,9 +945,23 @@ describe("prepared model auth publication", () => {
     const unregisterAuth = snapshots.registerRuntimeAuthProfileStoreMutationListener((event) => {
       mocks.mutationListener?.(event);
     });
+    return {
+      input,
+      initial,
+      oauth,
+      publishStore,
+      profile: async () =>
+        getPreparedModelRuntimeAuthStore(await prepare(input))?.profiles["test:primary"],
+      cleanup: () => {
+        unregisterAuth();
+        snapshots.clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+      },
+    };
+  }
+
+  it("serves replies while an identified OAuth account renews its token", async ({ signal }) => {
+    const { input, initial, oauth, publishStore, profile, cleanup } = await publishOAuthOwner();
     const build = createDeferred();
-    const profile = (snapshot: PreparedModelRuntimeSnapshot) =>
-      getPreparedModelRuntimeAuthStore(snapshot)?.profiles["test:primary"];
     try {
       const builds = mocks.ensureOpenClawModelsJson.mock.calls.length;
       const fence = createOAuthRefreshFence({ profileId: "test:primary", credential: oauth(0) });
@@ -967,8 +981,9 @@ describe("prepared model auth publication", () => {
       expect(initial.isCurrent()).toBe(true);
 
       build.resolve();
-      await vi.waitFor(async () => expect(profile(await prepare(input))).toEqual(renewed));
+      await vi.waitFor(async () => expect(await profile()).toEqual(renewed));
       const replacement = await prepare(input);
+      await expect(loadDispatch()).resolves.toMatchObject({ agentId: "default" });
 
       publishStore(oauth(2, "account-2"));
       expect(replacement.isCurrent()).toBe(false);
@@ -977,8 +992,42 @@ describe("prepared model auth publication", () => {
       expect(relinked.isCurrent()).toBe(false);
     } finally {
       build.resolve();
-      unregisterAuth();
-      snapshots.clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+      cleanup();
+    }
+  });
+
+  it("applies a sign-out at once while a renewed runtime is still building", async () => {
+    const { initial, oauth, publishStore, profile, cleanup } = await publishOAuthOwner();
+    const entered = createDeferred();
+    const build = createDeferred();
+    try {
+      mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
+        entered.resolve();
+        await build.promise;
+        return {};
+      });
+      publishStore(oauth(1));
+      await entered.promise;
+      publishStore();
+      expect(initial.isCurrent()).toBe(false);
+      build.resolve();
+      await expect(profile()).resolves.toBeUndefined();
+    } finally {
+      build.resolve();
+      cleanup();
+    }
+  });
+
+  it("rebuilds in the foreground when the renewed runtime fails to build", async () => {
+    const { initial, oauth, publishStore, profile, cleanup } = await publishOAuthOwner();
+    try {
+      mocks.ensureOpenClawModelsJson.mockRejectedValueOnce(new Error("renewal build failed"));
+      const renewed = oauth(1);
+      publishStore(renewed);
+      await vi.waitFor(() => expect(initial.isCurrent()).toBe(false));
+      await expect(profile()).resolves.toEqual(renewed);
+    } finally {
+      cleanup();
     }
   });
 });
