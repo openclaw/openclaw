@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readProcessWorkingDirectories } from "../../infra/gateway-process-argv.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
   ensureTerminalUploadCleanup,
   stageTerminalUpload,
@@ -65,6 +66,7 @@ function gatewayLocalTerminalBlockReason(options: TerminalSessionManagerOptions)
 export class TerminalSessionManager {
   private readonly sessions = new Map<string, TerminalSession>();
   private readonly restarts = new Map<string, Promise<TerminalOpenOutcome>>();
+  private readonly closedRestarts: LruCache<true>;
   private readonly pendingOpens = new Map<TerminalPendingOpen, TerminalOwner>();
   private readonly agentSessionDrain = new AgentTerminalSessionDrainTracker();
   private readonly sessionConnections = new TerminalConnectionIndex<string>();
@@ -88,6 +90,7 @@ export class TerminalSessionManager {
     this.gatewayLocalTerminalBlockReason = gatewayLocalTerminalBlockReason(options);
     this.withOpenAdmission = options.withOpenAdmission;
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
+    this.closedRestarts = new LruCache(this.maxSessions);
     this.detachGraceMs = options.detachGraceMs ?? 0;
     this.maxDetachedSessions = options.maxDetachedSessions ?? DEFAULT_MAX_DETACHED_SESSIONS;
     this.scrollbackChars = options.scrollbackChars ?? DEFAULT_SCROLLBACK_CHARS;
@@ -126,7 +129,7 @@ export class TerminalSessionManager {
       }
       return { ...result, reused: true };
     }
-    if (this.sessions.has(previous) || this.restarts.size >= this.maxSessions) {
+    if (this.sessions.has(previous) || this.closedRestarts.get(previous)) {
       return { ok: false, code: "closed", message: "terminal session cannot be reopened" };
     }
     const opening = this.openAdmitted(request);
@@ -265,6 +268,7 @@ export class TerminalSessionManager {
       ...(request.title ? { title: request.title } : {}),
       backend,
       restartable: request.restartable === true,
+      previousSessionId: request.previousSessionId,
       stageUpload: request.stageUpload ?? stageTerminalUpload,
       closed: false,
       createdAtMs: Date.now(),
@@ -699,6 +703,10 @@ export class TerminalSessionManager {
     opts?.assertCurrent?.();
     session.output.dispose();
     session.closed = true;
+    if (session.previousSessionId) {
+      this.restarts.delete(session.previousSessionId);
+      this.closedRestarts.set(session.previousSessionId, true);
+    }
     if (session.reaper) {
       clearTimeout(session.reaper);
       session.reaper = null;

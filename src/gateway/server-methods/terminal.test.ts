@@ -280,16 +280,20 @@ describe("terminal gateway policy", () => {
     });
 
     const spawn = vi.fn(async () => makeFakePty());
-    const restarted = new TerminalSessionManager({ emit: vi.fn(), spawn });
+    const restarted = new TerminalSessionManager({ emit: vi.fn(), spawn, maxSessions: 1 });
     opts.context.terminalSessions = restarted;
-    const reopen = (connId: string, ownerSessionId: string = agentOwner.agentSessionId) =>
+    const reopen = (
+      connId: string,
+      ownerSessionId: string = agentOwner.agentSessionId,
+      previousSessionId = session.sessionId,
+    ) =>
       runTerminal("terminal.open", {
         ...opts,
         client: { ...expectDefined(opts.client, "terminal viewer"), connId },
         params: {
           ...opts.params,
           agentId: "research",
-          restart: { previousSessionId: session.sessionId, ownerSessionId, cwd: process.cwd() },
+          restart: { previousSessionId, ownerSessionId, cwd: process.cwd() },
         },
       });
     await reopen("conn-1", "other-incarnation");
@@ -299,6 +303,11 @@ describe("terminal gateway policy", () => {
     const replacement = expectDefined(restarted.listAgent(agentOwner)[0], "replacement terminal");
     expect(replacement.sessionId).not.toBe(session.sessionId);
     expect(restarted.snapshotAgent(agentOwner, replacement.sessionId)).toContain("new shell");
+    restarted.closeAgent(agentOwner, replacement.sessionId);
+    await reopen("conn-2");
+    expect(spawn).toHaveBeenCalledOnce();
+    await reopen("conn-1", agentOwner.agentSessionId, "another-tab");
+    expect(spawn).toHaveBeenCalledTimes(2);
     restarted.disposeAll();
   });
 

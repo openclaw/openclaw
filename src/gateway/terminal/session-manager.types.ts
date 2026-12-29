@@ -38,6 +38,7 @@ export type TerminalSession = {
   title?: string;
   backend: TerminalBackend;
   restartable: boolean;
+  previousSessionId?: string;
   stageUpload: (file: TerminalUploadFile) => Promise<TerminalUploadResult>;
   closed: boolean;
   createdAtMs: number;

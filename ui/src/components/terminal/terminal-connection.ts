@@ -54,6 +54,7 @@ type SessionSink = {
 
 type StreamState = {
   restart?: TerminalExitEvent["restart"];
+  reopening?: Promise<TerminalOpenResult>;
   abort: AbortController;
   sink: SessionSink;
   expectedSeq: number;
@@ -280,11 +281,16 @@ export class TerminalConnection {
     );
   }
 
-  private requestReplay(previousSessionId: string, restart?: TerminalExitEvent["restart"]) {
+  private requestReplay(
+    previousSessionId: string,
+    restart?: TerminalExitEvent["restart"],
+    stream?: StreamState,
+  ) {
     return this.requestWhileHoldingStream(async () => {
       let sessionId = previousSessionId;
       if (restart) {
-        const opened = await this.client.request<TerminalOpenResult>(
+        const signal = stream?.abort.signal;
+        const opening = this.client.request<TerminalOpenResult>(
           "terminal.open",
           {
             agentId: restart.agentId,
@@ -299,7 +305,11 @@ export class TerminalConnection {
           } satisfies TerminalOpenParams,
           { timeoutMs: TERMINAL_OPEN_WATCHDOG_MS },
         );
-        sessionId = opened.sessionId;
+        if (stream) {
+          stream.reopening = opening;
+        }
+        sessionId = (await opening).sessionId;
+        signal?.throwIfAborted();
       }
       const result = await this.client.request<TerminalAttachResult>("terminal.attach", {
         sessionId,
@@ -368,7 +378,7 @@ export class TerminalConnection {
   ): Promise<void> {
     stream.recovering = true;
     const signal = stream.abort.signal;
-    return this.requestReplay(sessionId, gapFrame ? undefined : stream.restart)
+    return this.requestReplay(sessionId, gapFrame ? undefined : stream.restart, stream)
       .then(async (result) => {
         if (signal.aborted) {
           return;
@@ -402,6 +412,7 @@ export class TerminalConnection {
           this.pending.delete(sessionId);
           persistTerminalRestart(sessionId, this.client.recoveryScope);
           delete stream.restart;
+          delete stream.reopening;
           this.streams.set(result.sessionId, stream);
         }
         stream.expectedSeq = offset;
@@ -560,10 +571,17 @@ export class TerminalConnection {
 
   async close(sessionId: string): Promise<void> {
     persistTerminalRestart(sessionId, this.client.recoveryScope);
+    const reopening = this.streams.get(sessionId)?.reopening;
     this.removeStream(sessionId);
     this.pending.delete(sessionId);
-    await this.client.request("terminal.close", { sessionId }).catch(() => undefined);
-    this.pending.delete(sessionId);
+    const target = reopening
+      ? await reopening.then(
+          (result) => result.sessionId,
+          () => sessionId,
+        )
+      : sessionId;
+    await this.client.request("terminal.close", { sessionId: target }).catch(() => undefined);
+    this.pending.delete(target);
     this.maybeUnsubscribe();
   }
 

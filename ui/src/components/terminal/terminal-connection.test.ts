@@ -181,6 +181,21 @@ it("starts a fresh stream without sending the previous command after Gateway shu
   expect(replays).toEqual(["new shell"]);
   emitData(10, "!", "s2");
   expect(data).toEqual(["work", "!"]);
+
+  client.emit("terminal.exit", {
+    sessionId: "s2",
+    reason: "disconnected",
+    restart: { agentId: "main", cwd: "/work/src" },
+  });
+  conn.suspend();
+  const opening = createDeferred<TestSessionResult>();
+  client.replies.set("terminal.open", () => opening.promise);
+  const resuming = conn.resume();
+  const closing = conn.close("s2");
+  opening.resolve(sessionResult({ sessionId: "s3" }));
+  await Promise.all([resuming, closing]);
+  expect(client.requests.at(-1)).toEqual({ method: "terminal.close", params: { sessionId: "s3" } });
+  expectRetired();
 });
 
 it("delivers the received tail and exit when recovery loses the finished session", async () => {
