@@ -1,9 +1,18 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import {
   BROWSER_PAIR_ROUTE_PREFIX,
   buildBrowserPairPayload,
   type BrowserPairAction,
 } from "../../../src/shared/browser-pair.js";
 import {
+  bootRecordKey,
+  bootRecordOwner,
+  readBootRecord,
+  retirePendingBootRecord,
+} from "../app/boot-record.ts";
+import { getSafeLocalStorage } from "../local-storage.ts";
+import {
+  loadDeviceAuthToken,
   loadOrCreateDeviceIdentity,
   signDevicePayload,
   storeDeviceAuthToken,
@@ -46,6 +55,16 @@ type BrowserPairReply = {
   role?: string;
   scopes?: string[];
 };
+
+function retirePairedDeviceBoot(scope: string, token: string): void {
+  const record = readBootRecord(scope, (method) => (method === "device-token" ? token : null));
+  if (record) {
+    retirePendingBootRecord(scope, bootRecordOwner(record));
+    try {
+      getSafeLocalStorage()?.removeItem(bootRecordKey(scope));
+    } catch {}
+  }
+}
 
 async function postBrowserPair(params: {
   basePath: string;
@@ -125,13 +144,21 @@ export function createBrowserPairSession(params: {
     }
     const body = result?.response.ok ? result.body : undefined;
     if (body?.status === "approved" && body.deviceToken && body.role) {
-      storeDeviceAuthToken({
+      const device = {
         deviceId: active.identity.deviceId,
         role: body.role,
-        token: body.deviceToken,
-        scopes: body.scopes ?? [],
         gatewayUrl: active.gatewayUrl,
+      };
+      const previous = loadDeviceAuthToken(device);
+      storeDeviceAuthToken({
+        ...device,
+        token: body.deviceToken,
+        confirmOnBoot: false,
+        scopes: body.scopes ?? [],
       });
+      if (previous?.role === "operator") {
+        retirePairedDeviceBoot(gatewayCredentialScope(active.gatewayUrl), previous.token);
+      }
       stop();
       params.onState({ kind: "idle" });
       params.onApproved(active.gatewayUrl);

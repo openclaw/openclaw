@@ -28,7 +28,7 @@ import {
   CONTROL_UI_ROLE_REFRESH_CAP,
   SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import { resolveBootRecordAuth } from "../app/boot-record.ts";
+import { requiresLiveBootConfirmation, resolveBootRecordAuth } from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -590,6 +590,10 @@ export class GatewayBrowserClient {
     return this.#opts.offlineRecoveryScope;
   }
 
+  get confirmDeviceOnBoot() {
+    return this.#opts.confirmDeviceOnBoot;
+  }
+
   retireOfflineRecoveryScope(): void {
     this.#opts.offlineRecoveryScope = undefined;
     this.#offlineStorageRetired = true;
@@ -651,13 +655,17 @@ export class GatewayBrowserClient {
           : undefined) ??
         auth.scopes ??
         [];
-      storeDeviceAuthToken({
+      const confirmOnBoot =
+        this.#opts.confirmDeviceOnBoot || requiresLiveBootConfirmation(auth.method);
+      const stored = storeDeviceAuthToken({
         deviceId: binding.deviceId,
         gatewayUrl: this.#opts.url,
         role,
         token: auth.deviceToken,
         scopes,
+        confirmOnBoot: role === binding.role && confirmOnBoot ? true : undefined,
       });
+      this.#opts.confirmDeviceOnBoot = stored.confirmOnBoot;
       if (auth.method === "bootstrap-token") {
         // The handoff pairs the device; publish readiness only on its durable connection.
         this.#opts.token = undefined;

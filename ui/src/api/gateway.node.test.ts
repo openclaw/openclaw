@@ -95,7 +95,12 @@ function loadDeviceAuthToken() {
   });
 }
 
-function storeDeviceAuthToken(params: { deviceId?: string; token: string; scopes?: string[] }) {
+function storeDeviceAuthToken(params: {
+  deviceId?: string;
+  token: string;
+  scopes?: string[];
+  confirmOnBoot?: true;
+}) {
   return storeScopedDeviceAuthToken({
     deviceId: "device-1",
     role: "operator",
@@ -862,6 +867,26 @@ describe("GatewayBrowserClient", () => {
     expect(client.recoveryScope).toBe("gateway-recovery-scope");
     expect(client.recoveryScopeReady).toBe(true);
   });
+
+  it.each([
+    ["password", undefined],
+    ["password", "account"],
+    ["token", "account"],
+  ] as const)(
+    "keeps device confirmation after %s sign-in (scope: %s)",
+    async (method, recoveryScope) => {
+      const scopes = ["operator.read"];
+      if (method === "token") {
+        storeDeviceAuthToken({ token: STORED_CRED, scopes, confirmOnBoot: true });
+      }
+      const client = createClient({ [method]: "test-secret" });
+      const { ws, connectFrame } = await startConnect(client);
+      expect(connectFrame.params.auth?.[method]).toBe("test-secret");
+      emitHello(ws, connectFrame.id, { method, recoveryScope, deviceToken: "renewed", scopes });
+      await vi.waitFor(() => expect(loadDeviceAuthToken()?.token).toBe("renewed"));
+      expect(loadDeviceAuthToken()?.confirmOnBoot).toBe(true);
+    },
+  );
 
   it.each([false, true])(
     "persists the device token grant across hello (rotated=%s)",

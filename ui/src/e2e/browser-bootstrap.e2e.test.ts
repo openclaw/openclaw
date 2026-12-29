@@ -38,26 +38,35 @@ suite.define(() => {
         const deepLink = `${controlUiSessionUrl(`${origin}/`, sessionKey)}?keep=yes#section`;
         const bootstrapToken = "synthetic-owner-bootstrap";
         const deviceToken = "synthetic-paired-browser";
+        const scope = origin.replace("https:", "wss:");
+        const recordKey = "openclaw.control.bootRecord.v1:" + scope;
         if (saved) {
           await page.addInitScript(
-            (record) => {
-              const key = "openclaw.control.bootRecord.v1:" + record.scope;
+            ({ key, record }) => {
               if (!localStorage.getItem(key)) {
                 localStorage.setItem(key, JSON.stringify(record));
               }
             },
-            makeBootRecord(origin.replace("https:", "wss:"), {
-              authMethod: "trusted-proxy",
-              credential: "",
-              recoveryScope: "e2e-recovery-scope",
-            }),
+            {
+              key: recordKey,
+              record: makeBootRecord(scope, {
+                authMethod: "trusted-proxy",
+                credential: "",
+                recoveryScope: "e2e-recovery-scope",
+              }),
+            },
           );
         }
         let helperCalls = 0;
         const connectedText = "Your browser is connected. This is synthetic proof data.";
+        const label = "Travel plans";
+        const sidebar = page.locator("openclaw-app-sidebar");
+        const row = sidebar.getByText(label, { exact: true });
+        const transcript = page.getByText(connectedText, { exact: true });
         const expectConnected = async () => {
           await waitForControlUiGatewayReady(page);
-          await page.getByText(connectedText, { exact: true }).waitFor();
+          await row.waitFor();
+          await transcript.waitFor();
           expect(page.url()).toBe(deepLink);
         };
 
@@ -76,6 +85,10 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessionKey,
           deviceToken,
+          authMethod: "device-token",
+          sessions: [
+            { key: sessionKey, sessionId: "travel", kind: "direct", label, updatedAt: Date.now() },
+          ],
           presenceUsers: [{ id: "profile-a", self: true }],
           heldMethods: ["connect"],
           historyMessages: [
@@ -128,6 +141,20 @@ suite.define(() => {
           device: { id: expect.any(String), signature: expect.any(String) },
         });
         expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await gateway.deferNext("connect");
+        await gateway.resolveDeferred("connect", {
+          type: "hello-ok",
+          auth: {
+            method: "bootstrap-token",
+            deviceToken,
+            role: "operator",
+            scopes: ["operator.admin"],
+          },
+        });
+        const pairedConnect = await gateway.waitForRequest("connect", { after: 2 });
+        expect(pairedConnect.params).toMatchObject({ auth: { deviceToken } });
+        expect(pairedConnect.params).not.toHaveProperty("auth.bootstrapToken");
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
         await gateway.resolveDeferred("connect");
         await expectConnected();
         const composer = page.locator(".agent-chat__composer-combobox textarea");
@@ -139,13 +166,39 @@ suite.define(() => {
           saved ? [{ params: { sessionKey, message: draft } }] : [],
         );
         await composer.fill("");
+        const waitForDeviceRecord = () =>
+          page.waitForFunction(
+            (key) => JSON.parse(localStorage.getItem(key) ?? "null")?.authMethod === "device-token",
+            recordKey,
+          );
+        await waitForDeviceRecord();
+        if (!saved) {
+          await page.evaluate((key) => localStorage.removeItem(key), recordKey);
+          await page.reload();
+          const renewed = await gateway.waitForRequest("connect");
+          expect(renewed.params).toMatchObject({ auth: { deviceToken } });
+          expect(await page.evaluate((key) => localStorage.getItem(key), recordKey)).toBeNull();
+          await gateway.resolveDeferred("connect");
+          await expectConnected();
+          await waitForDeviceRecord();
+        }
 
         await page.reload();
         const reloadConnect = await gateway.waitForRequest("connect");
         expect(reloadConnect.params).toMatchObject({ auth: { deviceToken } });
         expect(reloadConnect.params).not.toHaveProperty("auth.bootstrapToken");
+        await sidebar.locator(".sidebar-footer-bar__home").waitFor();
+        await boot.or(transcript).waitFor();
+        expect({ sidebar: await row.count(), transcript: await transcript.count() }).toEqual({
+          sidebar: 0,
+          transcript: 0,
+        });
+        expect(await page.title()).not.toContain(label);
+        expect(await boot.isEditable()).toBe(true);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
         await gateway.resolveDeferred("connect");
         await expectConnected();
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
         expect(helperCalls).toBe(1);
       },
       async ({ page }) => {

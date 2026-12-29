@@ -58,6 +58,7 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 };
 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
+  confirmDeviceOnBoot?: true;
   offlineRecoveryScope?: string;
   offlineRecoveryAuth?: { authMethod: string; credential: string } | null;
   onHello?: (hello: GatewayHelloOk, earlyCatalog?: ConnectParams["modelCatalog"]) => void;

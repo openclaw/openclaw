@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { sessionCapRequiresHomeConfirmation } from "../lib/sessions/home-session.ts";
 import {
   clearBootRecords,
+  removeOwnedBootRecord,
   retirePendingBootRecord,
   bootRecordOwner,
   sameBootRecordOwner,
@@ -89,6 +90,9 @@ export function subscribeWarmBootConnection(
       admittedOwner = undefined;
     }
     if (pendingBoot && snapshot.client && snapshot.lastErrorPairing) {
+      if (!pendingBoot.proxy && admittedOwner) {
+        removeOwnedBootRecord(pendingBoot.scope, admittedOwner);
+      }
       pendingBoot.proxy = true;
       snapshot.client.offlineRecoveryPending = true;
     }
@@ -199,6 +203,10 @@ export function subscribeBootRecordPersistence(
           ? gateway.snapshot.client.recoveryScope
           : gateway.snapshot.hello?.auth?.recoveryScope,
         ...auth,
+        proxy:
+          auth.authMethod === "device-token"
+            ? gateway.snapshot.client?.confirmDeviceOnBoot
+            : undefined,
         scope,
         profileId: gateway.snapshot.selfUser?.id ?? null,
         sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
@@ -210,6 +218,7 @@ export function subscribeBootRecordPersistence(
         lastInputs?.scope === inputs.scope &&
         lastInputs.recoveryScope === inputs.recoveryScope &&
         lastInputs.authMethod === inputs.authMethod &&
+        lastInputs.proxy === inputs.proxy &&
         lastInputs.credential === inputs.credential &&
         lastInputs.profileId === inputs.profileId &&
         lastInputs.sessionCap === inputs.sessionCap &&

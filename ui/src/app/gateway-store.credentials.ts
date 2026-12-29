@@ -25,7 +25,7 @@ type GatewayCredentials = Pick<
   GatewayBrowserClientOptions,
   "offlineRecoveryScope" | "url" | "token" | "bootstrapToken" | "bootstrapProfile" | "password"
 > &
-  Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth">;
+  Pick<GatewayBrowserClientOptions, "offlineRecoveryAuth" | "confirmDeviceOnBoot">;
 
 export function readCredentialBootRecord(
   pending: PendingBoot,
@@ -54,6 +54,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
+  let automaticBootstrap: true | undefined;
   let hasReceivedHello = false;
   return {
     pending: () => (scope && pending.record ? readBootRecord(scope, () => "", pending) : null),
@@ -78,6 +79,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
       }
       const credential = boot && !boot.proxy ? boot.credential : "";
       return {
+        confirmDeviceOnBoot: connection.bootstrapToken ? automaticBootstrap : boot?.proxy,
         offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
@@ -117,9 +119,12 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
     acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
     },
-    retire(clearCaches: boolean, preserveBootDraft = false): void {
-      if (clearCaches && !preserveBootDraft) {
-        retireBootComposer();
+    retire(clearCaches: boolean, automaticBrowserSignIn?: true): void {
+      if (clearCaches) {
+        automaticBootstrap = automaticBrowserSignIn;
+        if (!automaticBrowserSignIn) {
+          retireBootComposer();
+        }
       }
       const gatewayScope = scope;
       const owners = capturedOwner ? [capturedOwner] : [];

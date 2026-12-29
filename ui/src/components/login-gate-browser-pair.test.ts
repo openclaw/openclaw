@@ -3,8 +3,14 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildBrowserGatewayConnectPlan } from "../api/gateway-connect-plan.ts";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import { createBrowserPairSession } from "../lib/browser-pair.ts";
-import { loadDeviceAuthToken, loadOrCreateDeviceIdentity } from "../lib/nodes/index.ts";
+import {
+  loadDeviceAuthToken,
+  loadOrCreateDeviceIdentity,
+  storeDeviceAuthToken,
+} from "../lib/nodes/index.ts";
+import { createStorageMock } from "../test-helpers/storage.ts";
 import "./login-gate-browser-pair.tsx";
 import { canPairBrowserWithGateway } from "./login-gate-solid.tsx";
 import { mountFailure } from "./login-gate.test-support.ts";
@@ -123,6 +129,32 @@ describe("browser pairing", () => {
     expect(storedToken(gatewayUrl)).toMatchObject({ token: "device-token" });
     expect(gate.element.querySelector("#login-gate-url")).not.toBeNull();
   });
+
+  it.each(["test-token", "other-token"])(
+    "retires only the replaced device on direct pairing (%s)",
+    async (token) => {
+      vi.stubGlobal("localStorage", createStorageMock());
+      const key = "openclaw.control.bootRecord.v1:" + gatewayUrl;
+      const saved = JSON.stringify(
+        makeBootRecord(gatewayUrl, { authMethod: "device-token", proxy: true }),
+      );
+      localStorage.setItem(key, saved);
+      storeDeviceAuthToken({
+        gatewayUrl,
+        deviceId: "0123456789abcdef",
+        role: "operator",
+        token,
+        confirmOnBoot: true,
+      });
+      const gate = await mountWaitingGate();
+      expect(localStorage.getItem(key)).toBe(saved);
+      gate.approve();
+      await settle();
+      expect(storedToken(gatewayUrl)?.token).toBe(approved.deviceToken);
+      expect(storedToken(gatewayUrl)?.confirmOnBoot).toBeUndefined();
+      expect(localStorage.getItem(key)).toBe(token === "test-token" ? null : saved);
+    },
+  );
 
   it("hides direct pairing on remote ingress and embedded ID transport", () => {
     document.documentElement.setAttribute("data-openclaw-remote-ingress", "true");

@@ -23,7 +23,7 @@ export function selectBootRecordSignIn(authMethod: string | undefined): void {
   tabUsesToken = authMethod === undefined ? undefined : authMethod === "token";
 }
 
-const bootRecordKey = (scope: string | undefined, token?: boolean) =>
+export const bootRecordKey = (scope: string | undefined, token?: boolean) =>
   BOOT_RECORD_PREFIX + scope + (token ? "#token" : "");
 
 const bootRecordKeys = (scope: string | undefined) => [
@@ -92,16 +92,18 @@ function credentialFingerprint(credential: string | null | undefined): string | 
   return value ? fnv1aUtf16(value).toString(16) : null;
 }
 
+export function requiresLiveBootConfirmation(
+  method: unknown,
+): method is "trusted-proxy" | "tailscale" | "password" {
+  return method === "trusted-proxy" || method === "tailscale" || method === "password";
+}
+
 export function resolveBootRecordAuth(
   auth: { method?: string; deviceToken?: string; recoveryScope?: string } | undefined,
   token?: string,
 ): Pick<BootRecord, "authMethod" | "credential"> | null {
   const method = auth?.method === "bootstrap-token" ? "device-token" : auth?.method;
-  if (
-    auth?.recoveryScope?.trim() &&
-    method &&
-    ["trusted-proxy", "tailscale", "password"].includes(method)
-  ) {
+  if (auth?.recoveryScope?.trim() && requiresLiveBootConfirmation(method)) {
     return { authMethod: method, credential: "" };
   }
   if (method !== "token" && method !== "device-token") {
@@ -119,7 +121,7 @@ function isBootRecord(value: unknown): value is BootRecord {
   return (
     value.version === 2 &&
     (["token", "device-token"].includes(String(value.authMethod)) ||
-      (["trusted-proxy", "tailscale", "password"].includes(String(value.authMethod)) &&
+      (requiresLiveBootConfirmation(value.authMethod) &&
         value.credential === "" &&
         typeof value.recoveryScope === "string" &&
         value.recoveryScope.length > 0)) &&
@@ -178,7 +180,7 @@ function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string
     device && raw && globalThis.location ? JSON.parse(raw) : undefined;
   const external =
     page?.preferences?.profileId && sameViewerEndpoint(rec.scope, location.origin + page.basePath);
-  if (!external && !(needsConfirmation(old) && matches(old))) {
+  if (!rec.proxy && !external && !(needsConfirmation(old) && matches(old))) {
     return json ? kv.setItem(key, json) : undefined;
   }
   rec.proxy = true;
@@ -201,7 +203,9 @@ export type PendingBoot = { record?: BootRecord; removed?: boolean };
 
 export function readBootRecord(
   scope: string,
-  credentialForMethod: (method: string) => string | null | undefined,
+  credentialForMethod: (
+    method: string,
+  ) => string | { token: string; confirmOnBoot?: true } | null | undefined,
   pendingRead?: PendingBoot,
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
@@ -224,14 +228,17 @@ export function readBootRecord(
           const matches = sameBootRecordOwner(bootRecordOwner(held), bootRecordOwner(record));
           return matches ? record : null;
         }
-        const credential = credentialForMethod(record.authMethod);
-        const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
-          record.authMethod,
-        )
+        const selected = credentialForMethod(record.authMethod);
+        const credential = typeof selected === "string" ? selected : selected?.token;
+        const matchesCredentialSelection = requiresLiveBootConfirmation(record.authMethod)
           ? credential === ""
           : record.credential === credentialFingerprint(credential);
         if (matchesCredentialSelection && storage) {
-          const removed = !record.proxy && saveBootRecord(storage, key, record) === false;
+          const unmarked = !record.proxy;
+          if (typeof selected === "object" && selected?.confirmOnBoot) {
+            record.proxy = true;
+          }
+          const removed = unmarked && saveBootRecord(storage, key, record) === false;
           if (pendingRead && needsConfirmation(record)) {
             record.proxy = true;
             Object.assign(pendingRead, { record, removed });
@@ -271,7 +278,7 @@ export function retirePendingBootRecord(scope: string | undefined, owner: BootRe
   }
 }
 
-function removeOwnedBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
+export function removeOwnedBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
   for (const key of bootRecordKeys(scope)) {
     try {
       const storage = getSafeLocalStorage();
@@ -374,7 +381,7 @@ function flushBootRecord(): void {
       }),
     };
     const json = JSON.stringify({ ...record, agents });
-    if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
+    if (!record.proxy && new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage && saveBootRecord(storage, key, { ...record, agents }, json) !== false) {
       const ordinaryKey = bootRecordKey(record.scope);

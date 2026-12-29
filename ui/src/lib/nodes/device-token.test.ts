@@ -80,7 +80,22 @@ describe("current browser device token", () => {
     const gatewayUrl = `${tokenParams.gatewayUrl}/first`;
     storeToken({ gatewayUrl, token: "first-token" });
     expect(loadCurrentDeviceAuthToken(`${tokenParams.gatewayUrl}/second`)).toBeNull();
-    expect(loadCurrentDeviceAuthToken(gatewayUrl)).toBe("first-token");
+    expect(loadCurrentDeviceAuthToken(gatewayUrl)?.token).toBe("first-token");
+  });
+
+  it("retains confirmation on renewal but not after forgetting the paired device", () => {
+    storeIdentity();
+    storeToken({ confirmOnBoot: true });
+    const node = storeToken({ role: "node", token: "node-grant" });
+    expect(node.confirmOnBoot).toBeUndefined();
+    storeToken({ token: "renewed" });
+    expect(loadCurrentDeviceAuthToken(tokenParams.gatewayUrl)).toMatchObject({
+      token: "renewed",
+      confirmOnBoot: true,
+    });
+    clearDeviceAuthToken(tokenParams);
+    storeToken();
+    expect(loadCurrentDeviceAuthToken(tokenParams.gatewayUrl)?.confirmOnBoot).toBeUndefined();
   });
 
   it.each([

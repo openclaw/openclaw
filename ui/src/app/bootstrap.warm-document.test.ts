@@ -6,7 +6,7 @@ import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import * as nodes from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import * as boot from "./boot-composer.ts";
-import { clearBootRecords } from "./boot-record.ts";
+import { clearBootRecords, readBootRecord } from "./boot-record.ts";
 import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { captureGatewayClients } from "./gateway-store.test-support.ts";
@@ -126,7 +126,7 @@ it.each([{ token: "another-sign-in" }, { gatewayUrl: "wss://other.example.test" 
 
 it("keeps new text for review without admitting a legacy cache when the profile is unavailable", () => {
   persistSessionToken(loadSettings().gatewayUrl, "");
-  vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+  vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue({ token: "test-token" });
   const record = {
     ...mainRecord(),
     authMethod: "device-token",
@@ -152,6 +152,7 @@ it.each(["main-device", "other-device"])("settles a pairing draft for %s", (scop
   const error = { code: "NOT_PAIRED", message: "Pairing", details };
   opts.onClose?.({ code: 1008, reason: "Pairing", willRetry: true, error });
   expect(boot.bootComposerElement()).toBe(draft);
+  expect(readBootRecord(mainRecord().scope, () => "test-token")).toBeNull();
   admit(opts, scope);
   expect(boot.takeBootComposer()?.submit).toBe(scope === "main-device" ? true : undefined);
 });
@@ -162,7 +163,7 @@ function checkRetry(legacy: boolean, pairing: boolean, reason: object, result: s
     ? { authMethod: "device-token", recoveryScope: undefined, proxy: true }
     : { authMethod: "trusted-proxy", credential: "" };
   if (legacy) {
-    vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+    vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue({ token: "test-token" });
   }
   localStorage.setItem(key, JSON.stringify({ ...mainRecord(), ...account }));
   const { runtime, opts } = open("/chat/main");
@@ -234,6 +235,35 @@ for (const legacy of [false, true]) {
     }
   }
 }
+
+it.each([false, true])(
+  "keeps the device confirmation requirement across an account change (protected: %s)",
+  async (protectedDevice) => {
+    persistSessionToken(loadSettings().gatewayUrl, "");
+    vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue({ token: "test-token" });
+    const saved = {
+      ...mainRecord(),
+      authMethod: "device-token",
+      proxy: protectedDevice || undefined,
+    };
+    localStorage.setItem(key, JSON.stringify(saved));
+    const { runtime, opts } = open("/chat/main");
+    const auth = { role: "operator", scopes: ["operator.read"], recoveryScope: "other-device" };
+    const presence = [{ ts: 0, instanceId: opts.instanceId, user: { id: "other-profile" } }];
+    opts.onHello?.({
+      type: "hello-ok",
+      protocol: 1,
+      auth: { ...auth, method: "device-token", deviceToken: "test-token" },
+      snapshot: { presence },
+    });
+    await runtime.context.agents.ensureList();
+    await runtime.context.sessions.groupsLoad();
+    window.dispatchEvent(new Event("pagehide"));
+    const next = readBootRecord(saved.scope, () => "test-token", {});
+    expect(next).toMatchObject({ profileId: "other-profile", recoveryScope: "other-device" });
+    expect(Boolean(next?.proxy)).toBe(protectedDevice);
+  },
+);
 
 it.each([false, true])("handles peer boot retirement with Loader transport=%s", (loader) => {
   const root = document.documentElement;

@@ -6,8 +6,8 @@ import {
   LEGACY_DEVICE_AUTH_STORAGE_KEY,
 } from "../../../../src/shared/control-ui-storage.js";
 import {
-  type DeviceAuthEntry,
-  type DeviceAuthStore,
+  type DeviceAuthEntry as SharedDeviceAuthEntry,
+  type DeviceAuthStore as SharedDeviceAuthStore,
   normalizeDeviceAuthRole,
   normalizeDeviceAuthScopes,
 } from "../../../../src/shared/device-auth.js";
@@ -29,6 +29,11 @@ type DeviceIdentity = {
   deviceId: string;
   publicKey: string;
   privateKey: string;
+};
+
+type DeviceAuthEntry = SharedDeviceAuthEntry & { confirmOnBoot?: true };
+type DeviceAuthStore = Omit<SharedDeviceAuthStore, "tokens"> & {
+  tokens: Record<string, DeviceAuthEntry>;
 };
 
 const DEVICE_IDENTITY_STORAGE_KEY = "openclaw-device-identity-v1";
@@ -119,6 +124,7 @@ function canonicalDeviceAuthTokens(tokens: DeviceAuthStore["tokens"]) {
     }
     canonical[role] = {
       token: entry.token,
+      confirmOnBoot: entry.confirmOnBoot === true ? true : undefined,
       role,
       scopes: normalizeDeviceAuthScopes(Array.isArray(entry.scopes) ? entry.scopes : undefined),
       updatedAtMs: Number.isFinite(entry.updatedAtMs) ? entry.updatedAtMs : 0,
@@ -140,7 +146,9 @@ export function loadDeviceAuthToken(params: {
   return canonicalDeviceAuthTokens(store.tokens)[role] ?? null;
 }
 
-export function loadCurrentDeviceAuthToken(gatewayUrl: string): string | null {
+export function loadCurrentDeviceAuthToken(
+  gatewayUrl: string,
+): Pick<DeviceAuthEntry, "token" | "confirmOnBoot"> | null {
   const identity = readStoredDeviceIdentity(getSafeLocalStorage());
   if (!identity) {
     return null;
@@ -150,7 +158,7 @@ export function loadCurrentDeviceAuthToken(gatewayUrl: string): string | null {
     gatewayUrl,
     role: "operator",
   });
-  return entry?.scopes.includes("operator.read") ? entry.token : null;
+  return entry?.scopes.includes("operator.read") ? entry : null;
 }
 
 export function storeDeviceAuthToken(params: {
@@ -159,11 +167,15 @@ export function storeDeviceAuthToken(params: {
   role: string;
   token: string;
   scopes?: string[];
+  confirmOnBoot?: boolean;
 }): DeviceAuthEntry {
   const existing = readStore(params.gatewayUrl);
   const role = normalizeDeviceAuthRole(params.role);
+  const tokens =
+    existing?.deviceId === params.deviceId ? canonicalDeviceAuthTokens(existing.tokens) : {};
   const entry: DeviceAuthEntry = {
     token: params.token,
+    confirmOnBoot: (params.confirmOnBoot ?? tokens[role]?.confirmOnBoot) || undefined,
     role,
     scopes: normalizeDeviceAuthScopes(params.scopes),
     updatedAtMs: Date.now(),
@@ -171,10 +183,7 @@ export function storeDeviceAuthToken(params: {
   writeStore(params.gatewayUrl, {
     version: 1,
     deviceId: params.deviceId,
-    tokens: {
-      ...(existing?.deviceId === params.deviceId ? canonicalDeviceAuthTokens(existing.tokens) : {}),
-      [role]: entry,
-    },
+    tokens: { ...tokens, [role]: entry },
   });
   return entry;
 }

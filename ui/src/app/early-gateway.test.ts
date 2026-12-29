@@ -167,7 +167,9 @@ it.each(handoffs)("checks the protected owner at handoff: %s", (mode) => {
   const scope = gatewayCredentialScope(gatewayUrl);
   const key = "openclaw.control.bootRecord.v1:" + scope;
   const record = makeBootRecord(scope, { authMethod: "device-token", recoveryScope: "account-a" });
-  const device = vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+  const device = vi
+    .spyOn(nodes, "loadCurrentDeviceAuthToken")
+    .mockReturnValue({ token: "test-token" });
   document.documentElement.setAttribute(
     CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
     '{"preferences":{"profileId":"viewer"},"basePath":""}',
@@ -201,7 +203,7 @@ it.each(handoffs)("checks the protected owner at handoff: %s", (mode) => {
   }
   expect(localStorage.getItem(key) === null).toBe(failed);
   if (mode === "renewed") {
-    device.mockReturnValue("renewed-token");
+    device.mockReturnValue({ token: "renewed-token" });
   } else if (mode === "removed") {
     localStorage.removeItem(key);
   } else if (mode === "replaced") {
