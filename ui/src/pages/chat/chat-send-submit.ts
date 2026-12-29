@@ -638,11 +638,6 @@ async function submitChat(
       setChatError(host, t("mcpServers.sessionUnavailable"));
       return false;
     }
-    const goalIsBusy = () => intent && (isChatBusy(host) || hasDirectSessionRun(host));
-    if (goalIsBusy()) {
-      setChatError(host, t("chat.goals.busy"));
-      return false;
-    }
     if (!editIsCurrent()) {
       return false;
     }
@@ -667,16 +662,19 @@ async function submitChat(
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend =
-      !intent &&
-      followUpMode !== "queue" &&
-      (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
+    const allowActiveRunSend = intent
+      ? isChatBusy(host) || hasDirectSessionRun(host)
+      : followUpMode !== "queue" &&
+        (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
     const inheritedSteer =
       followUpMode === "steer" &&
       !opts.followUpMode &&
       !host.settings?.chatFollowUpMode &&
       !inlineEdit;
-    const activeRunQueueMode = allowActiveRunSend && !inheritedSteer ? followUpMode : undefined;
+    const activeRunQueueMode =
+      !intent && followUpMode !== "queue" && allowActiveRunSend && !inheritedSteer
+        ? followUpMode
+        : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -741,12 +739,8 @@ async function submitChat(
         return false;
       }
       queued = { ...queued, ...payload.update };
-      const hold = admissionHoldReason();
-      if (hold || goalIsBusy()) {
+      if (admissionHoldReason()) {
         retireOutboxPayload(queued);
-        if (!hold) {
-          setChatError(host, t("chat.goals.busy"));
-        }
         return false;
       }
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);

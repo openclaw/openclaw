@@ -158,6 +158,11 @@ If sending fails, your draft stays. If the goal was saved but no turn started, u
 **Resume** or send again. You can start goals in direct chat sessions, including
 visible spawned work sessions, but not in hidden subagents.
 
+You can start a goal while a reply is running. OpenClaw saves it immediately and
+sends the objective into the current reply as a [steering message](/tools/steer).
+If the reply can't be steered, the objective waits for the next turn instead.
+Starting a goal doesn't stop the current reply.
+
 The goal appears above the composer with its status, objective, and elapsed time.
 Hover a paused or blocked label to read its note. For an active goal:
 

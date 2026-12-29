@@ -279,7 +279,32 @@ describe("structured Goal admission", () => {
     },
   );
 
-  it.each(["busy", "offline", "annotation"])(
+  it("sends a Goal during a reply even when normal follow-ups are queued", async () => {
+    const host = makeChatHost({
+      chatMessage: "Verify the release checklist",
+      chatRunId: "active-run",
+      currentSessionId: "incarnation-a",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "Keep this follow-up queued", { followUpMode: "queue" });
+
+    await handleSendChat(host, undefined, { intent, followUpMode: "queue" }, new Event("click"));
+
+    expectRequestCounts(host.request, { "chat.send": 1, "chat.abort": 0 });
+    const request = findChatSendPayload(host);
+    expect(request).toMatchObject({
+      message: "Verify the release checklist",
+      sessionId: "incarnation-a",
+      intent,
+    });
+    expect(request).not.toHaveProperty("queueMode");
+    expect(host.chatMessage).toBe("");
+    expect(host.chatQueue).toContainEqual(
+      expect.objectContaining({ text: "Keep this follow-up queued", sendAttempts: 0 }),
+    );
+  });
+
+  it.each(["offline", "annotation"])(
     "preserves the complete draft when %s prevents Goal admission",
     async (reason) => {
       const attachment =
@@ -293,7 +318,6 @@ describe("structured Goal admission", () => {
         chatMessage: "Keep this objective",
         chatAttachments: [attachment],
         connected: reason !== "offline",
-        chatRunId: reason === "busy" ? "existing-run" : null,
         requestHandlers: {},
       });
       await handleSendChat(host, undefined, { intent });

@@ -9,7 +9,10 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { installQueueRuntimeErrorSilencer } from "../../auto-reply/reply/queue.test-helpers.js";
-import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
+import {
+  listSessionPendingInputs,
+  loadSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedInternalDiagnosticEvent,
@@ -174,6 +177,52 @@ afterAll(async () => {
 });
 
 describe("ordinary steering isolated-gateway proof", () => {
+  it("saves a new Goal and steers its objective into the active turn once", async ({ signal }) => {
+    const queueMessage = await seedActiveTurn({ sourceTurnId: SOURCE_TURN_ID });
+    const injected = createDeferred();
+    const request = {
+      sessionKey: SESSION_KEY,
+      sessionId: "session-steer",
+      message: "/status is literal goal text",
+      idempotencyKey: "start-goal-while-running",
+      intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+    };
+    const readGoal = () =>
+      loadSessionEntry({
+        agentId: "main",
+        sessionKey: request.sessionKey,
+        sessionId: request.sessionId,
+        storePath: testState.sessionStorePath!,
+      })?.goal;
+    const observedGoals: ReturnType<typeof readGoal>[] = [];
+    queueMessage.mockImplementation(async (_text, options, assertCurrent) => {
+      assertCurrent();
+      observedGoals.push(readGoal());
+      options?.onQueueAccepted?.(true);
+      await options?.userTurnTranscriptRecorder?.persistApproved();
+      injected.resolve();
+    });
+
+    const started = await rpcReq(ws, "chat.send", request);
+    expect(started).toMatchObject({
+      ok: true,
+      payload: { status: "started", runId: request.idempotencyKey },
+    });
+    const goal = readGoal();
+    expect(goal).toMatchObject({ status: "active", objective: request.message });
+    await expect
+      .poll(() => queueMessage.mock.calls.map(([text]) => text), { timeout: 1_500 })
+      .toEqual([request.message]);
+    await withinTest(injected.promise, signal);
+    expect(observedGoals).toEqual([goal]);
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+
+    const replay = await rpcReq(ws, "chat.send", request);
+    expect(replay).toMatchObject({ ok: true, payload: { runId: request.idempotencyKey } });
+    expect(readGoal()?.id).toBe(goal?.id);
+    expect(queueMessage).toHaveBeenCalledOnce();
+  });
+
   it("acknowledges ordered durable steers and classifies their delayed completion as steering", async ({
     signal,
   }) => {
