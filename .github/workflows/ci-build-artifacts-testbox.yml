@@ -244,6 +244,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PROBE_WORKFLOW: .github/workflows/ci-build-artifacts-testbox.yml
           PROBE_INPUTS: |
             scripts/perf/dispatcher-retention-gateway.mjs
             scripts/perf/dispatcher-retention-measure.mjs
@@ -253,7 +254,7 @@ jobs:
           set -euo pipefail
           base="$(node scripts/lib/merge-head-diff-base.mjs --base "$BASE_SHA" --head HEAD --prefer-first-parent)"
           mapfile -t inputs < <(printf '%s' "$PROBE_INPUTS")
-          changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"
+          changed="$(git diff --name-only "$base" HEAD -- "$PROBE_WORKFLOW" "${inputs[@]}")"
           if [[ -n "$changed" ]]; then
             test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
             echo "Testing merge $(git rev-parse HEAD) of base $base and PR head $PR_HEAD"

@@ -24,8 +24,6 @@ try {
         process.off("SIGTERM", forward);
         resolve({ status: error ? (error.code ?? error.signal) : 0, stdout, stderr });
       });
-      // The step shell execs this fixture. The launcher owns the detached Gateway
-      // group and must receive cancellation and finish its cleanup before we exit.
       const forward = (signal) => child.kill(signal);
       process.on("SIGINT", forward);
       process.on("SIGTERM", forward);
@@ -36,10 +34,13 @@ try {
     const gatewayExit = result.stderr.match(
       /No measurement; gateway exit=(\d+|SIG[A-Z]+|null)/u,
     )?.[1];
+    const reason = result.stderr.includes("isolated Gateway never became ready")
+      ? "Gateway readiness timed out"
+      : `gatewayExit=${gatewayExit ?? "unknown"}`;
     assert.equal(
       result.status,
       exit,
-      `${label}: exit=${result.status} expected=${exit}, gatewayExit=${gatewayExit ?? "unknown"}, report=${existsSync(file)}, snapshot=${existsSync(snapshot)}`,
+      `${label}: exit=${result.status} expected=${exit}, ${reason}, report=${existsSync(file)}, snapshot=${existsSync(snapshot)}`,
     );
     if (exit) {
       assert.ok(
@@ -82,7 +83,6 @@ try {
     assert.ok(snapshotBytes > 0);
     rmSync(snapshot);
 
-    // The launcher waits for the Gateway. Let any exiting descendants settle too.
     for (let attempt = 0; ; attempt++) {
       try {
         process.kill(-report.pid, 0);
