@@ -260,9 +260,9 @@ function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEvent
   if (!acceptsToolStreamSession(host, payload)) {
     return;
   }
-  const source = phase === "start" && readContinuationSource(payload.data.continuation);
-  if (source) {
-    host.chatRunContinuation = { runId: payload.runId, source };
+  const source = readContinuationSource(payload.data.continuation);
+  if (phase === "start" && (source || host.chatRunContinuation?.runId !== payload.runId)) {
+    host.chatRunContinuation = source ? { runId: payload.runId, source } : null;
   }
   // A failed or cancelled run may save no reply to take over its view; a newer run replaces it.
   const failed = phase === "error" || (phase === "end" && aborted === true);

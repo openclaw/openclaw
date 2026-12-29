@@ -134,6 +134,10 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.chatRunContinuation ?? null).toBeNull();
     emitEvent(host, "wake", 1, "lifecycle", start);
     expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+    emitEvent(host, "wake", 2, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+    emitEvent(host, "next", 1, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation).toBeNull();
   });
 
   it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
@@ -153,9 +157,11 @@ describe("app-tool-stream fallback lifecycle handling", () => {
       sessionKey: host.sessionKey,
       chatMessages: [],
       chatContextHandoff: host.chatContextHandoff,
+      chatRunContinuation: { runId: "wake", source: "exec" },
     };
     reduceChatSessionProjection(owner, { type: "sessionReset" });
     expect(owner.chatContextHandoff).toBeNull();
+    expect(owner.chatRunContinuation).toBeNull();
     emitEvent(host, "run-1", 3, "lifecycle", sent);
     emitEvent(host, "run-1", 4, "lifecycle", { phase: "end", aborted: true });
     expect(host.chatContextHandoff).toBeNull();
