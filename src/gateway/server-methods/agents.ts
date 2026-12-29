@@ -115,6 +115,33 @@ function createAgentConfigApplication(respond: RespondFn, allowDeferredAcknowled
   };
 }
 
+export async function publishWelcomeAgentIdentity(params: {
+  agentId: string;
+  identity: { name: string; avatar?: string };
+  assertCurrent: () => void;
+  respond: RespondFn;
+}): Promise<boolean> {
+  const { agentId, identity, assertCurrent, respond } = params;
+  const application = createAgentConfigApplication(respond);
+  try {
+    await updateAgentConfigEntry(
+      { agentId, name: identity.name, identity, assertCurrent },
+      application.attach({}),
+    );
+  } catch (error) {
+    if (error instanceof SessionMutationAuthorizationChangedError) {
+      respond(false, undefined, error.error);
+      return false;
+    }
+    if (error instanceof AgentConfigPreconditionError) {
+      respondAgentNotFound(respond, agentId);
+      return false;
+    }
+    throw error;
+  }
+  return application.confirm();
+}
+
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
   "agents.create": async (options) => {

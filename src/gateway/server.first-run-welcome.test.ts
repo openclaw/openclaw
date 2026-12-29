@@ -5,13 +5,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { prepareReplyWorkspace } from "../auto-reply/reply/reply-workspace.js";
 import { registerRuntimeConfigWriteListener } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { appendExactAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { MOLTY_IDENTITY } from "../shared/first-run-welcome.js";
-import { agentsHandlers } from "./server-methods/agents.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { setupSessionCreateTestHarness } from "./server.sessions.create.test-support.js";
 import {
@@ -41,10 +41,24 @@ afterEach(() => {
   testState.agentsConfig = undefined;
 });
 
-test("fresh setup opens an empty saved welcome without dispatching or replaying", async ({
+test("fresh setup opens a saved welcome without completing workspace bootstrap", async ({
   signal,
 }) => {
-  await createSessionStoreDir();
+  const { dir } = await createSessionStoreDir();
+  const workspace = path.join(dir, "welcome-workspace");
+  const agents = { entries: { main: { workspace } } };
+  testState.agentsConfig = agents;
+  const welcomeSessionKey = "agent:main:dashboard:welcome";
+  const prepare = () =>
+    prepareReplyWorkspace({
+      dir: workspace,
+      ensureBootstrapFiles: true,
+      useFastTestBootstrap: false,
+      provisioningInput: { cfg: { agents }, agentId: "main", sessionKey: welcomeSessionKey },
+    });
+  expect((await prepare()).bootstrapPending).toBe(true);
+  const identityPath = path.join(workspace, "IDENTITY.md");
+  const stockIdentity = await fs.readFile(identityPath, "utf8");
   const { ws } = await openClient();
   try {
     const list = () => rpcReq(ws, "sessions.list", { excludeSystem: true, excludeCron: true });
@@ -52,7 +66,7 @@ test("fresh setup opens an empty saved welcome without dispatching or replaying"
     const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {}, signal);
     expect(created).toMatchObject({
       ok: true,
-      payload: { sessionKey: "agent:main:dashboard:welcome", agentId: "main" },
+      payload: { sessionKey: welcomeSessionKey, agentId: "main" },
     });
     const sessionKey = created.payload!.sessionKey;
     expect(sessionKey).not.toBe("agent:main:main");
@@ -81,6 +95,8 @@ test("fresh setup opens an empty saved welcome without dispatching or replaying"
       `data:image/svg+xml;base64,${(await fs.readFile("apps/macos/Icon.icon/Assets/molty.svg")).toString("base64")}`,
     );
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect((await prepare()).bootstrapPending).toBe(true);
+    expect(await fs.readFile(identityPath, "utf8")).toBe(stockIdentity);
   } finally {
     await closeGatewayTestWebSocket(ws);
   }
@@ -90,7 +106,6 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
   await createSessionStoreDir();
   testState.agentsConfig = { entries: { main: { name: "Ada" } } };
   const { ws } = await openClient();
-  const rename = vi.spyOn(agentsHandlers, "agents.update");
   try {
     const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
     expect(created).toMatchObject({ ok: true, payload: { agentId: "main" } });
@@ -125,10 +140,8 @@ test("a name chosen during setup is kept and the welcome speaks as that agent", 
       ok: true,
       payload: { sessionKey: null },
     });
-    expect(rename).not.toHaveBeenCalled();
     expect(gatewayReplyMock).toHaveBeenCalledTimes(1);
   } finally {
-    rename.mockRestore();
     await closeGatewayTestWebSocket(ws);
   }
 });
@@ -207,11 +220,9 @@ test("an identity file authored before setup is kept", async () => {
   await fs.writeFile(identityPath, authored);
   testState.agentsConfig = { entries: { main: { workspace } } };
   const { ws } = await openClient();
-  const rename = vi.spyOn(agentsHandlers, "agents.update");
   try {
     const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
     expect(created).toMatchObject({ ok: true, payload: { agentId: "main" } });
-    expect(rename).not.toHaveBeenCalled();
     expect(await fs.readFile(identityPath, "utf8")).toBe(authored);
     const entry = loadSessionEntry({
       agentId: "main",
@@ -220,7 +231,6 @@ test("an identity file authored before setup is kept", async () => {
     });
     expect(entry).toMatchObject({ pendingFirstRunWelcome: { agentName: "Ada" } });
   } finally {
-    rename.mockRestore();
     await closeGatewayTestWebSocket(ws);
     await fs.rm(workspace, { recursive: true, force: true });
   }
@@ -230,7 +240,8 @@ test("an avatar authored before setup survives naming the agent", async () => {
   await createSessionStoreDir();
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-welcome-identity-"));
   const identityPath = path.join(workspace, "IDENTITY.md");
-  await fs.writeFile(identityPath, "# IDENTITY.md\n\n- **Avatar:** avatars/ada.png\n");
+  const authored = "# IDENTITY.md\n\n- **Avatar:** avatars/ada.png\n";
+  await fs.writeFile(identityPath, authored);
   testState.agentsConfig = { entries: { main: { workspace } } };
   const { ws } = await openClient();
   try {
@@ -238,10 +249,7 @@ test("an avatar authored before setup survives naming the agent", async () => {
       ok: true,
       payload: { agentId: "main" },
     });
-    const written = await fs.readFile(identityPath, "utf8");
-    expect(written).toContain("- **Avatar:** avatars/ada.png");
-    expect(written).toContain("- Name: Molty");
-    expect(written).not.toContain("data:image");
+    expect(await fs.readFile(identityPath, "utf8")).toBe(authored);
   } finally {
     await closeGatewayTestWebSocket(ws);
     await fs.rm(workspace, { recursive: true, force: true });

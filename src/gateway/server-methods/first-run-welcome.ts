@@ -29,7 +29,7 @@ import { resolveOperatorSessionCreation } from "../session-creation-provenance.j
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { listProjectedSessions } from "../session-utils-list.js";
 import { buildWelcomePluginRecommendations } from "../welcome-plugin-recommendations.js";
-import { agentsHandlers } from "./agents.js";
+import { publishWelcomeAgentIdentity } from "./agents.js";
 import { handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -84,27 +84,19 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
     };
     const authoredName = agent.name ?? identity.name;
     const agentName = authoredName ?? MOLTY_IDENTITY.name;
-    if (!authoredName) {
-      let named = false;
-      await agentsHandlers["agents.update"]!({
-        ...options,
-        req: { ...options.req, method: "agents.update" },
-        params: {
-          agentId,
+    if (
+      !authoredName &&
+      !(await publishWelcomeAgentIdentity({
+        agentId,
+        identity: {
           name: MOLTY_IDENTITY.name,
           ...(identity.avatar || identity.emoji ? {} : { avatar: MOLTY_IDENTITY.avatar }),
         },
-        respond: (ok, payload, error, meta) => {
-          if (ok) {
-            named = true;
-          } else {
-            respond(false, payload, error, meta);
-          }
-        },
-      });
-      if (!named) {
-        return;
-      }
+        assertCurrent: authority.assertCurrent,
+        respond,
+      }))
+    ) {
+      return;
     }
     const locale = resolveNavigatorLocale(client?.connect.locale ?? "");
     const copy = firstRunWelcomeCopy(locale, agentName);
