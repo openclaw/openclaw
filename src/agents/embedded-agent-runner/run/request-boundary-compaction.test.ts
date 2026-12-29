@@ -3019,16 +3019,21 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("compacts at once when background summaries are turned off during one", async () => {
+  it.each([
+    { name: "background summaries are turned off during one", idle: false, tokensBefore: 7_000 },
+    { name: "the running summary covers too little", idle: true, tokensBefore: 100 },
+  ])("compacts at once when $name", async ({ idle, tokensBefore }) => {
     const f = await idleSession({
       endedAt: Date.now(),
-      config: { agents: { defaults: { compaction: { idle: false } } } },
+      tokensBefore,
+      config: { agents: { defaults: { compaction: { idle } } } },
     });
     const cancel = vi.fn();
     promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
       },
@@ -3077,6 +3082,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},
       },

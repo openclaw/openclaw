@@ -46,8 +46,13 @@ export type PromptCacheIdleCompaction = SummarizedPrefix & {
   row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
-/** One summary request at the provider: the last message it covers and when it ended. */
-type SummaryRequest = { throughEntryId: string; ended: Promise<void>; end: () => void };
+/** One summary request at the provider: the history it covers and when it ended. */
+type SummaryRequest = {
+  throughEntryId: string;
+  tokensBefore: number;
+  ended: Promise<void>;
+  end: () => void;
+};
 
 /** A summary being written in the background for one chat. */
 export type BackgroundSummary = {
@@ -61,8 +66,8 @@ export type BackgroundSummary = {
   /** A turn waits to apply it, so it stays usable beside that turn's message. */
   awaited?: true;
   signal: AbortSignal;
-  /** Runs when an attempt is queued, and again once its model call starts. */
-  onAttempt: (throughEntryId: string, sent: boolean) => void;
+  /** Runs when an attempt is queued, and again with its history size once its model call starts. */
+  onAttempt: (throughEntryId: string, tokensBefore?: number) => void;
   end: () => void;
   cancel: () => void;
   /** Cancels the summary when its chat was reset or deleted. */
@@ -70,12 +75,15 @@ export type BackgroundSummary = {
   done: Promise<void>;
 };
 
-/** Records that a summary request reached the provider, or without an entry that the last one ended. */
-export function trackSummaryRequest(owner: { sent?: SummaryRequest }, throughEntryId?: string) {
+/** Records that a summary request reached the provider, or without one that the last one ended. */
+export function trackSummaryRequest(
+  owner: { sent?: SummaryRequest },
+  request?: Pick<SummaryRequest, "throughEntryId" | "tokensBefore">,
+) {
   const previous = owner.sent;
-  if (throughEntryId) {
+  if (request) {
     const { promise: ended, resolve: end } = Promise.withResolvers<void>();
-    owner.sent = { throughEntryId, ended, end };
+    owner.sent = { ...request, ended, end };
   } else {
     delete owner.sent;
   }

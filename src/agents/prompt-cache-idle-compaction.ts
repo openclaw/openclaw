@@ -35,8 +35,8 @@ export function resolveEarlySummaryLead(contextWindow: number): number {
   return Math.min(EARLY_SUMMARY_LEAD_TOKENS, Math.floor(contextWindow * 0.15));
 }
 
-export function coversCompactionTrigger(idle: PromptCacheIdleCompaction, trigger: number): boolean {
-  return idle.result.tokensBefore >= trigger / 2;
+export function coversCompactionTrigger(tokensBefore: number, trigger: number): boolean {
+  return tokensBefore >= trigger / 2;
 }
 
 /** Settings under which no held idle summary may be read, applied or kept. */

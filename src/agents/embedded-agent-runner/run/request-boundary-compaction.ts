@@ -405,6 +405,7 @@ export function createRequestBoundaryCompaction(params: {
       ) {
         if (
           running.sent &&
+          coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens) &&
           manager[sessionManagerReadTranscriptEntry](running.sent.throughEntryId) &&
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
@@ -525,7 +526,7 @@ export function createRequestBoundaryCompaction(params: {
         // The summary is plain text: any auth profile on the same model can apply it.
         const ineligible = otherModel || disabled || historyGuard.shouldCompact;
         const boundarySafe = params.isToolBoundarySafe?.() === true;
-        const covers = coversCompactionTrigger(idle, softTriggerTokens);
+        const covers = coversCompactionTrigger(idle.result.tokensBefore, softTriggerTokens);
         const mayApply =
           !ineligible &&
           boundarySafe &&

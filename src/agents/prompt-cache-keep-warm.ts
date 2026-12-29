@@ -819,7 +819,7 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
   owner?: string;
   /** Runs when an attempt is queued, and again once its model call starts. */
-  onAttempt?: (sent: boolean) => void;
+  onAttempt?: (tokensBefore?: number) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, {
@@ -916,7 +916,7 @@ async function summarizeIdleSession(params: {
         throw new Error(error);
       }
       let sentAt = Date.now();
-      params.onAttempt?.(false);
+      params.onAttempt?.();
       const stall = new AbortController();
       let stallTimer: NodeJS.Timeout | undefined;
       const noteProgress = () => {
@@ -931,7 +931,7 @@ async function summarizeIdleSession(params: {
       const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
         sentAt = Date.now();
         noteProgress();
-        params.onAttempt?.(true);
+        params.onAttempt?.(preparation.tokensBefore);
       });
       const outcome = await runSessionFork(
         {
@@ -1304,7 +1304,7 @@ async function processCandidate(
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
-        onAttempt: (sent) => writing?.onAttempt(source.entryId, sent),
+        onAttempt: (tokensBefore) => writing?.onAttempt(source.entryId, tokensBefore),
       })
     : await ping();
   if (
@@ -1486,9 +1486,12 @@ function trackSummary(
     route,
     idle: idle?.promise,
     signal: work,
-    onAttempt: (entryId, sent) => {
+    onAttempt: (entryId, tokensBefore) => {
       throughEntryId = entryId;
-      trackSummaryRequest(summary, sent ? entryId : undefined);
+      trackSummaryRequest(
+        summary,
+        tokensBefore === undefined ? undefined : { throughEntryId: entryId, tokensBefore },
+      );
     },
     cancel: () => cancelled.abort(),
     cancelIfReplaced: () => {
@@ -1537,7 +1540,7 @@ async function writeEarlySummary(
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
-  onAttempt: (throughEntryId: string, sent: boolean) => void,
+  onAttempt: BackgroundSummary["onAttempt"],
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1568,7 +1571,7 @@ async function writeEarlySummary(
       return held.notesDue !== undefined;
     }
   }
-  onAttempt(source.entryId, false);
+  onAttempt(source.entryId);
   using preparation = state.held.prepare(key, target, source.storePath, source);
   const fork = await prepareWarmFork(cfg, candidate, entry, source, series.route, signal);
   if (!fork) {
@@ -1588,7 +1591,7 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onAttempt: (sent) => onAttempt(source.entryId, sent),
+    onAttempt: (tokensBefore) => onAttempt(source.entryId, tokensBefore),
   });
   if (!outcome.ok) {
     if (!outcome.cancelled) {

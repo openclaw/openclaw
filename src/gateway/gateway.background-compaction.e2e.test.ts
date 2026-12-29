@@ -964,7 +964,9 @@ const overlapIdleSummary = async (key: string) => {
   const { idle } = await runIdleSummary(key);
   await until(() => expect(held).toHaveLength(1));
   await send(key, "Asked during the idle summary", 300_000);
-  await until(() => expect(promptCacheKeepWarmState.summaries.size).toBe(1));
+  await until(() =>
+    expect(promptCacheKeepWarmState.summaries.get(`main\0${key}`)?.early).toBe(true),
+  );
   return { idle };
 };
 
