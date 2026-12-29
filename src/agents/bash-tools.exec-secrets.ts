@@ -75,7 +75,6 @@ export function selectExecStoreEntries(params: {
     env: Object.keys(env).length > 0 ? env : undefined,
     secretSentinels: Object.keys(secretSentinels).length > 0 ? secretSentinels : undefined,
     secretEgressBindings,
-    // An entry with no allowed hosts (a config SecretRef) is never delivered, so it opts nothing out.
     withholdsProtected:
       params.storeEnv.entries?.some(
         (entry) =>

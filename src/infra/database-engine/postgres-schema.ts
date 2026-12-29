@@ -188,7 +188,6 @@ export function postgresSchemaSql(
   return absentPostgresColumns(schema, catalog).reduce(withoutPostgresColumn, sql);
 }
 
-/** Added columns that an existing table of this store does not have yet. */
 export function absentPostgresColumns(
   schema: StoreSchema,
   catalog: readonly PostgresCatalogFact[] | undefined,
@@ -210,16 +209,11 @@ function withoutPostgresColumn(sql: string, added: PostgresAddedColumn): string 
   return sql.slice(0, at) + sql.slice(at + line.length);
 }
 
-/**
- * Adds columns that joined the current schema version after a store was created. The store
- * must first verify without them, so the new seal cannot adopt unrelated drift.
- */
 export function addMissingPostgresColumns(
   db: PostgresSqlConnection,
   namespace: string,
   schema: StoreSchema,
 ): void {
-  // One row per column, so an ordinary open still reads the whole catalog only once.
   const pending = schema.postgresAddedColumns?.some(({ table, column }) => {
     const relation = `${quote(namespace)}.${quote(table)}`;
     // sqlite-allow-raw: PostgreSQL column presence under the owner's writer transaction.

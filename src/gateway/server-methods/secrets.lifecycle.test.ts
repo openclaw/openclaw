@@ -164,7 +164,6 @@ describe("secret store mutation lifecycle", () => {
           ["PLAIN_REGION", "always"],
           ["SHARED_REGION", "always"],
         ]);
-        // Hosts travel in the same write: a refused host change leaves the injection alone.
         const hosts = ["api.example.test"];
         expect(
           await invoke("secrets.store.injection", {
@@ -329,7 +328,6 @@ describe("secret store mutation lifecycle", () => {
   it("reports committed operator policy without secrets", async () => {
     await withState(async () => {
       const run = claimRun("tool");
-      // The mocked transport below skips the capability the real one declares for the list.
       const client = {
         ...run.client,
         connect: {

@@ -351,7 +351,6 @@ export function updateSecretStoreInjectionInDatabase(
     scope: SecretStoreScope;
     name: string;
     injection: SecretStoreInjection;
-    /** Changes a protected entry's hosts in the same write. */
     allowedHosts?: readonly string[];
     updatedBy: string | null;
     database?: OpenClawStateDatabaseOptions;

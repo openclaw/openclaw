@@ -83,7 +83,6 @@ it.each(["runtime", "doctor", "absent-repository"] as const)(
           "worker_environments",
           "schema_meta",
           "config_machine_state",
-          // Gains its injection column; no other lazy table may appear.
           "secret_store_entries",
         ],
         () => {

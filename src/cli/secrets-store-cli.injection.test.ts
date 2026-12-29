@@ -92,7 +92,6 @@ it("changes hosts and injection of a secret without reading a value", async () =
     injection: "always",
     allowedHosts: ["api.example.test"],
   });
-  // Both went in one write, not a hosts write followed by an injection write.
   expect(hostsOnlyWrite).not.toHaveBeenCalled();
   expect(await run("set", "SERVICE_API_KEY", "--inject", "on-request")).toEqual([
     "Commands now get SERVICE_API_KEY only when they name it.",

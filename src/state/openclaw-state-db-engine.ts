@@ -116,7 +116,6 @@ export function admitStatePostgres(db: PostgresSqlConnection, fresh: boolean): v
     ),
   );
   if (facts.version === OPENCLAW_STATE_SCHEMA_VERSION) {
-    // Read-only and inspection opens may see a store before a writable open adds these.
     const pending = absentPostgresColumns(stateEngineSchema, facts.catalog);
     assertPostgresCatalog(
       facts.catalog.filter(

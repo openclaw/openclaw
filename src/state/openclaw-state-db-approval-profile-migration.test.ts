@@ -60,7 +60,6 @@ it.each(["runtime", "doctor"] as const)(
       using source = new DatabaseSync(pathname);
       const { db } = await assertSqliteMigrationScopePreserved(
         source,
-        // secret_store_entries gains its injection column; no other lazy table may appear.
         [
           ...scope,
           "worker_session_placements",

@@ -472,7 +472,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const selected = selectExecStoreEntries({
           storeEnv,
           requested: requestedSecrets,
-          // Names saved after the run's snapshot are read now; known names keep the snapshot.
           lateEntries:
             hasStoredSecretEntries(storeEnv, requestedSecrets) || defaults?.preparedStoreEnvironment
               ? undefined

@@ -174,7 +174,6 @@ it.each(["runtime", "doctor"] as const)(
           "agent_provenance",
           "sqlite_stat1",
           "sqlite_stat4",
-          // Gains its injection column; no other lazy table may appear.
           "secret_store_entries",
         ],
         () => {

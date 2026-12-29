@@ -162,7 +162,6 @@ describe("on-request state", () => {
     });
     await refreshSecretStoreOnRequestState();
     expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: false });
-    // A protected entry counts once it has a host it could be delivered to.
     await write("KEY", { kind: "secret", allowedHosts: ["api.example.test"] });
     await refreshSecretStoreOnRequestState();
     expect(readSecretStoreOnRequestState()).toMatchObject({ env: false, protected: true });

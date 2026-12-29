@@ -65,7 +65,6 @@ function toProtocolStoreEntry(
     createdAtMs: entry.createdAtMs,
     updatedAtMs: entry.updatedAtMs,
     ...(entry.updatedBy ? { updatedBy: entry.updatedBy } : {}),
-    // Published clients validate closed entry schemas, so the field is opt-in.
     ...(withInjection ? { injection: entry.injection } : {}),
   };
   if (entry.kind === "env") {

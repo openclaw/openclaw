@@ -29,7 +29,6 @@ const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.
 const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-/** A store as a build without secret_store_entries.injection left it: sealed, one saved entry. */
 async function seedStoreWithoutInjection(prefix: string) {
   const directory = tempDirs.make("state-added-columns-postgres-");
   const env = { ...process.env, OPENCLAW_STATE_DIR: directory };
@@ -44,7 +43,6 @@ async function seedStoreWithoutInjection(prefix: string) {
         throw new Error("Expected the PostgreSQL state store");
       }
       const { namespace: name } = expectDefined(getPostgresPhysicalFacts(db), "PostgreSQL fixture");
-      // Recreate the table from the DDL such a build ran: DROP COLUMN would leave a gap.
       const before = stateEngineSchema.postgresFragments.map((fragment) => ({
         ...fragment,
         sql: fragment.sql.replace('\n  "injection" text COLLATE "C",', ""),
@@ -165,7 +163,6 @@ describe.skipIf(!connection)("PostgreSQL columns added within a schema version",
   it("refuses unrelated drift instead of sealing it with the new column", async () => {
     const store = await seedStoreWithoutInjection("added_column_drift");
     try {
-      // The definition check ignores unknown tables, so only the old fingerprint can tell.
       await store.client.query(`CREATE TABLE "${store.namespace}".stray (id bigint)`);
       await expect(store.reopen()).rejects.toThrow("PostgreSQL schema drift detected");
       expect(await store.column()).toEqual([]);

@@ -289,7 +289,6 @@ export function registerSecretStoreCli(secrets: Command): void {
             }
             return;
           }
-          // Both settings go in one write, so a failed refresh cannot apply only half.
           if (injection !== undefined) {
             const edit = { name, injection, ...(allowedHosts ? { allowedHosts } : {}) };
             await mutateStore(

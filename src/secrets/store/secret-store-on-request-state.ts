@@ -7,7 +7,6 @@ type OnRequestState = {
   started: number;
   applied: number;
   watchers: number;
-  /** Settles when the newest read is over, whether or not it worked. */
   latest?: Promise<void>;
 };
 
@@ -28,7 +27,6 @@ async function applyStoreRead(read: number): Promise<void> {
     includeSecretSentinels: false,
     current: true,
   });
-  // Reads can finish out of order; an older one never replaces a newer one.
   if (read < state.applied) {
     return;
   }
@@ -53,7 +51,6 @@ export async function ensureSecretStoreOnRequestState(
     await refreshSecretStoreOnRequestState().catch(onError);
     return;
   }
-  // The watcher reads in the background: a run must not be built from before a read in flight.
   await state.latest;
 }
 

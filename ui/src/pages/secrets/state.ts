@@ -123,7 +123,6 @@ export class SecretsPageState {
     );
   }
 
-  /** Whether this Gateway stores the setting; one that does saves new entries on request. */
   private get hasInjectionSetting() {
     return canCallGatewayMethod(
       this.context.gateway.snapshot,

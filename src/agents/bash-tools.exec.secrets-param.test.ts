@@ -148,7 +148,6 @@ it("keeps the proxy for every command while no protected entry is on request", a
 
 it("keeps the proxy when the only protected entry on request could never be delivered", async () => {
   mocks.egressActive = true;
-  // A config SecretRef writes such a row: protected, on request, no allowed hosts.
   await write("CONFIG_TOKEN", { kind: "secret", hosts: [] });
   expect((await run({})).HTTPS_PROXY).toBe("http://proxy.invalid");
   expect(boundNames()).toEqual([[]]);

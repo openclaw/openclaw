@@ -525,8 +525,6 @@ export const versionedStateMigrations = [
   stateIndexRetirementMigration,
 ] as const;
 
-// Added without a version change. The bounded path adds these itself: counting them as a gap
-// would replay the whole schema, lazy tables included, on every older store.
 const BOUNDED_MIGRATION_COLUMNS = [
   { tableName: "secret_store_entries", columnName: "injection", sql: "injection TEXT" },
 ];

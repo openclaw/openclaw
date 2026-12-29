@@ -84,7 +84,6 @@ export function ensureSecretStoreSchema(database: EngineConnection): void {
     errorMessage: "OpenClaw secret store schema marker is missing.",
   });
   ensureColumn(database, "secret_store_entries", "allowed_hosts TEXT");
-  // PostgreSQL gains this column at admission, which also rewrites the schema seal.
   if (!isPostgresSqlConnection(database)) {
     ensureColumn(database, "secret_store_entries", "injection TEXT");
   }

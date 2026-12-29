@@ -62,7 +62,6 @@ export type StoreSchema = {
   }[];
   postgresFragments?: readonly PostgresSchemaFragment[];
   postgresWithoutOptionalColumn?: PostgresSchemaDefinition["postgresWithoutOptionalColumn"];
-  /** Nullable columns added without a version change; a writable open adds them to older stores. */
   postgresAddedColumns?: readonly PostgresAddedColumn[];
   postgresVectorDecoderVersion?: 1 | 2;
   postgresVectorSearchVersion?: 1 | 2;
