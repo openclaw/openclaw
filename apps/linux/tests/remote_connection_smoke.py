@@ -266,8 +266,10 @@ class ReconnectLaunch:
 
     def verify_page(self, payload, connected):
         outcome = verify_reconnect(self, payload, connected)
-        if self.result and (not self.result["passed"] or outcome["passed"]):
-            return self.result
+        if self.result:
+            page_code = self.result.get("page_code", self.result["code"])
+            if page_code != "PASS" or outcome["passed"]:
+                return self.result
         first = self.first_failure
         if first:
             label = f"FAIL: {first['code']} on page {first['page']}. Current check {outcome['code']}"
