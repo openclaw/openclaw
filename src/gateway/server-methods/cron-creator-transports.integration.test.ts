@@ -422,10 +422,15 @@ it("edits the requester’s personal automations from any conversation without b
   };
   await turn(alice, byAlice, async (tools) => {
     await addJob(tools, "Alice declared", declared);
+    await addJob(tools, "Alice page declaration", { ...declared, declarationKey: "alice-page" });
   });
   const aliceDeclared = expectDefined(
     (await fixture.read()).find((job) => job.name === "Alice declared"),
     "Alice declared",
+  );
+  const alicePageDeclared = expectDefined(
+    (await fixture.read()).find((job) => job.name === "Alice page declaration"),
+    "Alice page declaration",
   );
   const admin = ["operator.admin", "operator.write"];
   for (const scopes of [undefined, admin]) {
@@ -467,6 +472,43 @@ it("edits the requester’s personal automations from any conversation without b
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
   pageAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's page declaration",
+        declarationKey: "alice-page",
+        agentId: alicePageDeclared.agentId,
+        sessionKey: alicePageDeclared.sessionKey,
+        owner: alicePageDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: alicePageDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("take ownership of it on the Automations page");
+  expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
+    alicePageDeclared,
+  ]);
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's shared-key declaration",
+        declarationKey: declared.declarationKey,
+        agentId: aliceDeclared.agentId,
+        sessionKey: aliceDeclared.sessionKey,
+        owner: aliceDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: aliceDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("cron declarationKey is ambiguous within caller scope");
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
@@ -489,6 +531,33 @@ it("edits the requester’s personal automations from any conversation without b
     enabled: false,
   });
   expect((await stored()).displayName).toBeUndefined();
+  const ownerPage = createOperatorClient({ profileId: alice, scopes: ["operator.write"] });
+  ownerPage.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  const ownerEdit = (id: string, patch: object) =>
+    dispatchGatewayRequestInProcess(
+      "cron.update",
+      { id, patch },
+      { client: ownerPage, context: fixture.context },
+    );
+  await ownerEdit(original.id, { schedule: { kind: "every", everyMs: 240_000 } });
+  const ownerRescheduled = await stored();
+  expect(ownerRescheduled.schedule).toMatchObject({ everyMs: 240_000 });
+  expect(before.accessSource).toBeDefined();
+  expect(ownerRescheduled.accessSource).toEqual(before.accessSource);
+  const secondWatch = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.name === "Second watch"),
+      "Second watch",
+    );
+  const secondJob = await secondWatch();
+  expect(secondJob).toMatchObject({ ownerProfileId: alice, accessSource: { kind: "gateway" } });
+  expect(secondJob.accessSource?.unsigned).toBeUndefined();
+  await ownerEdit(secondJob.id, {
+    payload: { kind: "agentTurn", message: "Alice's new instructions" },
+  });
+  const rewritten = await secondWatch();
+  expect(rewritten.payload).toMatchObject({ message: "Alice's new instructions" });
+  expect(rewritten.accessSource?.unsigned).toBe(true);
   await ensureMcpLoopbackServer();
   try {
     await turn(

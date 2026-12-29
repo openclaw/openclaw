@@ -60,6 +60,7 @@ type CronJobMutationContext = Pick<
 > & {
   nowMs: number;
   requireCreatorChannels?: (jobId: string, check: CronCreatorChannelCheck) => void;
+  checkDeclarationMatch?: (job: CronStoredJob) => void;
 };
 
 export function createCronCreatorChannelGuard(
@@ -300,6 +301,7 @@ export function planCronJobMutation(
         );
       }
       if (previousJob) {
+        snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
         applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,

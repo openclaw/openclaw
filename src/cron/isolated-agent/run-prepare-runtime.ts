@@ -164,6 +164,7 @@ export async function resolveCronAuthSelection(params: {
   sessionKey: string;
   isNewSession: boolean;
   ownerAuth?: ReturnType<typeof cronOwnerAuthContext>;
+  approvedProfileId?: string;
 }) {
   const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
     params.agentRuntime,
@@ -174,15 +175,21 @@ export async function resolveCronAuthSelection(params: {
     cfg: params.cfg,
     provider: params.provider,
     modelId: params.modelId,
-    ...(params.configuredProfileId ? { configuredProfileId: params.configuredProfileId } : {}),
     nativeAuthProfileIds,
     agentDir: params.agentDir,
-    sessionEntry: params.cronSession.sessionEntry,
-    sessionStore: params.cronSession.store,
-    sessionKey: params.sessionKey,
-    storePath: params.cronSession.storePath,
-    isNewSession: params.isNewSession,
-    ...params.ownerAuth,
+    ...(params.approvedProfileId
+      ? { configuredProfileId: params.approvedProfileId, isNewSession: false }
+      : {
+          ...(params.configuredProfileId
+            ? { configuredProfileId: params.configuredProfileId }
+            : {}),
+          sessionEntry: params.cronSession.sessionEntry,
+          sessionStore: params.cronSession.store,
+          sessionKey: params.sessionKey,
+          storePath: params.cronSession.storePath,
+          isNewSession: params.isNewSession,
+          ...params.ownerAuth,
+        }),
   });
 }
 

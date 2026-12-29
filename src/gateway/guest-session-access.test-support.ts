@@ -45,6 +45,7 @@ type GuestGatewayOptions = {
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  mediaModels?: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["mediaModels"];
   session?: OpenClawConfig["session"];
   worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
@@ -200,6 +201,7 @@ async function startInvitedGuestGateway(
         defaults: {
           workspace: state.workspaceDir,
           skipBootstrap: true,
+          mediaModels: options.mediaModels,
           model: {
             primary: model.modelRef,
             ...(fallback ? { fallbacks: [fallback.modelRef] } : {}),

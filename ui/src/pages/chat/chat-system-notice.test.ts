@@ -328,6 +328,34 @@ it("keeps ordinary automation output and presents marked alerts without a chat r
     { kind: "notice", failure: true, text: "“Daily digest” couldn’t finish all its checks" },
   ]);
   expect(JSON.stringify(items)).not.toContain("replies_internal");
+  for (const [outcome, detail, guidance] of [
+    ["failed", "Cause: automation script failed internally", "Open Automations to review the run."],
+    ["failed", "Check automation history for details.", "Check automation history for details."],
+    [
+      "finished, but OpenClaw couldn’t deliver the result.",
+      "Check automation history for details.",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+    [
+      "delivery failed",
+      "Last error: private diagnostic",
+      "The scheduled message didn’t arrive. Check the destination in Automations.",
+    ],
+  ]) {
+    for (const footer of ["", "The failure alert couldn't be sent."]) {
+      expect(
+        render(
+          [
+            {
+              ...alert,
+              content: `Automation "Inventory check" ${outcome}\n${detail}\n${footer}`,
+            },
+          ],
+          [],
+        ),
+      ).toMatchObject([{ description: [guidance, footer].filter(Boolean).join(" ") }]);
+    }
+  }
 });
 
 it("recognizes saved restart and automation notices in delivery mirrors", () => {

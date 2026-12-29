@@ -721,7 +721,6 @@ export function enqueueSessionEventForHost(
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
     await deliver(payload, kind);
     deliveredReplies.push(payload);
-    await attachDeliveredMedia();
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -1009,6 +1008,7 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
+          onDelivered: attachDeliveredMedia,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
             queuedInputSignal = sourceSignal;
@@ -1166,7 +1166,6 @@ export function enqueueSessionEventForHost(
                   signal,
                   assertCurrent: assertEffectCurrent,
                 });
-              await attachDeliveredMedia();
             }
             if (
               conversationResultCommitted &&
@@ -1211,6 +1210,9 @@ export function enqueueSessionEventForHost(
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
               }
+            }
+            if (batch.completion.kind !== "progress") {
+              await attachDeliveredMedia();
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);

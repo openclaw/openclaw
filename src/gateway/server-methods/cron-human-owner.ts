@@ -303,6 +303,16 @@ export function keepPromptName(
   delete patch.name;
 }
 
+export function canTakeCronJobOwnership(job: CronStoredJob): boolean {
+  return !(
+    job.runtimeAuthority ||
+    job.streamSandbox ||
+    job.payload.kind === "command" ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit"
+  );
+}
+
 export function isAnotherPersonsCronJob(
   job: CronStoredJob,
   editorProfileId: string | undefined,

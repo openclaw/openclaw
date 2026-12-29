@@ -1,6 +1,22 @@
+import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parseUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { isDetachedCronSessionTarget } from "./session-target.js";
 import type { CronStoredJob } from "./types.js";
+
+export async function readCronOwnerApprovedAccount(
+  job: Pick<CronStoredJob, "runtimeAuthority" | "ownerProfileId" | "sessionTarget">,
+): Promise<string | undefined> {
+  const authority = job.runtimeAuthority;
+  if (!authority || !job.ownerProfileId || !isDetachedCronSessionTarget(job.sessionTarget)) {
+    return undefined;
+  }
+  const harness = getRegisteredAgentHarness(authority.runtimeId)?.harness;
+  const profileId = await harness?.resolveScheduledAuthProfileId?.(authority);
+  return profileId && parseUserModelAuthProfileId(profileId)?.ownerProfileId === job.ownerProfileId
+    ? profileId
+    : undefined;
+}
 
 export function cronOwnerAuthContext(
   job: Pick<CronStoredJob, "ownerProfileId"> | undefined,

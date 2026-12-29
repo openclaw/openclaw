@@ -55,6 +55,7 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
@@ -86,6 +87,7 @@ import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.j
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
+import { isChatSendSessionAwaitingResult } from "./chat-send-work-admission.js";
 import {
   createOperatorChatSendServerTiming,
   roundedChatSendTimingMs,
@@ -261,6 +263,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ),
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
+  let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
+  admission.sourceRef.input.chatAwaitsResult = () => {
+    waitingEntry =
+      getSessionRowProjection(context)?.readCapabilityEntry({ agentId, storePath, key: sessionKey })
+        ?.entry ?? waitingEntry;
+    return isChatSendSessionAwaitingResult(session, waitingEntry);
+  };
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
@@ -353,7 +362,20 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey, trackTitle: params.trackTitle };
+  const titleEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry ?? entry;
+  const titleScope = {
+    agentId,
+    cfg,
+    context,
+    sessionKey,
+    storePath,
+    admittedSessionId,
+    admittedOccurrence: titleEntry && {
+      sessionId: titleEntry.sessionId,
+      lifecycleRevision: titleEntry.lifecycleRevision,
+    },
+    trackTitle: params.trackTitle,
+  };
   const titleInput = userTurn.titleInput;
   if (titleInput) {
     void titleInput.then(({ anchor, message }) => {
@@ -381,9 +403,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       scheduleChatDashboardSessionTitle(
         {
           ...titleScope,
-          admittedSessionId: anchor.sessionId,
+          recordedInputStorePath: session.sessionTarget.storePath,
           confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
-          storePath: anchor.storePath,
           request: { rawMessage, normalizedAttachments },
         },
         titleTurn.promise,
@@ -392,7 +413,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     });
   } else if (titleInput !== null) {
     scheduleChatDashboardSessionTitle(
-      { ...titleScope, admittedSessionId, storePath, request },
+      { ...titleScope, request },
       titleTurn.promise,
       userTurnRecorder.getAdmissionReceipt(),
     );

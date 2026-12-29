@@ -4,11 +4,13 @@ import {
   validateCronRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveCronOwnerTransferError } from "../../cron/human-owner.js";
+import { readCronOwnerApprovedAccount } from "../../cron/owner-account.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
-import { CronPermissionRefusal } from "../operator-refusal.js";
+import { CronPermissionRefusal, refuseCronOwnerAccountRun } from "../operator-refusal.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
@@ -42,6 +44,22 @@ export const cronRunHandler = scopedCronJobHandler(
     const cfg = context.getRuntimeConfig();
     try {
       assertHumanCronExecutionAccess(human, job);
+      const requester = client?.internal?.agentRuntimeIdentity
+        ? client.internal.operatorRunAuthority
+        : undefined;
+      const requesterId = requester?.canonicalIdentity?.profileId;
+      const allowed = requester
+        ? requester.scopes.includes("operator.admin") ||
+          Boolean(
+            requesterId &&
+            job.ownerProfileId &&
+            (readResidentUserProfileId(requesterId) ?? requesterId) ===
+              (readResidentUserProfileId(job.ownerProfileId) ?? job.ownerProfileId),
+          )
+        : human.admin || human.owns(job);
+      if (!allowed && (await readCronOwnerApprovedAccount(job))) {
+        throw refuseCronOwnerAccountRun();
+      }
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
         options,

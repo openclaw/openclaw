@@ -66,6 +66,7 @@ import {
   assertSharedOwnerAssignment,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
+  canTakeCronJobOwnership,
   captureHumanCronAccess,
   cronViewerAccess,
   humanCronUpdatePatch,
@@ -263,12 +264,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         cronConfig: cfg.cron,
       });
     if (adminRewrite) {
-      if (
-        currentJob.runtimeAuthority ||
-        currentJob.payload.kind === "command" ||
-        currentJob.schedule.kind === "stream" ||
-        currentJob.schedule.kind === "on-exit"
-      ) {
+      if (!canTakeCronJobOwnership(currentJob)) {
         respondUpdateError(new AutomationEditError("ownAuthorization"));
         return;
       }
@@ -511,11 +507,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     try {
       if (
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
-        (currentJob.runtimeAuthority ||
-          currentJob.streamSandbox ||
-          currentJob.payload.kind === "command" ||
-          currentJob.schedule.kind === "stream" ||
-          currentJob.schedule.kind === "on-exit")
+        !canTakeCronJobOwnership(currentJob)
       ) {
         throw new TypeError(
           "This automation can't be handed over because it uses its owner's access. The new owner can choose Clone on the Automations page to make their own copy.",
