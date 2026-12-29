@@ -1803,6 +1803,35 @@ function applyShellActions(
   }
 }
 
+function hasFoldedPipelineLines(pipeline: TreeSitterNode, source: string): boolean {
+  const lineBreaks = pipeline.endPosition.row - pipeline.startPosition.row;
+  if (!lineBreaks || pipeline.hasError || pipeline.parent?.type !== "program") {
+    return false;
+  }
+  let folded = 0;
+  const pending = [pipeline];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (node.type === "pipeline" || node.type === "list") {
+      pending.push(...node.namedChildren);
+    } else if (node.type === "command") {
+      let previous = node.firstChild;
+      for (const child of node.children) {
+        if (
+          previous &&
+          previous.endPosition.row < child.startPosition.row &&
+          ["command_name", "word", "raw_string", "string", "number"].includes(previous.type) &&
+          child.type === "word" &&
+          /^[ \t]*\n[ \t]*$/u.test(source.slice(previous.endIndex, child.startIndex))
+        ) {
+          folded++;
+        }
+        previous = child;
+      }
+    }
+  }
+  return folded === lineBreaks && !hasEscapedLineContinuation(pipeline.text);
+}
+
 function walk(
   source: string,
   root: TreeSitterNode,
@@ -1829,6 +1858,40 @@ function walk(
     const { node, context } = frame;
     let state = frame.state;
     let loop = frame.loop;
+    if (
+      node.type === "pipeline" &&
+      context === "top-level" &&
+      node.nextSibling?.type !== "&" &&
+      hasFoldedPipelineLines(node, source)
+    ) {
+      output.shapes.add("sequence");
+      let cursor = node.startIndex;
+      for (const [index, line] of node.text.split("\n").entries()) {
+        const start = cursor;
+        const row = node.startPosition.row + index;
+        const column = index === 0 ? node.startPosition.column : 0;
+        const tree = state.parse(line);
+        try {
+          if (tree.rootNode.hasError) {
+            output.hasParseError = true;
+            output.spanSeparatorDetected = true;
+          }
+          walk(line, tree.rootNode, output, context, {
+            ...state,
+            spanBase: {
+              mapOffset: (offset) => ({
+                index: start + offset,
+                position: { row, column: column + offset },
+              }),
+            },
+          });
+        } finally {
+          tree.delete();
+        }
+        cursor += line.length + 1;
+      }
+      continue;
+    }
     if (node.nextSibling?.type === "&") {
       const actions: FunctionAction[] = [];
       (loop ?? state.actions).push({ body: actions });

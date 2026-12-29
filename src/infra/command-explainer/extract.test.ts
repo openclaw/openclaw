@@ -106,12 +106,16 @@ describe("command explainer tree-sitter runtime", () => {
   });
 
   it.each`
-    source                                           | shapes                        | executables
-    ${"pnpm test && pnpm build || echo failed; pwd"} | ${["and", "or", "sequence"]}  | ${["pnpm", "pnpm", "echo", "pwd"]}
-    ${"echo a\necho b"}                              | ${["sequence"]}               | ${["echo", "echo"]}
-    ${"echo a & echo b"}                             | ${["background", "sequence"]} | ${["echo", "echo"]}
+    source                                           | shapes                             | executables
+    ${"pnpm test && pnpm build || echo failed; pwd"} | ${["and", "or", "sequence"]}       | ${["pnpm", "pnpm", "echo", "pwd"]}
+    ${"echo a\necho b"}                              | ${["sequence"]}                    | ${["echo", "echo"]}
+    ${"echo a & echo b"}                             | ${["background", "sequence"]}      | ${["echo", "echo"]}
+    ${"echo one | cat | head\ntrue && echo ok"}      | ${["pipeline", "sequence", "and"]} | ${["echo", "cat", "head", "true", "echo"]}
   `("extracts command shapes: $source", async ({ source, shapes, executables }) => {
     const explanation = await explainShellCommand(source);
+    expect(explanation.risks).not.toContainEqual(
+      expect.objectContaining({ kind: "ambiguous-token-separator" }),
+    );
     expect(explanation.shapes).toEqual(expect.arrayContaining(shapes));
     expectExecutables(explanation.topLevelCommands, executables);
   });
