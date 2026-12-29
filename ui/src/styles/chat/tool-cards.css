@@ -1091,26 +1091,11 @@
     opacity: 0;
     transform: translateY(3px);
   }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-activity-group__label--live {
     animation: chat-activity-headline-enter 160ms ease-out;
-  }
-}
-
-@supports (background-clip: text) or (-webkit-background-clip: text) {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .chat-activity-group__label--live.text-shimmer {
-      animation:
-        chat-activity-headline-enter 160ms ease-out,
-        text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
-    }
   }
 }
 

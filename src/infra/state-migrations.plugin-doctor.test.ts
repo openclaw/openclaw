@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginDoctorStateMigrationEntry as Entry } from "../plugins/doctor-contract-module.js";
 import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { defineRetiredPluginStateMigration } from "../plugins/doctor-retired-state.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -164,6 +165,51 @@ it.each([
     expect(replay.completedPluginIds).toEqual(["legacy-owner", "unrestricted-owner"]);
   },
 );
+
+it.each([
+  { failure: "none", stops: false },
+  { failure: "migration", stops: true },
+  { failure: "unreadable", stops: true },
+])("stops Gateway start beside retired files only for a real failure: $failure", async (row) => {
+  const stateDir = await tempDirs.make("openclaw-plugin-doctor-retired-");
+  const source = path.join(stateDir, "old.json");
+  fs.writeFileSync(source, "{}");
+  controls.entries = [
+    entry(
+      "retired-owner",
+      "retired",
+      defineRetiredPluginStateMigration({
+        id: "retired",
+        label: "Old settings",
+        intermediateVersion: "2026.9.5",
+        findSources: () => [source],
+      }),
+    ),
+    entry("other-owner", "import", {
+      detectLegacyState: () => {
+        if (row.failure === "unreadable") {
+          throw Object.assign(new Error("denied"), { code: "EACCES" });
+        }
+        return row.failure === "migration" ? { preview: ["pending"] } : null;
+      },
+      migrateLegacyState: () => {
+        throw new Error("import failed");
+      },
+    }),
+  ];
+
+  const result = await runPluginDoctorStateMigrationPlans({
+    detected: { stateDir, oauthDir: stateDir, invocationPurpose: "startup" },
+    config: {},
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+
+  expect(result.warnings).toContain(
+    `Old settings: these files are from before July 2026 and are no longer used: ${source}. Nothing was changed. To stop this message, move them out of the state folder.`,
+  );
+  expect(result.warningDisposition).toBe(row.stops ? undefined : "recoverable");
+  expect(fs.readFileSync(source, "utf8")).toBe("{}");
+});
 
 it("refuses pre-July shared schema before plugin migrations", async () => {
   const root = await tempDirs.make("openclaw-plugin-doctor-shared-schema-");

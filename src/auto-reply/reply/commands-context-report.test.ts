@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
@@ -154,7 +154,11 @@ async function contextMap(options: NonNullable<Parameters<typeof makeParams>[2]>
     throw new Error("missing context map media path");
   }
   const mediaUrl = result.mediaUrl;
-  onTestFinished(() => unlink(mediaUrl));
+  expect(basename(mediaUrl)).toBe("context-map.png");
+  onTestFinished(async () => {
+    await unlink(mediaUrl);
+    await rmdir(dirname(mediaUrl));
+  });
   return { ...result, mediaUrl };
 }
 
@@ -726,7 +730,11 @@ describe("buildContextReply", () => {
       if (!mediaUrl) {
         throw new Error("missing context map media path");
       }
-      onTestFinished(() => unlink(mediaUrl));
+      expect(basename(mediaUrl)).toBe("context-map.png");
+      onTestFinished(async () => {
+        await unlink(mediaUrl);
+        await rmdir(dirname(mediaUrl));
+      });
       return readFile(mediaUrl);
     };
 

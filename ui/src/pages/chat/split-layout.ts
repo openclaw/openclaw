@@ -9,6 +9,7 @@ import type {
   ChatSplitEdge,
   ChatSplitLayout,
   ChatSplitPane,
+  SplitPaneSource,
 } from "./split-layout-types.ts";
 
 export function singlePaneLayout(
@@ -109,6 +110,7 @@ export function closePane(
   layout: ChatSplitLayout,
   paneId: string,
   keepSinglePaneIds?: ReadonlySet<string>,
+  returnWidthTo?: Partial<SplitPaneSource>,
 ): ChatSplitLayout | undefined {
   const location = findPane(layout, paneId);
   if (!location) {
@@ -130,6 +132,20 @@ export function closePane(
       next.columns[location.columnIndex - 1]?.panes.at(-1)?.id ??
       next.columns.flatMap((entry) => entry.panes).find((pane) => pane.id !== paneId)?.id ??
       "";
+  }
+  if (returnWidthTo) {
+    const source = findPane(layout, returnWidthTo.paneId ?? "");
+    const solo = column.panes.length === 1;
+    const weights = solo ? next.columnWeights : column.paneWeights;
+    const index = solo ? location.columnIndex : location.paneIndex;
+    const sourceIndex = solo
+      ? (source?.columnIndex ??
+        layout.columns.findIndex((entry) => entry.id === returnWidthTo.columnId))
+      : source?.columnIndex === location.columnIndex
+        ? source.paneIndex
+        : -1;
+    const heir = sourceIndex >= 0 ? sourceIndex : index > 0 ? index - 1 : index + 1;
+    weights[heir] = (weights[heir] ?? 0) + (weights[index] ?? 0);
   }
   column.panes.splice(location.paneIndex, 1);
   column.paneWeights.splice(location.paneIndex, 1);

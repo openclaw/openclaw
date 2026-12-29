@@ -149,7 +149,7 @@ export class CodexUsageProjection {
 
   record(
     params: JsonObject,
-    reportOutputTokens?: (outputTokens: number) => void,
+    reportOutputTokens?: (outputTokens: number, totalTokens?: number) => void,
   ): { responseId: string; usage: CodexResponseUsage | undefined } | undefined {
     const responseId = readString(params, "responseId");
     if (!responseId || this.responseIds.has(responseId)) {
@@ -179,7 +179,9 @@ export class CodexUsageProjection {
     }
     const outputTokens = usage?.output;
     if (outputTokens !== undefined) {
-      reportOutputTokens?.(outputTokens);
+      const bucketTotal =
+        (usage?.input ?? 0) + outputTokens + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+      reportOutputTokens?.(outputTokens, Math.max(usage?.total ?? 0, bucketTotal));
     }
     return { responseId, usage: normalized?.observedUsage };
   }

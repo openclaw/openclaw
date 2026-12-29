@@ -21,6 +21,7 @@ import {
   isGatewayRestartDrainError,
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
+  waitForGatewayRestartFenceSettlement,
 } from "../process/gateway-work-admission.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -57,12 +58,6 @@ function readSelectionRefusal(
 ): string | undefined {
   if (!admission.admitted) {
     return admission.reason;
-  }
-  if (first.retirementRequested) {
-    return "retirement-requested";
-  }
-  if (first.phase !== "waiting") {
-    return `input-${first.phase}`;
   }
   if (first.injection) {
     return "injection-pending";
@@ -114,7 +109,12 @@ function selectNextInTurnOrder(
     !(mailbox.owner.followupBarrier && resolveInputTurnKind(input) === "queued_followup") &&
     (input.ready ||
       input.task ||
-      (input.source && input.payload !== "unbound" && mailbox.dispatchEnabled && mailbox.dispatch));
+      // A pending restart holds queued inputs back, but not live ones.
+      (input.source &&
+        input.payload !== "unbound" &&
+        mailbox.dispatchEnabled &&
+        mailbox.dispatch &&
+        !isGatewayRestartDraining()));
   const head = eligible[0];
   let index = eligible.findIndex((input) => input.fromPerson);
   const person = eligible[index];
@@ -148,6 +148,26 @@ function selectNextInTurnOrder(
   return eligible[index];
 }
 
+/** A restart can still be called off; then the mailbox picks again by itself. One wait per mailbox. */
+function wakeMailboxAfterRestartFence(mailbox: SessionControllerMailbox): void {
+  if (mailbox.restartWait) {
+    return;
+  }
+  mailbox.restartWait = true;
+  void runInDetachedAsyncContext(waitForGatewayRestartFenceSettlement)
+    .then(() => {
+      mailbox.restartWait = false;
+      if (!isGatewayRestartDraining()) {
+        mailbox.wake();
+      }
+    })
+    .catch((error: unknown) => {
+      defaultRuntime.error?.(
+        "mailbox wake after restart failed for " + mailbox.key + ": " + String(error),
+      );
+    });
+}
+
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
@@ -177,7 +197,7 @@ function selectSessionControllerMailbox(
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
-    mailbox.dispatchEnabled = false;
+    wakeMailboxAfterRestartFence(mailbox);
     mailbox.selectionRefusal = { reason: "gateway-draining", input: first };
     return undefined;
   }
@@ -260,6 +280,7 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
     retireSessionControllerInput(first);
     return;
   }
+  mailbox.stalled = false;
   if (selection.prepareDelivery) {
     void prepareSessionControllerMailboxSelection(mailbox, selection);
   } else {
@@ -371,6 +392,10 @@ function claimSessionControllerMailboxSelection(
     (input) => !input.fromPerson && input.phase === "waiting" && !inputs.includes(input),
   );
   const people = inputs.filter((input) => input.fromPerson).length;
+  // One put-back is free; inputs that keep failing to start must let others run.
+  if (!inputs.some((input) => input.putBack)) {
+    claim.personStreakBefore = mailbox.personStreak;
+  }
   mailbox.personStreak = people && otherWaits ? mailbox.personStreak + people : 0;
   if (mailbox.priority === first) {
     mailbox.priority = undefined;
@@ -417,6 +442,9 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
       ),
     );
     mailbox.timer.unref?.();
+    return;
+  }
+  if (mailbox.replyTakeovers?.size) {
     return;
   }
   if (mailbox.owner.mailbox === mailbox) {

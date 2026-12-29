@@ -246,23 +246,19 @@ export function publishUserProfileModelAccountLinksChange(
 export function captureUserProfileModelAccountLinksAuthority(
   admission: OpenClawStateDatabaseReadAdmission,
   profileId: string,
-): ProfileAuthorityBinding {
+) {
   observeAuthorityLifecycle();
   admission.assertCurrent();
   const store = authorityStore(admission);
-  return authorityBinding(
-    admission,
-    store,
-    authorityDescriptor(
-      store,
-      [
-        authorityCell(store, "modelAccountLinks", profileId),
-        authorityCell(store, "profileIdentities", profileId),
-        authorityCell(store, "profiles", profileId),
-      ],
-      true,
-    ),
-  );
+  const selection = [
+    authorityCell(store, "modelAccountLinks", profileId),
+    authorityCell(store, "profileIdentities", profileId),
+  ];
+  const bind = (cells: ProfileAuthorityCell[]) =>
+    authorityBinding(admission, store, authorityDescriptor(store, cells, true));
+  return Object.assign(bind([...selection, authorityCell(store, "profiles", profileId)]), {
+    selectionCurrent: bind(selection),
+  });
 }
 
 const mutationKey = (kind: "profile" | "identity" | "channel" | "modelAccountLinks", id: string) =>

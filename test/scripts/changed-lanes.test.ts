@@ -1337,7 +1337,11 @@ describe("scripts/changed-lanes", () => {
     ],
     [["src/state/openclaw-agent-schema.sql"], [["sqlite:sessions-schema:check"]]],
     [
-      ["scripts/swift-build-cache-metadata.py"],
+      ["scripts/swift-build-cache-metadata.mjs"],
+      [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
+    ],
+    [
+      ["scripts/lib/swift-build-cache-posix.c"],
       [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
     ],
     [

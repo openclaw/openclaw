@@ -100,6 +100,7 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                 runningLimit={state().sessionActivity.runningLimit}
                 runningExtras={state().sessionActivity.runningExtras}
                 runningUnavailable={state().sessionActivity.runningUnavailable}
+                initialReadPending={state().sessionActivity.initialReadPending}
                 recentPending={state().sessionActivity.recentPending}
                 runningRetrying={state().sessionActivity.runningRetrying}
                 onRunningRetry={() => void state().sessionActivity.retryRunning()}

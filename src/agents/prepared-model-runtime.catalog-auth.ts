@@ -184,6 +184,17 @@ export function createPreparedAccountCatalogAccess(
         }
       }
     },
+    readPublishedOutcomes(profileId, credential) {
+      if (!ownerIsCurrent()) {
+        throw new PreparedModelRuntimePublicationSupersededError(
+          "Selected account catalog changed",
+        );
+      }
+      const account = accounts.get(`profile:${profileId}`);
+      return account && isDeepStrictEqual(account.credential, credential)
+        ? account.outcomes
+        : undefined;
+    },
     readServiceTierObservations(params) {
       if (!ownerIsCurrent()) {
         return [];

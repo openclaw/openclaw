@@ -7,6 +7,7 @@ export function registerWorkboardStoreLifecycle(
   stopServices?: () => void | Promise<void>,
 ): void {
   const dispose = async () => {
+    store.cancelPendingAdmission?.();
     await stopServices?.();
     await store.close();
   };

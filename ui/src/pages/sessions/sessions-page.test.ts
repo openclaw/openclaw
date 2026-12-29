@@ -527,8 +527,12 @@ describe("sessions page lifecycle", () => {
       const target = sessionRow("work", { key: "agent:writer:work" });
       const { page, sessions, connection, deleteRequest, query, setRows } =
         await createDeletionPage([target], "writer");
+      const requestStarted = createDeferred();
       const response = createDeferred<SessionDeleteOutcome>();
-      deleteRequest.mockReturnValueOnce(response.promise);
+      deleteRequest.mockImplementationOnce(() => {
+        requestStarted.resolve();
+        return response.promise;
+      });
       connection.emit({ sessionKey: target.key });
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
       const selectRow = async () => {
@@ -546,7 +550,7 @@ describe("sessions page lifecycle", () => {
         const button = page.querySelector<HTMLButtonElement>(".sessions-selection__delete");
         expect(button).toBeDefined();
         button!.click();
-        await waitForFast(() => expect(deleteRequest).toHaveBeenCalledOnce());
+        await requestStarted.promise;
         expect(deleteRequest).toHaveBeenCalledExactlyOnceWith({
           key: target.key,
           deleteTranscript: true,
@@ -651,9 +655,9 @@ describe("sessions page lifecycle", () => {
   });
 
   it("derives per-row archive gates and retains failed selections", async () => {
-    const active = sessionRow("active", { archived: false });
+    const active = sessionRow("active", { archived: false, label: "Garden" });
     const archived = sessionRow("archived", { archived: true });
-    const retryError = `Session ${active.key} changed before deletion. Retry.`;
+    const retryError = "Workspace busy";
     const { page, sessions, deleteRequest } = await createDeletionPage([active, archived]);
     deleteRequest.mockRejectedValueOnce(new Error(retryError));
     selectRows(page, active, archived);
@@ -668,7 +672,7 @@ describe("sessions page lifecycle", () => {
       sessions: [{ key: active.key, archived: false }],
     });
     expect([...page.selectedSessions.keys()]).toEqual([active.key]);
-    expect(page.error).toBe(retryError);
+    expect(page.error).toBe("Garden: Workspace busy");
   });
 
   it("drops stale mutation state, errors, menus, and navigation after disconnect", async () => {

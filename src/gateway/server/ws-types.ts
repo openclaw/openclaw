@@ -75,6 +75,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   browserOrigin?: GatewayWsBrowserOrigin & { directOperatorIp?: string };
   internal?: {
     authenticatedOperator?: true;
+    verifiedPushRecipient?: true;
     publicationTransport?: import("../publication-reader.js").PublicationTransportAdmission;
     operatorDeviceTokenIdentity?: Readonly<PairedDeviceTokenIdentity> | null;
     operatorDeviceScopeCeiling?: readonly string[];

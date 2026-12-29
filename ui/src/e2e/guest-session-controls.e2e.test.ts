@@ -5,6 +5,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import {
   captureUiProof,
@@ -42,6 +43,9 @@ suite.define(() => {
     async (initialRun) => {
       const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
       const page = await context.newPage();
+      if (initialRun === "started") {
+        await page.clock.install();
+      }
       const foreign = sharedSession("agent:main:shared-notes", "Shared notes");
       const otherAgentSession = sharedSession("agent:research:other-work", "Research notes");
       const gateway = await installMockGateway(page, {
@@ -275,11 +279,13 @@ suite.define(() => {
         const stopDescribeCount = (await gateway.getRequests("sessions.describe", { key })).length;
         await gateway.setOnline(false);
         await expect.poll(() => stop.isEnabled()).toBe(true);
+        await advancePastPointerSendGuard(page);
         await stop.click();
         expect(await gateway.getRequests("chat.abort")).toHaveLength(0);
         await navigate(otherAgentSession);
         await gateway.deferNext("sessions.describe", { key });
-        await gateway.deferNext("sessions.list", { source: "agent-roster" });
+        const chipQuery = { source: "agent-roster" };
+        const chipReads = await gateway.deferNext("sessions.list", chipQuery);
         await gateway.setOnline(true);
         await gateway.waitForRequest("sessions.list", {
           after: researchListCount,
@@ -297,10 +303,9 @@ suite.define(() => {
           sessionKey: key,
           runId,
         });
+        await gateway.waitForRequest("sessions.list", { after: chipReads, match: chipQuery });
         expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
-        await gateway.resolveDeferred("sessions.list", roster, {
-          match: { source: "agent-roster" },
-        });
+        await gateway.resolveDeferred("sessions.list", roster, { match: chipQuery });
         await gateway.emitGatewayEvent("chat", { sessionKey: key, runId, state: "aborted" });
         await navigate(own);
         await expect.poll(() => composer.isEditable()).toBe(true);

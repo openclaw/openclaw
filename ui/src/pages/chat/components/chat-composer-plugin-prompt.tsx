@@ -1,10 +1,11 @@
 import type { PluginCatalogEntry, PluginsListResult } from "@openclaw/gateway-protocol";
-import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, onSettled, Show, useContext } from "solid-js";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeResize } from "../../../lib/reactive/observers.ts";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../../plugins/plugin-icon-owner.ts";
 import { PluginPromptMention } from "../../plugins/recommended-prompts.tsx";
@@ -107,15 +108,19 @@ export function ComposerPluginPrompt(props: {
     const snapshot = gateway?.read().snapshot;
     return snapshot && canCallGatewayMethod(snapshot, "plugins.list", "operator.read");
   });
-  const catalog = createMemo(() => {
-    epoch();
-    generation();
-    return allowed()
-      ? client()
-          ?.request<PluginsListResult>("plugins.list", {})
-          .catch(() => null)
-      : null;
+  const presented = useContext(ContentPresentation);
+  const binding = createMemo(() =>
+    allowed() ? { client: client(), epoch: epoch(), generation: generation() } : null,
+  );
+  const demand = createMemo<ReturnType<typeof binding>>((previous) => {
+    const current = binding();
+    return current === previous || presented() ? current : null;
   });
+  const catalog = createMemo(() =>
+    demand()
+      ?.client?.request<PluginsListResult>("plugins.list", {})
+      .catch(() => null),
+  );
   return (
     <Errored fallback={() => undefined}>
       <Loading on={[client(), epoch()]} fallback={undefined}>

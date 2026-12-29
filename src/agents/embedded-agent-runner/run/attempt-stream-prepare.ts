@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   MessageInjectionClosedError,
   MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
 } from "../../../auto-reply/reply/message-injection-authority.js";
 import { captureAgentRunLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
@@ -16,6 +17,7 @@ import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
 import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
+import { markReplyOperationOfferingReminders } from "../../../sessions/reply-operation-reminder-offer.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
@@ -29,6 +31,7 @@ import type { QuestionInputAuthority as InputAuthority } from "../../harness/hos
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
 import { recordingMatchesAttempt } from "../../model-input.js";
+import { fitsReadAudioTurn } from "../../read-audio.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -91,6 +94,9 @@ function prepareStream(
 ) {
   const { attempt, agentSession, recoverStalledModelCall, applyPermissionMode } = input;
   const { activeSession, hookRunner } = agentSession;
+  if (input.offersReminders && attempt.replyOperation) {
+    markReplyOperationOfferingReminders(attempt.replyOperation);
+  }
   let stalledModelRecoveryAccepted = false;
   let beforeAgentFinalizeRevisionReason: string | undefined;
   let pluginForcedFinalize = false;
@@ -109,6 +115,7 @@ function prepareStream(
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
+  const batch = attempt.completionCheck?.conversationScribe?.batch;
   type BeforeTerminalDelivery = Parameters<
     typeof subscribeEmbeddedAgentSession
   >[0]["onBeforeTerminalDelivery"];
@@ -123,7 +130,7 @@ function prepareStream(
             event.willRetry ||
             event.isError ||
             event.incompleteTerminalAssistant ||
-            !event.hasAssistantVisibleText
+            (!batch && !event.hasAssistantVisibleText)
           ) {
             return;
           }
@@ -132,8 +139,9 @@ function prepareStream(
           const lastAssistantMessage =
             normalizeOptionalString(resolveFinalAssistantVisibleText(lastAssistant)) ??
             normalizeOptionalString(resolveFinalAssistantRawText(lastAssistant)) ??
-            normalizeOptionalString(event.assistantTexts.join("\n\n"));
-          if (!lastAssistantMessage) {
+            normalizeOptionalString(event.assistantTexts.join("\n\n")) ??
+            "";
+          if (!batch && !lastAssistantMessage) {
             return;
           }
           const state = input.getRunState();
@@ -147,7 +155,8 @@ function prepareStream(
             state.timedOut ||
             hasCompletedClientToolCall ||
             state.yieldDetected ||
-            (resolveReplyExpectation(attempt) !== "result-required" &&
+            (!batch &&
+              resolveReplyExpectation(attempt) !== "result-required" &&
               prepareAgentRunTerminalReply({ rawText: lastAssistantMessage }).terminalReply
                 .disposition === "silent")
           ) {
@@ -559,6 +568,15 @@ function prepareStream(
     prepareCurrent?: () => Promise<void>,
     toolAuthorityPreparation?: ReplyToolAuthorityPreparation,
   ) => {
+    if (
+      attempt.thinkLevel === "persistent" &&
+      options?.media &&
+      !fitsReadAudioTurn(input.runAbortController.signal, options.media)
+    ) {
+      throw new MessageInjectionTargetUnavailableError(
+        "This recording does not fit in the current audio allowance. Send it in a new turn.",
+      );
+    }
     const recording = readUnsentRecording(options?.userTurnTranscriptRecorder);
     if (recording && !(await recordingMatchesAttempt(recording, attempt, input.hookAgentId))) {
       throw new MessageInjectionPolicyMismatchError("execution-settings-changed");
@@ -760,6 +778,6 @@ function prepareStream(
         ? finalPresentationCandidate.presentation
         : undefined,
     stopAcceptingSteerMessages: admission.stop,
-    withdrawnYieldMail: admission.withdrawnYieldMail,
+    withdrawnMail: admission.withdrawnMail,
   };
 }

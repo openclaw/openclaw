@@ -157,6 +157,19 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it("keeps counting failures across an edit that resends enabled, until a real re-enable", () =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("nightly sync", { failureAlert: { after: 2 } });
+      await runJob(job, 0, timeoutFailure);
+      await cron.update(job.id, { description: "Edited on the Automations page", enabled: true });
+      await runJob(job, 1);
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+
+      await cron.update(job.id, { enabled: false });
+      await cron.update(job.id, { enabled: true });
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(0);
+    }));
+
   it("follows the next channel after moving to a chat without a topic", () =>
     withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
       const job = await addJob("weekly report", {
@@ -764,6 +777,27 @@ describe("CronService failure alerts", () => {
       );
     }),
   );
+
+  it("gives only the sign-in step when a changed Gateway secret stops a run from starting", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Weekly report", {
+        delivery: { mode: "announce", ...telegramRoute },
+        failureAlert: { channel: "discord", to: "alerts" },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: operatorRefusalText("automation-gateway-secret-changed", "run this automation"),
+        errorClassification: { kind: "permanent" },
+        executionStarted: false,
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "Weekly report" failed',
+          "Cause: automation-gateway-secret-changed",
+          "OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
+        ].join("\n"),
+      );
+    }));
 
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(

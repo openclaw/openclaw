@@ -8,7 +8,10 @@ import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { requestActiveCronJobCancellation } from "../../cron/active-jobs.js";
+import {
+  requestActiveCronJobCancellation,
+  requestActiveCronJobCancellationsFor,
+} from "../../cron/active-jobs.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -194,6 +197,37 @@ describe("requester-admitted scheduled commands", () => {
       const toolsAllow = payload.kind === "agentTurn" ? payload.toolsAllow : undefined;
       expect(toolsAllow).toContain("automations");
       expect(toolsAllow).not.toContain(expectDefined(refused, "a refused listed tool"));
+    });
+  });
+  it.each([
+    ["grants automations only after admission", true],
+    ["still excludes automations after admission", false],
+  ])("refreshes the tool list when admission %s", async (_label, admitted) => {
+    const original = agentTools.createOpenClawCodingToolsInternalAsync;
+    let builds = 0;
+    using _ = vi
+      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+      .mockImplementation(async (...args) => {
+        builds += 1;
+        const surface = await original(...args);
+        return builds === 1 || !admitted
+          ? surface.filter((tool) => tool.name !== "automations")
+          : surface;
+      });
+    await withCommandPlugin(async (fixture) => {
+      fixture.handler.mockImplementation(async (ctx) => {
+        const schedules = ctx.runtimeContext?.scheduledTurns;
+        if (!admitted) {
+          return { text: String(schedules !== undefined) };
+        }
+        await expectDefined(schedules, "schedule capability").schedule(scheduleRequest());
+        return { text: "scheduled" };
+      });
+      expect((await commandInvocation(fixture).run())?.reply?.text).toBe(
+        admitted ? "scheduled" : "false",
+      );
+      expect(await fixture.readJobs()).toHaveLength(admitted ? 1 : 0);
+      expect(builds).toBeGreaterThan(1);
     });
   });
   it("does not expose schedules to ordinary commands", async () => {
@@ -546,9 +580,10 @@ describe("native scheduled command execution", () => {
       });
     },
   );
-  it.each(["stop", "cancel", "reset", "restricted tools"] as const)(
+  it.each(["stop", "cancel", "lowered role", "reset", "restricted tools"] as const)(
     "refuses late effects after %s while a command is pending",
     async (change) => {
+      const cancelled = change === "cancel" || change === "lowered role";
       await withCommandPlugin(async (fixture) => {
         const id = await createContinuation(fixture);
         const entered = createDeferredCore();
@@ -569,6 +604,11 @@ describe("native scheduled command execution", () => {
             fixture.cron.stop();
           } else if (change === "cancel") {
             requestActiveCronJobCancellation(id, "Requester stopped command");
+          } else if (change === "lowered role") {
+            requestActiveCronJobCancellationsFor(
+              fixture.ownerProfileId,
+              "Requester stopped command",
+            );
           } else if (change === "reset") {
             await fixture.resetParent();
           } else {
@@ -584,14 +624,14 @@ describe("native scheduled command execution", () => {
           executionStarted: true,
           delivered: false,
           deliveryAttempted: false,
-          ...(change === "cancel" ? { errorClassification: { kind: "aborted" } } : {}),
+          ...(cancelled ? { errorClassification: { kind: "aborted" } } : {}),
         });
         expect(await fixture.assistantOutputs()).toEqual([]);
         expect((await fixture.readJobs())[0]?.state.pluginCommandRuns).toBe(1);
         await expect(
           expectDefined(retained?.subagents, "invocation runtime").collect({ ids: [] }),
         ).rejects.toThrow(
-          change === "cancel"
+          cancelled
             ? /Requester stopped command/
             : /closed|active|ended|abort|current|changed|reset/i,
         );

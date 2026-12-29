@@ -7,7 +7,7 @@ import {
   getChannelPlugin,
   resolveChannelPluginRegistration,
 } from "../channels/plugins/registry.js";
-import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
 import { PluginSetupPreparationRequiredError } from "../plugins/plugin-setup-module.js";
@@ -129,7 +129,7 @@ export function formatCommandOwnerHint(params: {
   const owners = JSON.stringify([
     ...new Set([...resolveConfiguredCommandOwners(params.cfg), owner]),
   ]).replaceAll("'", process.platform === "win32" ? "''" : "'\\''");
-  const command = formatCliCommand("openclaw config set commands.ownerAllowFrom");
+  const command = formatRecoveryCommand("openclaw config set commands.ownerAllowFrom");
   return `Ask the operator to run \`${command} '${owners}'\` in a terminal to make this sender a command owner.`;
 }
 
@@ -147,10 +147,10 @@ export function noteCommandOwnerHealth(cfg: OpenClawConfig): void {
     [
       "No channel command owner is configured.",
       "A command owner is your trusted human operator account, allowed to update OpenClaw with /update, restart the Gateway, change configuration, and approve commands. Chat allowlists do not grant this authority.",
-      `Local Control UI/WebChat clients with operator.admin already have owner authority; no channel is required. Run ${formatCliCommand("openclaw dashboard")} on the Gateway host and open its link in your browser (use ${formatCliCommand("openclaw dashboard --json --browser-only")} on a headless host).`,
-      `If this browser needs administrator access, open Settings > Profile > Your access > Request admin, then run its displayed ${formatCliCommand("openclaw devices approve <requestId>")} command on the Gateway host.`,
-      `For external channels, run ${formatCliCommand("openclaw channels add")} and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.`,
-      `For CLI channel pairing, run ${formatCliCommand("openclaw pairing approve <channel> <code> --owner")} to set the first owner, only when no command owner is configured.`,
+      `Local Control UI/WebChat clients with operator.admin already have owner authority; no channel is required. Run ${formatRecoveryCommand("openclaw dashboard")} on the Gateway host and open its link in your browser (use ${formatRecoveryCommand("openclaw dashboard --json --browser-only")} on a headless host).`,
+      `If this browser needs administrator access, open Settings > Profile > Your access > Request admin, then run its displayed ${formatRecoveryCommand("openclaw devices approve <requestId>")} command on the Gateway host.`,
+      `For external channels, run ${formatRecoveryCommand("openclaw channels add")} and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.`,
+      `For CLI channel pairing, run ${formatRecoveryCommand("openclaw pairing approve <channel> <code> --owner")} to set the first owner, only when no command owner is configured.`,
       "Without --owner, approval grants DM access only. Control UI channel-sender approval has a separate owner checkbox.",
       `For an existing channel sender, set commands.ownerAllowFrom to your channel user id, for example ${formatCommandOwnerExample()}`,
       "Restart the Gateway after changing commands.ownerAllowFrom if it is already running.",

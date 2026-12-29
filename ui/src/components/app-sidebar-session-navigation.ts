@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { DEFAULT_SETTINGS_ROUTE, serializeSidebarEntry } from "../app-navigation.ts";
@@ -61,6 +60,7 @@ import {
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import { findSidebarHovercardRow } from "./app-sidebar-session-lookup.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   createSidebarSessionRowsComparator,
   createSidebarSessionSelection,
@@ -98,7 +98,6 @@ import {
   storeSidebarSessionSortMode,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
-  type SidebarToolActivity,
   type SidebarSessionSortMode,
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
@@ -106,6 +105,7 @@ import type { SessionAttention } from "./session-attention.ts";
 import { SessionDataOwner } from "./session-data.ts";
 import type { SessionOrganizer } from "./session-organizer.ts";
 import { SessionOwnerFilter } from "./session-owner-filter.ts";
+import type { createSidebarScroll } from "./sidebar-context-controller.ts";
 import { SidebarEmptyGroupsPreference } from "./sidebar-empty-groups.ts";
 import type { SidebarMenus } from "./sidebar-menus.tsx";
 import { SidebarProjectionMemo, SidebarSessionRowProjection } from "./sidebar-projection-cache.ts";
@@ -168,7 +168,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
     }
-    if (this.navigationVisible && this.navigationView === "sessions" && !this.contextualSidebar) {
+    if (!this.admittedRoster || this.sessionData.sessionLineageVisible) {
       // Live IDs are stable across activity updates. Restored cards can change independently.
       const lastIds = this.admittedRoster?.visibleIds;
       const cards = this.sidebarSnapshot?.cards;
@@ -295,8 +295,12 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
   sessionOwnershipVisibility = { filters: false, avatars: false };
 
+  scroll?: ReturnType<typeof createSidebarScroll>;
   private readonly sessionSelection = createSidebarSessionSelection(
-    () => this.visibleSessionRowsInOrder(),
+    () => {
+      const rows = this.visibleSessionRowsInOrder();
+      return this.scroll?.pointerHold()?.display?.(rows) ?? rows;
+    },
     () => this.invalidate(),
     () => this.sidebarRouteSelection(),
   );
@@ -357,11 +361,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
-  abstract get sidebarNarrationLines(): ReadonlyMap<string, string>;
-  abstract get sidebarTools(): ReadonlyMap<string, SidebarToolActivity>;
-  abstract get sidebarObserverDigests(): ReadonlyMap<string, SessionObserverDigest>;
   declare readonly sessionOrganizer: SessionOrganizer;
   declare readonly sidebarMenus: SidebarMenus;
+  abstract get narration(): SidebarNarration | null;
 
   get sessionDataContext() {
     return this.context;

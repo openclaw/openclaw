@@ -619,6 +619,52 @@ it.each(["reset", "compaction", "leaf"] as const)(
     }),
 );
 
+it("admits a cold long chat without a writer count and adopts a run in one statement", () =>
+  withActor(async (f) => {
+    const events = Array.from({ length: 4096 }, (_, i) =>
+      messageEvent(`m-${i}`, i ? `m-${i - 1}` : null, { role: "user", content: "é" }),
+    );
+    runSqliteImmediateTransactionSync(f.database.db, () =>
+      appendTranscriptEventsInTransaction(f.database, f.scope, events, {
+        scheduleProjectionReconcile: false,
+      }),
+    );
+    f.writeEntry(f.nativeEntry()!);
+    using stats = countStatements(f.database.db, ["aggregate", "nodes"], (sql) =>
+      sql.includes("SUM(metadata.serialized_bytes)")
+        ? "aggregate"
+        : /^insert into "session_nodes"/iu.test(sql)
+          ? "nodes"
+          : null,
+    );
+    const initial = f.read();
+    expect(initial.transcript.version.rawSeq).toBe(events.length - 1);
+    expect(stats.counts.aggregate).toBe(0);
+    const command: Mutation = {
+      type: "session.actor.adoptRun",
+      input: {
+        target: f.target,
+        expected: initial.version,
+        commandId: "long-chat-adoption",
+        phaseId: "adoption",
+        sessionId: f.scope.sessionId,
+        expectedState: buildSessionTranscriptTurnExpectedState(initial.entry!),
+        runId: "next-run",
+        lifecycle: {},
+      },
+    };
+    await f.prepare(command);
+    const exec = vi.spyOn(f.database.db, "exec");
+    try {
+      expect(f.mutate(command).kind).toBe("committed");
+      expect(stats.counts).toEqual({ aggregate: 0, nodes: 1 });
+      expect(exec.mock.calls.filter(([sql]) => /^(?:begin|commit)\b/iu.test(sql))).toEqual([]);
+    } finally {
+      exec.mockRestore();
+    }
+    expect(f.nativeEntry()?.activeWriterRunId).toBe("next-run");
+  }));
+
 it.each([false, true])("keeps large-transcript accounting correct (invalidate: %s)", (invalidate) =>
   withActor((f) => {
     const events = Array.from({ length: 600 }, (_, index) =>

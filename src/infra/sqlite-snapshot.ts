@@ -605,6 +605,7 @@ async function verifyAndPublishSqliteSnapshot(
           readOnly: true,
         });
         try {
+          configureSqliteSnapshotReadCache(source);
           source.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
           try {
             const autoVacuum =
@@ -677,6 +678,7 @@ async function verifyAndPublishSqliteSnapshot(
               readOnly: true,
             });
             try {
+              configureSqliteSnapshotReadCache(published);
               published.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF;");
               options.onStage?.("published-integrity", "start", publishedBytes);
               assertSqliteIntegrity(published, options.targetPath, options.integrity);

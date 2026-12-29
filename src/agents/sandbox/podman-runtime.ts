@@ -13,6 +13,7 @@ import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { hashTextSha256 } from "./hash.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
+import { readPodmanVolatileStorageConfigFile } from "./podman-unsynced-root.js";
 import type { SandboxConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
 const SANDBOX_ENGINE_PROBE_TIMEOUT_MS = 30_000;
@@ -24,6 +25,8 @@ export type PodmanSandboxRuntimeInfo = {
   rootless: boolean;
   target: SandboxContainerEngineTarget;
   version: string;
+  /** Set when Podman can start a container without a flush of the whole host disk when it stops. */
+  volatileStorageConfigFile?: string;
 };
 
 function hashPodmanTarget(kind: "machine" | "socket", ...parts: string[]): string {
@@ -254,21 +257,34 @@ async function probePodmanSandboxRuntimeInfo(): Promise<PodmanSandboxRuntimeInfo
   const result = await probePodman([
     "info",
     "--format",
-    "{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}",
+    "{{.Host.Security.Rootless}}\t{{.Host.ServiceIsRemote}}\t{{.Host.RemoteSocket.Path}}\t{{.Version.Version}}\t{{json .Store}}",
   ]);
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
     throw new Error(`Failed to inspect Podman user namespace mode: ${detail}`);
   }
-  const [rootless = "", serviceIsRemote = "", remoteSocketPath = "", version = ""] = result.stdout
-    .trim()
-    .split("\t", 4);
+  const [
+    rootless = "",
+    serviceIsRemote = "",
+    remoteSocketPath = "",
+    version = "",
+    storeJson = "null",
+  ] = result.stdout.trim().split("\t", 5);
   let machine = false;
   let target: SandboxContainerEngineTarget = { key: "local", globalArgs: [] };
   if (serviceIsRemote === "true") {
     ({ machine, target } = await assertSupportedPodmanConnection(remoteSocketPath));
   }
-  return { machine, rootless: rootless === "true", target, version };
+  // A remote client has no `--storage-opt` flag.
+  const volatileStorageConfigFile =
+    serviceIsRemote === "true" ? undefined : readPodmanVolatileStorageConfigFile(storeJson);
+  return {
+    machine,
+    rootless: rootless === "true",
+    target,
+    version,
+    ...(volatileStorageConfigFile ? { volatileStorageConfigFile } : {}),
+  };
 }
 
 export async function validateSandboxContainerEngineTarget(

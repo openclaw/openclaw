@@ -1,5 +1,10 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { MermaidTransientError, renderMermaidSvg, type MermaidTheme } from "./renderer.ts";
+import {
+  MermaidTooLargeError,
+  MermaidTransientError,
+  renderMermaidSvg,
+  type MermaidTheme,
+} from "./renderer.ts";
 
 type NativeMermaidJob = {
   id: string;
@@ -42,7 +47,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
       height > 8_192 ||
       width * height > 4_194_304
     ) {
-      throw new Error("Diagram image is too large.");
+      throw new MermaidTooLargeError("Diagram image is too large.");
     }
     const image = new Image();
     const previousUrl = imageUrl;
@@ -74,6 +79,7 @@ async function renderNativeMermaid(job: NativeMermaidJob) {
       id: job.id,
       success: false,
       retryable: error instanceof MermaidTransientError,
+      ...(error instanceof MermaidTooLargeError ? { tooLarge: true } : {}),
       error: truncateUtf16Safe(String(error instanceof Error ? error.message : error), 1_000),
     });
   } finally {

@@ -213,6 +213,12 @@ struct StatusMenuHeaderView: View {
     /// and stable instead of narrating routine churn.
     private var problemLines: [(label: String, diagnostic: String?, color: Color)] {
         guard self.state.connectionMode != .unconfigured else { return [] }
+        // One line names the state; the route, health and node checks would each repeat it.
+        if let issue = MacOpenClawIDConnectionIssue.ofPrimary(
+            mode: self.state.connectionMode, remoteUrl: self.state.remoteUrl, transport: self.state.remoteTransport)
+        {
+            return [(issue.title, nil, .orange)]
+        }
         var lines: [(label: String, diagnostic: String?, color: Color)] = []
 
         let token = ControlChannel.protectedTokenFailure(self.controlChannel.state, in: self.state.connectionMode)

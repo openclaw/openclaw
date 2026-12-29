@@ -249,6 +249,44 @@ it("reads local skill companions through the worker without exposing escaped, bi
   ).rejects.toThrow();
 });
 
+it("finds installed skills by a Chinese word inside a longer phrase", async () => {
+  const dir = tempDirs.make("code-mode-skill-chinese-");
+  const entries = [
+    ["amap", "高德导航，规划驾车路线"],
+    ["forecast", "查询天气预报"],
+  ].map(([name, description]) => {
+    const baseDir = path.join(dir, name!);
+    return {
+      skill: createCanonicalFixtureSkill({
+        name: name!,
+        description: description!,
+        filePath: path.join(baseDir, "SKILL.md"),
+        baseDir,
+        source: "bundled",
+      }),
+      frontmatter: {},
+    };
+  });
+  const snapshot = await buildSkillSnapshot(dir, { entries });
+  const catalog = prepareInstalledSkillCatalog({ snapshot, workspaceDir: dir });
+  const h = createCatalogCodeModeHarness(createInstalledSkillTools(catalog), {
+    codeModeSkills: catalog,
+  });
+
+  const result = await h.complete(`
+    const found = {};
+    for (const query of ["高德导航", "导航", "天气", "网盘"]) {
+      found[query] = (await skills.search(query, 3)).skills.map((skill) => skill.name);
+    }
+    return found;
+  `);
+
+  expect(result).toMatchObject({
+    status: "completed",
+    value: { 高德导航: ["amap"], 导航: ["amap"], 天气: ["forecast"], 网盘: [] },
+  });
+});
+
 it("keeps restricted placements instruction-only for companion requests", async () => {
   const dir = tempDirs.make("skill-resource-placement-");
   const filePath = path.join(dir, "SKILL.md");

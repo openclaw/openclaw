@@ -331,6 +331,39 @@ it.each(["agent", "client", "identity", "handshake", "disconnect"])(
   },
 );
 
+it("uses the models the Gateway sends when the same connection returns", async () => {
+  const model = testModel("fixture", "before", { name: "Before", available: true });
+  const agent = { id: "main", model: { primary: "fixture/before" } };
+  const { control, context, request, load, draw } = setupModel([model], agent);
+  load();
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/before")).not.toBeNull());
+  request.mockClear();
+  const { snapshot } = context.gateway;
+  const observer = createGatewayMetadataObserver(() => true);
+  for (const phase of ["reconnecting", "connected"] as const) {
+    const previous = { ...snapshot };
+    observer.captureTarget({ agentId: "main" });
+    Object.assign(snapshot, { phase, hello: { ...snapshot.hello } });
+    observer.synchronize(previous, snapshot);
+    control.invalidate(false);
+  }
+  load();
+  observer.receive(
+    {
+      type: "event",
+      event: "models.snapshot",
+      payload: {
+        target: { agentId: "main" },
+        scope: { agentId: "main" },
+        catalog: { models: [{ ...model, id: "after", name: "After" }] },
+      },
+    },
+    snapshot,
+  );
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/after")).not.toBeNull());
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("enables a cooled-down model on reopen without a catalog event", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
   const model = testModel("example", "model", {
@@ -480,6 +513,105 @@ describe("model selection policy", () => {
   };
   const agent = { id: "main", model: { primary: "fixture/forbidden-default" } };
   const scope = { agentId: "main", timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+
+  it.each([
+    { model: "fixture/previous", partial: { pendingProviders: ["fixture"] } },
+    { model: "fixture/previous", partial: { refreshFailed: true } },
+    { model: "previous", partial: { pendingProviders: ["fixture"] } },
+    { model: "previous", partial: { refreshFailed: true } },
+  ])(
+    "retains saved model and effort across an incomplete catalog %j",
+    async ({ model, partial }) => {
+      const saved = { model, thinkingLevel: "high" };
+      const previous = testModel("fixture", "previous", {
+        available: true,
+        reasoning: true,
+        thinkingLevels: thinkingLevels(["high"], true),
+      });
+      let catalog: ModelCatalogResult = { models, ...partial };
+      const prefs = identityPreferences(true, async () => catalog);
+      const draft = prefs.make();
+      const control = draft.place.modelControl;
+      onTestFinished(() => {
+        control.reset();
+        disposeWorktreeDraft(draft);
+      });
+      await draft.gateway.persistPreference("main", "/repo", saved);
+      const client = draft.context.gateway.snapshot.client!;
+      const writes = vi.spyOn(draft.gateway, "persistModelPreference");
+      await loadModelCatalog(client, scope);
+      control.reset();
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      expect(writes).not.toHaveBeenCalled();
+      expect(prefs.stored()).toMatchObject(saved);
+      catalog = { models: [...models, previous] };
+      control.invalidate();
+      await loadModelCatalog(client, scope);
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      expect(control).toMatchObject({ selected: "fixture/previous", thinkingLevel: "high" });
+    },
+  );
+
+  it.each([
+    { identified: true, model: "openai/gpt-5.6-sol", partial: { pendingProviders: ["openai"] } },
+    { identified: false, model: "gpt-5.6-sol", partial: { refreshFailed: true } },
+  ])(
+    "keeps unresolved model and effort through speed edits %j",
+    async ({ identified, model, partial }) => {
+      const saved = { model, thinkingLevel: "high" };
+      const fallback = testModel("openai", "gpt-5.6-luna", {
+        available: true,
+        supportsFastMode: true,
+      });
+      const previous = testModel("openai", "gpt-5.6-sol", {
+        available: true,
+        reasoning: true,
+        thinkingLevels: thinkingLevels(["high"], true),
+        supportsFastMode: true,
+      });
+      let catalog: ModelCatalogResult = { models: [fallback], ...partial };
+      const prefs = identityPreferences(identified, async () => catalog);
+      const draft = prefs.make();
+      const drafts = [draft];
+      onTestFinished(() =>
+        drafts.forEach((item) => {
+          item.place.modelControl.reset();
+          disposeWorktreeDraft(item);
+        }),
+      );
+      await draft.gateway.persistPreference("main", "/repo", saved);
+      const client = draft.context.gateway.snapshot.client!;
+      await loadModelCatalog(client, scope);
+      const control = draft.place.modelControl;
+      control.reset();
+      draft.place.adoptAgentDefaults();
+      await control.metadataRead;
+      for (const speed of ["on", "off"] as const) {
+        const controls = control.renderProps({
+          agentId: "main",
+          context: draft.context,
+          sending: false,
+        });
+        controls.onFastModeSelect?.(speed, controls.sessionKey);
+        await vi.waitFor(() =>
+          expect(prefs.stored()).toMatchObject({ ...saved, fastMode: speed === "on" }),
+        );
+      }
+      catalog = { models: [fallback, previous] };
+      control.invalidate();
+      await loadModelCatalog(client, scope);
+      const next = prefs.make(draft.context.gateway);
+      drafts.push(next);
+      await next.place.modelControl.metadataRead;
+      expect(next.place.modelControl).toMatchObject({
+        selected: "openai/gpt-5.6-sol",
+        thinkingLevel: "high",
+        fastMode: false,
+      });
+    },
+  );
 
   it("requires a permitted choice when URL intent is forbidden and policy has no default", async () => {
     const { context, request, control, draw, blocked } = setupModel(models, agent);
@@ -648,6 +780,7 @@ describe("model selection policy", () => {
       const writes = vi.spyOn(first.gateway, "persistModelPreference");
 
       catalog = restricted;
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       first.place.adoptAgentDefaults();
@@ -665,6 +798,7 @@ describe("model selection policy", () => {
       expect(writes).not.toHaveBeenCalled();
 
       catalog = { ...restricted, models: [...models, savedModel] };
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       const next = prefs.make(first.context.gateway);
@@ -675,6 +809,7 @@ describe("model selection policy", () => {
       const repairs = vi.spyOn(next.gateway, "persistModelPreference");
       first.request.mockClear();
       catalog = { models };
+      invalidateModelCatalogCache(client);
       next.place.modelControl.invalidate();
       await loadModelCatalog(client, scope);
       next.place.adoptAgentDefaults();

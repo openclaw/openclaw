@@ -1,8 +1,11 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { requestProviderUsage } from "../../lib/provider-usage-request.ts";
 import type { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
+import type { ModelProviderCard } from "./data.ts";
 import type { ModelProvidersData } from "./load.ts";
+import { accountUsageMethod, hasIndependentUsage, isOrganizationUsage } from "./view-status.tsx";
 
 export class ModelProviderSupplementalLoader {
   private request: AbortController | null = null;
@@ -12,6 +15,7 @@ export class ModelProviderSupplementalLoader {
     private readonly notify: () => void,
     private readonly options: {
       isCoreLoading: () => boolean;
+      getAgentId: () => string;
       getGateway: () => Pick<GatewayPageBinding, "connected" | "client" | "epoch" | "isCurrent">;
       getData: () => ModelProvidersData | null;
       getDataClient: () => GatewayBrowserClient | null;
@@ -33,7 +37,10 @@ export class ModelProviderSupplementalLoader {
       providerUsageFailed: previous?.providerUsageFailed ?? data.providerUsageFailed,
     });
     this.options.setDataClient(client);
-    if (data.providerUsageFailed || data.providerUsage !== null) {
+    if (
+      data.providerUsageFailed ||
+      (data.providerUsage !== null && data.providerUsage !== previous?.providerUsage)
+    ) {
       this.forceReload = false;
       this.options.refreshPolicy.markProviderLoaded(
         data.providerUsageFailed || data.providerUsage?.refreshing === true
@@ -65,6 +72,68 @@ export class ModelProviderSupplementalLoader {
     ) {
       void this.loadUsage(client);
     }
+  }
+
+  retireAccountUsage(
+    cards: readonly ModelProviderCard[],
+    target?: { providerId?: string; profileId?: string },
+  ): void {
+    const data = this.options.getData();
+    if (!data) {
+      return;
+    }
+    const affected = new Set(
+      cards
+        .filter((card) => {
+          if (target?.providerId && card.id !== canonicalModelAuthProviderId(target.providerId)) {
+            return false;
+          }
+          if (
+            target?.profileId &&
+            !card.profiles.some((profile) => profile.profileId === target.profileId)
+          ) {
+            return false;
+          }
+          return (
+            card.usage?.usageSource === "profile" ||
+            (!hasIndependentUsage(card) &&
+              !isOrganizationUsage(card) &&
+              card.profiles.some((profile) =>
+                accountUsageMethod(card.profileProviderIds[profile.profileId] ?? card.id, profile),
+              ))
+          );
+        })
+        .map((card) => card.id),
+    );
+    this.options.refreshPolicy.restartProviderRetries();
+    if (!affected.size) {
+      if (this.request) {
+        this.cancelGeneration();
+      }
+      return;
+    }
+    const { providerUsage, authStatus } = data;
+    this.options.setData({
+      ...data,
+      providerUsage: providerUsage && {
+        ...providerUsage,
+        refreshing: true,
+        providers: providerUsage.providers.filter(
+          (item) => !affected.has(canonicalModelAuthProviderId(item.provider)),
+        ),
+      },
+      authStatus: authStatus && {
+        ...authStatus,
+        providers: authStatus.providers.map((item) => {
+          if (!item.usage || !affected.has(canonicalModelAuthProviderId(item.provider))) {
+            return item;
+          }
+          const { usage: _usage, ...provider } = item;
+          return provider;
+        }),
+      },
+    });
+    this.cancelGeneration();
   }
 
   invalidate(): void {
@@ -100,7 +169,10 @@ export class ModelProviderSupplementalLoader {
     this.request = request;
     this.notify();
     try {
-      const providerUsage = await requestProviderUsage(client, { signal: request.signal });
+      const providerUsage = await requestProviderUsage(client, {
+        agentId: this.options.getAgentId(),
+        signal: request.signal,
+      });
       if (this.request !== request) {
         return;
       }

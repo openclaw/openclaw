@@ -102,34 +102,34 @@ export function Skills(props: SkillsProps) {
         : skills().length > 0
           ? t("skillsPage.noFilteredSkills")
           : t("skillsPage.empty");
+  const matching = createMemo(() => {
+    const filter = normalizeLowercaseStringOrEmpty(props.state.skillsFilter).normalize("NFC");
+    return filter
+      ? skills().filter((skill) =>
+          normalizeLowercaseStringOrEmpty([skill.name, skill.description, skill.source].join(" "))
+            .normalize("NFC")
+            .includes(filter),
+        )
+      : skills();
+  });
   const statusCounts = createMemo(() => {
     const counts: Record<SkillsStatusFilter, number> = {
-      all: skills().length,
+      all: matching().length,
       ready: 0,
       "needs-setup": 0,
       disabled: 0,
       "missing-files": 0,
     };
-    for (const skill of skills()) {
+    for (const skill of matching()) {
       counts[skillStatus(skill)]++;
     }
     return counts;
   });
-  const filterSkills = (items: SkillStatusEntry[]) => {
-    const afterStatus =
-      props.state.skillsStatusFilter === "all"
-        ? items
-        : items.filter((skill) => skillStatus(skill) === props.state.skillsStatusFilter);
-    const filter = normalizeLowercaseStringOrEmpty(props.state.skillsFilter).normalize("NFC");
-    return filter
-      ? afterStatus.filter((skill) =>
-          normalizeLowercaseStringOrEmpty([skill.name, skill.description, skill.source].join(" "))
-            .normalize("NFC")
-            .includes(filter),
-        )
-      : afterStatus;
-  };
-  const acceptedFiltered = createMemo(() => filterSkills(skills()));
+  const acceptedFiltered = createMemo(() =>
+    props.state.skillsStatusFilter === "all"
+      ? matching()
+      : matching().filter((skill) => skillStatus(skill) === props.state.skillsStatusFilter),
+  );
   const detailSkill = createMemo(() =>
     props.state.skillsDetailKey
       ? (skills().find((skill) => skill.skillKey === props.state.skillsDetailKey) ?? null)

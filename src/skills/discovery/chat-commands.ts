@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   type ExecPolicyOverrides,
@@ -12,6 +11,7 @@ import {
   isWorkspaceAccessUnavailableError,
 } from "../../agents/workspace-access.js";
 import { listReservedChatSlashCommandNames } from "../../auto-reply/commands-registry.data.js";
+import { mergeSkillFilters } from "../../auto-reply/reply/skill-filter.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
@@ -28,6 +28,7 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
+import { skillCommandCatalogKey } from "./skill-command-provenance.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -162,10 +163,7 @@ function mergeSkillCommandCatalogs(
   collectReservedNames?: Set<string>,
 ): SkillCommandSpec[] {
   const candidates = workspaces.flatMap((commands) =>
-    dedupeByKey(
-      commands,
-      (cmd) => cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
-    ),
+    dedupeByKey(commands, skillCommandCatalogKey),
   );
   const shared = indexFirstByKey(candidates, (cmd) => cmd.name);
   for (const workspace of workspaces) {
@@ -189,6 +187,7 @@ type AgentSkillCommandParams = {
   cfg: OpenClawConfig;
   agentIds?: string[];
   collectReservedNames?: Set<string>;
+  skillFilter?: string[];
   sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -212,7 +211,10 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
       cfg: params.cfg,
       agentId,
       workspaceDir,
-      skillFilter: resolveEffectiveAgentSkillFilter(params.cfg, agentId),
+      skillFilter: mergeSkillFilters(
+        params.skillFilter,
+        resolveEffectiveAgentSkillFilter(params.cfg, agentId),
+      ),
       ...(hasSingleAgentContext
         ? {
             sessionEntry: params.sessionEntry,
