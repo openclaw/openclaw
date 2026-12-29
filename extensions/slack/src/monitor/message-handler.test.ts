@@ -184,7 +184,10 @@ function createContext(overrides?: HandlerOverrides) {
   return ctx;
 }
 
-function attachDurableDms(queue: SlackIngressQueue) {
+function attachDurableDms(
+  queue: SlackIngressQueue,
+  options?: Parameters<typeof attachBoltIngress>[1],
+) {
   const pending: Array<{ ts: string | undefined; flush: () => void }> = [];
   let manual = true;
   useRealDebouncer = (params) => {
@@ -218,7 +221,7 @@ function attachDurableDms(queue: SlackIngressQueue) {
   };
   const ctx = createContext({ cfg: debouncedConfig });
   const handler = testHandler({ ctx });
-  const { app, ingress, receive } = attachBoltIngress(queue);
+  const { app, ingress, receive } = attachBoltIngress(queue, options);
   app.event("message", async ({ event, context }) => {
     await handler(event as SlackMessageEvent, {
       awaitDispatch: true,
@@ -284,6 +287,75 @@ describe("createSlackMessageHandler", () => {
 
   afterEach(clearRuntimeConfigSnapshot);
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([1, 2])(
+    "replays %i buffered DMs after stopping the first adoption retry",
+    async (count) => {
+      await withQueue(async (queue) => {
+        const ids = ["first", "second"].slice(0, count);
+        const timestamps = ["4.0", "4.1"].slice(0, count);
+        const retry = createDeferred<void>();
+        const complete = vi.spyOn(queue, "complete").mockRejectedValueOnce(new Error("busy"));
+        const first = attachDurableDms(queue, {
+          onLog: (message) => {
+            if (message.includes("completion retry 1 scheduled for event first")) {
+              retry.resolve();
+            }
+          },
+        });
+        const delivered = vi.fn();
+        prepareMock.mockImplementation(async () => ({
+          ctxPayload: {},
+          route: { sessionKey: "shared" },
+        }));
+        dispatchMock.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
+          turnAdoptionLifecycle?.onDeferred?.();
+        });
+        first.ingress.start();
+        try {
+          for (const [index, id] of ids.entries()) {
+            await first.receiveDm(id, timestamps[index]!);
+          }
+          await first.flush(...timestamps);
+          await first.ingress.waitForIdle();
+          const turn = dispatchMock.mock.calls[0]![0];
+          const adoption = expect(
+            turn.turnAdoptionLifecycle!.onAdopted({ beforeDispatch: true }),
+          ).rejects.toThrow("ingress drain stopped during claim write");
+          await retry.promise;
+          await first.ingress.stop();
+          await adoption;
+        } finally {
+          first.resumeTimers();
+          await first.ingress.stop();
+        }
+        expect(complete).toHaveBeenCalledOnce();
+        expect(await queue.listClaims()).toEqual([]);
+        expect(await queue.listPending()).toMatchObject(ids.map((id) => ({ id, attempts: 0 })));
+
+        const next = attachDurableDms(queue);
+        dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
+          await turnAdoptionLifecycle!.onAdopted({ beforeDispatch: true });
+          delivered();
+        });
+        next.ingress.start();
+        try {
+          await next.flush(...timestamps);
+          await next.ingress.waitForIdle();
+          expect(delivered).toHaveBeenCalledOnce();
+          expect(prepareMock.mock.calls.map(([params]) => params?.message.text)).toEqual([
+            ids.join("\n"),
+            ids.join("\n"),
+          ]);
+          expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
+          expect(complete).toHaveBeenCalledTimes(1 + count);
+        } finally {
+          next.resumeTimers();
+          await next.ingress.stop();
+        }
+      });
+    },
+  );
 
   it.each([
     "ordinary",

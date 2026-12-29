@@ -1067,9 +1067,7 @@ describe("startTelegramWebhook", () => {
     await expectInvalidLane(laneKey);
   });
 
-  it("stops claimed completion retries when the webhook stops", async () => {
-    vi.useFakeTimers();
-    let completeAttempts = 0;
+  function interceptWebhookCompletion(beforeComplete: (id: string) => void) {
     setTelegramRuntime({
       channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
       state: {
@@ -1080,14 +1078,91 @@ describe("startTelegramWebhook", () => {
           const queue = createChannelIngressQueue({ ...options, channelId: "telegram" });
           return {
             ...queue,
-            complete: async () => {
-              completeAttempts += 1;
-              throw new Error("persistent completion write failure");
+            complete: async (...args: Parameters<typeof queue.complete>) => {
+              beforeComplete(typeof args[0] === "string" ? args[0] : args[0].id);
+              return await queue.complete(...args);
             },
           };
         },
       },
     } as unknown as TelegramRuntime);
+  }
+
+  it("replays only the unadopted webhook update when a completion retry is interrupted", async () => {
+    const answered = privateMessage(53, "already dispatched");
+    const waiting = privateMessage(54, "not yet dispatched", 2);
+    const pendingId = String(waiting.update_id).padStart(16, "0");
+    const deliveries: unknown[] = [];
+    const retry = createDeferred<void>();
+    const log = vi.fn((message: unknown) => {
+      if (
+        typeof message === "string" &&
+        message.includes("completion retry 1 scheduled for event 54")
+      ) {
+        retry.resolve();
+      }
+    });
+    const writes: string[] = [];
+    interceptWebhookCompletion((id) => {
+      writes.push(id);
+      if (id === pendingId) {
+        throw new Error("busy");
+      }
+    });
+    handleUpdateSpy.mockImplementation(async (update: unknown) => {
+      const lifecycle = getTelegramSpooledReplayLifecycle();
+      if (!lifecycle) {
+        throw new Error("missing webhook lifecycle");
+      }
+      await lifecycle.onAdopted({ beforeDispatch: true });
+      deliveries.push(update);
+    });
+
+    await withWebhook(
+      async ({ port, ingress }) => {
+        await expectAccepted(await postUpdate(port, answered));
+        await ingress.waitForIdle();
+        expect(deliveries).toEqual([answered]);
+        await expectAccepted(await postUpdate(port, waiting));
+        await retry.promise;
+      },
+      { runtime: testRuntime(log) },
+    );
+    expect(writes).toEqual([String(answered.update_id).padStart(16, "0"), pendingId]);
+    expect(deliveries).toEqual([answered]);
+    await closeStateDatabase();
+    installTelegramIngressQueueRuntime(() => requireWebhookQueueScope().stateDir);
+
+    const queue = webhookQueue();
+    const pending = await queue.listPending();
+    expect(pending).toMatchObject([
+      {
+        id: pendingId,
+        laneKey: "telegram:1234",
+        attempts: 0,
+        payload: { updateId: waiting.update_id, update: waiting },
+      },
+    ]);
+    expect(pending[0]?.lastAttemptAt).toBeUndefined();
+    expect(pending[0]?.lastError).toBeUndefined();
+    expect(await queue.listClaims()).toEqual([]);
+    await withWebhook(async ({ ingress }) => {
+      await ingress.waitForIdle();
+      expect(deliveries).toEqual([answered, waiting]);
+      expect(handleUpdateSpy).toHaveBeenCalledTimes(3);
+      expect(await queue.listPending()).toEqual([]);
+      expect(await queue.listClaims()).toEqual([]);
+      expect(await queue.listFailed?.()).toEqual([]);
+    });
+  });
+
+  it("stops claimed completion retries when the webhook stops", async () => {
+    vi.useFakeTimers();
+    let completeAttempts = 0;
+    interceptWebhookCompletion(() => {
+      completeAttempts += 1;
+      throw new Error("persistent completion write failure");
+    });
     await spoolUpdate(telegramMessageUpdate(52, "stop retry"));
     const retryScheduled = createDeferred<void>();
     const runtimeLog = vi.fn((message: unknown) => {
