@@ -992,7 +992,7 @@ describe("session MCP runtime", () => {
       const workspaceDir = tempDirTracker.make("launcher-advice");
       const command = `example-private-launcher-${randomUUID()}`;
       if (mode !== "registered") {
-        const pattern = mode === "spawn context" ? `spawn ${command}` : command;
+        const pattern = mode === "spawn context" ? `(?:spawn |PATH: ")${command}` : command;
         const config = vi
           .spyOn(loggingConfig, "readLoggingConfig")
           .mockReturnValue({ redactPatterns: [pattern] });
