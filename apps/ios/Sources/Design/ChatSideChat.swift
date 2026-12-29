@@ -78,8 +78,15 @@ struct ChatSideChatVisit: Identifiable {
             transcriptCache: store,
             outbox: store)
         self.model.statusStrip.toasts = appModel.toasts
-        // Keep the excerpt on this sheet's transport and storage, never the parent composer.
         let generation = appModel.operatorAuthorityGeneration
+        self.model.usesIncognitoDrafts = isPrivate
+        self.model.allowsDraftSubmission = { [weak appModel, weak model = self.model] key in
+            guard let appModel, let model, !model.isQuestionAuthorityRetired,
+                  appModel.chatViewModelOwnerID == owner, appModel.operatorAuthorityGeneration == generation,
+                  appModel.isOperatorGatewayConnected, let agent = OpenClawChatSessionKey.agentID(from: key),
+                  !isPrivate || OpenClawChatSessionEntry(key: key).isIncognitoSession else { return false }
+            return appModel.displayAgents.contains { $0.id == agent }
+        }
         self.model.openNewChatDraft = { [weak appModel, weak model = self.model] focusComposer in
             guard let appModel, let model, !model.isQuestionAuthorityRetired,
                   appModel.chatViewModelOwnerID == owner, appModel.operatorAuthorityGeneration == generation,
@@ -99,6 +106,8 @@ struct ChatSideChatVisit: Identifiable {
 
 struct ChatSideChatSheet: View {
     let visit: ChatSideChatVisit
+    @Environment(NodeAppModel.self) private var appModel
+    @State private var showsAgents = false
     let assistantName: String
     let userAccent: Color
     let options: OpenClawChatDisplayOptions
@@ -111,7 +120,26 @@ struct ChatSideChatSheet: View {
         })
     }
 
+    private var recovery: OpenClawChatStatus? {
+        guard !self.visit.model.isDraftSubmissionAllowed else { return nil }
+        let empty = self.appModel.displayAgents.isEmpty
+        return OpenClawChatStatus(
+            id: "side-draft-agent",
+            priority: OpenClawChatStatusPriority.composerReplacement,
+            text: empty ? String(localized: "No agents available") : String(localized: "Agent unavailable"),
+            tone: .info,
+            action: .init(title: empty ? String(localized: "Try again") : String(localized: "Choose agent")) {
+                if empty {
+                    await self.appModel.refreshSidebarAgentRoster()
+                } else {
+                    self.showsAgents = true
+                }
+            },
+            scope: .app)
+    }
+
     var body: some View {
+        let allowed = self.visit.model.isDraftSubmissionAllowed
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
@@ -120,6 +148,7 @@ struct ChatSideChatSheet: View {
                 assistantName: self.assistantName,
                 showsAssistantAvatars: false,
                 composerChrome: .clean,
+                isAttachmentInputEnabled: allowed,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false)
                 .environment(
@@ -130,6 +159,27 @@ struct ChatSideChatSheet: View {
                             agentID: ChatSideChatVisit.agentID(for: self.visit.model),
                             agentName: self.assistantName)
                             .id(self.visit.model.sessionKey)))
+                .environment(\.openClawChatSendEnabled, allowed)
+                .onChange(of: self.recovery, initial: true) { _, status in
+                    if let status {
+                        self.visit.model.statusStrip.post(status)
+                    } else {
+                        self.visit.model.statusStrip.clear("side-draft-agent")
+                    }
+                }
+                .confirmationDialog("Choose an agent", isPresented: self.$showsAgents) {
+                    ForEach(self.appModel.displayAgents, id: \.id) { agent in
+                        Button {
+                            let model = self.visit.model
+                            guard !model.isDraftSubmissionAllowed, model.canCarryNewChatDraft,
+                                  self.appModel.displayAgents.contains(where: { $0.id == agent.id }) else { return }
+                            model.startNewChatDraft(agentID: agent.id, focusComposer: true)
+                        } label: {
+                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                .font(OpenClawType.body)
+                        }
+                    }
+                }
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .environment(\.openClawChatArtifactStage, nil)
                 .navigationTitle(Text(verbatim: self.title))

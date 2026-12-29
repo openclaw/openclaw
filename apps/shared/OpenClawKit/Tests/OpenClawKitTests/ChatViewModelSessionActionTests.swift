@@ -522,6 +522,27 @@ private struct BatchTestError: LocalizedError {
 
 @MainActor
 struct ChatViewModelSessionActionTests {
+    @Test(arguments: [true, false])
+    func `a private draft never sends before its own incognito session exists`(refused: Bool) async throws {
+        let transport = SessionActionTransport(createIsUnsupported: refused, sendSucceeds: true)
+        let chat = OpenClawChatViewModel(sessionKey: "agent:bravo:dashboard:incognito-source", transport: transport)
+        defer { chat.detachTransport() }
+        chat.usesIncognitoDrafts = true
+        try #require(chat.startNewChatDraft(fallbackAgentID: "charlie"))
+        let key = chat.sessionKey
+        #expect(key.hasPrefix("agent:charlie:dashboard:incognito-"))
+        let request = OpenClawChatGatewayRequests.createSession(
+            key: key, agentID: "charlie", label: nil, parentSessionKey: nil, worktree: nil)
+        #expect(request.params["incognito"]?.value as? Bool == true)
+        #expect(await transport.createdKeys().isEmpty)
+        chat.input = "Private follow-up"
+        await chat.send()?.value
+        #expect(await transport.createdKeys() == [key])
+        #expect(await transport.sentSessionKeys() == (refused ? [] : [key]))
+        #expect(await transport.resetSessionKeys().isEmpty)
+        if refused { #expect(chat.input == "Private follow-up") }
+    }
+
     @Test func `batch mutations continue after per-row failure with bounded fan-out`() async {
         let probe = BatchMutationProbe()
         let result = await ChatSessionBatchMutationRunner.run(

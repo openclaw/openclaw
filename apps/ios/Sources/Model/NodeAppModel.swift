@@ -614,8 +614,7 @@ final class NodeAppModel {
     @ObservationIgnored private var rosterRefreshGeneration: UInt64 = 0
     private var rosterAuthority: UInt64?
     private var rosterOwnerID: String?
-    // A reconnect clears live discovery, not the last access decision for this owner.
-    private var confirmedRoster: (owner: String, agents: Set<String>)?
+    private var confirmedRoster: (owner: String, agents: [String])?
     private var warmHome: (presentationID: UUID, target: OpenClawChatSessionTarget)?
     var gatewayAgents: [AgentSummary] = [] {
         didSet {
@@ -623,7 +622,7 @@ final class NodeAppModel {
                 self.warmHome = nil
                 self.confirmedRoster = (
                     self.chatViewModelOwnerID,
-                    Set(self.gatewayAgents.lazy.filter(\.isSelectableAgent).map(\.id)))
+                    self.gatewayAgents.filter(\.isSelectableAgent).map(\.id))
             }
             self.rosterAuthority = self.operatorAuthorityGeneration
             self.rosterOwnerID = self.chatViewModelOwnerID
@@ -639,7 +638,7 @@ final class NodeAppModel {
         !self.hasCurrentAgentRoster && self.agentRosterState != .failed
     }
 
-    private var confirmedAgentIDs: Set<String>? {
+    private var confirmedAgentIDs: [String]? {
         guard let roster = self.confirmedRoster, roster.owner == self.chatViewModelOwnerID else { return nil }
         return roster.agents
     }
@@ -1182,9 +1181,15 @@ final class NodeAppModel {
             self.chatSessionRoutingContract != nil
     }
 
+    private var offlineNewChatAgentID: String? {
+        guard let agents = self.confirmedAgentIDs else { return self.chatDeliveryAgentId }
+        return agents.first { $0 == self.selectedAgentId } ??
+            agents.first { $0 == self.gatewayDefaultAgentId } ?? agents.first
+    }
+
     var canStartNewChat: Bool {
         self.operatorConnected ? !self.displayAgents.isEmpty :
-            !self.hasEmptyGatewayAgentRoster && self.hasVerifiedChatOfflineRoutingIdentity
+            self.hasVerifiedChatOfflineRoutingIdentity && self.offlineNewChatAgentID != nil
     }
 
     private var chatSessionRoutingRestoreOwner: ChatSessionRoutingRestoreOwner? {
@@ -3940,8 +3945,6 @@ extension NodeAppModel {
         return SessionKey.makeAgentSessionKey(agentId: agentId, baseKey: base)
     }
 
-    /// Saving a prepared photo releases its staging pin before Send. Keep the displayed route
-    /// until the attachment leaves the composer, without changing the sidebar's selection.
     private var sidebarAttachmentTarget: OpenClawChatSessionTarget? {
         let owner = self.chatPresentation
         guard let id = self.sidebarAttachmentPresentationID, owner.presentationID == id,
@@ -4037,7 +4040,7 @@ extension NodeAppModel {
         guard !chat.isAttachmentOwnerPinned, self.canStartNewChat, self.chatPresentation.viewModel === chat,
               self.chatPresentation.isCurrent(appModel: self), chat.sessionKey == self.chatSessionKey
         else { return false }
-        let target = agentID ?? (self.operatorConnected ? self.activeAgentID : self.chatDeliveryAgentId)
+        let target = agentID ?? (self.operatorConnected ? self.activeAgentID : self.offlineNewChatAgentID)
         if self.operatorConnected, !self.displayAgents.contains(where: { $0.id == target }) { return false }
         if let agents = self.confirmedAgentIDs, target.map(agents.contains) != true { return false }
         guard chat.startNewChatDraft(agentID: agentID, fallbackAgentID: target, focusComposer: focusComposer)
@@ -4059,7 +4062,7 @@ extension NodeAppModel {
         guard chat.isNewChatDraft, owner.viewModel === chat,
               owner.isCurrent(appModel: self), !chat.isQuestionAuthorityRetired,
               chat.sessionKey == self.chatSessionKey else { return false }
-        guard let agents = self.confirmedAgentIDs, !agents.isEmpty,
+        guard let agents = self.confirmedAgentIDs,
               let agent = self.chatDeliveryAgentId else { return false }
         return !agents.contains(agent)
     }
@@ -4211,7 +4214,6 @@ extension NodeAppModel {
         let canonical = Self.trimmedOrNil(self.gatewayDefaultAgentId)
         guard self.operatorConnected, let canonical, !self.gatewayAgents.isEmpty || self.agentRosterState == .ready
         else {
-            // Keep automatic Home out of explicit focus so the next verified roster can replace it.
             let retained = self.warmHome.flatMap { OpenClawChatSessionKey.agentID(from: $0.target.sessionKey) }
             return selected ?? retained ?? canonical
         }
@@ -5907,8 +5909,6 @@ extension NodeAppModel {
             deviceAuthGatewayID: deviceAuthGatewayID)
     }
 
-    /// On drop, the implicit route already resolves to the offline default. Keep the displayed
-    /// Home instead, without saving an agent choice or changing launch routing.
     private func retainVerifiedHomeOnDrop() {
         self.warmHome = nil
         let owner = self.chatPresentation

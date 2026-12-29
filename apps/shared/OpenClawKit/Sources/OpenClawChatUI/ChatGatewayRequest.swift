@@ -303,6 +303,7 @@ public enum OpenClawChatGatewayRequests {
         cwd: String? = nil) -> OpenClawChatGatewayRequest
     {
         var params = ["key": AnyCodable(key)]
+        if OpenClawChatSessionEntry(key: key).isIncognitoSession { params["incognito"] = AnyCodable(true) }
         self.add(cwd, to: &params, key: "cwd")
         self.add(category, to: &params, key: "category")
         self.add(agentID, to: &params, key: "agentId")

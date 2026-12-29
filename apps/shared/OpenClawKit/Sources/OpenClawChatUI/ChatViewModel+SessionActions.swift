@@ -1272,6 +1272,7 @@ extension OpenClawChatViewModel {
     struct NewChatDraft {
         let key: String
         let agentID: String?
+        var requiresIncognitoCreation = false
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
         var title: String?
@@ -1370,8 +1371,37 @@ extension OpenClawChatViewModel {
             toolOverrides: entry.toolOverrides)
     }
 
+    private func createIncognitoDraft(for session: SessionSnapshot) async -> Bool {
+        do {
+            guard let lease = await self.transport.acquireNewSessionRouteLease(),
+                  self.isCurrentSession(session), self.isDraftSubmissionAllowed,
+                  let agent = self.newChatDraft?.agentID,
+                  OpenClawChatSessionEntry(key: session.key).isIncognitoSession
+            else { throw OpenClawChatTransportSendError.notDispatched }
+            let created = try await lease.createSession(
+                key: session.key,
+                label: nil,
+                agentID: agent,
+                parentSessionKey: nil,
+                worktree: nil,
+                worktreeBaseRef: nil)
+            guard self.isCurrentSession(session), self.newChatDraft?.key == session.key else { return false }
+            guard created.ok != false, created.key == session.key else { throw CocoaError(.coderInvalidValue) }
+            self.newChatDraft?.requiresIncognitoCreation = false
+            return self.isDraftSubmissionAllowed
+        } catch {
+            if self.isCurrentSession(session) {
+                self.errorText = String(localized: "Couldn’t start a private chat. Try again.")
+            }
+            return false
+        }
+    }
+
     func prepareNewChatDraftSettings(for session: SessionSnapshot) async -> Bool {
         guard self.newChatDraft?.key == session.key else { return true }
+        if self.newChatDraft?.requiresIncognitoCreation == true {
+            guard await self.createIncognitoDraft(for: session) else { return false }
+        }
         await self.waitForPendingSessionSettings(for: self.currentModelPatchTarget())
         guard self.isCurrentSession(session), let draft = self.newChatDraft, draft.key == session.key else {
             return false

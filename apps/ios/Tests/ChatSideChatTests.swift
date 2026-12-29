@@ -33,11 +33,23 @@ struct ChatSideChatTests {
         #expect(side.currentSessionTarget.agentID == nil)
         #expect(OpenClawChatSessionKey.agentID(from: side.currentSessionTarget.sessionKey) == "charlie")
         #expect(ChatSideChatVisit.agentID(for: side) == "charlie")
+        #expect(OpenClawChatSessionEntry(key: side.sessionKey).isIncognitoSession == incognito)
         #expect(side.newChatDraft?.excerptFocus === focus)
         #expect(side.replyTarget == quote)
         #expect(app.selectedAgentId == nil)
         #expect(app.chatSessionKey == "agent:charlie:main")
         #expect(parent == "agent:bravo:main")
+        side.input = "Keep this quote"
+        #expect(side.canSend)
+        app.gatewayAgents = [bravo]
+        #expect(!side.canSend)
+        side.input += " here"
+        #expect(side.replyTarget == quote)
+        app.gatewayAgents = []
+        #expect(!side.canSend)
+        app.gatewayAgents = [charlie]
+        #expect(side.canSend)
+        #expect(side.input == "Keep this quote here")
         if incognito {
             #expect(side.outbox == nil)
             #expect(side.composerDraftStore == nil)

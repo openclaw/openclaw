@@ -23,7 +23,6 @@ private struct OpenClawSendableCameraImage: @unchecked Sendable {
 #endif
 
 extension EnvironmentValues {
-    /// A host can allow typing before it has resolved a delivery route.
     @Entry public var openClawChatSendEnabled = true
 }
 

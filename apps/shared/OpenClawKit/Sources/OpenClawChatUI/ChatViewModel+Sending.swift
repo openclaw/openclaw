@@ -24,6 +24,7 @@ extension OpenClawChatViewModel {
     }
 
     public var canSend: Bool {
+        guard self.isDraftSubmissionAllowed else { return false }
         if self.usesSuggestionComposer { return self.canSubmitSuggestion }
         return !self.usesWebConversation &&
             !isSubmittingDraft &&
@@ -117,7 +118,7 @@ extension OpenClawChatViewModel {
 
     @discardableResult
     func send(queueMode: OpenClawChatQueueMode?, onLocalAcceptance: (@MainActor () -> Void)?) -> Task<Void, Never>? {
-        guard !self.usesWebConversation else { return nil }
+        guard self.isDraftSubmissionAllowed, !self.usesWebConversation else { return nil }
         if self.usesSuggestionComposer { return self.submitSuggestion() }
         // Reserve the accepted draft before scheduling work so initial route
         // hydration cannot retire its owner before asynchronous validation starts.
@@ -471,7 +472,8 @@ extension OpenClawChatViewModel {
             self.applyDeferredExternalStateIfReady()
         }
 
-        guard await self.prepareNewChatDraftSettings(for: draft.session) else { return .finished(false) }
+        guard self.isDraftSubmissionAllowed, await self.prepareNewChatDraftSettings(for: draft.session),
+              self.isDraftSubmissionAllowed else { return .finished(false) }
         if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return .finished(accepted) }
         guard await self.validateAttachmentBudgetForSend(draft.attachments, session: draft.session)
         else { return .finished(false) }
@@ -669,7 +671,6 @@ extension OpenClawChatViewModel {
         return draft
     }
 
-    /// The switch has passed its last refusal point but has not saved the source composer yet.
     func consumeNewChatCommandIfAccepted(_ draft: NewChatDraft?) {
         guard draft != nil, self.newChatCommandRevision == self.composerRevision(for: self.sessionKey) else { return }
         self.input = ""

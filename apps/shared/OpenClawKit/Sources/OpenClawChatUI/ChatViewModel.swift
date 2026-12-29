@@ -55,9 +55,15 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
-    /// Hosts with a local draft can settle the switch synchronously instead of posting a navigation request.
     public var openNewChatDraft: (@MainActor (_ focusComposer: Bool) -> Bool)?
+    public var usesIncognitoDrafts = false
+    public var allowsDraftSubmission: (@MainActor (_ key: String) -> Bool)?
     @ObservationIgnored var newChatCommandRevision: UInt64?
+
+    public var isDraftSubmissionAllowed: Bool {
+        guard self.newChatDraft?.key == self.sessionKey, let allowsDraftSubmission else { return true }
+        return allowsDraftSubmission(self.sessionKey)
+    }
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -979,9 +985,20 @@ public final class OpenClawChatViewModel {
               composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
             ?? fallbackAgentID ?? self.selectedAgentID
-        let key = self.generatedNewSessionKey(agentID: agentID)
+        let key: String
+        if self.usesIncognitoDrafts {
+            guard let agentID, self.outbox == nil, self.composerDraftStore == nil else { return false }
+            key = "agent:\(agentID):dashboard:incognito-\(UUID().uuidString.lowercased())"
+            guard OpenClawChatSessionEntry(key: key).isIncognitoSession else { return false }
+        } else {
+            key = self.generatedNewSessionKey(agentID: agentID)
+        }
         if composer?.excerpt != nil { self.clearReplyTarget() }
-        let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
+        let draft = NewChatDraft(
+            key: key,
+            agentID: agentID,
+            requiresIncognitoCreation: self.usesIncognitoDrafts,
+            requestsComposerFocus: focusComposer)
         self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
         return self.sessionKey == key
     }

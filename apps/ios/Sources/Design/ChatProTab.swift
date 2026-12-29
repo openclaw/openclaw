@@ -1360,7 +1360,7 @@ struct ChatProTab: View {
 
     private func agentRosterStatus(needsDraftAgent: Bool) -> OpenClawChatStatus? {
         guard self.gatewayConnected else { return nil }
-        if needsDraftAgent {
+        if needsDraftAgent, !self.appModel.displayAgents.isEmpty {
             return OpenClawChatStatus(
                 id: "agent-roster",
                 priority: OpenClawChatStatusPriority.composerReplacement,
