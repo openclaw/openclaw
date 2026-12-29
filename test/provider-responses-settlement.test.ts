@@ -9334,6 +9334,7 @@ const displacedSnapshots: Array<{
   trailing?: string;
   revised?: string;
   reversed?: boolean;
+  confirmedReasoning?: boolean;
   interleaved?: string;
   refusal?: boolean;
   delivered?: string;
@@ -9877,6 +9878,41 @@ const displacedSnapshots: Array<{
       bound: 20,
     })),
   ),
+  ...[true, false].map((remove) => ({
+    name: "truncated adjacent source remove=" + String(remove),
+    seed: "draft",
+    delta: "",
+    later: ":internal!",
+    raw: "draft public\ndraft:internal",
+    from: remove ? "draft:internal" : "draft public\n",
+    visible: remove ? "draft public\n" : "draft:internal",
+    bound: remove ? 100 : 20,
+  })),
+  ...(["output_text", "content_part"] as const).flatMap((revision) =>
+    ["", "other", "draft"].map((revised) => ({
+      name: revision + " after confirmed reasoning revised=" + revised,
+      seed: "draft",
+      delta: "",
+      revision,
+      revised,
+      confirmedReasoning: true,
+      raw: ["header", "draft"],
+      from: "header",
+      visible: "draft",
+      bound: revised === "draft" ? 20 : 40,
+    })),
+  ),
+  {
+    name: "refusal cannot own a text suffix",
+    seed: "answer",
+    delta: "",
+    later: "answer",
+    refusal: true,
+    raw: "Final: answer",
+    from: "Final: ",
+    visible: "answer",
+    bound: 20,
+  },
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -10117,6 +10153,17 @@ it.each(
           };
         }
       }
+      const thought = {
+        type: "reasoning",
+        id: "r",
+        summary: [{ type: "summary_text", text: "considering" }],
+      };
+      if (example.confirmedReasoning) {
+        clock.mockReturnValue(start + 40);
+        yield { type: "response.output_item.added", output_index: 1, item: thought };
+        clock.mockReturnValue(start + 50);
+        yield { type: "response.output_item.done", output_index: 1, item: thought };
+      }
       if (example.interleaved) {
         clock.mockReturnValue(start + 40);
         yield {
@@ -10168,7 +10215,11 @@ it.each(
       }
       yield {
         type: "response.completed",
-        response: { id: "resp", status: "completed", output: [item(raw)] },
+        response: {
+          id: "resp",
+          status: "completed",
+          output: example.confirmedReasoning ? [item(raw), thought] : [item(raw)],
+        },
       };
     }
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
@@ -10187,7 +10238,10 @@ it.each(
     const terminalReplay =
       boundary === "response" && (!delta || (typeof raw === "string" && raw.startsWith(delta)));
     expect(seen.join("")).toBe(example.delivered ?? (terminalReplay ? visible : delta));
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: visible }]);
+    expect((await stream.result()).content).toMatchObject([
+      { type: "text", text: visible },
+      ...(example.confirmedReasoning ? [{ type: "thinking", thinking: "considering" }] : []),
+    ]);
     expect(await exportedTiming()).toEqual({
       first: bound === undefined ? 60 : undefined,
       generation: bound === undefined ? 40 : undefined,

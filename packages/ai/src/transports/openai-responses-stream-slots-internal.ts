@@ -307,10 +307,14 @@ function textGap(source: string, destination: string, sourceStart: number, from:
   };
 }
 
-function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
+function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
+  const runs = contiguousTextParts(after);
+  const kinds = new Set(runs.filter((run) => run.text.length > 0).map((run) => run.refusal));
+  const before = input.every((part) => kinds.has(part.refusal))
+    ? input
+    : input.map((part) => (kinds.has(part.refusal) ? part : sourcePart(undefined, part.index)));
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
-  const runs = contiguousTextParts(after);
   const accepts = (part: SnapshotPart, offset: number, length: number) =>
     runs.some(
       (run) =>
@@ -406,6 +410,15 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         final.startsWith(part.text, adjacent)
       ) {
         at = adjacent;
+      } else if (at !== undefined && !position.exact && base + part.text.length < next.base) {
+        const available = final.slice(position.reservedEnd, next.at);
+        const context = retainedPrefix(available, raw.slice(base, next.base), part.text.length);
+        if (context.length > part.text.length && uniquePosition(raw, context) === base) {
+          const shift = uniquePosition(available, context);
+          if (shift !== undefined) {
+            at = position.reservedEnd + shift;
+          }
+        }
       } else if (at === undefined && uniquePosition(raw, part.text) === base) {
         at = uniquePosition(final, part.text);
       }
@@ -658,6 +671,13 @@ export function createResponsesOutputTracker(
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, SnapshotHistory>();
+  const canObserve = (item: object, part?: SnapshotPart) => {
+    if (!snapshot?.confirmed) {
+      return true;
+    }
+    const first = part?.revision && candidates ? byItem.get(item)?.entries[0] : undefined;
+    return first !== undefined && first.ordinal < snapshot.ordinal;
+  };
   const publishSnapshot = (next: Snapshot | undefined, ordinal = next?.ordinal) => {
     if (options?.requestObservation) {
       options.requestObservation.snapshotOrdinal = ordinal;
@@ -806,7 +826,7 @@ export function createResponsesOutputTracker(
       content: readonly unknown[],
       update?: SnapshotPart,
     ) {
-      if (!options?.requestObservation || snapshot?.confirmed) {
+      if (!options?.requestObservation || !canObserve(item, update)) {
         return;
       }
       if (
@@ -872,7 +892,7 @@ export function createResponsesOutputTracker(
     observeSnapshot(item: ResponsesOutputIdentityItem, part: SnapshotPart, compactable = false) {
       if (
         !options?.requestObservation ||
-        snapshot?.confirmed ||
+        !canObserve(item, part) ||
         !sameIdentity(item.id, part.itemId)
       ) {
         return;
