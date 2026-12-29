@@ -291,6 +291,132 @@ async function withHostedDesktop(
     resetConfigRuntimeState();
   }
 }
+it("revokes through successive requests on the same live ingress binding", async () => {
+  await withHostedDesktop(async ({ context, start, file, passiveStatus }) => {
+    const { createGatewayControlUiIngressFactory } =
+      await import("../remote-control-ui-ingress.js");
+    const { captureComputerConsent, hasStoredComputerConsent } =
+      await import("../desktop/computer-consent.js");
+    const grant = await start("setup");
+    let saved = await grant.next("allow");
+    while (saved.step?.type === "progress") {
+      saved = await grant.next();
+    }
+    expect(saved.desktopOutcome).toBe("saved");
+    expect(await hasStoredComputerConsent(file)).toBe(true);
+    const selection = JSON.parse(await fs.readFile(file, "utf8")).desktop.computer;
+    const permitted = expectDefined(await captureComputerConsent(selection, file), "live consent");
+    expect(await permitted()).toBe(true);
+    const lifetime = new AbortController();
+    const getRuntimeConfig = () => ({});
+    const { createContext } = await import("../server-plugin-in-process-dispatch.test-support.js");
+    const gateway = Object.assign(createContext(), context);
+    gateway.resolveGatewayContext = () => gateway;
+    const factory = createGatewayControlUiIngressFactory({
+      pluginId: "test-plugin",
+      signal: lifetime.signal,
+      assertCurrent: () => lifetime.signal.throwIfAborted(),
+      host: {
+        controlUiBasePath: "/",
+        getResolvedAuth: () => ({ mode: "token", token: "synthetic", allowTailscale: false }),
+        getRuntimeConfig,
+        resolveGatewayContext: gateway.resolveGatewayContext,
+        signal: lifetime.signal,
+        admissionSignal: lifetime.signal,
+        handleRequest: vi.fn(),
+        handleSandboxRequest: vi.fn(),
+        handleUpgrade: vi.fn(),
+      },
+    });
+    const bind = (signal = lifetime.signal) =>
+      factory.bindPrincipal({
+        audienceId: "desktop-test",
+        principal: { kind: "owner" },
+        operatorScopeCeiling: ["operator.admin"],
+        signal,
+        assertCurrent: () => signal.throwIfAborted(),
+      });
+    try {
+      const owner = await bind();
+      const peer = await bind();
+      const off = { flow: "desktop", desktopAction: "off" };
+      const abandoned = await peer.request<WizardStartResult>("wizard.start", off);
+      const pending = getSession(context, abandoned.sessionId);
+      await peer.close();
+      await whenAdmittedWizardSessionSettled(pending);
+      expect(pending.getStatus()).toBe("error");
+      expect(pending.getError()).toBe("Desktop setup stopped. Refresh desktop status.");
+      expect(pending.getDesktopOutcome()).toBe("unchanged");
+      await expect(
+        peer.request("wizard.next", { sessionId: abandoned.sessionId }),
+      ).rejects.toThrow();
+      const replacement = await bind();
+      await expect(
+        replacement.request("wizard.next", { sessionId: abandoned.sessionId }),
+      ).rejects.toThrow("wizard not found");
+      const cancelled = await replacement.request<WizardStartResult>("wizard.start", off);
+      const cancelling = getSession(context, cancelled.sessionId);
+      expect(
+        await replacement.request("wizard.cancel", { sessionId: cancelled.sessionId }),
+      ).toMatchObject({ desktopOutcome: "unchanged" });
+      await whenAdmittedWizardSessionSettled(cancelling);
+      expect(await permitted()).toBe(true);
+      const grantSignal = new AbortController();
+      const temporary = await bind(grantSignal.signal);
+      const handle = await temporary.openControlUi({
+        publicOrigin: "https://ui.example.test",
+        sandboxOrigin: "https://sandbox.example.test",
+        frameAncestors: ["https://host.example.test"],
+      });
+      const opened = await handle.requestGateway<WizardStartResult>("wizard.start", off);
+      const active = getSession(context, opened.sessionId);
+      const resume = { sessionId: opened.sessionId };
+      await expect(temporary.request("wizard.next", resume)).rejects.toThrow("wizard not found");
+      expect(await handle.requestGateway("wizard.status", resume)).toMatchObject({
+        status: "running",
+      });
+      grantSignal.abort();
+      await whenAdmittedWizardSessionSettled(active);
+      await expect(handle.requestGateway("wizard.next", resume)).rejects.toThrow();
+      await handle.close();
+      expect(await permitted()).toBe(true);
+      const request = new AbortController();
+      const initial = await owner.request<WizardStartResult>("wizard.start", off, {
+        signal: request.signal,
+      });
+      const { sessionId } = initial;
+      expect(initial.step?.type).toBe("note");
+      const next = { sessionId, answer: { stepId: initial.step?.id } };
+      await expect(replacement.request("wizard.next", next)).rejects.toThrow("wizard not found");
+      request.abort();
+      await owner.request("wizard.next", next);
+      const choice = await owner.request<WizardStartResult>("wizard.next", { sessionId });
+      expect(choice.step?.initialValue).toBe("skip");
+      expect(await permitted()).toBe(true);
+      const receipt = await owner.request<WizardStartResult>("wizard.next", {
+        sessionId,
+        answer: { stepId: choice.step?.id, value: "off" },
+      });
+      expect(receipt.step?.message).toContain("as Off");
+      expect(await permitted()).toBe(false);
+      expect(await hasStoredComputerConsent(file)).toBe(false);
+      expect(
+        await owner.request("wizard.next", { sessionId, answer: { stepId: receipt.step?.id } }),
+      ).toMatchObject({ desktopOutcome: "off" });
+      expect(JSON.parse(await fs.readFile(file, "utf8")).desktop.computer).toBe("off");
+      await expect(owner.request("wizard.cancel", { sessionId })).rejects.toThrow(
+        "wizard not found",
+      );
+      await passiveStatus();
+      expect(
+        await owner.request("computer.status", { probe: false, includeDesktop: true }),
+      ).toMatchObject({ desktop: { selection: "off", approval: "missing" } });
+    } finally {
+      lifetime.abort();
+    }
+  });
+});
+
 function desktopRpc(
   context: WizardTestContext,
   client: ReturnType<typeof authorizationClient>,

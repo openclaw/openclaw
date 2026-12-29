@@ -61,6 +61,7 @@ export type GatewayClient = Pick<
 > & {
   usesSharedGatewayAuth?: boolean;
   connId?: string;
+  desktopWizardBinding?: AbortSignal;
   authenticatedUserProfile?: Omit<
     NonNullable<GatewayWsClient["authenticatedUserProfile"]>,
     "avatarRevision"

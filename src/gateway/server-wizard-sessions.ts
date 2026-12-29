@@ -13,7 +13,18 @@ export function canAccessWizardSession(
   client: GatewayClient | null,
 ): boolean {
   const owner = loginOwners.get(session);
-  return !owner || (owner === client && !owner.invalidated && !owner.connectionSignal?.aborted);
+  if (!owner || owner.invalidated || owner.connectionSignal?.aborted) {
+    return !owner;
+  }
+  return (
+    owner === client ||
+    Boolean(
+      owner.desktopWizardBinding &&
+      owner.desktopWizardBinding === client?.desktopWizardBinding &&
+      !client.invalidated &&
+      !client.connectionSignal?.aborted,
+    )
+  );
 }
 
 const readers = new WeakMap<WizardSession, Set<GatewayClient>>();

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
@@ -399,9 +400,18 @@ export function createGatewayControlUiIngressFactory(params: {
           "Gateway request dispatch is unavailable.",
         );
       }
-      const requestSignal = requestOptions?.signal
-        ? AbortSignal.any([principalSignal, requestOptions.signal])
-        : principalSignal;
+      const bindingSignal = ingressContext?.signal ?? principalSignal;
+      const desktopStart = method === "wizard.start" && requestParams.flow === "desktop";
+      const caller = requestOptions?.signal;
+      caller?.throwIfAborted();
+      const requestAbort = desktopStart && caller ? new AbortController() : undefined;
+      using _ =
+        requestAbort && caller
+          ? addAbortListener(caller, () => requestAbort.abort(caller.reason))
+          : undefined;
+      const requestSignal = caller
+        ? AbortSignal.any([bindingSignal, requestAbort?.signal ?? caller])
+        : bindingSignal;
       const assertRequestCurrent = () => {
         requestSignal.throwIfAborted();
         if (host.resolveGatewayContext?.() !== context) {
@@ -421,6 +431,12 @@ export function createGatewayControlUiIngressFactory(params: {
       };
       const client: GatewayClient = {
         connectionSignal: requestSignal,
+        ...(desktopStart ||
+        method === "wizard.next" ||
+        method === "wizard.cancel" ||
+        method === "wizard.status"
+          ? { desktopWizardBinding: bindingSignal }
+          : {}),
         remoteControlUiIngress: ingressContext,
         connect: {
           minProtocol: PROTOCOL_VERSION,
