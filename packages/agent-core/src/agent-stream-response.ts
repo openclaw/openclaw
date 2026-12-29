@@ -1,7 +1,8 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import {
   hasFinalAnswerAfterToolCalls,
-  isUnphasedResponsesText,
+  hasUnphasedAnswerBesideCommentary,
+  isUnphasedText,
   prepareSystemPrompt,
 } from "@openclaw/ai/internal/shared";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
@@ -582,7 +583,7 @@ export async function streamAgentResponse(
                     event.type === "text_delta" ||
                     event.type === "text_end") &&
                   ((pendingHold ??= shouldHoldForSettlement(message.content, unfinishedCalls)) ||
-                    (canRecoverToolCalls && isUnphasedResponsesText(message, event.contentIndex)));
+                    (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
                 heldNarration ||= holdForToolSettlement;
                 await emit({
                   type: "message_update",
@@ -720,14 +721,7 @@ export async function streamAgentResponse(
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;
             } else {
-              if (
-                heldNarration &&
-                finalMessage.stopReason === "stop" &&
-                hasFinalAnswerAfterToolCalls(finalMessage) &&
-                finalMessage.content.some((_, index) =>
-                  isUnphasedResponsesText(finalMessage, index),
-                )
-              ) {
+              if (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage)) {
                 finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               }
               await commitFragment(finalMessage, hold && !canFinish ? "progress" : undefined);

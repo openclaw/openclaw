@@ -46,10 +46,9 @@ Stop cancels recovery. A new message from you resets the recovery budget.
 Recovery instructions stay in the model's history until compaction so later
 requests can reuse the same prompt. They don't appear in chat.
 
-With recovery on, a channel can still show a live preview while it waits to send
-an answer. For example, if OpenAI Responses doesn't mark text as a final answer,
-OpenClaw waits to see whether a tool call follows before sending that text as a
-separate message.
+With recovery on and tools available, live previews still update. If the provider
+doesn't mark text as a final answer, OpenClaw waits to see whether a tool call
+follows before sending that text as a separate channel message.
 
 ### Tools that repeat by design
 

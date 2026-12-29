@@ -5,7 +5,6 @@ import {
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
-import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
 type AssistantTurnLike = {
@@ -75,13 +74,34 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
   return restored;
 }
 
-export function isUnphasedResponsesText(message: AssistantMessage, index: number): boolean {
-  const block = message.content[index];
-  return (
-    block?.type === "text" &&
-    OPENAI_RESPONSES_APIS.has(message.api) &&
-    !parseOpenAIResponsesTextSignature(block.textSignature)?.phase
-  );
+export function isUnphasedText(block: AssistantMessage["content"][number] | undefined): boolean {
+  return block?.type === "text" && !parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
+}
+
+export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): boolean {
+  if (message.stopReason !== "stop" || message.endTurn === false) {
+    return false;
+  }
+  let commentary = false;
+  let answer = false;
+  for (const block of message.content) {
+    if (block.type === "toolCall") {
+      return false;
+    }
+    if (block.type !== "text") {
+      continue;
+    }
+    const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
+    if (phase === "final_answer") {
+      return false;
+    }
+    if (phase === "commentary" || readAnthropicProgressUpdateSignature(block.textSignature)) {
+      commentary = true;
+    } else if (block.text.trim()) {
+      answer = true;
+    }
+  }
+  return commentary && answer;
 }
 
 export function hasFinalAnswerAfterToolCalls(

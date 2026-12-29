@@ -5,7 +5,12 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { captureAgent, makeTool } from "../../packages/agent-core/src/agent-loop.test-support.js";
+import {
+  captureAgent,
+  makeAssistantMessage,
+  makeTool,
+  reply as completedResponse,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/internal-hooks.js";
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
@@ -320,7 +325,7 @@ it.each(
       [
         ...deliveryCases,
         ...(!mode.deferred && !mode.asyncCall
-          ? (["leading-pair", "leading-full"] as const).flatMap((path) =>
+          ? (["leading-pair", "leading-full", "unsigned-pair"] as const).flatMap((path) =>
               [true, false].map((stop) => ({ path, attempts: 1 as const, stop })),
             )
           : []),
@@ -332,8 +337,17 @@ it.each(
   async ({ blockReplyBreak, mode, asyncCall, deferred, path, attempts, stop }) => {
     const ordinary = path === "ordinary";
     const unfinished = path === "unfinished" || path === "unfinished-fresh";
-    const prior = ordinary || path === "leading-full" ? 0 : path === "leading-pair" ? 18 : 19;
-    const leading = path === "leading" || path === "leading-pair" || path === "leading-full";
+    const prior =
+      ordinary || path === "leading-full"
+        ? 0
+        : path === "leading-pair" || path === "unsigned-pair"
+          ? 18
+          : 19;
+    const leading =
+      path === "leading" ||
+      path === "leading-pair" ||
+      path === "leading-full" ||
+      path === "unsigned-pair";
     const continuing = path === "continuation";
     const denied =
       leading || continuing || path === "denied" || path === "unfinished" || path === "narration";
@@ -424,6 +438,27 @@ it.each(
         }
         if (path === "independent") {
           call.name = "inspect";
+        }
+        if (path === "unsigned-pair") {
+          const text = "I’ll check again";
+          const partial = makeAssistantMessage([{ type: "text", text }]);
+          return completedResponse(
+            makeAssistantMessage([
+              ...partial.content,
+              ...[18, 19].map((index) => ({
+                type: "toolCall" as const,
+                id: "call_" + index,
+                name: "read",
+                arguments: { path: "counter.txt" },
+              })),
+              { type: "text", text: answer },
+            ]),
+            [
+              { type: "start", partial },
+              { type: "text_delta", contentIndex: 0, delta: text, partial },
+              { type: "text_end", contentIndex: 0, content: text, partial },
+            ],
+          );
         }
         if (continuing) {
           return responsesStream("resp_answer", {
@@ -520,6 +555,7 @@ it.each([
   { prior: 18, attempts: 1, kind: "multipart", live: false },
   { prior: 18, attempts: 1, kind: "commentary-first", live: false },
   { prior: 18, attempts: 1, kind: "commentary-last", live: false },
+  { prior: 18, attempts: 1, kind: "done-only", live: false },
   { prior: 18, attempts: 1, kind: "silent", live: false },
 ] as const)(
   "releases a $kind answer once after $prior reads (attempts=$attempts)",
@@ -532,6 +568,7 @@ it.each([
       multipart: [finalAnswer("msg_first", "First part.", null), result],
       "commentary-first": [note, result],
       "commentary-last": [result, note],
+      "done-only": [note, result],
       silent: [note, finalAnswer("msg_silent", "NO_REPLY", null)],
     }[kind];
     const sent: string[] = [];
@@ -556,7 +593,24 @@ it.each([
                 "resp_prior",
                 Array.from({ length: prior }, (_, i) => syncLookup(i)),
               )
-            : responsesStream("resp_text", response),
+            : kind === "done-only"
+              ? completedResponse({
+                  ...createResponsesAssistantOutput(model),
+                  stopReason: "stop",
+                  content: [
+                    {
+                      type: "text",
+                      text: "Checking.",
+                      textSignature: JSON.stringify({ v: 1, id: "msg_note", phase: "commentary" }),
+                    },
+                    {
+                      type: "text",
+                      text: answer,
+                      textSignature: JSON.stringify({ v: 1, id: "msg_text" }),
+                    },
+                  ],
+                })
+              : responsesStream("resp_text", response),
       },
     );
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
@@ -572,7 +626,7 @@ it.each([
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
     expect(atTextEnd).toEqual(live ? [answer] : []);
-    if (kind === "commentary-first" || kind === "commentary-last") {
+    if (kind === "commentary-first" || kind === "commentary-last" || kind === "done-only") {
       const last = agent.state.messages.findLast((message) => message.role === "assistant");
       expect(extractStoredAssistantText(last)).toBe(answer);
       expect(last?.content).toContainEqual(
