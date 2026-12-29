@@ -66,7 +66,7 @@ private actor DesktopWizardFixture {
             if visible == "off", scenario == "off-incomplete" { actions = #"["setup","off"]"# }
             let pending = visible == "off" && scenario == "off-manual"
             let delayed = scenario == "saved-reload" && visible == "on" && self.savedReads < 3
-            let replacing = scenario == "saved-replacement" && visible == "on" && self.savedReads < 3
+            let replacing = scenario.hasPrefix("saved-replacement") && visible == "on" && self.savedReads < 3
             let application = replacing ? #""pendingApplication":true,"# : ""
             let target = pending ? "manual" : (visible == "on" && !delayed ? "interactive" : "none")
             let availability = visible == "on" ? "unknown" : (pending ? "available" : "unavailable")
@@ -74,10 +74,14 @@ private actor DesktopWizardFixture {
             if scenario == "model-failed", self.followUpFailed, visible == "on" {
                 lastTest = #"{"outcome":"failed","atMs":42}"#
             }
-            if visible == "on", ["saved-idle", "saved-reload", "saved-replacement", "refresh-off"].contains(scenario) {
+            if visible == "on", scenario.hasPrefix("saved-") || scenario == "refresh-off" {
                 lastTest = #"{"outcome":"passed","atMs":42}"#
             }
             var approval = visible == "on" ? "valid" : "missing"
+            if replacing, scenario == "saved-replacement-unverified" {
+                approval = self.savedReads == 1 ? "unknown" : "missing"
+                actions = self.savedReads == 1 ? #"["test","off"]"# : #"["setup","off"]"#
+            }
             if visible == "off", scenario == "off-unknown" { approval = "unknown" }
             if let reads = self.interruptedReads {
                 self.interruptedReads = reads + 1
@@ -424,7 +428,7 @@ struct OnboardingDashboardHandoffTests {
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
         "off-interrupted", "off-stale", "off-manual", "off-unknown", "off-cleared",
         "follow-up-cancel", "follow-up-error", "model-failed", "saved-reload",
-        "saved-idle", "saved-replacement", "refresh-off", "throw-confirmed",
+        "saved-idle", "saved-replacement", "saved-replacement-unverified", "refresh-off", "throw-confirmed",
         "throw-start", "throw-unchanged", "throw-missing", "throw-off", "throw-cleared", "throw-unknown",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
@@ -489,6 +493,11 @@ struct OnboardingDashboardHandoffTests {
                 #expect(labels.contains("The desktop test passed."))
                 let restart = labels.contains { $0.contains("restart the Gateway") }
                 #expect(restart == savedReload)
+                if savedReload, setup.desktop?.target == "interactive" {
+                    #expect(labels.contains("Gateway computer access may still be enabled."))
+                    #expect(labels.contains("Approval not verified.") == (setup.desktop?.approval == "unknown"))
+                    #expect(labels.contains("This Mac needs approval.") == (setup.desktop?.approval == "missing"))
+                }
                 let onDemand = labels.contains { $0.contains("checks desktop availability") }
                 #expect(onDemand == savedIdle)
                 let ask = labels.contains { $0.contains("Ask an agent with vision") }
@@ -771,17 +780,24 @@ struct OnboardingDashboardHandoffTests {
                         #expect(setup.operationFailed == (scenario == "inline-off-error"))
                         #expect(setup.outcome == "saved")
                         #expect(setup.canTurnOff)
-                        if ["saved-reload", "saved-replacement", "saved-idle"].contains(scenario) {
+                        if scenario.hasPrefix("saved-") {
                             #expect(setup.desktop?.lastTest?.outcome == "passed")
                             #expect(setup.desktop?.availability == "unknown")
                             #expect(setup.needsRefresh)
                             if scenario != "saved-idle" {
-                                let replacing = scenario == "saved-replacement"
-                                #expect(setup.desktop?.target == (replacing ? "interactive" : "none"))
-                                let capture = replacing ? nil : "onboarding-desktop-saved-reload"
+                                let unverified = scenario == "saved-replacement-unverified"
+                                let target = scenario == "saved-reload" ? "none" : "interactive"
+                                #expect(setup.desktop?.target == target)
+                                #expect(setup.desktop?.approval == (unverified ? "unknown" : "valid"))
+                                let capture: String? = switch scenario {
+                                case "saved-reload": "onboarding-desktop-saved-reload"
+                                case "saved-replacement-unverified": "onboarding-desktop-saved-unverified"
+                                default: nil
+                                }
                                 try await self.checkDesktopView(setup, name: capture, waiting: true)
                                 await setup.refresh()
                                 #expect(setup.needsRefresh)
+                                #expect(setup.desktop?.approval == (unverified ? "missing" : "valid"))
                                 try await self.checkDesktopView(setup, waiting: true)
                                 await setup.refresh()
                                 expectedMethods += ["computer.status", "computer.status"]

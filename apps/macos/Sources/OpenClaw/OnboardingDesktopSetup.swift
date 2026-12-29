@@ -32,8 +32,8 @@ final class OnboardingDesktopSetup {
         }
 
         var waitingForDesktop: Bool {
-            self.selection == "on" && self.approval == "valid" &&
-                (self.target == "none" || self.pendingApplication == true)
+            self.selection == "on" &&
+                (self.pendingApplication == true || (self.target == "none" && self.approval == "valid"))
         }
 
         var canOffer: Bool {
@@ -385,17 +385,27 @@ struct OnboardingDesktopSetupView: View {
         case "cleared":
             Text("Local desktop approval cleared.").font(.headline)
             Text("Other desktop settings are unchanged.")
-        case "saved" where self.model.operationFailed:
-            Text("Gateway computer access may still be enabled.")
         case "saved":
-            Text("Gateway computer access was saved.").font(.headline)
-            if self.model.desktop?.lastTest?.outcome == "passed" {
-                Text("The desktop test passed.")
-            } else {
-                Text("Desktop control has not been verified.")
+            if !self.model.operationFailed {
+                Text("Gateway computer access was saved.").font(.headline)
+                if self.model.desktop?.lastTest?.outcome == "passed" {
+                    Text("The desktop test passed.")
+                } else {
+                    Text("Desktop control has not been verified.")
+                }
             }
-            if self.model.desktop?.waitingForDesktop == true {
+            if let desktop = self.model.desktop, desktop.waitingForDesktop {
+                if desktop.approval == "missing" {
+                    Text("This Mac needs approval.")
+                } else if desktop.approval != "valid" {
+                    Text("Approval not verified.")
+                }
+                if desktop.target == "interactive" || self.model.operationFailed {
+                    Text("Gateway computer access may still be enabled.")
+                }
                 Text("Wait for the Gateway to apply the change. If automatic reload is off, restart the Gateway.")
+            } else if self.model.operationFailed {
+                Text("Gateway computer access may still be enabled.")
             } else if let desktop = self.model.desktop, desktop.selection == "on", desktop.approval == "valid",
                       desktop.target == "interactive", desktop.availability != "unavailable",
                       desktop.lastTest?.outcome == "passed"
