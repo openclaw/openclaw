@@ -1,5 +1,6 @@
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
+import { formatAcpChannelAnswerScope } from "../../auto-reply/reply/acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -13,10 +14,12 @@ import {
   getInstallationTarget,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../../infra/installation-target-context.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import {
   getAdmittedRunDelegatedAuthority,
   type PreparedAgentRunAdmission,
@@ -29,6 +32,7 @@ import { prepareInternalSessionEffectsSession } from "../internal-session-effect
 import { resolveCommandReplyExpectation, resolveReplyCompletion } from "../reply-completion.js";
 import type { AgentRunSessionTarget } from "../run-session-target.types.js";
 import { isAgentRunRestartAbortReason } from "../run-termination.js";
+import { createChannelQuestionPromptDelivery } from "../tools/channel-question-prompt-delivery.js";
 import type { PreparedAgentCommandExecution } from "./prepare.js";
 import {
   loadAcpPolicyRuntime,
@@ -46,6 +50,31 @@ type AcpReadyResolution = Extract<
   NonNullable<PreparedAgentCommandExecution["acpResolution"]>,
   { kind: "ready" }
 >;
+
+async function resolveBoundRequesterAnswerScope(params: {
+  sessionKey: string;
+  channel?: string;
+  threadId?: string | number;
+  requester?: AgentCommandOpts["requesterOrigin"];
+}): Promise<string | undefined> {
+  const senderId = params.requester?.senderId?.trim();
+  if (!senderId || !params.channel || params.requester?.messageProvider !== params.channel) {
+    return undefined;
+  }
+  const bindings = (await listSessionBindingsBySessionAsync(params.sessionKey)).filter(
+    (binding) => binding.status === "active" && binding.conversation.channel === params.channel,
+  );
+  const conversation = bindings.length === 1 ? bindings[0]?.conversation : undefined;
+  return conversation
+    ? formatAcpChannelAnswerScope({
+        channel: conversation.channel,
+        accountId: conversation.accountId,
+        conversationId: conversation.conversationId,
+        threadId: params.threadId,
+        senderId,
+      })
+    : undefined;
+}
 
 export async function runAcpAgentCommand(params: {
   preparedRunAdmission: PreparedAgentRunAdmission;
@@ -147,13 +176,32 @@ export async function runAcpAgentCommand(params: {
         return false;
       }
     };
-    const onElicitation = createLazyAcpElicitationHandler({
+    const questionPrompt =
+      params.opts.deliver === true
+        ? createChannelQuestionPromptDelivery({
+            cfg: params.cfg,
+            channel: params.opts.replyChannel ?? params.opts.channel,
+            to: params.opts.replyTo ?? params.opts.to,
+            accountId: params.opts.replyAccountId ?? params.opts.accountId,
+            threadId: params.opts.threadId,
+          })
+        : undefined;
+    const channelAnswerScope = questionPrompt
+      ? await resolveBoundRequesterAnswerScope({
+          sessionKey: params.sessionKey,
+          channel: questionPrompt.messageChannel,
+          threadId: params.opts.threadId,
+          requester: params.opts.requesterOrigin,
+        })
+      : undefined;
+    const askInChildTurn = createLazyAcpElicitationHandler({
       sourceSessionKey: params.opts.inputProvenance?.sourceSessionKey ?? params.sessionKey,
       targetSessionKey: params.sessionKey,
       outerRequestId: params.runId,
       agentId: params.sessionAgentId,
       runId: params.runId,
       delivery: {
+        channelAnswerScope,
         onBlockReply: async (payload) => {
           if (!isTurnActive()) {
             throw new Error("ACP input request is no longer active.");
@@ -164,10 +212,13 @@ export async function runAcpAgentCommand(params: {
               event: { type: "status", text: payload.text, tag: "elicitation" },
             });
           }
+          await questionPrompt?.send(payload);
         },
       },
       isActive: isTurnActive,
     });
+    const onElicitation: typeof askInChildTurn = (request, context) =>
+      runInDetachedAsyncContext(() => askInChildTurn(request, context));
     const approvals = createAcpTurnApprovals({
       admittedRunContext,
       agentId: params.sessionAgentId,
