@@ -4538,7 +4538,15 @@ it.each([
 it.each(
   [false, true].flatMap((tracked) =>
     ["head", "middle", "tail"].flatMap((owner) =>
-      ["intact", "remove before", "remove after", "deferred", "pending error"].map((mode) => ({
+      [
+        "intact",
+        "remove before",
+        "remove after",
+        "deferred",
+        "pending error",
+        "proof after",
+        ...(owner === "head" ? ["pending suffix"] : ["proof after fresh"]),
+      ].map((mode) => ({
         tracked,
         owner,
         mode,
@@ -4553,13 +4561,19 @@ it.each(
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
-    const pending = mode === "pending error";
+    const pending = mode.startsWith("pending ");
+    const suffix = mode === "pending suffix";
+    const proofAfter = mode.startsWith("proof after");
+    const fresh = mode === "proof after fresh";
+    const after = proofAfter || mode === "remove after";
     const deferred = mode === "deferred";
-    const rewrite = { from: deferred ? /^pref?$/u : /^headertag/u, to: "" };
+    const rewrite = suffix
+      ? { from: /answer$/u, to: "shown" }
+      : { from: proofAfter ? /^pre$/u : deferred ? /^pref?$/u : /^headertag/u, to: "" };
     const projecting = (stream: typeof source) =>
       wrapStreamFnTextTransforms({ streamFn: () => stream, output: [rewrite] });
     const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      mode === "remove after" ? projecting(queue) : () => queue,
+      after ? projecting(queue) : () => queue,
       {
         runId: "replay",
         provider: model.provider,
@@ -4569,7 +4583,7 @@ it.each(
         nextCallId: () => "replay",
       },
     )(model, { messages: [] });
-    const chunks = deferred ? ["pre", "f", "ix"] : ["header", "tag", "answer"];
+    const chunks = deferred || proofAfter ? ["pre", "f", "ix"] : ["header", "tag", "answer"];
     for (const [index, delta] of chunks.entries()) {
       const stamp = 20 + index * 20;
       clock.mockReturnValue(start + stamp);
@@ -4586,9 +4600,7 @@ it.each(
       source.push(event);
     }
     const inner =
-      mode === "intact" || mode === "remove after"
-        ? source
-        : await projecting(source)(model, { messages: [] });
+      mode === "intact" || after ? source : await projecting(source)(model, { messages: [] });
     const chunk = await inner[Symbol.asyncIterator]().next();
     if (chunk.done || chunk.value.type !== "text_delta") {
       throw new Error("missing combined event");
@@ -4596,9 +4608,21 @@ it.each(
     const copy = { ...chunk.value };
     copyAssistantEventTimes(chunk.value, copy, !pending);
     queue.push(copy);
+    if (fresh) {
+      clock.mockReturnValue(start + 80);
+      queue.push({ type: "text_delta", contentIndex: 0, delta: "!" });
+    }
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
-    const expected = deferred ? "prefix" : mode === "intact" ? "headertaganswer" : "answer";
+    const expected = suffix
+      ? "headertagshown"
+      : fresh
+        ? "prefix!"
+        : deferred || proofAfter
+          ? "prefix"
+          : mode === "intact"
+            ? "headertaganswer"
+            : "answer";
     message.content = [{ type: "text", text: expected }];
     if (pending) {
       failTransportStream({ stream: queue, output: message, error: new Error("interrupted") });
@@ -4617,7 +4641,22 @@ it.each(
     expect(result.content).toMatchObject([{ type: "text", text: expected }]);
     const retained =
       mode === "intact" || (owner === "tail" && (mode === "remove after" || (tracked && !pending)));
-    const bound = retained ? (owner === "head" ? 15 : owner === "middle" ? 35 : 55) : 60;
+    const bound =
+      suffix && tracked
+        ? 20
+        : proofAfter
+          ? owner === "head"
+            ? 60
+            : owner === "middle"
+              ? 35
+              : 55
+          : retained
+            ? owner === "head"
+              ? 15
+              : owner === "middle"
+                ? 35
+                : 55
+            : 60;
     expect(await exportedTiming()).toEqual({ first: undefined, bound, generation: undefined });
   },
 );
