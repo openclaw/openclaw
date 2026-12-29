@@ -1280,6 +1280,35 @@ describe("doctor health contributions", () => {
     },
   );
 
+  it.each([
+    { mode: "local", enabled: false, reportsDisabled: true },
+    { mode: "local", enabled: true, reportsDisabled: false },
+    { mode: "local", enabled: undefined, reportsDisabled: false },
+    { mode: "remote", enabled: false, reportsDisabled: false },
+  ] as const)(
+    "reports disabled scheduling only for a local Gateway ($mode, cron.enabled=$enabled)",
+    async ({ mode, enabled, reportsDisabled }) => {
+      const cfg = createDoctorConfigFixture({
+        gateway: { mode },
+        ...(enabled === undefined ? {} : { cron: { enabled } }),
+      });
+      const ctx = createDoctorContext({ cfg, env: {} });
+
+      await requireDoctorContribution("doctor:gateway-config").run(ctx);
+
+      expect(mocks.note.mock.calls.filter(([, title]) => title === "Automation scheduler")).toEqual(
+        reportsDisabled
+          ? [
+              [
+                "Scheduled automations are disabled in this Gateway's config (cron.enabled: false).",
+                "Automation scheduler",
+              ],
+            ]
+          : [],
+      );
+    },
+  );
+
   it("defers gateway probes while Doctor owns offline maintenance", async () => {
     const contribution = requireDoctorContribution(DOCTOR_GATEWAY_HEALTH_ID);
     const ctx = createDoctorContext({ env: {} });
