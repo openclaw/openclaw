@@ -139,6 +139,7 @@ function ToolRowContent(props: {
   outcome: ToolCardOutcome;
   running: boolean;
   label: JSX.Element;
+  labelText?: string;
   addressed?: { name?: string; names?: string[] };
   workspaceFilePath: string | null;
   onOpenWorkspaceFile?: ToolRenderOptions["onOpenWorkspaceFile"];
@@ -159,7 +160,7 @@ function ToolRowContent(props: {
       fallback={
         <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
           {props.label}
-          <ShimmerLight active={props.running}>{props.label}</ShimmerLight>
+          <ShimmerLight active={props.running} text={props.labelText} />
         </span>
       }
     >
@@ -407,6 +408,7 @@ export function ToolCardRow(props: ToolCardProps) {
                   {(id) => <ReviewStatus id={id} />}
                 </Show>
               }
+              labelText={operation()?.reviewId ? undefined : rowLabel()}
               addressed={addressed()}
               workspaceFilePath={workspaceFilePath()}
               onOpenWorkspaceFile={props.options.onOpenWorkspaceFile}

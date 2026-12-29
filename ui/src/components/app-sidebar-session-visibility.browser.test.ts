@@ -670,7 +670,7 @@ it.each(["chip", "roster"] as const)(
                 rowRetained: element?.closest(rowSelector) === originalRows[index],
               });
         expect(element, failureContext).toBe(original[index]);
-        expect(element.getAnimations()[0]).toBe(animations[index]);
+        expect(element.getAnimations({ subtree: true })[0]).toBe(animations[index]);
         expect(animations[index]!.currentTime).toBe(500);
       });
     }

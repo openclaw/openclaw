@@ -1104,14 +1104,14 @@ textarea,
     [data-window-blurred]:not([data-native-window-active])
   )
   [data-run-motion] {
-  &,
+  &:not(.text-shimmer),
   &.chat-reading-indicator *,
   & > .session-glyph__trace-run::before,
   & > .shimmer-light,
   & > .shimmer-light > .shimmer-light__text,
   &::before,
   &::after {
-    animation-play-state: var(--work-paused, paused) !important;
+    animation-play-state: paused !important;
   }
 }
 

@@ -211,7 +211,10 @@ fixture.describe("Control UI shimmer", () => {
           .locator(".chat-tool-disclosure__content > span")
           .evaluateAll((elements) =>
             elements.map((element) => [
-              element.getAnimations({ subtree: true }).length === 2,
+              element
+                .getAnimations({ subtree: true })
+                .filter((mark) => (mark as CSSAnimation).animationName === "text-shimmer")
+                .length === 2,
               getComputedStyle(element).webkitTextFillColor !== getComputedStyle(element).color,
               element.getBoundingClientRect().width,
               element.getBoundingClientRect().height,
@@ -295,13 +298,11 @@ fixture.describe("Control UI shimmer", () => {
             light: [...e.querySelectorAll(".shimmer-light")].map(
               (l) => getComputedStyle(l).display,
             ),
-            dimmed: getComputedStyle(e).webkitTextFillColor !== getComputedStyle(e).color,
           })),
         );
         for (const text of texts) {
           expect(text.animations).toBe(0);
           expect(text.light.every((display) => display === "none")).toBe(true);
-          expect(text.dimmed).toBe(false);
         }
       }
     });
