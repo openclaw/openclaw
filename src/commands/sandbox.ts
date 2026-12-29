@@ -1,4 +1,5 @@
-import { confirm as clackConfirm } from "@clack/prompts";
+import type { Key } from "node:readline";
+import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
   listSandboxBrowsers,
   listSandboxContainers,
@@ -8,6 +9,7 @@ import {
 } from "../agents/sandbox/manage.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -38,6 +40,75 @@ function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): voi
 
 function formatRecreateRuntimeLabel(container: SandboxContainerInfo): string {
   return `${container.runtimeLabel ?? container.containerName} [${container.backendId ?? "docker"}]`;
+}
+
+async function confirmRecreate(): Promise<boolean | symbol | undefined> {
+  const input = process.stdin;
+  if (input.readableEnded || input.destroyed) {
+    return undefined;
+  }
+  if (!input.isTTY) {
+    const chunks: Buffer[] = [];
+    try {
+      for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const end = bytes.findIndex((byte) => byte === 0x03 || byte === 0x0a || byte === 0x0d);
+        if (end < 0) {
+          chunks.push(bytes);
+          continue;
+        }
+        if (bytes[end] === 0x03) {
+          return false;
+        }
+        chunks.push(bytes.subarray(0, end));
+        break;
+      }
+    } catch (error) {
+      if (hasErrnoCode(error, "ERR_STREAM_PREMATURE_CLOSE")) {
+        return undefined;
+      }
+      throw error;
+    } finally {
+      input.pause();
+      input.unref?.();
+    }
+    const answer = Buffer.concat(chunks).toString("utf8").trim().toLowerCase();
+    if (answer === "y" || answer === "yes") {
+      return true;
+    }
+    if (answer === "n" || answer === "no") {
+      return false;
+    }
+    return undefined;
+  }
+
+  const eof = new AbortController();
+  let pendingEof: NodeJS.Immediate | undefined;
+  const inputClosed = () => {
+    pendingEof ??= setImmediate(() => eof.abort());
+  };
+  const onKeypress = (text: string | undefined, key: Key | undefined) => {
+    if (text === "\u0004" || (key?.ctrl === true && key.name === "d")) {
+      eof.abort();
+    }
+  };
+  input.once("end", inputClosed);
+  input.once("close", inputClosed);
+  input.on("keypress", onKeypress);
+  try {
+    const answer = await clackConfirm({
+      message: "This will stop and remove these containers. Continue?",
+      initialValue: false,
+      input,
+      signal: eof.signal,
+    });
+    return isCancel(answer) && eof.signal.aborted ? undefined : answer;
+  } finally {
+    clearImmediate(pendingEof);
+    input.off("end", inputClosed);
+    input.off("close", inputClosed);
+    input.off("keypress", onKeypress);
+  }
 }
 
 export async function sandboxListCommand(
@@ -158,15 +229,19 @@ export async function sandboxRecreateCommand(
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 
-      if (
-        !selected.force &&
-        (await clackConfirm({
-          message: "This will stop and remove these containers. Continue?",
-          initialValue: false,
-        })) !== true
-      ) {
-        runtime.log("Cancelled.");
-        return;
+      if (!selected.force) {
+        const answer = await confirmRecreate();
+        if (answer === undefined) {
+          runtime.error(
+            `Sandbox recreate needs a confirmation answer. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes, then confirm in a terminal or add --force to remove them non-interactively.`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+        if (answer !== true) {
+          runtime.log("Cancelled.");
+          return;
+        }
       }
 
       assertCurrent();
