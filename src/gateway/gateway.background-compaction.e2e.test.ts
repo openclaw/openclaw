@@ -1911,6 +1911,7 @@ it("compacts on request at once while another chat's idle summary is written", a
   contextWindow = 400_000;
   await start("memory");
   await fill(key, 100_000);
+  const answered = prefix(answers.at(-1)!);
   await waitForSessionMaintenance(key);
   promptCacheKeepWarmState.candidates.get(`main\0${key}`)!.dueAtMs = Infinity;
   await fill(other, 250_000);
@@ -1918,13 +1919,38 @@ it("compacts on request at once while another chat's idle summary is written", a
   await until(() => expect(held).toHaveLength(1));
   summaries = "write";
   requests.length = 0;
+  summaryBodies.length = 0;
   const work = compact(key);
   await vi.waitFor(() => expect(requests).toContain("summary"), { timeout: 10_000, interval: 20 });
   expect(await work).toMatchObject({ ok: true, compacted: true });
+  const summary = prefix(summaryBodies[0]!);
+  expect(summary.system).toEqual(answered.system);
+  expect(summary.tools).toEqual(answered.tools);
+  expect(summary.messages.slice(0, answered.messages.length)).toEqual(answered.messages);
   expect(compactions(key)).toBe(1);
   expect(held).toHaveLength(1);
   held.shift()?.();
   await idle;
+  await until(() => expect(stored(other)?.idleSummary).toBeDefined());
+}, 180_000);
+
+it("writes an early summary while another chat's idle summary is written", async () => {
+  const other = "agent:main:idle-beside-early";
+  const key = "agent:main:early-beside-idle";
+  contextWindow = 400_000;
+  await start();
+  await fill(key, 100_000);
+  promptCacheKeepWarmState.candidates.get(`main\0${key}`)!.dueAtMs = Infinity;
+  await fill(other, 250_000);
+  const { idle } = await runIdleSummary(other);
+  await until(() => expect(held).toHaveLength(1));
+  await send(key, "Asked beside the idle summary", 300_000);
+  await until(() => expect(held).toHaveLength(2));
+  for (const finish of held.splice(0)) {
+    finish();
+  }
+  await idle;
+  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   await until(() => expect(stored(other)?.idleSummary).toBeDefined());
 }, 180_000);
 

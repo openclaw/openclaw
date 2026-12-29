@@ -2709,6 +2709,11 @@ describe("keep-warm eligibility", () => {
           const next = promptCacheKeepWarmState.candidates.get(key)?.dueAtMs;
           expect(next).toBeGreaterThan(Date.now());
           expect(next).toBeLessThan(replyTs + 29 * 60_000);
+          const fullReads = () => reads.mock.calls.filter(([, options]) => options?.through).length;
+          expect(fullReads()).toBe(1);
+          promptCacheKeepWarmState.candidates.get(key)!.dueAtMs = 0;
+          await runPass(controller.signal);
+          expect(fullReads()).toBe(1);
         }
         if ("late" in row) {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
