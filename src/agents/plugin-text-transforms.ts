@@ -176,7 +176,11 @@ function rewrittenPrefixLength(
       ? undefined
       : replacementOffsets(context ?? text.slice(0, length), from);
   const preceding =
-    sourceStart && length < text.length && typeof from !== "string" && to.includes("$")
+    !explicitAppends &&
+    sourceStart &&
+    length < text.length &&
+    typeof from !== "string" &&
+    to.includes("$")
       ? replacementOffsets(text.slice(0, sourceStart), from)
       : undefined;
   let cursor = 0;
@@ -206,11 +210,7 @@ function rewrittenPrefixLength(
       );
       if (
         prior &&
-        (width.partial ||
-          (!explicitAppends &&
-            width.retained > 0 &&
-            !width.capture &&
-            width.copied !== width.retained))
+        (width.partial || (width.retained > 0 && !width.capture && width.copied !== width.retained))
       ) {
         return 0;
       }

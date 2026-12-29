@@ -4434,6 +4434,10 @@ it.each([
   "stable capture",
   "stable literal before capture",
   "stable named capture",
+  "stable next lookahead",
+  "terminal lookahead",
+  "replay pending prefix",
+  "replay removed prefix",
 ])("retained queue evidence after transfer: %s", async (mode) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -4441,24 +4445,34 @@ it.each([
   const source = createAssistantMessageEventStream();
   const queue = createAssistantMessageEventStream();
   const capture = mode.startsWith("stable");
+  const lookahead = mode.endsWith("lookahead");
+  const late = mode === "terminal lookahead";
+  const prefix = mode.endsWith("prefix");
+  const removed = mode === "replay removed prefix";
   const replay = mode.startsWith("replay");
   const pending = mode === "pending";
   const forward = mode === "mixed forward";
   const before = mode === "stable literal before capture";
   const transform = wrapStreamFnTextTransforms({
     streamFn: () => source,
-    output: capture
-      ? [
-          {
-            from: /^(?<head>H)/u,
-            to: before ? ":$1" : mode === "stable named capture" ? "$<head>:" : "$1:",
-          },
-          { from: before ? ":H" : "H:", to: "" },
-        ]
-      : [{ from: forward ? /^pre$/u : "header", to: "" }],
+    output: lookahead
+      ? [{ from: late ? /^#( *)(?=answer!)/u : /^#( *)(?=[^ ])/u, to: "$1" }]
+      : capture
+        ? [
+            {
+              from: /^(?<head>H)/u,
+              to: before ? ":$1" : mode === "stable named capture" ? "$<head>:" : "$1:",
+            },
+            { from: before ? ":H" : "H:", to: "" },
+          ]
+        : [{ from: forward ? /^pre$/u : "header", to: "" }],
   });
   const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    forward || replay ? () => queue : transform,
+    removed
+      ? wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: "header", to: "" }] })
+      : forward || replay
+        ? () => queue
+        : transform,
     {
       runId: "transfer",
       provider: model.provider,
@@ -4469,7 +4483,13 @@ it.each([
     },
   );
   const stream = await invoke(model, { messages: [] });
-  const chunks = capture ? ["H", "answer", "!"] : forward ? ["pre", "fix"] : ["header", "answer"];
+  const chunks = lookahead
+    ? ["#", "answer", "!"]
+    : capture
+      ? ["H", "answer", "!"]
+      : forward
+        ? ["pre", "fix"]
+        : ["header", "answer"];
   for (const [index, delta] of chunks.entries()) {
     clock.mockReturnValue(start + 20 + index * 20);
     const event = {
@@ -4480,15 +4500,22 @@ it.each([
         ? { buffered: true as const }
         : {}),
     };
+    if (prefix && index === 0) {
+      recordAssistantEventSnapshot(event, start + 15, false, "text", 0, true);
+    }
     if (pending) {
       recordAssistantEventSnapshot(event, undefined, true, "text", 0);
     }
     const timestamp =
-      replay && index === 1 ? start + 35 : mode === "replay confirmed" ? start + 15 : undefined;
+      replay && !prefix && index === 1
+        ? start + 35
+        : mode === "replay confirmed"
+          ? start + 15
+          : undefined;
     const provisional = mode === "replay pending" || (mode === "replay confirmed" && index === 0);
     source.push(
       event,
-      capture || (replay && mode !== "replay mixed")
+      lookahead || capture || (replay && mode !== "replay mixed")
         ? {
             trackTextAppends: true,
             snapshotAt: timestamp,
@@ -4512,18 +4539,30 @@ it.each([
   clock.mockReturnValue(start + 100);
   const message = createAssistantOutput(model);
   message.content = pending ? [] : [{ type: "text", text: chunks.join("") }];
-  finalizeTransportStream({
-    stream: forward || replay ? queue : source,
-    output: message,
-    terminalAt: start + 100,
-  });
+  if (prefix) {
+    failTransportStream({ stream: queue, output: message, error: new Error("interrupted") });
+  } else {
+    finalizeTransportStream({
+      stream: forward || replay ? queue : source,
+      output: message,
+      terminalAt: start + 100,
+    });
+  }
   const delivered = [];
   for await (const event of stream) {
     if (event.type === "text_delta") {
       delivered.push([event.delta, Boolean(event.buffered)]);
     }
   }
-  const expected = capture ? "answer!" : forward ? "prefix" : replay ? "headeranswer" : "answer";
+  const expected = removed
+    ? "answer"
+    : capture || lookahead
+      ? "answer!"
+      : forward
+        ? "prefix"
+        : replay
+          ? "headeranswer"
+          : "answer";
   expect(delivered).toEqual([[expected, replay]]);
   expect((await stream.result()).content).toMatchObject(
     pending ? [] : [{ type: "text", text: expected }],
@@ -4531,7 +4570,17 @@ it.each([
   expect(await exportedTiming()).toEqual({
     first: capture ? 40 : undefined,
     generation: capture ? 60 : undefined,
-    bound: pending || capture ? undefined : forward || mode === "replay pending" ? 40 : 35,
+    bound: prefix
+      ? removed
+        ? 40
+        : 15
+      : late
+        ? 60
+        : pending || capture
+          ? undefined
+          : forward || mode === "replay pending"
+            ? 40
+            : 35,
   });
 });
 

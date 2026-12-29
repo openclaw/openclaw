@@ -193,7 +193,10 @@ export function getAssistantEventTimes(event: object) {
   if (!times?.replayGroup || !times.liveAppend) {
     return times;
   }
-  let origin: LiveAppend | undefined;
+  let origin: TextArrival | undefined =
+    times.firstTextLength && times.snapshotAt !== undefined && !times.unverifiedText
+      ? times
+      : undefined;
   for (let part: LiveAppend | undefined = times.liveAppend; part; part = part.previous) {
     if (
       part.replayGroup !== times.replayGroup ||
