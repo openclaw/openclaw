@@ -5,7 +5,7 @@ import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { visitConfigValueTree } from "../config/value-tree.js";
-import { isMissingPathError } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { runInstallCommand } from "../infra/install-command.js";
@@ -23,7 +23,7 @@ import {
   resolvePluginNpmProjectDir,
   resolvePluginNpmProjectsDir,
 } from "./install-paths.js";
-import { hasRetainedManagedNpmKeepFilesMarker } from "./managed-npm-retention.js";
+import { hasRetainedManagedNpmInstallMarker } from "./managed-npm-retention.js";
 import { relinkOpenClawPeerDependenciesInManagedNpmRoot } from "./plugin-peer-link.js";
 import { defaultSlotIdForKey, resolveRetainedContextEngineIds } from "./slots.js";
 import {
@@ -89,6 +89,7 @@ export type PluginUninstallDirectoryRemoval = {
   additionalTargets?: string[];
   retainedTargets?: string[];
   warnings?: string[];
+  inspectionFailedTargets?: string[];
   cleanup?:
     | {
         kind: "npm";
@@ -117,7 +118,12 @@ function resolveSiblingManagedNpmProjectDirs(params: {
   npmRoot: string;
   packageName: string;
   referencedPaths: readonly string[];
-}): { additionalTargets: string[]; retainedTargets: string[]; warnings: string[] } {
+}): {
+  additionalTargets: string[];
+  retainedTargets: string[];
+  warnings: string[];
+  inspectionFailedTargets: string[];
+} {
   const projectsDir = path.dirname(path.resolve(params.npmRoot));
   const npmDir = path.dirname(projectsDir);
   const candidates = new Set<string>([
@@ -131,8 +137,13 @@ function resolveSiblingManagedNpmProjectDirs(params: {
       }
     }
   } catch (error) {
-    if (isMissingPathError(error)) {
-      return { additionalTargets: [], retainedTargets: [], warnings: [] };
+    if (isMissingPathError(error) && !hasErrnoCode(error, "ENOTDIR")) {
+      return {
+        additionalTargets: [],
+        retainedTargets: [],
+        warnings: [],
+        inspectionFailedTargets: [],
+      };
     }
     return {
       additionalTargets: [],
@@ -140,6 +151,7 @@ function resolveSiblingManagedNpmProjectDirs(params: {
       warnings: [
         `Could not inspect older plugin project folders in ${projectsDir}: ${formatErrorMessage(error)}. Leftover folders may remain; fix the filesystem problem and run uninstall again to retry cleanup.`,
       ],
+      inspectionFailedTargets: [projectsDir],
     };
   }
   const additionalTargets: string[] = [];
@@ -149,8 +161,10 @@ function resolveSiblingManagedNpmProjectDirs(params: {
       continue;
     }
     const packageDir = path.join(candidate, "node_modules", ...params.packageName.split("/"));
+    // A canonical owned root whose package directory is already gone is a
+    // partially removed leftover; keep it eligible so retry can finish it.
     if (
-      !pathMayExistSync(packageDir) ||
+      !pathMayExistSync(candidate) ||
       !isPluginNpmProjectDir({ packageName: params.packageName, projectDir: candidate, npmDir })
     ) {
       continue;
@@ -159,14 +173,16 @@ function resolveSiblingManagedNpmProjectDirs(params: {
       params.referencedPaths.some((referencedPath) =>
         isUninstallPathInsideOrEqual(candidate, referencedPath),
       ) ||
-      hasRetainedManagedNpmKeepFilesMarker(packageDir)
+      // Any retained marker defers this generation to the Gateway
+      // retirement owner, which protects paths a running Gateway may use.
+      hasRetainedManagedNpmInstallMarker(packageDir)
     ) {
       retainedTargets.push(candidate);
     } else {
       additionalTargets.push(candidate);
     }
   }
-  return { additionalTargets, retainedTargets, warnings: [] };
+  return { additionalTargets, retainedTargets, warnings: [], inspectionFailedTargets: [] };
 }
 
 function resolveUninstallDirectoryRemoval(params: {
@@ -194,7 +210,12 @@ function resolveUninstallDirectoryRemoval(params: {
             packageName: cleanup.packageName,
             referencedPaths: params.referencedPaths ?? [],
           })
-        : { additionalTargets: [], retainedTargets: [], warnings: [] };
+        : {
+            additionalTargets: [],
+            retainedTargets: [],
+            warnings: [],
+            inspectionFailedTargets: [],
+          };
     return {
       target: installPath,
       ...(siblings.additionalTargets.length
@@ -202,6 +223,9 @@ function resolveUninstallDirectoryRemoval(params: {
         : {}),
       ...(siblings.retainedTargets.length ? { retainedTargets: siblings.retainedTargets } : {}),
       ...(siblings.warnings.length ? { warnings: siblings.warnings } : {}),
+      ...(siblings.inspectionFailedTargets.length
+        ? { inspectionFailedTargets: siblings.inspectionFailedTargets }
+        : {}),
       cleanup: { kind: "npm", ...cleanup },
     };
   }
@@ -735,21 +759,34 @@ export async function applyPluginUninstallDirectoryRemoval(
   if (
     !removal?.additionalTargets?.length &&
     !removal?.retainedTargets?.length &&
-    !removal?.warnings?.length
+    !removal?.warnings?.length &&
+    !removal?.inspectionFailedTargets?.length
   ) {
     return primary;
   }
   const warnings = [...primary.warnings, ...(removal.warnings ?? [])];
-  const failedAdditionalTargets: string[] = [];
+  const failedAdditionalTargets: string[] = [...(removal.inspectionFailedTargets ?? [])];
   let directoryRemoved = primary.directoryRemoved;
   if (removal.cleanup?.kind === "npm") {
-    for (const target of removal.additionalTargets ?? []) {
+    // Snapshot: the mutation guard replans and may splice targets out of
+    // removal.additionalTargets while cleanup runs; iterating the live
+    // array could skip the next leftover.
+    for (const target of [...(removal.additionalTargets ?? [])]) {
       const packageDir = path.join(
         target,
         "node_modules",
         ...removal.cleanup.packageName.split("/"),
       );
-      if (hasRetainedManagedNpmKeepFilesMarker(packageDir)) {
+      beforePersistentApply?.();
+      if (!removal.additionalTargets?.includes(target)) {
+        if (!removal.retainedTargets?.includes(target)) {
+          warnings.push(
+            `Retained leftover plugin directory ${target}: it is still referenced or marked to keep its files, so cleanup must wait until that reference is removed.`,
+          );
+        }
+        continue;
+      }
+      if (hasRetainedManagedNpmInstallMarker(packageDir)) {
         warnings.push(
           `Retained leftover plugin directory ${target}: it is still referenced or marked to keep its files, so cleanup must wait until that reference is removed.`,
         );
@@ -765,7 +802,14 @@ export async function applyPluginUninstallDirectoryRemoval(
             rootKind: "isolated-project",
           },
         },
-        beforePersistentApply,
+        () => {
+          beforePersistentApply?.();
+          if (!removal.additionalTargets?.includes(target)) {
+            throw new Error(
+              `Leftover plugin directory became referenced during cleanup: ${target}. Remove the reference and retry.`,
+            );
+          }
+        },
       );
       warnings.push(...sibling.warnings);
       directoryRemoved = directoryRemoved || sibling.directoryRemoved;
