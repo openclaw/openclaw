@@ -17,7 +17,7 @@ type EnglishCatalog = TranslationMap & {
   capacityMeter: TranslationMap;
   skillGroups: TranslationMap;
   skillStatus: TranslationMap;
-  labsPage: TranslationMap & { localEmbeddings: TranslationMap };
+  labsPage: TranslationMap;
   agentChip: TranslationMap;
   agentsHome: TranslationMap;
   logbook: TranslationMap;
@@ -1104,7 +1104,6 @@ const startupEnglish = {
     saveErrorTitle: "Couldn’t save this setting. Try again.",
     saveFailed: "The feature setting could not be saved.",
     decisionAssistance: {},
-    localEmbeddings: { title: "Local embeddings" },
     usageRankedToolIndex: {},
 
     hostDesktop: {},

@@ -1,4 +1,5 @@
 import type { TranslationMap } from "../lib/types.ts";
+import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
 import { en } from "./en.ts";
 
 const enLabs = {
@@ -17,7 +18,7 @@ const enLabs = {
       refresh: "Refresh configuration",
     },
     localEmbeddings: {
-      title: en.labsPage.localEmbeddings.title,
+      ...registerSettingsSidebarEnglish.catalog.labsPage.localEmbeddings,
       admin: "Ask an administrator to change this setting.",
       unavailable: "Install, update or enable ONNX, then try again.",
       review: "In Plugins, review ONNX permissions and enable it. Then try again in Labs.",

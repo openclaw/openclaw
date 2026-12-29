@@ -3,6 +3,7 @@ import { en } from "./en.ts";
 
 const enSettingsSidebar = {
   agents: { createdBy: "Created by {id}" },
+  labsPage: { localEmbeddings: { title: "Local embeddings" } },
   configView: {
     applying: "Applying…",
     autoSaveSaving: "Saving…",

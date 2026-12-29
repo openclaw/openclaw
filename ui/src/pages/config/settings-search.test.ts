@@ -112,6 +112,7 @@ it("keeps target metadata cold and loads Settings English when search opens", as
   const sharedKeys = ["configView.adminRequired", "updates.confirm.message"];
   const sharedCopy = sharedKeys.map((key) => runtime.t(key));
   const lazyKeys = [
+    "labsPage.localEmbeddings.title",
     "configView.autoSaveSaving",
     "configPage.themeImported",
     "configView.chatPrefs.title",
