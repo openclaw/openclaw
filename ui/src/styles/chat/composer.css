@@ -730,9 +730,6 @@
   padding: 0;
   border: 0;
   background: transparent;
-  width: 28px;
-  height: 28px;
-  border-radius: 10px;
 }
 
 .chat-talk-input-picker__trigger {
@@ -2103,7 +2100,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   display: flex;
   flex-direction: column;
   gap: 0;
-  padding: 0;
   overflow: hidden;
 }
 
@@ -3317,7 +3313,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   --oc-overlay-max-height: 480px;
   border-radius: var(--chat-composer-radius, 25px);
   background: var(--card);
-  box-shadow: var(--menu-shadow);
   overflow: hidden;
 }
 

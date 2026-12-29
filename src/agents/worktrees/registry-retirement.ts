@@ -167,6 +167,15 @@ export async function deferWorktreeCleanup(
   return await mutateCleanupRecord(env, { type: "worktrees.deferCleanup", input }, assertCurrent);
 }
 
+export async function isWorktreeStorageAvailable(
+  observed: Pick<ManagedWorktreeRecord, "repoRoot" | "path">,
+) {
+  return (
+    (await worktreePathExists(observed.repoRoot)) &&
+    (await worktreePathExists(path.dirname(observed.path)))
+  );
+}
+
 export async function retireMissingRegistryWorktree(
   env: NodeJS.ProcessEnv,
   observed: WorktreeRetirementOperations["worktrees.retireMissing"]["input"]["observed"],
@@ -182,17 +191,14 @@ export async function retireMissingRegistryWorktree(
     }),
     protection,
   });
-  const storageAvailable = async () =>
-    (await worktreePathExists(observed.repoRoot)) &&
-    (await worktreePathExists(path.dirname(observed.path)));
-  if (!(await storageAvailable())) {
+  if (!(await isWorktreeStorageAvailable(observed))) {
     return await preserve("storage-unavailable");
   }
   if (missing === "checkout") {
     if (await worktreePathExists(observed.path)) {
       return await preserve("checkout-reappeared");
     }
-    if (!(await storageAvailable())) {
+    if (!(await isWorktreeStorageAvailable(observed))) {
       return await preserve("storage-unavailable");
     }
   }

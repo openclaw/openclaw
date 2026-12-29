@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ExecExitDelivery } from "../auto-reply/reply/session-event-contract.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -13,11 +14,13 @@ import {
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
   sourceRunId?: string;
   mcpTask?: true;
+  execDelivery?: ExecExitDelivery;
 }>;
 
 export type Owed = {
@@ -183,6 +186,10 @@ export async function withhold(
     await closeQueued(opened, cause, disposition);
   } finally {
     await opened.store.release();
+  }
+  if (opened.pending) {
+    const { agentId, sessionKey } = item.to;
+    emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
   }
 }
 

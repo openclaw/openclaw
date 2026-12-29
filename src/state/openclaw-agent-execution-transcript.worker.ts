@@ -214,12 +214,10 @@ export async function loadAgentTranscriptReadOperations() {
       context,
     ) =>
       readResult(() => {
-        const result = snapshot(input, context, (database) =>
-          fence.runWithSessionTranscriptReadFence(input.admission, () =>
-            raw.readTranscriptRawDeltaInDatabase(database, input.resolved, input.limits),
-          ),
+        const database = open(input, context);
+        return fence.runWithSessionTranscriptReadFence(input.admission, () =>
+          raw.readWorkerTranscriptRawDelta(database, input.resolved, input.limits),
         );
-        return result.found ? result.value : { kind: "missing" as const };
       }),
     "session.transcript.visibleDelta.read": (
       input: SessionTranscriptExecutionReadInputs["visible"],

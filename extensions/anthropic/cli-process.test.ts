@@ -652,10 +652,15 @@ it("discovers native models without a turn, resolving aliases and retaining unma
       } });
     });
   `);
-  interceptSpawn((_owner, spawn) => (options) => {
+  const onExit = vi.fn();
+  let windowsFallback = false;
+  interceptSpawn((_owner, spawn) => async (options) => {
     expect(options.args).not.toContain("--model");
     expect(options.args).toContain("--tools");
-    return spawn({ ...options, command: context.command, args: context.args });
+    const child = await spawn({ ...options, command: context.command, args: context.args });
+    windowsFallback = process.platform === "win32" && !child.jobKillOnClose;
+    child.onExit(onExit);
+    return child;
   });
   expect(await discoverClaudeCliModels({ env: context.env })).toEqual([
     expect.objectContaining({
@@ -684,6 +689,10 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     }),
     expect.objectContaining({ id: "claude-hidden", name: "Default (recommended)" }),
   ]);
+  if (windowsFallback) {
+    return;
+  }
+  expect(onExit).toHaveBeenCalledWith(0, null);
 });
 
 it("keeps Claude Code's alias selectors on the models its menu resolves them to", async () => {

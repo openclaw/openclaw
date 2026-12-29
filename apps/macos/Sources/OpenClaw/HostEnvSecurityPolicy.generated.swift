@@ -464,6 +464,7 @@ enum HostEnvSecurityPolicy {
         "PIP_PYPI_URL",
         "PIP_TRUSTED_HOST",
         "PROMPT_COMMAND",
+        "PYTHONPLATLIBDIR",
         "PYTHONSTARTUP",
         "PYTHONUSERBASE",
         "REDIS_URL",

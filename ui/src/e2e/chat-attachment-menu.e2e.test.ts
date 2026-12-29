@@ -1,7 +1,10 @@
 import type { FileChooser, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { captureComposerProof } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  captureComposerProof,
+} from "./browser-talk-start-stop.fixtures.ts";
 import {
   attachmentBrowser,
   attachmentImage,
@@ -17,9 +20,7 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Platform attachment menu",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 type ChatFixture = {

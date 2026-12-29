@@ -253,7 +253,9 @@ function resolvePinnedImageEntry(
     providerRegistry,
     modelOverride,
   });
-  return selected?.entry;
+  return selected?.configuredModelIndex === undefined
+    ? selected?.entry
+    : cfg.tools?.media?.models?.[selected.configuredModelIndex];
 }
 
 export async function prepareImageDescriptionInput(

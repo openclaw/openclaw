@@ -41,6 +41,7 @@ import {
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
 import {
   buildAgentFilterOptions,
+  buildAgentScopeOptions,
   normalizeActiveAgentFilter,
   matchesAgentScope,
   workboardAgentsList,
@@ -648,11 +649,7 @@ export function createWorkboardPage(
             class="workboard-scope"
             options={[
               { value: "", label: t("workboard.allAgents"), icon: "users" },
-              ...agents().map((agent) => ({
-                value: agent.id,
-                label: agent.name ?? agent.identity?.name ?? agent.id,
-                agent,
-              })),
+              ...buildAgentScopeOptions(agents()),
               ...(missing() ? [{ value: scope()!, label: scope()!, agent: { id: scope()! } }] : []),
             ]}
             value={scope() ?? ""}

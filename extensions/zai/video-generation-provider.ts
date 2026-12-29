@@ -183,6 +183,7 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       if (!taskId) {
         throw new Error("Z.AI video generation response missing task id");
       }
+      deadline.label = `Z.AI video generation task ${taskId}`;
       const completed = await pollProviderOperationJson<Record<string, unknown>>({
         url: `${baseUrl}/async-result/${encodeURIComponent(taskId)}`,
         headers,

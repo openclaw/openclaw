@@ -94,6 +94,7 @@ export async function createHarness(
     afterReconcile?: () => Promise<void> | void;
     deviceRunnerAvailable?: boolean;
     isCurrentNodePlacement?: DispatchOptions["isCurrentNodePlacement"];
+    waitForDevice?: DispatchOptions["waitForDevice"];
   } = {},
 ) {
   const reconciledManifestRef = MANIFEST_REF.replaceAll("b", "c");
@@ -519,6 +520,7 @@ export async function createHarness(
           }
         : { requiredNodeCommands: [], consumesWorkerSlot: true },
     isCurrentNodePlacement: options.isCurrentNodePlacement ?? (() => true),
+    waitForDevice: options.waitForDevice,
     runReclaimBarrier:
       options.runReclaimBarrier ??
       (async ({ sessionId, sessionKey, authorize, beforeDrain, begin, reclaim }) =>
@@ -630,7 +632,13 @@ export async function createHarness(
       });
     },
     markEnvironmentNodeDeviceId: (nodeDeviceId: string) => {
-      setEnvironment({ ...attached, providerId: "device", nodeDeviceId, sshEndpoint: null });
+      setEnvironment({
+        ...attached,
+        providerId: "device",
+        nodeDeviceId,
+        sharedHost: true,
+        sshEndpoint: null,
+      });
     },
     markEnvironmentAttachments: (attachedSessionIds: string[]) =>
       setEnvironment({ ...attached, attachedSessionIds }),

@@ -216,8 +216,17 @@ describe("sandboxRecreateCommand", () => {
     expect(remove.mock.calls).toEqual([["success"], ["failure"]]);
     expect(clackConfirm).not.toHaveBeenCalled();
     if (!browser) {
-      expect(runtime.log).toHaveBeenCalledWith("  - success [docker] (running)");
-      expect(runtime.log).toHaveBeenCalledWith("  - failure [docker] (stopped)");
+      expect(runtime.log.mock.calls.flat()).toEqual([
+        "\nSandbox runtimes to be recreated:\n",
+        "📦 Sandbox Runtimes:",
+        "  - success [docker] (running)",
+        "  - failure [docker] (stopped)",
+        "\nTotal: 2 runtime(s)",
+        "\nRemoving sandbox runtimes...\n",
+        "✓ Removed success",
+        "\nDone: 1 removed, 1 failed",
+        "\nRuntimes will be automatically recreated when the agent is next used.",
+      ]);
     }
     const errorOutput = expectOutput(
       "error",

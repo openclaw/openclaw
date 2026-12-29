@@ -2,6 +2,12 @@ import type { Tool } from "@modelcontextprotocol/client";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import {
+  type McpToolTraceOptions,
+  runWithRestoredMcpTrace,
+  withMcpToolResultTrace,
+} from "../infra/diagnostic-trace-propagation.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { logWarn } from "../logger.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
@@ -53,11 +59,7 @@ import {
   toLegacyMcpListResourceTemplatesResult,
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
-import {
-  createMcpStartupBackoff,
-  McpStartupBackoffError,
-  runInDetachedMcpStartupContext,
-} from "./mcp-startup-backoff.js";
+import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
 import { resolveStdioMcpServerLaunchConfig } from "./mcp-stdio.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
@@ -151,7 +153,9 @@ function createServerMcpRuntime(
   let serverBackoff: McpServerBackoffState | undefined;
   const failIfDisposed = () => {
     if (retiredCatalog) {
-      throw new Error(`bundle-mcp runtime disposed for session ${params.sessionId}`);
+      throw new Error(
+        `bundle-mcp runtime disposed for session ${params.sessionId}. Retry MCP discovery on the next turn.`,
+      );
     }
   };
   const requireConnectedSession = (): BundleMcpSession => {
@@ -347,7 +351,7 @@ function createServerMcpRuntime(
     }
     const inFlight = (async (): Promise<McpToolCatalog> => {
       const {
-        client: { Client, SessionMcpClient },
+        client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
         lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
@@ -436,6 +440,7 @@ function createServerMcpRuntime(
                 }),
           },
         );
+        client.traceTarget = { serverName: safeServerName, transport: transport.transportType };
         const createdSession: BundleMcpSession = {
           serverName,
           client,
@@ -522,10 +527,18 @@ function createServerMcpRuntime(
           // The connection outlives the requesting run, and its open transport streams keep the
           // async context they started in, so connect outside the run's work and plugin scopes.
           const connect = (connectingSession: BundleMcpSession) =>
-            runInDetachedMcpStartupContext(() =>
-              initializeWithDiscoveryContext(connectingSession, () =>
-                ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
-              ),
+            traceMcpHandshake(
+              {
+                serverName: safeServerName,
+                transportType: connectingSession.transportType,
+                transport: connectingSession.transport,
+              },
+              () =>
+                runDetachedMcpCatalogSetup(connectingSession.client, () =>
+                  initializeWithDiscoveryContext(connectingSession, () =>
+                    ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+                  ),
+                ),
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
@@ -566,7 +579,7 @@ function createServerMcpRuntime(
         if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
           // The change stream is session-owned like the connection, so it starts detached too.
-          await runInDetachedMcpStartupContext(async () => {
+          await runDetachedMcpCatalogSetup(subscribedSession.client, async () => {
             const subscription = subscribedSession.nativeBridge
               ? await subscribedSession.nativeBridge.listenForCatalogChanges(
                   subscribedSession.requestTimeoutMs,
@@ -826,46 +839,63 @@ function createServerMcpRuntime(
         name: toolName,
         inputSchema: session.toolMetadata?.inputSchemaForCall(toolName) ?? { type: "object" },
       };
-      const result = await runInteractiveMcpRequest(
-        session,
-        (requestOptions) => {
-          options?.assertCurrent?.();
-          return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
-            session.client.callTool(
-              {
-                name: toolName,
-                arguments: isRecord(input) ? input : {},
-                ...(options?._meta ? { _meta: options._meta } : {}),
-              },
-              { ...requestOptions, toolDefinition },
-            ),
-          );
-        },
-        undefined,
-        toolDefinition,
-      );
-      const tasks = await import("./mcp-task.js");
-      const handle = tasks.readMcpTaskHandle(result);
-      if (!handle) {
-        validateResult?.(result);
-        return toLegacyMcpCallToolResult(result);
-      }
-      const requestTask = async <M extends keyof typeof tasks.mcpTaskRequestSchemas>(method: M) => {
-        const current = await getActiveSession(requestedServer);
-        return runGuardedMcpRequest(
-          current,
-          (signal) =>
-            current.client.request(
-              { method, params: { taskId: handle.taskId } },
-              tasks.mcpTaskRequestSchemas[method],
-              { timeout: current.requestTimeoutMs, signal },
-            ),
-          { failureBackoff: "ignore" },
+      const outcome = await withMcpToolResultTrace(async (traceOptions) => {
+        const result = await runInteractiveMcpRequest(
+          session,
+          (requestOptions) => {
+            options?.assertCurrent?.();
+            return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
+              session.client.callTool(
+                {
+                  name: toolName,
+                  arguments: isRecord(input) ? input : {},
+                  ...(options?._meta ? { _meta: options._meta } : {}),
+                },
+                { ...requestOptions, ...traceOptions, toolDefinition },
+              ),
+            );
+          },
+          undefined,
+          toolDefinition,
         );
+        const tasks = await import("./mcp-task.js");
+        const handle = tasks.readMcpTaskHandle(result);
+        if (!handle) {
+          validateResult?.(result);
+          return { result: toLegacyMcpCallToolResult(result) };
+        }
+        return { handle, tasks };
+      });
+      if (!outcome.handle) {
+        return outcome.result;
+      }
+      const { handle, tasks } = outcome;
+      const taskTrace = getActiveDiagnosticTraceContext();
+      const requestTask = <M extends keyof typeof tasks.mcpTaskRequestSchemas>(
+        method: M,
+        traceOptions?: McpToolTraceOptions,
+      ) => {
+        const execute = async () => {
+          const current = await getActiveSession(requestedServer);
+          return runGuardedMcpRequest(
+            current,
+            (signal) =>
+              current.client.request(
+                { method, params: { taskId: handle.taskId } },
+                tasks.mcpTaskRequestSchemas[method],
+                { timeout: current.requestTimeoutMs, signal, ...traceOptions },
+              ),
+            { failureBackoff: "ignore" },
+          );
+        };
+        return getActiveDiagnosticTraceContext() === taskTrace
+          ? execute()
+          : runWithRestoredMcpTrace(taskTrace, execute);
       };
       const task = tasks.createFollowedMcpTask({
         handle,
-        get: (signal) => runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get")),
+        get: (signal, traceOptions) =>
+          runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get", traceOptions)),
         cancel: (signal) =>
           runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
         retired: lifecycleAbortController.signal,
@@ -876,7 +906,14 @@ function createServerMcpRuntime(
         validateResult,
       });
       const followed: McpFollowedTask = {
-        cancel: task.cancel,
+        cancel: async () => {
+          const finished = await task.cancel();
+          try {
+            return finished && toLegacyMcpCallToolResult(finished);
+          } catch {
+            return undefined;
+          }
+        },
         settle: async (settleOptions) =>
           toLegacyMcpCallToolResult(await task.settle(settleOptions)),
       };

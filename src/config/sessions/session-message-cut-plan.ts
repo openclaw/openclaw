@@ -23,6 +23,7 @@ import type {
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
+  relinkSelectedTranscriptEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
   selectSessionTranscriptTreeTipNodes,
@@ -447,11 +448,7 @@ function resolveForkPrefix(
   const prefix: TranscriptEvent[] = [];
   for (const node of activePath.slice(0, targetIndex)) {
     const entry = asRecord(node.entry);
-    prefix.push(
-      entry && entry.parentId !== node.parentId
-        ? { ...entry, parentId: node.parentId }
-        : node.entry,
-    );
+    prefix.push(entry ? relinkSelectedTranscriptEntry(entry, node.parentId) : node.entry);
   }
   return {
     status: "cut",

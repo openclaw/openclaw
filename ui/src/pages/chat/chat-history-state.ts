@@ -15,6 +15,7 @@ import type {
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -22,6 +23,7 @@ import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 
 export type InitialChatHistoryReceipt = {
   paramsKey: string;
+  commandRevision?: string;
   result: GatewaySessionInitialHistoryResult;
   observation: Omit<ChatHistoryObservation, "run">;
   owner: object;
@@ -62,6 +64,7 @@ type ChatHistoryLoadState =
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
         promise: Promise<ObservedChatHistoryResult | undefined>;
+        completedRun?: () => string | undefined;
         startup: boolean;
         deferBranches: boolean;
         fresh: boolean;
@@ -117,6 +120,10 @@ type ChatHistoryPaneRequests = {
   compactOpeningSessionKey?: string;
   compactOpeningMs?: number;
   historyRead?: AbortController;
+  ownInputLookup?: {
+    current: () => boolean;
+    resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
+  };
   retireOlderPages?: () => void;
   syncRetries: Map<
     "subscription" | "history",
@@ -242,6 +249,11 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     return;
   }
   delete requests.historyRead;
+  delete requests.ownInputLookup;
+  const view = getChatPendingInputs(state);
+  if (view) {
+    delete view.ownCancellationRuns;
+  }
   requests.historyVersion += 1;
   if (!resume && isChatHistoryLoading(load)) {
     setChatHistoryLoad(state, { phase: "idle" });

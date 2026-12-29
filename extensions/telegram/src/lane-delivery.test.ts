@@ -225,6 +225,7 @@ describe("createLaneTextDeliverer", () => {
     expect(harness.editStreamMessage).toHaveBeenCalledWith(
       expect.objectContaining({ messageId: 999, buttons }),
     );
+    expect(answer.markButtonsReplaced).toHaveBeenCalledOnce();
     expect(harness.sendPayload).not.toHaveBeenCalled();
   });
 });

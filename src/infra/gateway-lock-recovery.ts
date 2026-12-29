@@ -380,7 +380,7 @@ export async function recoverGatewayLock(
         observed.holder.processNamespace === undefined)
     ) {
       throw new Error(
-        `Gateway holder ${observed.holder.pid} ${status === "alive" ? "is still live" : "could not be verified dead"}; stop it before recovering its lock.`,
+        `Gateway holder ${observed.holder.pid} ${status === "alive" ? "is still live" : "could not be verified dead"}; stop it before recovering its lock.${status === "alive" ? "" : " If it has already stopped, wait two minutes, then inspect the lock again."}`,
       );
     }
   }

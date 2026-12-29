@@ -41,7 +41,16 @@ async function runModelsListCommand(
 ) {
   ensureFlagCompatibility(opts);
   signal?.throwIfAborted();
+  const rawAgent = opts.agent?.trim();
+  if (opts.agent !== undefined && !rawAgent) {
+    const message = "--agent must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   const rawProvider = opts.provider?.trim();
+  if (opts.provider !== undefined && !rawProvider) {
+    const message = "--provider must not be blank";
+    throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
+  }
   if (rawProvider && /\s/u.test(rawProvider)) {
     const message = `Invalid provider filter "${sanitizeTerminalText(rawProvider)}". Use a provider id such as "moonshot", not a display label.`;
     throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
@@ -49,7 +58,7 @@ async function runModelsListCommand(
   const provider = rawProvider ? normalizeProviderId(rawProvider) : undefined;
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const params: ModelsListParams = {
-    ...(opts.agent?.trim() ? { agentId: opts.agent.trim() } : {}),
+    ...(rawAgent ? { agentId: rawAgent } : {}),
     view: opts.all || provider ? "all" : "default",
     ...(provider ? { provider } : {}),
     includeDetails: true,

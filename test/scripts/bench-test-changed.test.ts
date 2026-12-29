@@ -31,7 +31,9 @@ describe("bench-test-changed script", () => {
     { mode: "worktree", consumer: true },
     { mode: "ref", consumer: true },
     { mode: "worktree", consumer: false },
-  ])("benchmarks source changes in $mode mode with consumer=$consumer", ({ mode, consumer }) => {
+    { mode: "worktree", consumer: true, routedEmpty: true },
+  ])("benchmarks $mode changes, consumer=$consumer routedEmpty=$routedEmpty", (testCase) => {
+    const { mode, consumer, routedEmpty = false } = testCase;
     const root = createTempDir("openclaw-changed-bench-");
     const env = createNestedGitEnv();
     const git = (...args: string[]) =>
@@ -55,7 +57,14 @@ describe("bench-test-changed script", () => {
       'export default { test: { globals: true, include: ["src/**/*.test.ts"], maxWorkers: 1 } };\n',
     );
     // Isolate the root baseline: routing is a separate owner, but Vitest selection is real.
-    fs.writeFileSync(path.join(root, "scripts/test-projects.mts"), "export {};\n");
+    fs.writeFileSync(
+      path.join(root, "scripts/test-projects.mts"),
+      [
+        'import fs from "node:fs";',
+        'fs.writeFileSync("node_modules/routed.json", JSON.stringify(process.argv.slice(2)));',
+        routedEmpty ? 'console.error("[test] skipped 0 Vitest shards in 1ms");' : "",
+      ].join("\n"),
+    );
     const vitestCli = path.join(
       path.dirname(fileURLToPath(import.meta.resolve("vitest/package.json"))),
       "vitest.mjs",
@@ -77,19 +86,33 @@ describe("bench-test-changed script", () => {
         ].join("\n"),
       );
     }
+    const staged = path.join(root, "src/staged.ts");
+    fs.writeFileSync(staged, "export {};\n");
     git("init", "--quiet");
     git("add", ".");
     git("commit", "--quiet", "-m", "fixture");
     fs.appendFileSync(source, "\n");
     if (mode === "ref") {
       git("commit", "--quiet", "-am", "source change");
+    } else {
+      fs.writeFileSync(staged, "export const edited = true;\n");
+      git("add", "src/staged.ts");
+      fs.writeFileSync(staged, "export {};\n");
     }
     const result = runBenchTestChanged(
       ["--cwd", root, "--no-rss", ...(mode === "worktree" ? ["--worktree"] : ["--ref", "HEAD^"])],
       env,
     );
-    expect(result.status, result.stderr).toBe(consumer ? 0 : 1);
-    if (consumer) {
+    expect(
+      JSON.parse(fs.readFileSync(path.join(root, "node_modules/routed.json"), "utf8")),
+    ).toEqual(["--changed", mode === "worktree" ? "HEAD" : "HEAD^"]);
+    expect(result.stdout.includes("- src/staged.ts")).toBe(mode === "worktree");
+    expect(result.status, result.stderr).toBe(consumer && !routedEmpty ? 0 : 1);
+    if (routedEmpty) {
+      expect(fs.existsSync(receipt)).toBe(false);
+      expect(result.stderr).toContain("[bench-test-changed] no tests selected");
+      expect(result.stdout).not.toContain("wall=");
+    } else if (consumer) {
       expect(fs.readFileSync(receipt, "utf8")).toBe("42");
       expect(result.stdout).toContain("[bench-test-changed] delta wall=");
     } else {

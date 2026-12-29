@@ -469,6 +469,67 @@ it("returns the hosted video above the configured media cap", async () => {
   ).resolves.toMatchObject({ videos: [{ url: outputUrl }] });
 });
 
+it.each([
+  ["stalls", 30_000, ": response body stalled for 30000ms"],
+  [
+    "disconnects",
+    0,
+    ": terminated; retrieve this task through the Runway API, then download its output.",
+  ],
+  ["times out", 1_000, " timed out after 1000ms"],
+] as const)("retains the task ID when the output body %s", async (mode, waitMs, suffix) => {
+  vi.useFakeTimers();
+  const cancel = vi.fn();
+  const disconnected = new TypeError("terminated", { cause: new Error("other side closed") });
+  let sentChunk = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sentChunk) {
+        controller.enqueue(new TextEncoder().encode("partial-video"));
+        sentChunk = true;
+      } else if (mode === "disconnects") {
+        controller.error(disconnected);
+      }
+    },
+    cancel,
+  });
+  try {
+    mockSuccessfulTask([], new Response(body, { headers: { "content-type": "video/mp4" } }));
+    const generated = generateVideo({
+      model: "aleph2",
+      inputVideos: [{ url: "https://example.com/input.mp4" }],
+      timeoutMs: mode === "times out" ? waitMs : undefined,
+    });
+    const outcome = expect(generated).rejects.toMatchObject({
+      message: `Runway generated video download for task task-1${suffix}`,
+    });
+    await Promise.all([outcome, vi.advanceTimersByTimeAsync(waitMs)]);
+    if (mode === "disconnects") {
+      await expect(generated).rejects.toBe(disconnected);
+    }
+    expect(body.locked).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(mode === "disconnects" ? 0 : 1);
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("preserves request timeout errors after a completed task", async () => {
+  vi.useFakeTimers();
+  try {
+    const timeout = Object.assign(new Error("request timed out"), { name: "TimeoutError" });
+    mockTaskResponse({ status: "SUCCEEDED", output: [outputUrl] });
+    fetchWithTimeoutMock.mockRejectedValue(timeout);
+    const outcome = expect(generateVideo()).rejects.toBe(timeout);
+    await Promise.all([outcome, vi.runAllTimersAsync()]);
+    expect(timeout.message).toBe("request timed out");
+    expect(postJsonRequestMock).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 type FailureSetup = () => ReturnType<typeof mockSubmission>;
 const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
   "durationSeconds must be a positive duration": [{ durationSeconds: 0.4 }],
@@ -493,7 +554,7 @@ const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
     mockSubmission(Response.json({ status: "FAILED", failure: "must validate id first" })),
   "Runway video generation completed with malformed output URLs": () =>
     mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
-  "Runway generated video download: malformed video response": () =>
+  "Runway generated video download for task task-1: malformed video response": () =>
     mockSuccessfulTask([], response("")),
 };
 it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {
