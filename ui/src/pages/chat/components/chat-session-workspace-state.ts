@@ -350,7 +350,7 @@ async function confirmWorkspaceFile(
   try {
     const result = await state.sessions.getFile(sessionKey, path, { agentId });
     const file = result?.file;
-    return file && !file.missing && matches(file.workspacePath ?? file.path);
+    return Boolean(file && !file.missing && matches(file.workspacePath ?? file.path));
   } catch (error) {
     const details = error instanceof GatewayRequestError ? error.details : null;
     if (details && typeof details === "object" && "type" in details) {
@@ -395,7 +395,7 @@ export function loadSessionWorkspace(
     workspace.directories = Object.create(null);
     fileLoads.delete(workspace);
   }
-  const directories = (workspace.directories ??= Object.create(null));
+  let directories = (workspace.directories ??= Object.create(null));
   const isCurrentListing = () =>
     isCurrentSessionWorkspace(state, workspace) &&
     workspace.directories === directories &&
@@ -417,100 +417,92 @@ export function loadSessionWorkspace(
       if (!isCurrentListing()) {
         return;
       }
-      let browser = files?.browser;
-      let revealPath: string | undefined;
-      let lookupError: string | undefined;
-      if (
+      const browser = files?.browser;
+      const reveal =
         pendingReveal &&
         !browserSearch &&
         browser &&
         (browser.path === browserPath || browser.path === `./${browserPath}`) &&
         pendingReveal.slice(0, pendingReveal.lastIndexOf("/") + 1) ===
           (browserPath ? `${browserPath.replace(/^\.\//, "")}/` : "") &&
-        workspace.activeId === null
-      ) {
-        const entry = browser.entries.find(
-          (item) => item.path === pendingReveal || item.path === `./${pendingReveal}`,
-        );
-        const name = pendingReveal.slice(pendingReveal.lastIndexOf("/") + 1);
-        const literal =
-          browser.path.startsWith("./") ||
-          (!browser.path &&
-            (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)) &&
-            !files?.files.some((file) => file.workspacePath === name));
-        const target = entry?.path ?? (literal ? `./${pendingReveal}` : pendingReveal);
-        const deleted =
-          !files?.root &&
-          files?.gitCheckout &&
-          files.files.some((file) => file.missing && file.workspacePath === target);
-        const confirmed = entry
-          ? entry.kind === "file"
-          : browser.truncated &&
-            !deleted &&
-            (await confirmWorkspaceFile(state, workspace, files?.root, target).catch(
-              (error: unknown) => {
-                lookupError = formatUiError(error);
-                return false;
-              },
-            ));
-        if (!isCurrentListing() || workspace.pendingReload) {
-          return;
+        workspace.activeId === null &&
+        workspace.activePreviewId === null
+          ? pendingReveal
+          : undefined;
+      if (reveal && browser) {
+        browserPath = browser.path;
+        workspace.browserPath = browserPath;
+        if (!workspace.tree!.expandedPaths.includes(browserPath)) {
+          workspace.tree!.expandedPaths.push(browserPath);
         }
-        if (workspace.activeId === null && workspace.activePreviewId === null) {
-          browserPath = browser.path;
-          workspace.browserPath = browserPath;
-          if (!workspace.tree!.expandedPaths.includes(browserPath)) {
-            workspace.tree!.expandedPaths.push(browserPath);
-          }
-          workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
-          if (lookupError) {
-            setSessionWorkspaceError(workspace, lookupError);
-          }
-          if (confirmed) {
-            revealPath = target;
-            workspace.activeId = sessionWorkspaceFileKey(sessionKey, files?.root, target);
-            if (!entry) {
-              browser = {
-                ...browser,
-                entries: [...browser.entries, { path: target, name, kind: "file" }],
-              };
-            }
-          }
-        }
-      }
-      if (
-        !workspace.error &&
-        !workspace.pendingReload &&
-        workspace.pendingReveal === pendingReveal
-      ) {
-        workspace.pendingReveal = undefined;
+        workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
       }
       if (workspace.list && workspace.list.root !== files?.root) {
-        workspace.directories = Object.create(null);
+        directories = Object.create(null);
+        workspace.directories = directories;
         fileLoads.delete(workspace);
       }
       workspace.list = {
         ...files,
-        browser,
-        revealPath,
         sessionKey,
         files: files?.files ?? [],
         artifacts: workspace.artifacts?.items ?? [],
       };
       if (browser && !browserSearch) {
-        (workspace.directories ??= Object.create(null))[browserPath] = {
-          browser,
-          loading: false,
-          error: null,
-        };
+        const directory = { browser, loading: false, error: null };
+        directories[browserPath] = directory;
         for (const path of workspace.tree?.expandedPaths ?? []) {
-          if (path !== browserPath) {
+          if (path !== browserPath && !retryPage) {
             void loadSessionWorkspaceDirectory(state, path);
           }
         }
+        if (reveal) {
+          const entry = browser.entries.find(
+            (item) => item.path === reveal || item.path === `./${reveal}`,
+          );
+          const name = reveal.slice(reveal.lastIndexOf("/") + 1);
+          const literal =
+            browser.path.startsWith("./") ||
+            (!browser.path &&
+              (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)) &&
+              !files?.files.some((file) => file.workspacePath === name));
+          const target = entry?.path ?? (literal ? `./${reveal}` : reveal);
+          const deleted =
+            !files?.root &&
+            files?.gitCheckout &&
+            files.files.some((file) => file.missing && file.workspacePath === target);
+          let confirmed = entry?.kind === "file";
+          if (!entry && browser.truncated && !deleted) {
+            sessionWorkspaceForHost(state).publish();
+            confirmed = await confirmWorkspaceFile(state, workspace, files?.root, target);
+          }
+          if (!isCurrentListing() || workspace.pendingReload) {
+            return;
+          }
+          if (confirmed && workspace.activeId === null && workspace.activePreviewId === null) {
+            workspace.activeId = sessionWorkspaceFileKey(sessionKey, files?.root, target);
+            if (!entry) {
+              directory.browser = {
+                ...browser,
+                entries: [...browser.entries, { path: target, name, kind: "file" }],
+              };
+            }
+            workspace.list = { ...workspace.list, browser: directory.browser, revealPath: target };
+          }
+        }
+      }
+      if (!workspace.pendingReload && workspace.pendingReveal === pendingReveal) {
+        workspace.pendingReveal = undefined;
       }
     } catch (error) {
-      if (isCurrentListing()) {
+      if (
+        isCurrentListing() &&
+        (!pendingReveal ||
+          !workspace.list ||
+          (!workspace.pendingReload &&
+            workspace.activeId === null &&
+            workspace.activePreviewId === null))
+      ) {
         setSessionWorkspaceError(workspace, formatUiError(error));
       }
     } finally {

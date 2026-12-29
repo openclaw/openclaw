@@ -193,7 +193,11 @@ it.each([
   const interrupted = status === "unknown" || status === "repository";
   if (interrupted) {
     const lookup = rooted ? statFiles : getFile;
-    lookup.mockRejectedValueOnce(new Error("Reconnect the device and try again."));
+    lookup.mockImplementationOnce(async () => {
+      expect(props().list?.browser).toEqual(page.browser);
+      expect(props().activeId).toBeNull();
+      throw new Error("Reconnect the device and try again.");
+    });
     listFiles.mockResolvedValue(page);
   }
   if (status === "file") {

@@ -481,28 +481,28 @@ export function MobileWorkspaceContents(props: {
       breadcrumbs: [{ path: "", label: t("chat.workspaceFiles.root") }, ...folders],
     };
   });
-  const [scrollElement, onScrollElement] = createSignal<HTMLDivElement | null>(null);
-  const reveal = createWorkspaceReveal<HTMLButtonElement>(() => props.workspace, scrollElement);
   const destination = createMemo(() => JSON.stringify([sessionKey(), path(), query()]));
-  createScrollPosition(() => {
-    const element = scrollElement();
-    return {
-      restore:
-        model().status.kind === "ready"
-          ? {
-              identity: [destination(), element],
-              target: element,
-              top: props.workspace.mobileNavigation?.scrollTop ?? 0,
-            }
-          : undefined,
-    };
-  });
   const onScroll = (top: number) => {
     if (model().status.kind === "ready") {
       props.workspace.onMobileScroll?.(top);
     }
   };
   function View(view: { status: SessionWorkspaceMobileStatus; refreshing?: boolean }) {
+    const [scrollElement, onScrollElement] = createSignal<HTMLDivElement>();
+    const reveal = createWorkspaceReveal<HTMLButtonElement>(() => props.workspace, scrollElement);
+    createScrollPosition(() => {
+      const element = scrollElement();
+      return {
+        restore:
+          model().status.kind === "ready"
+            ? {
+                identity: [destination(), element],
+                target: element,
+                top: props.workspace.mobileNavigation?.scrollTop ?? 0,
+              }
+            : undefined,
+      };
+    });
     let scroll!: HTMLDivElement;
     let content!: HTMLDivElement;
     let searchField: HTMLInputElement | undefined;
@@ -530,7 +530,6 @@ export function MobileWorkspaceContents(props: {
       return () => {
         observer.disconnect();
         releaseScrollPort?.();
-        onScrollElement(null);
       };
     });
     return (

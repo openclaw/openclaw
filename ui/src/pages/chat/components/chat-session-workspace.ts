@@ -348,7 +348,7 @@ export function prepareSessionWorkspace(
       : undefined,
     directories: workspace.directories,
     sessionFilesDisplay: state.settings?.sessionFilesDisplay ?? SESSION_FILES_DISPLAY_DEFAULTS,
-    readResult: workspace.readResult,
+    readResult: workspace.list && workspace.pendingReveal ? undefined : workspace.readResult,
     list: workspace.list?.sessionKey === state.sessionKey ? workspace.list : null,
     loading: workspace.loading,
     error: workspace.error ?? workspace.artifacts?.error ?? null,
