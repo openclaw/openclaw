@@ -847,19 +847,21 @@ async function readSummarySource(
   const limits = resolveEmbeddedSessionContextLimits({
     contextTokenBudget: compaction.contextWindow,
   });
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    const error = "history guard requires compaction";
+    return { manager, refusal: { ok: false as const, error, cancelled: true } };
+  }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
   // requests a switch view, whose turns are not this route's to compact, and older turns before
   // it can fall outside the window the summary request reads.
   const sourceMessages = manager.buildSessionContext().messages;
   const view = await series.nextView(sourceMessages);
-  let refusal: Extract<SlotOutcome, { ok: false }> | undefined;
-  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
-    refusal = { ok: false, error: "history guard requires compaction", cancelled: true };
-  } else if (view?.kind === "switch" || !(await series.windowCovers(sourceMessages))) {
+  if (view?.kind === "switch" || !(await series.windowCovers(sourceMessages))) {
     const error = "the history uses a switch view or its window leaves out messages";
-    refusal = { ok: false, error, cancelled: true, refusedOnSource: true };
+    const refusal = { ok: false as const, error, cancelled: true, refusedOnSource: true as const };
+    return { manager, refusal };
   }
-  return { manager, view, refusal };
+  return { manager, view };
 }
 
 async function summarizeIdleSession(params: {
@@ -1276,7 +1278,8 @@ async function processCandidate(
       !series.copiedChat &&
       (await readSummarySource(source, summarize, series, signal));
     if (!read || !read.refusal?.refusedOnSource) {
-      return now + EARLY_SUMMARY_RECHECK_MS;
+      const lastLookAt = dueAt + leadMs / 2 - 2_000;
+      return Math.max(now + 1_000, Math.min(now + EARLY_SUMMARY_RECHECK_MS, lastLookAt));
     }
     summarize = undefined;
   }
