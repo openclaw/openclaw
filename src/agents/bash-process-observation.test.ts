@@ -12,9 +12,11 @@ import {
   markBackgrounded,
   markExited,
   markProcessAwaitedByYield,
+  openExecYieldResume,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { awaitExecsForYield } from "./bash-tools.exec-notify.js";
 
 const { cancel } = vi.hoisted(() => ({ cancel: vi.fn(() => true) }));
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => ({ cancel }) }));
@@ -60,6 +62,44 @@ it("indexes unique scope matches with live foreground, exit, removal and global 
   markExited(canonical, 0, null, "completed");
   deleteSession("legacy");
   expect(prepareBackgroundProcessActivity()(query)).toEqual({ count: 2, waiting: false });
+});
+
+it.each([
+  { name: "a server, while the chat is paused", waiting: true },
+  { name: "a server, once the chat is no longer paused", paused: false, waiting: false },
+  { name: "a scheduled turn's service, while paused", runId: null, waiting: true },
+  { name: "a scheduled turn's service, afterwards", runId: null, paused: false, waiting: false },
+  { name: "a service with a time limit", deadlineAtMs: 9, paused: false, waiting: false },
+  { name: "an ordinary command", service: false, paused: false, waiting: true },
+  { name: "a build beside a server", build: true, paused: false, waiting: true },
+])("waits for $name: $waiting", async (row) => {
+  const { waiting, service = true, build, paused = true, runId = "yielded" } = row;
+  const command = seed("command");
+  command.independentService = service || undefined;
+  command.processActivity = { ...command.processActivity!, deadlineAtMs: row.deadlineAtMs };
+  await markProcessAwaitedByYield(command, runId ?? undefined);
+  if (build) {
+    await markProcessAwaitedByYield(seed("build"), "yielded");
+  }
+  const query = { ...scope, paused };
+  const expected = { count: build ? 2 : 1, waiting };
+  expect(prepareBackgroundProcessActivity()(query)).toEqual(expected);
+  expect(readBackgroundProcessActivity(query)).toEqual(expected);
+});
+
+it("waits for a service only while a cron run waits for it in place", async () => {
+  const service = seed("service");
+  service.independentService = true;
+  service.sessionKey = scope.scopeKeys[0]!;
+  const waiting = () => [
+    prepareBackgroundProcessActivity()(scope).waiting,
+    readBackgroundProcessActivity(scope).waiting,
+  ];
+  const run = openExecYieldResume({ agentId: "main", sessionKey: service.sessionKey });
+  await awaitExecsForYield([service], "cron-run");
+  expect(waiting()).toEqual([true, true]);
+  run[Symbol.dispose]();
+  expect(waiting()).toEqual([false, false]);
 });
 
 it("keeps the observed incarnation through completion and refuses a same-slug successor", () => {

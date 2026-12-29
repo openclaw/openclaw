@@ -4,7 +4,10 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import type { readBackgroundProcessActivity } from "../agents/bash-process-observation.js";
+import type {
+  ProcessObservationScope,
+  readBackgroundProcessActivity,
+} from "../agents/bash-process-observation.js";
 import {
   getSubagentChildControllerSessionKey,
   type readLiveSessionSubagentYieldWait,
@@ -56,8 +59,8 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
   cfg: OpenClawConfig;
   key: string;
   agentId: string;
-  entry?: Pick<SessionEntry, "sessionId">;
-}) {
+  entry?: Pick<SessionEntry, "sessionId" | "status" | "endedAt">;
+}): ProcessObservationScope {
   return {
     scopeKeys: [
       resolveSessionStoreKey({
@@ -69,6 +72,7 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
       params.entry?.sessionId ?? "",
     ],
     agentId: params.agentId,
+    paused: params.entry?.status === undefined && Number.isFinite(params.entry?.endedAt),
   };
 }
 

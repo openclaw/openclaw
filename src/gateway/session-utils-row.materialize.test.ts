@@ -153,6 +153,13 @@ test("projects only an exact requester cohort and wake-armed command as separate
     subagentRuns.delete(child.runId);
     expect(row().goalRunState).toBe("waiting");
     expect(row().yieldWaitReasons).toEqual(["background-command"]);
+    const nextTurn = { ...entry, endedAt: undefined };
+    expect(row(nextTurn).yieldWaitReasons).toEqual(["background-command"]);
+    command.independentService = true;
+    const claudePause = { ...entry, activeWriterRunId: "claude-attempt" };
+    expect(row(claudePause).yieldWaitReasons).toEqual(["background-command"]);
+    expect(row(nextTurn)).not.toHaveProperty("yieldWaitReasons");
+    expect(row({ ...entry, status: "done" })).not.toHaveProperty("yieldWaitReasons");
     deleteSession(command.id);
     expect(row().goalRunState).toBe("idle");
     expect(row()).not.toHaveProperty("yieldWaitReasons");

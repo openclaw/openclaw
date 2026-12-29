@@ -66,6 +66,8 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 When a background command exits, OpenClaw continues the conversation that started it. The agent receives the exit code, duration, and the last 2,000 characters of output. It may stay silent when the result needs no action.
 
 - New output does not start a turn; only the exit does.
+- An agent that will continue when a command exits calls `sessions_yield`, and the chat shows that it is waiting for a background command until that command exits.
+- A server or watcher started with `background: true` counts only while something is paused for it: the agent, by `sessions_yield`, or an isolated cron run. A server beside a build therefore does not keep the chat waiting after the build's result arrives.
 - Results that finish together share one turn. A result that OpenClaw could not save gets its own turn.
 - Failures and timeouts also wake the session. Commands you cancel do not.
 - Isolated cron runs are woken only while the run is active. Jobs with `delivery.mode: "none"` are never woken.

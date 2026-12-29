@@ -15,6 +15,7 @@ import {
 } from "./bash-process-control.js";
 import {
   compareProcessSessionStartOrder,
+  getExecYieldResume,
   getSession,
   hasDeliveredExit,
   listExecSessionsForCancellation,
@@ -29,7 +30,11 @@ import { deriveSessionName, formatProcessListLabel } from "./bash-tools.shared.j
 
 const MAX_ENDED_TASK_COMMANDS = 5;
 
-export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
+export type ProcessObservationScope = {
+  scopeKeys: readonly string[];
+  agentId: string;
+  paused?: boolean;
+};
 
 function inScope(session: ProcessSession, scope: ProcessObservationScope): boolean {
   return Boolean(
@@ -42,8 +47,13 @@ function inScope(session: ProcessSession, scope: ProcessObservationScope): boole
 
 type BackgroundProcessActivity = { count: number; waiting: boolean };
 
-function isAwaited(session: ProcessSession): boolean {
-  return session.resumesYieldedRun === true;
+function isAwaited(session: ProcessSession, paused = false): boolean {
+  return (
+    session.resumesYieldedRun === true &&
+    (!session.independentService ||
+      paused ||
+      getExecYieldResume(session)?.awaited.has(session) === true)
+  );
 }
 
 export function readBackgroundProcessActivity(
@@ -52,11 +62,17 @@ export function readBackgroundProcessActivity(
   const sessions = listRunningSessions().filter(
     (session) => !session.exited && inScope(session, scope),
   );
-  return { count: sessions.length, waiting: sessions.some(isAwaited) };
+  return {
+    count: sessions.length,
+    waiting: sessions.some((session) => isAwaited(session, scope.paused)),
+  };
 }
 
 export function prepareBackgroundProcessActivity() {
-  const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
+  const activity = new Map<
+    string,
+    Map<string | undefined, BackgroundProcessActivity & { waitingWhilePaused: boolean }>
+  >();
   const waitingScopes = new Set<string>();
   for (const session of listRunningSessions()) {
     const { scopeKey, agentId } = session;
@@ -68,16 +84,22 @@ export function prepareBackgroundProcessActivity() {
       activity.set(scopeKey, (agents = new Map()));
     }
     const current = agents.get(agentId);
-    const waiting = isAwaited(session);
+    const waitingWhilePaused = isAwaited(session, true);
     agents.set(agentId, {
       count: (current?.count ?? 0) + 1,
-      waiting: current?.waiting === true || waiting,
+      waiting: current?.waiting === true || isAwaited(session, false),
+      waitingWhilePaused: current?.waitingWhilePaused === true || waitingWhilePaused,
     });
-    if (waiting) {
+    if (waitingWhilePaused) {
       waitingScopes.add(scopeKey);
     }
   }
-  const read = ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
+  const read = ({
+    scopeKeys,
+    agentId,
+    paused,
+  }: ProcessObservationScope): BackgroundProcessActivity => {
+    const wait = paused ? "waitingWhilePaused" : "waiting";
     let count = 0;
     let waiting = false;
     for (let i = 0; i < scopeKeys.length; i++) {
@@ -89,7 +111,7 @@ export function prepareBackgroundProcessActivity() {
       const owned = agents?.get(agentId);
       const legacy = agents?.get(undefined);
       count += (owned?.count ?? 0) + (legacy?.count ?? 0);
-      waiting ||= owned?.waiting === true || legacy?.waiting === true;
+      waiting ||= owned?.[wait] === true || legacy?.[wait] === true;
     }
     return { count, waiting };
   };
