@@ -319,17 +319,24 @@ class GatewaySwitchFixture(GatewayFixture):
         launcher.parent.mkdir(parents=True)
         (installed / binary.name).symlink_to(binary)
         os.environ["PATH"] = f"{installed}:{os.environ['PATH']}"
-        os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
         launcher.write_text(
             f"[Desktop Entry]\nType=Application\nName=OpenClaw\nExec={binary.name}\nMimeType={mime};\n"
         )
-        self.chrome.command("update-desktop-database", launcher.parent)
-        previous = Path.home() / "Previous OpenClaw.AppImage"
+        previous = Path.home() / "Previous install" / "OpenClaw.AppImage"
+        previous.parent.mkdir()
         old_entry = generated.read_text().replace(str(binary), str(previous))
-        generated.write_text(old_entry)
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("The desktop cache did not retain the old AppImage handler")
-        expect_handler(launcher.name)
+
+        def stale_registration():
+            os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
+            generated.write_text(old_entry)
+            # Seed the same cache bytes even on systems without desktop-file-utils.
+            for entry in (generated, launcher):
+                entry.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={entry.name};\n")
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("The desktop cache did not retain the old AppImage handler")
+            expect_handler(launcher.name)
+
+        stale_registration()
         before_restart = set(self.reports)
         app = restart("openclaw://dashboard")
         wait("Studio Gateway", "heading")
@@ -387,9 +394,11 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart refreshes the standalone handler without a desktop cache")
 
         handler = applications / "test-handler.desktop"
+        router = Path.home() / "Link Router"
+        router.symlink_to("/usr/bin/true")
         handler.write_text(
             "[Desktop Entry]\nType=Application\nName=Test handler\nNoDisplay=true\n"
-            f'Exec="/usr/bin/true" %u\nMimeType={mime};\n'
+            f'Exec="{router}" %u\nMimeType={mime};\n'
         )
         self.chrome.command("xdg-mime", "default", handler.name, mime)
         expect_handler(handler.name)
@@ -470,6 +479,24 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart preserves the user's openclaw:// handler")
         record("failed direct selection does not replace the remembered Studio Gateway")
         self.capture("after-refused-selection-restart")
+
+        # Neither resolver can see the user's chosen app while it is offline.
+        preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
+        saved_defaults = preferences.read_bytes()
+        router.unlink()
+        previous.unlink()
+        (launcher.parent / "mimeapps.list").unlink()
+        stale_registration()
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after handler outage")
+        if preferences.read_bytes() != saved_defaults:
+            raise RuntimeError("Restart replaced the temporarily unavailable handler")
+        router.symlink_to("/usr/bin/true")
+        expect_handler(handler.name)
+        record("restart preserves the selected handler while its executable is offline")
+
         self.open_native_menu(app, "Manage Gateways…")
         wait("Manage Gateways", "heading")
         settings = next(window for window in self.windows(app) if window != main)

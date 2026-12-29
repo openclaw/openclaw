@@ -1,6 +1,8 @@
 //! External links carry package identity only, never Gateway or install authority.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 #[cfg(target_os = "linux")]
+use gtk::glib::{self, KeyFile, KeyFileFlags};
+#[cfg(target_os = "linux")]
 use std::{ffi::OsStr, path::Path};
 use tauri::Url;
 
@@ -23,11 +25,7 @@ fn generated_target<'a>(
         return Some(path);
     }
     // Recognize the product and versioned release names across upgrades.
-    let image = name
-        .to_str()?
-        .strip_suffix(".AppImage")?
-        .rsplit(' ')
-        .next()?;
+    let image = name.to_str()?.strip_suffix(".AppImage")?;
     if image == product {
         return Some(path);
     }
@@ -40,14 +38,54 @@ fn generated_target<'a>(
 }
 
 #[cfg(target_os = "linux")]
+fn saved_defaults_allow(
+    mime: &str,
+    owns: impl Fn(&str) -> bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    // Both resolvers skip unavailable executables. The XDG writer can still
+    // replace that saved choice, including a user's ordered fallback list.
+    const DEFAULTS: &str = "Default Applications";
+    let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+        .map(|id| format!("{}-mimeapps.list", id.to_ascii_lowercase()))
+        .collect();
+    names.push("mimeapps.list".to_owned());
+    let configs = std::iter::once(glib::user_config_dir()).chain(glib::system_config_dirs());
+    let data = std::iter::once(glib::user_data_dir()).chain(glib::system_data_dirs());
+    for dir in configs.chain(data.map(|dir| dir.join("applications"))) {
+        let mut selected = false;
+        for name in &names {
+            let file = dir.join(name);
+            if !file.try_exists()? {
+                continue;
+            }
+            let entry = KeyFile::new();
+            entry.load_from_file(&file, KeyFileFlags::NONE)?;
+            if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
+                let ids = entry.string_list(DEFAULTS, mime)?;
+                if ids.len() != 1 || !owns(ids[0].as_str()) {
+                    return Ok(false);
+                }
+                selected = true;
+            }
+        }
+        // Check the generic file in this directory too: xdg-mime writes
+        // there even when a desktop-specific association takes precedence.
+        if selected {
+            break;
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn register_linux(
     app: &tauri::AppHandle,
     scheme: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use gtk::{
-        gio::{prelude::AppInfoExt, AppInfo},
-        glib::{KeyFile, KeyFileFlags},
-    };
+    use gtk::gio::{prelude::AppInfoExt, AppInfo};
     use tauri::Manager;
     use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -84,9 +122,10 @@ pub(crate) fn register_linux(
         info.id().as_deref() == Some(launcher.as_str())
             && info.commandline().as_deref() == Some(Path::new(name))
     };
+    let has_bare_launcher = || AppInfo::all_for_type(&mime).iter().any(bare_launcher);
     let active = match current.as_ref() {
         Some(info) if info.id().as_deref() == Some(generated.as_str()) => {
-            if default == launcher && !AppInfo::all_for_type(&mime).iter().any(bare_launcher) {
+            if default == launcher && !has_bare_launcher() {
                 return Ok(());
             }
             true
@@ -99,7 +138,7 @@ pub(crate) fn register_linux(
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
-    let file = app.path().data_dir()?.join("applications").join(generated);
+    let file = app.path().data_dir()?.join("applications").join(&generated);
     if file.try_exists()? {
         let entry = KeyFile::new();
         entry.load_from_file(&file, KeyFileFlags::NONE)?;
@@ -116,7 +155,11 @@ pub(crate) fn register_linux(
         // A system entry with the same ID is outside the plugin's ownership.
         return Ok(());
     }
-    app.deep_link().register(scheme)?;
+    if saved_defaults_allow(&mime, |id| {
+        id == generated || (id == launcher && has_bare_launcher())
+    })? {
+        app.deep_link().register(scheme)?;
+    }
     Ok(())
 }
 
@@ -241,7 +284,7 @@ mod tests {
             "/opt/OpenClaw-2026.12.23-amd64.AppImage",
             "/opt/OpenClaw-2026.12.23-1-arm64.AppImage",
             "/opt/OpenClaw_2026.12.23-beta.1_amd64.AppImage",
-            "/opt/Previous OpenClaw.AppImage",
+            "/opt/Previous install/OpenClaw.AppImage",
             "/opt/My custom name",
         ] {
             let command = format!("\"{target}\" %u");
@@ -254,6 +297,7 @@ mod tests {
             "/opt/openclaw-wrapper %u",
             "\"/opt/openclaw-wrapper\" %u",
             "\"/opt/LinkRouter.AppImage\" %u",
+            "\"/opt/Link Router OpenClaw.AppImage\" %u",
             "\"/opt/OpenClaw-wrapper.AppImage\" %u",
             "\"/opt/OpenClaw-2fa-router.AppImage\" %u",
             "\"/opt/OpenClaw-2026.12.23-wrapper.AppImage\" %u",
