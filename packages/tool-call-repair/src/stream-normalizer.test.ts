@@ -326,7 +326,7 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
         events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
           ...streamOptions,
           projectEventTiming,
-          queueToolTiming: observed ? vi.fn() : undefined,
+          resolveQueueToolTiming: () => (observed ? vi.fn() : undefined),
         });
         scans = trim.mock.contexts.filter(
           (value) => String(value).startsWith("\t") && (!observed || String(value).length > 1),

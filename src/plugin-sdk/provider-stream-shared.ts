@@ -195,7 +195,7 @@ function wrapPlainTextToolCallStream(
     try {
       const normalizedEvents = normalizePlainTextToolCallStreamEvents(source, {
         projectEventTiming: copyAssistantEventTimes,
-        queueToolTiming: captureStreamToolTiming(source, observeTools),
+        resolveQueueToolTiming: captureStreamToolTiming(source, observeTools),
         createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
         matcher,
         normalizeTerminalMessage: ({ allowPromotion, message, preserveEmptyTextBlocks }) =>

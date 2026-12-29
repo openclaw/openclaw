@@ -64,7 +64,7 @@ export function captureStreamToolTiming(stream: object, requested: boolean) {
   if (requested) {
     setStreamTimingInterest(stream, true);
   }
-  return getStreamTimingInterest(stream) === true ? queueToolTiming : undefined;
+  return () => (getStreamTimingInterest(stream) === true ? queueToolTiming : undefined);
 }
 
 function captureToolPreview(

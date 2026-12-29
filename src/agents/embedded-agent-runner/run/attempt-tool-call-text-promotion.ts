@@ -73,7 +73,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
 ): AssistantStream {
   const { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub } = policy;
-  const queueToolTiming = captureStreamToolTiming(stream, observeTools);
+  const resolveQueueToolTiming = captureStreamToolTiming(stream, observeTools);
   const promotedIdBySource = new Map<string, string>();
   let scrubbedEndingToolName: string | undefined;
   const normalizeTerminalMessage = (params: {
@@ -144,7 +144,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     } as AsyncIterable<unknown>;
     const normalized = normalizePlainTextToolCallStreamEvents(source, {
       projectEventTiming: copyAssistantEventTimes,
-      queueToolTiming,
+      resolveQueueToolTiming,
       createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
       matcher,
       normalizeTerminalMessage,

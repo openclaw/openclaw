@@ -41,8 +41,10 @@ export type PlainTextToolCallMessageNormalization =
   | (PlainTextToolCallMessageProjection & { kind: "promoted" | "scrubbed" })
   | undefined;
 
+type QueueToolTiming = (group: object, source: object, start: number, end: number) => void;
+
 export type PlainTextToolCallStreamNormalizerOptions = {
-  queueToolTiming?: (group: object, source: object, start: number, end: number) => void;
+  resolveQueueToolTiming?: () => QueueToolTiming | undefined;
   projectEventTiming?: (
     source: object,
     target: Record<string, unknown>,
@@ -491,7 +493,13 @@ export async function* normalizePlainTextToolCallStreamEvents(
   const auxiliarySources = options.projectEventTiming
     ? new WeakMap<
         object,
-        { first: Record<string, unknown>; last: object; observed: boolean; visible?: boolean }
+        {
+          first: Record<string, unknown>;
+          last: object;
+          observed: boolean;
+          visible?: boolean;
+          queue?: QueueToolTiming;
+        }
       >()
     : undefined;
   const projectPendingAuxEvent = (
@@ -1176,10 +1184,12 @@ export async function* normalizePlainTextToolCallStreamEvents(
       if (tail) {
         let timing = auxiliarySources.get(tail);
         if (!timing) {
+          const queue = options.resolveQueueToolTiming?.();
           timing = {
             first: projectionSource,
             last: projectionSource,
-            observed: Boolean(options.queueToolTiming),
+            queue,
+            observed: Boolean(queue),
           };
           auxiliarySources.set(tail, timing);
         } else {
@@ -1210,7 +1220,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
           typeof tail.delta === "string" &&
           record.delta
         ) {
-          options.queueToolTiming?.(
+          timing.queue?.(
             timing,
             projectionSource,
             tail.delta.length - record.delta.length,

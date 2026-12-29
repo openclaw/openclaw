@@ -1803,41 +1803,57 @@ it.each(
   },
 );
 
-it("retains both producer times for queued reasoning without tool timing", async () => {
-  const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"]))(
-    openRouterModel,
-    { messages: [] },
-  );
-  const marker = "<function=read><parameter=path>pending";
-  const message = makeAssistantMessageFixture({
-    stopReason: "stop",
-    content: [
-      { type: "text", text: marker },
-      { type: "thinking", thinking: "checking" },
-    ],
-  });
-  source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
-  source.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "check" }, 20);
-  source.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "ing" }, 60);
-  source.push({ type: "done", reason: "stop", message }, 100);
-  const seen = [];
-  for await (const event of stream) {
-    if (event.type === "thinking_delta") {
-      const times = getAssistantEventTimes(event);
-      seen.push([event.delta, times?.first, times?.last]);
+it.each([false, true])(
+  "retains both producer times for queued reasoning: late reader=%s",
+  async (late) => {
+    const source = createAssistantMessageEventStream();
+    const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(
+      () => source,
+      new Set(["read"]),
+    )(openRouterModel, { messages: [] });
+    if (late) {
+      setStreamTimingInterest(stream, true);
     }
-  }
-  expect(seen).toEqual([["checking", 20, 60]]);
-  expect((await stream.result()).content).toMatchObject([
-    { type: "thinking", thinking: "checking" },
-  ]);
-});
+    const marker = "<function=read><parameter=path>pending";
+    const text = late ? "  checking" : "checking";
+    const message = makeAssistantMessageFixture({
+      stopReason: "stop",
+      content: [
+        { type: "text", text: marker },
+        { type: "thinking", thinking: text },
+      ],
+    });
+    source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+    source.push(
+      { type: "thinking_delta", contentIndex: 1, partial: message, delta: late ? "  " : "check" },
+      late ? 40 : 20,
+    );
+    source.push(
+      {
+        type: "thinking_delta",
+        contentIndex: 1,
+        partial: message,
+        delta: late ? "checking" : "ing",
+      },
+      late ? 70 : 60,
+    );
+    source.push({ type: "done", reason: "stop", message }, 100);
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "thinking_delta") {
+        const times = getAssistantEventTimes(event);
+        seen.push([event.delta, times?.first, times?.last]);
+      }
+    }
+    expect(seen).toEqual([[text, late ? 70 : 20, late ? 70 : 60]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "thinking", thinking: text }]);
+  },
+);
 
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
     [false, true].flatMap((timingEnabled) =>
-      [false, true].flatMap((reader) =>
+      ([false, true, "late"] as const).flatMap((reader) =>
         (reader || timingEnabled
           ? ["plain"]
           : ["plain", "held first", "held last", "live first", "buffered first"]
@@ -1850,7 +1866,7 @@ it.each(
   async ({ wrapper, timingEnabled, reader, delivery }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    setStreamTimingInterest(source, reader);
+    setStreamTimingInterest(source, reader === true);
     const base: StreamFn = () => source;
     const invoke =
       wrapper === "sdk"
@@ -1869,6 +1885,9 @@ it.each(
       },
       options,
     );
+    if (reader === "late") {
+      setStreamTimingInterest(stream, true);
+    }
     const marker = "<function=read><parameter=path>pending";
     const tool: ToolCall = {
       type: "toolCall",
@@ -1881,7 +1900,7 @@ it.each(
       content: [{ type: "text", text: marker }, tool],
     });
     source.push({ type: "text_delta", contentIndex: 0, delta: marker });
-    const independent = reader && !timingEnabled;
+    const independent = Boolean(reader) && !timingEnabled;
     const mixed = delivery !== "plain";
     const whitespace = independent || delivery.startsWith("held");
     const bufferedFirst = delivery === "held first" || delivery === "buffered first";
