@@ -1102,12 +1102,14 @@ struct ChatMarkdownBlockSegmenterTests {
             input: prose.revealInput,
             revealsIncomingText: false,
             now: 0)
+        #expect(settled.words.isEmpty)
         let returned = ChatStreamingAssistantTextBody.nextRevealState(
             state: settled,
             input: prose.revealInput,
             revealsIncomingText: true,
-            now: 1)
-        #expect(revealedOpacities(state: returned, now: 1).fading.isEmpty)
+            now: 0.05)
+        #expect(returned.words.isEmpty)
+        #expect(revealedOpacities(state: returned, now: 0.05).fading.isEmpty)
     }
     #endif
 
