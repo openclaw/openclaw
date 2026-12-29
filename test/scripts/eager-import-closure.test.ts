@@ -113,9 +113,11 @@ it("keeps packaged scripts closed over runtime imports", () => {
 });
 
 it("keeps local host scheduling out of Vitest compiler startup", () => {
-  const files = collectRuntimeImportClosure(process.cwd(), ["scripts/lib/vitest-worker-run.mts"], {
-    includeDynamicImports: false,
-  });
+  const files = collectRuntimeImportClosure(
+    process.cwd(),
+    ["scripts/lib/vitest-worker-run.mts", "scripts/lib/vitest-worker-compiler.mts"],
+    { includeDynamicImports: false },
+  );
   expect(files).not.toContain("scripts/lib/vitest-local-scheduling.mts");
 });
 
