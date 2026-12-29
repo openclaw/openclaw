@@ -400,6 +400,40 @@ describe("Codex app-server model catalog", () => {
     }
   });
 
+  it.each(["pinned", "unreadable"])(
+    "separates a failed login from a text-only restriction in a %s catalog",
+    async (scope) => {
+      const profile = "openai:work";
+      profiles.store.profiles[profile] = createCodexTestOAuthProfile("work", "alice");
+      const text = opaqueCatalog().models[0]!;
+      listModelsMock.mockResolvedValue({
+        models: [text, { ...text, id: "voice", inputModalities: ["text", "audio"] }],
+      });
+      rpc.request.mockImplementation(async ({ method }) => {
+        if (method === "config/read") {
+          if (scope === "unreadable") {
+            throw new CodexAppServerRpcError({ code: -32603, message: "unreadable" }, method);
+          }
+          return { config: { model_catalog_json: "/fixture/models.json" } };
+        }
+        return {
+          requiresOpenaiAuth: true,
+          account: { type: "chatgpt" },
+          userId: "alice",
+          workspaceRouting: { chatgptAccountId: "other" },
+        };
+      });
+      const [restricted, voice] = await loadCodexAppServerModelCatalog(catalogParams, {
+        appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" },
+      });
+      const unverified = Symbol.for("openclaw.internal.native-catalog-unverified.v1");
+      expect(restricted?.input).toEqual(["text"]);
+      expect(Reflect.get(restricted!, unverified)).toBeUndefined();
+      expect(voice?.input).toEqual(["text"]);
+      expect(Reflect.get(voice!, unverified)).toBe(profile);
+    },
+  );
+
   it("keeps a pinned text-only catalog independent of the account used to read it", async () => {
     profiles.store = {
       version: 1,

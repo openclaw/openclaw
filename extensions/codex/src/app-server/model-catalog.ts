@@ -96,8 +96,8 @@ function codexAppServerModelsToCatalogEntries(
       name: model.displayName ?? model.id,
       providerOrder,
       nativeRuntime: runtime,
-      ...(scope === "account" &&
-        !allowRecording && {
+      ...(!allowRecording &&
+        (scope === "account" || model.inputModalities.includes("audio")) && {
           [Symbol.for("openclaw.internal.native-catalog-unverified.v1")]: authProfileId ?? null,
         }),
       ...(scope === "account" &&
