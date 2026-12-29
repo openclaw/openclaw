@@ -70,7 +70,7 @@ export function resolveCodexDynamicToolsLoading(
     : (config.codexDynamicToolsLoading ?? "searchable");
 }
 
-function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
+export function shouldDisableCodexToolSearchForModel(modelId: string | undefined): boolean {
   return modelId?.trim().toLowerCase().split("/").at(-1) === "gpt-5.4-nano";
 }
 
@@ -80,11 +80,12 @@ export function resolveCodexDynamicToolsLoadingForRuntime(
   options: {
     connectionClass?: CodexAppServerConnectionClass;
     nativeToolSurfaceEnabled?: boolean;
+    modelListedOnConnection?: boolean;
   } = {},
 ): CodexDynamicToolsLoading {
   const loading = resolveCodexDynamicToolsLoading(config);
   return loading === "searchable" &&
-    (options.nativeToolSurfaceEnabled === false ||
+    ((options.nativeToolSurfaceEnabled === false && options.modelListedOnConnection !== true) ||
       shouldDisableCodexToolSearchForModel(modelId) ||
       options.connectionClass === "remote")
     ? "direct"

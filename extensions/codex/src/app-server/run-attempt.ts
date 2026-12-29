@@ -10,7 +10,7 @@ import { prepareCodexAttemptContext } from "./run-attempt-context.js";
 import { finalizeCodexAttempt } from "./run-attempt-finalize.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { createCodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
-import { prepareCodexAttemptPrompt } from "./run-attempt-prompt.js";
+import { prepareCodexAttemptPrompt, type CodexAttemptAssembly } from "./run-attempt-prompt.js";
 import { prepareCodexAttemptResources } from "./run-attempt-resources.js";
 import { prepareCodexAttemptRoute } from "./run-attempt-route.js";
 import { prepareCodexAttemptRuntime } from "./run-attempt-runtime.js";
@@ -21,10 +21,29 @@ import { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import { startCodexAttemptTurn } from "./run-attempt-turn-start.js";
 import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
+import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
 
 export async function runCodexAppServerAttempt(
   params: CodexRunAttemptParams,
   options: CodexRunAttemptOptions,
+): Promise<EmbeddedRunAttemptResult> {
+  const replacement = { requested: false };
+  const assembly: CodexAttemptAssembly = {};
+  try {
+    return await runCodexAppServerAttemptOnce(params, options, replacement, assembly);
+  } catch (error) {
+    if (!replacement.requested || !(error instanceof CodexThreadClientReplacementError)) {
+      throw error;
+    }
+    return await runCodexAppServerAttemptOnce(params, options, { requested: false }, assembly);
+  }
+}
+
+async function runCodexAppServerAttemptOnce(
+  params: CodexRunAttemptParams,
+  options: CodexRunAttemptOptions,
+  replacement: { requested: boolean },
+  assembly: CodexAttemptAssembly,
 ): Promise<EmbeddedRunAttemptResult> {
   if (
     params.requireWorkspaceOnly === true &&
@@ -79,7 +98,7 @@ export async function runCodexAppServerAttempt(
           prepareCodexAttemptContext(runtime, attemptTools),
         );
         const attemptPrompt = await preparation.measure("prompt", () =>
-          prepareCodexAttemptPrompt(attemptContext),
+          prepareCodexAttemptPrompt(attemptContext, assembly),
         );
         const resources = prepareCodexAttemptResources(attemptPrompt);
         attemptTools.runtimeYieldCompletionClaim.current = () => {
@@ -92,9 +111,18 @@ export async function runCodexAppServerAttempt(
         };
         let activeTurnOwnsCleanup = false;
         try {
-          const startedResources = await preparation.measure("runtime-start", () =>
-            startCodexAttemptRuntime(resources),
-          );
+          const startedResources = await preparation.measure("runtime-start", async () => {
+            try {
+              return await startCodexAttemptRuntime(resources);
+            } catch (error) {
+              replacement.requested = Boolean(
+                runtime.toolDiscoveryClient &&
+                !connection.runAbortController.signal.aborted &&
+                error instanceof CodexThreadClientReplacementError,
+              );
+              throw error;
+            }
+          });
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);
           try {
@@ -206,6 +234,7 @@ export async function runCodexAppServerAttempt(
         );
       }
     } finally {
+      runtime.toolDiscoveryClient?.release();
       runtime.nativeExecutionPolicy.release();
     }
   } catch (error) {

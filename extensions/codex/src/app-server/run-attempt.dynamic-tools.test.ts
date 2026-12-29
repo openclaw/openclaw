@@ -19,6 +19,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import * as waitInput from "./native-wait-input.js";
 import {
   flattenCodexDynamicToolFunctions,
@@ -36,10 +37,13 @@ import {
   createResumeHarness,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
+  setCodexAppServerClientFactoryForTest,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import * as sharedClient from "./shared-client.js";
+import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
 
 function callTool(
   harness: ReturnType<typeof createStartedThreadHarness>,
@@ -121,6 +125,93 @@ function observeDiagnostics() {
 }
 
 setupRunAttemptTestHooks();
+
+it.each([
+  { turn: "policy-restricted", listed: true, deferred: true },
+  { turn: "policy-restricted", listed: false, deferred: false },
+  { turn: "collector", listed: true, deferred: true },
+  { turn: "custom provider", listed: true, deferred: false },
+  { turn: "custom default provider", listed: true, deferred: false },
+])(
+  "keeps tools callable with same-connection discovery ($turn, listed: $listed)",
+  async ({ turn, listed, deferred }) => {
+    const params = createTestParams();
+    const harness = createStartedThreadHarness(async (method) => {
+      if (method === "config/read" && turn === "custom default provider") {
+        return { config: { model_provider: "gateway" }, origins: {}, layers: [] };
+      }
+      if (method === "model/list") {
+        return { data: listed ? [createModelFixture(params.modelId)] : [], nextCursor: null };
+      }
+      if (method === "mcpServerStatus/list") {
+        return { data: [], nextCursor: null };
+      }
+      return undefined;
+    });
+    const tool = createRuntimeDynamicTool("lookup_record");
+    const catalog = Array.from({ length: 1260 }, (_, index) =>
+      createRuntimeDynamicTool(`svc${index % 3}__operation_with_a_long_name_${index}`),
+    );
+    const { run } = await startTool(turn === "collector" ? [tool, ...catalog] : tool, {
+      harness,
+      pluginHarnessToolPolicyRestricted: true,
+      swarmCollector: turn === "collector",
+      ...(turn === "custom provider" ? { provider: "gateway" } : {}),
+      ...(turn === "custom default provider" ? { provider: "codex" } : {}),
+      clock: true,
+    });
+    await run.waitForTurnAccepted();
+    const start = harness.requests.find(({ method }) => method === "thread/start")
+      ?.params as CodexThreadStartParams;
+    const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
+    const catalogTools = tools.filter(({ name }) => /^svc\d__|^lookup_record$/u.test(name));
+    expect(catalogTools).toHaveLength(turn === "collector" ? 1261 : 1);
+    expect(catalogTools.every(({ deferLoading }) => deferLoading === true)).toBe(deferred);
+    const result = await harness.handleServerRequest({
+      id: "discovered-call",
+      method: "item/tool/call",
+      params: {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        callId: "discovered-call",
+        namespace: deferred ? "openclaw" : null,
+        tool: "lookup_record",
+        arguments: {},
+      },
+    });
+    await completeRun(harness, run);
+    expect(result).toMatchObject({ success: true });
+    expect(tool.execute).toHaveBeenCalledOnce();
+  },
+);
+
+it("releases the startup client when preparation fails after discovery", async () => {
+  using release = vi.spyOn(sharedClient, "releaseLeasedSharedCodexAppServerClient");
+  const params = Object.assign(createTestParams(), {
+    runtimePlan: createCodexRuntimePlanFixture(),
+    pluginHarnessToolPolicyRestricted: true,
+  });
+  const harness = createStartedThreadHarness(async (method) =>
+    method === "model/list"
+      ? { data: [createModelFixture(params.modelId)], nextCursor: null }
+      : undefined,
+  );
+  setCodexTestToolFactory(params, () => {
+    throw new Error("tool preparation failed");
+  });
+  setCodexTestModelSupportsTools(params, true);
+  onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+  await expect(runCodexAppServerAttempt(params)).rejects.toThrow("tool preparation failed");
+  expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
+  expect(release).toHaveBeenCalledExactlyOnceWith(harness.client);
+});
+
+it("does not read the model catalog for unrestricted searchable turns", async () => {
+  const { harness, run } = await startTool(createRuntimeDynamicTool("lookup_record"));
+  await run.waitForTurnAccepted();
+  await completeRun(harness, run);
+  expect(harness.requests.filter(({ method }) => method === "model/list")).toEqual([]);
+});
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
   it("keeps a pending tool result when Codex completes silently before the tool", async () => {
@@ -716,4 +807,45 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       }
     },
   );
+});
+
+it("re-evaluates discovery on startup client replacement and falls back to direct", async () => {
+  const params = createTestParams();
+  const first = createStartedThreadHarness(async (method) => {
+    if (method === "model/list") {
+      return { data: [createModelFixture(params.modelId)], nextCursor: null };
+    }
+    if (method === "configRequirements/read") {
+      throw new CodexThreadClientReplacementError();
+    }
+    return undefined;
+  });
+  const second = createStartedThreadHarness(async (method) =>
+    method === "model/list" || method === "mcpServerStatus/list"
+      ? { data: [], nextCursor: null }
+      : undefined,
+  );
+  const acquire = vi.fn().mockResolvedValueOnce(first.client).mockResolvedValueOnce(second.client);
+  setCodexAppServerClientFactoryForTest(acquire);
+  const tool = createRuntimeDynamicTool("lookup_record");
+  const { run } = await startTool(tool, {
+    harness: second,
+    clock: true,
+    pluginHarnessToolPolicyRestricted: true,
+  });
+  await run.waitForTurnAccepted();
+  expect(acquire).toHaveBeenCalledTimes(2);
+  expect(first.requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
+  expect(second.requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
+  expect(
+    first.requests.some(({ method }) => method === "thread/start" || method === "turn/start"),
+  ).toBe(false);
+  const start = second.requests.find(({ method }) => method === "thread/start")
+    ?.params as CodexThreadStartParams;
+  expect(
+    flattenCodexDynamicToolFunctions(start.dynamicTools ?? []).every(
+      (spec) => spec.deferLoading !== true,
+    ),
+  ).toBe(true);
+  await completeRun(second, run);
 });

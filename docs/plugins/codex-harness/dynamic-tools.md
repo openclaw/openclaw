@@ -24,7 +24,7 @@ By default (`codexDynamicToolsLoading: "searchable"`), Codex finds most OpenClaw
 
 Direct-only tools, including the Labs reader, use `openclaw_direct` except with Responses OAuth, where they appear as top-level functions. With [split storage](/nodes/file-transfers#split-storage-setup), the Labs reader does not open a same-named Gateway recording for a remote workspace path.
 
-OpenClaw loads every tool directly when the native tools are disabled, on a remote app-server, and for `gpt-5.4-nano`. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
+When the native tools are disabled, for example in a [restricted turn](/plugins/codex-harness/restricted-turns), tools stay searchable only if OpenAI is both the model's provider and the default provider in the Codex config, and the local app-server that runs the turn lists the model. Otherwise OpenClaw loads every tool directly. It also does so on a remote app-server and for `gpt-5.4-nano`. Set `codexDynamicToolsLoading: "direct"` yourself only for a custom app-server that can't search deferred tools, or to debug the full tool list.
 
 When a finite allowlist disables native Code Mode, OpenClaw offers its own `exec` and `process` instead, within that allowlist. See [Restricted turns](/plugins/codex-harness/restricted-turns).
 
