@@ -147,7 +147,7 @@ it.each([
   expect(job.accessSource).toEqual(expected);
 });
 
-it("changes an older automation's sign-in record only for a new owner or an OpenClaw ID", () => {
+it("changes an older automation's sign-in record only for a new owner or a sign-in", () => {
   const previousJob: CronStoredJob = { ...toolJob(["read"]), ownerProfileId: "alice" };
   const edited = (
     saver: Parameters<typeof applyCronSaver>[0]["saver"],
@@ -161,7 +161,8 @@ it("changes an older automation's sign-in record only for a new owner or an Open
     applyCronSaver({ job, previousJob, saver });
     return job.accessSource;
   };
-  expect(edited({ profileId: "alice" })).toBeUndefined();
+  expect(edited({ profileId: "alice", unsigned: true })).toBeUndefined();
+  expect(edited({ profileId: "alice" })).toEqual({ kind: "gateway" });
   expect(edited(structuredClone(throughOpenClawId))).toEqual({ kind: "openclaw-id", lineage });
   expect(edited({ profileId: "bob" }, "bob")).toEqual({ kind: "gateway" });
 });
@@ -182,6 +183,16 @@ it("records whether the last change to the task came with a sign-in", () => {
   expect(save(true, signed).accessSource).toEqual({ kind: "gateway" });
   expect(save(true, signed, "return 2").accessSource).toEqual({ kind: "gateway", unsigned: true });
   expect(save(false, unsigned, "return 2").accessSource).toEqual({ kind: "gateway" });
+
+  const unattributed = toolJob(["read"]);
+  applyCronSaver({ job: unattributed, saver: undefined });
+  expect(unattributed.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  const handedOver: CronStoredJob = { ...structuredClone(signed), ownerProfileId: "bob" };
+  applyCronSaver({ job: handedOver, previousJob: signed, saver: { profileId: "alice" } });
+  expect(handedOver.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  const accepted = structuredClone(handedOver);
+  applyCronSaver({ job: accepted, previousJob: handedOver, saver: { profileId: "bob" } });
+  expect(accepted.accessSource).toEqual({ kind: "gateway" });
 
   const { accessSource: _accessSource, ...older } = signed;
   expect(save(true, older, "return 2").accessSource).toBeUndefined();

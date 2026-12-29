@@ -485,7 +485,9 @@ it.each([
           ).toBe(nextCheckDefinition);
         }
         const access = readSignedInRequester(admitted)?.requesterAccess;
-        if (original) {
+        if (scenario === "legacy attribution" || foreignTarget) {
+          expect(access).toBeUndefined();
+        } else {
           expect(access?.profileId).toBe(profile.id);
         }
         if (scopedOperator) {
@@ -707,6 +709,12 @@ it.each([
             details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
           },
         ]);
+        expect(writes).toEqual([]);
+        expect(merged).toBe(false);
+      } else if (scenario === "legacy attribution" || scenario === "foreign target") {
+        expect(reads).toBe(1);
+        expect(results).toHaveLength(1);
+        expect(rejected).toMatch(/did not run the merge action/);
         expect(writes).toEqual([]);
         expect(merged).toBe(false);
       } else {

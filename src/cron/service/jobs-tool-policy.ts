@@ -128,7 +128,7 @@ export function applyCronSaver(params: {
     job.ownerTransferPending = true;
   }
   if (!previousJob || transferred) {
-    job.accessSource = { kind: "gateway" };
+    job.accessSource = { kind: "gateway", unsigned: true };
     delete job.guestLimit;
   }
   if (!saver) {
