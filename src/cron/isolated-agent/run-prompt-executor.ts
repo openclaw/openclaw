@@ -155,15 +155,22 @@ export function createCronPromptExecutor(
       sessionKey: params.runSessionKey,
     });
   const settleBackgroundRecovery = (work: RunModelWorkState) => {
-    for (const receipt of work.cronExecRecoverySessions?.values() ?? []) {
-      if (receipt?.succeeded) {
+    for (const receipt of work.cronExecRecoveryReceipts ?? []) {
+      if (receipt.succeeded) {
         work.pendingCronExecDenial = undefined;
-        work.cronExecRecoverySessions = undefined;
+        work.cronExecRecoveryReceipts = undefined;
         return;
       }
     }
   };
 
+  const resolveCarriedExecDenial = () => {
+    if (trigger !== "cron" || !modelWorkState?.pendingCronExecDenial) {
+      return undefined;
+    }
+    settleBackgroundRecovery(modelWorkState);
+    return modelWorkState.pendingCronExecDenial;
+  };
   const resolveLiveAuth = (provider: string) =>
     resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
     resolveProviderIdForAuth(params.liveSelection.provider, {
@@ -316,7 +323,7 @@ export function createCronPromptExecutor(
         if (work && work !== modelWorkState && modelWorkState?.pendingCronExecDenial) {
           settleBackgroundRecovery(modelWorkState);
           work.pendingCronExecDenial = modelWorkState.pendingCronExecDenial;
-          work.cronExecRecoverySessions = modelWorkState.cronExecRecoverySessions;
+          work.cronExecRecoveryReceipts = modelWorkState.cronExecRecoveryReceipts;
         }
         if (work && trigger === "cron") {
           work.trackCronExecExit = trackCronExecExit;
@@ -652,6 +659,7 @@ export function createCronPromptExecutor(
         );
       })
       .catch((error: unknown) => {
+        params.onPromptFailure?.(resolveCarriedExecDenial());
         params.lifecycle.capture("error", error);
         throw error;
       })
@@ -681,12 +689,9 @@ export function createCronPromptExecutor(
       model: fallbackResult.model,
     });
     // A background replacement can finish without a poll or a yield wake.
-    if (modelWorkState?.pendingCronExecDenial) {
-      settleBackgroundRecovery(modelWorkState);
-    }
     const completed = {
       runResult: fallbackResult.result,
-      carriedExecDenial: trigger === "cron" ? modelWorkState?.pendingCronExecDenial : undefined,
+      carriedExecDenial: resolveCarriedExecDenial(),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,

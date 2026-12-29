@@ -40,7 +40,7 @@ export type RunModelWorkState = {
   // Only a typed cron denial survives model retries and fallback, not the attempt's other errors.
   pendingCronExecDenial?: EmbeddedRunFailureSignal;
   trackCronExecExit?: (id: string) => CronExecExitReceipt | undefined;
-  cronExecRecoverySessions?: Map<string, CronExecExitReceipt | undefined>;
+  cronExecRecoveryReceipts?: Set<CronExecExitReceipt>;
 };
 
 export type ProviderRetryState = RunModelWorkState & {

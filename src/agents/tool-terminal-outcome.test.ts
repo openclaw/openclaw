@@ -618,36 +618,30 @@ describe("tool terminal outcome observer", () => {
     expect(payloads[0]).toMatchObject({ isError: true });
   });
 
-  it.each([
-    { sessionId: "replacement", exitCode: 0, recovered: true },
-    { sessionId: "unrelated", exitCode: 0, recovered: false },
-    { sessionId: "replacement", exitCode: 1, recovered: false },
-  ])(
-    "settles cron recovery only for its own successful poll ($sessionId, $exitCode)",
-    ({ sessionId, exitCode, recovered }) => {
-      const work: RunModelWorkState = { hasModelWork: false };
-      const observe = createToolTerminalObserver("cron-poll", work);
-      observe({
-        toolName: "exec",
-        outcome: "failure",
-        failure: { errorCode: "SYSTEM_RUN_DENIED" },
-      });
-      observe({
-        toolName: "exec",
-        outcome: "success",
-        result: { details: { status: "running", sessionId: "replacement" } },
-      });
-      expect(work.pendingCronExecDenial).toBeDefined();
-      const poll = createToolTerminalObserver("cron-poll", work);
-      poll({
-        toolName: "process",
-        outcome: "success",
-        arguments: { action: "poll", sessionId },
-        result: { details: { status: "completed", sessionId, exitCode } },
-      });
-      expect(work.pendingCronExecDenial === undefined).toBe(recovered);
-    },
-  );
+  it("does not treat a successful poll as a settled cron replacement without a receipt", () => {
+    const sessionId = "replacement";
+    const work: RunModelWorkState = { hasModelWork: false };
+    const observe = createToolTerminalObserver("cron-poll", work);
+    observe({
+      toolName: "exec",
+      outcome: "failure",
+      failure: { errorCode: "SYSTEM_RUN_DENIED" },
+    });
+    observe({
+      toolName: "exec",
+      outcome: "success",
+      result: { details: { status: "running", sessionId } },
+    });
+    expect(work.pendingCronExecDenial).toBeDefined();
+    const poll = createToolTerminalObserver("cron-poll", work);
+    poll({
+      toolName: "process",
+      outcome: "success",
+      arguments: { action: "poll", sessionId },
+      result: { details: { status: "completed", sessionId, exitCode: 0 } },
+    });
+    expect(work.pendingCronExecDenial).toBeDefined();
+  });
 
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
     const observe = createToolTerminalObserver(`run-recovered-${next}`);
