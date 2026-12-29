@@ -16,10 +16,12 @@ import { isErrno } from "../infra/errno.js";
 import { materializeErrorStack, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   closeOwnedStdioProcess,
   createOwnedStdioProcess,
+  isOwnedStdioRelayFailure,
   OwnedStdioCleanupError,
   type OwnedStdioProcess,
 } from "../process/owned-stdio.js";
@@ -225,7 +227,7 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
     if (
       isErrno(error) &&
       error.path === command &&
-      command !== process.execPath &&
+      !isOwnedStdioRelayFailure(error) &&
       (error.syscall === "spawn" || error.syscall === `spawn ${command}`) &&
       (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "EACCES")
     ) {
@@ -241,7 +243,10 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       return undefined;
     }
     const name = path.basename(command);
-    const label = /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) ? ` "${name}"` : "";
+    const label =
+      /^[a-zA-Z0-9_.+-]{1,80}$/.test(name) && redactToolPayloadText(name) === name
+        ? ` "${name}"`
+        : "";
     return `Stdio launcher${label} ${reason}. Check that the program is installed and executable, then verify the working directory and PATH in the Gateway environment.`;
   }
 

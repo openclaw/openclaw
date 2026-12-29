@@ -29,8 +29,14 @@ import type { McpConfig, McpServerConfig as ConfiguredMcpServer } from "../confi
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import * as loggingConfig from "../logging/config.js";
+import {
+  captureSecretRedactionRegistrySnapshot,
+  installSecretRedactionRegistrySnapshot,
+  registerSecretValueForRedaction,
+} from "../logging/secret-redaction-registry.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
-import * as ownedStdio from "../process/owned-stdio.js";
+import * as childAdapter from "../process/supervisor/adapters/child.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   createGatewaySchedulerClock,
@@ -925,32 +931,99 @@ describe("session MCP runtime", () => {
     expect(catalog.tools[0]?.description).toBe(`${safePrefix}...`);
   });
 
-  it("preserves the Node relay recovery advice on the first and backed-off attempts", async () => {
-    const workspaceDir = tempDirTracker.make("missing-node-relay");
-    const servers = { valid: { command: "example-launcher" } };
-    const advice = "The Node.js runtime cannot start worker processes. Restart the Gateway.";
-    const failure = Object.assign(new Error(advice), {
-      code: "ENOENT",
-      path: process.execPath,
-      syscall: `spawn ${process.execPath}`,
-    });
-    const spawn = vi.spyOn(ownedStdio, "createOwnedStdioProcess").mockRejectedValue(failure);
-    try {
-      for (const sessionId of ["relay", "relay-backed-off"]) {
-        const runtime = createConfiguredRuntime(sessionId, servers, { workspaceDir });
-        const diagnostic = expectDefined(
-          (await runtime.getCatalog()).diagnostics?.[0],
-          "relay failure",
-        );
-        expect(diagnostic.message).toContain(advice);
-        expect(diagnostic.message).toContain("retry after");
-        expect(diagnostic.promptMessage).toBeUndefined();
+  it.each(
+    process.platform === "win32" ? ["example-launcher"] : ["example-launcher", process.execPath],
+  )(
+    "preserves the Node relay recovery advice for %s on the first and backed-off attempts",
+    async (command) => {
+      const workspaceDir = tempDirTracker.make("missing-node-relay");
+      const servers = { valid: { command } };
+      const advice = "The Node.js runtime cannot start worker processes. Restart the Gateway.";
+      const failure = Object.assign(new Error(advice), {
+        code: "ENOENT",
+        path: process.execPath,
+        syscall: `spawn ${process.execPath}`,
+      });
+      const spawn = vi.spyOn(childAdapter, "createChildAdapter").mockRejectedValue(failure);
+      try {
+        for (const sessionId of ["relay", "relay-backed-off"]) {
+          const runtime = createConfiguredRuntime(sessionId, servers, { workspaceDir });
+          const diagnostic = expectDefined(
+            (await runtime.getCatalog()).diagnostics?.[0],
+            "relay failure",
+          );
+          expect(diagnostic.message).toContain(advice);
+          expect(diagnostic.message).toContain("retry after");
+          expect(diagnostic.promptMessage).toBeUndefined();
+        }
+        expect(spawn).toHaveBeenCalledTimes(1);
+      } finally {
+        spawn.mockRestore();
       }
-      expect(spawn).toHaveBeenCalledTimes(1);
-    } finally {
-      spawn.mockRestore();
-    }
+    },
+  );
+
+  it("explains a missing working directory for the configured Node executable", async () => {
+    const workspaceDir = tempDirTracker.make("node-working-directory");
+    const runtime = createConfiguredRuntime(
+      "node-directory",
+      {
+        node: {
+          command: process.execPath,
+          args: ["--version"],
+          cwd: path.join(workspaceDir, "missing"),
+        },
+      },
+      { workspaceDir },
+    );
+    const diagnostic = expectDefined(
+      (await runtime.getCatalog()).diagnostics?.[0],
+      "Node launch failure",
+    );
+    expect(diagnostic.promptMessage).toContain(path.basename(process.execPath));
+    expect(diagnostic.promptMessage).toContain("ENOENT");
+    expect(diagnostic.promptMessage).toContain("working directory");
+    expect(diagnostic.promptMessage).not.toContain(workspaceDir);
   });
+
+  it.each(["pattern", "registered"])(
+    "redacts a %s launcher name on failure and cooldown",
+    async (mode) => {
+      const workspaceDir = tempDirTracker.make("launcher-advice");
+      const command = `example-private-launcher-${randomUUID()}`;
+      if (mode === "pattern") {
+        const config = vi
+          .spyOn(loggingConfig, "readLoggingConfig")
+          .mockReturnValue({ redactPatterns: [command] });
+        onTestFinished(() => config.mockRestore());
+      } else {
+        const snapshot = captureSecretRedactionRegistrySnapshot();
+        onTestFinished(() => installSecretRedactionRegistrySnapshot(snapshot));
+        registerSecretValueForRedaction(command);
+      }
+      const connect = vi.spyOn(mcpClientLifecycle, "ensureMcpSessionConnected");
+      onTestFinished(() => connect.mockRestore());
+      for (const sessionId of ["first-launch", "cached-launch"]) {
+        const runtime = createConfiguredRuntime(
+          sessionId,
+          { missing: { command } },
+          { workspaceDir },
+        );
+        const failure = expectDefined(
+          (await runtime.getCatalog()).diagnostics?.[0],
+          "launch failure",
+        );
+        const notice = projectRuntimeContextFragments(buildMcpDiagnosticPromptFragments([failure]));
+        for (const text of [failure.message, failure.promptMessage, notice]) {
+          expect(text).not.toContain(command);
+          expect(text).toContain("ENOENT");
+          expect(text).toContain("working directory");
+          expect(text).toContain("reload MCP");
+        }
+      }
+      expect(connect).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("identifies the missing stdio launcher in catalog diagnostics", async () => {
     const command = `openclaw-test-missing-${randomUUID()}`;

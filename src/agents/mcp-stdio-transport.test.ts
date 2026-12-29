@@ -8,6 +8,7 @@ import { Client, SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { EmptyResultSchema, JSONRPCRequestSchema } from "@modelcontextprotocol/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import * as loggingConfig from "../logging/config.js";
 import { OwnedStdioCleanupError, type OwnedStdioProcess } from "../process/owned-stdio.js";
 import {
   connectMcpClient,
@@ -27,12 +28,10 @@ import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
 const spawnMock = vi.hoisted(() => vi.fn());
 const closeMock = vi.hoisted(() => vi.fn());
 vi.mock("../process/owned-stdio.js", async (importOriginal) => {
-  const { OwnedStdioCleanupError: CleanupError } =
-    await importOriginal<typeof import("../process/owned-stdio.js")>();
   return {
+    ...(await importOriginal<typeof import("../process/owned-stdio.js")>()),
     createOwnedStdioProcess: spawnMock,
     closeOwnedStdioProcess: closeMock,
-    OwnedStdioCleanupError: CleanupError,
   };
 });
 
@@ -110,6 +109,22 @@ describe("OpenClawStdioClientTransport", () => {
       expect(transport.launchFailureHint(new Error("handshake failed"))).toBeUndefined();
     },
   );
+
+  it("leaves out a launcher name covered by a whole-value diagnostic pattern", () => {
+    const command = "example-private-tool";
+    vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+      redactPatterns: ["^example-private-tool$"],
+    });
+    const hint = createTransport({ command }).launchFailureHint(
+      Object.assign(new Error("unavailable"), {
+        path: command,
+        syscall: "spawn",
+        code: "EACCES",
+      }),
+    );
+    expect(hint).toContain("Stdio launcher could not start (EACCES)");
+    expect(hint).toContain("working directory");
+  });
 
   it("does not report a data directory failure as a missing launcher", async () => {
     const error = Object.assign(new Error("unavailable"), { code: "EACCES" });

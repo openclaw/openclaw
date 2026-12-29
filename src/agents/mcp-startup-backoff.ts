@@ -234,7 +234,8 @@ async function connectWithMcpStartupBackoff(
     }
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
-    state.launchHint = launchHint?.(error);
+    const hint = launchHint?.(error);
+    state.launchHint = hint ? redactMcpDiagnosticError(hint) : undefined;
     const message = redactMcpDiagnosticError(error);
     state.message = state.launchHint ? `${message}. ${state.launchHint}` : message;
     const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
