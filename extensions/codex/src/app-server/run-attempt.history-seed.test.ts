@@ -583,30 +583,37 @@ it.each([
       model: params.modelId,
     });
     const result = `BEGIN_REPORT${"a".repeat(145_000)}END_REPORT`;
-    await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
-    await transcript.appendMessageAsync({
-      ...other("", 1),
-      content: [
-        {
-          type: "toolCall",
-          id: "lookup",
-          name,
-          arguments: name === "read" ? { path: "report.txt" } : { command: "cat report.txt" },
-        },
-      ],
-      stopReason: "toolUse",
-    });
-    await transcript.appendMessageAsync(other("OFF_THREAD_PROGRESS", 2));
-    await transcript.appendMessageAsync({
-      role: "toolResult",
-      toolCallId: "lookup",
-      toolName: name,
-      content: [{ type: "text", text: result }],
-      isError: false,
-      timestamp: later + 3,
-    });
+    const pending = `BEGIN_PENDING${"p".repeat(9_000)}END_PENDING`;
+    const appendLookup = async (id: string, text: string, offset: number) => {
+      await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION_" + id, later + offset));
+      await transcript.appendMessageAsync({
+        ...other("", offset + 1),
+        content: [
+          {
+            type: "toolCall",
+            id,
+            name,
+            arguments: name === "read" ? { path: "report.txt" } : { command: "cat report.txt" },
+          },
+        ],
+        stopReason: "toolUse",
+      });
+      await transcript.appendMessageAsync(other("OFF_THREAD_PROGRESS", offset + 2));
+      await transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: name,
+        content: [{ type: "text", text }],
+        isError: false,
+        timestamp: later + offset + 3,
+      });
+    };
+    await appendLookup("lookup", result, 0);
     if (answered) {
       await transcript.appendMessageAsync(other("OFF_THREAD_ANSWER", 4));
+      if (name === "bash") {
+        await appendLookup("pending", pending, 5);
+      }
     }
     params.contextTokenBudget = 32_000;
     params.prompt = "What did you find?";
@@ -621,9 +628,16 @@ it.each([
     }
     const requests = await resume;
     expect(selectedHistoryRequests(requests)).toHaveLength(1);
-    const replay = JSON.stringify(selectedItems(requests));
+    const replay = historyText(
+      selectedItems(requests).flatMap((item) =>
+        isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+      ),
+    );
+    if (name === "bash") {
+      expect(replay).toContain(pending);
+    }
     expect(replay).toMatch(
-      /OFF_THREAD_QUESTION.*OFF_THREAD_PROGRESS.*tool result: lookup.*BEGIN_REPORT.*Text omitted.*saved chat.*unfinished work.*END_REPORT.*OFF_THREAD_ANSWER/u,
+      /OFF_THREAD_QUESTION.*OFF_THREAD_PROGRESS.*tool result: lookup.*BEGIN_REPORT.*Text omitted.*saved chat.*unfinished work.*END_REPORT.*OFF_THREAD_ANSWER/su,
     );
     expect(replay).not.toContain(result);
     expect(await fs.readFile(params.sessionFile, "utf8")).toContain(result);

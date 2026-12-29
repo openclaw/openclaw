@@ -148,10 +148,9 @@ function hasVisibleAnswer(message: Extract<AgentMessage, { role: "assistant" }>)
 
 export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessage[] | undefined {
   const pending = new Set<string>();
-  const replay: AgentMessage[] = [];
-  let awaitingAnswer = false;
-  let shortened = false;
-  for (const message of messages) {
+  const candidates = new Map<number, AgentMessage>();
+  let replay: AgentMessage[] | undefined;
+  for (const [index, message] of messages.entries()) {
     if (message.role === "toolResult") {
       if (!pending.delete(message.toolCallId)) {
         return undefined;
@@ -163,9 +162,7 @@ export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessa
         const notice =
           "[Text omitted to fit history. The full result is in the saved chat. Check for unfinished work before assuming there is none.]";
         const text = `${sliceUtf16Safe(full, 0, 1_000)}\n${notice}\n${sliceUtf16Safe(full, -1_000)}`;
-        replay.push({ ...message, content: [{ type: "text", text }] });
-        shortened = true;
-        continue;
+        candidates.set(index, { ...message, content: [{ type: "text", text }] });
       }
     } else if (message.role === "assistant") {
       for (const part of message.content) {
@@ -174,18 +171,21 @@ export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessa
             return undefined;
           }
           pending.add(part.id);
-          awaitingAnswer = true;
         }
       }
-      if (awaitingAnswer && !pending.size && hasVisibleAnswer(message)) {
-        awaitingAnswer = false;
+      if (candidates.size && !pending.size && hasVisibleAnswer(message)) {
+        replay ??= messages.slice();
+        for (const [position, shortened] of candidates) {
+          replay[position] = shortened;
+        }
+        candidates.clear();
       }
-    } else if (awaitingAnswer) {
-      return undefined;
+    } else {
+      pending.clear();
+      candidates.clear();
     }
-    replay.push(message);
   }
-  return shortened && !awaitingAnswer ? replay : undefined;
+  return replay;
 }
 
 export async function buildCodexSelectedHistoryItems(params: {
