@@ -508,25 +508,35 @@ function supportsNoReferences(location: string[], deadline: number) {
 }
 
 function checkGitPolicy(location: string[], deadline: number) {
-  const unsupported = gitRead(
+  const names = gitRead(
     location,
     [
       "config",
       "--no-includes",
+      "--null",
+      "--name-only",
       "--get-regexp",
-      "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.)",
+      "^(include\\.|includeif\\.|extensions\\.refstorage|fsck\\.|core\\.(packedgitwindowsize|packedgitlimit)$)",
     ],
     deadline,
     { absent: true },
   );
-  if (unsupported) {
-    throw new Error(
-      "source witness uses configuration that prevents independent local verification",
-    );
+  const configured = new Set(names?.toString("utf8").split("\0"));
+  for (const name of configured) {
+    if (name && name !== "core.packedgitwindowsize" && name !== "core.packedgitlimit") {
+      throw new Error(
+        "source witness uses configuration that prevents independent local verification",
+      );
+    }
   }
   if (gitText(location, ["rev-parse", "--show-object-format"], deadline) !== "sha1") {
     throw new Error("source witness requires a SHA-1 Git object store");
   }
+  // Connectivity checks can visit many packs. Bound their mappings without overriding the witness.
+  return [
+    ...(configured.has("core.packedgitwindowsize") ? [] : ["-c", "core.packedGitWindowSize=32m"]),
+    ...(configured.has("core.packedgitlimit") ? [] : ["-c", "core.packedGitLimit=256m"]),
+  ];
 }
 
 export async function verifySourceWitness(params: {
@@ -554,7 +564,7 @@ export async function verifySourceWitness(params: {
         maxBudgetMs,
         baseBudgetMs + Math.ceil((Number(before.objectBytes) / 1024 ** 3) * budgetPerGiBMs),
       );
-    checkGitPolicy(location, deadline);
+    const packOptions = checkGitPolicy(location, deadline);
     const ref = resolveRef(location, refName, deadline);
     gitRead(location, ["merge-base", "--is-ancestor", commit, ref.commit], deadline);
     const noReferences = supportsNoReferences(location, deadline);
@@ -577,6 +587,7 @@ export async function verifySourceWitness(params: {
         bin: "git",
         args: [
           ...gitOptions,
+          ...packOptions,
           ...location,
           "fsck",
           "--connectivity-only",
