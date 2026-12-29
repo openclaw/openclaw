@@ -99,25 +99,21 @@ struct ChatTranscriptRowTests {
                 label: "System",
                 body: "Build **pending**")),
         Case(
-            name: "pre-upgrade hook completion renders its markdown summary",
+            name: "ambiguous hook text with colon stays generic and plain",
             input: .notice(
                 sourceTool: "hook",
-                text: "Hook Deploy: ### Result\n- **Commit:** `abc123`"),
+                text: "Hook Deploy: **pending**"),
             expected: .notice(
-                label: "System · hook",
-                body: "Hook Deploy: ### Result\n- **Commit:** `abc123`",
-                markdown: true,
-                prefix: "Hook Deploy:")),
+                label: "System",
+                body: "Hook Deploy: **pending**")),
         Case(
-            name: "pre-upgrade failed hook completion keeps its diagnostic prefix",
+            name: "old hook-shaped history with colon stays plain and intact",
             input: .notice(
                 sourceTool: "hook",
-                text: "Hook Gmail (error): model provider unavailable"),
+                text: "Hook Deploy: East:\n\n### Result\n- **Commit:** `abc123`"),
             expected: .notice(
-                label: "System · hook",
-                body: "Hook Gmail (error): model provider unavailable",
-                markdown: true,
-                prefix: "Hook Gmail (error):")),
+                label: "System",
+                body: "Hook Deploy: East:\n\n### Result\n- **Commit:** `abc123`")),
         Case(
             name: "background task notification folds its payload behind the label",
             input: .notice(

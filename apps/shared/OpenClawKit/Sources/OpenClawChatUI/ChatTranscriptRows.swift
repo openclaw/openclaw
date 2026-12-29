@@ -247,9 +247,8 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 kind = .hook
                 body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
             case "hook":
-                let text = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
-                kind = Self.isLegacyHookCompletion(text) ? .hook : .generic
-                body = text
+                kind = .generic
+                body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
             case "cli_harness_context":
                 #if os(iOS)
                 return nil
@@ -309,13 +308,6 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     private static func strippingSystemPrefix(from text: String) -> String {
         let prefix = "[System] "
         return text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : text
-    }
-
-    /// Pre-upgrade hook completions stored the old `Hook <name>: <summary>` text with
-    /// `sourceTool: "hook"`. Keep rendering those as hook notices while plain wake text stays generic.
-    private static func isLegacyHookCompletion(_ body: String) -> Bool {
-        guard body.hasPrefix("Hook ") else { return false }
-        return body.contains(": ") || body.contains(":\n")
     }
 }
 

@@ -410,6 +410,56 @@ it("keeps useful webhook text and hides technical triggers", () => {
   ]);
 });
 
+it.each(["error", "skipped"] as const)(
+  "classifies immediate hook_completion %s notices as failures",
+  (status) => {
+    const message = {
+      role: "user",
+      content: `Hook Deploy (${status}):\n\nmodel provider unavailable`,
+      timestamp: 1000,
+      provenance: { kind: "internal_system", sourceTool: "hook_completion" },
+    };
+    expect(render([message], [])).toMatchObject([
+      {
+        kind: "notice",
+        failure: true,
+        text: "“Deploy” couldn’t complete the request",
+        description: "Check the service and try again.",
+      },
+    ]);
+  },
+);
+
+it("keeps immediate hook_completion success notices informational", () => {
+  const content = "Hook Deploy:\n\n### Result\n- **Commit:** `abc123`";
+  const message = {
+    role: "user",
+    content,
+    timestamp: 1000,
+    provenance: { kind: "internal_system", sourceTool: "hook_completion" },
+  };
+  const [notice] = render([message], []);
+  expect(notice).toMatchObject({ kind: "notice", text: content, systemEvent: "info" });
+  expect(notice).not.toHaveProperty("failure");
+});
+
+it("keeps deferred legacy hook failure notices classified", () => {
+  const message = {
+    role: "user",
+    content: "Hook Deploy (error): model provider unavailable",
+    timestamp: 1000,
+    provenance: { kind: "internal_system", sourceTool: "hook" },
+  };
+  expect(render([message], [])).toMatchObject([
+    {
+      kind: "notice",
+      failure: true,
+      text: "“Deploy” couldn’t complete the request",
+      description: "Check the service and try again.",
+    },
+  ]);
+});
+
 it("routes helper progress through activity while failures stay visible with tools hidden", () => {
   const task = (content: string) => ({
     role: "user",

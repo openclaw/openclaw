@@ -376,7 +376,8 @@ export function eventNotice(
         ? { text: summary }
         : undefined;
     }
-    case "hook": {
+    case "hook":
+    case "hook_completion": {
       const failed = /^Hook (.+) \((?:error|skipped)\):/u.exec(text);
       if (failed) {
         return failure(
