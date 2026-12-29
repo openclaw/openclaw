@@ -192,8 +192,12 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
           ? async () => (await worker.read({ operation: "identity", eventId })).seq
           : undefined,
       );
+    const candidate = activeBranch[candidateRemoveStart];
+    const candidateSeq =
+      target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
+    const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
     if (this.boundedContextIncomplete && scanStart === 0 && target) {
-      let nextSeq = this.persistedSuffixStartSeq;
+      let nextSeq = persistedSuffixStartSeq;
       while (nextSeq !== undefined) {
         const beforeSeq = nextSeq;
         const previous = yield* sessionPersistenceStep(
@@ -213,10 +217,6 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         nextSeq = pendingResult ? yield* readSeq(target, previousEntry.id) : undefined;
       }
     }
-    const candidate = activeBranch[candidateRemoveStart];
-    const candidateSeq =
-      target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
-    const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
     this.ownTranscriptEntries([
       ...this.fileEntries,
       ...this.opaqueFileEntries.map((entry) => entry.record),

@@ -641,41 +641,57 @@ it("trims a bounded reply when the row before the window is a pending result", a
   expect(reopened.getLeafId()).toBe(result);
 });
 
-it.each(["sync", "async"] as const)(
-  "refuses a bounded trim with a matching reply behind unloaded pending results (%s)",
-  async (mode) => {
-    const { dir, scope, openWindow } = await createSessionScope(`bounded-behind-pending-${mode}`);
+it.each(
+  (["behind", "between"] as const).flatMap((older) =>
+    (["sync", "async"] as const).map((mode) => ({ older, mode })),
+  ),
+)(
+  "refuses a bounded trim with an unloaded matching reply $older the pending result ($mode)",
+  async ({ older, mode }) => {
+    const { dir, scope, openWindow } = await createSessionScope(`gap-${older}-${mode}`);
     const seed = SessionManager.open(scope, dir);
-    await seed.appendMessageAsync(makeUserMessage("Continue", 1));
-    await seed.appendMessageAsync(buildAssistantMessage("remove first"));
-    for (const finding of ["First finding", "Second finding"]) {
-      await seed.appendMessageAsync(
-        Object.assign(buildAssistantMessage(finding), {
-          provider: "openclaw",
-          model: "automation-result",
-          excludeFromContext: true as const,
-          openclawModelPlacement: "pending" as const,
-        }),
-      );
+    const names = new Map<string, string>();
+    const add = async (name: string, message: Parameters<typeof seed.appendMessageAsync>[0]) =>
+      names.set((await seed.appendMessageAsync(message))!, name);
+    const pending = () =>
+      Object.assign(buildAssistantMessage("Finding"), {
+        provider: "openclaw",
+        model: "automation-result",
+        excludeFromContext: true as const,
+        openclawModelPlacement: "pending" as const,
+      });
+    await add("user", makeUserMessage("Continue", 1));
+    if (older === "behind") {
+      await add("older", buildAssistantMessage("remove first"));
+      await add("result", pending());
+    } else {
+      await add("result", pending());
+      await add("older", buildAssistantMessage("remove first"));
     }
-    await seed.appendMessageAsync(buildAssistantMessage("remove last"));
+    await add("newer", buildAssistantMessage("remove last"));
     await reconcile(scope);
-    const stored = seed.getBranch().map((entry) => entry.id);
-
     const manager = openWindow(1);
+    const loaded = manager.getBranch().map((entry) => names.get(entry.id) ?? entry.type);
     const matches = (entry: SessionEntry) =>
       entry.type === "message" && entry.message.role === "assistant";
-    await expect(
-      (async () =>
-        mode === "sync"
-          ? manager.removeTrailingEntries(matches)
-          : await manager.removeTrailingEntriesAsync(matches))(),
-    ).rejects.toThrow("Bounded transcript cleanup cannot cross the hydrated removal window");
-    expect(
-      SessionManager.open(scope, dir)
-        .getBranch()
-        .map((entry) => entry.id),
-    ).toEqual(stored);
+    const outcome = await (async () =>
+      mode === "sync"
+        ? manager.removeTrailingEntries(matches)
+        : await manager.removeTrailingEntriesAsync(matches))().catch((error: unknown) =>
+      String(error),
+    );
+    const stored = SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => names.get(entry.id) ?? entry.type);
+    expect({ loaded, outcome, stored }).toEqual({
+      loaded: ["result", "newer"],
+      outcome: "RangeError: Bounded transcript cleanup cannot cross the hydrated removal window",
+      stored: [
+        "user",
+        ...(older === "behind" ? ["older", "result"] : ["result", "older"]),
+        "newer",
+      ],
+    });
   },
 );
 
