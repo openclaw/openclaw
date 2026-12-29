@@ -140,7 +140,7 @@ function separatorFollows(raw: string, from: number): boolean {
   for (;;) {
     const char = raw[index];
     if (char === ",") {
-      return true;
+      return !lineBreak || /^[ \t]*\r?(?:\n|$)/.test(raw.slice(index + 1));
     }
     if (char === " " || char === "\t" || char === "\r" || char === "\n") {
       lineBreak ||= char === "\n";
