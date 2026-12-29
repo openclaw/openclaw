@@ -228,19 +228,18 @@ pub(crate) fn present_dashboard(
     focus: impl FnOnce(),
 ) -> Result<(), String> {
     let generation = panel_generation.unwrap_or_else(|| gateway.desktop_state().0);
-    // A panel action can wait in the UI queue while the selected Gateway changes.
-    // Keep both restoration and focus on the route that admitted it.
     operations.present_or_connect(|editing| {
         gateway.with_desktop_route(generation, |_| {
-            // The submitting page owns Save and Retry failures. Keep it visible
-            // until the attempt settles, even if the original Gateway is ready.
-            let handled = editing || present(gateway.desktop_state().1)?;
+            let outcome = if editing {
+                Ok(true)
+            } else {
+                present(gateway.desktop_state().1)
+            };
             if panel_generation.is_some() {
-                // Only the tray uses Back, reload and Connect as fallbacks.
                 focus();
-                return Ok(true);
+                return outcome.map(|_| true);
             }
-            Ok(handled)
+            outcome
         })
     })
 }
@@ -387,7 +386,6 @@ mod tests {
         let save = operations.execute(ConnectRemote(request));
         preserve();
         let retry = operations.execute(RetryRemote);
-        // Local actions advance selection but cannot finish the editor's work.
         let restart = operations.execute(crate::GatewayOperation::Action(
             crate::gateway::GatewayAction::Restart,
         ));
@@ -421,6 +419,29 @@ mod tests {
             restart.await.err().as_deref(),
             Some("fixture connection failed")
         );
+    }
+
+    #[tokio::test]
+    async fn panel_open_reveals_recovery_before_returning_the_restoration_error() {
+        let fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let operations = GatewayOperationQueue::new(|_, _| unreachable!(), |_| {});
+        let (generation, ready) = fixture.client.desktop_state();
+        assert!(ready);
+        let hidden = std::cell::Cell::new(true);
+        let error = present_dashboard(
+            &fixture.client,
+            &operations,
+            Some(generation),
+            |ready| {
+                assert!(ready && hidden.get());
+                Err("failed to replace dashboard".into())
+            },
+            || hidden.set(false),
+        )
+        .unwrap_err();
+        assert_eq!(error, "failed to replace dashboard");
+        assert!(!hidden.get());
+        assert_eq!(operations.current_selection(), 0);
     }
 
     #[tokio::test]

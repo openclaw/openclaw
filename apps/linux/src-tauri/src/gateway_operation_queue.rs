@@ -82,8 +82,6 @@ impl GatewayOperationQueue {
                     let remote_edit = request.operation.is_remote_edit();
                     let result = sink(request.operation, request.selection);
                     if let Some(reply) = request.reply {
-                        // A newer selection changes who can publish, not which
-                        // admitted edits still have a result to deliver.
                         if remote_edit {
                             current.lock().expect("selection").pending_remote_edits -= 1;
                         }
@@ -124,8 +122,6 @@ impl GatewayOperationQueue {
         &self,
         present: impl FnOnce(bool) -> Result<bool, String>,
     ) -> Result<(), String> {
-        // Serialize the entire Open action with Save and Retry. Even the tray's
-        // final Connect fallback must not supersede an edit admitted after Open.
         let mut selection = self.selection.lock().expect("selection");
         if !present(selection.pending_remote_edits != 0)? {
             self.submit_locked(&mut selection, GatewayOperation::Connect, None)?;

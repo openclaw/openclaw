@@ -468,14 +468,11 @@ impl NavigationState {
         settings: &Url,
         present: impl FnOnce(&Url) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        // An SSH retry can update the transport status without restoring the
-        // document. Check the committed page and its recovery URL instead.
         if !self.remote_presentation_is_current() {
             return Ok(false);
         }
         let fallback = match &self.settings_return {
             None if current == recovery => recovery,
-            // Edit connection opens in place. The tray opens a separate Settings page.
             Some(previous)
                 if (current == recovery || current == settings)
                     && previous.generation == self.watch_generation
@@ -618,7 +615,6 @@ impl NavigationState {
     fn settings_page_target(&self, mut url: Url, local: bool) -> SettingsReturnTarget {
         #[cfg(target_os = "linux")]
         if self.remote_presentation_is_current() {
-            // Back can leave the local recovery page under a live remote owner.
             return if local {
                 SettingsReturnTarget::Local(url)
             } else {
@@ -632,8 +628,6 @@ impl NavigationState {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.phase == "remoteError"))
         {
-            // Startup failure has no committed remote page. Back returns to
-            // recovery without running bootstrap/Connect again.
             url.query_pairs_mut()
                 .clear()
                 .append_pair("mode", "remoteError");
@@ -675,13 +669,10 @@ impl NavigationState {
         recovery: Url,
         snapshot: GatewaySnapshot,
     ) -> Result<(), String> {
-        // Back must return to local recovery, never to the failed document.
         self.settings_return = None;
         self.remote_snapshot = Some(snapshot.clone());
         #[cfg(target_os = "linux")]
         if self.remote_dashboard {
-            // Routing validated the failed main Primary, including one installed
-            // after a saved Gateway. Automatic recovery must not retire a newer Save.
             self.remote_presentation_generation = Some(self.watch_generation);
             self.settings_return = Some(SettingsReturn {
                 generation: self.watch_generation,
@@ -866,7 +857,6 @@ impl DesktopState {
         }
         let mut monitor = None;
         {
-            // As in connection publication, lock navigation before selection and route.
             let mut navigation = self.inner.navigation.lock().expect("navigation");
             let client = app.state::<gateway_ws::GatewayClient>();
             let windows = app.state::<gateway_windows::GatewayWindows>();
@@ -895,7 +885,6 @@ impl DesktopState {
                         monitor = self.return_from_connection_settings(app, &mut navigation)?;
                         return Ok(true);
                     }
-                    // Failed remote startup retains its recovery presentation.
                     Ok(windows.present_main_dashboard(app)? || navigation.remote_dashboard)
                 },
                 || tray::show_window(app),
@@ -1584,13 +1573,11 @@ impl DesktopState {
     }
 
     fn check_connection_editor(&self, app: &AppHandle, source: &Webview) -> Result<(), String> {
-        // Read the invoking WebKit instance on the UI thread. A replacement
-        // can have exactly the same label and URL as a retired editor.
         let url = source
             .url()
             .ok()
             .filter(|url| source.label() == "main" && self.main_window_has_local_url(url))
-            .ok_or("The connection settings document changed.")?;
+            .ok_or(gateway_windows::EDITOR_CHANGED)?;
         app.state::<gateway_windows::GatewayWindows>()
             .check_editor(&url)
     }
@@ -1604,8 +1591,6 @@ impl DesktopState {
         if !operation.is_remote_edit() {
             return Ok(app.state::<GatewayOperationQueue>().execute(operation));
         }
-        // Serialize edit admission with the return to a saved dashboard. Once
-        // admitted, the native queue owns the attempt even if its view closes.
         self.on_main(app, move |state, app| {
             state.check_connection_editor(&app, &source)?;
             Ok(app.state::<GatewayOperationQueue>().execute(operation))
@@ -2369,8 +2354,6 @@ mod navigation_tests {
             let mut navigation = NavigationState::default();
             navigation.select_remote();
             let generation = navigation.watch_generation;
-            // A saved window owned main when the remote Gateway was configured.
-            // Routing subsequently installed Primary without going through Connect.
             assert!(!navigation.remote_presentation_is_current());
             navigation
                 .recover_primary_document(
@@ -2421,8 +2404,7 @@ mod navigation_tests {
         };
         use tauri::Manager;
 
-        // Tauri skips a bare about:blank navigation. Give both views the
-        // same local URL so only the actual WebKit instance distinguishes them.
+        // Tauri skips navigation to a bare about:blank.
         let url = Url::parse("about:blank?mode=connectionSettings").unwrap();
         let state = DesktopState::new(Url::parse("about:blank").unwrap());
         let generation = {
@@ -2464,9 +2446,10 @@ mod navigation_tests {
         let original = attach();
         original.close().unwrap();
         let replacement = attach();
-        assert!(state
-            .enter_connection_settings(app.handle(), Some(&original))
-            .is_err());
+        assert_eq!(
+            state.enter_connection_settings(app.handle(), Some(&original)),
+            Err(super::gateway_windows::EDITOR_CHANGED.into())
+        );
         assert!(state
             .inner
             .navigation
@@ -2498,7 +2481,6 @@ mod navigation_tests {
                 GatewaySnapshot::remote_error("load failed"),
             )
             .unwrap();
-        // The SSH retry completed on the same route while the editor stayed open.
         navigation.remote_snapshot = Some(GatewaySnapshot::remote_opening());
         assert!(navigation
             .reopen_failed_remote(&settings, &recovery, &settings, |_| Ok(true))
@@ -2577,7 +2559,6 @@ mod navigation_tests {
         assert!(!navigation.preparation_is_current(generation, 0));
         assert!(navigation.settings_return.is_none());
 
-        // A failed reload can replace the editor again before the admitted Save publishes.
         navigation
             .recover_primary_document(
                 save,
@@ -3527,8 +3508,6 @@ pub(crate) fn replace_dashboard_webview(
 
 #[cfg(target_os = "linux")]
 fn restore_recovery_page(app: &AppHandle, fallback: &Url) -> Result<(), String> {
-    // Registration can fail after closing the old WebView. Keep an existing
-    // editor intact, or discard the partial route and recreate the local page.
     app.state::<native_browser_bridge::NativeBrowserBridgeState>()
         .clear(app);
     if app.get_webview("main").is_none() {

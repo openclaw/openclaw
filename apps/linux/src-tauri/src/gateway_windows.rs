@@ -24,6 +24,8 @@ const INITIAL_SELECTION: &str = "initial-selection";
 const LOAD_FAILURE: &str =
     "Could not load this Gateway. Check its address and connection, then try again.";
 const STALE: &str = "This Gateway action was cancelled because the window or connection changed.";
+pub(crate) const EDITOR_CHANGED: &str =
+    "This page changed. Reopen Connection Settings and try again.";
 
 #[derive(Clone)]
 struct Route {
@@ -239,8 +241,6 @@ struct Routing {
     primary: Option<Route>,
     primary_ownership: Option<GatewayOwnership>,
     primary_generation: u64,
-    // The local recovery page removes the window route. Retain the last main
-    // document's native owner across auth refreshes, never across Gateway changes.
     #[cfg(target_os = "linux")]
     remote_main_owner: Option<crate::gateway_ws::GatewayGeneration>,
     windows: BTreeMap<String, WindowRoute>,
@@ -1026,16 +1026,12 @@ impl Routing {
         if self.closing || target == PRIMARY {
             return None;
         }
-        // The current editor must see the reservation too, while a saved
-        // route (possibly SSH) is still being prepared in the background.
         let pending = self.begin("main", &target, None);
         pending.intent.source_url = Some(source_url);
         Some(pending.intent.clone())
     }
 
     fn returning_from_editor(&self, url: &Url) -> bool {
-        // Both a saved return and a Primary auth refresh can replace the
-        // editor asynchronously. Only the current source reservation counts.
         self.windows
             .get("main")
             .and_then(|route| route.pending.as_ref())
@@ -2935,7 +2931,7 @@ pub(crate) fn restore_selected_main(app: &AppHandle) -> Result<(), String> {
         .state::<crate::DesktopState>()
         .main_window_has_connection_settings_url(&url)
     {
-        return Err("The connection settings document changed.".into());
+        return Err(EDITOR_CHANGED.into());
     }
     let intent = app
         .state::<GatewayWindows>()
