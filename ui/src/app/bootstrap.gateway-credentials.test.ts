@@ -624,63 +624,77 @@ describe("pending Gateway credentials", () => {
     }
   });
 
-  it("routes startup to the admitted Gateway's saved session", async () => {
-    vi.stubGlobal("navigator", {
-      language: "en-US",
-      platform: "Linux armv8l",
-      userAgent:
-        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
-    });
-    vi.stubGlobal("WebSocket", MockWebSocket);
-    vi.stubGlobal("crypto", webcrypto);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ basePath: "" })),
-    );
-    const savedGatewayUrl = "wss://saved.example";
-    const pageGatewayUrl = "wss://gateway.example";
-    saveSettings({
-      ...loadSettings(),
-      gatewayUrl: savedGatewayUrl,
-      sessionKey: "agent:main:saved",
-      lastActiveSessionKey: "agent:main:saved",
-    });
-    saveSettings(
-      {
-        ...loadSettings(),
-        gatewayUrl: pageGatewayUrl,
-        sessionKey: "agent:main:admitted",
-        lastActiveSessionKey: "agent:main:admitted",
-      },
-      { selectGateway: false },
-    );
-    window.history.replaceState(
-      {},
-      "",
-      `/chat#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
-    );
-    runtime = bootstrapApplication();
-    const navigate = vi.spyOn(runtime.router, "navigate").mockResolvedValue(undefined);
-    const channel = new MessageChannel();
-    try {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            type: "openclaw.native-control-auth",
-            gatewayUrl: pageGatewayUrl,
-          }),
-          origin: "",
-          ports: [channel.port2 as unknown as MessagePort],
-        }),
+  it.each([
+    { path: "/", savedSessionKey: "main", expectedRoute: true },
+    { path: "/chat", savedSessionKey: "agent:main:saved", expectedRoute: true },
+    { path: "/chat/main", savedSessionKey: "agent:main:saved", expectedRoute: false },
+  ])(
+    "handles native admission startup routing for $path with saved session $savedSessionKey",
+    async ({ path, savedSessionKey, expectedRoute }) => {
+      vi.stubGlobal("navigator", {
+        language: "en-US",
+        platform: "Linux armv8l",
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+      });
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      vi.stubGlobal("crypto", webcrypto);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ basePath: "" })),
       );
-      await vi.waitFor(() => expect(navigate).toHaveBeenCalled());
-      expect(runtime.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
-      expect(navigate.mock.calls[0]?.[3]?.pathname).toContain("admitted");
-    } finally {
-      channel.port1.close();
-      channel.port2.close();
-    }
-  });
+      const savedGatewayUrl = "wss://saved.example";
+      const pageGatewayUrl = "wss://gateway.example";
+      saveSettings({
+        ...loadSettings(),
+        gatewayUrl: savedGatewayUrl,
+        sessionKey: savedSessionKey,
+        lastActiveSessionKey: savedSessionKey,
+      });
+      saveSettings(
+        {
+          ...loadSettings(),
+          gatewayUrl: pageGatewayUrl,
+          sessionKey: "agent:main:admitted",
+          lastActiveSessionKey: "agent:main:admitted",
+        },
+        { selectGateway: false },
+      );
+      window.history.replaceState(
+        {},
+        "",
+        `${path}#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
+      );
+      runtime = bootstrapApplication();
+      const navigate = vi.spyOn(runtime.router, "navigate").mockResolvedValue(undefined);
+      const channel = new MessageChannel();
+      try {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({
+              type: "openclaw.native-control-auth",
+              gatewayUrl: pageGatewayUrl,
+            }),
+            origin: "",
+            ports: [channel.port2 as unknown as MessagePort],
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false),
+        );
+        expect(runtime.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
+        if (expectedRoute) {
+          expect(navigate).toHaveBeenCalled();
+          expect(navigate.mock.calls[0]?.[3]?.pathname).toContain("admitted");
+        } else {
+          expect(navigate).not.toHaveBeenCalled();
+        }
+      } finally {
+        channel.port1.close();
+        channel.port2.close();
+      }
+    },
+  );
 
   it("retains a pending Gateway confirmation while native admission is deferred", () => {
     vi.stubGlobal("navigator", {

@@ -220,6 +220,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       (snapshot().phase === "connecting" &&
         (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
   const showLoginGate = () => {
+    if (snapshot().nativeAdmissionPending && runtime.documentMode === null) {
+      return true;
+    }
     const browserSignInRecovery =
       connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);
     return (

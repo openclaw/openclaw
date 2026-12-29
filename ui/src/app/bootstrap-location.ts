@@ -44,7 +44,7 @@ import { guestWelcomeApplies } from "./guest-welcome-handle.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
-function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
+export function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
   return (
     isDefaultChatLanding(location, basePath) &&
     !/^\/chat\/main\/?$/u.test(location.pathname.slice(basePath.length))

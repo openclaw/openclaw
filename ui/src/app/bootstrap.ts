@@ -43,6 +43,7 @@ import {
   applicationRouteLocation,
   createInitialApplicationLocationResolver,
   createPluginLanding,
+  isPersistedSessionLanding,
   isResolvedDefaultLanding,
   navigateApplicationLink,
   normalizeInitialApplicationLocation,
@@ -678,9 +679,9 @@ export function bootstrapApplication(
         password: "",
       });
       if (
-        firstRunDefaultLanding &&
+        isPersistedSessionLanding(applicationLocation, basePath) &&
         gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl) &&
-        (!routerStarted || sameRouteLocation(history.location(), initialRoutingLocation))
+        isPersistedSessionLanding(history.location(), basePath)
       ) {
         openPreferredApplicationSession(
           context,
