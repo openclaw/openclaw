@@ -283,17 +283,26 @@ describe("runConfigureWizard", () => {
   it.each([false, true])(
     "uses the selected agent for desktop policy (earlier section: %s)",
     async (earlier) => {
-      agentConfig({
+      const config: OpenClawConfig = {
         gateway: { mode: "local" },
         agents: {
           ownership: "explicit",
           entries: { alpha: {}, beta: { tools: { deny: ["computer"] } } },
         },
+      };
+      agentConfig(config);
+      const shared = await import("../wizard/setup.shared.js");
+      const assertCurrent = vi.fn();
+      using authority = vi.spyOn(shared, "readSetupConfigAuthority").mockResolvedValue({
+        snapshot: createTestConfigSnapshot(structuredClone(config)),
+        assertCurrent,
       });
       queueWizardPrompts({ select: ["beta"], confirm: [] });
       const prompter = mocks.createClackPrompter();
       prompter.select.mockResolvedValueOnce("allow");
       await runConfigureWizard({ sections: earlier ? ["memory", "desktop"] : ["desktop"] });
+      expect(authority).toHaveBeenCalledOnce();
+      expect(assertCurrent).toHaveBeenCalled();
       expect(prompter.note).toHaveBeenCalledWith(
         expect.stringContaining("tool policy excludes computer"),
         expect.any(String),
