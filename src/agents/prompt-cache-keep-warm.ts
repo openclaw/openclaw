@@ -1720,8 +1720,8 @@ export async function startEarlySummary(
   const ready = await runWithGatewayIndependentRootWorkAdmission(
     async () => {
       let latest: typeof session | undefined = session;
-      if (running) {
-        await racePromiseWithAbortSignal(running.idle ?? Promise.resolve(), work);
+      if (running?.idle) {
+        await racePromiseWithAbortSignal(running.idle, work);
         trackSummaryRequest(summary);
         summary.route = model;
         latest = state.earlyPausedUntil.has(earlyPauseKey(session))
