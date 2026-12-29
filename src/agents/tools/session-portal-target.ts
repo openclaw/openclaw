@@ -1,3 +1,4 @@
+import { readScheduledToolTargets } from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
 import {
@@ -11,6 +12,7 @@ import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { participationAllowsTool } from "../participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
@@ -31,6 +33,7 @@ export function prepareSessionPortalToolAccess(input: {
   isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
+  operationalRunInstance?: OperationalRunInstanceRef;
   cronSelfRemoveOnlyJobId?: string;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
@@ -45,23 +48,27 @@ export function prepareSessionPortalToolAccess(input: {
       ? prepareSessionPortalToolTarget(input)
       : undefined;
   const operatorAuthority = input.pluginExecutionAuthority;
+  const scheduledOwner = readScheduledToolTargets(input)?.verifiedJobOwner === true;
   const hasIndependentAuthority = (name: string) =>
     (operatorAuthority?.participationCeiling &&
       participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
     name === "sessions" ||
     (name === "portal" && sessionPortalTarget !== undefined) ||
     (name === AUTOMATIONS_TOOL_NAME && hasAutomationGrant);
-  const ownerOnlyCoreToolDenylist = [
-    ...resolveGatewayOwnerOnlyToolDenylist(
-      input.senderIsOwner,
-      operatorAuthority,
-      input.isTurnTainted?.(),
-    ),
-    ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
-  ].filter((name) => !hasIndependentAuthority(name));
+  const resolveOwnerOnlyDenylist = (retainScheduledOwnerTools: boolean) =>
+    [
+      ...resolveGatewayOwnerOnlyToolDenylist(
+        input.senderIsOwner,
+        operatorAuthority,
+        !retainScheduledOwnerTools && input.isTurnTainted?.(),
+        retainScheduledOwnerTools,
+      ),
+      ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
+    ].filter((name) => !hasIndependentAuthority(name));
   return {
     sessionPortalTarget,
-    ownerOnlyCoreToolDenylist,
+    ownerOnlyCoreToolDenylist: resolveOwnerOnlyDenylist(scheduledOwner),
+    childOwnerOnlyToolDenylist: resolveOwnerOnlyDenylist(false),
     ownerToolCurrentAssertion: operatorAuthority
       ? (toolName: string) =>
           hasIndependentAuthority(toolName)
@@ -71,7 +78,8 @@ export function prepareSessionPortalToolAccess(input: {
                   toolName,
                   input.senderIsOwner,
                   operatorAuthority,
-                  input.isTurnTainted?.(),
+                  !scheduledOwner && input.isTurnTainted?.(),
+                  scheduledOwner,
                 )
       : undefined,
     cronCreatorAuthorityResolver,

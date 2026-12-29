@@ -20,6 +20,7 @@ import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-hel
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { defaultRuntime } from "../runtime.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
+import { describeWatchdogStop } from "../sessions/session-controller.watchdog-error.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -964,6 +965,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
   beforeEach(async () => {
     commandPaths = createCommandSessionPaths(commandDirectories.make());
     vi.clearAllMocks();
+    state.assertLifecycleCurrentMock.mockReset();
     state.acpResolveSessionMock.mockReturnValue(null);
     state.resolveAcpDispatchPolicyErrorMock.mockReturnValue(null);
     state.resolveAcpExplicitTurnPolicyErrorMock.mockReturnValue(null);
@@ -1051,10 +1053,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       async ({
         result,
         payloads,
-      }: Parameters<typeof import("./command/delivery.js").deliverAgentCommandResult>[0]) => ({
-        payloads: payloads ?? [],
-        meta: result.meta,
-      }),
+        assertDeliveryCurrent,
+      }: Parameters<typeof import("./command/delivery.js").deliverAgentCommandResult>[0]) => {
+        assertDeliveryCurrent?.();
+        return { payloads: payloads ?? [], meta: result.meta };
+      },
     );
     state.resolveAgentOutboundTargetMock.mockImplementation(
       (params: { plan?: { resolvedTo?: string }; targetMode?: string }) => ({
@@ -1856,6 +1859,59 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
   });
 
+  it.each(
+    [
+      {
+        name: "watchdog stall",
+        reason: () => describeWatchdogStop([], undefined, undefined, false),
+        errorNotice:
+          "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
+      },
+      {
+        name: "execution deadline",
+        reason: () => describeWatchdogStop([], undefined, undefined, true),
+      },
+      {
+        name: "provider rate limit",
+        reason: () => describeWatchdogStop([], undefined, "Wait", false),
+      },
+      { name: "user Stop", reason: () => createAgentRunDirectAbortError("user-stop") },
+      { name: "Gateway restart", reason: () => createAgentRunRestartAbortError() },
+    ].flatMap((testCase) => [
+      { ...testCase, ending: "throws" },
+      { ...testCase, ending: "returns" },
+    ]),
+  )(
+    "reports a stalled turn only after a watchdog stop: $name, attempt $ending",
+    async ({ reason, errorNotice, ending }) => {
+      setupSingleAttemptFallback();
+      const controller = new AbortController();
+      const error = reason();
+      state.runAgentAttemptMock.mockImplementationOnce(async () => {
+        controller.abort(error);
+        if (ending === "throws") {
+          throw error;
+        }
+        const result = makeSuccessResult("anthropic", "claude");
+        return { ...result, payloads: [], meta: { ...result.meta, aborted: true } };
+      });
+
+      await runBasicAgentCommand({ abortSignal: controller.signal }).catch(() => undefined);
+
+      const ended = agentLifecycleEvents().filter((event) =>
+        ["end", "error"].includes(String(event.data?.phase)),
+      );
+      expect(ended).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({ aborted: true }) }),
+      ]);
+      const notices = ended.map((event) => event.data?.errorNotice);
+      expect(notices.filter(Boolean)).toEqual(errorNotice ? [errorNotice] : []);
+      expect(ended[0]?.data?.error === "the agent made no progress, so OpenClaw stopped it").toBe(
+        errorNotice !== undefined,
+      );
+    },
+  );
+
   it.each([
     ["restart abort", "agent run aborted for restart"],
     ["lifecycle replacement", "Agent run belongs to a stale gateway lifecycle"],
@@ -1880,7 +1936,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           if (mode === "restart abort") {
             controller.abort(createAgentRunRestartAbortError());
           } else {
-            state.assertLifecycleCurrentMock.mockImplementationOnce(() => {
+            state.assertLifecycleCurrentMock.mockImplementation(() => {
               throw new Error(error);
             });
           }

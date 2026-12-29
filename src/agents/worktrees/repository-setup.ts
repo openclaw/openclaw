@@ -19,7 +19,7 @@ import {
   prepareManagedWorktreeTemplate,
   readReadyManagedTemplate,
 } from "./checkout.js";
-import { commandError, worktreePathExists } from "./git.js";
+import { commandError, runGit, worktreePathExists } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import { provisionIncludedFiles } from "./provisioned-files.js";
 import type { ResolvedRepository } from "./repository-paths.js";
@@ -150,6 +150,44 @@ async function runSetupScript(
   }
 }
 
+async function isPinnedRevision(
+  repoRoot: string,
+  ref: string,
+  commit: string,
+  params: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard">,
+): Promise<boolean> {
+  const operand = ref.split(/[~^]/u, 1)[0];
+  if (!operand || !/(?:^|-\d+-g)[a-f0-9]{4,64}$/iu.test(operand)) {
+    return false;
+  }
+  if (commit.startsWith(operand.toLowerCase())) {
+    return true;
+  }
+  // Git prints the ref name for a branch, but nothing for an object ID or a describe name.
+  const root = await runGit(
+    repoRoot,
+    [
+      "-c",
+      "core.warnAmbiguousRefs=true",
+      "-c",
+      "core.disambiguate=committish",
+      "rev-parse",
+      "--symbolic-full-name",
+      "--verify",
+      "--end-of-options",
+      operand,
+    ],
+    {
+      signal: params.signal,
+      beforeRun: params.commitGuard,
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    },
+  );
+  params.signal?.throwIfAborted();
+  params.commitGuard?.();
+  return root.code === 0 && !root.stderr.trim() && !root.stdout.trim();
+}
+
 export async function materializeRepositoryWorktree(
   params: Omit<RepositoryCreationParams, "gitInventory">,
   env: NodeJS.ProcessEnv,
@@ -223,7 +261,6 @@ export async function materializeRepositoryWorktree(
   params.commitGuard?.();
   const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
   let coldTemplate: ManagedTemplateRequest | undefined;
-  let registeredCommit: string | undefined;
   const addCheckout = async () => {
     const sourceProfile = params.profiles?.length
       ? await resolveWorktreeSourceProfile(repository.repoRoot, gitBase, params.profiles, {
@@ -276,8 +313,23 @@ export async function materializeRepositoryWorktree(
               }),
           }
         : {}),
+      prepareRecipe: async (recipe, commit) => {
+        if (base.fetchSucceeded || base.noOrigin) {
+          recipe.targetCommit = commit;
+        } else if (
+          base.fetchSucceeded === undefined &&
+          commit === base.commit &&
+          (await isPinnedRevision(
+            repository.repoRoot,
+            params.checkoutFromRef ? base.recordRef : (params.checkoutCommit ?? base.recordRef),
+            commit,
+            params,
+          ))
+        ) {
+          recipe.pinnedCommit = commit;
+        }
+      },
       prepareCommit: async (commit) => {
-        registeredCommit = commit;
         // The base log line only reports; it does not hold up the create.
         void logWorktreeBase(repository.repoRoot, base, commit, {
           worktreePath,
@@ -317,9 +369,6 @@ export async function materializeRepositoryWorktree(
   params.commitGuard?.();
   if (added.code !== 0) {
     throw commandError("git worktree add", added);
-  }
-  if (added.recipe && (base.fetchSucceeded || base.noOrigin)) {
-    added.recipe.targetCommit = registeredCommit;
   }
   return {
     worktreePath,

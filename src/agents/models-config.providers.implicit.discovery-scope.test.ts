@@ -543,6 +543,7 @@ it.each([
   [0, undefined, false],
   [0, 15, true],
   [5_000, 15, false],
+  [7_000, 15, true],
   [180_000, undefined, true],
   [180_000, 2, false],
   [180_000, 15, true],
@@ -564,13 +565,23 @@ it.each([
       });
       return { response, finalUrl: request.url, release: async () => undefined };
     });
-    mocks.runProviderCatalog.mockImplementation(async () => {
+    let cleaned = false;
+    mocks.runProviderCatalog.mockImplementation(async (ctx: CatalogContext) => {
       const modelIds = await fetchLiveProviderModelIds({
         providerId: "openai",
         endpoint: "https://catalog.example.test/v1/models",
         timeoutMs: timeoutSeconds === 15 ? 5_000 : undefined,
         fetchGuard,
       });
+      const cleanup = async () => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 2_000);
+        });
+        cleaned = true;
+      };
+      if (!ctx.deferCleanup?.(cleanup)) {
+        await cleanup();
+      }
       return {
         providers: {
           openai: catalogConfig(
@@ -594,10 +605,12 @@ it.each([
         },
       });
       await requested.promise;
-      await vi.advanceTimersByTimeAsync(6_100);
-      const providers = await result;
-      expect(providers?.openai?.models.map((model) => model.id) ?? []).toEqual(
-        ready ? ["slow-healthy"] : [],
+      const observed = result.then((providers) => ({ providers, cleaned }));
+      await vi.advanceTimersByTimeAsync(8_100);
+      const { providers, cleaned: cleanedAtReturn } = await observed;
+      const ids = providers?.openai?.models.map((model) => model.id) ?? [];
+      expect({ ids, cleanedAtReturn }).toMatchObject(
+        ready ? { ids: ["slow-healthy"], cleanedAtReturn: true } : { ids: [] },
       );
     } finally {
       vi.useRealTimers();

@@ -54,7 +54,7 @@ export async function setUpInstalledPlugins(
         ));
       } catch (error) {
         hints = [
-          "Could not confirm this plugin's provider setup. Tell the user to check Settings; do not claim a default changed.",
+          "Could not confirm this plugin's provider setup. Tell the user the default is unconfirmed and where to check it in Settings.",
         ];
         notices = [
           error instanceof Error && error.message === PROVIDER_SLOT_CHANGED
@@ -71,7 +71,7 @@ export async function setUpInstalledPlugins(
         return { notices };
       }
       hints.push(
-        "The plugin was not loaded when installation finished. Do not claim its other tools are active in this conversation.",
+        "The plugin was not loaded when installation finished. Report its other tools as unavailable in this conversation until they appear in the tool list.",
       );
     }
     return { notices, chatHints: hints };

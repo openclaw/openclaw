@@ -617,6 +617,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        inputTransforms: providerTextTransforms?.input,
+        preserveAudioHistory: attempt.thinkLevel === "persistent",
+        readAudioOwner:
+          attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
+            ? input.abortSignal
+            : undefined,
         supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),

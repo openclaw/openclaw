@@ -243,6 +243,17 @@ describe("process supervisor", () => {
     await expect(run.wait()).resolves.toMatchObject({ reason: "no-output-timeout" });
   });
 
+  it("allows immediate escalation only during a command's cancellation grace period", async () => {
+    const { adapter, run } = await start({});
+    expect(run.activity.escalateCancellation?.()).toBe(false);
+    run.cancel();
+    expect(run.activity.escalateCancellation?.()).toBe(true);
+    expect(run.activity.escalateCancellation?.()).toBe(false);
+    expect(adapter.killMock.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+    adapter.settle(null, "SIGKILL");
+    await expect(run.wait()).resolves.toMatchObject({ reason: "manual-cancel" });
+  });
+
   it("escalates cancellation without replacing its first reason", async () => {
     vi.useFakeTimers();
     const adapter = prepare(

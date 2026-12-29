@@ -21,8 +21,8 @@ import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import { openHarnessToolLoopback } from "../agents/harness/host-tool-loopback.js";
 import "../auto-reply/dispatch.js";
 import { prewarmConfigDrivenReplyRuntime } from "../auto-reply/reply/get-reply-from-config.runtime.js";
-import * as sessionEvents from "../auto-reply/reply/session-event-batch.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
@@ -94,8 +94,8 @@ beforeAll(async () => {
     resolveExecutionArgs: ({ baseArgs }) => baseArgs,
   });
   mcp.setMinimalCliPrepareDeps(preparation.setCliRunnerPrepareTestDeps);
-  const enqueue = sessionEvents.enqueueBatchedSessionEventForHost;
-  vi.spyOn(sessionEvents, "enqueueBatchedSessionEventForHost").mockImplementation((...args) => {
+  const enqueue = sessionEvents.enqueueSessionEventForHost;
+  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((...args) => {
     const receipt = enqueue(...args);
     receipts.push(receipt);
     return receipt;
@@ -311,6 +311,9 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         content: [{ text: expect.stringContaining("Command still running") }],
       });
       await withinTest(waitForExecScope(sessionKey), signal);
+      await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(receiptIndex), {
+        timeout: 10_000,
+      });
       const receipt = expectDefined(receipts[receiptIndex], "background exec completion");
       await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
       const outcome = await withinTest(receipt.settled, signal);
@@ -470,7 +473,7 @@ it("routes background exec completion to currentMessagingTarget over MCP loopbac
     "native harness loopback",
   );
   loopbacks.push(loopback);
-  const enqueueSpy = vi.mocked(sessionEvents.enqueueBatchedSessionEventForHost);
+  const enqueueSpy = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const callsBefore = enqueueSpy.mock.calls.length;
   const receiptsBefore = receipts.length;
   try {
@@ -495,15 +498,18 @@ it("routes background exec completion to currentMessagingTarget over MCP loopbac
     expect(await mcp.readMcpPayload(response)).toMatchObject({ result: { isError: false } });
     await withinTest(waitForExecScope(sessionKey), signal);
     await withinTest(
-      vi.waitFor(() => {
-        const match = enqueueSpy.mock.calls
-          .slice(callsBefore)
-          .find(([, params]) => params?.sessionKey === sessionKey);
-        expect(match?.[1]?.deliveryContext).toMatchObject({
-          channel: "discord",
-          to: "channel:thread-1",
-        });
-      }),
+      vi.waitFor(
+        () => {
+          const match = enqueueSpy.mock.calls
+            .slice(callsBefore)
+            .find(([, params]) => params?.sessionKey === sessionKey);
+          expect(match?.[1]?.deliveryContext).toMatchObject({
+            channel: "discord",
+            to: "channel:thread-1",
+          });
+        },
+        { timeout: 10_000 },
+      ),
       signal,
     );
   } finally {

@@ -97,8 +97,8 @@ struct ChatAssistantRunGroup: Identifiable {
             return ($0.startedAt ?? .infinity) < ($1.startedAt ?? .infinity)
         }) {
             if let runID = tool.runID, recordedCalls.contains("\(runID):\(tool.id)") { continue }
-            // Live yield context is never a tool row either (web chat-sessions-yield.ts:290-293).
-            if ChatToolActivityItem(live: tool).isYieldContext { continue }
+            // Live hidden calls are never a tool row either (web chat-sessions-yield.ts:290-293).
+            if ChatToolActivityItem(live: tool).isHiddenFromTranscript { continue }
             let index = tool.startedAt.flatMap { startedAt in
                 parts.firstIndex { ($0.timestamp.map { $0 > startedAt }) == true }
             } ?? parts.endIndex

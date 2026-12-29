@@ -75,7 +75,7 @@ export function prepareMessageSendRun(params: {
   }
   if (getInProcessGatewayToolContext()?.startupRequiredAgentId === params.agentId) {
     refuse(
-      "this agent can start turns only in its independent worker chats. Omit run to post without starting a turn.",
+      "this trusted agent cannot use run=true. Use sessions_send for a writable chat or omit run to post without starting a turn.",
     );
   }
   if (channel !== normalizeAnyChannelId(params.channel)) {

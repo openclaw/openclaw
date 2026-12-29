@@ -7,8 +7,19 @@ import type {
   SqliteWalCheckpointMode,
   SqliteWalCheckpointSnapshot,
 } from "./sqlite-wal-checkpoint.js";
+import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
 export type SqliteWalScan = "short" | "full" | "deferred";
+
+export type SqliteWalTickRequest = {
+  identity: DatabasePathIdentity;
+  checkpoint?: SqliteWalCheckpointSnapshot;
+};
+
+export type SqliteWalTickResult = {
+  checkpoint: SqliteWalCheckpointSnapshot;
+  elapsedMs: number;
+};
 
 export type SqliteWalPeriodicRequest = {
   maxPages: number;
@@ -81,6 +92,7 @@ export function createSqliteWalMaintenanceScheduler(
   onError: (error: unknown) => void,
   inspect: ((scan: SqliteWalScan) => Promise<boolean>) | undefined,
   stopCheckpointTick: () => void,
+  runWorkerTick?: (request: SqliteWalPeriodicRequest) => Promise<void>,
 ) {
   const existingAdmission = admissions.get(database);
   admissions.set(database, { ...existingAdmission, stopCheckpointTick });
@@ -133,6 +145,9 @@ export function createSqliteWalMaintenanceScheduler(
         }
       } else if (admission?.admit) {
         await admission.admit(admitted);
+      } else if (runWorkerTick && remaining === 0 && request.checkpointMode === "PASSIVE") {
+        await runWorkerTick(request);
+        break;
       } else {
         admitted();
       }

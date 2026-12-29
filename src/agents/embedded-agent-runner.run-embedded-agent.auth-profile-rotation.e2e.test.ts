@@ -12,7 +12,9 @@ import {
   createAuthProfileStoreFixture,
 } from "./auth-profiles/credential-fixtures.test-support.js";
 import { installScriptedRunnerMocks } from "./embedded-agent-runner.mock-test-support.js";
+import { RequestBoundaryCompactedSignal } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
+import { FailoverError } from "./failover/error.js";
 import { model as modelDefinition } from "./model-catalog-fixtures.test-support.js";
 import {
   buildEmbeddedRunnerAssistant as buildAssistant,
@@ -64,6 +66,10 @@ const installRunEmbeddedMocks = () => {
       };
     },
   });
+  // mock-isolation: the fetch stub fails every request, which the outage check reads as offline.
+  vi.doMock("../infra/net/network-offline.js", () => ({
+    isNetworkOffline: vi.fn(async () => false),
+  }));
   vi.doMock("./embedded-agent-runner/compact.js", () => ({
     compactEmbeddedAgentSessionDirect: vi.fn(async () => {
       throw new Error("compact should not run in auth profile rotation tests");
@@ -525,6 +531,104 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     }
     expect((await readUsageStats(agentDir))["openai:p2"]?.lastUsed).toBe(2);
   });
+
+  it.each([
+    { refusal: "rate_limit", profiles: ["openai:p1", "openai:p2"] },
+    { refusal: "format", profiles: ["openai:p1", "openai:p1"] },
+  ] as const)(
+    "handles a $refusal summary refusal like a reply before the fallback models",
+    async ({ refusal, profiles }) => {
+      await writeAuthStore(agentDir);
+      runEmbeddedAttemptMock
+        .mockResolvedValueOnce(
+          makeAttempt({
+            terminal: {
+              kind: "failed",
+              source: "precheck",
+              error: new RequestBoundaryCompactedSignal(),
+            },
+            requestBoundaryCompacted: true,
+            boundarySummaryFailure: new FailoverError("summary refused", {
+              reason: refusal,
+              provider: "openai",
+              model: "mock-1",
+            }),
+          }),
+        )
+        .mockResolvedValueOnce(makeSuccessfulAttempt());
+
+      await runTurn({
+        authProfileId: "openai:p1",
+        runId: `run:summary-${refusal}`,
+        config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+      });
+
+      expectAuthProfileAttempts([...profiles]);
+    },
+  );
+
+  it("keeps a refused summary hand-off for the next attempt only and the untried fallbacks for later", async () => {
+    await writeAuthStore(agentDir);
+    const refused = new FailoverError("summary refused", {
+      reason: "format",
+      provider: "openai",
+      model: "mock-1",
+    });
+    const boundary = {
+      terminal: {
+        kind: "failed",
+        source: "precheck",
+        error: new RequestBoundaryCompactedSignal(),
+      },
+      requestBoundaryCompacted: true,
+    } as const;
+    runEmbeddedAttemptMock
+      .mockResolvedValueOnce(makeAttempt({ ...boundary, boundarySummaryFailure: refused }))
+      .mockResolvedValueOnce(makeAttempt(boundary))
+      .mockResolvedValueOnce(makeSuccessfulAttempt());
+
+    await runTurn({
+      authProfileId: "openai:p1",
+      runId: "run:summary-hand-off-once",
+      config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+    });
+
+    const calls = runEmbeddedAttemptMock.mock.calls.map(([params]) => params);
+    expect(calls).toMatchObject([
+      { summaryFallback: {} },
+      { summaryFallback: { handOff: { failed: refused } } },
+      { summaryFallback: {} },
+    ]);
+  });
+
+  it.each([
+    { stage: "initial", handsOff: true },
+    { stage: "fallback", handsOff: false },
+  ] as const)(
+    "hands a failed summary on only from the first model ($stage)",
+    async ({ stage, handsOff }) => {
+      await writeAuthStore(agentDir);
+      runEmbeddedAttemptMock.mockResolvedValueOnce(makeSuccessfulAttempt());
+
+      await runTurn({
+        runId: `run:summary-${stage}`,
+        config: makeConfig({ fallbacks: ["openai/mock-2"] }),
+        modelRoutingProvenance: {
+          requestedProvider: "openai",
+          requestedModel: "mock-1",
+          stage,
+          ...(stage === "fallback" ? { fallbackReason: "rate_limit" } : {}),
+        },
+      });
+
+      const summaryFallback = { summaryFallback: expect.anything() };
+      expect(runEmbeddedAttemptMock.mock.calls[0]?.[0]).toEqual(
+        handsOff
+          ? expect.objectContaining(summaryFallback)
+          : expect.not.objectContaining(summaryFallback),
+      );
+    },
+  );
 
   it("rotates from a rate-limited user pin to the next same-provider profile", async () => {
     await writeAuthStore(agentDir);

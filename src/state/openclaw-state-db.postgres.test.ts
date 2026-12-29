@@ -323,6 +323,15 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
       };
       const limits = { slots: 1, queueSeconds: 60, leaseSeconds: 30, dailySeconds: 30 };
       const admit = () => {};
+      const ticketTable = async () =>
+        (
+          await client.query("SELECT to_regclass($1) AS name", [
+            namespace + ".worker_guest_tickets",
+          ])
+        ).rows[0].name;
+      expect(await ticketTable()).toBeNull();
+      expect(await store.readGuestTicket(job)).toBeUndefined();
+      expect(await ticketTable()).toBeNull();
       await store.guestTicket({ kind: "submit", job, queueSeconds: limits.queueSeconds }, admit);
       await store.guestTicket({ kind: "grant", operationId: job.operationId, limits }, admit);
       await store.close();
@@ -386,6 +395,19 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         store!.guestTicket({ kind: "submit", job: request, queueSeconds: 60 }, admit);
       await submit(follower);
       nowMs = 61_000;
+      const storedRows = async () =>
+        (
+          await client.query(
+            `SELECT xmin::text, * FROM "${namespace}".worker_guest_tickets ORDER BY sequence`,
+          )
+        ).rows;
+      const beforeStatus = await storedRows();
+      expect(await store.readGuestTicket(waiting[0]!)).toMatchObject({
+        outcome: null,
+        heldSeconds: 0,
+      });
+      expect(await store.readGuestTicket({ ...job, principalId: "other" })).toBeUndefined();
+      expect(await storedRows()).toEqual(beforeStatus);
       const [replay] = await submit(follower);
       expect(replay).toMatchObject({ outcome: null, grantedAtMs: null });
       expect(replay).not.toHaveProperty("changed");

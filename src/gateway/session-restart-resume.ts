@@ -1162,7 +1162,6 @@ async function resumeRestartStore(
               ownsInput: (row) => resumedInputIds.has(row.input_id) || ownsInput(row, agentId),
               physicalAgentId: target.physicalAgentId,
               acquireAdmission: () => admissions.acquire(signal, isHuman),
-              onPending: (pending) => deferred.track(pending.then(defer)),
             },
           ),
         );

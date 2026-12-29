@@ -4,6 +4,7 @@ import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentEvents from "../../infra/agent-events.js";
 import { attachErrorDiagnostic } from "../../infra/error-diagnostics.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
@@ -86,8 +87,7 @@ describe("createAgentCommandLifecycle", () => {
   it.each(["lifecycle callback", "fallback payload"] as const)(
     "keeps the settled refusal warning over the %s",
     async (source) => {
-      const refusal =
-        "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+      const refusal = PROVIDER_REFUSAL_NOTICE;
       const settled = `${refusal} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
       const state: AgentAttemptLifecycleState = {
         lifecycleFinishing: false,
@@ -181,8 +181,7 @@ describe("createAgentCommandLifecycle", () => {
     "preserves the selected fallback without a lifecycle callback (eligible=%s)",
     (eligible) => {
       const text = "No tool ran for that call. Check the request and try again.";
-      const refusal =
-        "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+      const refusal = PROVIDER_REFUSAL_NOTICE;
       createLifecycle().emitResultError(
         {
           payloads: [{ text, isError: true }],

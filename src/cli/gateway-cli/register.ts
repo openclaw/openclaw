@@ -191,13 +191,13 @@ async function writeSupportExportFromCli(opts: {
     logMaxBytes: parseOptionalPositiveInteger(opts.logBytes, "--log-bytes", "."),
     stabilityBundle: opts.stabilityBundle,
     readStatusSnapshot: async () => {
-      const { gatherDaemonStatus } = await import("../daemon-cli/status.gather.js");
-      return await gatherDaemonStatus({
-        rpc,
-        probe: true,
-        requireRpc: false,
-        deep: false,
-      });
+      const [{ gatherDaemonStatus }, { maskStatusCommandLines }] = await Promise.all([
+        import("../daemon-cli/status.gather.js"),
+        import("../daemon-cli/status.port-format.js"),
+      ]);
+      return maskStatusCommandLines(
+        await gatherDaemonStatus({ rpc, probe: true, requireRpc: false, deep: false }),
+      );
     },
     readHealthSnapshot: async () => await callGatewayReadOnlyCli("health", rpc),
     readGatewayCapabilities: async () =>
@@ -353,6 +353,9 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const days = parseDaysOption(opts.days);
           const agentId = typeof opts.agent === "string" ? opts.agent.trim() : undefined;
+          if (agentId === "") {
+            throw new Error("--agent must not be blank");
+          }
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }

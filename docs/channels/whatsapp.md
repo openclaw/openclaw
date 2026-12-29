@@ -318,6 +318,8 @@ If the original message is no longer cached, the reply sends unquoted.
 
 The default scope is `"group-mentions"`; in a group with `always` activation it acks every message.
 
+With the default scope and `messages.ackReaction` set, a message that joins a running task gets 👍 if it has no ack or status reaction from OpenClaw. This includes DMs, but not broadcasts or chats where the agent replies only through the message tool. Any other scope, or `reactionLevel: "off"`, turns it off.
+
 ### Lifecycle status reactions
 
 Set `messages.statusReactions.enabled: true` to replace the ack reaction with turn states such as queued, thinking, tool activity, compaction, done, and error. `messages.ackReactionScope` still applies. A failure, a Stop, a queue-cap drop, or a turn with no visible reply shows the error state. Unconfirmed delivery clears the reaction.

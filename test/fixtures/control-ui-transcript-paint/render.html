@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Synthetic transcript paint fixture</title>
+<script>
+  function paintCorpusFrame(offset = 100, kind = "blank", marker = 2) {
+    document.body.innerHTML = '<canvas width="1440" height="1000"></canvas>';
+    document.body.style.cssText = "margin:0;overflow:hidden;background:white";
+    const canvas = document.querySelector("canvas"),
+      c = canvas.getContext("2d");
+    c.fillStyle = "white";
+    c.fillRect(0, 0, 1440, 1000);
+    for (let y = 24; y < 824; y++)
+      for (let bit = 0; bit < 18; bit++) {
+        c.fillStyle = (Math.floor((y - 24 + offset) / 4) >> bit) & 1 ? "white" : "black";
+        c.fillRect(12 + bit * 6, y, 6, 1);
+      }
+    c.fillStyle = "black";
+    c.fillRect(0, 988, 120, 12);
+    c.fillStyle = "white";
+    c.fillRect(6, 988, 6, 12);
+    c.fillRect(114, 988, 6, 12);
+    for (let bit = 0; bit < 16; bit++)
+      if (marker & (1 << bit)) c.fillRect((bit + 2) * 6, 988, 6, 12);
+    c.fillStyle = "black";
+    c.font = "16px monospace";
+    if (kind === "sparse") c.fillText("synthetic transcript parity", 180, 100);
+    if (kind === "populated")
+      for (let y = 70; y < 800; y += 20)
+        c.fillText("synthetic transcript parity - captured pixels", 180, y);
+    if (kind === "masked") {
+      c.fillRect(860, 855, 20, 20);
+      c.fillRect(500, 905, 20, 20);
+    }
+    if (kind === "tiny") c.fillRect(180, 100, 2, 2);
+    if (kind === "invalid-marker") {
+      c.fillStyle = "#888";
+      c.fillRect(0, 988, 120, 12);
+    }
+    return {
+      viewportLeft: 0,
+      viewportTop: 24,
+      viewportRight: 1400.5,
+      viewportBottom: 824,
+      scrollTop: offset,
+      at: 0,
+      rows: [],
+    };
+  }
+  addEventListener("DOMContentLoaded", () => paintCorpusFrame());
+</script>

@@ -166,16 +166,19 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     }
   });
   it.each([
-    ["default", ".local/bin"],
-    ["default", "npm/bin"],
-    ["new", ".local/bin"],
-    ["new", "npm/bin"],
-  ])("keeps the selected operator command for %s in %s", async (profile, directory) => {
+    ["default", ".local/bin", false],
+    ["default", "npm/bin", false],
+    ["default", ".openclaw-work/bin", true],
+    ["new", ".local/bin", true],
+    ["new", "npm/bin", true],
+  ])("keeps the selected operator command for %s in %s", async (profile, directory, hint) => {
     const f = await fixture(profile);
     f.env.PATH = (await f.operator(directory, "operator")) + ":/usr/bin:/bin";
     await f.install();
     expect(f.execute("/bin/bash", ["-ic", "openclaw qr"]).trim()).toBe("operator");
-    expect(f.warnings.join("\n")).toContain("Terminal default unchanged");
+    expect(f.warnings).toEqual(
+      hint ? [expect.stringContaining("Terminal default unchanged: keeping")] : [],
+    );
     await expectMissing(f.launcher);
   });
 
@@ -207,7 +210,7 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
   );
 
   it("keeps an operator command that follows a one-off runner on PATH", async () => {
-    const f = await fixture();
+    const f = await fixture("work");
     const runnerBin = path.join(f.root, ".npm/_npx/hash/node_modules/.bin");
     await writeFixtureFile(path.join(runnerBin, "openclaw"), "#!/bin/sh\necho runner\n", 0o755);
     const operatorBin = await f.operator(".local/bin", "operator");

@@ -27,12 +27,15 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  resumesRunId?: string;
+  wakeSource?: import("../sessions/input-provenance.js").HiddenWakeSource;
   replyLane?: ReplyRunLane;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;
+  privateParentCompletion?: true;
   sessionEventScheduledOrigin?: true;
   sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
   sessionEventRequesterSteerEligible?: true;

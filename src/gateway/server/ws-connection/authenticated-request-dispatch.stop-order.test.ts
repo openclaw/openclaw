@@ -39,6 +39,10 @@ afterEach(() => vi.restoreAllMocks());
 function browser(connId: string, options: Parameters<typeof createDispatchTestHarness>[0] = {}) {
   const client = createOperatorWsClient({ connId });
   client.internal = { authenticatedControlUi: true };
+  return operator(connId, options, client);
+}
+type Options = Parameters<typeof createDispatchTestHarness>[0];
+function operator(connId: string, options: Options, client = createOperatorWsClient({ connId })) {
   const { dispatcher } = createDispatchTestHarness({ connId, ...options });
   return (id: string, method: string, params = {}, expectedProfileId?: string) =>
     dispatcher.dispatch({ ...requestFrame(id, method, params), expectedProfileId }, client);
@@ -1136,12 +1140,13 @@ it.each([
 });
 
 it.each([
+  ["subscribe", "unsubscribe", bareGlobal, qualifiedObserver, undefined, operator],
   ["subscribe", "unsubscribe", bareGlobal, qualifiedObserver, "panel"],
   ["unsubscribe", "subscribe", qualifiedObserver, bareGlobal, "panel"],
   ["subscribe", "subscribe", qualifiedObserver, bareGlobal, undefined],
 ] as const)(
   "applies observer %s before %s on the same registry slot (%j, %j, %s)",
-  async (firstMethod, secondMethod, first, second, subscriptionId) => {
+  async (firstMethod, secondMethod, first, second, subscriptionId, connect = browser) => {
     const { createSessionMessageSubscriberRegistry } = await import("../../server-chat-state.js");
     const { sessionSubscriptionHandlers } =
       await import("../../server-methods/sessions-subscriptions.js");
@@ -1153,7 +1158,7 @@ it.each([
     const conn = "viewer";
     const otherId = subscriptionId === undefined ? "panel" : undefined;
     registry.subscribe(conn, slot, { subscriptionId: otherId, mode: "narration" });
-    const dispatch = browser(conn, {
+    const dispatch = connect(conn, {
       buildRequestContext: () => ({
         getRuntimeConfig: () => globalConfig,
         subscribeSessionMessageEvents: registry.subscribe,
@@ -1214,21 +1219,23 @@ it.each([
         }),
       );
       await dispatch("before", "health");
+      expect.soft(handle.mock.lastCall?.[0].req.id).toBe("before");
       expect.soft([...responded]).toEqual(["other"]);
-      expect.soft([...live]).toEqual([]);
+      expect.soft([...live]).toEqual(connect === operator ? [false] : []);
       admission.release();
       if (firstMethod === "subscribe") {
         await replay.waitForEntry(firstRequest, "first observer did not register provisionally");
         await dispatch("during", "health");
         expect.soft([...responded]).toEqual(["other", "second"]);
-        expect.soft([...live]).toEqual([true]);
+        expect.soft([...live]).toEqual([connect === browser]);
+        expect.soft(registry.get(slot).has(conn)).toBe(secondMethod === "subscribe");
       }
     } finally {
       admission.release();
       replay.release();
       await Promise.all(pending);
     }
-    expect(live).toEqual([firstMethod === "subscribe"]);
+    expect(live).toEqual([connect === browser && firstMethod === "subscribe"]);
     expect(registry.get(slot).has(conn)).toBe(secondMethod === "subscribe");
     expect(registry.getLiveToolOutput(slot).has(conn)).toBe(secondMethod === "subscribe");
     expect(registry.getApprovals(slot).has(conn)).toBe(false);

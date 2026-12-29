@@ -498,7 +498,15 @@ suite.define(() => {
     };
     const shimmering = () =>
       page.evaluate(() =>
-        [...document.querySelectorAll(".text-shimmer")].map((element) => element.textContent),
+        [...document.querySelectorAll(".text-shimmer")]
+          .filter(
+            (label) =>
+              label
+                .getAnimations({ subtree: true })
+                .filter((mark) => (mark as CSSAnimation).animationName === "text-shimmer")
+                .length === 2,
+          )
+          .map((label) => label.textContent),
       );
 
     await progress("first", "Search sessions for release notes", "running");
@@ -561,13 +569,18 @@ suite.define(() => {
     await page.locator('.chat-activity-group__summary[aria-expanded="false"]').click();
     const runningRow = page.locator(".chat-tool-row--running");
     await runningRow.waitFor();
-    const bright = await runningRow
-      .locator(".chat-tool-row__cmd")
-      .evaluate(
-        (node) =>
-          getComputedStyle(node).webkitTextFillColor === getComputedStyle(document.body).color,
-      );
-    expect(bright).toBe(true);
+    const wave = await runningRow.locator(".chat-tool-row__cmd").evaluate((node) => {
+      const text = node.querySelector<HTMLElement>(".shimmer-light [data-text]")!;
+      return {
+        animations: node
+          .getAnimations({ subtree: true })
+          .map((animation) => (animation as CSSAnimation).animationName),
+        light: text.dataset.text,
+        text: node.textContent,
+      };
+    });
+    expect(wave.animations).toEqual(["text-shimmer", "text-shimmer"]);
+    expect(wave.light).toBe(wave.text);
     await captureToolActivityProof(page, "tool-row-running-text-wave");
 
     await emit(3, "tool", {
@@ -591,10 +604,12 @@ suite.define(() => {
       .locator(".chat-tool-row__cmd")
       .first()
       .evaluate((node) => {
-        const style = getComputedStyle(node);
-        return { animationName: style.animationName, color: style.color };
+        return {
+          animations: node.getAnimations({ subtree: true }).length,
+          color: getComputedStyle(node).color,
+        };
       });
-    expect(settled.animationName).toBe("none");
+    expect(settled.animations).toBe(0);
     expect(settled.color).not.toBe("rgba(0, 0, 0, 0)");
     const failedRow = page.locator(".chat-tool-msg-summary").first();
     expect(await failedRow.getByText("failed", { exact: true }).isVisible()).toBe(true);

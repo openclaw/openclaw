@@ -446,6 +446,7 @@ export default definePluginEntry({
               defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
               fetchFn,
               provider: "runway",
+              taskId,
               label: "Runway generated video download",
               requestFailedMessage: "Runway generated video download failed",
               index,

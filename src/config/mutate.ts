@@ -9,7 +9,6 @@ import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config
 import { isPathInside } from "../security/scan-paths.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import {
-  applyConfigEnvVars,
   cloneEnvWithPlatformSemantics,
   createConfigRuntimeEnvBase,
   withConfigReadEnvChanges,
@@ -43,7 +42,12 @@ import {
   type ConfigWriteResult,
 } from "./io.js";
 import { hasWebhookMigrationProgress } from "./io.meta.js";
-import { containsConfigIncludeDirective, hashConfigRaw } from "./io.read-helpers.js";
+import {
+  coerceConfig,
+  containsConfigIncludeDirective,
+  hashConfigRaw,
+  resolveConfigForRead,
+} from "./io.read-helpers.js";
 import {
   assertManagedRuntimeEnvPublicationCurrent,
   resolveManagedRuntimeEnvBaseline,
@@ -74,6 +78,8 @@ import {
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
 import { resolveConfigPath } from "./paths.js";
+import { setConfigResolutionFacts } from "./resolution-facts.js";
+import { configSourceSnapshotsMatch } from "./runtime-config-snapshot-match.js";
 import {
   finalizeRuntimeSnapshotWrite,
   hasManagedRuntimeConfigWriteOwner,
@@ -511,10 +517,12 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
               })
             : cloneEnvWithPlatformSemantics(writeEnv);
-          applyConfigEnvVars(nextConfig, runtimeCandidateEnv);
-          const runtimeConfigToWrite = resolveConfigEnvVars(nextConfig, runtimeCandidateEnv, {
-            onMissing: () => {},
-          }) as OpenClawConfig;
+          const { resolvedConfigRaw, resolutionFacts } = resolveConfigForRead(
+            nextConfig,
+            runtimeCandidateEnv,
+          );
+          const runtimeConfigToWrite = coerceConfig(resolvedConfigRaw);
+          setConfigResolutionFacts(runtimeConfigToWrite, resolutionFacts);
           const validated = validateConfigObjectWithPlugins(runtimeConfigToWrite, {
             ...(params.writeOptions?.skipPluginValidation
               ? { pluginValidation: "skip" as const }
@@ -725,6 +733,7 @@ export type ConfigReplaceInput =
   | { nextConfig: OpenClawConfig; sourceConfig?: never };
 
 type ConfigReplaceParams = ConfigReplaceInput & {
+  reapplySaved?: ConfigFileSnapshot;
   baseHash?: string;
   snapshot?: ConfigFileSnapshot;
   afterWrite?: ConfigWriteOptions["afterWrite"];
@@ -786,6 +795,48 @@ async function replaceConfigFileUnlocked(
   const afterWrite = resolveConfigWriteAfterWrite(
     params.afterWrite ?? params.writeOptions?.afterWrite,
   );
+  if (params.reapplySaved) {
+    if (
+      !previousHash ||
+      !snapshot.valid ||
+      !configSourceSnapshotsMatch(snapshot, params.reapplySaved)
+    ) {
+      throw new ConfigMutationConflictError("config changed since the saved login was verified");
+    }
+    const preparedCandidates = await preflightManagedRuntimeConfigWrite(
+      snapshot.path,
+      snapshot.sourceConfig,
+      mergedWriteOptions.runtimeRefresh,
+      snapshot,
+    );
+    if (!preparedCandidates.size) {
+      throw new ConfigMutationConflictError("the runtime owner changed during verification");
+    }
+    mergedWriteOptions.assertBeforePublish?.();
+    publishRuntimeConfigWrite({
+      configPath: snapshot.path,
+      snapshot,
+      sourceConfig: snapshot.sourceConfig,
+      previousSourceConfig: snapshot.sourceConfig,
+      writtenSourceConfig: snapshot.sourceConfig,
+      runtimeConfig: snapshot.runtimeConfig,
+      persistedHash: previousHash,
+      deferRuntimeActivation: true,
+      preparedCandidates,
+      writeOptions: mergedWriteOptions,
+      afterWrite,
+    });
+    return {
+      path: snapshot.path,
+      previousHash,
+      snapshot,
+      nextConfig: snapshot.sourceConfig,
+      persistedHash: previousHash,
+      persistedSourceConfig: snapshot.sourceConfig,
+      afterWrite,
+      followUp: resolveConfigWriteFollowUp(afterWrite),
+    };
+  }
   let writeResult = await tryWriteIncludeOwnedConfigMutation({
     snapshot,
     nextConfig,

@@ -82,6 +82,8 @@ Only the gateway advertises. It uses one service type, `_openclaw-gw._tcp`, with
 | `sshPort=<port>`              | Full mode only.                                                       |
 | `cliPath=<path>`              | Full mode only.                                                       |
 
+Each TXT entry can use up to 255 bytes, including the key and `=`. OpenClaw shortens long display names at a UTF-8 character boundary. If `cliPath` or `tailnetDns` is too long, OpenClaw omits that hint and still advertises the gateway.
+
 TXT records are **unauthenticated**. If you build a client:
 
 - Connect to the resolved service endpoint (SRV + A/AAAA). Treat `lanHost`, `tailnetDns`, `gatewayPort`, and `gatewayTlsSha256` as hints. The same applies to SSH targets.

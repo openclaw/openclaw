@@ -22,6 +22,7 @@ import {
   canResolveParticipationExecApproval,
   participationApprovalTurnActor,
 } from "../exec-approval-participation.js";
+import { bindRemoteApprovalRequester } from "../operator-approval-requester.js";
 import type { OperatorApprovalTerminalReason } from "../operator-approval-store.js";
 import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
 import {
@@ -109,6 +110,7 @@ export function bindApprovalRequesterMetadata<TPayload>(params: {
     caller?.gatewayUiCommandTarget?.profileId ??
     (!runtime ? params.client?.authenticatedUserProfile?.profileId : undefined) ??
     null;
+  bindRemoteApprovalRequester(params.record, authority);
   params.record.requestedByConnId = params.client?.connId ?? null;
   params.record.requestedByDeviceId = params.client?.connect?.device?.id ?? null;
   params.record.requestedByClientId = params.client?.connect?.client?.id ?? null;

@@ -58,6 +58,7 @@ import {
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
+import { sessionTitleRequests } from "./session-title-state.js";
 
 const cfg: OpenClawConfig = {
   agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
@@ -385,8 +386,8 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(mocks.load().titleFallbackReady).toBe(true);
   });
 
-  it.each(["unavailable", "renamed"])(
-    "finishes a contended title safely when the session is %s",
+  it.each(["unavailable", "renamed", "recovered"])(
+    "shows the fallback while waiting to retry a title (%s)",
     async (outcome) => {
       vi.useFakeTimers();
       const reply = createDeferredCore();
@@ -402,25 +403,38 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         onFallback,
       });
       await label.started;
-      label.reject(new Error("conversation label generation failed (primary fallback)"));
       try {
-        await vi.advanceTimersByTimeAsync(0);
+        const owner = sessionTitleRequests.get(params);
+        expect(owner).toBeDefined();
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
         expectCalls(0, mocks.patch, onFallback);
+        label.reject(new Error("conversation label generation failed (primary fallback)"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        expect(sessionTitleRequests.isPending(params)).toBe(false);
+        expect(sessionTitleRequests.get(params)).toBe(owner);
+        expect(mocks.generate).toHaveBeenCalledOnce();
+        expect(onFallback).not.toHaveBeenCalled();
         if (outcome === "renamed") {
           mockSessionUpdate({ ...baseEntry, label: "My custom name" });
         }
       } finally {
+        label.resolve("Release Planning");
         reply.resolve();
         await pending;
       }
-      await expect(pending).resolves.toBe(false);
+      await expect(pending).resolves.toBe(outcome === "recovered");
       if (outcome === "unavailable") {
+        expect(mocks.patch).toHaveBeenCalledOnce();
         expect(mocks.load().titleFallbackReady).toBe(true);
         expect(mocks.load().displayName).toBeUndefined();
         expect(onFallback).toHaveBeenCalledOnce();
-      } else {
+      } else if (outcome === "renamed") {
         expect(mocks.load()).toMatchObject({ label: "My custom name" });
         expect(mocks.load().displayName).toBeUndefined();
+        expect(onFallback).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.load().displayName).toBe("Release Planning");
         expect(onFallback).not.toHaveBeenCalled();
       }
       expect(mocks.generate).toHaveBeenCalledTimes(2);

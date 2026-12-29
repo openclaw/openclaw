@@ -120,16 +120,24 @@ it("reserves host and Gateway RAM instead of imposing a per-command quarter cap"
   vi.spyOn(os, "totalmem").mockReturnValue(192 * GiB);
   const constrained = vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
   const rss = vi.spyOn(process.memoryUsage, "rss").mockReturnValue(8 * GiB);
-  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(144 * GiB);
-  expect(getHostExecMemoryBudget()?.swapBytes).toBe(48 * GiB);
+  expect(getHostExecMemoryBudget()).toEqual({
+    memoryBytes: 144 * GiB,
+    swapBytes: 48 * GiB,
+    throttleBytes: 168 * GiB,
+  });
   constrained.mockReturnValue(64 * GiB);
-  expect(getHostExecMemoryBudget()?.memoryBytes).toBe(44 * GiB);
-  expect(getHostExecMemoryBudget()?.swapBytes).toBe(16 * GiB);
+  expect(getHostExecMemoryBudget()).toEqual({
+    memoryBytes: 44 * GiB,
+    swapBytes: 16 * GiB,
+    throttleBytes: 52 * GiB,
+  });
   constrained.mockReturnValue(4 * GiB);
   rss.mockReturnValue(GiB);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe(2 * GiB);
+  expect(getHostExecMemoryBudget()?.throttleBytes).toBe((5 * GiB) / 2);
   rss.mockReturnValue((9 * GiB) / 4);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe((7 * GiB) / 8);
+  expect(getHostExecMemoryBudget()?.throttleBytes).toBe((7 * GiB) / 8);
   rss.mockReturnValue((9 * GiB) / 4 + 4096);
   expect(getHostExecMemoryBudget()?.memoryBytes).toBe(895 * 1024 ** 2);
   rss.mockReturnValue(GiB);
@@ -198,11 +206,16 @@ it.each([
   expect(getHostExecMemoryBudget()).toEqual({
     memoryBytes: (group === "/" ? 6 : 3) * GiB,
     swapBytes: 0,
+    throttleBytes: (group === "/" ? 7 : 3.5) * GiB,
   });
   delete files[`${root}/memory.max`];
   delete files[`${root}/memory.swap.max`];
   if (group !== "/") {
-    expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: 3 * GiB, swapBytes: GiB / 2 });
+    expect(getHostExecMemoryBudget()).toEqual({
+      memoryBytes: 3 * GiB,
+      swapBytes: GiB / 2,
+      throttleBytes: 3.5 * GiB,
+    });
   }
 });
 
@@ -298,6 +311,116 @@ it.each(["ENOENT", "ESRCH"])(
     expect(onDiagnostic).toHaveBeenCalledWith(expect.stringContaining("swap 1/1 MiB"));
   },
 );
+
+it.each([
+  "before rollup",
+  "before task discovery",
+  "after task enumeration",
+  "during an empty children read",
+  "between status and rollup when reaped",
+])("does not stop a command for a child that exits %s", async (exit) => {
+  const files: Record<string, string> = {
+    "/proc/100/status": "VmRSS: 80 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 80 kB\n",
+    "/proc/100/task/100/children": "200",
+    "/proc/200/status": "VmRSS: 96 kB\n",
+    "/proc/200/smaps_rollup": "rollup\nPss: 64 kB\n",
+    "/proc/200/task/200/children": "",
+  };
+  const gone = Object.assign(new Error("gone"), { code: "ENOENT" });
+  let reaped = false;
+  const depart = () => {
+    delete files["/proc/200/smaps_rollup"];
+    if (exit === "before rollup" || exit === "during an empty children read") {
+      files["/proc/200/status"] = "State: Z (zombie)\n";
+    } else {
+      reaped = true;
+      delete files["/proc/200/status"];
+      delete files["/proc/200/task/200/children"];
+    }
+  };
+  mockFiles(
+    files,
+    (file) => {
+      if (
+        (file === "/proc/200/smaps_rollup" &&
+          (exit === "before rollup" || exit === "between status and rollup when reaped")) ||
+        (file === "/proc/200/task/200/children" && exit === "during an empty children read")
+      ) {
+        depart();
+      }
+    },
+    exit === "before rollup" ? "ESRCH" : "ENOENT",
+  );
+  procfs.readdir.mockImplementation(async (dir) => {
+    if (dir === "/proc/100/task") {
+      return ["100"];
+    }
+    if (exit === "before task discovery" || reaped) {
+      throw gone;
+    }
+    if (exit === "after task enumeration") {
+      depart();
+    }
+    return ["200"];
+  });
+  const { onLimit, onDiagnostic } = watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(onLimit).not.toHaveBeenCalled();
+  expect(onDiagnostic).not.toHaveBeenCalled();
+  if (exit === "before rollup" || exit === "between status and rollup when reaped") {
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/smaps_rollup");
+  } else if (exit === "before task discovery") {
+    expect(procfs.readdir).toHaveBeenCalledWith("/proc/200/task");
+  } else {
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/task/200/children");
+  }
+
+  files["/proc/100/task/100/children"] = "";
+  files["/proc/100/smaps_rollup"] = "rollup\nPss: 144 kB\n";
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(onLimit).toHaveBeenCalledOnce();
+});
+
+it.each(["zombie", "live"])(
+  "uses current status for a %s child without rollup support",
+  async (state) => {
+    const files = {
+      "/proc/100/status": "VmRSS: 80 kB\n",
+      "/proc/100/task/100/children": "200",
+      "/proc/200/status": "VmRSS: 96 kB\n",
+      "/proc/200/task/200/children": "",
+    };
+    mockFiles(files, (file) => {
+      if (file === "/proc/200/smaps_rollup" && state === "zombie") {
+        files["/proc/200/status"] = "State: Z (zombie)\n";
+      }
+    });
+    procfs.readdir.mockImplementation(async (dir) =>
+      dir === "/proc/100/task" ? ["100"] : ["200"],
+    );
+    const { onLimit, onDiagnostic } = watch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/200/smaps_rollup");
+    expect(onLimit).toHaveBeenCalledTimes(state === "live" ? 1 : 0);
+    if (state === "zombie") {
+      expect(onDiagnostic).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it("still charges a live command when its last listed worker thread disappears", async () => {
+  mockFiles({
+    "/proc/100/status": "VmRSS: 144 kB\n",
+    "/proc/100/smaps_rollup": "rollup\nPss: 144 kB\n",
+    "/proc/100/task/100/children": "",
+  });
+  procfs.readdir.mockResolvedValueOnce(["100", "101"]).mockResolvedValue(["100"]);
+  const { onLimit } = watch();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(procfs.readFile).toHaveBeenCalledWith("/proc/100/task/101/children");
+  expect(onLimit).toHaveBeenCalledOnce();
+});
 
 it("deduplicates overlapping roots and shares procfs reads without scanning unrelated processes", async () => {
   const files = {
