@@ -1,5 +1,5 @@
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { markdownToTelegramHtml } from "./format.js";
 import {
   inputRichBlocksToPlainText,
@@ -207,6 +207,32 @@ describe("markdownToTelegramRichBlocks", () => {
 });
 
 describe("splitTelegramRichBlocks", () => {
+  it("keeps a separately styled accent with its letter", () => {
+    const prefix = "a".repeat(11);
+    const accent = { type: "bold", text: "\u0301end" } as const;
+    const pages = splitTelegramRichBlocks([{ type: "paragraph", text: [prefix + "e", accent] }], {
+      textLimit: 12,
+    });
+    expect(pages).toEqual([
+      [{ type: "paragraph", text: prefix }],
+      [{ type: "paragraph", text: ["e", accent] }],
+    ]);
+  });
+
+  it("bounds segmentation across many non-ASCII pages", () => {
+    const text = "日".repeat(8192);
+    const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    try {
+      const pages = splitTelegramRichBlocks([{ type: "paragraph", text }], { textLimit: 64 });
+      expect(pages.map((page) => inputRichBlocksToPlainText(page)).join("")).toBe(text);
+      expect(segment.mock.calls.reduce((sum, [part]) => sum + part.length, 0)).toBeLessThan(
+        text.length * 3,
+      );
+    } finally {
+      segment.mockRestore();
+    }
+  });
+
   it.each(["👍🏾", "👩🏾‍🚀", "🇬🇱", "e\u0301", "🍎"])(
     "moves the whole %s to the next rich paragraph when it fits there",
     (character) => {

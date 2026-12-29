@@ -1,9 +1,10 @@
-import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-utility-runtime";
+import { createGraphemeChunkEndFinder } from "openclaw/plugin-sdk/text-grapheme";
 import {
   countRichTextChars,
   measureInputRichBlocks,
   normalizeInputRichBlocks,
   normalizeRichText,
+  richTextToPlainString,
   type InputRichBlock,
   type RichText,
 } from "./rich-block-model.js";
@@ -69,11 +70,16 @@ function wrapRichTextFragment(fragment: RichText, wrappers: readonly RichTextWra
 function splitRichTextByChars(text: RichText, limit: number): RichText[] {
   const pieces: RichText[] = [];
   let current: RichText[] = [];
+  const findEnd = createGraphemeChunkEndFinder(richTextToPlainString(text));
+  let start = 0;
+  let capacity = findEnd(start, limit);
   let chars = 0;
   const flush = () => {
     if (current.length > 0) {
       pieces.push(normalizeRichText(current));
       current = [];
+      start += chars;
+      capacity = findEnd(start, start + limit) - start;
       chars = 0;
     }
   };
@@ -81,15 +87,10 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
     if (typeof node === "string") {
       let offset = 0;
       while (offset < node.length) {
-        if (chars >= limit) {
+        if (chars >= capacity) {
           flush();
         }
-        const maxEnd = Math.min(node.length, offset + limit - chars);
-        const end = findGraphemeChunkEnd(node, offset, maxEnd, maxEnd, chars === 0);
-        if (end === offset) {
-          flush();
-          continue;
-        }
+        const end = Math.min(node.length, offset + capacity - chars);
         const fragment = node.slice(offset, end);
         current.push(wrapRichTextFragment(fragment, wrappers));
         chars += fragment.length;
@@ -109,7 +110,7 @@ function splitRichTextByChars(text: RichText, limit: number): RichText[] {
       node.type === "date_time"
     ) {
       const atomicChars = countRichTextChars(node);
-      if (chars > 0 && chars + atomicChars > limit) {
+      if (chars > 0 && chars + atomicChars > capacity) {
         flush();
       }
       current.push(wrapRichTextFragment(node, wrappers));
