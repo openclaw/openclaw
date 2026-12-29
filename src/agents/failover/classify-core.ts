@@ -536,19 +536,22 @@ export function classifyFailoverSignalCore(
     responseErrorCode === undefined
       ? null
       : (classifyProviderError?.({ ...context, responseErrorCode }) ?? null);
+  let filteredHookInput = false;
   if (!providerPluginReason && shouldConsultProviderPlugin) {
     providerPluginReason = classifyProviderError?.(context) ?? null;
+    filteredHookInput = input.message !== signal.message;
     if (!providerPluginReason) {
       for (const detail of input.details ?? []) {
         providerPluginReason =
           classifyProviderError?.({ ...context, errorMessage: detail }) ?? null;
         if (providerPluginReason) {
+          filteredHookInput = !signal.details?.includes(detail);
           break;
         }
       }
     }
   }
-  if (rejectedInput && providerPluginReason) {
+  if (filteredHookInput && providerPluginReason) {
     const reason =
       typeof providerPluginReason === "string" ? providerPluginReason : providerPluginReason.reason;
     if (

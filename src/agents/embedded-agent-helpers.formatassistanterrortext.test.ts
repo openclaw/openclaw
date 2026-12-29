@@ -718,12 +718,19 @@ describe("formatAssistantErrorText", () => {
     expect(seen[0]).not.toContain(credential);
     expect(signal.retryAfterMs).toBe(2000);
     expect(result).toEqual({ kind: "reason", reason: "rate_limit" });
-    expect(
-      classifyFailoverSignalCore(
-        { status: 429, message: "Provider-defined quota response." },
-        () => ({ reason: "rate_limit", retryDelaysMs: [15_000] }),
-      ),
-    ).toEqual({ kind: "reason", reason: "rate_limit", retryDelaysMs: [15_000] });
+    const genuine = "Provider-defined quota response.";
+    const echo = 'Invalid value for mode: "Retry after 75s"';
+    for (const input of [
+      { message: genuine },
+      { message: genuine, details: [echo] },
+      { message: "Provider failure.", details: [genuine, echo] },
+    ]) {
+      expect(
+        classifyFailoverSignalCore({ status: 429, ...input }, ({ errorMessage }) =>
+          errorMessage === genuine ? { reason: "rate_limit", retryDelaysMs: [15_000] } : null,
+        ),
+      ).toEqual({ kind: "reason", reason: "rate_limit", retryDelaysMs: [15_000] });
+    }
   });
 
   it("matches a clipped preview to the selected proxy detail under a generic headline", () => {
