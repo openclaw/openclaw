@@ -643,25 +643,12 @@ it("preserves merged fields from repeated authored model rows for retained and a
   ]);
 });
 
-it("separates concurrently created providers with distinct endpoints and reuses matching endpoints", () => {
+it("does not move concurrently saved models onto a provider that changed endpoint or API adapter", () => {
   const localOnly = modelRow("local-only");
+  const ownEndpoint = modelRow("own-endpoint", { baseUrl: "https://row.invalid/v1" });
   const setupAdded = modelRow("setup-added");
-  const existingWizard = modelRow("existing-wizard");
-
-  // Case 1: Distinct endpoints -> keep saved provider intact and suffix the wizard provider + refs.
-  const currentDistinct: OpenClawConfig = {
-    models: {
-      providers: {
-        fixture: {
-          baseUrl: "https://saved.invalid/v1",
-          api: "openai-completions",
-          models: [localOnly],
-        },
-      },
-    },
-  };
-  const baseEmpty: OpenClawConfig = { gateway: { mode: "local" } };
-  const candidateDistinct: OpenClawConfig = {
+  const base: OpenClawConfig = { gateway: { mode: "local" } };
+  const candidate: OpenClawConfig = {
     gateway: { mode: "local" },
     models: {
       providers: {
@@ -672,92 +659,95 @@ it("separates concurrently created providers with distinct endpoints and reuses 
         },
       },
     },
-    agents: {
-      defaults: {
-        model: { primary: "fixture/setup-added" },
-        models: { "fixture/setup-added": { alias: "wiz" } },
-      },
-    },
+    agents: { defaults: { model: { primary: "fixture/setup-added" } } },
   };
+  const savedWith = (route: { baseUrl: string; api: "openai-completions" | "openai-responses" }) =>
+    ({
+      models: { providers: { fixture: { ...route, models: [localOnly, ownEndpoint] } } },
+    }) satisfies OpenClawConfig;
 
-  const projectedDistinct = projectSetupConfigChanges(
-    currentDistinct,
-    baseEmpty,
-    candidateDistinct,
+  const otherEndpoint = projectSetupConfigChanges(
+    savedWith({ baseUrl: "https://saved.invalid/v1", api: "openai-completions" }),
+    base,
+    candidate,
   );
-  expect(projectedDistinct.models?.providers?.fixture).toEqual({
-    baseUrl: "https://saved.invalid/v1",
-    api: "openai-completions",
-    models: [localOnly],
+  expect(otherEndpoint.models?.providers).toEqual({
+    fixture: {
+      baseUrl: "https://wizard.invalid/v1",
+      api: "openai-completions",
+      models: [setupAdded],
+    },
   });
-  expect(projectedDistinct.models?.providers?.["fixture-2"]).toEqual({
+  expect(otherEndpoint.agents?.defaults?.model).toEqual({ primary: "fixture/setup-added" });
+
+  const otherAdapter = projectSetupConfigChanges(
+    savedWith({ baseUrl: "https://wizard.invalid/v1", api: "openai-responses" }),
+    base,
+    candidate,
+  );
+  expect(otherAdapter.models?.providers?.fixture).toEqual({
     baseUrl: "https://wizard.invalid/v1",
     api: "openai-completions",
     models: [setupAdded],
   });
-  expect(projectedDistinct.agents?.defaults?.model).toEqual({
-    primary: "fixture-2/setup-added",
-  });
-  expect(projectedDistinct.agents?.defaults?.models).toEqual({
-    "fixture-2/setup-added": { alias: "wiz" },
-  });
 
-  // Case 2: Existing suffixed provider with matching normalized endpoint -> reuse fixture-2 and merge models.
-  const currentWithMatchingSuffix: OpenClawConfig = {
+  const sameRoute = projectSetupConfigChanges(
+    savedWith({ baseUrl: "https://wizard.invalid/v1/", api: "openai-completions" }),
+    base,
+    candidate,
+  );
+  expect(sameRoute.models?.providers?.fixture).toEqual({
+    baseUrl: "https://wizard.invalid/v1",
+    api: "openai-completions",
+    models: [setupAdded, localOnly, ownEndpoint],
+  });
+});
+
+it("removes a model whose runtime ID is itself an alias of another ID", () => {
+  const aliasManifest: Pick<PluginManifestRecord, "id" | "modelIdNormalization"> = {
+    id: "fixture-aliases",
+    modelIdNormalization: {
+      providers: { fixture: { aliases: { legacy: "current", current: "next" } } },
+    },
+  };
+  const manifestRegistry = { plugins: [aliasManifest as PluginManifestRecord] };
+  setCurrentManifestModelIdNormalizationPolicies(undefined);
+
+  const source: OpenClawConfig = {
     models: {
       providers: {
         fixture: {
-          baseUrl: "https://saved.invalid/v1",
-          api: "openai-completions",
-          models: [localOnly],
-        },
-        "fixture-2": {
-          baseUrl: "https://wizard.invalid/v1/",
-          api: "openai-completions",
-          models: [existingWizard],
+          baseUrl: "https://fixture.invalid/v1",
+          models: [{ id: "legacy", name: "Legacy" } as ModelDefinitionConfig],
         },
       },
     },
   };
-  const projectedReuseSuffix = projectSetupConfigChanges(
-    currentWithMatchingSuffix,
-    baseEmpty,
-    candidateDistinct,
-  );
-  expect(projectedReuseSuffix.models?.providers?.fixture?.models).toEqual([localOnly]);
-  expect(projectedReuseSuffix.models?.providers?.["fixture-2"]).toEqual({
-    baseUrl: "https://wizard.invalid/v1",
-    api: "openai-completions",
-    models: [setupAdded, existingWizard],
-  });
-  expect(projectedReuseSuffix.agents?.defaults?.model).toEqual({
-    primary: "fixture-2/setup-added",
-  });
+  const runtime = materializeRuntimeConfig(structuredClone(source), { manifestRegistry });
+  const fixtureRuntime = runtime.models!.providers!.fixture!;
+  expect(fixtureRuntime.models.map((row) => row.id)).toEqual(["current"]);
+  setSnapshot(runtime, source);
 
-  // Case 3: Same normalized endpoint (trailing slash difference) -> reuse fixture and merge models.
-  const currentSameEndpoint: OpenClawConfig = {
+  const removed: OpenClawConfig = {
+    ...structuredClone(runtime),
     models: {
+      ...runtime.models,
+      providers: { fixture: { ...fixtureRuntime, models: [] } },
+    },
+  };
+  expect(projectSource(removed).models?.providers?.fixture?.models).toEqual([]);
+
+  const added: OpenClawConfig = {
+    ...structuredClone(runtime),
+    models: {
+      ...runtime.models,
       providers: {
-        fixture: {
-          baseUrl: "https://wizard.invalid/v1/",
-          api: "openai-completions",
-          models: [localOnly],
-        },
+        fixture: { ...fixtureRuntime, models: [...fixtureRuntime.models, modelRow("setup-added")] },
       },
     },
   };
-  const projectedSame = projectSetupConfigChanges(
-    currentSameEndpoint,
-    baseEmpty,
-    candidateDistinct,
-  );
-  expect(projectedSame.models?.providers?.["fixture-2"]).toBeUndefined();
-  expect(projectedSame.models?.providers?.fixture).toEqual({
-    baseUrl: "https://wizard.invalid/v1",
-    api: "openai-completions",
-    models: [setupAdded, localOnly],
-  });
-  expect(projectedSame.agents?.defaults?.model).toEqual({
-    primary: "fixture/setup-added",
-  });
+  expect(projectSource(added).models?.providers?.fixture?.models).toEqual([
+    { id: "legacy", name: "Legacy" },
+    modelRow("setup-added"),
+  ]);
 });

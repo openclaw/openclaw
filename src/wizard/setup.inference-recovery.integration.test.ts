@@ -378,7 +378,7 @@ it("preserves concurrently saved provider models when the provider did not exist
   ).toEqual([setupAdded, localOnly]);
 });
 
-it("separates a concurrently created provider on a different endpoint instead of mixing models", async () => {
+it("does not mix models from a concurrently created provider on a different endpoint", async () => {
   state = await createOpenClawTestState({ label: "wizard-concurrent-distinct-endpoint" });
   const localOnly = modelDefinition("local-only", { reasoning: false, maxTokens: 1024 });
   const setupAdded = modelDefinition("setup-added", { reasoning: false, maxTokens: 1024 });
@@ -413,18 +413,15 @@ it("separates a concurrently created provider on a different endpoint instead of
     allowConfigSizeDrop: false,
   });
   const persisted = (await readSetupConfigFileSnapshot()).sourceConfig;
-  expect(persisted.models?.providers?.fixture).toEqual({
-    baseUrl: "https://saved.invalid/v1",
-    api: "openai-completions",
-    models: [localOnly],
+  expect(persisted.models?.providers).toEqual({
+    fixture: {
+      baseUrl: "https://wizard.invalid/v1",
+      api: "openai-completions",
+      models: [setupAdded],
+    },
   });
-  expect(persisted.models?.providers?.["fixture-2"]).toEqual({
-    baseUrl: "https://wizard.invalid/v1",
-    api: "openai-completions",
-    models: [setupAdded],
-  });
-  expect(persisted.agents?.defaults?.model).toEqual({ primary: "fixture-2/setup-added" });
-  expect(committed.nextConfig.models?.providers?.["fixture-2"]?.models).toEqual([setupAdded]);
+  expect(persisted.agents?.defaults?.model).toEqual({ primary: "fixture/setup-added" });
+  expect(committed.nextConfig.models?.providers?.fixture?.models).toEqual([setupAdded]);
 });
 
 it("honors explicit model removal while preserving concurrently saved provider models on disk", async () => {
