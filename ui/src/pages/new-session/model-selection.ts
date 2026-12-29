@@ -222,10 +222,15 @@ export abstract class NewSessionModelSelection {
     const fastMode =
       this.fastModeSelected || preference === undefined ? this.fastMode : preference?.fastMode;
     if (this.selectionOrigin !== "none") {
-      return {
-        model: this.selected || options.heldPreference?.model,
-        agentRuntime: this.agentRuntime ?? options.heldPreference?.agentRuntime,
+      const applied = options.heldPreference ?? {
+        model: this.selected,
+        agentRuntime: this.agentRuntime,
         thinkingLevel: this.thinkingLevel,
+      };
+      return {
+        model: applied.model,
+        agentRuntime: applied.agentRuntime,
+        thinkingLevel: applied.thinkingLevel,
         cyberAccessProgram: this.cyberAccessProgram ?? preference?.cyberAccessProgram,
         fastMode,
       };
