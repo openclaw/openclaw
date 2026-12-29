@@ -863,6 +863,13 @@ describe("memory-wiki cli", () => {
           'Invalid --agent id "Marketing中文".',
         );
       }
+      const owner = await createCliVault({
+        config: { vault: { scope: "global" }, bridge: { ownership: "owner" } },
+      });
+      const args = ["search", "hello", ...agent.slice(0, 2), "--backend", "local"];
+      await expect(
+        runWiki(owner.config, [...args, "--corpus", "memory"], appConfig, true),
+      ).resolves.toContain("No wiki or memory results.");
     });
 
     it("keeps --agent inert for global vault initialization", async () => {

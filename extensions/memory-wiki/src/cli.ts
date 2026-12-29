@@ -528,10 +528,13 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   };
   const queryUsesAgent =
     (opts: { backend?: WikiSearchBackend; corpus?: WikiSearchCorpus }) =>
-    (config: ResolvedMemoryWikiConfig) =>
-      config.bridge.ownership === "owner" ||
-      ((opts.backend ?? config.search.backend) === "shared" &&
-        (opts.corpus ?? config.search.corpus) !== "wiki");
+    (config: ResolvedMemoryWikiConfig) => {
+      const corpus = opts.corpus ?? config.search.corpus;
+      return (
+        (config.bridge.ownership === "owner" && corpus !== "memory") ||
+        ((opts.backend ?? config.search.backend) === "shared" && corpus !== "wiki")
+      );
+    };
   const wiki = program
     .command("wiki")
     .description("Inspect and initialize the memory wiki vault")
