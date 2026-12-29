@@ -1,5 +1,8 @@
 import { expect, test } from "vitest";
+import { buildPreparedModelCatalogSnapshot } from "../agents/model-catalog.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 import {
   MAIN_SESSION_KEY,
@@ -7,6 +10,70 @@ import {
   expectPatchOk,
   mainStoreEntry,
 } from "./sessions-patch.test-support.js";
+
+test.each([
+  { api: "openai-completions", baseUrl: "https://other.invalid/v1" },
+  { api: "openai-responses", baseUrl: "https://demo.invalid/v1" },
+])(
+  "validates effort against the configured endpoint instead of $api at $baseUrl",
+  async (other) => {
+    const model = { id: "x", name: "X", reasoning: true };
+    const api = "openai-completions";
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { model: "demo/x" } },
+      models: {
+        providers: {
+          demo: {
+            api,
+            baseUrl: "https://demo.invalid/v1",
+            models: [
+              {
+                ...model,
+                api,
+                baseUrl: "https://demo.invalid/v1",
+                input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 8192,
+                maxTokens: 1024,
+                compat: { thinkingLevels: ["low"] },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const snapshot = await buildPreparedModelCatalogSnapshot({
+      config: cfg,
+      agentDir: "/unused",
+      authCredentials: {},
+      metadataSnapshot: createPluginMetadataSnapshotFixture(),
+      includeProviderPluginAugmentation: false,
+      models: [
+        {
+          ...model,
+          provider: "demo",
+          ...other,
+          compat: { thinkingLevels: ["max"] },
+        },
+      ],
+    });
+    expect(snapshot.routeVariants).toHaveLength(2);
+    const patch = (thinkingLevel: string) =>
+      projectSessionsPatchEntry({
+        cfg,
+        storeKey: MAIN_SESSION_KEY,
+        existingEntry: mainStoreEntry({})[MAIN_SESSION_KEY],
+        isLabelInUse: () => false,
+        preparedAgentRuntime: "openclaw",
+        patch: { key: MAIN_SESSION_KEY, model: "demo/x", thinkingLevel },
+        loadGatewayModelCatalogSnapshot: async () => snapshot,
+      });
+    const low = await patch("low");
+    const max = await patch("max");
+    expect(expectPatchOk(low).thinkingLevel).toBe("low");
+    expectPatchError(max, 'thinkingLevel "max" is not supported');
+  },
+);
 
 test.each([
   {
