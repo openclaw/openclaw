@@ -112,6 +112,20 @@ describe("TOOLS.md migration", () => {
       "TOOLS.md migration preview",
     );
   });
+  it.each([
+    [{}, "openclaw doctor --fix"],
+    [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+    [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+    [
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "sandbox" },
+      "openclaw --container sandbox doctor --fix",
+    ],
+  ] as const)("keeps the selected context in the repair hint: %s", async (env, command) => {
+    const { cfg } = await createFixture();
+    await expect(collectToolsMdMigrationFindings(cfg, env)).resolves.toMatchObject([
+      { fixHint: `Run ${command} to merge TOOLS.md into AGENTS.md.` },
+    ]);
+  });
   it("reports pending work without touching files until the migration runs", async () => {
     const fixture = await createFixture();
     await expect(checkToolsMdMigrationPending(fixture.cfg)).resolves.toBe("work");

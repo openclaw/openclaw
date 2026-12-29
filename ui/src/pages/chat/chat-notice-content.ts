@@ -4,11 +4,15 @@ import type { AgentActivityItem } from "../../../../packages/gateway-protocol/sr
 import { automationChannelGuidance } from "../../../../src/shared/automation-channel-recovery.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts";
+import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
+import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { recoveredCommandOutputMarkdown } from "./recovered-command-output.ts";
 
 registerChatNoticeContentEnglish();
+registerChatToolLabelsEnglish();
 
 type Notice = Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">;
 
@@ -201,6 +205,42 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       return { text: text.replace(/^System note: /u, "") };
   }
   return { text };
+}
+
+export function subagentDeliveryFailure(
+  item: Extract<ChatItem, { kind: "message" }>,
+  showToolCalls: boolean,
+): ChatItem {
+  const title = t("chat.toolCards.subagentResultDeliveryFailed");
+  const error = extractTextCached(item.message) ?? "";
+  return showToolCalls
+    ? {
+        ...item,
+        message: {
+          ...asRecord(item.message),
+          content: [],
+          activity: [
+            {
+              itemId: item.key,
+              kind: "subagent-delivery",
+              phase: "end",
+              status: "failed",
+              title,
+              error,
+            },
+          ],
+        },
+      }
+    : {
+        kind: "notice",
+        key: item.key,
+        text: error,
+        label: title,
+        icon: "bot",
+        collapsedBody: true,
+        systemEvent: "info",
+        timestamp: safeNormalizeMessage(item.message)?.timestamp ?? 0,
+      };
 }
 
 export function buildGuardianNoticeItem(

@@ -1,3 +1,4 @@
+import type { ChatWorkContext } from "../../../packages/gateway-protocol/src/chat-work-context.ts";
 import type { PluginControlUiDiagnostic } from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import type {
   ControlUiAction,
@@ -77,6 +78,12 @@ export type ControlUiPluginCapability = {
   reload: () => Promise<void>;
   refresh: () => Promise<void>;
   subscribe: (listener: () => void) => ControlUiDisposer;
+  openPanelReference?: (
+    event: MouseEvent & { currentTarget: HTMLElement },
+    context: Pick<ChatWorkContext, "page" | "detail">,
+    sessionKey?: string,
+    agentId?: string,
+  ) => void;
   registrations: <K extends keyof ControlUiContributions>(
     kind: K,
   ) => ControlUiRegistration<ControlUiContributions[K]>[];

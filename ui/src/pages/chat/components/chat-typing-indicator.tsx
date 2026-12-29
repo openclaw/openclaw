@@ -1,4 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -25,23 +26,23 @@ function typingSentence(names: readonly string[]) {
   if (names.length > 3) {
     items.push(t("chat.sessionSuggestions.typingOthers", { count: String(names.length - 2) }));
   }
-  let nameIndex = 0;
-  const nameParts = listFormatter.formatToParts(items).map((part) =>
-    part.type === "element" && nameIndex++ < visibleNames.length ? (
-      <bdi class="agent-chat__typing-name" title={part.value}>
-        {part.value}
-      </bdi>
-    ) : (
-      part.value
-    ),
-  );
+  const listParts = listFormatter.formatToParts(items);
   const key =
     names.length === 1 ? "chat.sessionSuggestions.typing" : "chat.sessionSuggestions.typingMany";
   const marker = "\u0001";
   const template = t(key, { name: marker, names: marker });
-  return {
-    text: t(key, { name: listFormatter.format(items), names: listFormatter.format(items) }),
-    content: template.split(marker).map((part, index) =>
+  const content = () => {
+    let nameIndex = 0;
+    const nameParts = listParts.map((part) =>
+      part.type === "element" && nameIndex++ < visibleNames.length ? (
+        <bdi class="agent-chat__typing-name" title={part.value}>
+          {part.value}
+        </bdi>
+      ) : (
+        part.value
+      ),
+    );
+    return template.split(marker).map((part, index) =>
       index ? (
         <>
           {nameParts}
@@ -50,7 +51,11 @@ function typingSentence(names: readonly string[]) {
       ) : (
         part
       ),
-    ),
+    );
+  };
+  return {
+    text: t(key, { name: listFormatter.format(items), names: listFormatter.format(items) }),
+    content,
   };
 }
 
@@ -133,6 +138,10 @@ function TypingRow(props: { actor: ChatTypingActorView; avatarPlacement: AvatarP
                     ? "chat.sessionSuggestions.pausedDraftState"
                     : "chat.sessionSuggestions.typingDraftState",
                 )}
+                <ShimmerLight
+                  active={!props.actor.paused}
+                  text={t("chat.sessionSuggestions.typingDraftState")}
+                />
               </span>
             </div>
           </div>
@@ -153,7 +162,7 @@ export function ChatTypingIndicator(props: {
     props.overflow?.several
       ? {
           text: t("chat.sessionSuggestions.typingSeveral"),
-          content: t("chat.sessionSuggestions.typingSeveral"),
+          content: () => t("chat.sessionSuggestions.typingSeveral"),
         }
       : peers().length
         ? typingSentence(peers().map((actor) => actor.label))
@@ -219,7 +228,8 @@ export function ChatTypingIndicator(props: {
                 </Show>
                 <span class="agent-chat__typing-summary">
                   <span class="agent-chat__typing-text text-shimmer" data-typing="">
-                    {groupLabel()?.content}
+                    {groupLabel()?.content()}
+                    <ShimmerLight active>{groupLabel()?.content()}</ShimmerLight>
                   </span>
                 </span>
               </div>

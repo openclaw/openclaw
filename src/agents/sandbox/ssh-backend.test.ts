@@ -587,6 +587,7 @@ describe("ssh sandbox backend", () => {
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
       .mockResolvedValueOnce(commandResult())
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`));
 
     const backend = await createBackend({ skillsWorkspaceDir });
@@ -619,6 +620,7 @@ describe("ssh sandbox backend", () => {
     const { skillsWorkspaceDir, skillsWorkdir } = await skillsFixture();
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`))
       .mockResolvedValueOnce(commandResult());
@@ -661,7 +663,7 @@ describe("ssh sandbox backend", () => {
     const execSpec = await backend.buildExecSpec(defaultExec);
 
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
-    const commandParams = commandAt(1);
+    const commandParams = commandAt(2);
     expect(commandParams.remoteCommand).toContain("openclaw-sandbox-skills-publish");
     expect(commandParams.remoteCommand).toContain("/workspace/.openclaw/sandbox-skills");
     await finalize(backend, execSpec);

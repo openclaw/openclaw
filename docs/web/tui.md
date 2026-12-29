@@ -270,7 +270,7 @@ When you send a side question with `/btw`, the TUI announces it. A wait notice a
 | `--thinking <level>`         | None                                                         | Thinking level for messages you send                           |
 | `--message <text>`           | None                                                         | Send a message after connecting                                |
 | `--timeout-ms <ms>`          | `agents.defaults.timeoutSeconds`                             | Agent timeout                                                  |
-| `--history-limit <n>`        | `200`                                                        | History entries to load                                        |
+| `--history-limit <n>`        | `200`                                                        | History entries to load. See [CLI options](/cli/tui#options).  |
 
 <Warning>
 With `--url`, the TUI does not use credentials from config or the environment. Pass `--token` or `--password`, plus `--tls-fingerprint` when the target uses a pinned certificate. In local mode, do not pass any of these options.

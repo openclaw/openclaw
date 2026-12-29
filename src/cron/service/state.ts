@@ -53,6 +53,7 @@ import type {
   CronNotificationJob,
   CronNotificationRouting,
   CronSessionNotice,
+  FailureAlertTargetMatches,
   ResolvedFailureAlert,
 } from "./notification-intents.js";
 
@@ -371,6 +372,7 @@ export type CronJobPolicyContext = {
   deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "defaultAgentId"> &
     Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId" | "resolveUserTimezone">>;
   preparedFailureAlert?: { jobId: string; value: ResolvedFailureAlert | null };
+  failureAlertTargetMatches?: FailureAlertTargetMatches;
 };
 
 export type CronServiceState = {
