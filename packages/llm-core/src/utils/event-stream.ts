@@ -26,7 +26,7 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
-const streamInterest = new WeakMap<object, boolean>();
+const streamInterest = new WeakMap<object, { enabled?: boolean }>();
 let timingScope: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
 
 export function withStreamTimingInterest<T, C>(
@@ -44,14 +44,21 @@ export function withStreamTimingInterest<T, C>(
   return timingScope ? timingScope.run(enabled, enter, context, run) : enter(context, run);
 }
 
-export function setStreamTimingInterest(stream: object, enabled: boolean) {
-  if (enabled || !streamInterest.has(stream)) {
-    streamInterest.set(stream, enabled);
+function streamTimingState(stream: object) {
+  let state = streamInterest.get(stream);
+  if (!state) {
+    state = {};
+    streamInterest.set(stream, state);
   }
+  return state;
+}
+
+export function setStreamTimingInterest(stream: object, enabled: boolean) {
+  streamTimingState(stream).enabled ||= enabled;
 }
 
 export function getStreamTimingInterest(stream: object) {
-  return streamInterest.get(stream) ?? timingScope?.getStore();
+  return streamInterest.get(stream)?.enabled ?? timingScope?.getStore();
 }
 
 function captureToolPreview(
@@ -886,6 +893,7 @@ export function bindAssistantMessageEventStream(
       };
     },
   };
+  streamInterest.set(bound, streamTimingState(source));
   const completion = eventStreamCompletions.get(source);
   if (completion) {
     eventStreamCompletions.set(bound, completion);
