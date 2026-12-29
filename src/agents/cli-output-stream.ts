@@ -331,8 +331,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     return true;
   };
 
-  const resetReplySegment = () => {
-    nativeReplies.start(undefined);
+  const resetReplySegment = (keepResponse = false) => {
+    if (keepResponse) {
+      nativeReplies.startSegment();
+    } else {
+      nativeReplies.start(undefined);
+    }
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
@@ -442,7 +446,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
-      resetReplySegment();
+      resetReplySegment(stopHook === "boundary");
     }
 
     const result = parseClaudeCliJsonlResult({
@@ -536,15 +540,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           ? nativeReplies.coveredByResult(finalMessageText.trimEnd(), resumeCheckpointId)
           : undefined;
       const completedInterim = interim && completedText;
-      const resultOnlyClose = resultNativeIds.size > 0 && !nativeReplies.lastResponseId;
+      const resultOnlyClose =
+        !interim &&
+        !nativeReplies.hasResponseText &&
+        (output?.answerNativeIds !== undefined || resultNativeIds.size > 0);
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
         ...(taskEchoes && { taskEchoes }),
-        ...(!interim &&
-          (output?.answerNativeIds || resultOnlyClose) && {
-            finalNativeId: nativeReplies.lastResponseId ?? null,
-          }),
+        ...(resultOnlyClose && { resultOnlyClose: true as const }),
         ...(output?.taskNotificationParts && {
           taskNotificationParts: output.taskNotificationParts,
         }),

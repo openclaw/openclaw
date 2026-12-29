@@ -64,9 +64,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     : undefined;
   const echoesMirror = output.taskNotificationClose && mirroredTexts?.has(prepared.text.trim());
   const earlierParts =
-    (prepared.terminalReply.disposition === "silent" || output.pendingUserReply) &&
-    output.answerNativeIds &&
-    !context.params.finalAnswerOnly
+    output.answerNativeIds && !context.params.finalAnswerOnly
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
           return output.answerNativeIds?.[index] && earlier.terminalReply.disposition === "visible"
@@ -131,7 +129,7 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
       completedFinalSource,
       text: earlierText,
       textParts: earlierParts,
-      nativeFallbackParts: output.pendingUserReply ? earlierParts : undefined,
+      nativeFallbackParts: earlierParts,
       terminalReply,
     };
   }

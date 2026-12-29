@@ -1278,6 +1278,74 @@ describe("CLI message send evidence", () => {
     },
   );
 
+  it.each([
+    { interim: true, native: false, warning: false, thinking: false },
+    { interim: false, native: true, warning: true, thinking: false },
+    { interim: true, native: true, warning: true, thinking: false },
+    { interim: true, native: true, warning: false, thinking: true },
+    { interim: true, native: true, warning: true, thinking: true },
+  ])(
+    "saves each ordinary WebChat answer once with %j",
+    ({ interim, native, warning, thinking }) => {
+      const context = buildPreparedCliRunContext();
+      context.params.messageChannel = "webchat";
+      const replies: CliNativeReply[] = [];
+      const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+      const result = { type: "result", subtype: "success", session_id: "session" };
+      const row = (uuid: string, block: object) => ({
+        type: "assistant",
+        uuid,
+        session_id: "session",
+        message: { id: "response", role: "assistant", content: [block] },
+      });
+      const final = thinking ? "Status:Ready." : "Closing.";
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "session" },
+          ...(interim
+            ? [{ ...result, result: "First answer.", openclaw_interim_result: true }]
+            : []),
+          ...(thinking
+            ? [
+                row("prefix", { type: "text", text: "Status:" }),
+                row("answer", { type: "text", text: "Ready." }),
+                row("checkpoint", {
+                  type: "thinking",
+                  thinking: "Internal.",
+                  signature: "fixture",
+                }),
+              ]
+            : native
+              ? [row("answer", { type: "text", text: final })]
+              : []),
+          ...(warning ? [{ type: "system", subtype: "notification", key: "stop-hook-error" }] : []),
+          { ...result, result: final },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = parser.getOutput()!;
+      const prepared = prepareCliRunTerminalReply(context, output);
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: replies,
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+      });
+      expect(rows.nativeIdentity?.externalId).toBe(
+        thinking ? "checkpoint" : native ? "answer" : undefined,
+      );
+      const prefix = rows.nativeReplies.filter(
+        (entry) => !("externalId" in entry && entry.externalId === rows.nativeIdentity?.externalId),
+      );
+      expect([...prefix.map((entry) => entry.text), rows.text]).toEqual(
+        interim ? ["First answer.", final] : [final],
+      );
+    },
+  );
+
   it.each(["First.", "Unmatched."])(
     "keeps the interim checkpoint for %s off a result-only close",
     (text) => {

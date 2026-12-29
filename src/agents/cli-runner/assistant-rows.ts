@@ -365,8 +365,7 @@ export function resolveCliAssistantRows(params: {
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
-  const finalId =
-    output.finalNativeId === undefined ? output.resumeCheckpointId : output.finalNativeId;
+  const finalId = output.resultOnlyClose ? undefined : output.resumeCheckpointId;
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
     const independent = new Set(Object.values(output.answerNativeIds ?? {}).flat());
@@ -419,7 +418,7 @@ export function resolveCliAssistantRows(params: {
   if (
     params.finalMessageText &&
     !params.sourceReplyWasDelivered &&
-    output.finalNativeId === null &&
+    output.resultOnlyClose &&
     !output.terminalInterruption &&
     !output.yielded
   ) {
