@@ -17,7 +17,10 @@ import * as librarySelection from "../library/selection.js";
 import { saveSkillLibrary } from "../library/service.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
-import { resolveWorkspaceSkillPromptEntries } from "./workspace-skill-loader.js";
+import {
+  prepareWorkspaceSkillSelection,
+  resolveWorkspaceSkillPromptEntries,
+} from "./workspace-skill-loader.js";
 
 vi.mock("../../plugins/plugin-registry-contributions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/plugin-registry-contributions.js")>()),
@@ -251,7 +254,11 @@ it("refresh retries retain captured Library root and pin values", async () => {
   const otherRoot = dirs.make("workspace-library-other-");
   const hold = holdLibraryRead();
   await test.run(async () => {
-    const pending = prepare(test);
+    const pending = prepareWorkspaceSkillSelection(
+      test.workspaceDir,
+      { ...test.loadOptions, skillFilter: ["arrived"] },
+      "prompt",
+    );
     await hold(pending, async () => {
       process.env.OPENCLAW_STATE_DIR = otherRoot;
       test.pin.revision = test.updated.entry.revision;
@@ -267,7 +274,10 @@ it("refresh retries retain captured Library root and pin values", async () => {
       });
       bumpSkillsSnapshotVersion({ workspaceDir: test.workspaceDir, reason: "manual" });
     });
-    const entries = await pending;
+    const selection = await pending;
+    expect(selection.entries.map(({ skill }) => skill.name)).toEqual(["arrived"]);
+    const entries = await selection.prepareUnfiltered();
+    expect(librarySelection.prepareSkillLibrarySelection).toHaveBeenCalledOnce();
     expect(entries.map(({ skill }) => skill.name)).toEqual(["arrived", originalPin.name]);
     expect(entries[1]?.skill.description).toBe("Saved procedure");
     expect(entries[1]?.skill.filePath).toBe(
@@ -292,15 +302,25 @@ it("refuses an invalidated caller after warm Library preparation", async () => {
     const hold = holdLibraryRead(true);
     const closed = new Error("Synthetic Library caller was invalidated");
     let current = true;
-    const pending = prepare(test, () => {
+    const assertCurrent = () => {
       if (!current) {
         throw closed;
       }
-    });
+    };
+    const pending = prepare(test, assertCurrent);
     await expect(
       hold(pending, () => {
         current = false;
       }),
     ).rejects.toBe(closed);
+    current = true;
+    const selection = await prepareWorkspaceSkillSelection(
+      test.workspaceDir,
+      test.loadOptions,
+      "prompt",
+      assertCurrent,
+    );
+    current = false;
+    await expect(selection.prepareUnfiltered()).rejects.toBe(closed);
   });
 });

@@ -29,7 +29,10 @@ import { parseFrontmatterBool } from "../../shared/frontmatter.js";
 import { isSkillEntrySelected } from "../loading/config.js";
 import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { filterSkillEntries } from "../loading/workspace-skill-filter.js";
-import { loadVisibleSkills, prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
+import {
+  loadVisibleSkills,
+  prepareWorkspaceSkillSelection,
+} from "../loading/workspace-skill-loader.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import type {
   SkillEligibilityContext,
@@ -177,11 +180,16 @@ export async function prepareWorkspaceSkillCommandSpecs(
   assertCurrent?: () => void,
 ): Promise<SkillCommandSpec[]> {
   const loadOptions = resolveCommandSkillLoadOptions(opts);
-  const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
+  const selection = await prepareWorkspaceSkillSelection(
+    workspaceDir,
+    loadOptions,
+    "runtime",
+    assertCurrent,
+  );
   assertCurrent?.();
   const { specs, missingNamedCommands } = assembleWorkspaceSkillCommandSpecs(
     workspaceDir,
-    eligible,
+    selection.entries,
     loadOptions.skillFilter,
     opts,
   );
@@ -190,11 +198,12 @@ export async function prepareWorkspaceSkillCommandSpecs(
   }
   return recoverNamedCommands(
     specs,
-    await prepareWorkspaceSkillCommandSpecs(
+    assembleWorkspaceSkillCommandSpecs(
       workspaceDir,
-      { ...opts, includeAllowlistHidden: true },
-      assertCurrent,
-    ),
+      await selection.prepareUnfiltered(),
+      undefined,
+      opts,
+    ).specs,
     missingNamedCommands,
   );
 }
