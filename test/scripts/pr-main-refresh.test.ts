@@ -1111,6 +1111,50 @@ ${readFileSync(gitShim, "utf8")}
     expect(readFileSync(commonConfig, "utf8")).toBe(beforeConfig);
   });
 
+  it.each(["baseline", "checked-out candidate"])(
+    "sets up a review from %s without repeating entry or replacing same-head artifacts",
+    (start) => {
+      const f = fixture();
+      f.git(f.canonical, "update-ref", "refs/heads/pr-42", f.head);
+      if (start === "checked-out candidate") {
+        f.git(f.worktree, "checkout", "-B", "pr-42", f.head);
+      } else {
+        f.git(f.worktree, "checkout", "--detach", f.main);
+      }
+      const reviewPath = join(f.local, "review.json");
+      const existingReview = readFileSync(reviewPath, "utf8");
+
+      const setup = f.run("review-setup");
+      expect(setup.status, setup.stdout + setup.stderr).toBe(0);
+      expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
+      expect(f.git(f.worktree, "branch", "--show-current")).toBe("");
+      expect(readFileSync(join(f.local, "review-mode.env"), "utf8")).toContain("REVIEW_MODE=pr");
+      expect(readFileSync(reviewPath, "utf8")).toBe(existingReview);
+      expect(existsSync(join(f.local, "review-transition.json"))).toBe(false);
+      expect(f.events().filter((event) => event.kind === "main-fetch")).toHaveLength(1);
+      const commands = f.events().filter((event) => event.kind === "git-runtime");
+      expect(commands.filter((event) => event.args?.includes("fetch"))).toHaveLength(1);
+      const checkouts = commands.filter((event) => event.args?.[0] === "checkout");
+      expect(checkouts).toHaveLength(1);
+      expect(checkouts[0]?.args?.at(-1)).toBe(f.head);
+    },
+  );
+
+  it("refuses to stamp a candidate that changes during review setup checkout", () => {
+    const f = fixture();
+    const reviewPath = join(f.local, "review.json");
+    const metaPath = join(f.local, "pr-meta.json");
+    const existingReview = readFileSync(reviewPath, "utf8");
+    const existingMetadata = readFileSync(metaPath, "utf8");
+    f.configure({ prHeadDriftsAfterCheckout: true });
+
+    const setup = f.run("review-setup");
+    expect(setup.status).toBe(1);
+    expect(setup.stdout + setup.stderr).toContain("PR head changed while collecting file metadata");
+    expect(readFileSync(reviewPath, "utf8")).toBe(existingReview);
+    expect(readFileSync(metaPath, "utf8")).toBe(existingMetadata);
+  });
+
   it("records the selected baseline and candidate without losing fresh private main checkpoints", () => {
     const f = fixture();
     f.enableReviewTests();

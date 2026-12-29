@@ -283,10 +283,9 @@ export type ChatItem =
       tone?: "danger";
       systemEvent?: "info";
       collapsedBody?: true;
-      /** Places the notice in the transcript column, instead of centered, with this spacing. */
-      columnStyle?: string;
       showTimestamp?: true;
       handoffBoundary?: true;
+      continuationSource?: "exec" | "restart" | "subagent";
       activityBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {
@@ -327,7 +326,6 @@ export type ChatItem =
       replyToMessage?: MessageGroup["replyToMessage"];
       replyPreviousMessageId?: string;
       runId?: string;
-      boundaryId?: string;
     }
   | {
       kind: "reading-indicator";
@@ -336,7 +334,6 @@ export type ChatItem =
       waitingOn?: "subagents";
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
-      boundaryId?: string;
     }
   | { kind: "question"; key: string; questionId: string; startedAt: number };
 
@@ -400,6 +397,7 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   compaction?: ChatCompaction;
   startsActivityGroup?: true;
+  continuesTurn?: true;
   kind: "group";
   key: string;
   role: string;

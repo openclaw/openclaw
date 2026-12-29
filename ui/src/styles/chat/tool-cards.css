@@ -1099,15 +1099,6 @@
   }
 }
 
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .chat-activity-group__label--live.text-shimmer {
-    --work-paused: running, paused;
-    animation:
-      chat-activity-headline-enter 160ms ease-out,
-      text-shimmer var(--text-shimmer-duration) ease-in-out infinite;
-  }
-}
-
 @media (pointer: coarse) {
   .chat-activity-group__summary {
     padding-top: 8px;

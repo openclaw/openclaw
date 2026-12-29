@@ -998,16 +998,50 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
   });
 
-  it("resumes after a patch documentation change with a matching audit", async () => {
-    const f = await fixture({ workflowInputs: true });
+  function pinAudit(f: RecoveryFixture, manifestRevision?: string) {
+    const baseline = manifestRevision ?? f.head;
     const file = "scripts/pr-lib/dependency-inputs.json";
     const audit = JSON.parse(f.git(["show", `${f.head}:${file}`])) as DependencyInputAudit;
-    const rows = f.git(["ls-tree", "-r", "-z", f.head]).split("\0").filter(Boolean);
+    const rows = f.git(["ls-tree", "-r", "-z", baseline]).split("\0").filter(Boolean);
     const { inputs } = projectDependencyInputs(rows, audit);
     const auditSha256 = sha(Buffer.from(inputs.join("\0")));
-    const source = advanceWorkflow(f, file, JSON.stringify({ ...audit, auditSha256 }));
+    const manifestMetadata = manifestRevision
+      ? {
+          "package.json": {
+            blob: f.git(["rev-parse", `${baseline}:package.json`]),
+            field: "testCommands",
+          },
+        }
+      : undefined;
+    return advanceWorkflow(f, file, JSON.stringify({ ...audit, auditSha256, manifestMetadata }));
+  }
+
+  it("resumes after a patch documentation change with a matching audit", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const source = pinAudit(f);
     expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
     const plan = readFileSync(f.plan);
+    const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
+    expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
+    expect(readFileSync(f.plan)).toEqual(plan);
+  });
+
+  it("keeps audited manifest edits distinct but resumes across patch documentation", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const manifest = (test: string) => `${JSON.stringify({ scripts: { test } }, null, 2)}\n`;
+    pinAudit(f, advanceWorkflow(f, "package.json", manifest("node --test a")));
+    const command = manifest("node --test b");
+    const source = advanceWorkflow(f, "package.json", command);
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
+    const plan = readFileSync(f.plan);
+    const before = f.preserved();
+    const changed = advanceWorkflow(f, "package.json", manifest("node --test c"));
+    expectRecoveryFailure(
+      await f.run("apply", sha(plan), "", false, false, changed),
+      "Recovery workflow dependencies changed since planning",
+    );
+    expectPlanPreserved(f, plan, before);
+    advanceWorkflow(f, "package.json", command);
     const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
     expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
     expect(readFileSync(f.plan)).toEqual(plan);
