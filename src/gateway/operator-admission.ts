@@ -1086,7 +1086,7 @@ export async function admitScheduledRequesterGrant(
     admitted.release();
     if (
       admitted.authority.rolePolicy &&
-      !operatorScopeSatisfied("operator.write", admitted.authority.scopes)
+      !operatorScopeSatisfied("operator.cron", admitted.authority.scopes)
     ) {
       throw new OperatorRefusalError("role-denies", { action: "run this automation" });
     }

@@ -709,7 +709,9 @@ export async function prepareSessionEventTargetForHost(
           }
         }
         if (requester.kind === "profile") {
-          throw error;
+          throw options.scheduledRun && error instanceof OperatorRefusalError
+            ? new Error(error.message, { cause: error })
+            : error;
         }
         return undefined;
       });
