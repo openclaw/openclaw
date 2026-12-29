@@ -73,7 +73,6 @@ export async function scanStatusJsonGateway(
   );
   const { cliProjection, ...summary }: StatusSummary = status ?? buildColdStartStatusSummary();
   if (status) {
-    gatewaySnapshot.gatewayReachable = true;
     gatewaySnapshot.gatewayProbe = {
       ...gatewaySnapshot.gatewayProbe,
       ok: true,

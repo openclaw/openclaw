@@ -287,6 +287,7 @@ export function registerConnectCli(program: Command): void {
           const { runNodeJoin } = await import("../node-host/openclaw-id-join.js");
           await runNodeJoin(resolvedTarget, {
             shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+            shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -369,7 +370,10 @@ export function registerConnectCli(program: Command): void {
           return;
         }
 
-        await runNodeHost({ ...nodeRunOptions, stopAfterFirstConnect: true });
+        const firstConnect = await runNodeHost({ ...nodeRunOptions, stopAfterFirstConnect: true });
+        if (!firstConnect?.connected) {
+          throw new Error("Node did not complete its first connection; service was not installed.");
+        }
         if (opts.sessionHost) {
           await mutateConfigFileWithRetry({
             writeOptions: {
@@ -386,6 +390,7 @@ export function registerConnectCli(program: Command): void {
         }
         await runNodeDaemonInstall({
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,

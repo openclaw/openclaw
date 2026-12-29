@@ -136,6 +136,7 @@ Otherwise the service runs as an ordinary command with no error, and a restart r
 What to expect:
 
 - After a restart, `process` commands work with the same session IDs. The command is never run twice.
+- Removing a member of an OpenClaw ID v2 claw stops the services they started, also after a restart. The Gateway logs a warning if one may still run. Services started before this was recorded can lack a known starter. They keep running, and the warning lists their units and the command to stop them.
 - A host reboot, or logging out on macOS, ends durable services. OpenClaw does not enable linger.
 - Interactive input is refused. Use `pty: true` if the service needs input; it then runs as an ordinary command.
 - Output goes to a log under `$OPENCLAW_STATE_DIR/processes/`. The log has no size limit and can contain anything the command prints, including secrets. It is deleted when the finished session expires.
@@ -178,6 +179,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 
 - `process` sees commands from its own session and parent sessions of the same agent. It does not see sibling sessions or other agents. Participants can only list, poll, and read logs.
 - `kill` returns `cancellationRequested: true` before the process has stopped. Use `poll` to confirm. `finalizationFailed: true` means cleanup failed.
+- Use the full session ID, including the suffix after `:`. If you leave the suffix out, `process` does nothing and lists the full IDs of the matching commands you can access.
 - An unknown session ID does not prove that the process stopped.
 - `waitingForInput` appears when a session accepts input and has been idle for 15 seconds. Read `log` first, then send input.
 - `log` without `offset` and `limit` returns the last 200 lines. With only `offset`, it returns everything from that line.

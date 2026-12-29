@@ -188,10 +188,16 @@ function stripProviderScopedMemoryDefaults(cfg: OpenClawConfig): OpenClawConfig 
   return { ...cfg, memory: { ...cfg.memory, search: shared } };
 }
 
+export function isMemorySearchEnabled(cfg: OpenClawConfig, agentId: string): boolean {
+  return (
+    resolveAgentConfig(cfg, agentId)?.memory?.search?.enabled ?? cfg.memory?.search?.enabled ?? true
+  );
+}
+
 export function resolveMemorySearchSourceConfig(cfg: OpenClawConfig, agentId: string) {
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
-  const enabled = overrides?.enabled ?? defaults?.enabled ?? true;
+  const enabled = isMemorySearchEnabled(cfg, agentId);
   const rememberAcrossConversations = resolveRememberAcrossConversations(cfg, agentId);
   const configuredSessionMemory =
     overrides?.experimental?.sessionMemory ?? defaults?.experimental?.sessionMemory ?? false;

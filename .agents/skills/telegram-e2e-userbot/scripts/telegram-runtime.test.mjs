@@ -62,6 +62,9 @@ describe("Telegram runtime", { concurrency: true }, () => {
           fs.symlinkSync(python, path.join(bin, "python3"));
         }
         const env = { HOME: host, PATH: bin, UV_OFFLINE: "1", UV_PYTHON_DOWNLOADS: "never" };
+        if (!cachedTdlib) {
+          env.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR = ".tdlib-cache";
+        }
         const driver = path.join(import.meta.dirname, "user-driver.py");
         const loader = `import importlib.util, pathlib, sys
 spec = importlib.util.spec_from_file_location("driver", ${JSON.stringify(driver)})
@@ -76,13 +79,13 @@ spec.loader.exec_module(driver)
             "-B",
             "-c",
             loader +
-              `entry = driver.TDLIB_PREBUILT[(driver.platform.system().lower(), driver.platform.machine().lower())]
+              `entry = driver.pinned_tdlib_archive()
 p = driver.TDLIB_CACHE_ROOT / entry[2][:16] / "package" / entry[1]
 p.parent.mkdir(parents=True)
 p.write_bytes(b"already-verified-cache-fixture")
 print(p)`,
           ],
-          { env },
+          { env, cwd: state },
         );
         const script = path.join(root, "readiness.py");
         fs.writeFileSync(
@@ -90,7 +93,10 @@ print(p)`,
           loader +
             (cachedTdlib
               ? `p = driver.find_tdjson({})\nassert p.read_bytes() == b"already-verified-cache-fixture"\nprint(p)\n`
-              : "assert sys.version_info[:2] == (3, 12)\nprint('python-3.12-ready')\n"),
+              : `assert sys.version_info[:2] == (3, 12)
+assert driver.find_tdjson({"tdlibPath": __file__}) == pathlib.Path(__file__)
+print('python-3.12-ready')
+`),
         );
         const policy = path.join(root, "isolation.sb");
         fs.writeFileSync(
@@ -109,12 +115,16 @@ print(p)`,
           `from pathlib import Path\nPath(${JSON.stringify(startupWrite)}).write_text("host startup ran")\n`,
         );
         // Discovery runs synchronous probes, so call it from a child the timeout can kill.
-        const discovery = await execute(process.execPath, [
-          "--input-type=module",
-          "--eval",
-          `import { createTelegramRuntimeEnvironment } from ${JSON.stringify(new URL("./telegram-runtime.mjs", import.meta.url).href)};
+        const discovery = await execute(
+          process.execPath,
+          [
+            "--input-type=module",
+            "--eval",
+            `import { createTelegramRuntimeEnvironment } from ${JSON.stringify(new URL("./telegram-runtime.mjs", import.meta.url).href)};
 process.stdout.write(JSON.stringify(createTelegramRuntimeEnvironment(${JSON.stringify(state)}, ${JSON.stringify(env)})));`,
-        ]);
+          ],
+          { cwd: host },
+        );
         const runtime = JSON.parse(discovery);
         assert.equal(
           fs.existsSync(startupWrite),
@@ -124,13 +134,51 @@ process.stdout.write(JSON.stringify(createTelegramRuntimeEnvironment(${JSON.stri
         const result = await execute(
           "/usr/bin/sandbox-exec",
           ["-f", policy, uv, ...telegramPythonArgs(runtime, script)],
-          { env: { ...env, ...runtime } },
+          // A relative override missing at launch stays a miss, even with a
+          // pinned library under the same relative name in the command's cwd.
+          { env: { ...env, ...runtime }, cwd: state },
         );
         assert.equal(result, cachedTdlib ? cached : "python-3.12-ready");
       },
     );
   }
 });
+
+test(
+  "the launcher passes the host cache without starting the selected Python",
+  { skip: process.platform === "win32" },
+  (context) => {
+    const root = useAutoCleanupTempDirTracker((cleanup) => context.after(cleanup)).make(
+      "telegram-cache-",
+    );
+    const python = path.join(root, "python");
+    const uv = path.join(root, "uv");
+    const called = path.join(root, "python-called");
+    fs.writeFileSync(python, '#!/bin/sh\necho unexpected > "$HOME/python-called"\nexit 1\n', {
+      mode: 0o700,
+    });
+    fs.writeFileSync(uv, '#!/bin/sh\n[ "$1 $2" = "python find" ] && echo "$HOME/python"\n', {
+      mode: 0o700,
+    });
+    const host = { HOME: root, PATH: root, TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: "~/cache" };
+    const resolve = (env) => createTelegramRuntimeEnvironment(path.join(root, "state"), env);
+    const runtime = resolve(host);
+    assert.equal(runtime.UV_PYTHON, python);
+    assert.equal(runtime.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR, path.join(root, "cache"));
+    assert.notEqual(
+      runtime.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR,
+      runtime.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR,
+    );
+    const explicit = { ...host, TELEGRAM_USER_DRIVER_TDLIB_PATH: "/custom/libtdjson" };
+    assert.equal(
+      resolve(explicit).TELEGRAM_USER_DRIVER_TDLIB_PATH,
+      explicit.TELEGRAM_USER_DRIVER_TDLIB_PATH,
+    );
+    assert.equal(fs.existsSync(called), false);
+    fs.unlinkSync(uv);
+    assert.equal(resolve(explicit).TELEGRAM_USER_DRIVER_TDLIB_PATH, undefined);
+  },
+);
 
 test("the private HOME still finds the host's installed Playwright browsers", (context) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-browsers-"));

@@ -43,6 +43,7 @@ export async function publishPostgresMemoryStage(
   stage: MemoryIndexDatabase,
   expectedRevision: number,
   vectorIndexComplete: boolean,
+  preserveSessions: boolean,
   assertCurrent: () => void,
   signal?: AbortSignal,
 ) {
@@ -54,7 +55,7 @@ export async function publishPostgresMemoryStage(
     published.executePublication(
       {
         type: "database.stage.publish",
-        input: { stageId, expectedRevision, vectorIndexComplete },
+        input: { stageId, expectedRevision, vectorIndexComplete, preserveSessions },
       },
       assertCurrent,
       signal ? { signal } : undefined,

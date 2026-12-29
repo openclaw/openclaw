@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderExternalAuthProfile } from "../../plugins/provider-external-auth.types.js";
@@ -8,6 +9,7 @@ import {
   isSafeToCopyOAuthIdentity,
   type OAuthIdentity,
 } from "./oauth-identity.js";
+import { isFailedOAuthRefreshFence, isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type { AuthProfileStore, OAuthCredential, RuntimeAuthProfileStore } from "./types.js";
 
 export { hasOAuthIdentity } from "./oauth-identity.js";
@@ -39,6 +41,58 @@ export function hasMatchingOAuthIdentity(
   incoming: OAuthIdentity,
 ): boolean {
   return hasOAuthIdentity(existing) && isSafeToCopyOAuthIdentity(existing, incoming);
+}
+
+export type OAuthRenewal = "pending" | "settled";
+
+function oauthAccountFacts(credential: OAuthCredential, claimed: boolean) {
+  const {
+    access: _access,
+    refresh: _refresh,
+    expires: _expires,
+    refreshExpiresAt: _refreshExpiresAt,
+    idToken: _idToken,
+    dpop: _dpop,
+    copyToAgents,
+    oauthRef,
+    ...account
+  } = credential;
+  return claimed ? account : { ...account, copyToAgents, oauthRef };
+}
+
+export function resolveOAuthRenewal(
+  previous: AuthProfileStore["profiles"],
+  next: AuthProfileStore["profiles"],
+): OAuthRenewal | undefined {
+  const profileIds = Object.keys(next);
+  if (Object.keys(previous).length !== profileIds.length) {
+    return undefined;
+  }
+  let renewal: OAuthRenewal | undefined;
+  for (const profileId of profileIds) {
+    const before = previous[profileId];
+    const after = next[profileId];
+    if (isDeepStrictEqual(before, after)) {
+      continue;
+    }
+    if (before?.type !== "oauth" || after?.type !== "oauth") {
+      return undefined;
+    }
+    const claimed = isPendingOAuthRefreshFence(before) || isPendingOAuthRefreshFence(after);
+    if (
+      isFailedOAuthRefreshFence(before) ||
+      isFailedOAuthRefreshFence(after) ||
+      !isDeepStrictEqual(oauthAccountFacts(before, claimed), oauthAccountFacts(after, claimed)) ||
+      !hasMatchingOAuthIdentity(before, after)
+    ) {
+      return undefined;
+    }
+    if (!isPendingOAuthRefreshFence(after)) {
+      renewal = "settled";
+    }
+    renewal ??= "pending";
+  }
+  return renewal;
 }
 
 export function isSafeOAuthOwnerRefreshResult(

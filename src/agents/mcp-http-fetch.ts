@@ -9,6 +9,7 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
+import { beginMcpHttpRequest } from "./mcp-http-request-progress.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
@@ -120,6 +121,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
   };
 
   return async (url, init) => {
+    const progress = beginMcpHttpRequest(init);
     const request = resolveFetchRequest(url, init);
     const headers = request.init?.headers;
     if (params.observeAuthorization && headers) {
@@ -134,7 +136,17 @@ function buildMcpHttpFetchWithRedirectPolicy(
       outboundHttpFamily: "mcp" as const,
       url: request.url,
       init: request.init,
-      fetchImpl: fetchWithUndiciGuard,
+      fetchImpl: progress
+        ? (input: RequestInfo | URL, options?: RequestInit) => {
+            progress.started = true;
+            return fetchWithUndiciGuard(input, options);
+          }
+        : fetchWithUndiciGuard,
+      onResponse:
+        progress &&
+        (() => {
+          progress.receivedResponse = true;
+        }),
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
         ? { rejectCrossOriginUnsafeRedirectReplay: true }
