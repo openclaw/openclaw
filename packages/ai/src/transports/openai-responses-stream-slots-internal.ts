@@ -119,6 +119,7 @@ type TextOrigin = SnapshotPart & {
 type SnapshotHistory = {
   entries: Snapshot[];
   current?: Map<number, TextOrigin>;
+  priorParts?: TextOrigin[];
   lastIndex?: number;
 };
 
@@ -577,16 +578,18 @@ function alignTextParts(
 
 function alignTextSnapshots(
   settled: ReadonlyMap<number, TextOrigin>,
+  priorParts: readonly TextOrigin[] | undefined,
   parts: SnapshotPart[],
   projected: boolean,
 ) {
   const ordered: SnapshotPart[] = [];
-  const slots = new Map<number, number>();
-  for (const part of [...settled.values()].toSorted((a, b) => a.index - b.index)) {
+  const slots = new Map<TextOrigin, number>();
+  const sources = [...(priorParts ?? []), ...settled.values()];
+  for (const part of sources.toSorted((a, b) => a.index - b.index)) {
     while (ordered.length < part.index && ordered.length < parts.length) {
       ordered.push(sourcePart(undefined, ordered.length));
     }
-    slots.set(part.index, ordered.length);
+    slots.set(part, ordered.length);
     ordered.push(part);
   }
   let terminal: ReturnType<typeof alignTextParts> | undefined;
@@ -597,8 +600,7 @@ function alignTextSnapshots(
   const owner = exact.length === 1 ? exact[0] : undefined;
   const unclaimedParts = new Set<number>();
   return (origin: TextOrigin, fragment: string, inside: number) => {
-    const slot = slots.get(origin.index);
-    if (inside < 0 || slot === undefined || !origin.text.startsWith(fragment, inside)) {
+    if (inside < 0 || !origin.text.startsWith(fragment, inside)) {
       return undefined;
     }
     let source = origin;
@@ -617,7 +619,8 @@ function alignTextSnapshots(
       source = successor;
       at = next;
     }
-    if (source !== settled.get(origin.index)) {
+    const slot = slots.get(source);
+    if (slot === undefined) {
       return undefined;
     }
     if (owner) {
@@ -830,10 +833,14 @@ export function createResponsesOutputTracker(
     }
     return output;
   };
+  const lastTextIndex = (item: ResponsesOutputIdentityItem, count: number) =>
+    byItem.get(item)?.lastIndex ?? Math.max(0, count - 1);
   return {
-    beforeTextDelta(
+    lastTextIndex,
+    observeTextDelta(
       item: ResponsesOutputIdentityItem,
-      content: readonly unknown[],
+      count: number,
+      created: boolean,
       event: { type: string; delta: string; content_index?: number },
     ) {
       const project = options?.projectSnapshotText;
@@ -872,9 +879,12 @@ export function createResponsesOutputTracker(
         const { first, uncertain } = firstVisibleSnapshot(entries, previews);
         owner.previewAt = first?.timestamp ?? uncertain?.timestamp ?? null;
       }
-      const index = event.content_index ?? history.lastIndex ?? content.length - 1;
+      const index = event.content_index ?? (created ? count - 1 : lastTextIndex(item, count));
       if (!Number.isSafeInteger(index) || index < 0 || !event.delta) {
         return;
+      }
+      if (created) {
+        history.lastIndex = index;
       }
       const refusal = event.type === "response.refusal.delta";
       const current = history.current.get(index);
@@ -909,6 +919,9 @@ export function createResponsesOutputTracker(
           return;
         }
         history.current?.delete(update.index);
+        if (history.priorParts) {
+          history.priorParts = history.priorParts.filter((part) => part.index !== update.index);
+        }
         history.entries = history.entries.filter((entry) => {
           if (entry.part?.index !== update.index) {
             return true;
@@ -978,7 +991,11 @@ export function createResponsesOutputTracker(
         const previous = current.get(part.index);
         const source: TextOrigin = { ...part };
         if (previous) {
-          previous.next = source;
+          if (part.revision) {
+            previous.next = source;
+          } else {
+            (history.priorParts ??= []).push(previous);
+          }
         }
         current.set(part.index, source);
         candidate.source = source;
@@ -1045,9 +1062,10 @@ export function createResponsesOutputTracker(
       const alignment =
         current &&
         (project ||
+          history.priorParts ||
           current.size > 1 ||
           entries.some(({ part, source }) => source?.next || (part && part.index > 0)))
-          ? alignTextSnapshots(current, parts, Boolean(project))
+          ? alignTextSnapshots(current, history.priorParts, parts, Boolean(project))
           : undefined;
       for (const candidate of entries) {
         const seed = candidate.part;

@@ -1150,6 +1150,86 @@ it.each([...crossSlotOrders, ...toolSettlement])(
   },
 );
 
+it.each(
+  ["append", "append explicit", "echo", "kind change"].flatMap((mode) =>
+    [false, true].map((projected) => ({ mode, projected })),
+  ),
+)("Responses rendered part identity: $mode projected=$projected", async ({ mode, projected }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const { model, source, stream, requestObservation, projectSnapshotText } =
+    await observeInterruptedResponses(projected ? "unused" : undefined);
+  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const item = { id: "msg", type: "message", role: "assistant" };
+  const append = mode.startsWith("append");
+  const echo = mode === "echo";
+  const initial = append
+    ? [block("Hello ")]
+    : echo
+      ? [block("discard"), block("answer")]
+      : [block("answer")];
+  const final = {
+    ...item,
+    content: append
+      ? [block("Hello "), block("world")]
+      : echo
+        ? [block("answer")]
+        : [block("answer"), { type: "refusal", refusal: "refused" }],
+  };
+  async function* wire() {
+    clock.mockReturnValue(start + 20);
+    yield {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, content: initial },
+    };
+    clock.mockReturnValue(start + 40);
+    if (append || echo) {
+      yield {
+        type: "response.content_part.added",
+        output_index: 0,
+        item_id: "msg",
+        content_index: echo ? 1 : 0,
+        part: block(append ? "world" : ""),
+      };
+    }
+    if (!append) {
+      yield { type: "response.output_text.done", output_index: 0, item_id: "msg", text: "answer" };
+    }
+    if (mode === "kind change") {
+      clock.mockReturnValue(start + 60);
+      yield { type: "response.refusal.delta", output_index: 0, item_id: "msg", delta: "refused" };
+    }
+    clock.mockReturnValue(start + 100);
+    yield {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: mode === "append" ? item : final,
+    };
+    yield {
+      type: "response.completed",
+      response: { id: "resp", status: "completed", output: [final] },
+    };
+  }
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+    requestObservation,
+    projectSnapshotText,
+  });
+  source.push({ type: "done", reason: "stop", message }, terminalAt);
+  source.end(message);
+  const delivered = [];
+  for await (const event of stream) {
+    if (event.type === "text_end") {
+      delivered.push(event.content);
+    }
+  }
+  const expected = append ? "Hello world" : echo ? "answer" : "answerrefused";
+  expect(delivered).toEqual([expected]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  expect(await exportedTiming()).toEqual({ bound: 20, first: undefined, generation: undefined });
+});
+
 const partFrames = ["content_part.added", "content_part.done", "output_text.done"] as const;
 it.each(
   ["item", "response"].flatMap((boundary) =>

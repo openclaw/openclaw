@@ -468,7 +468,9 @@ export async function processResponsesStream<TApi extends Api>(
           outputs.observeTextSnapshot(slot.item, slot.item.content ?? [], {
             itemId,
             revision: true,
-            index: event.content_index ?? Math.max(0, (slot.item.content?.length ?? 0) - 1),
+            index:
+              event.content_index ??
+              outputs.lastTextIndex(slot.item, slot.item.content?.length ?? 0),
             text,
             refusal:
               event.type === "response.refusal.done" ||
@@ -596,8 +598,8 @@ export async function processResponsesStream<TApi extends Api>(
           continue;
         }
         slot.item.content ||= [];
-        outputs.beforeTextDelta(slot.item, slot.item.content, event);
-        let lastPart = slot.item.content[slot.item.content.length - 1];
+        const count = slot.item.content.length;
+        let lastPart = slot.item.content[count - 1];
         if (event.type === "response.refusal.delta") {
           if (lastPart?.type !== "refusal") {
             lastPart = { type: "refusal", refusal: "" };
@@ -616,6 +618,14 @@ export async function processResponsesStream<TApi extends Api>(
             slot.item.content.push(lastPart);
           }
           lastPart.text += event.delta;
+        }
+        if (observeTiming) {
+          outputs.observeTextDelta(
+            slot.item,
+            slot.item.content.length,
+            slot.item.content.length !== count,
+            event,
+          );
         }
         projectTextDelta(slot, event.delta);
       } else if (
