@@ -142,8 +142,10 @@ struct GatewayLaunchAgentManagerTests {
         defer { try? FileManager.default.removeItem(at: home) }
         try await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home) {
             GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
-            GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
-                #"{"service":{"runtimeIntent":{"status":"known","revision":"observed","definition":null}}}"#)
+            GatewayLaunchAgentManager.setTestingDaemonStatusPayload("""
+            {"service":{"runtimeIntent":{"status":"known","stored":false,
+            "revision":"observed","definition":null}}}
+            """)
             let message = scenario == "typed" ? "Selection moved; refresh." :
                 (scenario == "ordinary" ? "Unrelated: " : "") + GatewayLaunchAgentManager.runtimePinSelectionChanged
             var payload: [String: Any] = ["ok": false, "action": "install", "error": message]
@@ -159,10 +161,17 @@ struct GatewayLaunchAgentManagerTests {
                 GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
                 GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
             }
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
             let error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
                 ["install", "--force"],
                 runtime: scenario == "unfenced" ? nil :
                     BundledRuntime(root: home.appendingPathComponent("runtime/build")))
+            let install = ["install", "--force"]
+            let expectedCalls = scenario == "unfenced" ? [install] : [
+                ["status", "--runtime-intent-only", "--json"],
+                install + ["--expected-runtime-pin", #"{"definition":null,"revision":"observed"}"#],
+            ]
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == expectedCalls)
             #expect(error?.message == message)
             #expect((error?.reason == .runtimeSelectionChanged) == ["typed", "legacy"].contains(scenario))
         }
