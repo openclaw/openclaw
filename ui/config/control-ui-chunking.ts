@@ -256,14 +256,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/cloud-profile-icon-data.ts":
     case "ui/src/components/solid/cloud-profile-icon.tsx":
     case "ui/src/lib/platform-label.ts":
-    case "ui/src/lib/config-setting-id.ts":
-    case "src/config/patch-replace-paths.ts":
-    case "src/infra/plain-object.ts":
-    case "src/infra/prototype-keys.ts":
     case "ui/src/lib/config/mcp-servers.ts":
     case "ui/src/pages/chat/composer-capability-catalog.ts":
-    case "ui/src/lib/config/config-mutation-runner.ts":
-    case "ui/src/lib/plugins/index.ts":
       return "route-controls-runtime";
     case "ui/src/components/solid/hub-page-header.tsx":
     case "ui/src/components/solid/settings-workspace.tsx":
@@ -562,6 +556,8 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
+                modules.add("ui/src/lib/config/config-mutation-runner.ts");
+                modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
                 modules.add("ui/src/lib/clipboard.ts");
                 modules.add("ui/src/components/copy-button-state.ts");
@@ -571,6 +567,10 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
+                modules.add("ui/src/lib/config-setting-id.ts");
+                modules.add("src/config/patch-replace-paths.ts");
+                modules.add("src/infra/plain-object.ts");
+                modules.add("src/infra/prototype-keys.ts");
               }
               return {
                 name: `control-ui-boot-${route}`,
