@@ -164,6 +164,7 @@ export async function buildTurnStartParams(
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
   return {
     threadId: options.threadId,
+    clientUserMessageId: params.userTurnTranscriptRecorder?.message?.idempotencyKey ?? null,
     ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
     input: [

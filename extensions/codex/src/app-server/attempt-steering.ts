@@ -358,7 +358,8 @@ export function createCodexSteeringQueue(params: {
                 ),
               )
           : params.withCurrent;
-      clientUserMessageId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
+      const steerId = `openclaw:${params.turnId}:steer:${++batchSequence}`;
+      clientUserMessageId = steerId;
       if (!withCurrent) {
         dispatchedBatches.set(clientUserMessageId, liveItems);
       }
@@ -377,6 +378,11 @@ export function createCodexSteeringQueue(params: {
         assertCurrent: () => {
           assertActive();
           liveItems = liveItems.filter(isCurrent);
+          const keys = liveItems.flatMap(
+            (item) => item.userTurnTranscriptRecorder?.message?.idempotencyKey ?? [],
+          );
+          dispatchedBatches.delete(request.clientUserMessageId);
+          request.clientUserMessageId = clientUserMessageId = [steerId, ...keys].join("\n");
           request.input = liveItems.flatMap((item) => {
             item.submittedInput ??= item.prepared.buildInput();
             return item.submittedInput;

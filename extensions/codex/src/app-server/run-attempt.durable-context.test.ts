@@ -47,6 +47,7 @@ function createDurableHarness(
   threadId: string,
   persisted: boolean,
   startedThread: (count: number) => string,
+  listTurns = () => ({ data: [] as unknown[] }),
 ) {
   let threads = 0;
   let turns = 0;
@@ -60,6 +61,9 @@ function createDurableHarness(
       }
       if (method === "turn/start") {
         return turnStartResult(`turn-${++turns}`);
+      }
+      if (method === "thread/turns/list") {
+        return listTurns();
       }
       if (method === "mcpServerStatus/list") {
         return { data: [], nextCursor: null };
@@ -260,6 +264,88 @@ it("hands off durable notes once on resume without replaying transient context",
   const nextRequest = harness.requests.findLast((item) => item.method === "turn/start");
   expect(JSON.stringify(nextRequest?.params)).not.toContain("Imported durable result");
 });
+
+it.each(["listed", "unlisted", "unavailable", "completed"] as const)(
+  "sends missed messages again unless Codex already has them (%s)",
+  async (outcome) => {
+    const { params, target } = await createDurableParams(`missed-${outcome}`);
+    const threadId = "thread-existing";
+    const now = Date.now();
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId,
+      cwd: params.workspaceDir,
+      model: params.modelId,
+      modelProvider: "openai",
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(outcome === "completed" ? now : now - 10_000).toISOString(),
+      webSearchThreadConfigFingerprint: JSON.stringify({
+        "features.standalone_web_search": false,
+        web_search: "disabled",
+      }),
+    });
+    const texts = ["ACCEPTED", "STEERED", "SAME_TEXT", "SAME_TEXT", "NEVER_ACCEPTED"];
+    for (const [index, content] of texts.entries()) {
+      const message = {
+        role: "user" as const,
+        content,
+        timestamp: now - 9_000 + index,
+        idempotencyKey: `key-${index}`,
+      };
+      SessionManager.open(target).appendMessage(message);
+    }
+    const turn = (...clientIds: Array<string | null>) => ({
+      id: "turn-before",
+      items: clientIds.map((clientId, index) => ({
+        type: "userMessage",
+        id: `${index}`,
+        clientId,
+      })),
+    });
+    const { harness } = createDurableHarness(
+      threadId,
+      true,
+      () => "thread-1",
+      () => {
+        if (outcome === "unavailable") {
+          throw new Error("history unavailable");
+        }
+        return {
+          data: [
+            outcome === "listed"
+              ? turn("key-0", "openclaw:turn-before:steer:1\nkey-1\nkey-2")
+              : turn(null),
+          ],
+        };
+      },
+    );
+    const nextParams = createParams(params.sessionFile, params.workspaceDir, {
+      runId: "next-run",
+      prompt: "Next question.",
+    });
+    nextParams.sessionTarget = params.sessionTarget;
+    const next = runCodexAppServerAttempt(nextParams);
+    await next.waitForTurnAccepted();
+    const request = harness.requests.find((item) => item.method === "turn/start");
+    expect(request?.params).toMatchObject({ threadId });
+    const input = JSON.stringify(request?.params);
+    const sent = Object.fromEntries(
+      [...new Set(texts)].map((text) => [text, input.split(`\\n${text}\\n`).length - 1]),
+    );
+    const lists = harness.requests.filter((item) => item.method === "thread/turns/list");
+    expect({ sent, asked: lists.length > 0 }).toEqual({
+      sent:
+        outcome === "listed"
+          ? { ACCEPTED: 0, STEERED: 0, SAME_TEXT: 1, NEVER_ACCEPTED: 1 }
+          : outcome === "completed"
+            ? { ACCEPTED: 0, STEERED: 0, SAME_TEXT: 0, NEVER_ACCEPTED: 0 }
+            : { ACCEPTED: 1, STEERED: 1, SAME_TEXT: 2, NEVER_ACCEPTED: 1 },
+      asked: outcome !== "completed",
+    });
+    await harness.completeTurn({ threadId, turnId: "turn-1" });
+    await next;
+    await nativeHookRelayUnregisterQueue.flush();
+  },
+);
 
 it("does not replay covered history on the same thread after local message-tool completion", async () => {
   const { params, target } = await createDurableParams("local-source-reply");

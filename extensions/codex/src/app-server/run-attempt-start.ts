@@ -236,7 +236,11 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       },
     });
     if (
-      await applyNoContextEngineContinuityProjection(state.thread.lifecycle.action, state.thread)
+      await applyNoContextEngineContinuityProjection(
+        state.thread.lifecycle.action,
+        state.thread,
+        state.client,
+      )
     ) {
       await rebuildCodexTurnPromptTextFromCurrentProjection();
     }
