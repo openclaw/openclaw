@@ -12,7 +12,7 @@ import {
   type MemoryPluginCapability,
 } from "openclaw/plugin-sdk/memory-host-core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-import { afterEach, describe, test, expect, vi } from "vitest";
+import { afterEach, describe, test, expect, onTestFinished, vi } from "vitest";
 import { makeUserMessage } from "../test-support/message-fixtures.test-support.js";
 import type { MemoryConfig } from "./config.js";
 import { createEmbeddings, isMemoryRecallTimeoutError } from "./embeddings.js";
@@ -766,7 +766,7 @@ describe("memory plugin e2e", () => {
     const unsafeVisibleText = text
       .split("\n")
       .find((line: string) => line.startsWith("2. [preference] "))
-      ?.match(/^2\. \[preference\] (.*) \(\d+%\)$/)?.[1];
+      ?.match(/^2\. \[preference\] (.*) \(\d+%, id memory-unsafe\)$/)?.[1];
     expect(unsafeVisibleText).toHaveLength(100);
     expect(limit).toHaveBeenCalledWith(13);
     expect(result.details).toEqual({
@@ -2028,6 +2028,87 @@ describe("memory plugin e2e", () => {
     });
     expect(semanticNeighbor.details?.action).toBe("created");
     expect(add).toHaveBeenCalledTimes(2);
+  });
+
+  describe("memory_store replaces", () => {
+    const office = "My office is in Berlin";
+    const vectors: Record<string, number[]> = {
+      [office]: [1, 0, 0],
+      "My office is in Lisbon": [0.9, 0.1, 0],
+      "I drink tea": [0, 1, 0],
+    };
+
+    function setupRealStore() {
+      const embeddingsCreate = vi.fn(async ({ input }: { input: string }) => ({
+        data: [{ embedding: vectors[input] ?? [1, 0, 0] }],
+      }));
+      const harness = setupMemoryHarness({
+        embedding: { apiKey: OPENAI_API_KEY, model: "text-embedding-3-small", dimensions: 3 },
+        table: {
+          embeddingsCreate,
+          loadLanceDbModule: vi.fn(async () => {
+            const actual =
+              await vi.importActual<typeof import("./lancedb-runtime.js")>("./lancedb-runtime.js");
+            return actual.loadLanceDbModule();
+          }),
+        },
+      });
+      const service = firstObjectArg(harness.api.registerService, "service");
+      onTestFinished(() => (service.stop as () => Promise<void>)());
+      const recall = async (agentId = "main") => {
+        const tool = registeredTool(harness.api.registerTool, "memory_recall", { agentId });
+        return await tool.execute("recall", { query: "office" });
+      };
+      return { ...harness, embeddingsCreate, recall, store: harness.tool("memory_store") };
+    }
+
+    test("updates the recalled memory in place and keeps it when the new text cannot be saved", async () => {
+      const { embeddingsCreate, recall, store } = setupRealStore();
+      const { id } = (
+        await store.execute("store", { text: office, importance: 0.9, category: "fact" })
+      ).details;
+      expect((await recall()).content[0].text).toMatch(
+        new RegExp(`^1\\. \\[fact\\] ${office} \\(\\d+%, id ${id}\\)$`, "m"),
+      );
+
+      embeddingsCreate.mockRejectedValueOnce(new Error("embedding unavailable"));
+      const update = { text: "My office is in Lisbon", replaces: id };
+      await expect(store.execute("failed", update)).rejects.toThrow("embedding unavailable");
+      expect((await recall()).details.memories).toMatchObject([{ id, text: office }]);
+
+      const replaced = await store.execute("replace", update);
+      expect(replaced.details).toEqual({ action: "replaced", id });
+      const { memories } = (await recall()).details;
+      expect(memories).toMatchObject([
+        { id, text: "My office is in Lisbon", category: "fact", importance: 0.9 },
+      ]);
+    });
+
+    test("stores nothing for an unknown or another agent's memory, or a text already stored", async () => {
+      const { api, recall, store } = setupRealStore();
+      const { id } = (await store.execute("store", { text: office })).details;
+      const other = registeredTool(api.registerTool, "memory_store", { agentId: "other" });
+      const unknown = "890e1fae-1234-4678-abcd-ef0123456789";
+      for (const [tool, replaces] of [
+        [store, unknown],
+        [store, "x' OR '1'='1"],
+        [other, id],
+      ] as const) {
+        const missing = await tool.execute("missing", { text: "I drink tea", replaces });
+        expect(missing.details).toMatchObject({ action: "not_found", id: replaces });
+        expect(isToolResultError(missing)).toBe(true);
+      }
+      expect((await recall("other")).details.count).toBe(0);
+
+      const tea = (await store.execute("tea", { text: "I drink tea" })).details.id;
+      const duplicate = await store.execute("duplicate", { text: "I drink tea", replaces: id });
+      expect(duplicate.details).toMatchObject({ action: "already_present", existingId: tea });
+      const { memories } = (await recall()).details;
+      expect(memories.map((memory: { text: string }) => memory.text).toSorted()).toEqual([
+        "I drink tea",
+        office,
+      ]);
+    });
   });
 
   test("memory_forget reports authoritative delete receipts", async () => {

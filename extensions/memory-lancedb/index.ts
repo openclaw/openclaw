@@ -89,6 +89,12 @@ const memoryStoreSchema = Type.Object({
     }),
   ),
   category: Type.Optional(Type.Enum(MEMORY_CATEGORIES, { type: "string" })),
+  replaces: Type.Optional(
+    Type.String({
+      description:
+        "ID of the stored memory this text replaces, from memory_recall. Omitted importance and category are kept.",
+    }),
+  ),
 });
 
 const memoryForgetSchema = Type.Object({
@@ -103,6 +109,11 @@ type AutoCaptureSession = {
 
 function memoryDeleteFailureResult(id: string) {
   const error = `Memory ${id} was not deleted because it was not found.`;
+  return textResult(error, { action: "not_found", status: "error", error, id });
+}
+
+function memoryReplaceFailureResult(id: string) {
+  const error = `Nothing was stored because memory ${id} was not found. Use memory_recall to get its current ID, or omit replaces to store a new memory.`;
   return textResult(error, { action: "not_found", status: "error", error, id });
 }
 
@@ -334,7 +345,7 @@ export default definePluginEntry({
         const text = results
           .map(({ entry, score }, i) => {
             const visibleText = formatRecalledMemoryForModel(entry.text, recallMaxChars);
-            return `${i + 1}. [${entry.category}] ${visibleText} (${(score * 100).toFixed(0)}%)`;
+            return `${i + 1}. [${entry.category}] ${visibleText} (${(score * 100).toFixed(0)}%, id ${entry.id})`;
           })
           .join("\n");
 
@@ -348,7 +359,7 @@ export default definePluginEntry({
     registerMemoryTool("memory_store", (ctx, agentId) => ({
       label: "Memory Store",
       description:
-        "Save important information in long-term memory. Text over the configured capture limit is rejected. Success means the exact text already exists or the database commit completed; it does not guarantee semantic recall.",
+        "Save important information in long-term memory. Text over the configured capture limit is rejected. Success means the exact text already exists or the database commit completed; it does not guarantee semantic recall. To correct or update a stored memory, pass its ID as replaces: the old memory stays unless the new text is saved.",
       parameters: memoryStoreSchema,
       async execute(_toolCallId, params) {
         assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
@@ -360,15 +371,15 @@ export default definePluginEntry({
             status: "blocked",
           });
         }
-        const { text, category = "other" } = params as {
+        const { text, category, replaces } = params as {
           text: string;
           category?: MemoryEntry["category"];
+          replaces?: string;
         };
-        const importance =
-          readFiniteNumberParam(params as Record<string, unknown>, "importance", {
-            min: 0,
-            max: 1,
-          }) ?? 0.7;
+        const importance = readFiniteNumberParam(params as Record<string, unknown>, "importance", {
+          min: 0,
+          max: 1,
+        });
 
         const captureMaxChars = currentCfg.captureMaxChars;
         if (text.length > captureMaxChars) {
@@ -386,10 +397,15 @@ export default definePluginEntry({
           );
         }
 
+        const replaced = replaces ? await db.find(agentId, replaces) : undefined;
+        if (replaces && !replaced) {
+          return memoryReplaceFailureResult(replaces);
+        }
+
         const vector = await embeddings.embed(agentId, text, currentCfg.embedding);
 
         const existing = await findCleanDuplicateMemory(db, agentId, vector, text);
-        if (existing) {
+        if (existing && existing.entry.id !== replaces) {
           return textResult(`Already stored: "${existing.entry.text}"`, {
             action: "already_present",
             existingId: existing.entry.id,
@@ -397,12 +413,23 @@ export default definePluginEntry({
           });
         }
 
-        const entry = await db.store(agentId, {
+        const memory = {
           text,
           vector,
-          importance,
-          category,
-        });
+          importance: importance ?? replaced?.importance ?? 0.7,
+          category: category ?? replaced?.category ?? "other",
+        };
+        if (replaces) {
+          if (!(await db.replace(agentId, replaces, memory))) {
+            return memoryReplaceFailureResult(replaces);
+          }
+          return textResult(`Replaced memory ${replaces}: "${truncateUtf16Safe(text, 100)}..."`, {
+            action: "replaced",
+            id: replaces,
+          });
+        }
+
+        const entry = await db.store(agentId, memory);
 
         return textResult(`Stored: "${truncateUtf16Safe(text, 100)}..."`, {
           action: "created",
