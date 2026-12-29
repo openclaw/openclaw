@@ -265,10 +265,11 @@ export function listSessionForkTools(
   builtTools: AnyAgentTool[],
   {
     cachePrewarm,
+    cachedReply,
     toolRefusalNote,
-  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
+  }: Pick<SessionForkRequest, "cachePrewarm" | "cachedReply" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
-  const tools = cachePrewarm ? [] : builtTools;
+  const tools = cachePrewarm || cachedReply ? [] : builtTools;
   const built = indexSessionTools(tools);
   const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
   const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);

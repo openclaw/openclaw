@@ -1457,7 +1457,6 @@
     "native.android.b6a850f75a8ff0d7": "Ein gemeinsam genutztes Gateway-Token oder ein vom Betreiber ausgestelltes Token einfügen.",
     "native.android.b6b59c587196816e": "Vorher",
     "native.android.b6cbb8ccb07243d6": "${thousands}k",
-    "native.android.b6d478bc81620948": "Hier ist der Anfang der Antwort. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Chat aktualisieren",
     "native.android.b6fe88c88e3b6e43": "Gateway hat den aktiven Anbieter für ${issue.target.title} nicht identifiziert",
     "native.android.b703bcf5f901c629": "Video aufnehmen",

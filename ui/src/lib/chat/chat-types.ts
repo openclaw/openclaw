@@ -326,7 +326,6 @@ export type ChatItem =
       replyToMessage?: MessageGroup["replyToMessage"];
       replyPreviousMessageId?: string;
       runId?: string;
-      boundaryId?: string;
     }
   | {
       kind: "reading-indicator";
@@ -335,7 +334,6 @@ export type ChatItem =
       waitingOn?: "subagents";
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
-      boundaryId?: string;
     }
   | { kind: "question"; key: string; questionId: string; startedAt: number };
 
@@ -399,6 +397,7 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   compaction?: ChatCompaction;
   startsActivityGroup?: true;
+  continuesTurn?: true;
   kind: "group";
   key: string;
   role: string;
