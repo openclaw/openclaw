@@ -1425,9 +1425,10 @@ The implementation emits stable log anchors for the major continuation lifecycle
 | `[continuation:enrichment-return]`                | `subagent-announce.ts`                                      | silent return injected as system event                                                                                                        |
 | `[session-delivery-queue:retry-budget-exhausted]` | `session-delivery-queue-recovery.ts`                        | queued post-compaction delegate hit retry cap before accepted spawn                                                                           |
 | `[continuation:delegate-spawn-interrupted]`       | continuation custody recovery and the post-compaction drain | a claimed spawn whose admission could not be proven, or a queue entry with no recorded attempt, was terminalized, not re-spawned (Q3, §5.4.4) |
-| `[continuation:wake-not-adopted]`                 | `continuation-wake.ts`                                      | a woken turn ended without adoption; its claims are released and its rows stay pending for the next turn or replay                            |
+| `[continuation:wake-not-adopted]`                 | `continuation-wake.ts`                                      | a woken turn ended without adoption; its claims are released, its rows stay pending, and the wake is sent again after a pause                 |
 | `[continuation:wake-ack-failed]`                  | `continuation-wake.ts`                                      | an adopted return's row could not be acknowledged; it replays after its adoption lease                                                        |
-| `[continuation:wake-failed]`                      | `continuation-wake.ts`                                      | the wake's handoff threw; unadopted claims are released and the rows stay pending                                                             |
+| `[continuation:wake-failed]`                      | `continuation-wake.ts`                                      | the wake's handoff threw; unadopted claims are released, the rows stay pending, and the wake is sent again after a pause                      |
+| `[continuation:wake-retries-spent]`               | `continuation-wake.ts`                                      | the last retry of an unadopted wake failed too; its rows wait for the next turn or replay                                                     |
 
 These anchors make the full pipeline grepable end to end.
 

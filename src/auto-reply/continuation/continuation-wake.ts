@@ -54,6 +54,13 @@ const log = createSubsystemLogger("continuation/wake");
 /** Same window the retired heartbeat wake coalesced over. */
 const CONTINUATION_WAKE_COALESCE_MS = 250;
 
+/**
+ * Pauses before a wake that no turn adopted is sent again. The delivery scheduler does not wake a
+ * session for a return that is still queued in memory, so without these retries the return would
+ * wait for an unrelated turn or a restart.
+ */
+const CONTINUATION_WAKE_RETRY_DELAYS_MS = [1_000, 5_000, 30_000] as const;
+
 export type ContinuationWakeRequest = {
   sessionKey: string;
   /** Owning agent, when the key alone does not name it. */
@@ -74,6 +81,8 @@ type PendingWake = {
   agentId: string;
   silent: boolean;
   deliveries: Map<string, { sourceRunId?: string; trigger?: ContinuationTrigger }>;
+  /** Retries already spent on these rows. */
+  retries: number;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -110,6 +119,13 @@ export function requestContinuationWake(request: ContinuationWakeRequest): void 
         trigger: trigger ?? previous?.trigger,
       });
     }
+    if (existing.retries > 0) {
+      // A new return never waits out an older wake's retry pause, and starts its own retries.
+      clearTimeout(existing.timer);
+      existing.retries = 0;
+      existing.timer = setTimeout(() => runPendingWake(key), CONTINUATION_WAKE_COALESCE_MS);
+      existing.timer.unref?.();
+    }
     return;
   }
   const wake: PendingWake = {
@@ -119,6 +135,7 @@ export function requestContinuationWake(request: ContinuationWakeRequest): void 
     deliveries: new Map(
       request.deliveryIds.map((id) => [id, { sourceRunId: request.parentRunId, trigger }]),
     ),
+    retries: 0,
     timer: setTimeout(() => runPendingWake(key), CONTINUATION_WAKE_COALESCE_MS),
   };
   wake.timer.unref?.();
@@ -131,16 +148,50 @@ function runPendingWake(key: string): void {
     return;
   }
   pendingWakes.delete(key);
-  const run = handOffContinuationWake(wake).catch((error: unknown) => {
-    log.warn(
-      `[continuation:wake-failed] session=${wake.sessionKey} rows=${[...wake.deliveries.keys()].join(",")} error=${error instanceof Error ? error.message : String(error)}`,
-    );
-  });
+  const run = handOffContinuationWake(wake)
+    .catch((error: unknown) => {
+      log.warn(
+        `[continuation:wake-failed] session=${wake.sessionKey} rows=${[...wake.deliveries.keys()].join(",")} error=${error instanceof Error ? error.message : String(error)}`,
+      );
+      return "retry" as const;
+    })
+    .then((outcome) => {
+      if (outcome === "retry") {
+        scheduleWakeRetry(key, wake);
+      }
+    });
   inFlightWakes.add(run);
   void run.finally(() => inFlightWakes.delete(run));
 }
 
-async function handOffContinuationWake(wake: PendingWake): Promise<void> {
+/**
+ * Send an unadopted wake again after a pause, a bounded number of times. The next handoff selects
+ * its rows afresh, so a return that another turn took or settled meanwhile is not woken twice.
+ */
+function scheduleWakeRetry(key: string, wake: PendingWake): void {
+  const newer = pendingWakes.get(key);
+  if (newer) {
+    // A newer wake for the session is already due; it carries these rows along.
+    for (const [id, row] of wake.deliveries) {
+      if (!newer.deliveries.has(id)) {
+        newer.deliveries.set(id, row);
+      }
+    }
+    return;
+  }
+  const delayMs = CONTINUATION_WAKE_RETRY_DELAYS_MS[wake.retries];
+  if (delayMs === undefined) {
+    log.warn(
+      `[continuation:wake-retries-spent] session=${wake.sessionKey} rows=${[...wake.deliveries.keys()].join(",")} retries=${wake.retries}`,
+    );
+    return;
+  }
+  const timer = setTimeout(() => runPendingWake(key), delayMs);
+  timer.unref?.();
+  pendingWakes.set(key, { ...wake, retries: wake.retries + 1, timer });
+}
+
+async function handOffContinuationWake(wake: PendingWake): Promise<"settled" | "retry"> {
   const queueKey = resolveSystemEventQueueKey(wake.sessionKey, wake.agentId);
   const pending = peekDeliverableSystemEventEntries(queueKey).filter(
     (event) =>
@@ -150,7 +201,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
   );
   if (pending.length === 0) {
     // An ordinary turn already adopted them, or a replay will queue them again.
-    return;
+    return "settled";
   }
   const storePath = resolveSessionStorePathCore(getSessionEventRuntimeConfig().session?.store, {
     agentId: wake.agentId,
@@ -334,6 +385,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
   if (settlementFailure) {
     throw settlementFailure.error;
   }
+  return receipt && !adopted ? "retry" : "settled";
 }
 
 /**
