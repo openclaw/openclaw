@@ -42,6 +42,7 @@ private actor DesktopWizardFixture {
         case "computer.status":
             #expect(params["probe"] as? Bool == false)
             #expect(params["includeDesktop"] as? Bool == true)
+            if self.selection == "cleared" { return #"{"desktop":{}}"# }
             var visible = self.selection
             if self.selection == "on" {
                 switch scenario {
@@ -171,6 +172,10 @@ private actor DesktopWizardFixture {
                 #expect(params["sessionId"] as? String == "disable")
                 #expect(answer["stepId"] as? String == "off")
                 #expect(answer["value"] as? String == "off")
+                if scenario == "off-cleared" {
+                    self.selection = "cleared"
+                    return #"{"done":true,"desktopOutcome":"cleared"}"#
+                }
                 if scenario == "off-interrupted" {
                     self.interruptedReads = 0
                     return self.failure("unknown")
@@ -384,7 +389,7 @@ struct OnboardingDashboardHandoffTests {
         "skip", "cancel", "off", "remote", "returning", "close", "read-only",
         "cancel-stale", "cancel-unavailable", "continue-stale", "newer-off", "inline-off",
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
-        "off-interrupted", "off-stale", "off-manual", "off-unknown",
+        "off-interrupted", "off-stale", "off-manual", "off-unknown", "off-cleared",
         "follow-up-cancel", "follow-up-error", "model-failed",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
@@ -441,11 +446,18 @@ struct OnboardingDashboardHandoffTests {
                 let value: Any? = element.accessibilityValue?()
                 return [AppKitTestSupport.accessibilityName(of: element), value as? String].compactMap { $0 }
             }
-            if recovery == "Refresh Computer Control" {
+            if setup.outcome == "cleared" {
+                #expect(!labels.contains("Computer settings are unchanged."))
+                #expect(!labels.contains("Gateway computer control is off. macOS permissions are unchanged."))
+            } else if recovery == "Refresh Computer Control" {
                 #expect(labels.contains { $0.contains("Could not confirm computer access.") })
                 #expect(!labels.contains("The Gateway couldn’t complete this operation."))
             } else {
                 #expect(labels.contains("The Gateway couldn’t complete this operation."))
+            }
+            if setup.turnOffFailed {
+                #expect(labels.contains { $0.contains("Couldn’t turn off Gateway computer control.") })
+                #expect(labels.contains("Refresh Computer Control"))
             }
             #expect(labels.contains(recovery))
             #expect(!labels.contains("Gateway computer access was saved."))
@@ -643,6 +655,7 @@ struct OnboardingDashboardHandoffTests {
                             #expect(setup.canTurnOff)
                             #expect(setup.outcome == "saved")
                             #expect(setup.operationFailed == (scenario == "follow-up-error"))
+                            if scenario == "follow-up-error" { #expect(setup.needsRefresh) }
                         }
                         await setup.start("off")
                         let reviewOff = try #require(setup.step)
@@ -665,6 +678,11 @@ struct OnboardingDashboardHandoffTests {
                             #expect(setup.outcome == "unknown")
                             #expect(setup.canTurnOff)
                             #expect(setup.needsRefresh)
+                        } else if scenario == "off-cleared" {
+                            #expect(setup.outcome == "cleared")
+                            #expect(!setup.canTurnOff)
+                            #expect(!setup.operationFailed)
+                            try await self.checkDesktopView(setup, recovery: "Local desktop approval cleared.")
                         } else if scenario == "off-incomplete" {
                             try await self.checkDesktopView(setup, recovery: "Finish clearing approval")
                         } else {
@@ -675,7 +693,7 @@ struct OnboardingDashboardHandoffTests {
                         expectedMethods.append("computer.status")
                     }
                 }
-                if scenario != "off-interrupted" {
+                if scenario != "off-interrupted", scenario != "off-cleared" {
                     #expect(setup.outcome == "off")
                     let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable", "off-unknown"]
                     #expect(setup.offConfirmed == !uncertain.contains(scenario))

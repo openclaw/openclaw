@@ -53,6 +53,7 @@ final class OnboardingDesktopSetup {
     private var lease: GatewayConnection.ServerLease
     private var sessionID: String?
     private var terminalReceipt: String?
+    private var turningOff = false
     private var savedGrant = false
     private var generation = 0
     private var closed = false
@@ -120,6 +121,7 @@ final class OnboardingDesktopSetup {
         self.terminalReceipt = nil
         self.outcome = nil
         self.introductoryNote = action == "setup"
+        self.turningOff = action == "off"
         await self.run(
             method: "wizard.start",
             params: ["flow": AnyCodable("desktop"), "desktopAction": AnyCodable(action)])
@@ -161,6 +163,7 @@ final class OnboardingDesktopSetup {
                 if reply.done {
                     self.sessionID = nil
                     self.operationFailed = reply.status == "error"
+                    self.turningOff = self.turningOff && self.operationFailed
                     self.terminalReceipt = reply.desktopOutcome
                     await self.reconcile()
                     return
@@ -186,6 +189,7 @@ final class OnboardingDesktopSetup {
 
     func cancel() async {
         guard !self.closed, !self.cancelling else { return }
+        self.turningOff = false
         self.cancelling = true
         defer { self.cancelling = false }
         self.generation += 1
@@ -199,8 +203,13 @@ final class OnboardingDesktopSetup {
         await self.reconcile()
     }
 
+    var turnOffFailed: Bool {
+        self.turningOff && self.operationFailed && self.outcome != "unknown" &&
+            (self.terminalReceipt == nil || self.terminalReceipt == "unchanged") && self.outcome != "off"
+    }
+
     var needsRefresh: Bool {
-        self.outcome == "unknown" || (self.outcome == "off" && !self.offConfirmed)
+        self.outcome == "unknown" || (self.outcome == "off" && !self.offConfirmed) || self.turnOffFailed
     }
 
     func refresh() async {
@@ -233,7 +242,10 @@ final class OnboardingDesktopSetup {
             self.terminalReceipt = nil
             self.operationFailed = false
         }
-        if current?.selection == "off" || self.terminalReceipt == "off" {
+        if self.terminalReceipt == "cleared" {
+            self.savedGrant = false
+            self.outcome = "cleared"
+        } else if current?.selection == "off" || self.terminalReceipt == "off" {
             self.savedGrant = false
             self.outcome = "off"
         } else if self.terminalReceipt == "unknown" {
@@ -347,9 +359,16 @@ struct OnboardingDesktopSetupView: View {
     private func result(_ outcome: String) -> some View {
         if self.model.operationFailed, outcome != "unknown" {
             Text("The Gateway couldn’t complete this operation.").font(.headline)
-            Text("Try again or review access in Settings → Gateway → Computer Control.")
+            if self.model.turnOffFailed {
+                Text("Couldn’t turn off Gateway computer control. Refresh Computer Control and try again.")
+            } else {
+                Text("Try again or review access in Settings → Gateway → Computer Control.")
+            }
         }
         switch outcome {
+        case "cleared":
+            Text("Local desktop approval cleared.").font(.headline)
+            Text("Other desktop settings are unchanged.")
         case "saved" where self.model.operationFailed:
             Text("Gateway computer access may still be enabled.")
         case "saved":
