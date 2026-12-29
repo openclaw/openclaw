@@ -3,6 +3,7 @@ import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
+import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
@@ -43,7 +44,10 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import { CheckpointFitError } from "../../sessions/compaction/checkpoint.js";
+import {
+  CHECKPOINT_BUDGET_TOKENS,
+  CheckpointFitError,
+} from "../../sessions/compaction/checkpoint.js";
 import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   readCompactionOutputLimit,
@@ -77,6 +81,8 @@ import {
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+const MIN_CACHED_SUMMARY_REPLY_TOKENS = 2 * CHECKPOINT_BUDGET_TOKENS;
 
 const ACCOUNT_FAILURES: ReadonlySet<string> = new Set([
   "auth",
@@ -221,9 +227,16 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const requestOptions = { ...options, authProfileId: params.authProfileId };
-    const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
-      resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
-    );
+    const historyLimits = resolveEmbeddedSessionContextLimits({
+      contextTokenBudget: params.contextTokenBudget,
+    });
+    const storedPressure = params.session.sessionManager.getHistoryGuardPressure(historyLimits);
+    const historyGuard = {
+      ...storedPressure,
+      shouldCompact:
+        storedPressure.shouldCompact &&
+        !params.session.sessionManager.isHistoryGuardFilledByUnreadImages(historyLimits),
+    };
     liveHistoryDropped ||= historyGuard.historyDropped;
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
@@ -359,11 +372,8 @@ export function createRequestBoundaryCompaction(params: {
         ...(historyGuard.shouldCompact && !idle
           ? {
               reason: "history_guard" as const,
-              historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
-                resolveEmbeddedSessionContextLimits({
-                  contextTokenBudget: params.contextTokenBudget,
-                }),
-              ),
+              historyGuardLimits:
+                params.session.sessionManager.getHistoryGuardLimits(historyLimits),
             }
           : {}),
         onError: (error) => {
@@ -674,6 +684,43 @@ export function createRequestBoundaryCompaction(params: {
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const resolveSmallerSummaryReply = async (room: number): Promise<number | undefined> => {
+      if (mutable || options?.thinkingBudgets) {
+        return undefined;
+      }
+      const configuredReply =
+        options?.maxTokens ?? params.maxOutputTokens ?? Number.POSITIVE_INFINITY;
+      const cap = Math.min(
+        configuredReply,
+        compactionSummaryMaxTokens(model, params.reserveTokens, window),
+      );
+      const thinkingTokens = resolveCompletionTokenReservation(model, 0, options?.reasoning);
+      for (const allowance of new Set([room, room - thinkingTokens])) {
+        const maxTokens = Math.min(cap, Math.floor(allowance));
+        if (maxTokens < Math.min(configuredReply, MIN_CACHED_SUMMARY_REPLY_TOKENS)) {
+          return undefined;
+        }
+        const reply = readCompactionOutputLimit(
+          await params.resolveOutputTokens?.(model, {
+            maxTokens,
+            reasoning: options?.reasoning,
+            hasTools: Boolean(context.tools?.length),
+            responseFormat: options?.responseFormat,
+          }),
+        );
+        assertActive();
+        if (reply.replyUnverified) {
+          return undefined;
+        }
+        const wireTokens =
+          requiredReplyTokens(window, reply) ??
+          resolveCompletionTokenReservation(model, maxTokens, options?.reasoning);
+        if (wireTokens <= room) {
+          return maxTokens;
+        }
+      }
+      return undefined;
+    };
     const reportOmission = async () => {
       if (!omissionReported) {
         omissionReported = true;
@@ -758,12 +805,14 @@ export function createRequestBoundaryCompaction(params: {
               timestamp: Date.now(),
               cacheCheckpoint: false,
             } satisfies Context["messages"][number];
-            if (
-              promptTokens +
-                estimateVariableRequestTokens([instruction], "") +
-                summaryOutputTokens >
-              window
-            ) {
+            const replyRoom =
+              window - promptTokens - estimateVariableRequestTokens([instruction], "");
+            const maxTokens =
+              summaryOutputTokens > replyRoom
+                ? await resolveSmallerSummaryReply(replyRoom)
+                : undefined;
+            if (summaryOutputTokens > replyRoom && maxTokens === undefined) {
+              log.info("Cached summary does not fit; summarizing from saved history instead");
               throw new Error("the request, instruction and output exceed the context window");
             }
             const response = await consumeAgentCoreStream(
@@ -775,6 +824,7 @@ export function createRequestBoundaryCompaction(params: {
                 },
                 {
                   ...summaryOptions,
+                  ...(maxTokens === undefined ? {} : { maxTokens }),
                   signal: requestOptions.signal
                     ? AbortSignal.any([signal, requestOptions.signal])
                     : signal,
