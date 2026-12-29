@@ -17,6 +17,7 @@ struct ChatMarkdownRendererTests {
             for before in [
                 "[Guide][1]\n\n[1]: https://example.com",
                 "[Guide][1]\n\n[1]: https://example.com \"Title\"\n[2]: https://example.org",
+                "[Guide][1]\n\n[1]:\nhttps://example.com\n  \"Guide title\"",
                 "# Heading",
                 "---",
             ] {
@@ -29,6 +30,10 @@ struct ChatMarkdownRendererTests {
                     return String(prose.attributed.characters).hasSuffix(line)
                 }
                 #expect(shown, "\(before)")
+                if before.hasPrefix("[Guide]"), case let .prose(prose) = try #require(snapshot.blocks.first) {
+                    let link = prose.attributed.runs.first { $0.link != nil }
+                    #expect(link?.link == URL(string: "https://example.com"))
+                }
             }
 
             let snapshot = ChatMarkdownRenderSnapshot(
