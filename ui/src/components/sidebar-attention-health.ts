@@ -103,7 +103,10 @@ function unknownCommandsAttention(unknown: UnknownCommands): SidebarAttentionIte
     severity: "warning",
     icon: "alertTriangle",
     requiresAction: true,
-    dismissal: { kind: "openClawIdUnknownCommands", signature },
+    dismissal: {
+      kind: "openClawIdUnknownCommands",
+      signature: `${unknown.endedAccess}\n${unknown.count}`,
+    },
     signature,
     label: text.label,
     detail: text.detail,

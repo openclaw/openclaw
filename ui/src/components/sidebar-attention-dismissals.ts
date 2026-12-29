@@ -187,6 +187,14 @@ export function isUpdateAttentionForced(tone: "danger" | "info" | "warn" | null 
 }
 
 function matchesDismissal(dismissal: SidebarAttentionDismissal, signature: string) {
+  if (dismissal.kind === "openClawIdUnknownCommands") {
+    const [access, count] = dismissal.signature.split("\n");
+    const [dismissedAccess, dismissedCount] = signature.split("\n");
+    return (
+      access === dismissedAccess &&
+      (count === dismissedCount || Number(count) <= Number(dismissedCount))
+    );
+  }
   return (
     dismissal.signature === signature ||
     dismissal.agentSignature === signature ||
@@ -251,6 +259,7 @@ export function reconcileSidebarAttentionDismissals(params: {
     const current = stored.flatMap((signature) => {
       if (
         kind === "openClawIdRecoveryUse" ||
+        kind === "openClawIdUnknownCommands" ||
         kind === "modelAuthDeadline" ||
         kind === "automationResult" ||
         kind === "automationOffer" ||
