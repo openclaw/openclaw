@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -583,8 +584,8 @@ internal fun ChatMessageAttachmentGroup(
               imageLoadKey != null -> {
                 ChatManagedImage(
                   artifactId = imageLoadKey,
-                  historyWidth = part.width,
-                  historyHeight = part.height,
+                  historyWidth = part.width ?: 0,
+                  historyHeight = part.height ?: 0,
                   label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
                   resolverReady = resolverReady,
                   inboundMediaBasePath = inboundMediaBasePath,
@@ -632,8 +633,8 @@ internal fun ChatManagedImage(
   resolverReady: Boolean,
   inboundMediaBasePath: String? = null,
   compact: Boolean = false,
-  historyWidth: Int? = null,
-  historyHeight: Int? = null,
+  historyWidth: Int = 0,
+  historyHeight: Int = 0,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
   val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
@@ -685,10 +686,19 @@ internal fun ChatManagedImage(
       }
     }
 
+    imageWidth == 0 && imageHeight == 0 && historyWidth > 0 && historyHeight > 0 -> {
+      val loadingLabel = nativeString("Loading image…")
+      Box(Modifier.chatImagePreviewSize(historyWidth, historyHeight, compact), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp).semantics { contentDescription = loadingLabel },
+          strokeWidth = 2.dp,
+          color = ClawTheme.colors.textMuted,
+        )
+      }
+    }
+
     else -> {
-      val width = imageWidth.takeIf { it > 0 } ?: historyWidth ?: 0
-      val height = imageHeight.takeIf { it > 0 } ?: historyHeight ?: 0
-      val size = if (width > 0 && height > 0) Modifier.chatImagePreviewSize(width, height, compact) else Modifier
+      val size = if (imageWidth > 0 && imageHeight > 0) Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact) else Modifier
       Box(size) {
         ChatImageStatus(nativeString("Loading image…"))
       }

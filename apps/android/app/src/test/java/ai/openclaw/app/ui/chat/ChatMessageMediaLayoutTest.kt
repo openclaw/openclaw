@@ -77,6 +77,7 @@ class ChatMessageMediaLayoutTest {
     show(listOf(ChatMessageContent(text = "Which garden layout works best?")) + images)
     val captionNode = composeRule.onNodeWithText("Which garden layout works best?", useUnmergedTree = true)
     val loadingTop = captionNode.getUnclippedBoundsInRoot().top
+    composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true).assertCountEquals(3)
     awaitImages(3)
     capture("phone-user-gallery")
     val first = bounds("Garden 1")
