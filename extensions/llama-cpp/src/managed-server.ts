@@ -98,18 +98,19 @@ const modelPromises = new Map<
 const log = createSubsystemLogger("llama-cpp");
 const recoveries = new Map<string, Promise<"recovered" | "cancelled">>();
 const resolvedModelArtifacts = new Map<string, ModelArtifact>();
+type EmbeddingSlot = {
+  file: string;
+  digest: string;
+  changed: AbortController;
+  pending: boolean | { worker?: { port: number; argumentsHash: string }; settling?: Promise<void> };
+};
 type PresetRevision = {
   preset: string;
   applied?: string;
   mediaUsers?: Set<AbortSignal>;
   embeddingLaunch?: { digest: string; hostname: string; port: number };
-  weights?: {
-    file: string;
-    digest: string;
-    changed: AbortController;
-    pending:
-      | boolean
-      | { worker?: { port: number; argumentsHash: string }; settling?: Promise<void> };
+  weights?: EmbeddingSlot & {
+    projector?: EmbeddingSlot & { generation: AbortSignal };
   };
 };
 const presetRevisions = new Map<string, PresetRevision>();
@@ -131,6 +132,7 @@ function loadedEmbeddingWorker(
   status: Record<string, unknown> | undefined,
   file: string,
   previousPort?: number,
+  projector?: string,
 ) {
   const args = status?.args;
   if (
@@ -146,6 +148,7 @@ function loadedEmbeddingWorker(
     port === previousPort ||
     !path.isAbsolute(file) ||
     readUniqueArgument(args, "--model") !== file ||
+    (projector !== undefined && readUniqueArgument(args, "--mmproj") !== projector) ||
     readUniqueArgument(args, "--host") !== "127.0.0.1"
   ) {
     return undefined;
@@ -513,6 +516,7 @@ async function updatePreset(
     initialContents?: string;
     signal?: AbortSignal;
     embeddingSha256?: string;
+    embeddingProjectorSha256?: string;
     embeddingLaunchSha256?: string;
     embeddingMediaLifetime?: AbortSignal;
   },
@@ -592,6 +596,10 @@ async function updatePreset(
         "abort",
         () => {
           users.delete(lifetime);
+          if (!users.size && revision.weights?.projector) {
+            revision.weights.projector.changed.abort();
+            delete revision.weights.projector;
+          }
         },
         { once: true },
       );
@@ -616,6 +624,7 @@ async function updatePreset(
       (previous?.file !== file ||
         (digest && (previous.digest !== digest || previous.changed.signal.aborted)))
     ) {
+      previous?.projector?.changed.abort();
       previous?.changed.abort();
       revision.weights = digest
         ? {
@@ -629,12 +638,35 @@ async function updatePreset(
     if (firstMediaLaunch && revision.weights?.pending === false) {
       revision.weights.pending = true;
     }
+    const projector = params.embeddingProjectorPath;
+    const projectorDigest = params.embeddingProjectorSha256;
+    let generation = digest ? revision.weights?.changed.signal : undefined;
+    if (revision.weights && generation && projector && projectorDigest) {
+      const current = revision.weights.projector;
+      if (
+        current?.file !== projector ||
+        current.digest !== projectorDigest ||
+        current.generation.aborted
+      ) {
+        current?.changed.abort();
+        const changed = await watchVerifiedLlamaFile(projector, projectorDigest);
+        revision.weights.projector = {
+          file: projector,
+          digest: projectorDigest,
+          changed,
+          generation: AbortSignal.any([generation, changed.signal]),
+          pending: true,
+        };
+      }
+      generation = revision.weights.projector?.generation;
+      generation?.throwIfAborted();
+    }
     presetRevisions.set(reconcileOrigin, revision);
     const updated: Pick<
       ManagedLlamaServer,
       "disableDraft" | "embeddingWeightsChanged" | "embeddingPresetSha256"
     > = {
-      embeddingWeightsChanged: digest ? revision.weights?.changed.signal : undefined,
+      embeddingWeightsChanged: generation,
       ...(params.embeddingProjectorPath
         ? { embeddingPresetSha256: embeddingPresetDigest(next) }
         : {}),
@@ -667,26 +699,57 @@ async function updatePreset(
   });
 }
 
+type ReconcileParams = {
+  baseUrl: string;
+  authorization?: string | null;
+  apiKey?: string | null;
+  configuredHeaders?: Record<string, string>;
+  [LOCAL_SERVICE_RECONCILE_FETCH]?: LocalServiceReconcileFetch;
+  signal?: AbortSignal;
+};
+
 export async function reconcileManagedLlamaServer(
-  params: {
-    baseUrl: string;
-    authorization?: string | null;
-    apiKey?: string | null;
-    configuredHeaders?: Record<string, string>;
-    [LOCAL_SERVICE_RECONCILE_FETCH]?: LocalServiceReconcileFetch;
-    signal?: AbortSignal;
-  },
+  params: ReconcileParams,
   embeddingWeightsChanged?: AbortSignal,
 ): Promise<void> {
+  const media = await reconcileEmbeddingSlot(params, embeddingWeightsChanged, false);
+  if (media) {
+    await reconcileEmbeddingSlot(params, embeddingWeightsChanged, true);
+  }
+  embeddingWeightsChanged?.throwIfAborted();
+}
+
+async function reconcileEmbeddingSlot(
+  params: ReconcileParams,
+  embeddingWeightsChanged: AbortSignal | undefined,
+  media: boolean,
+) {
+  const modelId = media ? LLAMA_CPP_EMBEDDING_MEDIA_ID : DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID;
+  let hasProjector = false;
   let settling: Promise<void> | undefined;
   await runPresetTransition(async () => {
     const origin = new URL(params.baseUrl).origin;
     embeddingWeightsChanged?.throwIfAborted();
     const revision = presetRevisions.get(origin);
-    const weights =
-      embeddingWeightsChanged && revision?.weights?.changed.signal === embeddingWeightsChanged
-        ? revision.weights
+    const text = revision?.weights;
+    hasProjector = Boolean(
+      embeddingWeightsChanged && text?.projector?.generation === embeddingWeightsChanged,
+    );
+    const weights = hasProjector
+      ? media
+        ? text?.projector
+        : text
+      : embeddingWeightsChanged && text?.changed.signal === embeddingWeightsChanged
+        ? text
         : undefined;
+    const worker = (status: Record<string, unknown> | undefined, previousPort?: number) =>
+      text &&
+      loadedEmbeddingWorker(
+        status,
+        text.file,
+        previousPort,
+        media ? text.projector?.file : undefined,
+      );
     if (!revision || (revision.applied === revision.preset && !weights?.pending)) {
       return;
     }
@@ -698,9 +761,7 @@ export async function reconcileManagedLlamaServer(
           ? "/models?reload=1"
           : "/models";
       const url = origin + route;
-      const body = unload
-        ? JSON.stringify({ model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID })
-        : undefined;
+      const body = unload ? JSON.stringify({ model: modelId }) : undefined;
       const timeoutMs = LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS;
       const auditContext = unload
         ? "llama-server-refilled-model"
@@ -763,9 +824,7 @@ export async function reconcileManagedLlamaServer(
           signal?.throwIfAborted();
           const rows = asOptionalRecord(inventory)?.data;
           const selected = Array.isArray(rows)
-            ? rows.filter(
-                (row) => asOptionalRecord(row)?.id === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID,
-              )
+            ? rows.filter((row) => asOptionalRecord(row)?.id === modelId)
             : [];
           return selected.length === 1
             ? asOptionalRecord(asOptionalRecord(selected[0])?.status)
@@ -797,7 +856,7 @@ export async function reconcileManagedLlamaServer(
       return;
     }
     if (weights.pending === true) {
-      weights.pending = { worker: loadedEmbeddingWorker(state, weights.file) };
+      weights.pending = { worker: worker(state) };
     }
     const retiring = weights.pending;
     if (!retiring.settling) {
@@ -808,8 +867,7 @@ export async function reconcileManagedLlamaServer(
       retiring.settling = (async () => {
         for (let intervalMs = 25; ; intervalMs = Math.min(250, intervalMs * 2)) {
           const current = await request("list", stop);
-          const now =
-            retiring.worker && loadedEmbeddingWorker(current, weights.file, retiring.worker.port);
+          const now = retiring.worker && worker(current, retiring.worker.port);
           if (
             current?.value === "unloaded" ||
             (retiring.worker && now && now.argumentsHash === retiring.worker.argumentsHash)
@@ -832,6 +890,7 @@ export async function reconcileManagedLlamaServer(
   if (settling) {
     await racePromiseWithAbortSignal(settling, params.signal);
   }
+  return hasProjector;
 }
 
 async function isRouterStopped({ hostname, port }: { hostname: string; port: number }) {
@@ -922,6 +981,7 @@ export async function prepareManagedLlamaServer(
     embeddingModelPath?: string;
     embeddingProjectorPath?: string;
     embeddingSha256?: string;
+    embeddingProjectorSha256?: string;
     embeddingLaunchSha256?: string;
     embeddingListener?: { hostname: string; port: string };
     embeddingMediaLifetime?: AbortSignal;
@@ -1001,7 +1061,9 @@ export async function prepareManagedLlamaServer(
   }
   if (params.localService && !configuredPreset && !params.isolated) {
     await runPresetTransition(async () => {
-      presetRevisions.get(reconcileOrigin)?.weights?.changed.abort();
+      const weights = presetRevisions.get(reconcileOrigin)?.weights;
+      weights?.projector?.changed.abort();
+      weights?.changed.abort();
       presetRevisions.delete(reconcileOrigin);
     });
     return { ...endpoint, args: params.localService.args ?? [] };
@@ -1036,6 +1098,7 @@ export async function prepareManagedLlamaServer(
       embeddingModelPath: params.embeddingModelPath,
       embeddingProjectorPath: params.embeddingProjectorPath,
       embeddingSha256: params.embeddingSha256,
+      embeddingProjectorSha256: params.embeddingProjectorSha256,
       embeddingLaunchSha256: params.embeddingLaunchSha256,
       embeddingListener:
         params.embeddingListener ??

@@ -807,6 +807,85 @@ it("retires shared embedding weights when their file is replaced", async () => {
   await vi.waitFor(() => expect(next?.aborted).toBe(true));
 });
 
+it("retires shared projector identities and settles only the repaired media slot", async () => {
+  const { tempRoot } = await createPresetFixture("projector-refill");
+  const file = path.join(tempRoot, "embedding.gguf");
+  const projector = path.join(tempRoot, "mmproj.gguf");
+  await fs.writeFile(file, "text");
+  await fs.writeFile(projector, "original");
+  const embeddingSha256 = await llamaServerInstall.sha256File(file);
+  const embeddingProjectorSha256 = await llamaServerInstall.sha256File(projector);
+  const mediaId = "embeddinggemma-2-media";
+  const loaded = new Set([mediaId]);
+  const unloads: string[] = [];
+  let hold = false;
+  const backend = http.createServer(async (req, res) => {
+    if (req.url === "/models/unload") {
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+      }
+      const { model } = JSON.parse(body);
+      unloads.push(model);
+      if (!hold) {
+        loaded.delete(model);
+      }
+    }
+    const data = [DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID, mediaId].map((id) => ({
+      id,
+      status: { value: loaded.has(id) ? "loaded" : "unloaded" },
+    }));
+    res.end(JSON.stringify({ data }));
+  });
+  servers.push(backend);
+  const port = await listen(backend);
+  const baseUrl = "http://127.0.0.1:" + port + "/v1";
+  const prepare = async () =>
+    (
+      await prepareManagedLlamaServer({
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: file,
+        embeddingSha256,
+        embeddingProjectorPath: projector,
+        embeddingProjectorSha256,
+        port,
+      })
+    ).embeddingWeightsChanged;
+  const text = (await prepareEmbedding(port, baseUrl, file)).embeddingWeightsChanged;
+  const old = await prepare();
+  const other = await prepare();
+  await reconcileManagedLlamaServer({ baseUrl }, old);
+  loaded.add(mediaId);
+  loaded.add(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
+  await fs.writeFile(projector + ".new", "modified");
+  await fs.rename(projector + ".new", projector);
+  await vi.waitFor(() => expect(old?.aborted).toBe(true));
+  expect(other?.aborted).toBe(true);
+  expect(text?.aborted).toBe(false);
+  await expect(reconcileManagedLlamaServer({ baseUrl }, old)).rejects.toThrow();
+  await expect(prepare()).rejects.toThrow(/integrity verification/i);
+  await fs.writeFile(projector, "original");
+  const repaired = await prepare();
+  expect(repaired?.aborted).toBe(false);
+  hold = true;
+  let ready = false;
+  const pending = Promise.all(
+    [repaired, await prepare()].map((signal) => reconcileManagedLlamaServer({ baseUrl }, signal)),
+  ).then(() => {
+    ready = true;
+  });
+  await vi.waitFor(() => expect(unloads).toEqual([mediaId, mediaId]));
+  expect(ready).toBe(false);
+  loaded.delete(mediaId);
+  await pending;
+  expect(loaded.has(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID)).toBe(true);
+  await reconcileManagedLlamaServer({ baseUrl }, repaired);
+  expect(unloads).toEqual([mediaId, mediaId]);
+  await fs.writeFile(projector, "tampered");
+  await vi.waitFor(() => expect(repaired?.aborted).toBe(true));
+  expect(text?.aborted).toBe(false);
+});
+
 it("skips a model unload when native inventory reports an empty slot", async () => {
   const { presetPath } = await createPresetFixture("empty-embedding-slot");
   const origin = await createReloadServer("127.0.0.1", 0, (res) =>

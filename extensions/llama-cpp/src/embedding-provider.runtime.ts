@@ -138,6 +138,12 @@ async function prepareEmbeddingServer(
         download: true,
       })
     : undefined;
+  const projectorPin = media
+    ? resolveKnownLlamaCppModelArtifact(LLAMA_CPP_EMBEDDING_PROJECTOR)?.expectedSha256
+    : undefined;
+  if (media && !projectorPin) {
+    throw new Error("Missing verified EmbeddingGemma 2 projector identity.");
+  }
   const server = await prepareManagedLlamaServer({
     executable,
     signal,
@@ -150,6 +156,7 @@ async function prepareEmbeddingServer(
     embeddingListener: launch?.listener,
     embeddingMediaLifetime: lifetime,
     embeddingProjectorPath,
+    embeddingProjectorSha256: projectorPin,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
@@ -160,7 +167,7 @@ async function prepareEmbeddingServer(
           JSON.stringify([
             LLAMA_SERVER_RELEASE,
             sha256,
-            resolveKnownLlamaCppModelArtifact(LLAMA_CPP_EMBEDDING_PROJECTOR)?.expectedSha256,
+            projectorPin,
             launchSettings,
             server.embeddingPresetSha256,
           ]),
@@ -177,6 +184,17 @@ async function prepareEmbeddingServer(
     changed?.throwIfAborted();
     if (settings && service && preset) {
       try {
+        if (
+          embeddingProjectorPath &&
+          projectorPin &&
+          server.embeddingWeightsChanged &&
+          (await sha256File(embeddingProjectorPath, server.embeddingWeightsChanged)) !==
+            projectorPin
+        ) {
+          throw new Error(
+            "Managed embedding projector changed. Repair the projector and refresh the embedding provider.",
+          );
+        }
         const current = await assertManagedMediaSettings(service, preset, cacheDir);
         if (
           current.launchSettings !== launchSettings ||
