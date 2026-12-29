@@ -712,7 +712,11 @@ async function executeToolCallGroups(
   return {
     messages,
     steeringMessages,
-    ...resolveToolBatchTermination(finalizedCalls),
+    ...resolveToolBatchTermination(
+      batch.repeatBlocks && batch.config.toolRepeatState?.recovery
+        ? finalizedCalls.filter(({ toolCall }) => !batch.repeatBlocks?.has(toolCall))
+        : finalizedCalls,
+    ),
     ...(fatal ? { fatal } : {}),
   };
 }
@@ -825,7 +829,11 @@ async function prepareToolCall(
   }
   const repeat = batch.repeatBlocks?.get(toolCall);
   if (repeat) {
-    return { kind: "immediate", isError: true, result: createToolRepeatStopResult(repeat) };
+    return {
+      kind: "immediate",
+      isError: true,
+      result: createToolRepeatStopResult(repeat, batch.config.toolRepeatState?.recovery),
+    };
   }
   const validation = await validateToolCall(batch, toolCall);
   if (validation.kind === "immediate") {

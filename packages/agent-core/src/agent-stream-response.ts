@@ -27,7 +27,7 @@ import {
   runAgentCoreStream,
 } from "./runtime-deps.js";
 import { createStreamSteering } from "./stream-steering.js";
-import { mergeToolExecutionFailure } from "./tool-batch-completion.js";
+import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
 import { addToolRepeatRecoveryGuidance, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
@@ -555,7 +555,7 @@ export async function streamAgentResponse(
                 ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
                 ...(outputLimit && signal?.aborted
                   ? { stopReason: "aborted" }
-                  : outputLimit && batches.length > 0 && batches.every((batch) => batch.terminate)
+                  : outputLimit && hasTerminalToolOutput(batches)
                     ? { errorCode: PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE }
                     : {}),
               }),

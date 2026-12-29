@@ -86,6 +86,13 @@ export function resolveToolBatchTermination(finalizedCalls: FinalizedToolCallOut
   };
 }
 
+export function hasTerminalToolOutput(batches: readonly ExecutedToolCallBatch[]): boolean {
+  return (
+    batches.some((batch) => batch.terminate) &&
+    batches.every((batch) => batch.terminate || batch.repeatStop)
+  );
+}
+
 export function combineExecutedToolBatches(
   config: Pick<AgentLoopConfig, "completesToolTurn" | "toolRepeatState">,
   message: AssistantMessage,
@@ -114,9 +121,11 @@ export function combineExecutedToolBatches(
   }
   const recovery = config.toolRepeatState?.recovery;
   let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
-  let terminate = batches.every((batch) => batch.terminate) || completesToolTurn;
+  let terminate = completesToolTurn || hasTerminalToolOutput(batches);
   if (repeatStop && recovery) {
-    if (
+    if (!batches.every((batch) => batch.repeatStop)) {
+      repeatStop = undefined;
+    } else if (
       completesToolTurn ||
       message.stopReason === "error" ||
       message.stopReason === "aborted" ||
@@ -124,12 +133,9 @@ export function combineExecutedToolBatches(
     ) {
       terminate = true;
       repeatStop = undefined;
-    } else if (!batches.every((batch) => batch.repeatStop)) {
-      repeatStop = undefined;
     } else if (!fatal && recovery.attempts < recovery.limit) {
       recovery.attempts++;
       recovery.pendingCallId = messages.at(-1)?.toolCallId ?? repeatStop.toolCallId;
-      terminate = false;
       repeatStop = undefined;
     }
   }

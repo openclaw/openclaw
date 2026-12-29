@@ -169,7 +169,10 @@ export function addToolRepeatRecoveryGuidance(
   messages[index] = copyInternalToolResultState(result, { ...result, content });
 }
 
-export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToolResult<unknown> {
+export function createToolRepeatStopResult(
+  verdict: ToolRepeatVerdict,
+  recovery: ToolRepeatState["recovery"],
+): AgentToolResult<unknown> {
   return {
     content: [
       {
@@ -178,7 +181,7 @@ export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToo
       },
     ],
     details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: verdict.count },
-    terminate: true,
+    ...(recovery ? {} : { terminate: true }),
   };
 }
 

@@ -10,17 +10,18 @@ type AssistantTurnLike = {
 };
 
 export function hasFinalAnswerAfterToolCalls(message: AssistantMessage): boolean {
-  if (message.stopReason !== "stop" || message.endTurn === false) {
+  const completedToolUse = message.stopReason === "toolUse" && message.endTurn === true;
+  if (!completedToolUse && (message.stopReason !== "stop" || message.endTurn === false)) {
     return false;
   }
   const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
-  return message.content.some(
-    (block, index) =>
-      index > lastCall &&
-      block.type === "text" &&
-      block.text.trim().length > 0 &&
-      parseOpenAIResponsesTextSignature(block.textSignature)?.phase !== "commentary",
-  );
+  return message.content.some((block, index) => {
+    if (index <= lastCall || block.type !== "text" || !block.text.trim()) {
+      return false;
+    }
+    const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
+    return completedToolUse ? phase === "final_answer" : phase !== "commentary";
+  });
 }
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {

@@ -118,6 +118,7 @@ const answered = [lookupCall, finalAnswer("msg_answer", "Use counter B.")];
 const voice = "/tmp/openclaw/tts-a/voice-a.opus";
 type Scenario = {
   name: string;
+  repeatRecovery?: boolean;
   delivery: "deferred" | "live" | "off";
   requests: readonly Request[];
   delivered: readonly string[];
@@ -128,6 +129,12 @@ type Scenario = {
   reasoning?: boolean;
 };
 const answer = "Use counter B.";
+const syncLookup = (index: number) => ({
+  ...lookupCall,
+  async: false,
+  id: "fc_" + index,
+  call_id: "call_" + index,
+});
 const visible = (text: string): Scenario["reply"] => ({ disposition: "visible", text });
 const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {}): Scenario => ({
   name,
@@ -138,7 +145,22 @@ const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {})
   ...overrides,
 });
 it.each([
+  scenario("a signed final answer after a synchronous repeat block needs no extra request", {
+    repeatRecovery: true,
+    requests: [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+      [syncLookup(19), finalAnswer("msg_sync", answer)],
+    ],
+  }),
   scenario("a later NO_REPLY keeps the completed answer"),
+  scenario("a synchronous final answer still reaches the caller after recovery is spent", {
+    repeatRecovery: true,
+    requests: [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+      [syncLookup(19)],
+      [syncLookup(20), finalAnswer("msg_sync_recovered", answer)],
+    ],
+  }),
   scenario("an automation turn without block streaming keeps the completed answer", {
     delivery: "off",
     trigger: "cron",
@@ -272,6 +294,7 @@ it.each([
     },
     {
       model,
+      toolRepeatRecoveryAttempts: row.repeatRecovery ? 1 : undefined,
       convertToLlm: (history) =>
         history.filter((message): message is Message =>
           ["user", "assistant", "toolResult"].includes(message.role),
@@ -296,6 +319,18 @@ it.each([
   await subscription.waitForPendingEvents();
   await pipeline.flush({ force: true });
   expect(pending).toEqual([]);
+  if (row.repeatRecovery) {
+    expect(lookup).toHaveBeenCalledTimes(19);
+    expect(messages.at(-1)).toMatchObject({
+      role: "toolResult",
+      isError: true,
+      details: { deniedReason: "tool_repeat_limit" },
+    });
+    expect(messages.findLast((message) => message.role === "assistant")).toMatchObject({
+      stopReason: "toolUse",
+      endTurn: true,
+    });
+  }
   const completed = subscription.getCurrentAttemptAssistant();
   const attempt: EmbeddedRunAttemptWithReceiptEvidence = {
     ...makeEmbeddedRunnerAttempt({

@@ -296,6 +296,27 @@ describe("agent loop repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
+  it("keeps only genuine terminal IDs beside a repeat denial", async () => {
+    const terminal = {
+      ...makeTool("finish"),
+      execute: async () => ({ content: [], details: {}, terminate: true }),
+    };
+    const { agent, requests } = captureAgent([makeTool("read"), terminal], {}, [
+      Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+      [makeCall("read", "blocked"), makeCall("finish", "finished")],
+    ]);
+    const ids: string[] = [];
+    setInternalToolTurnCompletion(agent, ({ terminalToolCallIds }) => {
+      ids.push(...terminalToolCallIds);
+      return false;
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("start");
+    expect(ids).toEqual(["finished"]);
+    expect(requests).toHaveLength(2);
+    expect(agent.state.messages.at(-1)).toMatchObject({ toolCallId: "finished", isError: false });
+  });
+
   it("retains a new block from a mixed batch without spending an attempt on that batch", async () => {
     const executed: string[] = [];
     const { agent, requests } = captureAgent(
@@ -377,7 +398,15 @@ describe("agent loop repeat guard", () => {
           const calls: AgentToolCall[] = names.map((name, i) =>
             Object.assign(makeCall(name, `request-${request}-call-${i}`), { async: true as const }),
           );
-          return reply(makeAssistantMessage(calls), [
+          const response =
+            request === 3
+              ? {
+                  ...makeAssistantMessage([...calls, ...answer]),
+                  stopReason: "stop" as const,
+                  endTurn: true,
+                }
+              : makeAssistantMessage(calls);
+          return reply(response, [
             { type: "start", partial: makeAssistantMessage([]) },
             ...calls.map((toolCall, contentIndex) => ({
               type: "toolcall_end" as const,
@@ -402,6 +431,10 @@ describe("agent loop repeat guard", () => {
     });
     expect(result(3, "request-3-call-0")).toMatchObject({
       content: [{ text: expect.not.stringContaining("without calling tools") }],
+    });
+    expect(result(3, "request-3-call-1")).toMatchObject({
+      content: [{ text: "other result" }],
+      isError: false,
     });
     expect(result(4, "request-4-call-1")).toMatchObject({
       content: [{ text: expect.stringContaining("without calling tools") }],
@@ -467,9 +500,10 @@ describe("agent loop repeat guard", () => {
     },
   );
 
-  it.each(["error", "aborted"] as const)(
+  it.each(["error", "aborted", "output-limit"] as const)(
     "preserves provider %s after a blocked async call",
-    async (stopReason) => {
+    async (failure) => {
+      const stopReason = failure === "output-limit" ? "error" : failure;
       const response = createAssistantMessageEventStream();
       const executed: string[] = [];
       const blocked: AgentToolCall = { ...makeCall("read", "blocked"), async: true };
@@ -501,6 +535,22 @@ describe("agent loop repeat guard", () => {
             ...makeAssistantMessage([blocked]),
             stopReason,
             errorMessage: "provider interrupted",
+            ...(failure === "output-limit"
+              ? {
+                  errorCode: "incomplete_tool_call",
+                  diagnostics: [
+                    {
+                      type: "openai_responses_terminal" as const,
+                      timestamp: 1,
+                      details: {
+                        eventType: "response.incomplete",
+                        stopReason: "length",
+                        incompleteReason: "max_output_tokens",
+                      },
+                    },
+                  ],
+                }
+              : {}),
           });
         }
       });
@@ -509,7 +559,11 @@ describe("agent loop repeat guard", () => {
       expect(requests).toHaveLength(2);
       expect(
         agent.state.messages.findLast((message) => message.role === "assistant"),
-      ).toMatchObject({ stopReason, errorMessage: "provider interrupted" });
+      ).toMatchObject({
+        stopReason,
+        errorMessage: "provider interrupted",
+        ...(failure === "output-limit" ? { errorCode: "incomplete_tool_call" } : {}),
+      });
     },
   );
 

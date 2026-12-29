@@ -88,7 +88,7 @@ export async function guardToolRepeatBatch(
     if (!state.recovery) {
       batch.onTerminalLoop?.();
     }
-    return completeToolRepeatStopBatch(batch, blocks);
+    return completeToolRepeatStopBatch(batch, blocks, state.recovery);
   }
   batch.repeatBlocks = blocks;
   return undefined;
@@ -97,6 +97,7 @@ export async function guardToolRepeatBatch(
 async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
+  recovery: ToolRepeatState["recovery"],
 ): Promise<ExecutedToolCallBatch> {
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
@@ -107,7 +108,7 @@ async function completeToolRepeatStopBatch(
       batch,
       {
         toolCall,
-        result: createToolRepeatStopResult(verdict),
+        result: createToolRepeatStopResult(verdict, recovery),
         isError: true,
         executionStarted: false,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
@@ -120,8 +121,8 @@ async function completeToolRepeatStopBatch(
   return {
     messages,
     steeringMessages: [],
-    terminalToolCallIds: Array.from(blocks.keys(), (call) => call.id),
-    terminate: true,
+    terminalToolCallIds: recovery ? [] : Array.from(blocks.keys(), (call) => call.id),
+    terminate: !recovery,
     repeatStop: blocks.values().next().value,
   };
 }
