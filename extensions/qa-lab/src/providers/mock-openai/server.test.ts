@@ -1658,6 +1658,7 @@ describe("qa mock openai server", () => {
   it.each([
     "no output",
     "previous read",
+    "omitted read",
     "late write",
     "omitted call",
     "late resume",
@@ -1689,7 +1690,10 @@ describe("qa mock openai server", () => {
             ? userInputs(write, ferryPrompt, "Continue after compaction.", late)
             : order === "no output"
               ? userInputs(ferryPrompt)
-              : userInputs(ferryPrompt, late);
+              : userInputs(
+                  ferryPrompt,
+                  order === "omitted read" ? toolResult("before", "old") : late,
+                );
     const reply = await respondOpenAi(server, input, options);
     expectNoTool(reply);
     expect(outputText(reply)).toBe("FERRY-OK");
@@ -1697,6 +1701,24 @@ describe("qa mock openai server", () => {
     const after = await respondOpenAi(server, [late], options);
     expectNoTool(after);
     expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
+  });
+
+  it("starts one replacement write when its predecessor reports success", async () => {
+    const server = await startMockServer();
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const success = (call: Record<string, unknown>) =>
+      toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult));
+    const late = success(write);
+    const kickoff = userInputs(write, compactionPrompt, late);
+    const replacement = findToolCall(await respondOpenAi(server, kickoff), "write");
+    const current = success(replacement);
+    expect(current.call_id).not.toBe(late.call_id);
+    for (const input of [kickoff, [late]]) {
+      const replay = await respondOpenAi(server, input);
+      expectNoTool(replay);
+      expect(outputText(replay)).toBe("");
+    }
+    expect(await openAiReply(server, [current])).toBe("Protocol note: replay unsafe after write.");
   });
 
   it("keeps the first write through a receipt-free resume", async () => {
@@ -1730,6 +1752,26 @@ describe("qa mock openai server", () => {
     expect(await openAiReply(server, userInputs(compactionPrompt, write, receipt))).toBe(
       "Protocol note: replay unsafe after write.",
     );
+  });
+
+  it("rejects an ambiguous wait before restoring a pending write", async () => {
+    const server = await startMockServer();
+    const tools = CODE_MODE_TOOLS;
+    const exec = findToolCall(await respondOpenAi(server, compactionPrompt, { tools }), "exec");
+    const result = (value: unknown) => toolResult(callIdOf(exec, "exec"), JSON.stringify(value));
+    const success = result(compactionWriteResult.value);
+    const marker = "Protocol note: replay unsafe after write.";
+    for (const [i, target] of [{}, { runId: "run", cellId: "cell" }].entries()) {
+      const options = { tools, client_metadata: { session_id: "ambiguous-" + i } };
+      const pending = result({ status: "waiting", ...target });
+      expectNoTool(
+        await respondOpenAi(server, userInputs(compactionPrompt, exec, pending), options),
+      );
+      expect(await openAiReply(server, [success], options)).not.toBe(marker);
+      expect(await openAiReply(server, userInputs(compactionPrompt, exec, success), options)).toBe(
+        marker,
+      );
+    }
   });
 
   it("checks both rendered and wrapped write results from a linked guest exec", async () => {

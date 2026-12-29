@@ -1884,24 +1884,37 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ? createHash("sha256").update(taskPrompt).digest("hex")
       : undefined;
     const prior = scenarioState.task;
+    const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
+    const toolOutputStructuredError = extractToolOutputStructuredError(input);
+    const toolOutputCallId = extractToolOutputCallId(input);
+    const { echoedPlan, codeModeControlJson } = completion;
+    const canonicalWrite =
+      !toolOutputStructuredError &&
+      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     const rootCallId = completion.completedToolCallId;
-    // A redelivered pending receipt can date a later prompt, but cannot
-    // prove that an earlier prompt issued the call missing from the replay.
+    const matchesWrite = rootCallId !== undefined && prior.write?.plannedToolCallId === rootCallId;
     const replacesUnanchoredCall =
       (!completion.taskOrigin || isResponsesToolCallOutput(completion.taskOrigin)) &&
-      rootCallId !== undefined &&
       activeTask.userItem !== undefined &&
-      (prior.write?.plannedToolCallId === rootCallId
-        ? !compactionTask
-        : prior.promptDigest !== undefined &&
+      ((prior.write !== undefined && !compactionTask) ||
+        (rootCallId !== undefined &&
+          prior.promptDigest !== undefined &&
           prior.promptDigest !== promptDigest &&
-          (completion.codeModeControlJson?.status === "waiting" ||
-            prior.yields.some((plan) => plan.plannedToolCallId === rootCallId)));
+          (codeModeControlJson?.status === "waiting" ||
+            prior.yields.some((plan) => plan.plannedToolCallId === rootCallId))));
+    const attachedWrite = compactionTask && (matchesWrite || isCompactionRetryWrite(completion));
+    const newWriteAfterSuccess =
+      compactionRequested &&
+      activeTask.startsTask &&
+      matchesWrite &&
+      canonicalWrite &&
+      !completion.conflictingEcho;
     const startsTask =
       (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
       currentPrompt &&
       subagentTurn?.kind !== "completion" &&
       subagentTurn?.kind !== "settled" &&
+      (!attachedWrite || newWriteAfterSuccess) &&
       (activeTask.startsTask ||
         replacesUnanchoredCall ||
         (requestKind === "agent-initial" && !prior.started));
@@ -1915,14 +1928,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         waits: [],
       };
     }
-    // An authored replacement owns its response even when the old poll
-    // reports a conflicting run. Never repeat a write on ambiguous evidence.
     const replacement =
-      startsTask &&
-      requestKind === "tool-continuation" &&
-      !(compactionTask && isCompactionRetryWrite(completion))
-        ? activeTask.userItem
-        : undefined;
+      startsTask && requestKind === "tool-continuation" ? activeTask.userItem : undefined;
     const failedRead =
       requestKind === "compaction-summary"
         ? undefined
@@ -1942,13 +1949,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
     const { rawToolOutput: toolOutput } = completion;
-    const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
-    const toolOutputStructuredError = extractToolOutputStructuredError(input);
-    const toolOutputCallId = extractToolOutputCallId(input);
-    const { echoedPlan, codeModeControlJson } = completion;
-    const canonicalWrite =
-      !toolOutputStructuredError &&
-      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     const recovering = !task.started && requestKind === "tool-continuation";
     if (recovering && echoedPlan && !completion.conflictingEcho) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
