@@ -279,6 +279,11 @@ it("unwraps provider-prefixed JSON and Retry-After tails in fallback notices", (
   expect(
     parseError('400: Proxy API error (503): {"error":{"code":"1261","message":"Request failed."}}'),
   ).toBeNull();
+  expect(
+    formatError(
+      'HTTP 401: Proxy API error (503): {"error":"no_service","message":"Provider unavailable."}',
+    ),
+  ).not.toContain("credential gateway");
 });
 
 it("does not attach invalid status prefixes to API payloads", () => {
