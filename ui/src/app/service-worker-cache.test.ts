@@ -920,9 +920,10 @@ describe("Control UI offline app shell", () => {
   });
 
   it.each([
-    ["complete", 3_000],
-    ["partial", 10_000],
-  ])("opens a %s saved version after a navigation stalls for %i ms", async (copy, waitMs) => {
+    ["complete", "", 3_000],
+    ["partial", "", 10_000],
+    ["complete", "?offset=100", 10_000],
+  ])("opens a %s copy of a stalled chat%s after %i ms", async (copy, query, waitMs) => {
     vi.useFakeTimers();
     try {
       const worker = createFetchServiceWorker();
@@ -941,7 +942,7 @@ describe("Control UI offline app shell", () => {
           }),
       );
       const pending = worker.dispatch({
-        url: worker.scope + "settings/connection",
+        url: `${worker.scope}chat/main${query}`,
         mode: "navigate",
       });
       await vi.advanceTimersByTimeAsync(waitMs - 1);

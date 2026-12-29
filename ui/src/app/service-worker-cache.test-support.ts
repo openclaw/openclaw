@@ -146,9 +146,9 @@ export function createFetchServiceWorker(
     Date,
     caches: {
       match: cacheMatch,
-      open: async () => ({
+      open: async (name: string) => ({
         put: cachePut,
-        keys: async () => [...cache.keys()].map((url) => ({ url })),
+        keys: async () => [...(generations.get(name)?.keys() ?? [])].map((url) => ({ url })),
       }),
       keys: async () => [...generations.keys()],
       delete: cacheDelete,
