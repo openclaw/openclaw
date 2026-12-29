@@ -232,7 +232,7 @@ function assembleWorkspaceSkillCommandSpecs(
   }
 
   const specs: SkillCommandSpec[] = [];
-  let filteredNamedCommands = false;
+  let hasNamedMapCommands = false;
   const claimName = (rawName: string, bundle = false) => {
     const prefix = bundle ? "bundle-" : "";
     const label = bundle ? "bundle" : "skill";
@@ -434,6 +434,7 @@ function assembleWorkspaceSkillCommandSpecs(
           canonicalizePath(spec.sourceFilePath) === sourcePath,
       );
       if (sameName) {
+        hasNamedMapCommands = true;
         sameName.description = command.description ?? sameName.description;
         continue;
       }
@@ -466,8 +467,8 @@ function assembleWorkspaceSkillCommandSpecs(
       }
       const name = claimName(command.name, true);
       const skillName = name === sanitizeSkillCommandName(command.name) ? command.name : name;
+      hasNamedMapCommands = true;
       if (skillFilter && !skillFilter.includes(skillName)) {
-        filteredNamedCommands = true;
         continue;
       }
       specs.push(
@@ -483,7 +484,7 @@ function assembleWorkspaceSkillCommandSpecs(
       );
     }
   }
-  if (!filteredNamedCommands) {
+  if (!hasNamedMapCommands || !skillFilter?.length) {
     return { specs };
   }
   const missing = new Set(skillFilter);

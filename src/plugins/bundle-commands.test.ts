@@ -181,6 +181,22 @@ describe("Bundle command discovery", () => {
             }).body,
           ).toBe(prompt);
         }
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: { foo_bar: { source: "./actions/legacy.md" } },
+          },
+        });
+        const mixedNames = await loadNamedCommands(["foo_bar", "foo_bar_2"]);
+        expect(mixedNames.map(({ name }) => name)).toEqual(["foo_bar", "foo_bar_2"]);
+        for (const name of ["foo_bar", "foo_bar_2"]) {
+          expect(
+            expandExplicitSkillReferences({
+              text: "/skill " + name + " login fails",
+              skillCommands: mixedNames,
+            }).body,
+          ).toBe("Legacy map: login fails");
+        }
         const coalescingWorkspace = path.join(homeDir, "coalescing");
         writeArtifacts(coalescingWorkspace, {
           "skills/foo-bar/SKILL.md": markdown(
