@@ -389,6 +389,10 @@ it("revokes through successive requests on the same live ingress binding", async
       const next = { sessionId, answer: { stepId: initial.step?.id } };
       await expect(replacement.request("wizard.next", next)).rejects.toThrow("wizard not found");
       request.abort();
+      await expect(replacement.request("wizard.start", off)).rejects.toMatchObject({
+        details: { code: "SETUP_ADMISSION_BUSY" },
+      });
+      expect(await owner.request("wizard.start", off)).toEqual(initial);
       await owner.request("wizard.next", next);
       const choice = await owner.request<WizardStartResult>("wizard.next", { sessionId });
       expect(choice.step?.initialValue).toBe("skip");
@@ -398,6 +402,9 @@ it("revokes through successive requests on the same live ingress binding", async
         answer: { stepId: choice.step?.id, value: "off" },
       });
       expect(receipt.step?.message).toContain("as Off");
+      await expect(owner.request("wizard.start", off)).rejects.toMatchObject({
+        details: { code: "SETUP_ADMISSION_BUSY" },
+      });
       expect(await permitted()).toBe(false);
       expect(await hasStoredComputerConsent(file)).toBe(false);
       expect(
@@ -735,7 +742,12 @@ it("releases a saved desktop grant for a different administrator to revoke", asy
         lastTest: { outcome: "passed" },
       },
     });
+    const retry = { flow: "desktop", desktopAction: "off" };
+    const lost = await other.rpc("wizard.start", retry);
+    expectBusy(await callWizard("wizard.start", retry, context, vi.fn(), undefined, client));
     const off = await other.start("off");
+    expect(off.sessionId).toBe(lost.sessionId);
+    expectBusy(await callWizard("wizard.start", retry, context, vi.fn(), undefined, remote));
     expect(saved).toMatchObject({ done: true, status: "done", desktopOutcome: "saved" });
     expect(saved.step).toBeUndefined();
     expect((await off.next("off")).step?.message).toContain("as Off");
@@ -787,6 +799,14 @@ it("releases a saved desktop grant for a different administrator to revoke", asy
       expect(context.wizardSessions.size).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(context.wizardSessions.size).toBe(0);
+      expect(await hasStoredComputerConsent(file)).toBe(true);
+      const disclosure = await other.rpc("wizard.start", retry);
+      const unanswered = getSession(context, disclosure.sessionId);
+      await vi.advanceTimersByTimeAsync(25 * 60_000 - 1);
+      expect(await other.rpc("wizard.start", retry)).toEqual(disclosure);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(unanswered.didDesktopAnswerExpire()).toBe(true);
+      await whenAdmittedWizardSessionSettled(unanswered);
       expect(await hasStoredComputerConsent(file)).toBe(true);
       const connection = new AbortController();
       const peer = authorizationClient("peer", ["operator.admin"], {

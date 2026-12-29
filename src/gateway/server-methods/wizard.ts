@@ -139,6 +139,8 @@ function wizardSessionHandler<T extends { sessionId: string }>(
   });
 }
 
+const initialOffPrompts = new WeakSet<WizardStep>();
+
 export const wizardHandlers: GatewayRequestHandlers = {
   "wizard.start": async (request) => {
     const { params, respond, context } = request;
@@ -162,6 +164,31 @@ export const wizardHandlers: GatewayRequestHandlers = {
         ),
       );
       return;
+    }
+    const turningOff = flow === "desktop" && action === "off";
+    if (turningOff) {
+      const runningId = context.findRunningWizard();
+      const running = runningId && context.wizardSessions.get(runningId);
+      const step = running && running.getCurrentStep();
+      if (
+        running &&
+        step &&
+        initialOffPrompts.has(step) &&
+        !running.signal.aborted &&
+        canAccessWizardSession(running, request.client)
+      ) {
+        respond(
+          true,
+          {
+            sessionId: runningId,
+            done: false,
+            status: "running",
+            step: sanitizeWizardStepForClient(step),
+          },
+          undefined,
+        );
+        return;
+      }
     }
     const createSession = (assertCurrent: () => void, authority?: AbortSignal) =>
       new WizardSession((prompter, signal, wizardSession) =>
@@ -231,6 +258,9 @@ export const wizardHandlers: GatewayRequestHandlers = {
         };
         void whenAdmittedWizardSessionSettled(session).then(retire, retire);
         const result = await session.next();
+        if (turningOff && result.step?.type === "note") {
+          initialOffPrompts.add(result.step);
+        }
         if (result.done) {
           await whenAdmittedWizardSessionSettled(session);
           context.purgeWizardSession(sessionId);
