@@ -113,7 +113,7 @@ type TextVisibility = Map<Snapshot, "visible" | "ambiguous" | "hidden">;
 type SnapshotHistory = {
   entries: Snapshot[];
   cleared?: Set<number>;
-  wireIndices?: Map<number, number>;
+  addedParts?: Map<number, SnapshotPart>;
   interleaved?: SnapshotPart[];
 };
 
@@ -121,7 +121,8 @@ function sourceParts(content: readonly unknown[], history?: SnapshotHistory, ter
   const parts: SnapshotPart[] = [];
   const limit = Math.max(content.length, terminalCount);
   for (const [arrival, part] of content.entries()) {
-    const index = history?.wireIndices?.get(arrival) ?? arrival;
+    const initial = history?.addedParts?.get(arrival);
+    const index = initial?.index ?? arrival;
     if (index >= limit) {
       continue;
     }
@@ -132,7 +133,11 @@ function sourceParts(content: readonly unknown[], history?: SnapshotHistory, ter
     const next = history?.cleared?.has(index)
       ? sourcePart(undefined, index)
       : (history?.interleaved?.[index] ?? sourcePart(part, index));
-    if (prior?.text && prior.refusal === next.refusal && !next.text.startsWith(prior.text)) {
+    if (
+      prior?.text &&
+      prior.refusal === next.refusal &&
+      !(initial?.text ?? next.text).startsWith(prior.text)
+    ) {
       parts[index] = { index, refusal: prior.refusal, text: prior.text + next.text };
     } else {
       parts[index] = next;
@@ -328,17 +333,17 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
     : input.map((part) => (kinds.has(part.refusal) ? part : sourcePart(undefined, part.index)));
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
-  const locate = (part: SnapshotPart) => {
+  const locate = (part: SnapshotPart, fragment = part.text) => {
     let at: number | undefined;
     for (const run of runs) {
-      if (run.refusal !== part.refusal || !part.text) {
+      if (run.refusal !== part.refusal || !fragment) {
         continue;
       }
-      const start = run.text.indexOf(part.text);
+      const start = run.text.indexOf(fragment);
       if (start < 0) {
         continue;
       }
-      if (at !== undefined || run.text.includes(part.text, start + 1)) {
+      if (at !== undefined || run.text.includes(fragment, start + 1)) {
         return undefined;
       }
       at = run.offset + start;
@@ -523,6 +528,21 @@ function alignTextParts(input: SnapshotPart[], after: SnapshotPart[]) {
     const fits = (offset: number) => accepts(part, offset, fragment.length);
     if (at !== undefined) {
       return fits(at + inside) ? at + inside : undefined;
+    }
+    if (uniquePosition(raw, fragment) === base + inside) {
+      const offset = locate(part, fragment);
+      if (
+        offset !== undefined &&
+        offset >= position.reservedEnd &&
+        positions.every(
+          (other) =>
+            other.at === undefined ||
+            offset + fragment.length <= other.at ||
+            offset >= other.at + other.part.text.length,
+        )
+      ) {
+        return offset;
+      }
     }
     const window = gaps[index];
     if (!window) {
@@ -837,7 +857,7 @@ export function createResponsesOutputTracker(
       }
       const history = byItem.get(item);
       if (history) {
-        const last = history.wireIndices?.get(content.length - 1) ?? content.length - 1;
+        const last = history.addedParts?.get(content.length - 1)?.index ?? content.length - 1;
         const index = event.content_index ?? last;
         if (
           history.interleaved ||
@@ -899,7 +919,7 @@ export function createResponsesOutputTracker(
         sameIdentity(item.id, update.itemId)
       ) {
         const history: SnapshotHistory = byItem.get(item) ?? { entries: [] };
-        (history.wireIndices ??= new Map()).set(content.length, update.index);
+        (history.addedParts ??= new Map()).set(content.length, update);
         byItem.set(item, history);
       }
       if (update?.revision && update.text === "" && sameIdentity(item.id, update.itemId)) {
