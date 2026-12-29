@@ -172,6 +172,18 @@ it.each([
     ),
   ),
   scenario("a later NO_REPLY keeps the completed answer"),
+  scenario("the final reply excludes unphased progress before the blocked read", {
+    delivery: "off",
+    repeatRecovery: true,
+    requests: [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+      [
+        finalAnswer("msg_progress", "I’ll check again", null),
+        syncLookup(19),
+        finalAnswer("msg_suffix", answer, null),
+      ],
+    ],
+  }),
   scenario("a synchronous final answer still reaches the caller after recovery is spent", {
     repeatRecovery: true,
     requests: [
@@ -351,14 +363,22 @@ it.each([
     expect(end).toMatchObject({ phase: "end", stopReason: "stop" });
     expect(end?.replayInvalid).not.toBe(true);
     expect(end?.livenessState).not.toBe("abandoned");
-    expect(messages.at(-1)).toMatchObject({
+    expect(messages.at(-2)).toMatchObject({
       role: "toolResult",
       isError: true,
       details: { deniedReason: "tool_repeat_limit" },
     });
     const wire = requests.at(-1);
-    const original = messages.findLast((message) => message.role === "assistant");
-    expect(original?.stopReason).toBe("toolUse");
+    const original = messages.at(-3);
+    const settled = messages.at(-1);
+    if (original?.role !== "assistant" || settled?.role !== "assistant") {
+      throw new Error("missing tool or answer fragment");
+    }
+    expect(original.content.at(-1)).toMatchObject({ type: "toolCall", name: "read" });
+    expect(original.usage.totalTokens).toBe(0);
+    expect(settled.responseId).toBe(original.responseId);
+    expect(settled.stopReason).toBe("stop");
+    expect(original.stopReason).toBe("toolUse");
     expect(original?.endTurn).toBe(
       typeof wire === "object" && "items" in wire ? wire.endTurn : true,
     );

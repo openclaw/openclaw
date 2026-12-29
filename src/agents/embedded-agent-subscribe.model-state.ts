@@ -15,7 +15,6 @@ import {
   toNormalizedUsage,
 } from "./embedded-agent-runner/usage-accumulator.js";
 import {
-  isSettledToolAnswer,
   snapshotAssistantMessage,
   type AssistantSnapshotReasoning,
 } from "./embedded-agent-subscribe.assistant-snapshot.js";
@@ -204,9 +203,6 @@ export function createEmbeddedModelState(
       publishMessageModel(message, evt.type === "message_start");
       switch (evt.type) {
         case "turn_end":
-          if (completed && isSettledToolAnswer(completed, message)) {
-            completed.stopReason = "stop";
-          }
           if (
             !successfulModelResponse &&
             (message.stopReason === "stop" || message.stopReason === "toolUse") &&

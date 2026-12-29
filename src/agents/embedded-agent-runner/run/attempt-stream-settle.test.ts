@@ -134,25 +134,26 @@ describe("settleEmbeddedAttemptStream liveness", () => {
   });
 
   it.each([true, false])(
-    "uses the settled answer for the pre-compaction flush only on a matching response (%s)",
+    "accepts the pre-compaction flush only after the answer fragment is stored (%s)",
     async (matching) => {
-      const assistant = createAssistant(testModel, "Done.");
+      const assistant = createAssistant(testModel, "Checking.");
       assistant.responseId = "resp_current";
       assistant.stopReason = "toolUse";
       assistant.endTurn = true;
-      assistant.content.unshift({ type: "toolCall", id: "blocked", name: "read", arguments: {} });
+      assistant.content.push({ type: "toolCall", id: "blocked", name: "read", arguments: {} });
+      const answer = createAssistant(testModel, "Done.");
+      answer.responseId = matching ? "resp_current" : "resp_prior";
       const flushed = vi.fn();
       const input = createSettleFixture({
         onBlockReplyFlush: flushed,
         subscription: {
-          getCurrentAttemptAssistant: () => ({
-            ...assistant,
-            stopReason: "stop",
-            responseId: matching ? "resp_current" : "resp_prior",
-          }),
+          getCurrentAttemptAssistant: () => answer,
         },
       });
       input.activeSession.messages.push(assistant);
+      if (matching) {
+        input.activeSession.messages.push(answer);
+      }
       const result = await settleEmbeddedAttemptStream(input);
       expect(flushed).toHaveBeenCalledWith({ reason: "pre_compaction", attemptAccepted: matching });
       expect(result.currentAttemptAssistant?.stopReason).toBe(matching ? "stop" : "toolUse");

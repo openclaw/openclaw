@@ -216,6 +216,38 @@ it.each(["mixed-parallel", "deferred-exclusive"] as const)(
   },
 );
 
+it("starts an independent synchronous call before an async sibling settles when recovery is enabled", async () => {
+  const started = createDeferred();
+  const release = createDeferred();
+  const first = call("first");
+  const second = call("second", false);
+  const terminal = { content: [], details: {}, terminate: true };
+  const { response, run, persisted } = runFixture({
+    config: { toolRepeatRecoveryAttempts: 1 },
+    tools: [
+      tool("first", async () => {
+        await release.promise;
+        return terminal;
+      }),
+      tool("second", async () => {
+        started.resolve();
+        return terminal;
+      }),
+    ],
+  });
+  cleanup(run, [response], release.resolve);
+  startCalls(response, [first]);
+  fixtures.finishMessageStream(
+    response,
+    assistant([first, second, { type: "text", text: "Done." }], "toolUse"),
+  );
+  await wait(started.promise);
+  expect(resultFor(persisted, "first")).toBeUndefined();
+  release.resolve();
+  await run;
+  expect(results(persisted)).toHaveLength(2);
+});
+
 it("forwards unchanged updates while isolating provider message snapshots", async () => {
   const message = fixtures.makeAssistantMessage([
     { type: "thinking", thinking: "synthetic thought" },

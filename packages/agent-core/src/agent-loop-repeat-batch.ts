@@ -26,7 +26,7 @@ export async function guardToolRepeatBatch(
   calls: AgentToolCall[],
   state: ToolRepeatState,
   resolveTool: (batch: ToolBatchContext, call: AgentToolCall) => Promise<ResolvedToolCallOutcome>,
-): Promise<ExecutedToolCallBatch | undefined> {
+): Promise<ReadonlyMap<AgentToolCall, ToolRepeatVerdict> | undefined> {
   const keys: Pick<ToolRepeatState, "key" | "exactKey">[] = [];
   let stops = state.recovery?.blocked;
   for (const call of calls) {
@@ -88,13 +88,13 @@ export async function guardToolRepeatBatch(
     if (!state.recovery) {
       batch.onTerminalLoop?.();
     }
-    return completeToolRepeatStopBatch(batch, blocks, state.recovery);
+    return blocks;
   }
   batch.repeatBlocks = blocks;
   return undefined;
 }
 
-async function completeToolRepeatStopBatch(
+export async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
   recovery: ToolRepeatState["recovery"],

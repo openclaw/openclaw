@@ -1,9 +1,14 @@
 import "../test-helpers/fast-coding-tools.js";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  findTranscriptEvent,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isVisibleAssistantResultEventForRun } from "../../sessions/transcript-visible-record.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -14,6 +19,8 @@ import { bindSessionMcpRuntimeTestScheduler } from "../agent-bundle-mcp-manager.
 import type { StreamFn } from "../runtime/index.js";
 import { AuthStorage } from "../sessions/auth-storage.js";
 import { ModelRegistry } from "../sessions/model-registry.js";
+import { sessionManagerReleaseTranscript } from "../sessions/session-manager-core.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { createQueuedAssistantStream } from "../test-helpers/assistant-event-stream.test-support.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -89,27 +96,116 @@ afterEach(async () => {
   }
 });
 
+async function prepareChild(shape: string, tools?: OpenClawConfig["tools"]) {
+  const identity = {
+    agentId: "main",
+    runId: `run-collector-${shape}`,
+    sessionId: `session-collector-${shape}`,
+    sessionKey: `agent:main:subagent:collector-${shape}`,
+  };
+  const scope = {
+    ...identity,
+    storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+  };
+  const config: OpenClawConfig = {
+    ...createEmbeddedAgentRunnerOpenAiConfig(["mock-1"]),
+    session: { store: scope.storePath },
+    ...(tools ? { tools } : {}),
+    skills: { load: { watch: false } },
+  };
+  setRuntimeConfigSnapshot(config);
+  await replaceSessionEntry(scope, { sessionId: identity.sessionId, updatedAt: 1 });
+
+  return { identity, scope, config };
+}
+
+it("publishes a completed child answer after a synchronous repeat denial", async () => {
+  const { identity, scope, config } = await prepareChild("repeat", {
+    loopDetection: { recoveryAttempts: 1 },
+  });
+  await writeFile(path.join(state.workspaceDir, "counter.txt"), "Use counter B.");
+  const readCall = (index: number) => ({
+    type: "toolCall" as const,
+    id: "read_" + index,
+    name: "read",
+    arguments: { path: "counter.txt" },
+  });
+  const answer = "Use counter B.";
+  providerStream.mockImplementation(() => {
+    const step = providerStream.mock.calls.length;
+    if (step > 2) {
+      throw new Error("unexpected extra request");
+    }
+    const message = buildEmbeddedRunnerAssistant({
+      responseId: "resp_" + step,
+      stopReason: "toolUse",
+      endTurn: true,
+      content:
+        step === 1
+          ? Array.from({ length: 19 }, (_, i) => readCall(i))
+          : [
+              { type: "text", text: "Checking again." },
+              readCall(19),
+              {
+                type: "text",
+                text: answer,
+                textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+              },
+            ],
+    });
+    return createQueuedAssistantStream((push) =>
+      push({ type: "done", reason: "toolUse", message }),
+    );
+  });
+  const admission = prepareSystemAgentRunAdmission(config, identity.runId, "main", "child");
+  try {
+    const result = await runEmbeddedAgent({
+      ...identity,
+      config,
+      preparedRunAdmission: admission,
+      sessionTarget: scope,
+      workspaceDir: state.workspaceDir,
+      agentDir: state.agentDir(),
+      provider: "openai",
+      model: "mock-1",
+      agentHarnessId: "openclaw",
+      prompt: "Find the counter.",
+      timeoutMs: 30_000,
+      enqueue: immediateEnqueue,
+    });
+    expect(providerStream).toHaveBeenCalledTimes(2);
+    expect(result.meta.error).toBeUndefined();
+    expect(result.payloads?.map((payload) => payload.text)).toEqual([answer]);
+    const reopened = await SessionManager.openAsync(scope);
+    try {
+      const matches = reopened
+        .getEntries()
+        .filter((entry) => isVisibleAssistantResultEventForRun(entry, identity.runId));
+      expect(matches).toHaveLength(1);
+      const found = await findTranscriptEvent(scope, {
+        kind: "visible-final",
+        runId: identity.runId,
+      });
+      expect(found?.event).toMatchObject({
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: answer }],
+        },
+      });
+    } finally {
+      reopened[sessionManagerReleaseTranscript]();
+    }
+  } finally {
+    admission.close();
+  }
+});
+
 describe("swarm collector whose only response is structured_output", () => {
   it.each(["done-only", "streamed"] as const)(
     "ends the run ok after a recorded result (%s provider events)",
     async (shape) => {
-      const identity = {
-        agentId: "main",
-        runId: `run-collector-${shape}`,
-        sessionId: `session-collector-${shape}`,
-        sessionKey: `agent:main:subagent:collector-${shape}`,
-      };
-      const scope = {
-        ...identity,
-        storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-      };
-      const config: OpenClawConfig = {
-        ...createEmbeddedAgentRunnerOpenAiConfig(["mock-1"]),
-        session: { store: scope.storePath },
-        skills: { load: { watch: false } },
-      };
-      setRuntimeConfigSnapshot(config);
-      await replaceSessionEntry(scope, { sessionId: identity.sessionId, updatedAt: 1 });
+      const { identity, scope, config } = await prepareChild(shape);
 
       const requests: string[][] = [];
       providerStream.mockImplementation((_model, context) => {

@@ -352,6 +352,40 @@ it.each([
   },
 );
 
+it.each([
+  ["provider", convertProviderResponsesMessages],
+  ["transport", convertResponsesMessages],
+] as const)(
+  "%s keeps a synchronous answer before its repeat denial on replay",
+  (_name, convert) => {
+    const call = {
+      type: "toolCall" as const,
+      id: "call_read|fc_read",
+      name: "read",
+      arguments: {},
+    };
+    const prefix = createAssistant(model, [call], {
+      responseId: "resp_block",
+      stopReason: "toolUse",
+    });
+    const result = makeTextToolResult(call.id, call.name, "Not executed", true, 2);
+    const tail = answer("Use counter B.", "resp_block", "msg_answer");
+    const context: Context = { messages: [user("question"), prefix, result, tail] };
+    const replay = convert(model, context, new Set(["openai"]));
+    expectTypes(replay, ["message", "function_call", "message", "function_call_output"]);
+    expect(replay[1]).not.toHaveProperty("async");
+    expect(replay[3]).toMatchObject({ call_id: "call_read", output: "Not executed" });
+    const switched = convert({ ...model, id: "different" }, context, new Set(["openai"]));
+    expectTypes(switched, ["message", "function_call", "function_call_output", "message"]);
+    const separate = convert(
+      model,
+      { messages: [user("question"), prefix, result, answer("Next", "resp_next")] },
+      new Set(["openai"]),
+    );
+    expectTypes(separate, ["message", "function_call", "function_call_output", "message"]);
+  },
+);
+
 it.each(["before", "after"] as const)(
   "replays saved steering input %s its response after session recovery",
   (position) => {

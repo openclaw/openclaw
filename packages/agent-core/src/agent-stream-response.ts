@@ -1,5 +1,5 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
-import { prepareSystemPrompt } from "@openclaw/ai/internal/shared";
+import { hasFinalAnswerAfterToolCalls, prepareSystemPrompt } from "@openclaw/ai/internal/shared";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
   appendTextDeltaToAssistantMessage,
@@ -45,6 +45,7 @@ import type {
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
 export type AsyncToolBatchScheduling = {
+  commitAssistant?: (blocked: boolean) => Promise<void>;
   waitForPrevious: () => Promise<void>;
   onParallelStarted: () => void;
   onTerminalLoop: () => void;
@@ -266,7 +267,10 @@ export async function streamAgentResponse(
       }
     }
   };
-  const enqueueTools = (message: AssistantMessage) => {
+  const enqueueTools = (
+    message: AssistantMessage,
+    commitAssistant?: AsyncToolBatchScheduling["commitAssistant"],
+  ) => {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       return;
     }
@@ -298,6 +302,7 @@ export async function streamAgentResponse(
           await previousExecutions;
         }
         const batch = await executeAsyncTools(message, calls, batchSignal, emitToolEvent, {
+          commitAssistant,
           waitForPrevious: () => previousExecutions,
           onParallelStarted: releaseAdmission,
           onTerminalLoop,
@@ -539,7 +544,7 @@ export async function streamAgentResponse(
             await executions;
           }
           const tail = remainingFragment(result);
-          const finalMessage = prepareAssistantMessage(
+          let finalMessage = prepareAssistantMessage(
             ensureToolTurnIdentity(
               removeNonExecutableToolCalls({
                 ...tail,
@@ -557,11 +562,47 @@ export async function streamAgentResponse(
               }),
             ),
           );
-          await commitFragment(finalMessage);
-          if (executedIds.size > 0) {
-            enqueueTools(finalMessage);
+          const splitAnswer =
+            config.toolRepeatRecoveryAttempts &&
+            finalMessage.stopReason === "toolUse" &&
+            finalMessage.content.some(
+              (item) => item.type === "toolCall" && !executedIds.has(item.id),
+            ) &&
+            hasFinalAnswerAfterToolCalls(finalMessage);
+          if (splitAnswer) {
+            const previousExecutions = executions;
+            const original = finalMessage;
+            enqueueTools(original, async (blocked) => {
+              if (blocked) {
+                await previousExecutions;
+              }
+              if (!blocked || executionFailure || !batches.every((batch) => batch.repeatStop)) {
+                return commitFragment(original);
+              }
+              const boundary =
+                original.content.findLastIndex((block) => block.type === "toolCall") + 1;
+              await commitFragment({
+                ...original,
+                content: original.content.slice(0, boundary),
+                usage: createEmptyTransportUsage(),
+              });
+              finalMessage = {
+                ...original,
+                content: original.content.slice(boundary),
+                stopReason: "stop",
+              };
+            });
+            await executions;
+            if (finalMessage !== original && !executionFailure) {
+              await commitFragment(finalMessage);
+            }
+          } else {
+            await commitFragment(finalMessage);
+            if (executedIds.size > 0) {
+              enqueueTools(finalMessage);
+            }
+            await executions;
           }
-          await executions;
           if (executionFailure) {
             throw executionFailure.error;
           }

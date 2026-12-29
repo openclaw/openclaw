@@ -1,17 +1,5 @@
-import { resolveAgentAssistantTurnId } from "../../packages/agent-core/src/tool-execution-context.js";
 import { copyProviderFailure } from "../../packages/ai/src/utils/provider-failure.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
-
-export function isSettledToolAnswer(
-  original: AssistantHistoryMessage | undefined,
-  settled: AssistantHistoryMessage | undefined,
-): boolean {
-  if (original?.stopReason !== "toolUse" || settled?.stopReason !== "stop") {
-    return false;
-  }
-  const id = resolveAgentAssistantTurnId(original);
-  return id !== undefined && id === resolveAgentAssistantTurnId(settled);
-}
 
 export type AssistantSnapshotReasoning = {
   readonly source: AssistantHistoryMessage;

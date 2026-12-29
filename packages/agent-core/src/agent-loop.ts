@@ -1,6 +1,6 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
+import { completeToolRepeatStopBatch, guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
 import {
   commitInputMessages,
   createStreamedSteeringConfig,
@@ -330,7 +330,7 @@ async function runLoop(
         streamFn,
         runtime,
       );
-      let { message } = streamed;
+      const { message } = streamed;
 
       const providerFailed = message.stopReason === "error" || message.stopReason === "aborted";
       if (!providerFailed && toolRepeatState.recovery) {
@@ -364,7 +364,6 @@ async function runLoop(
       const executedToolBatch = batches.length
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
-      message = executedToolBatch?.message ?? message;
       const toolResults = executedToolBatch?.messages ?? [];
       turnTaint.observeTools(toolResults);
       hasMoreToolCalls =
@@ -524,16 +523,15 @@ async function executeToolCalls(
     toolPlan,
     waitForPrevious: scheduling?.waitForPrevious,
   };
-  if (config.toolRepeatGuard !== false) {
-    const stopped = await guardToolRepeatBatch(
-      batch,
-      toolCalls,
-      toolRepeatState,
-      resolveToolCallTool,
-    );
-    if (stopped) {
-      return stopped;
-    }
+  const stopped =
+    config.toolRepeatGuard === false
+      ? undefined
+      : await guardToolRepeatBatch(batch, toolCalls, toolRepeatState, resolveToolCallTool);
+  if (scheduling?.commitAssistant) {
+    await scheduling.commitAssistant(stopped !== undefined);
+  }
+  if (stopped) {
+    return completeToolRepeatStopBatch(batch, stopped, toolRepeatState.recovery);
   }
   let hasSequentialToolCall = false;
   if (config.toolExecution !== "sequential") {

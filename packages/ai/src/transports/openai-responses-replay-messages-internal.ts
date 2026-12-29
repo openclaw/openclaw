@@ -161,7 +161,7 @@ function responsesAssistantTurnKey(message: AssistantHistoryMessage) {
   return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
 }
 
-function orderResponsesAsyncToolResults(source: Context["messages"]): Context["messages"] {
+function orderResponsesTurnResults(source: Context["messages"], model: Model): Context["messages"] {
   const lastAssistant = new Map<string, number>();
   for (const [index, message] of source.entries()) {
     if (message.role === "assistant") {
@@ -178,8 +178,19 @@ function orderResponsesAsyncToolResults(source: Context["messages"]): Context["m
     if (message.role === "assistant") {
       const key = responsesAssistantTurnKey(message);
       if (key) {
+        const end = lastAssistant.get(key) ?? index;
+        const tail = source[end];
+        const splitAnswer =
+          end > index &&
+          message.stopReason === "toolUse" &&
+          message.model === model.id &&
+          message.api === model.api &&
+          message.provider === model.provider &&
+          tail?.role === "assistant" &&
+          tail.stopReason === "stop" &&
+          source.slice(index + 1, end).every((item) => item.role === "toolResult");
         for (const block of message.content) {
-          if (block.type === "toolCall" && block.async) {
+          if (block.type === "toolCall" && (block.async || splitAnswer)) {
             owners.set(block.id, key);
           }
         }
@@ -399,8 +410,9 @@ function convertResponsesMessagesWithStyle(
           normalizeSameModelToolCallIds: isCopilot,
           preserveUnframedToolResults: preparedRequestSuffix.has(context),
         });
-  const transformedMessages = orderResponsesAsyncToolResults(
+  const transformedMessages = orderResponsesTurnResults(
     transformMessages(replayPlan.messages),
+    model,
   );
   const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
   const supportsAudio = supportsResponsesAudioInput(model.api, options?.providerInput);
