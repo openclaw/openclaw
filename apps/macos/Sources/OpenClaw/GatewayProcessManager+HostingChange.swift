@@ -24,13 +24,14 @@ extension GatewayProcessManager {
             guard admitted else { throw error }
             let failure = error.localizedDescription
             if error is CLIInstaller.DoctorProcessesUnsettled ||
-                failure.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) { throw error }
+                GatewayHostingError.isRuntimeSelectionChanged(error) { throw error }
             do {
                 try await operations.recover()
                 try await operations.verifyHealth()
             } catch {
                 throw GatewayHostingError(
-                    message: "\(failure) Previous Gateway recovery: \(error.localizedDescription)")
+                    message: "\(failure) Previous Gateway recovery: \(error.localizedDescription)",
+                    reason: (error as? GatewayHostingError)?.reason)
             }
             throw GatewayHostingError(message: failure)
         }
@@ -159,7 +160,7 @@ extension GatewayProcessManager {
                 }))
         } catch {
             change.recoveryFailure = error.localizedDescription
-            if error.localizedDescription.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) {
+            if GatewayHostingError.isRuntimeSelectionChanged(error) {
                 self.desiredActive = false
                 self.fail(error.localizedDescription)
                 self.appendLog("[gateway] \(error.localizedDescription)\n")
@@ -203,12 +204,12 @@ extension GatewayProcessManager {
                         statusHandler: { self.appendLog("[gateway] \($0)\n") })
                     if !output.isEmpty { self.appendLog("[gateway] recovery diagnostics: \(output.suffix(4000))\n") }
                     if preservedRuntime != nil, change.previous == .service {
-                        if let error = try await GatewayLaunchAgentManager.runDaemonCommand(
+                        if let error = try await GatewayLaunchAgentManager.runDaemonCommandFailure(
                             ["start"],
                             runtime: runtime,
                             expectedServiceAuthority: change.expectedService.serviceAuthority(),
                             checkCurrent: { try await self.checkHostingChange(change, requiresActive: true) })
-                        { throw GatewayHostingError(message: error) }
+                        { throw error }
                         self.hostingChangeInProgress = false
                         self.startIfNeeded()
                         change.generation = self.gatewayStartGeneration
@@ -334,8 +335,8 @@ extension GatewayProcessManager {
             serviceForRestoration: cli.map { ServiceRestoration(retained: $0, installer: runtime) },
             expectedServiceAuthority: change.expectedService.serviceAuthority(),
             mutationCheck: { try await self.checkHostingChange(change, requiresActive: true) })
-        if let failure = result.error, failure.contains(GatewayLaunchAgentManager.runtimePinSelectionChanged) {
-            throw GatewayHostingError(message: failure)
+        if let failure = result.failure, failure.reason == .runtimeSelectionChanged {
+            throw failure
         }
         do {
             change.expectedService = try await ManagedNodeGatewayMigration.installedServiceCustody(

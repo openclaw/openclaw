@@ -1670,7 +1670,8 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test func `hosting rollback rechecks custody inside the serialized install drain`() async throws {
+    @Test(arguments: [true, false])
+    func `hosting rollback rechecks typed custody inside the serialized install drain`(typed: Bool) async throws {
         try await self.withLaunchAgentEnvironment {
             let manager = self.manager
             manager.desiredActive = true
@@ -1680,8 +1681,12 @@ struct GatewayProcessManagerTests {
                 port: 29871,
                 serviceForRestoration: .init(
                     retained: cli, installer: BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current"))),
-                mutationCheck: { throw GatewayHostingError(message: "operator changed the runtime pin") })
+                mutationCheck: {
+                    throw GatewayHostingError(
+                        message: "operator changed the runtime pin", reason: typed ? .runtimeSelectionChanged : nil)
+                })
             #expect(result.error == "operator changed the runtime pin")
+            #expect(result.failure?.reason == (typed ? .runtimeSelectionChanged : nil))
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
         }
     }

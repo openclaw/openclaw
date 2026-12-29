@@ -87,13 +87,17 @@ extension GatewayProcessManager {
     enum LaunchAgentEnableResult: Sendable {
         case skipped
         case installedService
-        case failed(String)
+        case failed(GatewayHostingError)
         case deferred(String)
 
-        var error: String? {
-            if case let .failed(message) = self {
-                message
+        var failure: GatewayHostingError? {
+            if case let .failed(failure) = self {
+                failure
             } else { nil }
+        }
+
+        var error: String? {
+            self.failure?.message
         }
 
         var installed: Bool {

@@ -126,9 +126,10 @@ struct GatewayLaunchAgentManagerTests {
                 GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
                 GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
             }
-            let error = await GatewayLaunchAgentManager.runDaemonCommand(
+            let error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
                 ["install", "--force"], runtime: BundledRuntime(root: home.appendingPathComponent("runtime/build")))
-            #expect(error == expected)
+            #expect(error?.message == expected)
+            #expect(error?.reason == .runtimeSelectionChanged)
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [
                 ["status", "--runtime-intent-only", "--json"],
             ])

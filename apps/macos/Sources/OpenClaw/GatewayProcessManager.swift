@@ -304,7 +304,7 @@ final class GatewayProcessManager {
         mutationCheck: (@MainActor @Sendable () async throws -> Void)? = nil) async -> LaunchAgentEnableResult
     {
         do { try self.loadRetainedServiceForResume() } catch {
-            return .failed(error.localizedDescription)
+            return .failed(GatewayHostingError(error))
         }
         let generation = expectedGeneration ?? self.gatewayStartGeneration
         await self.waitForPendingLaunchAgentDisable()
@@ -387,15 +387,15 @@ final class GatewayProcessManager {
         if let candidate = request.nodeMigration {
             return await self.performManagedNodeMigration(candidate, generation: request.generation)
         }
-        let error: String?
+        let error: GatewayHostingError?
         if let restoration = request.serviceForRestoration {
             let cli = restoration.retained
-            do { try await request.mutationCheck?() } catch { return .failed(error.localizedDescription) }
+            do { try await request.mutationCheck?() } catch { return .failed(GatewayHostingError(error)) }
             guard self.isCurrentGatewayStart(request.generation), let bun = cli.prefix.first,
                   let runtime = cli.prefix.last.flatMap(BundledRuntime.init(serviceEntrypoint:))
             else { return .skipped }
             // Restoration keeps the retained executable; only the stable path needs this build's Bun.
-            error = await GatewayLaunchAgentManager.runDaemonCommand(
+            error = await GatewayLaunchAgentManager.runDaemonCommandFailure(
                 GatewayLaunchAgentManager.installArguments(
                     port: request.port,
                     allowUnconfigured: request.allowUnconfigured,
@@ -426,7 +426,7 @@ final class GatewayProcessManager {
 
     private func performLaunchAgentInstall(_ request: LaunchAgentEnableRequest) async -> LaunchAgentEnableResult {
         if let failure = self.nodeMigrationFailure {
-            return .failed(failure)
+            return .failed(GatewayHostingError(message: failure))
         }
         // App startup and onboarding can request persistence together. One drain owns all installs;
         // a second forced install would kill the first Gateway during startup migrations.
@@ -690,12 +690,12 @@ final class GatewayProcessManager {
                             failure = await GatewayLaunchAgentManager.runDaemonCommand(
                                 ["stop"], expectedServiceAuthority: custody.authority, checkCurrent: mutationCheck)
                         } else {
-                            failure = self.launchAgentDisableGeneration == stopGeneration
-                                ? await GatewayLaunchAgentManager.set(
+                            failure = await self.launchAgentDisableGeneration == stopGeneration
+                                ? (GatewayLaunchAgentManager.set(
                                     enabled: false,
                                     port: GatewayEnvironment.gatewayPort(),
                                     expectedServiceAuthority: custody.authority,
-                                    checkCurrent: mutationCheck)
+                                    checkCurrent: mutationCheck))?.message
                                 : nil
                         }
                     } else {
