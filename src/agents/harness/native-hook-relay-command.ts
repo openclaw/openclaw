@@ -52,6 +52,7 @@ export function buildNativeHookRelayCommandWithStateDatabase(params: {
   event: NativeHookRelayEvent;
   preToolUseUnavailable?: "noop";
   timeoutMs?: number;
+  registrationTimeoutMs?: number;
   executable?: string;
   nice?: number | false;
   nodeExecutable?: string;
@@ -107,6 +108,9 @@ export function buildNativeHookRelayCommandWithStateDatabase(params: {
       : []),
     "--timeout",
     String(timeoutMs),
+    ...(!params.remoteCredentialPath && params.registrationTimeoutMs !== undefined
+      ? ["--registration-timeout", String(params.registrationTimeoutMs)]
+      : []),
   ]);
   return process.platform === "win32" ? command : `exec ${command}`;
 }

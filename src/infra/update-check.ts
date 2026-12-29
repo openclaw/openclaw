@@ -603,7 +603,10 @@ async function prepareNpmTagLookup(
     const startedAt = performance.now();
     const answer = await runCommand(["npm", "config", "get", "registry", "--global"], {
       ...options,
-      timeoutMs: Math.min(5000, timeoutMs / 2),
+      timeoutMs: Math.min(
+        resolveTimeoutMs("infra.update-registry-probe", 5_000, undefined, options.env),
+        timeoutMs / 2,
+      ),
     }).catch(() => undefined);
     const registry = answer?.code === 0 ? URL.parse(answer.stdout.trim())?.href : undefined;
     const mirrored = registry

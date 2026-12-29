@@ -94,6 +94,7 @@ beforeEach(() => {
   mockProcessPlatform("linux");
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const [target, key, descriptor] of [
     [process.versions, "bun", bunDescriptor],
@@ -307,9 +308,17 @@ it.each([
   ["native validation", 2_000, 0, null],
   ["parent lookup", 1_999.5, 0, null],
   ["parent lookup", 1_900, 100, 100],
+  ["parent lookup", 100, 0, 1_000],
+  ["parent lookup", 200, 0, 250, 250],
+  ["native validation", 300, 0, 1_500, 1_500],
+  ["native validation", 400, 0, 1_600, 3_000],
 ] as const)(
   "shares Darwin discovery time with fallback after %s (%i + %i ms)",
-  (failure, elapsed, fallbackElapsed, expectedTimeout) => {
+  (failure, elapsed, fallbackElapsed, expectedTimeout, configured?: number) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "process.service-child-group-ownership.process-rows": configured }),
+    );
     mockProcessPlatform("darwin");
     const root = owner + 1;
     const escaped = owner + 2;

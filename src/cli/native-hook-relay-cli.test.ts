@@ -46,7 +46,7 @@ describe("native hook relay CLI", () => {
 
     await expect(
       runNativeHookRelayCliFromArgvForTest(
-        "node openclaw.mjs hooks relay --provider=codex --relay-id relay-1 --state-db /tmp/profile/state/openclaw.sqlite --generation generation-1 --event pre_tool_use --pre-tool-use-unavailable noop --timeout 1234".split(
+        "node openclaw.mjs hooks relay --provider=codex --relay-id relay-1 --state-db /tmp/profile/state/openclaw.sqlite --generation generation-1 --event pre_tool_use --pre-tool-use-unavailable noop --timeout 1234 --registration-timeout 450".split(
           " ",
         ),
         { stdin: Readable.from(["{}"]), invokeBridge: invokeBridge as never },
@@ -61,6 +61,7 @@ describe("native hook relay CLI", () => {
         generation: "generation-1",
         event: "pre_tool_use",
         timeoutMs: expect.any(Number),
+        registrationTimeoutMs: 450,
       }),
     );
   });

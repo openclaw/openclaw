@@ -1,6 +1,7 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { getRuntimeProbeTimeoutMs } from "../daemon/runtime-paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutablePathAsync } from "../infra/executable-path.js";
@@ -136,12 +137,13 @@ export async function prepareGit(params: {
   try {
     // Bun can shadow the Node that pnpm needs when its own directory leads PATH.
     if (runsOnBun(params.node)) {
+      const probeMs = getRuntimeProbeTimeoutMs(params.env);
       const runtime = await prepareGitCandidateNodeRuntime(
         params.replayedRoot ?? params.checkout,
         env,
         "package-tooling",
         params.nodeEngine ?? null,
-        () => Math.min(5_000, remaining()),
+        () => Math.min(probeMs, remaining()),
       );
       remaining();
       if (runtime.step) {

@@ -3,6 +3,7 @@ import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advan
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { BestEffortConfigSnapshot } from "../config/io.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
 import type { collectChannelStatusIssues as collectChannelStatusIssuesFn } from "../infra/channels-status-issues.js";
@@ -72,6 +73,7 @@ export type StatusScanOverviewResult = {
 };
 
 async function resolveDifferentGatewayFolders(
+  cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   { gatewayReachable, gatewayConnection }: GatewayProbeSnapshot,
   budget: StatusGatewayProbeBudget,
@@ -85,7 +87,10 @@ async function resolveDifferentGatewayFolders(
   }
   const cli = resolveStateDir(env);
   const profileEnv = { ...env, OPENCLAW_STATE_DIR: undefined, OPENCLAW_CONFIG_PATH: undefined };
-  const timeoutMs = Math.min(1000, resolveStatusGatewayProbeTimeoutMs(budget));
+  const timeoutMs = Math.min(
+    resolveTimeoutMs("commands.status.gateway-folder-check", 1000, cfg),
+    resolveStatusGatewayProbeTimeoutMs(budget),
+  );
   if (!timeoutMs || cli === resolveStateDir(profileEnv)) {
     return undefined;
   }
@@ -285,7 +290,10 @@ export async function collectStatusScanOverview(params: {
                   configPath: snapshot.path,
                   method: "status",
                   params: { includeChannelSummary: false, includeCliProjection: true },
-                  timeoutMs: Math.min(5000, resolveStatusGatewayProbeTimeoutMs(params.opts)),
+                  timeoutMs: Math.min(
+                    resolveTimeoutMs("commands.status.degradation", 5000, cfg),
+                    resolveStatusGatewayProbeTimeoutMs(params.opts),
+                  ),
                   signal,
                   ...gatewaySnapshot.gatewayCallOverrides,
                 }).catch(() => {
@@ -354,7 +362,10 @@ export async function collectStatusScanOverview(params: {
             method: "channels.status",
             params: {
               probe: false,
-              timeoutMs: Math.min(8000, timeoutMs),
+              timeoutMs: Math.min(
+                resolveTimeoutMs("gateway.channels.status", 8000, cfg),
+                timeoutMs,
+              ),
             },
             timeoutMs,
             signal,
@@ -399,7 +410,7 @@ export async function collectStatusScanOverview(params: {
     tailscaleHttpsUrl,
     ...(advertisedControlUiLinks ? { advertisedControlUiLinks } : {}),
     differentGatewayFolders: params.textOverview
-      ? await resolveDifferentGatewayFolders(env, gatewaySnapshot, params.opts)
+      ? await resolveDifferentGatewayFolders(cfg, env, gatewaySnapshot, params.opts)
       : undefined,
     update,
     gatewaySnapshot,

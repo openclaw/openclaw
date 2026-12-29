@@ -108,7 +108,10 @@ export async function gatewayStatusCommand(
     tailnetIPv4: tailnetIPv4 ?? null,
   };
   const remotePort = portOverride ?? resolveGatewaySshRemotePort(cfg);
-  const discoveryTimeoutMs = Math.min(1200, overallTimeoutMs);
+  const discoveryTimeoutMs = Math.min(
+    resolveTimeoutMs("infra.bonjour-discovery", 1200, cfg),
+    overallTimeoutMs,
+  );
   const hasExplicitUrl = typeof opts.url === "string" && opts.url.trim().length > 0;
   const useConfiguredRemoteTargets = portOverride === undefined || hasExplicitUrl;
 
@@ -186,7 +189,8 @@ export async function gatewayStatusCommand(
         },
         async () => {
           const discoveryTask = discoverGatewayBeacons({
-            timeoutMs: discoveryTimeoutMs,
+            timeoutMs: Math.min(discoveryTimeoutMs, remainingMs()),
+            config: cfg,
             deadlineMs,
             signal: controller.signal,
             wideAreaDomain,
@@ -223,7 +227,7 @@ export async function gatewayStatusCommand(
                 target.kind === "localLoopback" && localCertificate?.ok
                   ? localCertificate.value.fingerprintSha256
                   : undefined,
-              timeoutMs: Math.max(1, resolveProbeBudgetMs(remainingMs(), target)),
+              timeoutMs: Math.max(1, resolveProbeBudgetMs(remainingMs(), target, cfg)),
               signal: controller.signal,
             });
             if (timedOut && probe.error === "aborted") {
@@ -272,7 +276,10 @@ export async function gatewayStatusCommand(
                   const config = await resolveSshConfig(parsed, {
                     explicitPort: parsed.explicitPort,
                     identity: sshIdentity ?? undefined,
-                    timeoutMs: Math.min(800, remainingMs()),
+                    timeoutMs: Math.min(
+                      resolveTimeoutMs("infra.ssh-config", 800, cfg),
+                      remainingMs(),
+                    ),
                     signal: controller.signal,
                   });
                   if (config) {
@@ -315,7 +322,10 @@ export async function gatewayStatusCommand(
                 hostKeyPolicy: cfg.gateway?.remote?.sshHostKeyPolicy,
                 localPortPreferred: remotePort,
                 remotePort,
-                timeoutMs: Math.min(1500, remainingMs()),
+                timeoutMs: Math.min(
+                  resolveTimeoutMs("commands.gateway-status.ssh-tunnel-start", 1500, cfg),
+                  remainingMs(),
+                ),
                 signal: controller.signal,
               });
             } catch (err) {

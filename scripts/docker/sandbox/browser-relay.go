@@ -88,8 +88,16 @@ func (relay cdpRelay) handle(client net.Conn) {
 	bridge(client, relay.upstream, io.MultiReader(&prefix, client))
 }
 
+func upstreamConnectTimeout() time.Duration {
+	ms, err := strconv.ParseUint(os.Getenv("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS"), 10, 32)
+	if err != nil || ms == 0 || ms > 2_147_000_000 {
+		return 5 * time.Second
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 func bridge(client net.Conn, address string, fromClient io.Reader) (connected bool, err error) {
-	upstream, err := net.DialTimeout("tcp4", address, headerTimeout)
+	upstream, err := net.DialTimeout("tcp4", address, upstreamConnectTimeout())
 	if err != nil {
 		return false, err
 	}

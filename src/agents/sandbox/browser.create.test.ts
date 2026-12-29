@@ -399,6 +399,40 @@ describe("sandbox browser lifecycle", () => {
     },
   );
 
+  it.each([
+    { configured: undefined, envMs: undefined, expected: undefined },
+    { configured: 350, envMs: 7_000, expected: "350" },
+    { configured: 8_000, envMs: 350, expected: "8000" },
+    { configured: undefined, envMs: 7_000, expected: "7000" },
+  ])(
+    "delivers only the relay's selected host timeout: $expected",
+    async ({ configured, envMs, expected }) => {
+      const key = "sandbox-browser.upstream-connect";
+      const config = configured === undefined ? {} : { timeouts: { [key]: configured } };
+      await withEnvAsync(
+        {
+          OPENCLAW_TIMEOUTS: JSON.stringify({ [key]: envMs, "unrelated.operation": 123 }),
+          HOST_ONLY_FIXTURE: "host-only",
+        },
+        async () => {
+          await ensureTestSandboxBrowser({ config });
+          const env = requireDockerCreateEnvEntries();
+          expect(
+            env.filter((entry) => entry.startsWith("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=")),
+          ).toEqual(
+            expected === undefined ? [] : [`OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=${expected}`],
+          );
+          expect(
+            env.some(
+              (entry) =>
+                entry.startsWith("OPENCLAW_TIMEOUTS=") || entry.startsWith("HOST_ONLY_FIXTURE="),
+            ),
+          ).toBe(false);
+        },
+      );
+    },
+  );
+
   it("serializes concurrent provisioning for the same browser container", async () => {
     let created = false;
     let cdpAuthToken: string | undefined;
@@ -506,6 +540,17 @@ describe("sandbox browser lifecycle", () => {
     expect(dockerArgs("rm")).toBeUndefined();
   });
 
+  it("refreshes the cached attach callback when the host probe budget changes", async () => {
+    const config = (ms: number) => ({ timeouts: { "sandbox-browser.host-cdp-probe": ms } });
+    await ensureTestSandboxBrowser({ config: config(350) });
+    reuseCreatedBrowser();
+    await ensureTestSandboxBrowser({ config: config(350) });
+    expect(startBrowserBridgeServer).toHaveBeenCalledTimes(1);
+    await ensureTestSandboxBrowser({ config: config(1_600) });
+    expect(startBrowserBridgeServer).toHaveBeenCalledTimes(2);
+    expect(dockerArgs("rm")).toBeUndefined();
+  });
+
   it.each([200, 503])(
     "cancels the CDP probe response body after a %i startup probe",
     async (status) => {
@@ -537,87 +582,111 @@ describe("sandbox browser lifecycle", () => {
     },
   );
 
-  it("keeps a stalled CDP request inside the browser startup deadline", async ({ signal }) => {
-    const requestReceived = createDeferredCore();
-    const responseClosed = createDeferredCore();
-    const probeAdmitted = createDeferredCore();
-    let requestPath: string | undefined;
-    await withServer(
-      (req, res) => {
-        requestPath = req.url;
-        req.resume();
-        res.on("close", () => responseClosed.resolve());
-        requestReceived.resolve();
-      },
-      async (baseUrl) => {
-        const cdpPort = Number(new URL(baseUrl).port);
-        dockerMocks.readDockerPort.mockImplementation(
-          async (_containerName: string, port: number) =>
-            port === 9222 ? cdpPort : port === 6080 ? 49101 : null,
-        );
-        bridgeMocks.startBrowserBridgeServer.mockImplementationOnce(async (params) => {
-          probeAdmitted.resolve();
-          await params.onEnsureAttachTarget?.({});
-          throw new Error("expected CDP startup to time out before bridge creation");
-        });
-
-        const cfg = buildConfig(false);
-        cfg.browser.autoStartTimeoutMs = 250;
-        let settled = false;
-        const errors: unknown[] = [];
-        let startupResult: Promise<unknown> | undefined;
-        try {
-          vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-          startupResult = ensureTestSandboxBrowser({ cfg })
-            .then(
-              () => new Error("Sandbox browser startup completed before the stalled request"),
-              (error: unknown) => error,
-            )
-            .finally(() => {
-              settled = true;
-            });
-          const earlySettlement = startupResult.then((error) => {
-            throw error;
+  it.for([
+    { probeMs: undefined, startupMs: 4_000, firstAbortMs: 1_000 },
+    { probeMs: 250, startupMs: 4_000, firstAbortMs: 250 },
+    { probeMs: 2_300, startupMs: 4_000, firstAbortMs: 2_300 },
+    { probeMs: 2_300, startupMs: 250, firstAbortMs: 250 },
+  ])(
+    "aborts the actual CDP request at $firstAbortMs ms (probe $probeMs, startup $startupMs)",
+    async ({ probeMs, startupMs, firstAbortMs }, { signal }) => {
+      const config = {
+        timeouts: {
+          ...(probeMs === undefined ? {} : { "sandbox-browser.host-cdp-probe": probeMs }),
+          "sandbox-browser.cdp-probe": 37,
+          "agents.sandbox.browser-startup": 8_000,
+        },
+      };
+      const fetch = globalThis.fetch;
+      let firstSignal: AbortSignal | null | undefined;
+      vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+        firstSignal ??= init?.signal;
+        return fetch(url, init);
+      });
+      const requestReceived = createDeferredCore();
+      const responseClosed = createDeferredCore();
+      const probeAdmitted = createDeferredCore();
+      let requestPath: string | undefined;
+      await withServer(
+        (req, res) => {
+          requestPath = req.url;
+          req.resume();
+          res.on("close", () => responseClosed.resolve());
+          requestReceived.resolve();
+        },
+        async (baseUrl) => {
+          const cdpPort = Number(new URL(baseUrl).port);
+          dockerMocks.readDockerPort.mockImplementation(
+            async (_containerName: string, port: number) =>
+              port === 9222 ? cdpPort : port === 6080 ? 49101 : null,
+          );
+          bridgeMocks.startBrowserBridgeServer.mockImplementationOnce(async (params) => {
+            probeAdmitted.resolve();
+            await params.onEnsureAttachTarget?.({});
+            throw new Error("expected CDP startup to time out before bridge creation");
           });
-          await withinTest(Promise.race([probeAdmitted.promise, earlySettlement]), signal);
-          await withinTest(Promise.race([requestReceived.promise, earlySettlement]), signal);
 
-          expect(requestPath).toBe("/json/version");
-          await vi.advanceTimersByTimeAsync(cfg.browser.autoStartTimeoutMs - 1);
-          expect(settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          const result = await withinTest(startupResult, signal);
-          expect(result).toBeInstanceOf(Error);
-          expect((result as Error).message).toContain(
-            `within ${cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
-          );
-          expect(dockerMocks.execDocker).toHaveBeenCalledWith(
-            ["rm", "-f", "openclaw-sbx-browser-session-test-0661d10a"],
-            { allowFailure: true },
-          );
-          await withinTest(responseClosed.promise, signal);
-        } catch (error) {
-          errors.push(error);
-        }
-        try {
-          if (startupResult && !settled) {
-            await vi.advanceTimersByTimeAsync(cfg.browser.autoStartTimeoutMs);
-            await withinTest(startupResult, signal);
+          const cfg = buildConfig(false);
+          cfg.browser.autoStartTimeoutMs = startupMs;
+          let settled = false;
+          const errors: unknown[] = [];
+          let startupResult: Promise<unknown> | undefined;
+          try {
+            vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+            startupResult = ensureTestSandboxBrowser({ cfg, config })
+              .then(
+                () => new Error("Sandbox browser startup completed before the stalled request"),
+                (error: unknown) => error,
+              )
+              .finally(() => {
+                settled = true;
+              });
+            const earlySettlement = startupResult.then((error) => {
+              throw error;
+            });
+            await withinTest(Promise.race([probeAdmitted.promise, earlySettlement]), signal);
+            await withinTest(Promise.race([requestReceived.promise, earlySettlement]), signal);
+
+            expect(requestPath).toBe("/json/version");
+            vi.advanceTimersByTime(firstAbortMs - 1);
+            expect(settled).toBe(false);
+            expect(firstSignal?.aborted).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(firstSignal?.aborted).toBe(true);
+            vi.advanceTimersByTime(startupMs - firstAbortMs);
+            const result = await withinTest(startupResult, signal);
+            expect(result).toBeInstanceOf(Error);
+            expect((result as Error).message).toContain(
+              `within ${cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
+            );
+            expect(dockerMocks.execDocker).toHaveBeenCalledWith(
+              ["rm", "-f", "openclaw-sbx-browser-session-test-0661d10a"],
+              { allowFailure: true },
+            );
+            await withinTest(responseClosed.promise, signal);
+          } catch (error) {
+            errors.push(error);
           }
-        } catch (error) {
-          errors.push(error);
-        } finally {
-          vi.useRealTimers();
-        }
-        if (errors.length === 1) {
-          throw errors[0];
-        }
-        if (errors.length > 1) {
-          throw new AggregateError(errors, "CDP test and fixture cleanup failed");
-        }
-      },
-    );
-  });
+          try {
+            if (startupResult && !settled) {
+              await vi.advanceTimersByTimeAsync(cfg.browser.autoStartTimeoutMs);
+              await withinTest(startupResult, signal);
+            }
+          } catch (error) {
+            errors.push(error);
+          } finally {
+            vi.useRealTimers();
+          }
+          if (errors.length === 1) {
+            throw errors[0];
+          }
+          if (errors.length > 1) {
+            throw new AggregateError(errors, "CDP test and fixture cleanup failed");
+          }
+        },
+      );
+    },
+  );
 
   it("retains a stale container and cached bridge until bridge cleanup can retry", async () => {
     const cached = seedExistingBrowser();

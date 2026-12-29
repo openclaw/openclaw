@@ -159,41 +159,67 @@ describe("bonjour-discovery", () => {
     },
   );
 
-  it("falls back to tailnet DNS probing for wide-area when split DNS is not configured", async () => {
-    const zone = WIDE_AREA_DOMAIN.replace(/\.$/, "");
-    const serviceBase = `_openclaw-gw._tcp.${zone}`;
-    const studioService = `studio-gateway.${serviceBase}`;
+  it.each([
+    ["defaults", undefined, 5000, [700, 250, 350], [1, 1]],
+    ["shorter", 100, 5000, [100, 101, 102], [1, 1]],
+    ["longer", 2000, 5000, [2000, 2001, 2002], [3, 3]],
+    ["outer limit", 2000, 450, [450, 450, 450], [1, 1]],
+  ] as const)(
+    "uses %s budgets for wide-area fallback when split DNS is unavailable",
+    async (_, base, remaining, expected, digSeconds) => {
+      vi.spyOn(performance, "now").mockReturnValue(50);
+      vi.spyOn(Date, "now").mockReturnValue(0);
+      const config = {
+        timeouts:
+          base === undefined
+            ? undefined
+            : {
+                "infra.bonjour-discovery.tailscale-status": base,
+                "infra.bonjour-discovery.dns-ptr": base + 1,
+                "infra.bonjour-discovery.dns-record": base + 2,
+              },
+      };
+      const zone = WIDE_AREA_DOMAIN.replace(/\.$/, "");
+      const serviceBase = `_openclaw-gw._tcp.${zone}`;
+      const studioService = `studio-gateway.${serviceBase}`;
 
-    const dig = "dig +short +time=1 +tries=1 @100.123.224.76";
-    mockCommands("darwin", {
-      "dns-sd -B _openclaw-gw._tcp local.": "",
-      [`dns-sd -B _openclaw-gw._tcp ${WIDE_AREA_DOMAIN}`]: "",
-      "tailscale status --json": JSON.stringify({
-        Self: { TailscaleIPs: ["100.69.232.64"] },
-        Peer: { "peer-1": { TailscaleIPs: ["100.123.224.76"] } },
-      }),
-      [`${dig} ${serviceBase} PTR`]: `${studioService}.\n`,
-      [`${dig} ${studioService} SRV`]: `0 0 18789 studio.${zone}.\n`,
-      [`${dig} ${studioService} TXT`]:
-        '"displayName=Studio" "gatewayPort=18789" "transport=gateway" "sshPort=22" "tailnetDns=peters-mac-studio-1.sheep-coho.ts.net" "cliPath=/opt/homebrew/bin/openclaw" ',
-    });
+      const dig = (seconds: number) => `dig +short +time=${seconds} +tries=1 @100.123.224.76`;
+      const run = mockCommands("darwin", {
+        "dns-sd -B _openclaw-gw._tcp local.": "",
+        [`dns-sd -B _openclaw-gw._tcp ${WIDE_AREA_DOMAIN}`]: "",
+        "tailscale status --json": JSON.stringify({
+          Self: { TailscaleIPs: ["100.69.232.64"] },
+          Peer: { "peer-1": { TailscaleIPs: ["100.123.224.76"] } },
+        }),
+        [`${dig(digSeconds[0])} ${serviceBase} PTR`]: `${studioService}.\n`,
+        [`${dig(digSeconds[1])} ${studioService} SRV`]: `0 0 18789 studio.${zone}.\n`,
+        [`${dig(digSeconds[1])} ${studioService} TXT`]:
+          '"displayName=Studio" "gatewayPort=18789" "transport=gateway" "sshPort=22" "tailnetDns=peters-mac-studio-1.sheep-coho.ts.net" "cliPath=/opt/homebrew/bin/openclaw" ',
+      });
 
-    const beacons = await discoverGatewayBeacons({
-      timeoutMs: 1200,
-      wideAreaDomain: WIDE_AREA_DOMAIN,
-    });
+      const beacons = await discoverGatewayBeacons({
+        timeoutMs: 6000,
+        deadlineMs: 50 + remaining,
+        config,
+        wideAreaDomain: WIDE_AREA_DOMAIN,
+      });
 
-    const beacon = getOnlyBeacon(beacons);
-    expect(beacon).toMatchObject({
-      domain: WIDE_AREA_DOMAIN,
-      instanceName: "studio-gateway",
-      displayName: "Studio",
-      host: `studio.${zone}`,
-      port: 18789,
-      gatewayPort: 18789,
-      sshPort: 22,
-      tailnetDns: "peters-mac-studio-1.sheep-coho.ts.net",
-      cliPath: "/opt/homebrew/bin/openclaw",
-    });
-  });
+      const waits = run.mock.calls
+        .filter(([argv]) => argv[0] !== "dns-sd")
+        .map(([, opts]) => (typeof opts === "number" ? opts : opts.timeoutMs));
+      expect(waits).toEqual([expected[0], expected[1], expected[1], expected[2], expected[2]]);
+      const beacon = getOnlyBeacon(beacons);
+      expect(beacon).toMatchObject({
+        domain: WIDE_AREA_DOMAIN,
+        instanceName: "studio-gateway",
+        displayName: "Studio",
+        host: `studio.${zone}`,
+        port: 18789,
+        gatewayPort: 18789,
+        sshPort: 22,
+        tailnetDns: "peters-mac-studio-1.sheep-coho.ts.net",
+        cliPath: "/opt/homebrew/bin/openclaw",
+      });
+    },
+  );
 });

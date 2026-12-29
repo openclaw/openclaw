@@ -15,8 +15,9 @@ import * as ports from "../infra/ports-inspect.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import * as utils from "../utils.js";
-import { startScheduledTask } from "./schtasks-control.js";
+import { runScheduledTaskOrThrow, startScheduledTask } from "./schtasks-control.js";
 import { readScheduledTaskCommand } from "./schtasks-layout.js";
+import { readScheduledTaskRuntime } from "./schtasks-runtime.js";
 import * as gatewayService from "./service.js";
 import { createMockGatewayService } from "./service.test-helpers.js";
 
@@ -219,6 +220,39 @@ it.each([
         "Gateway",
       );
     }
+  },
+);
+
+it.each([
+  { observation: undefined, outer: 15_000, expected: 5_000 },
+  { observation: 0, outer: 15_000, expected: 5_000 },
+  { observation: 40, outer: 15_000, expected: 40 },
+  { observation: 8_000, outer: 15_000, expected: 8_000 },
+  { observation: 8_000, outer: 900, expected: 650 },
+])(
+  "limits only the repeated launch observation to $expected ms",
+  async ({ observation, outer, expected }) => {
+    const { env } = await fixture("node");
+    env.OPENCLAW_TIMEOUTS = JSON.stringify({
+      "daemon.scheduled-task-fallback": outer,
+      "daemon.scheduled-task-launch-observation": observation,
+    });
+    native.enabled = true;
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const sleep = vi.spyOn(utils, "sleep").mockImplementation(async (ms) => {
+      elapsed += ms;
+    });
+    const observe = vi.mocked(readScheduledTaskRuntime);
+    observe
+      .mockClear()
+      .mockResolvedValueOnce({ status: "stopped", lastRunResult: "267011" })
+      .mockResolvedValueOnce({ status: "running" });
+    await expect(
+      runScheduledTaskOrThrow({ env, taskName: native.taskName, scriptPath: native.scriptPath }),
+    ).resolves.toBe("scheduled-task");
+    expect(observe.mock.calls.map(([, opts]) => opts?.timeoutMs)).toEqual([outer, expected]);
+    expect(sleep).toHaveBeenCalledExactlyOnceWith(250);
   },
 );
 

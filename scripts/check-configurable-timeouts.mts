@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, posix, resolve } from "node:path";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import * as ts from "typescript/ast";
 import { createFileSystem, createFileSystemWithLib } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
@@ -2445,6 +2446,7 @@ function fixedTimeouts(
         "AbortSignal",
         "Promise",
         "AbortController",
+        "Math",
         "Error",
         "Bun",
       ].includes(key)
@@ -5066,10 +5068,33 @@ function fixedTimeouts(
   for (const [consumer, field] of requestOptions) {
     acceptOption(field, consumer, enforcesDeadline(consumer.call, consumer.call));
   }
+  function mathPair(value: ts.Expression, name: "min" | "max") {
+    const call = unwrapExpression(value);
+    if (
+      ts.isCallExpression(call) &&
+      ts.isPropertyAccessExpression(call.expression) &&
+      call.expression.name.text === name &&
+      globalBuiltin(call.expression.expression, "Math") &&
+      call.arguments.length === 2 &&
+      !call.arguments.some(ts.isSpreadElement)
+    ) {
+      return call.arguments.map(unwrapExpression);
+    }
+    return undefined;
+  }
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
       return node.text;
+    }
+    const floor = mathPair(node, "max");
+    const upper = floor?.some((arg) => ts.isNumericLiteral(arg) && Number(arg.text) <= 1)
+      ? floor.find((arg) => !ts.isNumericLiteral(arg))
+      : node;
+    const caps = upper && mathPair(upper, "min");
+    const cap = caps?.find(ts.isNumericLiteral);
+    if (cap && Number(cap.text) > 0 && Number(cap.text) < MAX_TIMER_TIMEOUT_MS) {
+      return cap.text;
     }
     if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
       const initializer = constantAt(node, constants, checker);

@@ -269,6 +269,51 @@ describe("gateway-status command", () => {
     },
   );
 
+  it.each([
+    ["defaults", undefined, 8_000, [1200, 800, 1500, 2000, 800, 1500]],
+    ["shorter", 400, 8_000, [400, 401, 402, 403, 404, 405]],
+    ["longer", 3000, 8_000, [3000, 3001, 3002, 3003, 3004, 3005]],
+    ["outer limit", 3000, 900, [900, 900, 900, 900, 900, 900]],
+  ] as const)("passes %s probe budgets to their operations", async (_, base, outer, expected) => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const timeouts =
+      base === undefined
+        ? undefined
+        : {
+            "infra.bonjour-discovery": base,
+            "infra.ssh-config": base + 1,
+            "commands.gateway-status.ssh-tunnel-start": base + 2,
+            "commands.gateway-status.ssh-probe": base + 3,
+            "commands.gateway-status.loopback-probe": base + 4,
+            "commands.gateway-status.remote-probe": base + 5,
+          };
+    const remoteUrl = "wss://gateway.example.test:18789";
+    for (const mode of ["remote", "local"] as const) {
+      probeGateway.mockClear();
+      readBestEffortConfig.mockResolvedValueOnce({
+        gateway: { mode, remote: { url: remoteUrl } },
+        timeouts,
+      });
+      await run({ timeout: String(outer), ssh: "user@gateway.example.test", token: "test-token" });
+      expect(discoverGatewayBeacons).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeoutMs: expected[0] }),
+      );
+      expect(resolveSshConfig).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timeoutMs: expected[1] }),
+      );
+      expect(startSshPortForward).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeoutMs: expected[2] }),
+      );
+      const calls = readProbeCalls();
+      expect(calls.find((call) => call.sshTunnel)?.timeoutMs).toBe(expected[3]);
+      expect(calls.find((call) => !call.sshTunnel && call.url !== remoteUrl)?.timeoutMs).toBe(
+        mode === "remote" ? expected[4] : outer,
+      );
+      expect(requireProbeCall(remoteUrl).timeoutMs).toBe(mode === "local" ? expected[5] : outer);
+    }
+  });
+
   it("uses the command timeout without a CLI override when called directly", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     readBestEffortConfig.mockResolvedValueOnce({

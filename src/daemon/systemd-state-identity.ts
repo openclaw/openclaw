@@ -1,16 +1,31 @@
 import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { execFileUtf8 } from "./exec-file.js";
+import type { GatewayServiceEnv } from "./service-types.js";
 import type { SystemdBusQuery } from "./systemd-bus-query.js";
 
 export async function readSystemdAccountHome(
   user: string,
+  env: GatewayServiceEnv,
   remainingMs = Infinity,
 ): Promise<string | undefined> {
   try {
+    const timeout = Math.min(
+      resolveTimeoutMs(
+        "daemon.systemd-service-account-command.service-account-name",
+        1_000,
+        undefined,
+        env,
+      ),
+      Math.floor(remainingMs),
+    );
+    if (timeout < 1) {
+      return undefined;
+    }
     const key = user || "0";
     const result = await execFileUtf8("/usr/bin/getent", ["passwd", key], {
-      timeout: Math.min(1_000, remainingMs),
+      timeout,
     });
     const fields = result.stdout.trim().split(":");
     const name = fields[0];

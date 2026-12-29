@@ -274,6 +274,12 @@ it("follows reachable duration branches only at a deadline consumer", async () =
     ["ms ?? 5700", [], []],
     ["cfg.mode === undefined ? 5800 : ms", [5800], []],
     ["ms > 1000 ? 5900 : ms", [5900], []],
+    ["Math.min(6_100, remainingMs)", [6100], []],
+    ["Math.max(1, Math.min(deadline - Date.now(), 6_200))", [6200], []],
+    ["Math.min(resolveTimeoutMs('probe', 6_300), remainingMs)", [], []],
+    ["Math.max(1, ms)", [], []],
+    ["Math.min(2_147_483_647, ms)", [], []],
+    ["Math.min(ms, 0)", [], []],
   ] as const;
   const families = [
     ["option", "axios.get(url,{timeout:D})", "deadline"],
@@ -307,6 +313,21 @@ it("follows reachable duration branches only at a deadline consumer", async () =
     }
     write(path, lines.join("\n"));
   }
+  write(
+    "src/probe.ts",
+    [
+      "const requestMs = Math.max(1, Math.min(1000, deadline - performance.now()));",
+      "const ctrl = new AbortController();",
+      "const timer = setTimeout(ctrl.abort.bind(ctrl), requestMs);",
+      "try { await fetch(url, {signal: ctrl.signal}); } finally { clearTimeout(timer); }",
+      "function shadowed(Math) { fetch(url, {signal: AbortSignal.timeout(Math.min(2000, remaining))}); }",
+    ].join("\n"),
+  );
+  expected.push("src/probe.ts:3 1000");
+  write(
+    "src/replaced.ts",
+    "globalThis.Math = shim; fetch(url, {signal: AbortSignal.timeout(Math.min(2000, remaining))});",
+  );
   const warnings: string[] = [];
   const hits = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
     warnings.push(message),

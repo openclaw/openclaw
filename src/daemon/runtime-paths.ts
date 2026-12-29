@@ -110,8 +110,8 @@ function buildBunCandidates(
   return candidates;
 }
 
-const getRuntimeProbeTimeoutMs = () =>
-  resolveTimeoutMs("daemon.runtime-paths.runtime-probe", 5_000);
+export const getRuntimeProbeTimeoutMs = (env?: NodeJS.ProcessEnv) =>
+  resolveTimeoutMs("daemon.runtime-paths.runtime-probe", 5_000, undefined, env);
 
 const RUNTIME_PROBE_ENV_KEYS = [
   "PATH",

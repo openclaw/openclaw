@@ -6,6 +6,8 @@ export type CachedBrowserBridge = {
   containerName: string;
   authToken?: string;
   authPassword?: string;
+  hostCdpProbeTimeoutMs?: number;
+  autoStartTimeoutMs?: number;
 };
 
 export type BrowserBridgeKey = string | DisposableStack;

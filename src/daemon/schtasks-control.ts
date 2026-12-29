@@ -78,10 +78,15 @@ async function shouldFallbackScheduledTaskLaunch(params: {
   env: GatewayServiceEnv;
   scriptPath: string;
   command: GatewayServiceCommandConfig | null;
+  timeoutMs: number;
 }): Promise<boolean> {
-  const deadline =
-    performance.now() +
-    resolveTimeoutMs("daemon.scheduled-task-fallback", SCHEDULED_TASK_FALLBACK_TIMEOUT_MS);
+  const deadline = performance.now() + params.timeoutMs;
+  const observationTimeoutMs = resolveTimeoutMs(
+    "daemon.scheduled-task-launch-observation",
+    5_000,
+    undefined,
+    params.env,
+  );
   const readLaunchObservation = async (timeoutMs: number) => {
     const runtime = await readScheduledTaskRuntime(params.env, {
       timeoutMs,
@@ -144,7 +149,7 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     if (remaining <= 0) {
       break;
     }
-    const current = await readLaunchObservation(Math.min(5_000, remaining));
+    const current = await readLaunchObservation(Math.min(observationTimeoutMs, remaining));
     if (current.state !== "not-yet-run" && current.state !== "stopped-success") {
       return false;
     }
@@ -191,11 +196,18 @@ export async function runScheduledTaskOrThrow(params: {
     throw new Error(`schtasks run failed: ${detail}`);
   }
   params.onMutation?.();
+  const timeoutMs = resolveTimeoutMs(
+    "daemon.scheduled-task-fallback",
+    SCHEDULED_TASK_FALLBACK_TIMEOUT_MS,
+    undefined,
+    params.env,
+  );
   if (
     !(await shouldFallbackScheduledTaskLaunch({
       env: params.env,
       scriptPath: params.scriptPath,
       command,
+      timeoutMs,
     }))
   ) {
     return "scheduled-task";
@@ -205,7 +217,7 @@ export async function runScheduledTaskOrThrow(params: {
     return "direct-fallback";
   }
   throw new Error(
-    `Scheduled Task ${params.taskName} did not start within ${resolveTimeoutMs("daemon.scheduled-task-fallback", SCHEDULED_TASK_FALLBACK_TIMEOUT_MS) / 1000}s after schtasks /Run; refusing a direct fallback because the queued task could still start.`,
+    `Scheduled Task ${params.taskName} did not start within ${timeoutMs / 1000}s after schtasks /Run; refusing a direct fallback because the queued task could still start.`,
   );
 }
 

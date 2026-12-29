@@ -294,6 +294,40 @@ it.each([
   expect(fetch).toHaveBeenCalledTimes(npm ? 0 : 2);
 });
 
+it.each([
+  [undefined, 20_000, 5_000],
+  [250, 20_000, 250],
+  [8_000, 20_000, 8_000],
+  [8_000, 1_000, 500],
+] as const)(
+  "limits the registry probe to %s within the %i ms lookup budget",
+  async (configured, timeoutMs, expected) => {
+    vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(true);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const run = vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+      if (argv.includes("config")) {
+        clock.mockReturnValue(100);
+        return createCommandResult({ stdout: "https://mirror.test/" });
+      }
+      return createCommandResult({ stdout: JSON.stringify({ version: "2026.6.8" }) });
+    });
+    const result = await resolveNpmChannelTag({
+      channel: "stable",
+      timeoutMs,
+      env: { OPENCLAW_TIMEOUTS: JSON.stringify({ "infra.update-registry-probe": configured }) },
+    });
+    expect(result.version).toBe("2026.6.8");
+    expect(run).toHaveBeenCalledWith(
+      expect.arrayContaining(["config", "get", "registry", "--global"]),
+      expect.objectContaining({ timeoutMs: expected }),
+    );
+    expect(run).toHaveBeenCalledWith(
+      expect.arrayContaining(["view"]),
+      expect.objectContaining({ timeoutMs: timeoutMs - 100 }),
+    );
+  },
+);
+
 it.skipIf(process.versions.bun)("checks the public registry when npm is missing", async () => {
   vi.spyOn(executablePath, "isExecutableFile").mockReturnValue(false);
   registryReply("latest", { json: { version: "2026.6.7" } });

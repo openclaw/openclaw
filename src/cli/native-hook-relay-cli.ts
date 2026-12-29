@@ -32,6 +32,7 @@ const NATIVE_HOOK_RELAY_VALUE_FLAGS = {
   "--event": "event",
   "--pre-tool-use-unavailable": "preToolUseUnavailable",
   "--timeout": "timeout",
+  "--registration-timeout": "registrationTimeout",
 } as const;
 
 type NativeHookRelayDeadline = ReturnType<typeof createNativeHookRelayDeadline>;
@@ -73,6 +74,7 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
   const generation = opts.generation?.trim() || undefined;
   const event = readRequiredOption(opts.event, "event");
   let timeoutMs: number;
+  let registrationTimeoutMs: number;
   try {
     const config =
       opts.timeout === undefined
@@ -84,6 +86,11 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
       opts.timeout,
       resolveTimeoutMs("cli.native-hook-relay-cli", 5_000, config),
       { invalidType: "error" },
+    );
+    registrationTimeoutMs = parseTimeoutMsWithFallback(
+      opts.registrationTimeout,
+      resolveTimeoutMs("cli.native-hook-bridge-registration", 100, config),
+      { flagName: "--registration-timeout", invalidType: "error" },
     );
   } catch (error) {
     writeText(stderr, formatRelayCliError("invalid native hook timeout", error));
@@ -155,7 +162,7 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
             generation,
             event,
             rawPayload,
-            registrationTimeoutMs: Math.min(100, remainingMs),
+            registrationTimeoutMs: Math.min(registrationTimeoutMs, remainingMs),
             timeoutMs: remainingMs,
           }),
         );

@@ -19,6 +19,20 @@ describe("sandbox config", () => {
     ).toBe("configured");
   });
 
+  it.each([
+    { explicitMs: undefined, expected: 640 },
+    { explicitMs: 230, expected: 230 },
+  ])(
+    "uses the scoped browser startup timeout unless explicitly overridden: $expected",
+    ({ explicitMs, expected }) => {
+      const cfg: OpenClawConfig = {
+        timeouts: { "agents.sandbox.browser-startup": 640 },
+        agents: { defaults: { sandbox: { browser: { autoStartTimeoutMs: explicitMs } } } },
+      };
+      expect(resolveSandboxConfigForAgent(cfg).browser.autoStartTimeoutMs).toBe(expected);
+    },
+  );
+
   it("caps browser autostart timeout to a timer-safe delay", () => {
     const cfg: OpenClawConfig = {
       agents: {

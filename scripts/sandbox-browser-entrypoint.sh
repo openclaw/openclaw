@@ -189,6 +189,8 @@ if [[ "${CDP_READY}" == "0" ]]; then
 fi
 
 echo "[sandbox] CDP ready. Starting relay..."
+OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS="$(timeout_ms sandbox-browser.upstream-connect "${OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS:-5000}")"
+export OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS
 
 if [[ -z "${CDP_AUTH_TOKEN}" ]]; then
   echo "[sandbox-browser] WARNING: CDP auth token unset; CDP relay will not start." >&2

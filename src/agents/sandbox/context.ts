@@ -486,6 +486,7 @@ async function resolveSandboxContextWithAuthority(
                     agentWorkspaceDir,
                     skillsWorkspaceDir,
                     cfg: resolvedCfg,
+                    config: config && { timeouts: config.timeouts },
                     evaluateEnabled,
                     bridgeAuth,
                     ssrfPolicy: resolvedBrowserConfig?.ssrfPolicy,

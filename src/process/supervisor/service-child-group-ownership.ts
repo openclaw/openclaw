@@ -456,9 +456,7 @@ function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   }
 }
 
-function readProcessRows(
-  timeoutMs = resolveTimeoutMs("process.service-child-group-ownership.process-rows", 1_000),
-): ProcessRow[] {
+function readProcessRows(remainingMs = Infinity): ProcessRow[] {
   if (process.platform === "linux") {
     return readdirSync("/proc")
       .filter((name) => /^\d+$/.test(name))
@@ -466,7 +464,10 @@ function readProcessRows(
   }
   const listing = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,command="], {
     encoding: "utf8",
-    timeout: timeoutMs,
+    timeout: Math.min(
+      resolveTimeoutMs("process.service-child-group-ownership.process-rows", 1_000),
+      remainingMs,
+    ),
     maxBuffer: 8 * 1024 * 1024,
   });
   if (listing.status !== 0 || listing.error) {
@@ -590,7 +591,7 @@ export function findEscapedDescendants(rootPid: number | undefined): ReleasedPro
     }
     if (rows === undefined) {
       try {
-        rows = readProcessRows(Math.min(1_000, remaining));
+        rows = readProcessRows(remaining);
       } catch {
         return undefined;
       }

@@ -276,19 +276,31 @@ describe("resolveGatewayProbeSnapshot", () => {
     expect(result.gatewayReachable).toBe(false);
   });
 
-  it("gives the fallback status RPC only the remaining explicit CLI timeout", async () => {
-    mocks.probeGateway.mockImplementation(async () => {
-      vi.spyOn(performance, "now").mockReturnValue(150);
-      return unreachableProbe();
-    });
-    const result = await resolveGatewayProbeSnapshot(
-      { gateway: { auth: { mode: "token", token: "tok" } } },
-      createStatusGatewayProbeBudget(250),
-    );
-    expect(readProbeCall().timeoutMs).toBe(250);
-    expect(readGatewayCall()).toMatchObject({ method: "status", timeoutMs: 100 });
-    expect(result.gatewayProbe).toMatchObject({ ok: false, error: "timeout; warn" });
-  });
+  it.each([
+    [undefined, 250, 100],
+    [500, 8000, 500],
+    [4000, 8000, 4000],
+    [4000, 250, 100],
+  ] as const)(
+    "bounds the local status RPC setting %s by the remaining %s ms budget",
+    async (setting, outer, expected) => {
+      mocks.probeGateway.mockImplementation(async () => {
+        vi.spyOn(performance, "now").mockReturnValue(150);
+        return unreachableProbe();
+      });
+      const result = await resolveGatewayProbeSnapshot(
+        {
+          gateway: { auth: { mode: "token", token: "tok" } },
+          timeouts:
+            setting === undefined ? undefined : { "commands.status.local-rpc-fallback": setting },
+        },
+        createStatusGatewayProbeBudget(outer),
+      );
+      expect(readProbeCall().timeoutMs).toBe(outer);
+      expect(readGatewayCall()).toMatchObject({ method: "status", timeoutMs: expected });
+      expect(result.gatewayProbe).toMatchObject({ ok: false, error: "timeout; warn" });
+    },
+  );
 
   it("stops an interrupted command instead of reporting its aborted probe", async () => {
     mocks.probeGateway.mockResolvedValue(unreachableProbe());
