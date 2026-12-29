@@ -7,6 +7,7 @@ import { createPreprovisionedSshSandboxBackend } from "../../agents/sandbox/ssh-
 import type { SandboxConfig, SandboxContext } from "../../agents/sandbox/types.js";
 import { resolveSessionSkillResourceMounts } from "../../agents/session-placement-skill-resources.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import { workerInferencePlacement } from "./inference-placement.js";
 import { createNodeSandboxBackend } from "./node-sandbox-backend.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
@@ -193,7 +194,13 @@ export async function createPlacementSandbox(params: {
         open: (request) => openNodeSandboxProcess(binding, request),
       },
     );
-    return withFsBridge({ ...nodePlacement, backend });
+    return withFsBridge({
+      ...nodePlacement,
+      backend,
+      ...(placement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF
+        ? { placementDeviceFolder: true as const }
+        : {}),
+    });
   }
   const sshEndpoint = environment.sshEndpoint;
   const resolveSshIdentity = params.environments.resolveSshIdentity;

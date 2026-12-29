@@ -159,6 +159,7 @@ export type SandboxContext = {
   placement?: true;
   /** Paired node hosting a placed session; its commands are reviewed as host=node commands. */
   placementNodeId?: string;
+  placementDeviceFolder?: true;
 };
 
 export type SandboxWorkspaceInfo = {
