@@ -1083,6 +1083,12 @@ export async function admitScheduledRequesterGrant(
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
+    if (
+      admitted.authority.rolePolicy &&
+      !operatorScopeSatisfied("operator.write", admitted.authority.scopes)
+    ) {
+      throw new OperatorRefusalError("role-denies", { action: "run this automation" });
+    }
     const { profileId, gatewayAccessGrant } = admitted.authority;
     const limit = requester.scopeLimit ?? admitted.authority.scopes;
     const scopes = intersectOperatorScopes(admitted.authority.scopes, limit);
