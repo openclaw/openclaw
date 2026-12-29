@@ -116,6 +116,15 @@ export function createSubagentRegistryListener(config: {
       for (const target of parents.values()) {
         emitSessionLifecycleEvent({ ...target, reason: "subagent-status", scope: "runtime" });
       }
+      // Admit work only when a yielded child waits here. Finished work can still publish a
+      // runtime change, and admission on its drained scope rejects with AbortError.
+      if (
+        ![...getSubagentRunsForRequesterSession(evt.sessionKey)].some(
+          (child) => child.waitForMessage && isYieldedSubagentRun(child),
+        )
+      ) {
+        return;
+      }
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {
           if (child.waitForMessage && isYieldedSubagentRun(child)) {

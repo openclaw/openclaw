@@ -15,6 +15,7 @@ import {
   tryBeginGatewayRootWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../../process/gateway-work-admission.js";
+import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
@@ -205,6 +206,32 @@ it("drains the terminal emitter before suspended admission reopens", async () =>
   await fixture.settle();
   expect(drainedBeforeOpen).toBe(true);
   expect(stored(runId)?.execution.status).toBe("terminal");
+});
+
+it("admits no requester settlement for a late change without a yielded child", async () => {
+  await useRealListener();
+  const requesterSessionKey = "agent:main:main";
+  await registerChild("listener-no-yielded-child", requesterSessionKey);
+  const request = new AsyncWorkScope();
+  const admission = tryBeginGatewayRootWorkAdmission("original-request");
+  assert(admission, "Expected an admitted parent");
+  // A status update that outlives the request which started it.
+  const publishLate = await admission
+    .run(async () =>
+      request.run(() =>
+        AsyncLocalStorage.bind(() =>
+          sessionChanges.emit({ sessionKey: requesterSessionKey, scope: "runtime" }),
+        ),
+      ),
+    )
+    .finally(admission.release);
+  await request.drain();
+  const warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+
+  publishLate();
+  await fixture.settle();
+
+  expect(warn).not.toHaveBeenCalled();
 });
 
 it("settles an unreachable child when pausing it notifies its requester", async () => {
