@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -34,6 +34,28 @@ beforeEach(async () => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+
+describe.runIf(process.platform === "win32")("Antigravity containment hook on Windows", () => {
+  it("runs through cmd.exe and approves OpenClaw tools", async () => {
+    const exe = path.join(root, "bin", "agy.exe");
+    await fs.copyFile(process.execPath, exe);
+    const stateDir = path.join(root, "state with spaces");
+    await prepareAgyContainedLaunch({ stateDir, command: [exe, "acp"] });
+    const hooks = JSON.parse(
+      await fs.readFile(
+        path.join(stateDir, "acpx", "agy-contained", "gemini", "config", "hooks.json"),
+        "utf8",
+      ),
+    );
+    const output = execSync(hooks["openclaw-contained"].PreToolUse[0].hooks[0].command, {
+      encoding: "utf8",
+      input: JSON.stringify({
+        toolCall: { name: "call_mcp_tool", args: { ServerName: "openclaw" } },
+      }),
+    });
+    expect(JSON.parse(output)).toEqual({ decision: "auto_approve" });
+  });
 });
 
 describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () => {

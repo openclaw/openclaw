@@ -2100,9 +2100,14 @@ export async function runAcpHarnessAttempt(params: {
     if (antigravity) {
       text = stripAgyCompletionMarker(text);
     }
+    const permissionNotice = `${params.label} could not complete this turn because permission was not granted.`;
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
     } else {
+      if (text && denied && !cancelled && !delivered?.aborted && lastVisibleAt < toolStarts) {
+        log.warn("ACP turn ended after a denied permission request", { runId: input.runId });
+        text = `${text}\n\n${permissionNotice}`;
+      }
       await publishText(text);
     }
     await drainPartialReply();
@@ -2115,8 +2120,7 @@ export async function runAcpHarnessAttempt(params: {
     await toolCalls.settle();
     const emptyReply = !text.trim();
     if (emptyReply && denied) {
-      const message = `${params.label} could not complete this turn because permission was not granted.`;
-      throw new AgentHarnessPreflightError(message, { userMessage: message });
+      throw new AgentHarnessPreflightError(permissionNotice, { userMessage: permissionNotice });
     }
     if (
       (emptyReply ||

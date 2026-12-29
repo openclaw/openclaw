@@ -2630,6 +2630,40 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "stops after the denied tool",
+      "",
+      "Checking.\n\nFixture ACP could not complete this turn because permission was not granted.",
+    ],
+    ["answers after the denied tool", "Done another way.", "Done another way."],
+  ])("reports the denial only when the agent %s", async (_label, answer, expected) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Checking." });
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "call-1",
+          title: "MCP Tool read",
+          status: "failed",
+          text: "denied",
+        });
+        await params.turn.onPermissionRequest(permissionRequest, {
+          signal: new AbortController().signal,
+        });
+        if (answer) {
+          await params.onOutputEvent({ type: "text_delta", stream: "output", text: answer });
+        }
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const result = await runAttempt(makeInput());
+    expect(result.assistantTexts).toEqual([expected]);
+  });
 });
 
 describe("runAcpHarnessAttempt native elicitation", () => {
