@@ -11,10 +11,86 @@ import { withOwnedTtsRequest } from "../../tts/tts-synthesis-support.js";
 import * as ttsRuntime from "../../tts/tts.js";
 import { runTtsConvert, runTtsVoices } from "./tts-runtime.js";
 
-it("preserves cold speech fallbacks when a custom text provider has a configured voice model", async () =>
+it("preserves cold speech fallbacks and admits only supported voice models in local conversion", async () =>
   withOpenClawTestState(
-    { env: { OPENAI_API_KEY: undefined, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined } },
+    {
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      },
+    },
     async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "elevenlabs:manual": {
+            type: "api_key",
+            provider: "elevenlabs",
+            key: "synthetic-profile-key",
+          },
+        },
+      });
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(new Uint8Array([73, 68, 51, 0]), {
+            headers: { "content-type": "audio/mpeg" },
+          }),
+      );
+      const lookup = vi.spyOn(providerAuth, "resolveProviderAuthProfileApiKey");
+      try {
+        for (const model of ["scribe_v2", "eleven_multilingual_v2", "eleven_monolingual_v1"]) {
+          const conversionConfig: OpenClawConfig = {
+            agents: { defaults: { voiceModel: { fallbacks: [`elevenlabs/${model}`] } } },
+            tts: { provider: "openai", providers: { microsoft: { enabled: false } } },
+          };
+          await state.writeConfig(conversionConfig);
+          setRuntimeConfigSnapshot(conversionConfig, conversionConfig);
+          lookup.mockClear();
+          fetchMock.mockClear();
+          if (model === "scribe_v2") {
+            await expect(
+              runTtsConvert({ text: "Only use speech models", transport: "local" }),
+            ).rejects.toThrow("microsoft: not configured");
+            expect(lookup.mock.calls.map(([params]) => params.provider)).not.toContain(
+              "elevenlabs",
+            );
+            expect(fetchMock).not.toHaveBeenCalled();
+          } else {
+            const result = await runTtsConvert({
+              text: "Only use speech models",
+              transport: "local",
+            });
+            expect(result).toMatchObject({
+              provider: "elevenlabs",
+              attempts: [
+                { provider: "openai", outcome: "skipped", reasonCode: "not_configured" },
+                { provider: "elevenlabs", outcome: "success" },
+              ],
+            });
+            expect(lookup).toHaveBeenCalledWith(
+              expect.objectContaining({ provider: "elevenlabs" }),
+            );
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            const [url, init] = fetchMock.mock.calls[0]!;
+            expect(url).toMatch(/^https:\/\/api\.elevenlabs\.io\/v1\/text-to-speech\//u);
+            expect(new Headers(init?.headers).get("xi-api-key")).toBe("synthetic-profile-key");
+            const body = init?.body;
+            if (typeof body !== "string") {
+              throw new Error("Expected a JSON string request body");
+            }
+            expect(JSON.parse(body)).toMatchObject({
+              text: "Only use speech models",
+              model_id: "eleven_multilingual_v2",
+            });
+          }
+          expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(conversionConfig);
+        }
+      } finally {
+        lookup.mockRestore();
+        fetchMock.mockRestore();
+      }
       const cfg: OpenClawConfig = {
         models: {
           providers: {

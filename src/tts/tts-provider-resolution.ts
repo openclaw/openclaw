@@ -148,7 +148,7 @@ function normalizeSpeechVoiceModelConfig(
   };
 }
 
-function resolveConfiguredSpeechVoiceModelRefs(
+export function resolveConfiguredSpeechVoiceModelRefs(
   cfg: OpenClawConfig | undefined,
   providers?: readonly SpeechProviderPlugin[],
   registry: TtsProviderRegistry = defaultProviderRegistry,
