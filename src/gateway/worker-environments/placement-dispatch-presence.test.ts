@@ -133,7 +133,7 @@ it.each(scenarios)("selects prepared capacity after %s", async (scenario) => {
   });
   const provider = support.createProvider({
     requiresNodeEnrollment: true,
-    supportedExecutionModes: ["worker-turn"],
+    supportedExecutionModes: ["remote-exec"],
     supportsProjectPreparation: () => true,
     resolvePreparationTarget: () => ({
       machineClass: "standard",
@@ -156,7 +156,7 @@ it.each(scenarios)("selects prepared capacity after %s", async (scenario) => {
   });
   const initial = await intents.prepareIntent("development", {
     repository: { agentId: "main", url: REPOSITORY_URL, ref: "main" },
-    executionMode: "worker-turn",
+    executionMode: "remote-exec",
     setupAuthorized: true,
   });
   const admitted = initial.profileSnapshot.project!;
@@ -211,6 +211,7 @@ it.each(scenarios)("selects prepared capacity after %s", async (scenario) => {
   const repository = { ...pinned, baseCommit: git.later };
   const warn = vi.fn();
   const f = await preparedHarness({
+    executionMode: "remote-exec",
     intent: initial,
     repository,
     project,
@@ -222,7 +223,7 @@ it.each(scenarios)("selects prepared capacity after %s", async (scenario) => {
       logger: { warn },
       resolveHumanPresenceDemand: () => ({
         profileId: "development",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         repository: { agentId: "main", url: REPOSITORY_URL, ref: "main" },
       }),
       presenceDemandStore: {
@@ -375,7 +376,7 @@ it.each(scenarios)("selects prepared capacity after %s", async (scenario) => {
         url: REPOSITORY_URL,
         baseCommit: scenario === "stale original" ? git.baseCommit : git.later,
       },
-      executionMode: "worker-turn",
+      executionMode: "remote-exec",
       setupAuthorized: true,
       runSetupScript: scenario !== "setup skipped",
     });

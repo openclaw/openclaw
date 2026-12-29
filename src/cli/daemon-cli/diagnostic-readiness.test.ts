@@ -578,8 +578,6 @@ it.each(
     "unknown owner": () =>
       readActiveGatewayLockIdentity.mockRejectedValue(new Error("owner identity unavailable")),
     "legacy owner": () => readActiveGatewayLockIdentity.mockResolvedValue(legacyOwner()),
-    "migration inspection failure": () =>
-      readActiveGatewayLockIdentity.mockRejectedValue(new Error("unavailable")),
   }),
 )("preserves startup grace for %s on a busy port", async (_reason, setup) => {
   readCommand.mockResolvedValue(null);

@@ -65,7 +65,7 @@ export class FakeProvider implements VoiceCallProvider {
     this.hangupCalls.push(input);
   }
 
-  async playTts(input: PlayTtsInput): Promise<void> {
+  async playTts(input: PlayTtsInput): ReturnType<VoiceCallProvider["playTts"]> {
     this.playTtsCalls.push(input);
   }
 

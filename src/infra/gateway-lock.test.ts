@@ -494,6 +494,32 @@ it("serializes concurrent stale-lock reclamation", async () => {
   await nextLock.release();
 });
 
+it("recovers a reused Windows PID whose start time takes longer than a second to read", async () => {
+  const env = await makeEnv();
+  const { stateLockPath } = await writeLockFile(env, {}, true);
+  mockProcessIdentity(null);
+  const readStartTime = vi
+    .mocked(gatewayLockProcessModule.readGatewayLockProcessStartTime)
+    .mockImplementation((_pid, _platform, timeoutMs) => (timeoutMs >= 1400 ? 222 : null));
+  const options = { ...observation(env, "win32"), requireInspection: true };
+
+  await withLock(env, { platform: "win32" }, async () => {});
+
+  await writeLockFile(env, {}, true);
+  await expect(readActiveGatewayLockIdentity({ ...options, timeoutMs: 5_000 })).resolves.toBe(
+    undefined,
+  );
+  expect(readStartTime.mock.lastCall?.[2]).toBeLessThanOrEqual(4_000);
+  await expect(
+    readActiveGatewayLockIdentity({ ...options, timeoutMs: 500 }),
+  ).rejects.toBeInstanceOf(GatewayLockError);
+  expect(readStartTime.mock.lastCall?.[2]).toBeLessThanOrEqual(500);
+
+  readStartTime.mockReturnValue(null);
+  await expectContention(env, { platform: "win32" });
+  await fs.access(stateLockPath);
+});
+
 it("preserves a fresh gateway lock that replaces the stale reclaim candidate", async () => {
   const env = await makeEnv();
   const { configPath, stateLockPath } = await writeLockFile(env, {}, true);

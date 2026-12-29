@@ -1,3 +1,4 @@
+import { iterateSessionContextMessages } from "../../../packages/agent-core/src/harness/session/session.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
@@ -6,6 +7,7 @@ import { prepareConversationCapabilityProfile } from "../../agents/conversation-
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { captureUserMessageExcerptResolver } from "../../agents/tools/user-message-excerpt.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -45,6 +47,7 @@ export async function prepareMemoryFlushAttempt(params: {
   recoveryContextTokenBudget?: number;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
+  compactionCount: number;
   resolution: MemoryFlushPlanForRunResolution;
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
@@ -203,10 +206,14 @@ export async function prepareMemoryFlushAttempt(params: {
           flushId: deriveMemoryFlushId({
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
-            compactionCount: sessionEntry.compactionCount ?? 0,
+            compactionCount: params.compactionCount,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
-            memorySession.sessionManager.buildSessionContext().messages,
+            Array.from(
+              iterateSessionContextMessages(
+                memorySession.sessionManager[sessionManagerReadTranscriptBranch](),
+              ),
+            ),
           ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,

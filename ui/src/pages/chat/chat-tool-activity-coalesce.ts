@@ -236,7 +236,7 @@ function proseBeforeCall({ source, id: callId }: Projection): number {
   return source.proseById.get(callId) ?? 0;
 }
 
-function coalesceTurn(items: ChatItem[]): ChatItem[] {
+function coalesceTurn(items: ChatItem[], turnKey: string | null): ChatItem[] {
   const projections = items.flatMap((item, index) =>
     item.kind === "message" ? readProjections(item, index) : [],
   );
@@ -320,9 +320,10 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   }
   const activities = new Map<object, Map<string, Activities>>();
   const unchangedKeys = new Map<Source, string>();
-  for (const invocation of invocations.values()) {
+  for (const [invocationKey, invocation] of invocations) {
     const owner = invocation.call ?? invocation.result!;
-    const itemKey = `${owner.source.item.key}:invocation:${identity(owner)}:${owner.name}`;
+    const scope = owner.runId ? turnKey : owner.source.item.key;
+    const itemKey = `invocation:${JSON.stringify(scope)}:${invocationKey}`;
     if (unchanged.has(owner.source)) {
       if (!unchangedKeys.has(owner.source)) {
         unchangedKeys.set(owner.source, itemKey);
@@ -559,34 +560,46 @@ export function coalesceToolActivityMessages(
   hiddenKeys?: ReadonlySet<string>,
 ): ChatItem[] {
   const result: ChatItem[] = [];
+  let turnKey: string | null = null;
   const appendTurn = (turn: ChatItem[]) => {
     if (turn.length === 0) {
       return;
     }
-    const inputs: unknown[] = [];
+    const inputs: unknown[] = [turnKey];
+    const others: ChatItem[] = [];
     let owner: object | undefined;
     for (const item of turn) {
-      const message = item.kind === "message" ? asRecord(item.message) : null;
-      if (item.kind !== "message" || !message || message["__openclawToolStreamLive"] === true) {
-        result.push(...coalesceTurn(turn));
+      inputs.push(item.kind);
+      if (item.kind !== "message") {
+        others.push(item);
+        continue;
+      }
+      const message = asRecord(item.message);
+      if (!message || message["__openclawToolStreamLive"] === true) {
+        result.push(...coalesceTurn(turn, turnKey));
         return;
       }
       owner ??= message;
-      inputs.push(item.kind, item.key, message, item.startsTurn);
+      inputs.push(item.key, message, item.startsTurn);
       inputs.push(message.content);
       if (Array.isArray(message.content)) {
         inputs.push(...message.content);
       }
     }
-    const cached = turnsByOwner.get(owner!);
+    if (!owner) {
+      result.push(...turn);
+      return;
+    }
+    const cached = turnsByOwner.get(owner);
     const entry =
       cached?.inputs.length === inputs.length &&
       inputs.every((input, index) => input === cached.inputs[index])
         ? cached
-        : { inputs, items: coalesceTurn(turn).map((item) => Object.assign({}, item)) };
-    turnsByOwner.set(owner!, entry);
+        : { inputs, items: coalesceTurn(turn, turnKey).map((item) => Object.assign({}, item)) };
+    turnsByOwner.set(owner, entry);
+    let other = 0;
     for (const item of entry.items) {
-      result.push({ ...item });
+      result.push(item.kind === "message" ? { ...item } : others[other++]!);
     }
   };
   let turn: ChatItem[] = [];
@@ -594,6 +607,7 @@ export function coalesceToolActivityMessages(
     const boundary = chatItemStartsDisplayTurn(item) || item.kind === "divider";
     if (boundary) {
       appendTurn(turn);
+      turnKey = item.key;
       turn = [];
     }
     if (hiddenKeys?.has(item.key)) {
@@ -624,7 +638,7 @@ export function carryMovedDisclosures(
     explicit: boolean,
   ) => void,
 ): void {
-  if (!previous) {
+  if (!previous || [...previous.keys()].every((id) => current.has(id))) {
     return;
   }
   const { expanded, explicit } = state;

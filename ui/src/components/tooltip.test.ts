@@ -3,6 +3,7 @@ import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { installTestLinkReader } from "../test-helpers/link-reader.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { linkReaderHovercardBootstrap } from "./link-reader-hovercard-registration.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
@@ -73,7 +74,25 @@ function interactiveTooltipContent(tooltip: TooltipElement) {
   return tooltip.shadowRoot?.querySelector(".tooltip-rich-content");
 }
 
+const pointerPositionEvents = [
+  "pointerover",
+  "pointerout",
+  "pointerenter",
+  "pointerleave",
+  "pointermove",
+];
+
+// WebKit sends trusted pointer events to whatever renders under a resting cursor.
+function ignoreRestingCursor(event: Event) {
+  if (event.isTrusted) {
+    event.stopImmediatePropagation();
+  }
+}
+
 beforeEach(() => {
+  for (const type of pointerPositionEvents) {
+    window.addEventListener(type, ignoreRestingCursor, true);
+  }
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-show-duration", "0ms");
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-hide-duration", "0ms");
 });
@@ -81,6 +100,9 @@ beforeEach(() => {
 afterEach(() => {
   document.documentElement.style.removeProperty("--openclaw-tooltip-popup-show-duration");
   document.documentElement.style.removeProperty("--openclaw-tooltip-popup-hide-duration");
+  for (const type of pointerPositionEvents) {
+    window.removeEventListener(type, ignoreRestingCursor, true);
+  }
 });
 
 describe("openclaw-tooltip", () => {
@@ -88,11 +110,7 @@ describe("openclaw-tooltip", () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true });
 
   it.each([true, false])(
     "preserves focus options without opening a tooltip (wrapped=%s)",

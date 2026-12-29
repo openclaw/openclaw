@@ -189,6 +189,7 @@ export async function deleteBrowserDashboardStopIntent(
 type BrowserSessionTabStoreRuntime = {
   state: Pick<PluginRuntime["state"], "openKeyedStore">;
   gateway?: PluginRuntime["gateway"];
+  system?: BrowserStateRuntime["system"];
 };
 
 export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStoreRuntime) {
@@ -199,6 +200,9 @@ export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStore
       overflowPolicy: "reject-new",
     }),
     sessionTabOperations: new Map(),
+    get system() {
+      return runtime.system;
+    },
     get gateway() {
       return runtime.gateway;
     },

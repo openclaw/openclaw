@@ -183,6 +183,7 @@ export const listManagedPlugins = withManagedPluginCache(
     officialCatalog?: OfficialCatalogResult;
     metadata?: PluginMetadataSnapshot;
     cachedCatalogOnly?: boolean;
+    runtimeVersion?: boolean;
   }): Promise<PluginsListResult> => {
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
     const env = params.env ?? process.env;
@@ -312,8 +313,12 @@ export const listManagedPlugins = withManagedPluginCache(
       if (presentation.description) {
         plugin.description = presentation.description;
       }
-      if (presentation.version) {
-        plugin.version = presentation.version;
+      const catalogVersion =
+        params.runtimeVersion && manifest?.format === "bundle" && record.origin !== "bundled"
+          ? (manifest.version ?? presentation.version)
+          : presentation.version;
+      if (catalogVersion) {
+        plugin.version = catalogVersion;
       }
       if (kind) {
         plugin.kind = kind;

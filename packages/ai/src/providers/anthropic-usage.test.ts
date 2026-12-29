@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { calculateCost } from "../model-utils.js";
 import type { Usage } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import {
+  applyAnthropicFastModePricing,
   applyAnthropicMessageDeltaUsage,
   applyAnthropicMessageStartUsage,
   readAnthropicCacheWriteUsage,
   readLastAnthropicIterationUsage,
 } from "./anthropic-usage.js";
+import { makeProviderModel } from "./provider-model.test-support.js";
 
 const buckets = (values?: readonly [number?, number?]) =>
   values && {
@@ -497,5 +500,35 @@ describe("Anthropic usage", () => {
       expect(omittedMarker).toEqual({ state: "unavailable" });
       expect(explicitMarker).toEqual({ state: "available" });
     });
+  });
+
+  it("preserves unpriced cost coverage when scaling Anthropic fast-mode pricing", () => {
+    const cost = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 0 };
+    const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const model = makeProviderModel("anthropic-messages", "anthropic", "claude-opus-5", {
+      cost: {
+        ...cost,
+        unpriced: ["cacheWrite"],
+        tieredPricing: [
+          { range: [0, 200_000], ...cost },
+          { range: [200_000, Infinity], ...cost, input: 10 },
+        ],
+      },
+    });
+    const fast = applyAnthropicFastModePricing(model);
+    expect(fast.cost.unpriced).toEqual(["cacheWrite"]);
+    expect(fast.cost.unpriced).not.toBe(model.cost.unpriced);
+    const usage: Usage = { ...createZeroUsage(), input: 1_000, cacheRead: 250_000 };
+    Object.assign(usage, { cacheWrite: 20_000, cacheWrite1h: 5_000 });
+    const partial = calculateCost(fast, usage);
+    expect([partial.cacheWrite, partial.total, partial.status]).toEqual([0, 0.27, "partial"]);
+    const all = applyAnthropicFastModePricing({
+      ...model,
+      cost: { ...zero, unpriced: ["input", "output", "cacheRead", "cacheWrite"] },
+    });
+    const unavailable = calculateCost(all, { ...createZeroUsage(), input: 1_000 });
+    expect([unavailable.total, unavailable.status]).toEqual([0, "unavailable"]);
+    const empty = applyAnthropicFastModePricing({ ...model, cost: { ...cost, unpriced: [] } });
+    expect(empty.cost).not.toHaveProperty("unpriced");
   });
 });

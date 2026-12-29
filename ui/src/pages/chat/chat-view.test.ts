@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type {
   GatewaySessionRow,
   ModelAuthStatusResult,
@@ -44,6 +44,7 @@ import { createChatHeaderState, renderModelControls } from "./chat-model-control
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
 import * as chatThread from "./chat-thread.ts";
 import { expectInlineImageOpened } from "./chat-view-media.test-support.ts";
@@ -93,7 +94,10 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { ChatWelcome } from "./components/chat-welcome.tsx";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
+
+await loadNoticeContent.preload();
 
 const registeredAttachmentPayloads = new Map<
   string,
@@ -828,14 +832,13 @@ describe("chat transcript rendering", () => {
         role: "user" as const,
         visibleContent: "text" as const,
         messages: [
-          createMessageEntry("user:attachment-run", {
-            role: "user",
-            content: "Send the attachment",
-            __openclaw: {
+          createMessageEntry(
+            "user:attachment-run",
+            untimedMessage("user", "Send the attachment", {
               id: "user:attachment-run",
               idempotencyKey: "attachment-run:user",
-            },
-          }),
+            }),
+          ),
         ],
         timestamp: 1,
         isStreaming: false,
@@ -1115,7 +1118,10 @@ describe("chat loading skeleton", () => {
           cost: { input: 0.001, output: 0.002 },
         },
       ],
-      selectedSession: createContextUsageSessions().sessions[0],
+      selectedSession: {
+        ...expectDefined(createContextUsageSessions().sessions[0], "session"),
+        modelProvider: "openai",
+      },
     });
 
     container.querySelector<HTMLElement>(".context-usage summary")!.click();
@@ -1134,7 +1140,7 @@ describe("chat loading skeleton", () => {
 
   it.each([
     [
-      "shows active model-switch progress over the previous run's terminal status",
+      "shows active send progress over the previous run's terminal status",
       {
         runStatus: {
           phase: "done" as const,
@@ -1142,9 +1148,9 @@ describe("chat loading skeleton", () => {
           sessionKey: "main",
           occurredAt: 1_000,
         },
-        queue: [createPendingSend({ createdAt: 999, sendState: "waiting-model" })],
+        queue: [createPendingSend({ createdAt: 999, sendState: "sending" })],
       },
-      "Preparing model",
+      "Sending message",
       false,
       true,
     ],
@@ -1317,6 +1323,7 @@ describe("chat voice controls", () => {
   });
 
   it("keeps the fallback meter and Stop usable when decorative canvas is unavailable", async () => {
+    await import("./talk/microphone-meter.ts");
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const inputLevel = new RealtimeTalkLevelSignal();
     const onToggleRealtimeTalk = vi.fn();
@@ -3194,6 +3201,8 @@ describe("chat model controls", () => {
   );
 
   it("keeps the newest speed selection when an older patch fails late", async () => {
+    const firstSent = createDeferred<boolean>();
+    const secondSent = createDeferred<boolean>();
     const pendingPatches: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
     const operations: Promise<boolean>[] = [];
     let canonical: GatewaySessionRow = {
@@ -3243,6 +3252,7 @@ describe("chat model controls", () => {
               },
               reject,
             });
+            (pendingPatches.length === 1 ? firstSent : secondSent).resolve(fastMode);
           });
         },
       },
@@ -3264,13 +3274,20 @@ describe("chat model controls", () => {
 
     const first = switchChatSetting(host, { kind: "fastMode", value: "on" });
     operations.push(first);
-    await waitForFast(() => expect(pendingPatches).toHaveLength(1));
+    // The first write can load the mutation runtime. Wait for dispatch before racing it.
+    await expect(
+      awaitGateBeforeSettlement(firstSent.promise, first, "Speed on skipped sessions.patch"),
+    ).resolves.toBe(true);
+    expect(pendingPatches).toHaveLength(1);
     const second = switchChatSetting(host, { kind: "fastMode", value: "off" });
     operations.push(second);
 
     pendingPatches[0]?.reject(new Error("boom"));
     await expect(first).resolves.toBe(false);
-    await waitForFast(() => expect(pendingPatches).toHaveLength(2));
+    await expect(
+      awaitGateBeforeSettlement(secondSent.promise, second, "Speed off skipped sessions.patch"),
+    ).resolves.toBe(false);
+    expect(pendingPatches).toHaveLength(2);
     pendingPatches[1]?.resolve();
     await expect(second).resolves.toBe(true);
 
@@ -3520,17 +3537,12 @@ describe("right-click Reply", () => {
     const onSetReply = vi.fn();
     const transcript = createTestTranscript();
     const messages = [
-      {
-        role: "user",
-        content: "hello world",
-        timestamp: 1,
-        __openclaw: {
-          id: "msg-stable-1",
-          senderId: "profile-user",
-          senderName: "User",
-          senderIdentity: { type: "profile", id: "profile-user" },
-        },
-      },
+      nativeMessage("user", "hello world", 1, {
+        id: "msg-stable-1",
+        senderId: "profile-user",
+        senderName: "User",
+        senderIdentity: { type: "profile", id: "profile-user" },
+      }),
     ];
     const container = renderChatView({ onSetReply, transcript, messages });
     const bubble = await waitForElement(container, ".chat-bubble");

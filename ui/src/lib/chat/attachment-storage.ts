@@ -1,3 +1,4 @@
+import { isNativeMobileHost, isNativeWebChromeHost } from "../../app/native-web-chrome.ts";
 import type { DurableComposerDraftAttachment } from "./chat-types.ts";
 
 export type StoredAttachment = Omit<DurableComposerDraftAttachment, "blob"> & {
@@ -11,11 +12,12 @@ export function isStoredAttachmentData(value: unknown): value is ArrayBuffer | B
 export function usesTemporaryWebKitStorage(): boolean {
   return (
     typeof window !== "undefined" &&
-    Reflect.get(window, "__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__") === true
+    (Reflect.get(window, "__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__") === true ||
+      (isNativeMobileHost() && isNativeWebChromeHost()))
   );
 }
 
-export function attachmentSize({ blob }: StoredAttachment): number {
+export function attachmentSize({ blob }: Pick<StoredAttachment, "blob">): number {
   return blob instanceof Blob ? blob.size : blob.byteLength;
 }
 

@@ -165,6 +165,7 @@ internal data class WearTranscript(
   val completedRunId: String? = null,
   val abortedRunId: String? = null,
   val failedRunId: String? = null,
+  val resolvedInputRunId: String? = null,
 )
 
 internal data class WearChatEvent(
@@ -288,9 +289,9 @@ internal class WearSendAttemptTracker(
   }
 }
 
-// Validation and a missing captured Gateway reject this invocation before admission. Neither disproves an earlier uncertain send.
+// Validation, a missing captured Gateway and an unreachable phone reject this invocation before admission. None disproves an earlier uncertain send.
 internal val WearProxyException.definitelyRejectedSend: Boolean
-  get() = code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
+  get() = notSent || code == "invalid_request" || code == "INVALID_REQUEST" || code == "gateway_changed"
 
 internal val WearProxyException.cancelledInput: Boolean
   get() = code == "chat-input-cancelled"
@@ -500,6 +501,7 @@ internal class WearGatewayRepository(
     sessionKey: String,
     expectedNodeId: String,
     gatewayRoute: String? = null,
+    inputRunId: String? = null,
   ): WearTranscript {
     val response =
       request(WearRpcMethod.ChatHistory, expectedNodeId, requirePreferredNode = false) {
@@ -507,6 +509,7 @@ internal class WearGatewayRepository(
         put("sessionKey", sessionKey)
         put("limit", 20)
         put("maxChars", 2_000)
+        inputRunId?.let { put("inputRunId", it) }
       }
     val result = response.payload.asObject("chat.history")
     val inFlight = result["inFlightRun"] as? JsonObject
@@ -518,6 +521,7 @@ internal class WearGatewayRepository(
       completedRunId = result.string("completedRunId"),
       abortedRunId = result.string("abortedRunId"),
       failedRunId = result.string("failedRunId"),
+      resolvedInputRunId = result.string("resolvedInputRunId"),
       selectedModelRef = result.string("selectedModelRef"),
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,

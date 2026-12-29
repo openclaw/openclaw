@@ -126,14 +126,12 @@ jobs:
       max-parallel: 5
       matrix:
         stage: [guards, types, lint-core, lint-extensions, lintformat]
-    # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
-    # Request 32 to clear parallel-check thresholds; see contributing/ci.md#blacksmith-runner-capacity.
-    runs-on: &linux_runner_xlarge >-
-      ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' ||
-      inputs.use_github_hosted_runners) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) ||
-      ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04'
-      || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
+    runs-on: >-
+      ${{ fromJSON(format(vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
+      toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' &&
+      (matrix.stage == 'lintformat' && 'boat-large' || 'boat-xlarge') ||
+      'blacksmith-8vcpu-ubuntu-2404'), toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP))) }}
     steps:
       - &checkout_npm_source
         name: Checkout
@@ -215,6 +213,15 @@ jobs:
         timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
 
+      - name: Prefetch historical sources for extended-stable guards
+        if: ${{ matrix.stage == 'guards' && inputs.npm_dist_tag == 'extended-stable' }}
+        run: |
+          [[ -f scripts/database-worker-inventory.mjs ]] || exit 0
+          timeout --kill-after=10s 120s git diff --no-ext-diff --no-textconv --no-renames --numstat refs/remotes/origin/main...HEAD -- \
+            {src,extensions,scripts,packages}/'*.'{ts,tsx,js,mjs,mts,cts,cjs} \
+            ':!*.test.*' ':!*.spec.*' ':!*/__tests__/*' ':!*/fixtures/*' ':!*/test/*' >/dev/null ||
+            echo '::warning::Historical source prefetch failed; continuing with normal Git reads.'
+
       - name: Check source, test types, and architecture
         env:
           SOURCE_STAGE: ${{ matrix.stage }}
@@ -253,7 +260,30 @@ jobs:
               # Keep preflight and policy in one invocation: policy reuses completed guards.
               guards) pnpm check --include-test-types --include-architecture --stage preflight --stage policy ;;
               types) pnpm check --include-test-types --include-architecture --stage typecheck ;;
-              lint-core) OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core ;;
+              lint-core)
+                # Older sources understand --only but not the npm core resource hint.
+                # Match their own host classification; constrained workers keep their tighter policy.
+                core_args=()
+                policy=scripts/lib/local-check-runtime.mts
+                if [[ -f scripts/lib/process-memory.mts ]] &&
+                  grep -q 'export function isConstrainedCiCheckHost' "$policy" &&
+                  ! grep -q 'OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE' "$policy"; then
+                  constrained="$(node --input-type=module -e '
+                    import os from "node:os";
+                    import { isConstrainedCiCheckHost } from "./scripts/lib/local-check-runtime.mts";
+                    import { readProcessMemoryCapacity } from "./scripts/lib/process-memory.mts";
+                    console.log(isConstrainedCiCheckHost({
+                      logicalCpuCount: os.availableParallelism(), totalMemoryBytes: os.totalmem(),
+                      memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes,
+                    }));
+                  ')"
+                  if [[ "$constrained" == false ]]; then
+                    export GOMAXPROCS="${GOMAXPROCS:-4}" GOMEMLIMIT="${GOMEMLIMIT:-8GiB}"
+                    core_args+=(--threads=2)
+                  fi
+                fi
+                OPENCLAW_OXLINT_NPM_PREFLIGHT_CORE=1 node --import tsx scripts/run-oxlint-shards.mts --only=core "${core_args[@]}"
+                ;;
               lint-extensions) node --import tsx scripts/run-oxlint-shards.mts --only=extensions ;;
               lintformat)
                 # The canonical lint wrapper also owns controller, i18n, and style checks.
@@ -334,9 +364,12 @@ jobs:
     name: Prepare publishable npm package
     needs: validate_npm_request
     if: ${{ needs.validate_npm_request.result == 'success' && (inputs.preflight_phase == 'prepare' || inputs.preflight_phase == 'all' || inputs.preflight_phase == 'build-only') }}
-    # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
-    # Request 32 to clear parallel-check thresholds; see contributing/ci.md#blacksmith-runner-capacity.
-    runs-on: *linux_runner_xlarge
+    runs-on: &linux_runner_xlarge >-
+      ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' ||
+      inputs.use_github_hosted_runners) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) ||
+      ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04'
+      || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
     outputs:
       prepared_bundle_json: ${{ steps.describe.outputs.bundle_json }}
     steps:
@@ -634,7 +667,12 @@ jobs:
     name: Check npm dependencies
     needs: validate_npm_request
     if: ${{ needs.validate_npm_request.result == 'success' && (inputs.preflight_phase == 'all' || inputs.preflight_phase == 'verify' || inputs.preflight_phase == 'build-only') }}
-    runs-on: *linux_runner_xlarge
+    runs-on: >-
+      ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' ||
+      inputs.use_github_hosted_runners) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-large' || 'blacksmith-8vcpu-ubuntu-2404'))) ||
+      ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04'
+      || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-large' || 'blacksmith-8vcpu-ubuntu-2404') }}
     outputs:
       proof_json: ${{ steps.proof.outputs.proof_json }}
     steps:
@@ -661,9 +699,9 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_SHA=$(git rev-parse HEAD)
-          # Dependency evidence needs the previous reachable release, including
-          # HEAD's parents; other branch and tooling-tag histories are irrelevant.
-          timeout --signal=TERM --kill-after=10s 120s git fetch --no-tags --filter=blob:none --unshallow origin \
+          # Keep full ancestry for describe HEAD^ and merge-base. Only the selected
+          # release baseline needs its tree for the dependency comparison.
+          timeout --signal=TERM --kill-after=10s 120s git fetch --no-tags --filter=tree:0 --unshallow origin \
             "$RELEASE_SHA" "+refs/tags/v*:refs/tags/v*"
           RELEASE_BRANCH_REF="refs/remotes/origin/${WORKFLOW_REF_NAME}"
           export RELEASE_SHA RELEASE_BRANCH_REF

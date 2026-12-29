@@ -24,7 +24,7 @@ import {
   uiSessionEventMatches,
 } from "./session-key.ts";
 import type { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields, type SessionPatchRowFact } from "./session-pending-rows.ts";
+import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 import type { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import type { createSessionRosterRefresh } from "./session-roster-refresh.ts";
 import {
@@ -80,7 +80,6 @@ type Host = {
 };
 
 export function createSessionReconciliation(host: Host) {
-  const pendingFields = optimisticSessionRowFields;
   const createReadRowProjection =
     (
       row: GatewaySessionRow,
@@ -103,11 +102,7 @@ export function createSessionReconciliation(host: Host) {
       );
       if (observation && !alreadyObserved) {
         host.mutations.observeArchiveRead(row);
-        host.mutations.observePendingFields(
-          row,
-          row.rowMode ? pendingFields.filter((field) => Object.hasOwn(row, field)) : pendingFields,
-          agentId,
-        );
+        host.mutations.observePendingFields(row, agentId);
       }
       return projected;
     };
@@ -185,11 +180,7 @@ export function createSessionReconciliation(host: Host) {
           matchedArchiveRow = true;
           confirmArchive(projected);
         }
-        host.mutations.observePendingFields(
-          source,
-          fields.filter((field) => pendingFields.some((name) => name === field)),
-          owned.agentId,
-        );
+        host.mutations.observePendingFields(source, owned.agentId, fields);
         return projected;
       };
       const reconcileResult = (result: SessionsListResult | null, agentId?: string | null) =>
@@ -506,11 +497,7 @@ export function createSessionReconciliation(host: Host) {
       if (rowInfo.archived !== null || fields.includes("archived")) {
         mutations.observeArchiveState(projected.key, projected.archived === true, projected);
       }
-      mutations.observePendingFields(
-        source,
-        fields.filter((field) => pendingFields.some((name) => name === field)),
-        ownerAgentId,
-      );
+      mutations.observePendingFields(source, ownerAgentId, fields);
       return projected;
     };
     const reconcileResult = (

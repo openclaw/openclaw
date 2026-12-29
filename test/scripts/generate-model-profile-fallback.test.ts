@@ -119,6 +119,44 @@ it.each([
   );
 });
 
+it("generates one exact fallback for a shared profile only when every provider agrees", async () => {
+  const providers = [provider, "other"];
+  const shared = {
+    ...thinkingLeaf,
+    appliesTo: { providers, runtimes: ["embedded"], tasks: ["chat"] },
+  };
+  put(thinkingSource, shared);
+  const generate = (owner: string | string[]) =>
+    generateModelProfileModules([
+      [
+        "DEEP",
+        thinkingSource,
+        {
+          provider: owner,
+          canonicalModelId: "chat/model",
+          defaultThinkingLevels: ["high"],
+          fallback: "defaultThinkingLevel",
+        },
+      ],
+    ]);
+  const outputs = await generate(providers);
+  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
+    '["chat/model", "high"]',
+  );
+  expect(outputs.get("src/agents/model-profiles/synthetic-thinking.generated.ts")).toContain(
+    JSON.stringify(shared),
+  );
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+  await expect(generate(provider)).rejects.toThrow("Invalid profile fallback applicability");
+  await expect(generate([provider, provider])).rejects.toThrow(
+    "Invalid profile fallback applicability",
+  );
+  put(manifestSource, { ...manifest, providers: [provider] });
+  await expect(generate(providers)).rejects.toThrow("Invalid plugin profile fallback owner");
+});
+
 it("generates config-only cache policy without adding a selectable model profile", async () => {
   put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
   const outputs = await generateModelProfileModules([
@@ -334,8 +372,17 @@ it.each([
       "nemotron-3-ultra",
     ],
   },
+  { providerId: "qwen", slug: "qwen-3-8-max", ids: ["qwen3.8-max"] },
+  { providerId: "qwen", slug: "qwen-3-8-flash", ids: ["qwen3.8-flash"] },
+  { providerId: "qwen", slug: "token-plan-qwen-3-8-max", ids: ["qwen3.8-max"] },
+  { providerId: "qwen", slug: "token-plan-qwen-3-8-flash", ids: ["qwen3.8-flash"] },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-pro-ultraspeed", ids: ["mimo-v2.6-pro-ultraspeed"] },
+  { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
+  { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
+  { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
   { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
   {

@@ -1,8 +1,10 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
-import type {
-  ChatMetadataResult,
-  ChatMetadataRefresh,
+import { pendingForegroundReply, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
+import {
+  chatMetadataCache,
+  type ChatMetadataResult,
+  type ChatMetadataRefresh,
 } from "../../lib/chat/chat-metadata-cache.ts";
 import {
   peekChatMetadata,
@@ -31,6 +33,7 @@ import { refreshChatAvatar, resolveAgentIdForSession } from "./chat-avatar.ts";
 import { cacheChatComposerSnapshot } from "./chat-composer-snapshot.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
+import { startupCommandScope } from "./chat-history-request.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
@@ -48,6 +51,11 @@ import {
   reconcileChatRunFromSessionRow,
 } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import {
+  cacheChatSessionSnapshot,
+  readChatHistoryCursor,
+  readChatSessionSnapshot,
+} from "./session-message-cache.ts";
 
 type ChatRefreshOptions = {
   deferBranches?: boolean;
@@ -68,6 +76,7 @@ type ChatMetadataBinding = {
   sessionRefreshPending?: boolean;
   sessionFactsRetryPending?: boolean;
   sessionFactsRequest?: { version: number; promise: Promise<void> };
+  openingHistory?: Promise<unknown>;
   refreshPending?: { refresh: ChatMetadataRefresh; promise: Promise<void> };
   catalogRequest?: { controller: AbortController; promise: Promise<boolean> };
   isCurrent: () => boolean;
@@ -144,6 +153,45 @@ export function applyChatAgentOwnerTransition(
   void host.loadAssistantIdentity();
 }
 
+function retainHistoryCommands(host: ChatPageHost, { commands, revision }: ChatMetadataResult) {
+  if (!revision || !host.currentSessionId) {
+    return;
+  }
+  const cache = host.chatMessagesBySession;
+  const target = { sessionKey: host.sessionKey };
+  const snapshot = readChatSessionSnapshot(cache, host, target);
+  if (
+    !snapshot?.historyState ||
+    snapshot.sessionId !== host.currentSessionId ||
+    !snapshot.deltaCursor ||
+    snapshot.deltaCursor !== readChatHistoryCursor(host) ||
+    (snapshot.historyState.stateRevision.commands === revision &&
+      snapshot.historyState.commands !== undefined)
+  ) {
+    return;
+  }
+  const history = snapshot.historyState;
+  cacheChatSessionSnapshot(cache, host, target, {
+    ...snapshot,
+    historyState: {
+      ...history,
+      commands,
+      stateRevision: { ...history.stateRevision, commands: revision },
+    },
+  });
+}
+
+function retainStartupCommands(
+  host: ChatPageHost,
+  { commands, revision }: Pick<ChatMetadataResult, "commands" | "revision">,
+) {
+  const cache = host.client && chatMetadataCache.get(host.client);
+  const scope = startupCommandScope(host);
+  if (cache) {
+    cache.startupCommands = scope && revision ? { scope, revision, commands } : undefined;
+  }
+}
+
 function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   const previous = metadataBindings.get(host);
   const client = host.client;
@@ -190,8 +238,17 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (!binding.isCurrent()) {
           return;
         }
-        binding.requiredWorkerInferenceProfileId =
-          update.type === "result" ? update.result.requiredWorkerInferenceProfileId : undefined;
+        if (update.type === "worker-profile") {
+          binding.requiredWorkerInferenceProfileId = update.profileId;
+          return;
+        }
+        if (update.type === "result") {
+          binding.requiredWorkerInferenceProfileId =
+            update.result.requiredWorkerInferenceProfileId ??
+            binding.requiredWorkerInferenceProfileId;
+        } else if (update.type !== "loading" || update.startup) {
+          binding.requiredWorkerInferenceProfileId = undefined;
+        }
         if (update.type === "invalidated" || update.type === "loading") {
           binding.sessionRefreshPending =
             update.type === "invalidated" && update.scope === "session";
@@ -225,6 +282,10 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (update.type !== "loading") {
           if (update.type === "result") {
             applyChatMetadataCommands(host, update.result);
+            retainHistoryCommands(host, update.result);
+            if (update.result.revision) {
+              retainStartupCommands(host, update.result);
+            }
           }
           if (binding.sessionFactsRetryPending) {
             binding.sessionFactsRetryPending = false;
@@ -245,6 +306,25 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   return binding;
 }
 
+function presentCachedChatModelCatalog(host: ChatPageHost): void {
+  const fresh = applyChatModelCatalogSnapshot(host);
+  host.chatModelsLoading =
+    !fresh &&
+    (Boolean(host.chatModelCatalogError) ||
+      host.chatModelsLoading ||
+      host.chatModelCatalog.length === 0);
+  host.chatModelCatalogError = null;
+}
+
+export function resumeChatMetadata(host: ChatPageHost): void {
+  const binding = metadataBindings.get(host);
+  if (binding?.openingHistory && binding.isCurrent()) {
+    presentCachedChatModelCatalog(host);
+    return;
+  }
+  void refreshChatMetadata(host);
+}
+
 export async function refreshChatMetadata(
   host: ChatPageHost,
   options?: { startup?: boolean },
@@ -256,20 +336,22 @@ export async function refreshChatMetadata(
   if (host.chatMetadataIsPresented?.() === false) {
     return;
   }
+  const reply = pendingForegroundReply(binding.client);
+  if (
+    reply &&
+    (!(await reply) || !binding.isCurrent() || host.chatMetadataIsPresented?.() === false)
+  ) {
+    return;
+  }
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
     kind: options?.startup ? "startup" : undefined,
   });
-  const freshCatalog = applyChatModelCatalogSnapshot(host);
   if (binding.refreshPending?.refresh === refresh) {
+    applyChatModelCatalogSnapshot(host);
     return binding.refreshPending.promise;
   }
+  presentCachedChatModelCatalog(host);
   binding.catalogRequest = undefined;
-  host.chatModelsLoading =
-    !freshCatalog &&
-    (Boolean(host.chatModelCatalogError) ||
-      host.chatModelsLoading ||
-      host.chatModelCatalog.length === 0);
-  host.chatModelCatalogError = null;
   const ownsRefresh = () =>
     binding.isCurrent() && refresh.isCurrent() && binding.refreshPending?.refresh === refresh;
   const catalog = refresh.catalog
@@ -373,6 +455,10 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
+    const reply = pendingReconnectReply(client);
+    if (reply && (!(await reply) || !ownsRequest())) {
+      return;
+    }
     const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
     if (!ownsRequest()) {
       return;
@@ -445,6 +531,7 @@ export function readChatModelCatalogState(host: ChatPageHost) {
       models: host.chatModelCatalog,
       refreshFailed: host.chatModelCatalogRefreshFailed,
       pendingProviders: host.chatModelCatalogPendingProviders,
+      recording: host.chatModelRecording,
       modelSelectionPolicy: host.chatModelSelectionPolicy,
     },
     {
@@ -462,6 +549,7 @@ function applyChatModelCatalog(host: ChatPageHost, result?: ModelCatalogResult) 
   host.chatModelCatalogInitialized =
     result !== undefined || hasUnrestrictedModelCatalogSnapshot(host.client);
   host.chatModelSelectionPolicy = result?.modelSelectionPolicy;
+  host.chatModelRecording = result?.recording;
   host.chatModelCatalogRetired = false;
   host.chatAccountSelection = result?.accountSelection ?? null;
   host.chatModelCatalogError = null;
@@ -533,23 +621,40 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   const publication = binding
     ? beginChatMetadataPublication(binding.client, binding.scope)
     : undefined;
-  if (binding) {
-    void refreshChatMetadata(host, { startup: true });
+  if (binding && host.chatMetadataIsPresented?.() !== false) {
+    presentCachedChatModelCatalog(host);
   }
   const refreshOptions = { ...opts };
-  const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
-    if (!binding || !publication?.isCurrent()) {
+  const commandsDeferred = binding && pendingReconnectReply(binding.client);
+  const scope = binding && startupCommandScope(host);
+  const onStartupMetadata = async (history: ObservedChatHistoryResult | undefined) => {
+    if (!binding?.isCurrent() || !publication?.isCurrent() || scope !== startupCommandScope(host)) {
+      return;
+    }
+    const metadata = history?.metadata;
+    const revision = history?.stateRevision?.commands;
+    if (metadata?.commands !== undefined) {
+      retainStartupCommands(host, { commands: metadata.commands, revision });
+      publication.publish(metadata);
       return;
     }
     if (metadata) {
-      publication.publish(metadata);
-    } else {
-      const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
-        kind: "metadata",
-        revalidateMetadata: () => publication.isCurrent(),
-      });
-      await fallback.completed;
+      if (metadata.requiredWorkerInferenceProfileId) {
+        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      }
+      if (!commandsDeferred && !revision) {
+        return;
+      }
     }
+    const reply = pendingReconnectReply(binding.client);
+    if (reply && (!(await reply) || !publication.isCurrent())) {
+      return;
+    }
+    const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
+      kind: "metadata",
+      revalidateMetadata: () => publication.isCurrent(),
+    });
+    await fallback.completed;
   };
   const refreshedSessions = host.sessions;
   const refreshConnectionIsCurrent = captureChatConnectionOwner(host);
@@ -567,6 +672,19 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
       deferBranches: refreshOptions?.deferBranches === true,
       startup: refreshOptions?.startup === true,
     });
+  if (binding) {
+    binding.openingHistory = historyLoad;
+    const refreshMetadata = () => {
+      if (binding.openingHistory !== historyLoad) {
+        return;
+      }
+      binding.openingHistory = undefined;
+      if (binding.isCurrent()) {
+        void refreshChatMetadata(host, { startup: true });
+      }
+    };
+    void historyLoad.then(refreshMetadata, refreshMetadata);
+  }
   const historyRefresh = historyLoad.finally(() => {
     if (refreshOptions?.scheduleScroll !== false) {
       scheduleChatScroll(host);
@@ -660,10 +778,7 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
   });
   const startupMetadataRefresh =
     refreshOptions.startup === true
-      ? historyLoad.then(
-          (history) => onStartupMetadata(history?.metadata),
-          () => onStartupMetadata(undefined),
-        )
+      ? historyLoad.then(onStartupMetadata, () => onStartupMetadata(undefined))
       : Promise.resolve();
   flushChatQueueAfterIdleSessionReconciliation(
     host,

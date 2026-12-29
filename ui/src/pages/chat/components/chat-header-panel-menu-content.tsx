@@ -15,11 +15,9 @@ import {
   sidebarMainPanel,
   toggleSidebarPanelExpanded,
 } from "../sidebar-layout.ts";
-import {
-  chatPaneLayoutModel,
-  ChatPaneLayoutHeaderActions,
-  type ChatPanelMenuContentProps,
-} from "./chat-header-panel-actions.tsx";
+import { ChatPaneLayoutHeaderActions } from "./chat-header-layout-actions.tsx";
+import { chatPaneLayoutModel } from "./chat-header-layout-model.ts";
+import type { ChatPanelMenuContentProps } from "./chat-header-panel-actions.tsx";
 import { useChatQuickActionEntries, type ChatQuickAction } from "./chat-quick-action.tsx";
 
 export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {

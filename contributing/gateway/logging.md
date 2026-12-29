@@ -926,6 +926,14 @@ SQL statement, measure CPU time or lock contention, or establish that a nearby
 RPC caused the delay. Older records may lack `operation`; do not infer it from
 adjacent log messages.
 
+For `session-entry.patch` and `session-entry-target.patch`, the warning and the
+`openclaw.session.write` diagnostics channel also include `caller`: up to four
+frames from where the entry write was queued, nearest first, joined by `<`.
+Named functions appear by name; anonymous functions appear as a file name and
+line, without directories. Frames of the session entry write functions and Node
+internals are omitted. Use it to find which code fills the writer lane; it shows
+where the write was requested, not the holder that made it wait.
+
 `session.reclamation.worker-commit` labels every numbered Worker write admission,
 not only its final commit. `reclamationAdmissionId` is the actual request ID,
 scoped to that Worker and process. `reclamationAdmissionReleaseCause` records the

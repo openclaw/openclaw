@@ -25,7 +25,9 @@ import { createSessionsSendTool } from "../../agents/tools/sessions-send-tool.js
 import { createSessionsSpawnTool } from "../../agents/tools/sessions-spawn-tool.js";
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../../config/agent-limits.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { sha256Base64Url, sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { GatewayContextResolver } from "../server-methods/types.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
@@ -385,7 +387,7 @@ export function createWorkerSessionToolExecutor(
                   parentAgentId: operation.source.agentId,
                   requesterRef: operation.source.sessionKey,
                   controllerRef: operation.source.sessionKey,
-                  depth: (operation.source.entry.spawnDepth ?? 0) + 1,
+                  depth: resolveSessionLimitSource(operation.source.entry).spawnDepth + 1,
                   maxDepth:
                     config.agents?.defaults?.subagents?.maxSpawnDepth ??
                     DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
@@ -678,33 +680,37 @@ export async function createWorkerGatewayTools(
     portal,
   };
   const execute = createWorkerSessionToolExecutor(params, definitions);
-  const adapters = Object.values(definitions).map((tool) => {
-    const bound = authorizeTool(tool, (toolCallId, raw, signal, onUpdate) => {
-      const operation = prepareWorkerSessionToolRequest(
-        { identity: params.identity, signal, onUpdate },
-        tool.name,
-        toolCallId,
-        raw,
-      );
-      if (!operation) {
-        throw new Error(`Invalid ${tool.name} arguments`);
-      }
-      return execute(operation);
-    });
-    bindAgentToolExecutionLocation(bound, {
-      kind: "gateway",
-      ...(tool.name === "portal" && params.portalAvailable === false
-        ? { unavailableReason: "this placement has no portal transport" }
-        : {}),
-      replay: tool.name === "sessions_spawn" || tool.name === "sessions_send",
-      ...(tool.name === "sessions_spawn"
-        ? { timeout: { minimumMs: 900_000 } }
-        : tool.name === "sessions_send"
-          ? { timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 } }
+  const adapters = Object.values(definitions)
+    .filter(
+      (tool) => tool.name !== "portal" || (gatewaySubsystems.portals && gatewaySubsystems.nodes),
+    )
+    .map((tool) => {
+      const bound = authorizeTool(tool, (toolCallId, raw, signal, onUpdate) => {
+        const operation = prepareWorkerSessionToolRequest(
+          { identity: params.identity, signal, onUpdate },
+          tool.name,
+          toolCallId,
+          raw,
+        );
+        if (!operation) {
+          throw new Error(`Invalid ${tool.name} arguments`);
+        }
+        return execute(operation);
+      });
+      bindAgentToolExecutionLocation(bound, {
+        kind: "gateway",
+        ...(tool.name === "portal" && params.portalAvailable === false
+          ? { unavailableReason: "this placement has no portal transport" }
           : {}),
+        replay: tool.name === "sessions_spawn" || tool.name === "sessions_send",
+        ...(tool.name === "sessions_spawn"
+          ? { timeout: { minimumMs: 900_000 } }
+          : tool.name === "sessions_send"
+            ? { timeout: { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000 } }
+            : {}),
+      });
+      return bound;
     });
-    return bound;
-  });
   const adapterNames = new Set(adapters.map((tool) => tool.name));
   const runWithSource = createWorkerSessionToolSourceRunner(params);
   const retainWorkshopCall = createWorkerWorkshopCallRetention();

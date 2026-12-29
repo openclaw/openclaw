@@ -169,7 +169,7 @@ export function validateAnthropicSetupTokenNonInteractive(
   const tokenError = validateAnthropicSetupToken(rawToken);
   if (tokenError) {
     throw new Error(
-      ["Anthropic setup-token auth requires --token with a valid setup-token.", tokenError].join(
+      ["Anthropic setup-token auth requires a valid setup-token via --token.", tokenError].join(
         "\n",
       ),
     );

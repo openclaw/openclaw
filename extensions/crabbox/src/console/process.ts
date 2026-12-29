@@ -112,6 +112,29 @@ export function parseData(stdout: string): unknown {
     return undefined;
   }
 }
+export function sessionResult(info: Record<string, unknown>, maxKiB: number): CallResult {
+  const code = typeof info.exitCode === "number" ? info.exitCode : null;
+  const ok = info.status === "completed" && code === 0;
+  const output = Buffer.from(
+    typeof info.aggregated === "string" ? info.aggregated : scalar(info.message),
+  );
+  const limit = maxKiB * 1024;
+  const droppedBytes = Math.max(0, output.length - limit);
+  const data = parseData(output.toString());
+  const safe =
+    data === undefined
+      ? redact(output.subarray(0, limit).toString())
+      : JSON.stringify(clean(data)).slice(0, limit);
+  return {
+    code,
+    ok,
+    state: ok ? "succeeded" : info.timedOut ? "timed_out" : "failed",
+    durationMs: typeof info.durationMs === "number" ? info.durationMs : 0,
+    droppedBytes,
+    stdout: ok ? safe : "",
+    stderr: ok ? "" : safe,
+  };
+}
 export async function runCli(
   cfg: ConsoleSettings,
   plan: Plan,

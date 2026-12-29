@@ -1,7 +1,11 @@
 import path from "node:path";
 import { embeddedAgentVitestProjectOwners } from "../../test/vitest/vitest.agents-paths.mjs";
 import { parsePermissiveBooleanToken } from "./arg-utils.mts";
-import { resolveExplicitVitestMode, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
+import {
+  resolveExplicitVitestMode,
+  resolveTestProjectsCliBoundary,
+  vitestOptionConsumesNextArg,
+} from "./vitest-cli-mode.mts";
 import { resolveLocalVitestEnv } from "./vitest-local-scheduling.mts";
 
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
@@ -19,11 +23,18 @@ export type VitestEntry = "projects" | "extensions" | "vitest" | "profile";
 
 function cliWorkerBudget(args: string[], mode: VitestEntry): number | null {
   let extensionSeparator = false;
+  const { args: parsedArgs, nativeSeparator } =
+    mode === "projects" ? resolveTestProjectsCliBoundary(args) : { args, nativeSeparator: -1 };
   let value: string | undefined;
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
+  for (let index = 0; index < parsedArgs.length; index++) {
+    const arg = parsedArgs[index]!;
     if (arg === "--") {
-      if (mode === "vitest" || mode === "profile" || extensionSeparator) {
+      if (
+        index === nativeSeparator ||
+        mode === "vitest" ||
+        mode === "profile" ||
+        extensionSeparator
+      ) {
         break;
       }
       if (mode === "extensions" && index > 0) {
@@ -36,8 +47,8 @@ function cliWorkerBudget(args: string[], mode: VitestEntry): number | null {
       if (value !== undefined) {
         return null;
       }
-      value = workerFlag[1] ?? args[++index];
-    } else if (vitestOptionConsumesNextArg(arg, args[index + 1])) {
+      value = workerFlag[1] ?? parsedArgs[++index];
+    } else if (vitestOptionConsumesNextArg(arg, parsedArgs[index + 1])) {
       index++;
     }
   }

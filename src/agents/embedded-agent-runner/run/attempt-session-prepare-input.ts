@@ -46,11 +46,13 @@ export type EmbeddedAttemptSessionBoundaryInput = {
   preserveSignedThinkingBeforeCompaction?: boolean;
   abortSignal?: AbortSignal;
   activeSession: Pick<AgentSession, "agent" | "subscribe">;
+  historyGuard?: boolean;
   replayCompletedMoves?: boolean;
   attempt: SessionBoundaryAttempt;
   getUserTranscriptContexts: () => LlmBoundaryOptions["userTranscriptContexts"];
   isRawModelRun: boolean;
   preparedUserTurnMessage: PersistedUserTurnMessage | undefined;
+  recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
   sessionManager: ReturnType<typeof guardSessionManager>;
   setActiveSessionSystemPrompt: (systemPrompt: string) => void;
 };

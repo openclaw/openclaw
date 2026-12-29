@@ -5,8 +5,8 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as directives from "../../tts/directive-facts.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -164,7 +164,7 @@ it("settles retained followup streams before external cleanup", async () => {
 
 describe("source completion", () => {
   afterEach(() => vi.restoreAllMocks());
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-source-completion-");
 
   // Hold parser output fixed to isolate source accounting.
   function mockBufferedBracket(onSuffix?: () => void) {
@@ -228,7 +228,7 @@ describe("source completion", () => {
             "../../config/sessions/session-accessor.js",
           )
         : undefined;
-      const storePath = path.join(tempDirs.make("openclaw-source-completion-"), "sessions.json");
+      const storePath = path.join(tempDirs.make(), "sessions.json");
       const preparedScope = actualSessions
         ? { storePath, sessionKey: "agent:main:discord:direct:source-completion" }
         : undefined;

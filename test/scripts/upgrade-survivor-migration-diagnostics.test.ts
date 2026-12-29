@@ -1341,3 +1341,40 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  ["metadata", "npm error notarget No matching version found for @example/errors@2.6.19."],
+  [
+    "tarball",
+    "npm error 404 Not Found - GET https://registry.npmjs.org/@example/errors/-/errors-2.6.19.tgz",
+  ],
+])(
+  "retains the transitive npm %s failure before first-hop diagnostics truncate",
+  (phase, message) => {
+    const f = fixture();
+    const update = {
+      status: "error",
+      steps: [{ name: "install", exitCode: 0, stdoutTail: "x".repeat(20000) }],
+      postUpdate: {
+        plugins: {
+          npm: {
+            outcomes: [
+              { status: "error", pluginId: "whatsapp", message: `${message} token=${secret}` },
+            ],
+          },
+        },
+      },
+    };
+    write(path.join(f.artifacts, "diagnostics/raw.json"), {
+      phase: "update-candidate",
+      exitStatus: 1,
+      signal: null,
+      logs: { "update.json": JSON.stringify(update, null, 2) },
+    });
+    const output = path.join(f.root, "public");
+    publishDiagnostics(f.artifacts, output, redactSensitiveText);
+    const report = JSON.parse(fs.readFileSync(path.join(output, "failure.json"), "utf8"));
+    expect(report.logs["update.json"]).toContain(`npm ${phase}: @example/errors@2.6.19`);
+    expect(report.logs["update.json"]).not.toContain(secret);
+  },
+);

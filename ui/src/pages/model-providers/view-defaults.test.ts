@@ -212,28 +212,27 @@ it("can return a saved harness pin to the ordinary base when the defaults previe
 
 it("names agents with their own utility settings and opens their Overview", async () => {
   const onOpenAgent = vi.fn();
-  const container = mount(
-    props({
-      configuredModels: [
-        { provider: "fixture", id: "small", name: "Swift" },
-        { provider: "fixture", id: "backup", name: "Writer" },
-        { provider: "other", id: "backup", name: "Writer" },
-        { provider: "other", id: "missing", name: "Wrong provider" },
-        { provider: "fixture", id: "blank", name: " " },
-        { provider: "fixture", id: "small", name: "Swift", selectionRef: "fixture/small@pin" },
-      ],
-      utilityOverrides: [
-        {
-          agentId: "forge",
-          label: "Forge",
-          model: "fixture/small",
-          fallbacks: ["other/backup", "fixture/missing", "fixture/blank", "fixture/small@pin"],
-        },
-        { agentId: "quiet", label: "Quiet", model: "", fallbacks: [] },
-      ],
-      onOpenAgent,
-    }),
-  );
+  const initial = props({
+    configuredModels: [
+      { provider: "fixture", id: "small", name: "Swift" },
+      { provider: "fixture", id: "backup", name: "Writer" },
+      { provider: "other", id: "backup", name: "Writer" },
+      { provider: "other", id: "missing", name: "Wrong provider" },
+      { provider: "fixture", id: "blank", name: " " },
+      { provider: "fixture", id: "small", name: "Swift", selectionRef: "fixture/small@pin" },
+    ],
+    utilityOverrides: [
+      {
+        agentId: "forge",
+        label: "Forge",
+        model: "fixture/small",
+        fallbacks: ["other/backup", "fixture/missing", "fixture/blank", "fixture/small@pin"],
+      },
+      { agentId: "quiet", label: "Quiet", model: "", fallbacks: [] },
+    ],
+    onOpenAgent,
+  });
+  const container = mount(initial);
   openMoreSettings(container);
   const row = settingsRow(container, "Utility model");
   expect(row.textContent).toContain(
@@ -242,6 +241,18 @@ it("names agents with their own utility settings and opens their Overview", asyn
   expect(row.textContent).toContain("Quiet: Disabled");
   const link = row.querySelector<HTMLAnchorElement>('[data-agent-id="forge"] a')!;
   expect(link.getAttribute("href")).toBe("/settings/agents/forge");
+  link.focus();
+  mount(
+    {
+      ...initial,
+      utilityOverrides: [
+        { agentId: "forge", label: "Renamed", model: "fixture/small", fallbacks: [] },
+      ],
+    },
+    container,
+  );
+  expect(document.activeElement).toBe(link);
+  expect(link.textContent).toBe("Renamed");
   link.click();
   expect(onOpenAgent).toHaveBeenCalledWith("forge");
 });

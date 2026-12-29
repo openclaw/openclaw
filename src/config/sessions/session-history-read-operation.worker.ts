@@ -126,15 +126,33 @@ async function prepareHistoryRead(
       return () => ({ kind: request.kind, result: read() });
     }
     case "transcript-raw-delta": {
-      const { readTranscriptRawDeltaInDatabase } =
-        await import("./session-accessor.sqlite-delta.js");
-      const read = await prepareDatabaseRead(
-        { ...request.database, env: request.scope.env },
-        (database) => readTranscriptRawDeltaInDatabase(database, request.resolved, request.limits),
-        () => ({ kind: "missing" as const }),
-        { snapshot: true, admission: request.admission },
-      );
-      return () => ({ kind: request.kind, result: read() });
+      const [{ readWorkerTranscriptRawDelta }, { retainOpenClawAgentDatabaseReadOnly }] =
+        await Promise.all([
+          import("./session-accessor.sqlite-delta.js"),
+          import("../../state/openclaw-agent-db-readonly.js"),
+        ]);
+      return () =>
+        runWithSessionTranscriptReadFence(request.admission, () => {
+          const retained = retainOpenClawAgentDatabaseReadOnly({
+            ...request.database,
+            env: request.scope.env,
+          });
+          if (!retained.found) {
+            return { kind: request.kind, result: { kind: "missing" as const } };
+          }
+          try {
+            return {
+              kind: request.kind,
+              result: readWorkerTranscriptRawDelta(
+                retained.database,
+                request.resolved,
+                request.limits,
+              ),
+            };
+          } finally {
+            retained.claim.release();
+          }
+        });
     }
     case "transcript-replay-groups": {
       const { readSessionTranscriptReplayGroupsCore } =
@@ -163,17 +181,17 @@ async function prepareHistoryRead(
     case "board-widget-document": {
       const [
         { withScopedOpenClawAgentDatabaseReadOnly },
-        { runSqliteReadSnapshotSync },
+        { runOwnedReadSnapshotSync },
         { readBoardSnapshotWithHtmlViewMetadata, readBoardWidgetDocument },
       ] = await Promise.all([
         import("../../state/openclaw-agent-db-readonly-scope.js"),
-        import("../../infra/sqlite-transaction.js"),
+        import("../../infra/database-engine/owned-read-snapshot.js"),
         import("../../boards/sqlite-board-store.kernel.js"),
       ]);
       return () => {
         const read = withScopedOpenClawAgentDatabaseReadOnly(
           (database) =>
-            runSqliteReadSnapshotSync(database.db, () =>
+            runOwnedReadSnapshotSync(database.db, () =>
               request.kind === "board-snapshot"
                 ? {
                     kind: request.kind,
@@ -366,19 +384,28 @@ async function prepareHistoryRead(
         });
     }
     case "model-context": {
-      const { readSessionTranscriptModelContext } =
+      const { readSessionTranscriptModelContext, readSessionForkTurnEntries } =
         await import("./session-accessor.sqlite-model-context.js");
-      const forkRead = request.forkRead;
+      const { findSessionForkTurn } = await import("../../agents/session-fork-requester.js");
+      const { target, through, limits, forkRead } = request;
+      const kind = forkRead && !limits ? "fork" : "model";
       const prepare = forkRead
         ? (await import("../../agents/sessions/session-fork-context.js")).prepareSessionForkContext
         : undefined;
       return () => {
         const context = runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(request.target, request.through, request.limits),
+          readSessionTranscriptModelContext(target, through, limits, kind),
         );
         if (prepare && forkRead) {
           context.forkFacts = prepare(context.events, forkRead);
-          if (forkRead !== "token-pressure") {
+          if (forkRead === "turn" && through) {
+            context.forkFacts.turn ??= findSessionForkTurn(readSessionForkTurnEntries(through));
+          }
+          if (
+            forkRead === "turn" ||
+            forkRead === "latest-message" ||
+            context.forkFacts.historyFits === false
+          ) {
             context.events = [];
           }
         }

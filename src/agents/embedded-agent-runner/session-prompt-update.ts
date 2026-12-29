@@ -99,6 +99,11 @@ function applyPromptUpdate(view: PromptView, update: string): PromptView {
     if (placement) {
       group[group.length - 1] = [heading, last[1].slice(0, placement.index)];
     }
+    if (group.length > 1 && next.filter(([name]) => name === heading).length === group.length) {
+      let occurrence = 0;
+      next = next.map((section) => (section[0] === heading ? group[occurrence++]! : section));
+      continue;
+    }
     const first = next.findIndex(([name]) => name === heading);
     const after = placement?.[1] === OPENING_TEXT ? "" : placement?.[1];
     const at =

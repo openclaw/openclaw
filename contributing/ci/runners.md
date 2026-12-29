@@ -153,7 +153,7 @@ The table lists default placement. On eligible hybrid first attempts, the [hoste
 
 Control UI unit rows (`checks-ui`) stay on the existing Blacksmith 8-class for canonical hybrid/RunsOn first attempts, with the existing 20-minute timeout. Optional hosted admission does not move these shards. Explicit hosted routes, including retries and the `github` override, retain their 35-minute timeout. Coverage, workers, and per-test deadlines are unchanged.
 
-Baseline ratchets and Node shards start independently after preflight. The final gate requires the selected checks to pass. The baseline ratchet job uses `blacksmith-2vcpu-ubuntu-2404` on same-repository hybrid first attempts, automatic main runs, and admitted qualification dispatches. `check-plan` uses the 16-class for shared compiler snapshot memory on upstream first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. The GitHub override, retries, ordinary manual and frozen targets, RunsOn planners, and other repository contexts retain hosted planning. Fork core type stripes remain hosted with their logical GitHub profile, five-stripe coverage, and restore-only cache authority; same-repository hybrid health admission retains its existing placement rules. Compiler and lint rows still wait for their complete plan; eligible guards and dependency rows start after preflight. See [admission measurements and cost](routing-costs.md#ratchet-admission-and-node-tests).
+Baseline ratchets and Node shards start independently after preflight. The final gate requires the selected checks to pass. The baseline ratchet job uses the 16-GB `blacksmith-4vcpu-ubuntu-2404` tier on same-repository hybrid first attempts, automatic main runs, and admitted qualification dispatches. The ratchet job exhausted the 8-GB tier; Boat retains `boat-large`, and hosted routing is unchanged. `check-plan` uses the 16-class for shared compiler snapshot memory on upstream first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. The GitHub override, retries, ordinary manual and frozen targets, RunsOn planners, and other repository contexts retain hosted planning. Fork core type stripes remain hosted with their logical GitHub profile, five-stripe coverage, and restore-only cache authority; same-repository hybrid health admission retains its existing placement rules. Compiler and lint rows still wait for their complete plan; eligible guards and dependency rows start after preflight. See [admission measurements and cost](routing-costs.md#ratchet-admission-and-node-tests).
 
 Current upstream core lint stripes use the 16-class on automatic first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. Five hosted fork rows own their core and extension lint chunks; the remaining extension chunk stays in the hosted `check-lint` row. Standalone `check-lint-extensions-*` rows are hybrid-only and retain their existing route. PR caches stay restore-only. Retries, ordinary dispatches, frozen targets, other repositories, and `OPENCLAW_CI_RUNNER_BACKEND=github` keep hosted core lint; existing RunsOn and qualification routes are unchanged.
 
@@ -174,7 +174,7 @@ Except for the temporary CodeQL exception below, macOS jobs use GitHub-hosted `x
 
 iOS screenshot capture, Store Release, and its screenshot-only operation use `xcode-27-xlarge` on the same macOS 27 image as the reusable qualification job. On the 3-CPU, 7 GB `xcode-27` runner, the iPad Pro 13-inch simulator exhausted memory: `simctl` and XCTest launches stalled for 60 to 100 seconds, failing iPad captures at launch or readiness. Screenshot capture uses stock simulators without SimSlim. It creates a fresh simulator for each device type, then shuts down and deletes it before starting the next; the screenshot-only job accepts a selected branch without release credentials. The qualification job uses the same larger runner for its Simulator and isolated Gateway. Stock qualification keeps the simulator unmodified. Its Debug build targets the host simulator architecture with compiler indexing disabled. After the native build, each arm starts one isolated Gateway and prepares its setup handler through `device.pair.setupStatus` before booting a fresh simulator. The status call prunes expired completion records without issuing a credential; the setup code consumed by the app is issued after boot. The same Gateway serves the live pairing, chat, and relaunch case, then stops before the independent transcript-reader case on the same simulator. Both cases must pass within their individual deadlines.
 
-The optional qualification comparison records each measurement's scheduled, start, and completion offsets, including failed calls, plus both test boundaries. These offsets use the test window's monotonic clock. Each trial retains up to 4,096 call records and reports any dropped records separately; dropped diagnostics do not change the original sampling or qualification rules. SimSlim preparation records elapsed wall seconds and exit codes for cold boot, configuration, readiness, and verification. These Bash timings separate the preparation commands but are not monotonic timestamps. Neither timing surface proves a cause or a memory saving on its own.
+The optional qualification comparison records each measurement's scheduled, start, and completion offsets, including failed calls, plus both test boundaries. These offsets use the test window's monotonic clock. Each trial retains up to 4,096 call records and reports any dropped records separately; dropped diagnostics do not change the original sampling or qualification rules. SimSlim preparation records elapsed wall seconds and exit codes for configuration, which includes the only simulator boot, readiness, and verification. These Bash timings separate the preparation commands but are not monotonic timestamps. Neither timing surface proves a cause or a memory saving on its own.
 
 Before checkout, the screenshot capture and release jobs disable host Spotlight indexing on their disposable runners, matching release qualification. This reduces contention while retaining the existing simulator headroom checks. The optional `startup_probe` diagnostic keeps indexing enabled for its Spotlight positive controls. Local screenshot commands leave host indexing unchanged.
 
@@ -398,13 +398,25 @@ unchanged by the measured-worker cutover.
 Backend routing still applies. Hybrid retries and fork retries retain their
 hosted routes. Ordinary manual CI dispatches remain hosted in hybrid mode;
 Full Release Validation's existing frozen-target lint exception remains separate.
-Npm preflight validates the caller, phase, and release ref on `ubuntu-24.04`
-before any compute job can run. Its build and test jobs are prepared to use
-`boat-xlarge` (16 vCPU, 32 GiB) when `OPENCLAW_CI_RUNNER_BACKEND=boat`, while
-retaining the explicit `use_github_hosted_runners` option exposed by Full Release
-Validation as `npm_preflight_use_github_hosted_runners`. The final npm
-qualification job uses `ubuntu-24.04`, honoring `OPENCLAW_RELEASE_RUNNER_GROUP`.
-It validates and seals the existing artifacts without rerunning builds or tests.
+
+The npm preflight workflow validates the caller, phase, and release ref on
+`ubuntu-24.04` before starting any compute job. With
+`OPENCLAW_CI_RUNNER_BACKEND=boat`, the dependency check and the `lintformat`
+row use `boat-large` (8 vCPU, 16 GiB). Script lint keeps both shards on Large
+and formatting checks the same files. Plugin lint splits into smaller batches
+and takes longer on Large, so it stays on `boat-xlarge` (16 vCPU, 32 GiB)
+with the other build and check jobs.
+
+Full Release Validation passes `npm_preflight_use_github_hosted_runners` to
+npm preflight as `use_github_hosted_runners`. Scheduled main validation on
+Boat enables this override to request `ubuntu-24.04` for all nine npm build
+and check jobs. Manual dispatch leaves it off by default. The final npm
+qualification job always requests `ubuntu-24.04` and seals existing artifacts
+without rerunning builds or tests.
+
+If you set `OPENCLAW_RELEASE_RUNNER_GROUP`, each build, check and qualification
+job requires a runner in that group with the requested label. The hosted
+override changes the label and keeps the group restriction.
 
 In Boat mode, package Telegram E2E uses `boat-large` (8 vCPU, 16 GiB) and the
 release runtime-pair lane uses `boat` (4 vCPU, 8 GiB). Existing runner groups
@@ -445,6 +457,14 @@ revision used by both callers. Update that allowlist entry together with both
 caller pins. The watcher checks out the caller's pinned tooling and admitted
 verifier.
 
+Target resolution admits the release source. It does not reserve runners.
+For each new allocation the hosted recovery step first reconciles earlier
+attempts, then checks whether GitHub can schedule the job on the runner group.
+If GitHub cannot confirm access, provisioning stops before creating a VM.
+Check the group's repository access and the exact watcher revision or nightly
+branch. If the lookup failed during an outage, retry provisioning when GitHub
+recovers. The release plan and any existing child checks stay in place.
+
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
 Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
@@ -469,8 +489,9 @@ An in-place provisioning retry resumes the same immutable execution plan and its
 existing child checks. Cancelling the parent does not cancel independent child
 runs. Before abandoning it and starting a replacement parent, use
 `pnpm frv cancel --run <parent-run-id>` to settle the authenticated owned tree;
-reused or borrowed checks remain untouched. If automatic cancellation fails, use
-that same controller and confirm **Remove Boat watcher** finishes before retrying.
+reused or borrowed checks remain untouched. GitHub can accept a cancellation
+request while a watcher stays queued. If the run does not stop, use that same
+controller and confirm **Remove Boat watcher** finishes before retrying.
 
 Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
@@ -526,7 +547,16 @@ Mantis scenario dispatch and QA actor/ref validation also use `ubuntu-24.04`.
 The QA controls honor their `runner_group` input. Reusable live/E2E and QA
 profile runtime jobs are prepared to use Boat when
 `OPENCLAW_CI_RUNNER_BACKEND=boat`. Existing source and actor admission still
-apply. Live/E2E jobs using the xlarge selector and repo E2E jobs use
+apply. On Boat, the full Node Gateway build and all four test shards use
+`boat-large` (8 vCPU, 16 GiB) for scheduled and manual validations.
+
+At `3ba346277d3c`, all four shard commands ran one at a time on the same warm
+8-vCPU, 16-GiB machine. Each used two workers and a fresh restore of the full
+build. The longest test command took 42 minutes 46 seconds and at least
+5.8 GiB of memory stayed available during each command. These timings exclude
+runner setup and artifact handling. Measure all four shards when changing
+capacity because the sequencer redistributes files by estimated runtime.
+The remaining repo E2E jobs and live/E2E jobs with the xlarge selector use
 `boat-xlarge` (16 vCPU, 32 GiB). Medium live/E2E and QA profile jobs use
 `boat` (4 vCPU, 8 GiB). Explicit hosted overrides and
 runner groups retain their precedence, and other backend settings retain their
@@ -535,8 +565,9 @@ selectors do not change that policy. Live transport placement remains separate.
 
 Ordinary iOS smoke CI builds the app and embedded Watch targets for the runner's
 architecture, using the same iPhone simulator for compilation and voice-cleanup
-tests. It omits compiler indexes, which CI does not consume, and finishes
-simulator preparation before XCTest launch. Smoke retains complete test results
+tests. It omits compiler indexes, which CI does not consume. The simulator boots
+after compilation finishes, because running both together can stall the hosted
+macOS runner. Smoke retains complete test results
 and logs but disables verbose system-diagnostic collection: Xcode 27 can spend
 600 seconds collecting it after passing tests. Full manual validation retains
 universal simulator compilation, verbose diagnostics, the Release device build,
@@ -662,9 +693,12 @@ names; GitHub's outside-contributor approval remains enabled for upstream fork P
 Final Linux jobs map the Blacksmith 4/8-class to `boat`, 16-class to `boat-large`,
 and 32-class to `boat-xlarge`. Node jobs retain their logical 2/4/8-CPU budgets;
 group memory floors can select a larger physical runner without increasing those
-budgets. Rows that prepare the real worker compiler use at least `boat-large`
-(8 CPUs, 16 GiB), retaining their logical CPU budget. The selected board-store job requires 28 GiB and uses `boat-xlarge` with
-a 4-CPU budget. Baseline ratchets use the 16-GiB `boat-large` class. Actual RAM
+budgets. Preparing the worker compiler alone does not spend a Boat start in
+ordinary CI. Small compiler rows stay on 16 GiB GitHub-hosted runners. Explicit
+Boat qualification uses at least `boat-large` (8 CPUs, 16 GiB) for those rows
+without increasing their logical CPU budget. The selected board-store job
+requires 28 GiB and uses `boat-xlarge` with a 4-CPU budget. Baseline ratchets
+use the 16-GiB `boat-large` class. Actual RAM
 still gates overlap and memory-qualified workers. Node test children drop the
 inherited read/search capability so ordinary Unix permission checks apply.
 Android uses `boat-large`; its compact and main-PR test profiles retain their
@@ -695,11 +729,10 @@ route. Rerunning all jobs creates a new GitHub-hosted plan.
 
 ### Scheduled Android CodeQL routing
 
-Android Critical Security uses `boat-xlarge` for scheduled runs on canonical
-`openclaw/openclaw` main when `OPENCLAW_CI_RUNNER_BACKEND=boat`, including retries.
-Manual dispatches, other refs, and other backend modes retain
-`blacksmith-8vcpu-ubuntu-2404`. The CodeQL configuration, security permissions,
-build commands, and 45-minute deadline stay unchanged.
+Android Critical Security uses GitHub-hosted `ubuntu-24.04` for scheduled and
+manual runs. Schedules run only in `openclaw/openclaw`. The job completed in
+9 minutes 29 seconds against its 45-minute deadline in the
+[December 25 hosted run](https://github.com/openclaw/openclaw/actions/runs/51716627851).
 
 ### RunsOn qualification
 

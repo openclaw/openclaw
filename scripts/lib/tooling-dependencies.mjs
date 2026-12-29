@@ -10,8 +10,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import module, { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  assertDependencyInstallSpace,
+  findPublishedTooling,
+} from "../pr-lib/materialize-dependencies.mjs";
 import { resolveConfiguredModulesDir } from "./local-check-runtime.mts";
 
 const sharedPrefix = "shared-pr-tooling-";
@@ -109,6 +113,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", cwd, ...args], {
         env: gitEnv,
         encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
         timeout,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -117,6 +122,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       throw new Error("Cannot find the canonical checkout.");
     }
     const canonical = realpathSync(dirname(common.stdout.trim()));
+    const commonDir = realpathSync(common.stdout.trim());
     let requested = process.env.OPENCLAW_PR_TOOLING_ROOT;
     if (!requested) {
       const config = git(canonical, ["config", "--path", "--get", "openclaw.pr.toolingRoot"]);
@@ -146,6 +152,13 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       if (sparse.stdout.trim() === "true") {
         throw new Error("Sparse checkout.");
       }
+      const donorCommon = git(donor, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      if (donorCommon.status !== 0) {
+        throw new Error("Cannot identify repository database.");
+      }
+      if (realpathSync(donorCommon.stdout.trim()) === commonDir) {
+        return;
+      }
       const origin = git(donor, ["remote", "get-url", "origin"]);
       const checkoutOrigin = git(checkout, ["remote", "get-url", "origin"]);
       if (origin.status !== 0 || checkoutOrigin.status !== 0) {
@@ -163,8 +176,9 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     }
     const lockPath = join(checkout, "pnpm-lock.yaml");
     if (
-      requested &&
       process.platform !== "win32" &&
+      (requested ||
+        statSync(join(root, "node_modules"), { throwIfNoEntry: false })?.isDirectory()) &&
       statSync(lockPath, { throwIfNoEntry: false })
     ) {
       const { pnpmLockfileDocuments } = createRequire(import.meta.url)(
@@ -174,10 +188,14 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       const dependencies = pnpmLockfileDocuments(lock).dependencies;
       const matches = (directory) => {
         const installed = join(directory, "node_modules/.pnpm/lock.yaml");
-        return (
-          statSync(installed, { throwIfNoEntry: false })?.isFile() &&
-          pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies === dependencies
-        );
+        try {
+          return (
+            statSync(installed, { throwIfNoEntry: false })?.isFile() &&
+            pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies === dependencies
+          );
+        } catch {
+          return false;
+        }
       };
       if (!matches(root)) {
         const base = git(checkout, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
@@ -194,50 +212,36 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           // Keyed by checkout too, so another clone in the same parent never adopts this one's install.
           `${sharedPrefix}${createHash("sha256").update(`${canonical}\0${dependencies}`).digest("hex").slice(0, 16)}`,
         );
-        // Published by this resolver for this checkout: a real (non-symlinked) worktree of the
-        // same repository database, carrying the marker written only after a verified install.
-        const commonDir = realpathSync(common.stdout.trim());
-        const owned = (directory) => {
-          if (
-            !statSync(join(directory, sharedMarker), { throwIfNoEntry: false }) ||
-            realpathSync(directory) !== directory
-          ) {
-            return false;
-          }
-          const shared = git(directory, [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-          ]);
-          return shared.status === 0 && realpathSync(shared.stdout.trim()) === commonDir;
-        };
-        const published = (directory) => {
-          try {
-            if (!matches(directory) || !owned(directory)) {
-              return false;
-            }
-          } catch {
-            // An unreadable or malformed cached install is a miss, not a launch failure.
-            return false;
-          }
-          qualify(directory);
-          return true;
-        };
-        // A stale install (lost node_modules or its lockfile) keeps its path, since a running command
-        // may still use it; the verified replacement goes to the next free numbered slot, which lookup
-        // finds again by walking the existing slots.
         const slot = (n) => (n === 0 ? keyed : `${keyed}-${n}`);
-        let chosen;
-        for (let n = 0; !chosen && statSync(slot(n), { throwIfNoEntry: false }); n++) {
-          if (published(slot(n))) {
-            chosen = slot(n);
+        const findPublished = (direct) =>
+          findPublishedTooling({ canonical, commonDir, git, key: keyed, matches, direct });
+        const findPublishedOrCheckSpace = (directory) => {
+          const ready = findPublished();
+          if (ready) {
+            return ready;
           }
-        }
-        if (!chosen) {
+          try {
+            assertDependencyInstallSpace(directory);
+          } catch (error) {
+            const peer = error.code === "ERR_DEPENDENCY_INSTALL_SPACE" && findPublished();
+            if (!peer) {
+              throw error;
+            }
+            return peer;
+          }
+          return undefined;
+        };
+        const prepareShared = () => {
           // Install beside the published path so a concurrent launch never sees a partial tree.
           const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
-          const remove = (directory) =>
-            git(canonical, ["worktree", "remove", "--force", directory], 600_000);
+          const remove = (directory) => {
+            const removed = git(canonical, ["worktree", "remove", "--force", directory], 600_000);
+            if (removed.status !== 0) {
+              console.error(
+                `[${consumer}] tooling cleanup failed at ${directory}: ${removed.stderr || removed.error?.message || removed.signal || `git exited ${removed.status}`}`,
+              );
+            }
+          };
           const created = git(
             canonical,
             ["worktree", "add", "--detach", staging, revision],
@@ -247,18 +251,112 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
             remove(staging);
             throw new Error(`Cannot prepare shared tooling at ${staging}: ${created.stderr}`);
           }
+          try {
+            qualify(staging);
+            const peer = findPublishedOrCheckSpace(staging);
+            if (peer) {
+              remove(staging);
+              return peer;
+            }
+          } catch (error) {
+            remove(staging);
+            throw error;
+          }
           console.error(`[${consumer}] installing matching shared tooling at ${keyed}`);
+          const installEnv = {
+            ...gitEnv,
+            NPM_CONFIG_WORKSPACE_DIR: staging,
+            npm_config_workspace_dir: staging,
+            PNPM_CONFIG_LOCKFILE_DIR: staging,
+            pnpm_config_lockfile_dir: staging,
+          };
           const installed = spawnSync(
             "pnpm",
-            ["install", "--frozen-lockfile", "--prefer-offline"],
-            { cwd: staging, env: gitEnv, stdio: ["ignore", 2, 2], timeout: 600_000 },
+            [
+              "install",
+              "--frozen-lockfile",
+              "--prefer-offline",
+              "--config.modules-dir=node_modules",
+              "--config.virtual-store-dir=node_modules/.pnpm",
+              `--config.lockfile-dir=${staging}`,
+            ],
+            {
+              cwd: staging,
+              env: installEnv,
+              stdio: ["ignore", 2, 2],
+              timeout: 600_000,
+            },
           );
           if (installed.status !== 0 || !matches(staging)) {
             remove(staging);
             throw new Error("Shared tooling installation failed.");
           }
-          writeFileSync(join(staging, sharedMarker), "");
-          for (let n = 0; !chosen; n++) {
+          // This qualifies pnpm's selected execution runtime, not earlier install hooks.
+          // Keep launcher diagnostics on stderr; only exact stdout qualifies the receipt.
+          let receipt = "";
+          if (!process.versions.bun) {
+            try {
+              const probe = spawnSync(
+                "pnpm",
+                [
+                  "exec",
+                  process.execPath,
+                  "--input-type=module",
+                  "-e",
+                  `
+import { accessSync, constants, realpathSync } from "node:fs";
+import { delimiter, join } from "node:path";
+const selected = (process.env.PATH ?? "").split(delimiter).map(path => join(path, "node")).find(path => {
+  try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+});
+if (!selected || realpathSync(selected) !== realpathSync(process.execPath)) process.exit(1);
+console.log(JSON.stringify({ platform: process.platform, arch: process.arch, modules: process.versions.modules, node: process.version }));
+`,
+                ],
+                {
+                  cwd: staging,
+                  env: installEnv,
+                  encoding: "utf8",
+                  timeout: 10_000,
+                  killSignal: "SIGKILL",
+                  maxBuffer: 4096,
+                  stdio: ["ignore", "pipe", 2],
+                },
+              );
+              const runtime = {
+                platform: process.platform,
+                arch: process.arch,
+                modules: process.versions.modules,
+                node: process.version,
+              };
+              const installedLock = readFileSync(
+                join(staging, "node_modules/.pnpm/lock.yaml"),
+                "utf8",
+              );
+              if (
+                probe.status === 0 &&
+                !probe.error &&
+                !probe.signal &&
+                probe.stdout.trim() === JSON.stringify(runtime) &&
+                installedLock === dependencies &&
+                !lock.startsWith("\uFEFF") &&
+                !lock.includes("\r") &&
+                readFileSync(join(staging, "pnpm-lock.yaml"), "utf8") === lock
+              ) {
+                receipt = JSON.stringify({
+                  version: 1,
+                  key: basename(keyed),
+                  runtime,
+                  sourceLock: createHash("sha256").update(lock).digest("hex"),
+                  installedLock: createHash("sha256").update(installedLock).digest("hex"),
+                });
+              }
+            } catch {
+              receipt = "";
+            }
+          }
+          writeFileSync(join(staging, sharedMarker), receipt, { flag: "wx", mode: 0o600 });
+          for (let n = 0; ; n++) {
             const target = slot(n);
             // rename() refuses an occupied destination, unlike `git worktree move`, which nests.
             try {
@@ -268,26 +366,26 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
                 remove(staging);
                 throw error;
               }
-              if (published(target)) {
+              const peer = findPublished(target);
+              if (peer) {
                 // A concurrent launch published this dependency set first; use theirs.
                 remove(staging);
-                chosen = target;
-              } else {
-                console.error(
-                  `[${consumer}] shared tooling at ${target} is stale; leaving it in place`,
-                );
+                return peer;
               }
+              console.error(
+                `[${consumer}] shared tooling at ${target} is stale; leaving it in place`,
+              );
               continue;
             }
             const repaired = git(canonical, ["worktree", "repair", target], 60_000);
             if (repaired.status !== 0) {
               throw new Error(`Cannot register shared tooling at ${target}: ${repaired.stderr}`);
             }
-            chosen = target;
+            return target;
           }
-        }
-        root = chosen;
-        if (!process.env.OPENCLAW_PR_TOOLING_ROOT) {
+        };
+        root = findPublishedOrCheckSpace(parent) ?? prepareShared();
+        if (requested && !process.env.OPENCLAW_PR_TOOLING_ROOT) {
           const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
           if (selected.status !== 0) {
             console.error(
@@ -306,6 +404,9 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
       utimesSync(join(root, sharedMarker), now, now);
     }
   } catch (error) {
+    if (error.code === "ERR_DEPENDENCY_INSTALL_SPACE") {
+      throw error;
+    }
     throw new Error(
       `Cannot resolve tooling dependencies at ${root}. ${error.message} Install dependencies in this checkout or set OPENCLAW_PR_TOOLING_ROOT to an installed checkout of this repository.`,
       { cause: error },

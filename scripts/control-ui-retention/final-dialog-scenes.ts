@@ -16,6 +16,7 @@ import { makeBoard, makeCard } from "../../ui/src/pages/workboard/workboard.e2e.
 import type { ControlUiMockGatewayScenario } from "../../ui/src/test-helpers/control-ui-e2e.ts";
 import { parityWorkboardScenario, sessionKey } from "../control-ui-parity/fixtures.ts";
 import { baseScenario, type Scene } from "../control-ui-parity/scenarios.ts";
+import { createMemoryImportPlan } from "../lib/control-ui-route-memory-import.ts";
 
 const chat = {
   route: "chat",
@@ -565,43 +566,7 @@ export const finalDialogScenes: Scene[] = [
         "migrations.memory.apply",
       ],
       methodResponses: {
-        "migrations.memory.plan": {
-          agentId: "main",
-          workspace: "/synthetic/workspace",
-          providers: [
-            {
-              providerId: "codex",
-              label: "Codex",
-              description: "Import Codex memory.",
-              planFingerprint: "a".repeat(64),
-              found: true,
-              source: "/synthetic/codex",
-              target: "/synthetic/workspace",
-              summary: {
-                total: 1,
-                planned: 1,
-                migrated: 0,
-                skipped: 0,
-                conflicts: 0,
-                errors: 0,
-                sensitive: 0,
-              },
-              items: [
-                {
-                  id: "memory:codex:MEMORY.md",
-                  status: "planned",
-                  source: "/synthetic/codex/MEMORY.md",
-                  target: "/synthetic/workspace/memory/imports/codex/MEMORY.md",
-                  details: {
-                    collectionId: "codex",
-                    collectionLabel: "Codex",
-                    relativePath: "MEMORY.md",
-                  },
-                },
-              ],
-            },
-          ],
-        },
+        "migrations.memory.plan": createMemoryImportPlan("Import Codex memory."),
       },
     },
     prepare: async (page) => {

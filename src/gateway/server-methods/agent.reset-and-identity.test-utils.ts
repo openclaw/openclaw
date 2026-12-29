@@ -12,6 +12,7 @@ import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { registerAgentResetAuthorityTests } from "./agent.reset-authority.test-support.js";
+import { addressedSessionParams, sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   REAL_PNG,
   REAL_PNG_DATA_URL,
@@ -185,7 +186,7 @@ describe("gateway agent handler", () => {
         },
       );
 
-      const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
+      const callArgs = await waitForAgentCommandCall();
       expect(callArgs.sessionKey).toBe(expectedSessionKey);
     } finally {
       finishRun.resolve();
@@ -244,7 +245,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe("agent:main:voice");
     const routeCall = mocks.resolveVoiceWakeRouteByTrigger.mock.calls.find(([args]) => {
       return (args as Record<string, unknown>).trigger === expectedTrigger;
@@ -315,7 +316,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe(expectedSessionKey);
     expect(mocks.loadVoiceWakeRoutingConfig).not.toHaveBeenCalled();
     expect(mocks.resolveVoiceWakeRouteByTrigger).not.toHaveBeenCalled();
@@ -360,7 +361,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{ sessionKey?: string }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.sessionKey).toBe("agent:main:main");
     expect(mocks.loadVoiceWakeRoutingConfig).not.toHaveBeenCalled();
     expect(mocks.resolveVoiceWakeRouteByTrigger).not.toHaveBeenCalled();
@@ -401,15 +402,9 @@ describe("gateway agent handler", () => {
 
     mockSuccessfulAgentCommand();
 
-    await invokeAgent(
-      {
-        message: "test",
-        agentId: "main",
-        sessionKey: "main",
-        idempotencyKey: "test-idem-alias-prune",
-      },
-      { reqId: "3" },
-    );
+    await invokeAgent(addressedSessionParams("test", "main", "main", "test-idem-alias-prune"), {
+      reqId: "3",
+    });
 
     expect(mocks.updateSessionStore).toHaveBeenCalled();
     const sessionStore = requireValue(capturedStore, "updated session store missing");
@@ -421,17 +416,10 @@ describe("gateway agent handler", () => {
     mockSessionResetSuccess({ reason: "new" });
     mocks.agentCommand.mockClear();
 
-    const respond = await invokeAgent(
-      {
-        message: "/new",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-idem-new",
-      },
-      {
-        reqId: "4",
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
-    );
+    const respond = await invokeAgent(sessionParams("/new", "agent:main:main", "test-idem-new"), {
+      reqId: "4",
+      client: operatorWriteCliClient(["operator.admin"]),
+    });
 
     expect(mocks.performGatewaySessionReset).toHaveBeenCalledTimes(1);
     expect(mocks.agentCommand).not.toHaveBeenCalled();
@@ -456,21 +444,18 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "/new continue with this prompt",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-idem-new-followup-recorder",
-      },
+      sessionParams(
+        "/new continue with this prompt",
+        "agent:main:main",
+        "test-idem-new-followup-recorder",
+      ),
       {
         reqId: "4-new-followup-recorder",
         client: operatorWriteCliClient(["operator.admin"]),
       },
     );
 
-    const call = await waitForAgentCommandCall<{
-      message?: string;
-      userTurnTranscriptRecorder?: { message?: { content?: string } };
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.message).toBe("continue with this prompt");
     expect(call.userTurnTranscriptRecorder?.message?.content).toBe("continue with this prompt");
   });
@@ -482,11 +467,7 @@ describe("gateway agent handler", () => {
     mocks.performGatewaySessionReset.mockClear();
     mocks.agentCommand.mockClear();
     const context = makeContext();
-    const request = {
-      message: "/reset",
-      sessionKey: "agent:main:main",
-      idempotencyKey: "test-idem-reset-retry",
-    };
+    const request = sessionParams("/reset", "agent:main:main", "test-idem-reset-retry");
     const client = operatorWriteCliClient(["operator.admin"]);
 
     const firstRespond = await invokeAgent(request, {
@@ -717,11 +698,7 @@ describe("gateway agent handler", () => {
     });
 
     await invokeAgent(
-      {
-        message: "/reset check status",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-idem-reset-suffix",
-      },
+      sessionParams("/reset check status", "agent:main:main", "test-idem-reset-suffix"),
       {
         reqId: "4b",
         client: operatorWriteCliClient(["operator.admin"]),
@@ -783,7 +760,7 @@ describe("gateway agent handler", () => {
     );
 
     expect(mocks.performGatewaySessionReset).toHaveBeenCalledTimes(1);
-    const call = await waitForAgentCommandCall<{ agentId?: string; sessionKey?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.agentId).toBe("work");
     expect(call.sessionKey).toBe("global");
 
@@ -793,11 +770,7 @@ describe("gateway agent handler", () => {
   it("rejects malformed agent session keys early in agent handler", async () => {
     mocks.agentCommand.mockClear();
     const respond = await invokeAgent(
-      {
-        message: "test",
-        sessionKey: "agent:main",
-        idempotencyKey: "test-malformed-session-key",
-      },
+      sessionParams("test", "agent:main", "test-malformed-session-key"),
       { reqId: "4" },
     );
 
@@ -813,11 +786,11 @@ describe("gateway agent handler", () => {
       mocks.agentCommand.mockClear();
 
       const respond = await invokeAgent(
-        {
+        sessionParams(
           message,
-          sessionKey: "agent:main:main",
-          idempotencyKey: `test-reset-write-scope-${message.replace(/\W+/g, "-")}`,
-        },
+          "agent:main:main",
+          `test-reset-write-scope-${message.replace(/\W+/g, "-")}`,
+        ),
         {
           reqId: "4c",
           client: operatorWriteCliClient(["operator.write"]),
@@ -855,7 +828,7 @@ describe("gateway agent handler", () => {
     );
 
     expect(mocks.performGatewaySessionReset).not.toHaveBeenCalled();
-    expect((await waitForAgentCommandCall<{ message?: string }>()).message).toBe("/reset");
+    expect((await waitForAgentCommandCall()).message).toBe("/reset");
   });
 
   it("rejects malformed session keys in agent.identity.get", async () => {

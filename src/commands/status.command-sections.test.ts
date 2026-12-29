@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import * as terminalTable from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import type { HealthSummary } from "./health.js";
 import { pluginHealthError } from "./health.test-fixtures.js";
 import { buildStatusCommandReportLines } from "./status.command-report.js";
@@ -26,10 +27,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   vi.spyOn(terminalTable, "renderTable").mockReturnValue("table");
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function report(overrides: Parameters<typeof createStatusCommandReportDataParams>[0]) {
   const lines = await buildStatusCommandReportLines(createStatusCommandReportDataParams(overrides));
@@ -77,6 +75,22 @@ it("prioritizes critical audit findings, caps warnings, and preserves remediatio
   expect(lines).not.toContain("  WARN Warn 5");
   expect(lines).toContain("Full report: openclaw security audit");
   expect(lines).toContain("Deep check: openclaw security audit --deep");
+});
+
+it("does not call additional automatic fallbacks pinned sessions", async () => {
+  const { summary } = createStatusCommandReportDataParams();
+  const recent = Array.from({ length: 4 }, (_, i) => ({
+    ...baseStatusSession,
+    key: `chat-${i}`,
+    configuredModel: "primary/a",
+    selectedModel: "secondary/b",
+    modelSelectionReason: "fallback selected" as const,
+  }));
+  const lines = await report({
+    summary: { ...summary, sessions: { ...summary.sessions, recent } },
+  });
+  expect(lines.join("\n")).toContain("+1 more session");
+  expect(lines.join("\n")).not.toContain("pinned");
 });
 
 it("distinguishes pinned sessions from automatic fallbacks in a session report", async () => {
@@ -133,6 +147,14 @@ it("classifies a mixed channel report through the real health formatter", async 
         failed: { ...account, probe: { ok: false, error: "sync rejected" } },
         unknown: { ...account, healthState: "unknown" },
         unconfigured: { ...account, configured: false },
+        explicit: { ...account, configured: false, statusState: "unconfigured" },
+        priorError: {
+          ...account,
+          configured: false,
+          statusState: "unconfigured",
+          lastError: "prior sync failure",
+        },
+        unconfiguredError: { ...account, statusState: "unconfigured-error" },
         disabled: { ...account, enabled: false, lastError: "previous start failed" },
         linked: { accountId: "default", linked: true },
         unlinked: { accountId: "default", linked: false },
@@ -148,6 +170,9 @@ it("classifies a mixed channel report through the real health formatter", async 
     { Item: "failed", Status: "WARN", Detail: "failed (unknown) - sync rejected" },
     { Item: "unknown", Status: "WARN", Detail: "unknown" },
     { Item: "unconfigured", Status: "OFF", Detail: "not configured" },
+    { Item: "explicit", Status: "OFF", Detail: "unconfigured" },
+    { Item: "priorError", Status: "OFF", Detail: "unconfigured (prior sync failure)" },
+    { Item: "unconfiguredError", Status: "WARN", Detail: "unconfigured-error" },
     { Item: "disabled", Status: "OFF", Detail: "disabled (previous start failed)" },
     { Item: "linked", Status: "LINKED", Detail: "linked" },
     { Item: "unlinked", Status: "UNLINKED", Detail: "not linked" },

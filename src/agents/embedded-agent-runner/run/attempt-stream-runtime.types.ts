@@ -8,6 +8,9 @@ export type PreparedStreamRuntime = {
   normalizeToolCallIds?: ReturnType<
     typeof installEmbeddedAttemptStreamGuards
   >["normalizeToolCallIds"];
+  measureRequestBoundaryCompaction?: ReturnType<
+    typeof installEmbeddedAttemptStreamGuards
+  >["measureRequestBoundaryCompaction"];
   startProviderRequestPreparation?: () => void;
   cache: {
     onModelRequest?: ReturnType<typeof installEmbeddedAttemptStreamGuards>["onModelRequest"];

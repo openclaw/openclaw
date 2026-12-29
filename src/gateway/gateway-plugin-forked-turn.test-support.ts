@@ -10,6 +10,7 @@ import {
 } from "../../test/helpers/openai-responses-sse.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { agentCommandFromIngress } from "../agents/agent-command.js";
+import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -152,6 +153,8 @@ const FORK_CLAIM_SOURCE = `module.exports = { id: "fork-claim", register(api) {
   }, { scope: "operator.write" });
 } };`;
 
+const SUMMARY_REQUEST = "Write the context checkpoint for this session now.";
+
 async function writePlugin(root: string, id: string, tools: string[], source: string) {
   const dir = path.join(root, id);
   await fs.mkdir(dir, { recursive: true });
@@ -214,7 +217,7 @@ function toolCallResponse(
 export type Fixture = {
   client: GatewayClient;
   workspaceDir: string;
-  foreground: { toolCalls: number };
+  foreground: { toolCalls: number; promptTokens?: number };
   modelHold: { current?: { started: Deferred; release: Promise<void> } };
   forkScript: { calls: Array<{ name: string; args: Record<string, unknown> }> };
   forkToolOutputs: () => string[];
@@ -222,9 +225,10 @@ export type Fixture = {
   token: string;
   proof: ForkProofState;
   forkRequests: ProviderRequest[];
+  summaryRequests: ProviderRequest[];
   foregroundRequests: ProviderRequest[];
   authorizations: { foreground: unknown[]; fork: unknown[] };
-  dashboardTurn: (sessionKey: string) => Promise<Turn>;
+  dashboardTurn: (sessionKey: string, message?: string) => Promise<Turn>;
   ingressTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
   channelTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
   fork: (
@@ -264,6 +268,7 @@ export async function withForkGateway(
   const proof: ForkProofState = { toolCalls: [], settled: [], agentEnds: [], runtimes: [] };
   (globalThis as { forkProofState?: ForkProofState }).forkProofState = proof;
   const forkRequests: ProviderRequest[] = [];
+  const summaryRequests: ProviderRequest[] = [];
   const foregroundRequests: ProviderRequest[] = [];
   const authorizations: Fixture["authorizations"] = { foreground: [], fork: [] };
   let mode: "foreground" | "fork" = "foreground";
@@ -304,6 +309,15 @@ export async function withForkGateway(
           const payload = JSON.parse(await readText(request)) as ProviderRequest;
           serial += 1;
           authorizations[mode].push(request.headers.authorization);
+          if (JSON.stringify(payload).includes(SUMMARY_REQUEST)) {
+            summaryRequests.push(payload);
+            writeOpenAiResponsesText(response, {
+              text: CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- FORK_SUMMARY`).join("\n\n"),
+              messageId: `msg_${serial}`,
+              responseId: `resp_${serial}`,
+            });
+            return;
+          }
           if (mode === "fork") {
             forkRequests.push(payload);
             const hold = modelHold.current;
@@ -340,6 +354,15 @@ export async function withForkGateway(
             text: mode === "fork" ? "FORK_DONE" : "FOREGROUND_DONE",
             messageId: `msg_${serial}`,
             responseId: `resp_${serial}`,
+            ...(mode === "foreground" && foreground.promptTokens
+              ? {
+                  usage: {
+                    input_tokens: foreground.promptTokens,
+                    output_tokens: 10,
+                    total_tokens: foreground.promptTokens + 10,
+                  },
+                }
+              : {}),
           });
         })().catch((error: unknown) => {
           response.writeHead(500).end(String(error));
@@ -477,13 +500,14 @@ export async function withForkGateway(
           token,
           proof,
           forkRequests,
+          summaryRequests,
           foregroundRequests,
           authorizations,
-          dashboardTurn: async (sessionKey) => {
+          dashboardTurn: async (sessionKey, message = "Say hello.") => {
             mode = "foreground";
             const accepted = await client.request<{ runId: string }>("agent", {
               sessionKey,
-              message: "Say hello.",
+              message,
               deliver: false,
               idempotencyKey: randomUUID(),
             });
@@ -543,8 +567,9 @@ export async function withForkGateway(
             mode = "fork";
             return anchorTurn(sessionKey);
           },
-          fork: (turn, params, caller = client) =>
-            caller.request<MethodResult>(
+          fork: (turn, params, caller = client) => {
+            mode = "fork";
+            return caller.request<MethodResult>(
               "forkproof.run",
               {
                 sessionKey: turn.sessionKey,
@@ -553,7 +578,8 @@ export async function withForkGateway(
                 ...params,
               },
               { timeoutMs: 120_000 },
-            ),
+            );
+          },
           ownFork: (sessionKey, tools) => {
             mode = "fork";
             return client.request<MethodResult>(

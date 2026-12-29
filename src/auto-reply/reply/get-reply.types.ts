@@ -13,6 +13,7 @@ import type { SessionEntry, SessionToolOverrides } from "../../config/sessions/t
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { DashboardMessageReadAdmission } from "../../gateway/message-action-turn-capability.js";
+import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -28,6 +29,7 @@ import type { VerboseLevel } from "../thinking.shared.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
+import type { QueuedThreadStarter } from "./queue/types.js";
 import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
 import type { ReplySourceBinding } from "./reply-source-binding.types.js";
@@ -53,8 +55,10 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  questionPromptsHidden?: boolean;
   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
     readQueuedEdit?: () => Promise<string | undefined>;
+    queuedThreadStarter?: QueuedThreadStarter;
   };
   normalizeThinkingLevelOverride?: boolean;
   withCommandNativeSubagents?: <T>(
@@ -98,6 +102,8 @@ type InternalReplySessionOptions = {
   expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
+  onExecRequestOwnersCaptured?: (owners: readonly ExecRequestOwner[]) => void;
+  progressCardVisibleInChat?: boolean;
   resolveReplyDelivery?: ReplyDeliveryObserver;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   cleanupBundleMcpOnRunEnd?: boolean;
@@ -105,6 +111,7 @@ type InternalReplySessionOptions = {
   bindSessionCreation?: SessionEventExecution["bindSessionCreation"];
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   onSessionCreated?: (created: SessionEntryCreationCommit) => void;
+  adoptConcurrentSessionCreation?: () => Promise<void>;
 
   onRawLlmResponse?: (response: string) => void;
   onSessionPrepared?: (binding: ReplySessionBinding) => void;

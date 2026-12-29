@@ -2065,7 +2065,7 @@ function createAgenticGatewayCoreSplitShards(): NodeTestSplitShard[] {
   ];
 }
 
-const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
+export const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
   shardName: "core-runtime-tui-pty",
   configs: ["test/vitest/vitest.tui-pty.config.ts"],
   env: {
@@ -2875,23 +2875,24 @@ function createStripedBatches<T>(
     entries: typeof entries;
   }> = Array.from({ length: batchCount }, () => ({ totalWeight: 0, entries: [] }));
   for (const entry of entries) {
-    const nextWeight = (batch: (typeof batches)[number]) =>
-      weightForBatch
-        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
-        : batch.totalWeight + entry.weight;
     let target: (typeof batches)[number] | undefined;
+    let targetWeight = 0;
     for (const batch of batches) {
       if (batch.entries.length >= maxBatchEntries) {
         continue;
       }
-      if (!target || nextWeight(batch) < nextWeight(target)) {
+      const weight = weightForBatch
+        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
+        : batch.totalWeight + entry.weight;
+      if (!target || weight < targetWeight) {
         target = batch;
+        targetWeight = weight;
       }
     }
     if (!target) {
       throw new Error("striped batch capacity exhausted");
     }
-    target.totalWeight = nextWeight(target);
+    target.totalWeight = targetWeight;
     target.entries.push(entry);
   }
   return batches.map((batch) =>
@@ -5314,6 +5315,9 @@ function createCompactNodeTestShardBundles(
       for (const entry of combined) {
         const facts = prepareStripe(entry);
         stripeSeconds += facts.seconds;
+        if (stripeSeconds > maximumInitialBinSeconds) {
+          return false;
+        }
         if (distinctFamilies && facts.family !== undefined) {
           if (families.has(facts.family)) {
             distinctFamilies = false;
@@ -5322,6 +5326,9 @@ function createCompactNodeTestShardBundles(
           }
         }
         sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        if (!distinctFamilies && !sharesSerialCliBudget) {
+          return false;
+        }
         sharesHostedBuild &&= facts.hostedBuild;
         allTooling &&= facts.tooling;
         toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
@@ -5344,17 +5351,16 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
-      return admitsCompactBin(
-        combined,
-        Math.min(secondsCap, maximumInitialBinSeconds),
-        estimateBinSeconds,
-        {
-          sharedFamily: sharesSerialCliBudget,
-          parallel,
-          distinctFamilies,
-          stripeSeconds,
-        },
-      );
+      const limit = Math.min(secondsCap, maximumInitialBinSeconds);
+      if (stripeSeconds > limit) {
+        return false;
+      }
+      return admitsCompactBin(combined, limit, estimateBinSeconds, {
+        sharedFamily: sharesSerialCliBudget,
+        parallel,
+        distinctFamilies,
+        stripeSeconds,
+      });
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
     if (options.runnerBackend === "github") {

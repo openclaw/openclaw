@@ -3,7 +3,7 @@ import {
   fetchWithRuntimeDispatcherOrMockedGlobal,
   type DispatcherAwareRequestInit,
 } from "../infra/net/runtime-fetch.js";
-import { saveRemoteMedia, type FetchLike } from "./fetch.js";
+import { MediaFetchError, saveRemoteMedia, type FetchLike } from "./fetch.js";
 import type { SavedMedia } from "./store.js";
 
 const REMOTE_MEDIA_TIMEOUT_MS = 30_000;
@@ -30,10 +30,16 @@ export async function saveRemoteMediaForStore(params: {
   subdir: string;
   maxBytes: number;
   abortSignal?: AbortSignal;
+  createTooLargeError?: (responseContentType: string | null) => Error;
 }): Promise<SavedMedia> {
+  let responseContentType: string | null = null;
   const { id, path, size, contentType } = await saveRemoteMedia({
     url: params.source,
-    fetchImpl: fetchWithoutIgnoredBody,
+    fetchImpl: async (input, init) => {
+      const response = await fetchWithoutIgnoredBody(input, init);
+      responseContentType = response.headers.get("content-type");
+      return response;
+    },
     requestInit: { headers: params.headers, signal: params.abortSignal },
     filePathHint: params.source,
     originalFilename: `_${getFileExtension(params.source) ?? ""}`,
@@ -42,6 +48,12 @@ export async function saveRemoteMediaForStore(params: {
     responseHeaderTimeoutMs: REMOTE_MEDIA_TIMEOUT_MS,
     readIdleTimeoutMs: REMOTE_MEDIA_TIMEOUT_MS,
     subdir: params.subdir,
+  }).catch((error: unknown) => {
+    throw params.createTooLargeError &&
+      error instanceof MediaFetchError &&
+      error.code === "max_bytes"
+      ? params.createTooLargeError(responseContentType)
+      : error;
   });
   return { id, path, size, contentType };
 }

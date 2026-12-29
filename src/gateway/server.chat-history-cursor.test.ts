@@ -252,10 +252,15 @@ describe("chat.history cursor catch-up", () => {
       for (const role of ["user", "assistant"] as const) {
         const id = `fresh-${role}-${turn}`;
         const message = { role, content: `FRESH_${role === "user" ? "USER" : "REPLY"}_${turn}` };
-        await appendTranscriptMessage(scope, { eventId: id, parentId, message });
+        const appended = await appendTranscriptMessage(scope, { eventId: id, parentId, message });
         parentId = id;
         broadcast.mockClear();
-        await handler({ target: scope, messageId: id, message });
+        await handler({
+          target: scope,
+          messageId: id,
+          message: appended!.message,
+          ...(appended?.anchor ? { anchor: appended.anchor } : {}),
+        });
         expect(broadcast).toHaveBeenCalledTimes(1);
         expect(broadcast.mock.calls[0]?.[0]).toBe("session.message");
         const live = broadcast.mock.calls[0]?.[1] as Envelope;

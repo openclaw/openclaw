@@ -109,6 +109,7 @@ const RELEASE_ONLY_RUNTIME_TEST_FILES = [
   "src/gateway/server.acp-native-model.product.test.ts",
   "src/gateway/server.catalog-startup.test.ts",
   "src/gateway/server.cron.test.ts",
+  "src/gateway/server.exec-wake.product.test.ts",
   "src/gateway/server.labs-hot-reload.test.ts",
   "src/gateway/server.mcp-session-owner.test.ts",
   "src/gateway/server.message-buffer-caption.test.ts",

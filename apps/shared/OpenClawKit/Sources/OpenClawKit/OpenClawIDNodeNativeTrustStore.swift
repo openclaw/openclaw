@@ -125,31 +125,56 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
             try OpenClawIDNodeTrust.validateCommit(target.state, replacing: current)
             let merged = try OpenClawIDNodeTrust.mergeObservation(target.state, with: current)
             try Self.write(hostname: target.hostname, state: merged, database: database)
-            guard let evidence = String(bytes: target.evidence, encoding: .utf8) else {
-                throw OpenClawIDNodeEnrollmentError.malformed
-            }
-            let query = try database.prepare("""
-            INSERT INTO openclaw_id_node_enrollments
-              (enrollment_id, discovery_origin, relay_url, server_key, peer_key, evidence_json, hostname)
-              VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (hostname, enrollment_id) DO UPDATE SET discovery_origin = excluded.discovery_origin,
-              relay_url = excluded.relay_url, server_key = excluded.server_key,
-              peer_key = excluded.peer_key, evidence_json = excluded.evidence_json
-            """)
-            for (offset, value) in [
-                self.enrollmentID.uuidString,
-                target.discoveryOrigin.absoluteString,
-                target.relayURL.absoluteString,
-                target.serverKey,
-                target.peerKey,
-                evidence,
-                target.hostname,
-            ].enumerated() {
-                try query.bindText(value, at: Int32(offset + 1))
-            }
-            _ = try query.step()
+            try self.saveEvidence(
+                .init(
+                    enrollmentID: self.enrollmentID,
+                    discoveryOrigin: target.discoveryOrigin,
+                    relayURL: target.relayURL,
+                    serverKey: target.serverKey,
+                    peerKey: target.peerKey,
+                    evidence: target.evidence),
+                hostname: target.hostname,
+                database: database)
             try self.checkAuthority()
         }
+    }
+
+    func saveV2Evidence(_ target: OpenClawIDNodeSavedEnrollment, hostname: String) throws {
+        let database = try database()
+        try database.withImmediateTransaction {
+            try self.saveEvidence(target, hostname: hostname, database: database)
+            try self.checkAuthority()
+        }
+    }
+
+    private func saveEvidence(
+        _ target: OpenClawIDNodeSavedEnrollment,
+        hostname: String,
+        database: OpenClawNativeStateSQLite) throws
+    {
+        guard let evidence = String(bytes: target.evidence, encoding: .utf8) else {
+            throw OpenClawIDNodeEnrollmentError.malformed
+        }
+        let query = try database.prepare("""
+        INSERT INTO openclaw_id_node_enrollments
+          (enrollment_id, discovery_origin, relay_url, server_key, peer_key, evidence_json, hostname)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (hostname, enrollment_id) DO UPDATE SET discovery_origin = excluded.discovery_origin,
+          relay_url = excluded.relay_url, server_key = excluded.server_key,
+          peer_key = excluded.peer_key, evidence_json = excluded.evidence_json
+        """)
+        for (offset, value) in [
+            self.enrollmentID.uuidString,
+            target.discoveryOrigin.absoluteString,
+            target.relayURL.absoluteString,
+            target.serverKey,
+            target.peerKey,
+            evidence,
+            hostname,
+        ].enumerated() {
+            try query.bindText(value, at: Int32(offset + 1))
+        }
+        _ = try query.step()
     }
 
     private func checkAuthority() throws {

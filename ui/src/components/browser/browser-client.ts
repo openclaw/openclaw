@@ -107,7 +107,7 @@ export type BrowserPanelTab = {
   favicon?: string;
   muted?: boolean;
   audible?: boolean;
-  urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
+  urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed" | "private";
 };
 
 export type BrowserPageMetrics = NonNullable<Awaited<ReturnType<typeof readBrowserPageMetrics>>>;
@@ -224,13 +224,17 @@ function normalizeTab(value: unknown): BrowserPanelTab | null {
     kind: "remote",
     id: tabId || targetId,
     targetId,
-    title: stringOrEmpty(record?.title),
+    title:
+      record?.urlUnavailableReason === "private"
+        ? t("browser.signIn")
+        : stringOrEmpty(record?.title),
     ...(typeof record?.muted === "boolean" && {
       muted: record.muted,
       audible: record.audible === true,
     }),
     url: stringOrEmpty(record?.url),
-    ...(record?.urlUnavailableReason === "navigation_blocked" ||
+    ...(record?.urlUnavailableReason === "private" ||
+    record?.urlUnavailableReason === "navigation_blocked" ||
     record?.urlUnavailableReason === "navigation_check_failed"
       ? { urlUnavailableReason: record.urlUnavailableReason }
       : {}),
@@ -250,7 +254,13 @@ export async function listBrowserTabs(client: BrowserRequestClient, prepared?: P
   };
 }
 
-type BrowserOperatorControl = { available: boolean; controlled: boolean; byYou: boolean };
+export type BrowserLogin = { id: string; tab: BrowserTabTarget };
+type BrowserOperatorControl = {
+  available: boolean;
+  controlled: boolean;
+  byYou: boolean;
+  login?: BrowserLogin;
+};
 
 export async function requestBrowserOperatorControl(
   client: BrowserRequestClient,
@@ -265,7 +275,39 @@ export async function requestBrowserOperatorControl(
   ) {
     throw new Error(t("browser.controlInvalidReply"));
   }
-  return { available: result.available, controlled: result.controlled, byYou: result.byYou };
+  return {
+    available: result.available,
+    controlled: result.controlled,
+    byYou: result.byYou,
+    ...browserLoginStatus(result),
+  };
+}
+
+type BrowserLoginStatus = Pick<BrowserOperatorControl, "login">;
+function browserLoginStatus(result: Record<string, unknown>): BrowserLoginStatus {
+  const login = asRecord(result.login);
+  const tab = readBrowserTabTarget(login?.tab);
+  return tab && typeof login?.id === "string" ? { login: { id: login.id, tab } } : {};
+}
+
+export async function readBrowserLogin(client: BrowserRequestClient): Promise<BrowserLoginStatus> {
+  const result = asRecord(await browserRequest(client, { method: "GET", path: "/login" }));
+  if (!result || !Object.hasOwn(result, "login")) {
+    throw new Error(t("browser.controlInvalidReply"));
+  }
+  return browserLoginStatus(result);
+}
+
+export async function finishBrowserLogin(
+  client: BrowserRequestClient,
+  id: string,
+  cancel: boolean,
+) {
+  await browserRequest(client, {
+    method: cancel ? "DELETE" : "POST",
+    path: "/login",
+    body: { id },
+  });
 }
 
 export async function startBrowser(
@@ -374,7 +416,7 @@ export async function requestBrowserScreencast(
   return wsPath;
 }
 
-function hasBrowserErrorCode(error: unknown, code: string): boolean {
+export function hasBrowserErrorCode(error: unknown, code: string): boolean {
   const record = asRecord(error);
   const details = asRecord(record?.details);
   return (

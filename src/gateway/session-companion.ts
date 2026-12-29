@@ -1,6 +1,7 @@
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -39,14 +40,13 @@ export function createSessionCompanion(deps: {
     threads,
   });
 
-  const revokeSession = (
-    sessionKey: string,
-    agentId: string,
-    matches: (thread: SessionCompanionThread | undefined) => boolean = () => true,
-  ) => {
+  const revokeSession = (sessionKey: string, agentId: string, deletedSessionId?: string) => {
     const prefix = sessionCompanionScopePrefix(sessionKey, agentId);
     for (const key of new Set([...threads.keys(), ...askRuntime.activeKeys()])) {
-      if (key.startsWith(prefix) && matches(threads.get(key))) {
+      if (
+        key.startsWith(prefix) &&
+        (!deletedSessionId || selectBySessionId(threads.get(key), deletedSessionId))
+      ) {
         askRuntime.cancel(key, "revoked");
         threads.delete(key);
       }
@@ -83,11 +83,7 @@ export function createSessionCompanion(deps: {
       return;
     }
     for (const sessionKey of mutation.previous.sessionKeys) {
-      revokeSession(
-        sessionKey,
-        mutation.agentId,
-        (thread) => thread?.sessionId === previousSessionId,
-      );
+      revokeSession(sessionKey, mutation.agentId, previousSessionId);
     }
   });
 

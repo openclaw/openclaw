@@ -25,8 +25,16 @@ describe("selectStagedFreshnessChecks", () => {
       trigger: "extensions/example/openclaw.plugin.json",
       entrypoint: "scripts/generate-config-doc-baseline.ts",
       script: "config:docs:check",
-      args: ["--check", "--staged"],
+      args: ["--check"],
       fix: "pnpm config:docs:gen",
+    },
+    {
+      name: "protocol generated models",
+      trigger: "packages/gateway-protocol/src/schema/logs-chat.ts",
+      entrypoint: "scripts/check-protocol.mts",
+      script: "protocol:check",
+      args: [],
+      fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
     },
   ])(
     "qualifies $name tooling without using the package-script loader or linking it",

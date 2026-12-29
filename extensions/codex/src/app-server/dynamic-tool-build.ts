@@ -19,7 +19,10 @@ import {
   applyGatewayToolPolicy,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { resolveCodexScheduledToolProjectionFactory } from "openclaw/plugin-sdk/codex-mcp-projection";
+import {
+  resolveCodexRecordingReader,
+  resolveCodexScheduledToolProjectionFactory,
+} from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isToolAllowed } from "openclaw/plugin-sdk/sandbox";
 import {
   createStageTimingTracker,
@@ -71,11 +74,9 @@ import {
 import { filterCodexVisionTools } from "./vision-tools.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
-type OpenClawCodingToolsOptions = NonNullable<
-  Parameters<
-    (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"]
-  >[0]
->;
+type OpenClawCodingToolsOptions = Parameters<
+  NonNullable<CodexRunAttemptParams["hostCapabilities"]["createToolSurfaceAsync"]>
+>[0];
 
 type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
@@ -85,12 +86,13 @@ type CodexDynamicToolBuildEvent = Parameters<NonNullable<CodexRunAttemptParams["
 const CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW = new Set(["read", "write"]);
 
 type DynamicToolBuildParams = {
-  getConsumedUserMessages?: () => readonly AgentMessage[] | undefined;
+  getConsumedUserMessages?: () => readonly AgentMessage[];
   getToolResultMaxBytes?: OpenClawCodingToolsOptions["getToolResultMaxBytes"];
   params: CodexRunAttemptParams;
   resolvedWorkspace: string;
   effectiveWorkspace: string;
   effectiveCwd?: string;
+  localRecordingWorkspace?: boolean;
   sandboxSessionKey: string;
   sandbox: OpenClawSandboxContext;
   sessionPermissionPolicy?: CodexEffectiveSessionPermissionPolicy;
@@ -204,14 +206,10 @@ export async function buildDynamicTools(
       ...toolRunContext,
       runtimeToolAllowlist: params.exactToolGrant?.allow ?? toolRunContext.runtimeToolAllowlist,
       getCurrentUserMessages: () => {
-        const consumed = input.getConsumedUserMessages?.();
-        if (consumed) {
-          return consumed;
-        }
         const opener =
           !params.skipPreparedUserTurnMessage &&
           params.userTurnTranscriptRecorder?.getPersistedMessage?.();
-        return opener ? [opener] : [];
+        return [...(opener ? [opener] : []), ...(input.getConsumedUserMessages?.() ?? [])];
       },
       exec: {
         ...params.execOverrides,
@@ -322,16 +320,29 @@ export async function buildDynamicTools(
     const readableAllToolProjection = filterProviderNormalizableTools(allTools);
     preNormalizationDiagnostics.push(...readableAllToolProjection.diagnostics);
     const readableAllTools = [...readableAllToolProjection.tools];
+    const memoryFlush = isCodexMemoryFlushRun(params);
+    const disabledNativeSurface = memoryFlush || input.nativeToolSurfaceEnabled === false;
+    const registerRecordingRead =
+      (input.ignoreRuntimePlan || disabledNativeSurface) &&
+      params.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+    if (
+      input.localRecordingWorkspace !== false &&
+      (registerRecordingRead || resolveCodexRecordingReader(params.hostCapabilities))
+    ) {
+      const read = readableAllTools.find((tool) => tool.name === "read");
+      if (read) {
+        read.catalogMode = "direct-only";
+      }
+    }
     const normallyProfiledTools = filterCodexDynamicTools(readableAllTools, input.pluginConfig, {
-      disabledNativeSurface:
-        input.nativeToolSurfaceEnabled === false
-          ? {
-              preserveShell:
-                !isCodexMemoryFlushRun(params) &&
-                input.sandbox?.enabled !== true &&
-                nativeExecutionPolicy.effectiveExecHost !== "node",
-            }
-          : undefined,
+      disabledNativeSurface: disabledNativeSurface
+        ? {
+            preserveShell:
+              !memoryFlush &&
+              input.sandbox?.enabled !== true &&
+              nativeExecutionPolicy.effectiveExecHost !== "node",
+          }
+        : undefined,
     });
     const hostSystemAgentActive =
       input.isHostScopedToolActive?.("openclaw") ?? isHostScopedAgentToolActive("openclaw");
@@ -345,8 +356,8 @@ export async function buildDynamicTools(
       ? [systemAgentTool, ...normallyProfiledTools.filter((tool) => tool.name !== "openclaw")]
       : normallyProfiledTools;
     const codexFilteredTools = await addShellDynamicTools(
-      isCodexMemoryFlushRun(params)
-        ? readableAllTools.filter((tool) =>
+      memoryFlush
+        ? normallyProfiledTools.filter((tool) =>
             CODEX_MEMORY_FLUSH_DYNAMIC_TOOL_ALLOW.has(normalizeCodexDynamicToolName(tool.name)),
           )
         : profileFilteredTools,
@@ -621,7 +632,10 @@ export function resolveCodexAppServerExecutionCwd(params: {
 }
 export function resolveCodexExternalSandboxPolicyForOpenClawSandbox(
   sandbox: OpenClawSandboxContext | undefined,
-): CodexSandboxPolicy {
+): CodexSandboxPolicy | undefined {
+  if (sandbox?.backendId === "node" && isCodexPairedNodeRemoteExecPlacementSandbox(sandbox)) {
+    return undefined;
+  }
   const backendId = sandbox?.backendId.trim().toLowerCase();
   const dockerNetwork = backendId === "docker" || backendId === "podman";
   const network = dockerNetwork ? sandbox?.docker?.network?.trim().toLowerCase() : undefined;
@@ -726,6 +740,7 @@ async function addShellDynamicTools(
       executionPolicy.node,
       input.runAbortController.signal,
       input.nodeExecAvailability,
+      { config: input.params.config, agentId: input.policyAgentId },
     );
     if (nodeExec) {
       additions.push(nodeExec);

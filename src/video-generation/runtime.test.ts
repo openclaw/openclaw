@@ -243,6 +243,7 @@ it("uses a provider URL when the same video asset has an empty buffer", async ()
 
 it("overlays selected-model capabilities before option guards and normalization", async () => {
   let seenCapabilityLookupTimeoutMs: number | undefined;
+  let seenCapabilityLookupProviderOptions: Record<string, unknown> | undefined;
   const requests = useCapturingProvider({
     id: "openrouter",
     capabilities: {
@@ -256,6 +257,7 @@ it("overlays selected-model capabilities before option guards and normalization"
     },
     resolveModelCapabilities: async (ctx) => {
       seenCapabilityLookupTimeoutMs = ctx.timeoutMs;
+      seenCapabilityLookupProviderOptions = ctx.providerOptions;
       return {
         providerOptions: { seed: "number", draft: "boolean", camera_fixed: "boolean" },
         generate: {
@@ -269,7 +271,7 @@ it("overlays selected-model capabilities before option guards and normalization"
     },
   });
   const result = await runGenerateVideo({
-    durationSeconds: 5,
+    durationSeconds: 5.4,
     providerOptions: { seed: 42, draft: true, camera_fixed: false },
     resolution: "720P",
     aspectRatio: "9:16",
@@ -287,12 +289,17 @@ it("overlays selected-model capabilities before option guards and normalization"
     timeoutMs: 120_000,
   });
   expect(seenCapabilityLookupTimeoutMs).toBe(5_000);
+  expect(seenCapabilityLookupProviderOptions).toEqual({
+    seed: 42,
+    draft: true,
+    camera_fixed: false,
+  });
   expect(result.ignoredOverrides).toEqual([{ key: "audio", value: true }]);
   expect(result.normalization).toEqual({
-    durationSeconds: { requested: 5, applied: 6, supportedValues: [4, 6, 8] },
+    durationSeconds: { requested: 5.4, applied: 6, supportedValues: [4, 6, 8] },
   });
   expect(result.metadata).toMatchObject({
-    requestedDurationSeconds: 5,
+    requestedDurationSeconds: 5.4,
     normalizedDurationSeconds: 6,
     supportedDurationSeconds: [4, 6, 8],
   });
@@ -521,19 +528,30 @@ it.each([
   [0.5, 1],
 ])("preserves duration %s rounding and omission", async (durationSeconds, expected) => {
   const requests = useCapturingProvider();
-  await runGenerateVideo({ durationSeconds });
+  const result = await runGenerateVideo({ durationSeconds });
   expect(requests[0]?.durationSeconds).toBe(expected);
+  expect(result.normalization?.durationSeconds).toEqual(
+    durationSeconds === undefined ? undefined : { requested: durationSeconds, applied: expected },
+  );
 });
 
 it("ignores unsupported optional overrides per provider", async () => {
   const requests = useCapturingProvider({
     id: "openai",
-    capabilities: { generate: { supportsSize: true } },
+    capabilities: {
+      generate: {
+        supportsSize: true,
+        supportsDuration: false,
+        maxDurationSeconds: 4,
+        supportedDurationSeconds: [4],
+      },
+    },
   });
   const result = await runGenerateVideo({
     size: "1280x720",
     aspectRatio: "16:9",
     resolution: "720P",
+    durationSeconds: 8,
     audio: false,
     watermark: false,
   });
@@ -541,6 +559,7 @@ it("ignores unsupported optional overrides per provider", async () => {
     size: "1280x720",
     aspectRatio: undefined,
     resolution: undefined,
+    durationSeconds: undefined,
     audio: undefined,
     watermark: undefined,
   });
@@ -549,5 +568,6 @@ it("ignores unsupported optional overrides per provider", async () => {
     { key: "resolution", value: "720P" },
     { key: "audio", value: false },
     { key: "watermark", value: false },
+    { key: "durationSeconds", value: 8 },
   ]);
 });

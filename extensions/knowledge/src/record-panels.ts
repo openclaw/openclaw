@@ -5,13 +5,12 @@ import { loadingPlaceholder } from "./loading-view.js";
 import type { Page } from "./page-context.js";
 import {
   button,
-  date,
   el,
-  human,
   isFullSummary,
   label,
   tile,
   type Detail,
+  type History,
   type RecordDetail,
 } from "./page-dom.js";
 import { icon } from "./ui-icons.js";
@@ -36,7 +35,7 @@ export type RecordPanels = {
   merged: boolean;
   technical: HTMLElement;
   checkpointValue: HTMLElement;
-  historyList: HTMLElement;
+  history: History | undefined;
 };
 
 export async function recordPanels(ui: Page, view: RecordPanels) {
@@ -60,7 +59,7 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
     merged,
     technical,
     checkpointValue,
-    historyList,
+    history,
   } = view;
   const claimSurface = el("div", undefined, "knowledge-surface knowledge-claim-groups");
   claims.append(claimSurface);
@@ -383,44 +382,13 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
     }
     technical.append(references);
   }
-  pending.push(
-    feature
-      .invoke("history", { id, limit: 10 })
-      .then((history) => {
-        if (!live(n)) {
-          return;
-        }
-        const checkpoint = history.mutations.find((m) => m.hash === r.hash)?.git;
-        checkpointValue.textContent = checkpoint
-          ? label(checkpoint.state)
-          : t("knowledge.panels.notRecorded");
-        checkpointValue.title = checkpoint?.message ?? t("knowledge.panels.noCheckpoint");
-        for (const entry of history.entries) {
-          historyList.append(
-            el(
-              "p",
-              t("knowledge.panels.historyEntry", {
-                revision: String(entry.revision),
-                date: date(entry.at),
-                provenance: human(entry.provenance),
-              }),
-            ),
-          );
-        }
-        if (!history.entries.length) {
-          historyList.append(el("p", t("knowledge.panels.noHistory")));
-        }
-        if (history.nextOffset !== null) {
-          historyList.append(el("p", t("knowledge.panels.historyLimit")));
-        }
-      })
-      .catch((error: unknown) => {
-        if (live(n)) {
-          checkpointValue.textContent = t("knowledge.common.unavailable");
-          historyList.append(failure(error));
-        }
-      }),
-  );
+  const checkpoint = history?.mutations.find((m) => m.hash === r.hash)?.git;
+  checkpointValue.textContent = checkpoint
+    ? label(checkpoint.state)
+    : t(history ? "knowledge.panels.notRecorded" : "knowledge.common.unavailable");
+  if (history) {
+    checkpointValue.title = checkpoint?.message ?? t("knowledge.panels.noCheckpoint");
+  }
   const panels = Promise.all(pending).catch((error: unknown) => {
     if (live(n)) {
       connections.append(failure(error));

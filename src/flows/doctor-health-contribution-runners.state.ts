@@ -83,6 +83,9 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
   }
   const result = await maybeRepairCodexSessionRoutes({
     cfg: ctx.cfg,
+    ...(ctx.configResult.referenceSource?.resolved
+      ? { preMigrationCfg: ctx.configResult.referenceSource.resolved }
+      : {}),
     modelReplacements: ctx.options.modelReplacements,
     ...(ctx.configResult.retiredModelRefConfig
       ? { retiredModelRefConfig: ctx.configResult.retiredModelRefConfig }

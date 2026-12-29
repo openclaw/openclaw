@@ -21,7 +21,9 @@ import type {
 } from "../../../src/plugin-sdk/control-ui.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { readOfflineStorageScope } from "../app/boot-record.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { pluginRecoveryAccountPrefix } from "../app/plugin-recovery-storage.ts";
 import { hasSameOriginGatewayTransport } from "../dev-gateway.ts";
 import { i18n } from "../i18n/lib/translate.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -52,35 +54,24 @@ export type ControlUiPluginOwner = {
     >;
   };
   selections: Map<ControlUiSurface, string | null>;
+  activation?: { landing?: PluginLanding };
+  subscribers?: number;
   host: ControlUiHost;
 };
 
-const UI_CAPABILITY_BY_CONTRIBUTION = {
-  pages: "page",
-  navigation: "navigation",
-  panels: "panel",
-  actions: "action",
-  accessories: "accessory",
-  widgets: "widget",
-  inlineViews: "inline",
-  noticeViews: "inline",
-  replacements: "replacement",
-} as const satisfies Record<
-  keyof ControlUiContributions,
-  import("../../../packages/gateway-protocol/src/plugin-ui-capabilities.ts").PluginUiCapability
->;
-
-const CONTRIBUTION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const ACTIVATION_TIMEOUT_MS = 15_000;
 
+export type PluginLanding = ReturnType<typeof import("./page-location.ts").pluginPageLocation> & {
+  signal: AbortSignal;
+};
 type ReplacementSelection = { key: string; signal: AbortSignal };
 
 export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly inlineLabels = new Map<string, string>();
-  private readonly owners = new Map<string, ControlUiPluginOwner>();
+  readonly owners = new Map<string, ControlUiPluginOwner>();
   private readonly preloads = new ControlUiPluginAssetPreloads();
-  private readonly pluginDefaults = new Map<ControlUiSurface, ReplacementSelection>();
-  private readonly choices = new Map<
+  readonly pluginDefaults = new Map<ControlUiSurface, ReplacementSelection>();
+  readonly choices = new Map<
     ControlUiSurface,
     | ReplacementSelection
     | { key: string; signal: null; pluginId: string; deliveryIdentity: string }
@@ -88,7 +79,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   >();
   private readonly listeners = new Set<() => void>();
   private publicationRevision = 0;
-  private readonly loadingOwners = new Set<Omit<ControlUiPluginOwner, "host">>();
+  readonly loadingOwners = new Set<Omit<ControlUiPluginOwner, "host">>();
   private loadingCatalog: "pending" | Map<string, PluginControlUiModule> | null = null;
   private catalogStatus: "pending" | "complete" | "failed" = "pending";
   private readonly stops: ControlUiDisposer[] = [];
@@ -103,24 +94,22 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private grantTimer: ReturnType<typeof setInterval> | null = null;
   private ungranted: PluginControlUiModule[] = [];
 
-  constructor(private readonly getContext: () => ApplicationContext) {}
+  pendingLanding?: PluginLanding;
+  declare openPanelReference?: ControlUiPluginCapability["openPanelReference"];
+  capabilityWarnings?: (owner: Omit<ControlUiPluginOwner, "host">) => PluginControlUiDiagnostic[];
+  landing?: { page: AbortSignal; failure: AbortController };
+  private pendingBuiltIn?: { account: string; surfaces: ControlUiSurface[] };
+
+  constructor(
+    private readonly getContext: () => ApplicationContext,
+    public offerLanding?: (page: PluginLanding) => Promise<void>,
+  ) {}
 
   get errors(): readonly PluginControlUiDiagnostic[] {
-    const warnings = [...this.owners.values(), ...this.loadingOwners].flatMap((owner) =>
-      // SAFETY: the canonical mapping satisfies exactly the contribution registry keys.
-      (Object.keys(UI_CAPABILITY_BY_CONTRIBUTION) as (keyof ControlUiContributions)[])
-        .filter(
-          (kind) =>
-            owner.contributions[kind].size > 0 &&
-            owner.descriptor.uiCapabilities &&
-            !owner.descriptor.uiCapabilities.includes(UI_CAPABILITY_BY_CONTRIBUTION[kind]),
-        )
-        .map((kind) => ({
-          pluginId: owner.descriptor.pluginId,
-          message: `Registered UI capability "${UI_CAPABILITY_BY_CONTRIBUTION[kind]}" is missing from uiCapabilities in openclaw.plugin.json.`,
-        })),
-    );
-    return [...this.diagnostics, ...warnings];
+    const warnings = this.capabilityWarnings;
+    return warnings
+      ? [...this.diagnostics, ...[...this.owners.values(), ...this.loadingOwners].flatMap(warnings)]
+      : [...this.diagnostics];
   }
 
   loadSettingsView(
@@ -195,13 +184,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     return () => this.listeners.delete(listener);
   }
 
-  invalidate(owner: Omit<ControlUiPluginOwner, "host">): void {
-    if (!this.isCurrent(owner)) {
-      throw new Error("This plugin UI activation has ended.");
-    }
-    this.publish();
-  }
-
   start(): void {
     const context = this.getContext();
     const preload = () => {
@@ -236,9 +218,25 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   private syncConnection(): void {
     const snapshot = this.getContext().gateway.snapshot;
-    const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
-      ? snapshot.client
-      : null;
+    if (
+      this.client &&
+      this.client === snapshot.client &&
+      snapshot.phase === "reconnecting" &&
+      snapshot.hello &&
+      !snapshot.accessLost
+    ) {
+      if (this.connectionId !== null) {
+        this.connectionId = null;
+        this.refreshGeneration += 1;
+        this.cancelLoadingOwners();
+      }
+      return;
+    }
+    const client =
+      !snapshot.accessLost &&
+      canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
+        ? snapshot.client
+        : null;
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
     const recoveryScope = readOfflineStorageScope({
@@ -246,14 +244,60 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       connected: snapshot.phase === "connected",
     });
     const previousScope = this.recoveryScope;
-    this.recoveryScope = recoveryScope;
+    if (
+      client &&
+      this.client === client &&
+      this.connectionId !== connectionId &&
+      (!previousScope || !recoveryScope || previousScope === recoveryScope)
+    ) {
+      this.connectionId = connectionId;
+      this.recoveryScope = recoveryScope ?? previousScope;
+      this.retireUnsubscribedOwners();
+      this.reloadAfterReconnect(client);
+      return;
+    }
+    this.recoveryScope =
+      recoveryScope ?? (client && this.client === client ? previousScope : undefined);
     const sameConnection = this.client === client && this.connectionId === connectionId;
     const firstScopeDuringLoad =
       previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
-    if (sameConnection && (previousScope === recoveryScope || firstScopeDuringLoad)) {
+    const retire =
+      !sameConnection || (previousScope !== this.recoveryScope && !firstScopeDuringLoad);
+    if (retire) {
+      this.pendingLanding = undefined;
+      if (this.client && (!sameConnection || previousScope)) {
+        this.offerLanding = undefined;
+      }
+      if (this.client && previousScope) {
+        this.pendingBuiltIn = {
+          account: pluginRecoveryAccountPrefix(this.client.gatewayUrl, previousScope),
+          surfaces: [...this.choices].flatMap(([surface, choice]) =>
+            choice === null ? [surface] : [],
+          ),
+        };
+      }
+      this.retireOwners(sameConnection && previousScope === undefined);
+    }
+    if (this.pendingBuiltIn && client?.recoveryScopeReady) {
+      if (
+        recoveryScope &&
+        this.pendingBuiltIn.account ===
+          pluginRecoveryAccountPrefix(client.gatewayUrl, recoveryScope)
+      ) {
+        for (const surface of this.pendingBuiltIn.surfaces) {
+          if (!this.choices.has(surface)) {
+            this.choices.set(surface, null);
+          }
+        }
+      }
+      this.pendingBuiltIn = undefined;
+    }
+    if (!retire) {
+      if (this.pendingLanding && client?.recoveryScopeReady) {
+        this.publishLanding(this.pendingLanding);
+      }
       return;
     }
-    this.retireOwners(sameConnection && previousScope === undefined);
     this.inlineLabels.clear();
     this.client = client;
     this.connectionId = connectionId;
@@ -263,31 +307,91 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     if (client) {
       const reuseBootstrap = this.firstConnection;
       this.firstConnection = false;
-      void this.refresh(reuseBootstrap);
+      if (reuseBootstrap) {
+        void this.loadCatalog(true);
+      } else {
+        this.reloadAfterReconnect(client);
+      }
     }
   }
 
-  async refresh(reuseBootstrap = false): Promise<void> {
+  private reloadAfterReconnect(client: GatewayBrowserClient): void {
+    const reply = pendingReconnectReply(client);
+    if (!reply) {
+      void this.loadCatalog(false);
+      return;
+    }
+    const generation = this.refreshGeneration;
+    void reply.then((resume) => {
+      if (resume && this.refreshGeneration === generation && !this.disposed) {
+        void this.refresh();
+      }
+    });
+  }
+
+  private retireUnsubscribedOwners(): void {
+    let retired = false;
+    for (const [id, owner] of this.owners) {
+      if (!owner.subscribers) {
+        this.holdChoices(id);
+        this.owners.delete(id);
+        this.disposeOwner(owner);
+        retired = true;
+      }
+    }
+    if (retired) {
+      this.publish();
+    }
+  }
+
+  refresh(reuseBootstrap = false): Promise<void> {
+    this.pendingLanding = undefined;
+    this.offerLanding = undefined;
+    return this.loadCatalog(reuseBootstrap);
+  }
+
+  private async loadCatalog(reuseBootstrap: boolean): Promise<void> {
     const client = this.client;
     if (!client || this.disposed) {
       return;
     }
     const context = this.getContext();
     const generation = ++this.refreshGeneration;
-    for (const owner of this.loadingOwners) {
-      this.disposeOwner(owner);
-    }
-    this.loadingOwners.clear();
+    this.cancelLoadingOwners();
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
-    this.inlineLabels.clear();
     this.publish();
     const current = () =>
       !this.disposed && this.client === client && this.refreshGeneration === generation;
     try {
       const sameOrigin = hasSameOriginGatewayTransport(client.gatewayUrl);
-      const [catalog, bootstrap] = await Promise.all([
-        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}),
+      const [{ catalog, installed }, bootstrap] = await Promise.all([
+        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}).then((listed) => {
+          const modules = new Map<string, PluginControlUiModule>();
+          for (const descriptor of listed.plugins) {
+            if (!modules.has(descriptor.pluginId)) {
+              modules.set(descriptor.pluginId, descriptor);
+            }
+          }
+          if (current()) {
+            this.inlineLabels.clear();
+            for (const view of listed.inlineViews ?? []) {
+              this.inlineLabels.set(view.pluginId + "/" + view.id + "@" + view.version, view.label);
+            }
+            for (const [id, owner] of this.owners) {
+              const next = modules.get(id);
+              if (
+                !next ||
+                (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
+              ) {
+                this.owners.delete(id);
+                this.disposeOwner(owner);
+              }
+            }
+            this.publish();
+          }
+          return { catalog: listed, installed: modules };
+        }),
         sameOrigin
           ? context.config.refresh({
               ifNeeded: reuseBootstrap,
@@ -298,32 +402,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!current()) {
         return;
       }
-      for (const descriptor of catalog.inlineViews ?? []) {
-        this.inlineLabels.set(
-          descriptor.pluginId + "/" + descriptor.id + "@" + descriptor.version,
-          descriptor.label,
-        );
-      }
       this.diagnostics = catalog.diagnostics;
       this.catalogStatus = "complete";
-      const installed = new Map<string, PluginControlUiModule>();
-      for (const descriptor of catalog.plugins) {
-        const { pluginId } = descriptor;
-        if (!installed.has(pluginId)) {
-          installed.set(pluginId, descriptor);
-        }
-      }
       this.loadingCatalog = installed;
-      for (const [id, owner] of this.owners) {
-        const next = installed.get(id);
-        if (
-          !next ||
-          (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
-        ) {
-          this.owners.delete(id);
-          this.disposeOwner(owner);
-        }
-      }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
       this.ungranted = [];
@@ -378,6 +459,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         }
       }
       if (current()) {
+        if (client.recoveryScopeReady) {
+          this.offerLanding = undefined;
+        }
         this.releaseUnavailableChoices();
       }
       this.publish();
@@ -399,6 +483,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
     } catch (error) {
       if (current()) {
+        this.offerLanding = undefined;
+        this.pendingLanding = undefined;
         if (this.loadingCatalog === "pending") {
           this.catalogStatus = "failed";
         }
@@ -407,6 +493,13 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         this.publish();
       }
     }
+  }
+
+  private cancelLoadingOwners(): void {
+    for (const owner of this.loadingOwners) {
+      this.disposeOwner(owner);
+    }
+    this.loadingOwners.clear();
   }
 
   private startGrantRenewal(): void {
@@ -445,14 +538,19 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         widgets: new Map(),
         inlineViews: new Map(),
         noticeViews: new Map(),
+        filePreviewRenderers: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
+      activation: {},
     };
     this.loadingOwners.add(owner);
     try {
       const styles: HTMLLinkElement[] = [];
+      let install: (typeof import("./control-ui-loader.ts"))["installControlUiPlugin"] | undefined;
       const initialize = async (): Promise<ControlUiPluginOwner | undefined> => {
-        const { initializeControlUiPlugin } = await import("./control-ui-loader.ts");
+        const { initializeControlUiPlugin, installControlUiPlugin } =
+          await import("./control-ui-loader.ts");
+        install = installControlUiPlugin;
         return initializeControlUiPlugin(this.getContext, this, owner, styles, () =>
           this.disposeOwner(owner),
         );
@@ -469,78 +567,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           );
         },
       );
-      if (!complete || !current() || abort.signal.aborted) {
+      if (!complete || !install || !current() || abort.signal.aborted) {
         this.disposeOwner(owner);
         return undefined;
       }
-      const selections = [...complete.selections].map(([surface, id]) => {
-        if (id === null) {
-          return [surface, null] as const;
-        }
-        const replacement = complete.contributions.replacements.get(id);
-        if (replacement?.value.surface !== surface) {
-          throw new Error("The selected UI replacement is unavailable.");
-        }
-        return [
-          surface,
-          { key: `${descriptor.pluginId}/${id}`, signal: replacement.signal },
-        ] as const;
-      });
-      const previous = this.owners.get(descriptor.pluginId);
-      this.loadingOwners.delete(owner);
-      this.owners.set(descriptor.pluginId, complete);
-      if (previous) {
-        for (const active of [this.pluginDefaults, this.choices]) {
-          for (const [surface, selection] of active) {
-            if (!selection?.signal || selection.signal.aborted) {
-              continue;
-            }
-            const id = selection.key.slice(descriptor.pluginId.length + 1);
-            if (selection.signal !== previous.contributions.replacements.get(id)?.signal) {
-              continue;
-            }
-            const replacement = complete.contributions.replacements.get(id);
-            if (
-              previous.deliveryIdentity === complete.deliveryIdentity &&
-              replacement?.value.surface === surface
-            ) {
-              active.set(surface, { key: selection.key, signal: replacement.signal });
-            } else {
-              active.delete(surface);
-            }
-          }
-        }
-      }
-      for (const [surface, choice] of this.choices) {
-        if (
-          choice?.signal !== null ||
-          choice.pluginId !== descriptor.pluginId ||
-          choice.deliveryIdentity !== complete.deliveryIdentity
-        ) {
-          continue;
-        }
-        const id = choice.key.slice(descriptor.pluginId.length + 1);
-        const replacement = complete.contributions.replacements.get(id);
-        if (replacement?.value.surface === surface) {
-          this.choices.set(surface, { key: choice.key, signal: replacement.signal });
-        } else {
-          this.choices.delete(surface);
-        }
-      }
-      for (const [surface, selection] of selections) {
-        if (selection === null) {
-          this.clearPluginDefault(surface, complete.abort.signal);
-        } else {
-          this.pluginDefaults.set(surface, selection);
-        }
-      }
-      for (const link of styles) {
-        link.media = "all";
-      }
-      if (previous) {
-        this.disposeOwner(previous);
-      }
-      this.publish();
+      install(this, complete, styles, client, current);
       return { pluginId: descriptor.pluginId, revision: descriptor.revision, status: "activated" };
     } catch (error) {
       this.loadingOwners.delete(owner);
@@ -564,44 +595,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   isCurrent(owner: Omit<ControlUiPluginOwner, "host">): boolean {
     return !this.disposed && !owner.abort.signal.aborted && this.client === owner.client;
-  }
-
-  register<K extends keyof ControlUiContributions>(
-    owner: Omit<ControlUiPluginOwner, "host">,
-    kind: K,
-    value: ControlUiContributions[K],
-    registrationId = value.id,
-  ): ControlUiDisposer {
-    if (!this.isCurrent(owner)) {
-      throw new Error("This plugin UI activation has ended.");
-    }
-    const entries = owner.contributions[kind];
-    const id = registrationId;
-    if (!CONTRIBUTION_ID.test(value.id) || entries.has(id)) {
-      throw new Error(`Invalid or duplicate plugin UI contribution: ${id}`);
-    }
-    const abort = new AbortController();
-    const entry = { value, signal: AbortSignal.any([owner.abort.signal, abort.signal]) };
-    entries.set(id, entry);
-    const dispose = () => {
-      if (!owner.disposers.delete(dispose)) {
-        return;
-      }
-      entries.delete(id);
-      if (kind === "replacements") {
-        for (const [surface, selectedId] of owner.selections) {
-          if (selectedId === id) {
-            owner.selections.delete(surface);
-          }
-        }
-        this.clearSelections(entry.signal);
-      }
-      abort.abort();
-      this.publish();
-    };
-    owner.disposers.add(dispose);
-    this.publish();
-    return dispose;
   }
 
   registrations<K extends keyof ControlUiContributions>(
@@ -678,7 +671,24 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.publish();
   }
 
-  reportError(pluginId: string, error: unknown): void {
+  publishLanding(landing: PluginLanding): void {
+    this.pendingLanding = undefined;
+    const offer = this.offerLanding;
+    this.offerLanding = undefined;
+    if (offer && !landing.signal.aborted) {
+      const failure = new AbortController();
+      this.landing = { page: landing.signal, failure };
+      void offer({
+        ...landing,
+        signal: failure.signal,
+      }).catch((error: unknown) => this.reportError("host", error));
+    }
+  }
+
+  reportError(pluginId: string, error: unknown, page?: AbortSignal): void {
+    if (page && this.landing?.page === page) {
+      this.landing.failure.abort();
+    }
     const message = formatUiError(error, "Plugin UI failed.");
     if (
       this.diagnostics.some((entry) => entry.pluginId === pluginId && entry.message === message)
@@ -695,14 +705,14 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     this.publish();
   }
 
-  private publish(): void {
+  publish(): void {
     this.publicationRevision += 1;
     for (const listener of this.listeners) {
       listener();
     }
   }
 
-  private disposeOwner(owner: Omit<ControlUiPluginOwner, "host">): void {
+  disposeOwner(owner: Omit<ControlUiPluginOwner, "host">): void {
     for (const { signal } of owner.contributions.replacements.values()) {
       this.clearSelections(signal);
     }
@@ -733,7 +743,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
-  private clearPluginDefault(surface: ControlUiSurface, pluginSignal: AbortSignal): void {
+  clearPluginDefault(surface: ControlUiSurface, pluginSignal: AbortSignal): void {
     const fallback = this.pluginDefaults.get(surface);
     if (
       fallback &&
@@ -746,12 +756,34 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
-  private clearSelections(signal: AbortSignal): void {
+  clearSelections(signal: AbortSignal): void {
     for (const active of [this.pluginDefaults, this.choices]) {
       for (const [surface, selection] of active) {
         if (selection?.signal === signal) {
           active.delete(surface);
         }
+      }
+    }
+  }
+
+  private holdChoices(pluginId?: string): void {
+    for (const [surface, choice] of this.choices) {
+      if (!choice) {
+        continue;
+      }
+      const view = this.selectedReplacement(surface);
+      if (pluginId !== undefined && view?.pluginId !== pluginId) {
+        continue;
+      }
+      if (view) {
+        this.choices.set(surface, {
+          key: choice.key,
+          signal: null,
+          pluginId: view.pluginId,
+          deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
+        });
+      } else {
+        this.choices.delete(surface);
       }
     }
   }
@@ -767,22 +799,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const owners = [...this.owners.values(), ...this.loadingOwners];
     this.pluginDefaults.clear();
     if (keepChoices) {
-      for (const [surface, choice] of this.choices) {
-        if (!choice) {
-          continue;
-        }
-        const view = this.selectedReplacement(surface);
-        if (view) {
-          this.choices.set(surface, {
-            key: choice.key,
-            signal: null,
-            pluginId: view.pluginId,
-            deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
-          });
-        } else {
-          this.choices.delete(surface);
-        }
-      }
+      this.holdChoices();
     } else {
       this.choices.clear();
     }

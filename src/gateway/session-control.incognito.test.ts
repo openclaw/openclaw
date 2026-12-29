@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -21,6 +21,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
@@ -62,7 +63,19 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
   runPreparedEmbeddedLoop: runLoop,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterAll);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterAll(async () => {
+    try {
+      await flushPendingSessionsChangedEvents();
+      memorySessionActorOwners.closeDatabase(location);
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    cleanup();
+  }),
+);
 const authority = { assertCurrent() {}, authorize() {} };
 const lifetime = { assertCurrent() {}, assertReadable() {} };
 let cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
@@ -104,12 +117,6 @@ beforeEach(() => {
 afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
-});
-afterAll(async () => {
-  await flushPendingSessionsChangedEvents();
-  memorySessionActorOwners.closeDatabase(location);
-  await closeOpenClawAgentDatabasesAsync();
-  vi.unstubAllEnvs();
 });
 
 async function seed(
@@ -276,7 +283,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     label: "Before",
   });
   let pause = false;
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const resume = createDeferredCore();
   const originalConfig = cfg;
   const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
@@ -317,11 +324,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     pause = true;
     const pending = ask("ask", { question: "Again" });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Side chat returned before model execution",
-      );
+      await entered.waitBefore(pending, "Side chat returned before model execution");
       memorySessionActorOwners.closeSession(location, sessionKey);
       client.invalidated = true;
     } finally {

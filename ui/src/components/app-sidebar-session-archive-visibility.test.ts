@@ -5,6 +5,7 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
 import type { SidebarSessionStatusFilter } from "./app-sidebar-session-types.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
@@ -76,17 +77,15 @@ describe("sidebar snooze visibility", () => {
         updatedAt: snoozed ? 101 : 102,
         ...(snoozed ? { snoozedUntil: 200, snoozedAt: 101 } : {}),
       };
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey: row.key,
           reason: "patch",
           ts: changed.updatedAt,
           session: changed,
           ancestorSessions: [],
-        },
-      });
+        }),
+      );
       expect(
         project(sessions.state.result?.sessions ?? [], "active").rows.map((entry) => entry.key),
       ).toEqual(snoozed ? [] : [row.key]);

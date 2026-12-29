@@ -25,7 +25,12 @@ import {
   formatReplayToolResult,
   formatReplayToolResults,
 } from "./providers/tool-result-text.js";
-import type { ResolvedOpenAICompletionsCompat } from "./transports/openai-completions-compat.js";
+import {
+  allowsNativeToolReplay,
+  resolveCompletionsReasoningField,
+  type ResolvedOpenAICompletionsCompat,
+} from "./transports/openai-completions-compat.js";
+import { observesStreamedReasoning } from "./transports/openai-completions-reasoning-replay.js";
 import { replayCompletionsToolCall } from "./transports/openai-completions-replay.js";
 import {
   isRuntimeContextMessage,
@@ -60,7 +65,10 @@ export function convertMessages(
   } = {},
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
-  const nativeToolProtocol = options.supportsTools !== false && !options.strictMessageKeys;
+  const nativeToolProtocol = allowsNativeToolReplay(
+    options.supportsTools,
+    options.strictMessageKeys,
+  );
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
@@ -141,6 +149,15 @@ export function convertMessages(
                 type: "text",
                 text: sanitizeSurrogates(item.text),
               } satisfies ChatCompletionContentPartText;
+            }
+            if (item.type === "audio") {
+              return {
+                type: "input_audio",
+                input_audio: {
+                  data: item.data,
+                  format: item.mimeType === "audio/wav" ? "wav" : "mp3",
+                },
+              } satisfies ChatCompletionContentPart;
             }
             if (item.type === "video") {
               return {
@@ -235,13 +252,29 @@ export function convertMessages(
           Object.assign(assistantMsg, { reasoning_opaque: opaque.reasoning_opaque });
         }
         if (nonEmptyThinkingBlocks.length > 0) {
-          let signature = opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature;
-          if (model.provider === "opencode-go" && signature === "reasoning") {
-            signature = "reasoning_content";
-          }
-          if (signature && signature.length > 0) {
-            (assistantMsg as typeof assistantMsg & Record<string, unknown>)[signature] =
-              nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+          const replayField = (field: string | undefined) =>
+            resolveCompletionsReasoningField(model.provider, field);
+          const signature = replayField(
+            opaque ? opaque.field : nonEmptyThinkingBlocks.at(0)?.thinkingSignature,
+          );
+          const observed = observesStreamedReasoning(model);
+          const thinking = msg.content.filter((block) => block.type === "thinking");
+          const fieldOf = (block: ThinkingContent) =>
+            replayField(
+              readReasoningOpaqueSignature(block.thinkingSignature)?.field ??
+                block.thinkingSignature,
+            );
+          const fields = observed ? [...new Set(thinking.map(fieldOf))] : [signature];
+          for (const field of fields) {
+            const value = observed
+              ? thinking
+                  .filter((block) => fieldOf(block) === field)
+                  .map((block) => block.thinking)
+                  .join("")
+              : nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+            if (field && (!observed || value.trim())) {
+              (assistantMsg as typeof assistantMsg & Record<string, unknown>)[field] = value;
+            }
           }
         }
       }

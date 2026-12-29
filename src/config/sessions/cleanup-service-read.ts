@@ -4,7 +4,10 @@ import {
 } from "../../infra/sqlite-worker-identity.js";
 import { isIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { shouldPreserveSessionCleanupEntry } from "./cleanup-service-read.policy.js";
-import type { SessionCleanupReadResult } from "./cleanup-service-read.types.js";
+import type {
+  SessionCleanupReadInput,
+  SessionCleanupReadResult,
+} from "./cleanup-service-read.types.js";
 import type { ResolvedSqliteScope } from "./session-accessor.sqlite-scope.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
@@ -18,7 +21,10 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 type SessionCleanupStoreOwner = {
   resolved: ResolvedSqliteScope & { env: NodeJS.ProcessEnv; path: string };
   assertCurrent: () => void;
-  read: (fixMissing?: boolean) => Promise<SessionCleanupReadResult>;
+  read: (
+    fixMissing?: boolean,
+    removal?: SessionCleanupReadInput["removal"],
+  ) => Promise<SessionCleanupReadResult>;
 };
 type SessionCleanupStoreOptions = { assertCurrent?: () => void };
 
@@ -62,14 +68,15 @@ export function withSessionCleanupStore<T>(
           ownerStorePath: target.storePath,
         },
         assertCurrent,
-        read: async (fixMissing = false) => {
+        read: async (fixMissing, removal) => {
           assertCurrent();
           const snapshot = await reader.readCleanup({
             target,
             env: database.env,
             expectedIdentity: identity && { ...identity, canonicalPath: database.path },
             continuation,
-            fixMissing,
+            fixMissing: fixMissing ?? false,
+            removal,
           });
           if (!identity && snapshot.source) {
             identity = {

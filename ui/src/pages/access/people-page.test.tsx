@@ -87,18 +87,72 @@ describe("Access page", () => {
     flush();
     button(container, "Create invite link")!.click();
     await vi.waitFor(() => expect(container.textContent).toContain("Send this link privately."));
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Unavailable"))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const copy = container.querySelector<HTMLButtonElement>(".ocid-access__link-copy button")!;
+      copy.click();
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain("Couldn’t copy. Select the text and copy it."),
+      );
+      expect(copy.textContent).not.toContain("Copied");
+      copy.click();
+      await vi.waitFor(() => expect(copy.textContent).toBe("Copied"));
+      expect(container.textContent).not.toContain("Couldn’t copy");
+      expect(writeText).toHaveBeenLastCalledWith("https://example.test/#synthetic-invite");
+    } finally {
+      vi.unstubAllGlobals();
+    }
     expect(container.textContent).toContain(
       "Anyone with it can request access, but only you can approve them.",
     );
     expect(onCreate).toHaveBeenCalledWith("friend@example.test", "viewer", false, undefined);
     expect(container.querySelector("form")).toBeNull();
     expect(container.textContent).toContain("Viewer invite · expires");
+    expect(document.activeElement).toBe(button(container, "Invite someone"));
     button(container, "Invite someone")!.click();
     flush();
     expect(container.querySelector("input")?.value).toBe("");
     expect(document.activeElement).toBe(container.querySelector("input"));
     expect(rolePicker(container)?.value).toBe("operator");
     expect(container.textContent).not.toContain("https://example.test/#synthetic-invite");
+  });
+
+  it("does not move focus when an invite finishes after leaving the page", async () => {
+    const container = document.createElement("div");
+    const next = document.createElement("button");
+    document.body.append(container, next);
+    const onCreate = vi.fn(async (email: string) => ({
+      inviteId: "invite-friend",
+      email,
+      url: "https://example.test/#synthetic-invite",
+      expiresAt: 1_800_600_000,
+    }));
+    const dispose = render(
+      () => (
+        <InviteForm
+          motion={createPeopleMotion()}
+          roles={linked().link.roles!}
+          disabled={false}
+          onCreate={onCreate}
+        />
+      ),
+      container,
+    );
+    const input = container.querySelector("input")!;
+    input.value = "friend@example.test";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+    button(container, "Create invite link")!.click();
+    expect(onCreate).toHaveBeenCalledOnce();
+    dispose();
+    next.focus();
+    await Promise.resolve();
+    flush();
+    expect(document.activeElement).toBe(next);
   });
 
   it("keeps the existing-person selection local to invite registration", async () => {
@@ -810,9 +864,7 @@ describe("Access page", () => {
     await vi.advanceTimersByTimeAsync(250);
     flush();
     const alert = harness.container.querySelector('[role="alert"]');
-    expect(alert?.querySelector("p")?.textContent).toBe(
-      "Could not load people. Refresh this page to try again.",
-    );
+    expect(alert?.querySelector("p")?.textContent).toBe("Could not load remote access.");
     expect(alert?.querySelector("details")?.open).toBe(false);
     expect(alert?.querySelector("summary")?.textContent).toBe("Technical details");
     expect(alert?.querySelector("code")?.textContent).toBe("People unavailable");

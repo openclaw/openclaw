@@ -91,7 +91,7 @@ it("keeps a pasted-text card in /steer arguments instead of uploading it", async
 it("consumes a pasted-text card when a command retains the composer's files", async () => {
   const pasted = "Background note.\n".repeat(80).trimEnd();
   const file = createStagedAttachment("btw-file");
-  const openSessionCompanion = vi.fn();
+  const openSessionCompanion = vi.fn(() => true);
   const host = makeChatHost({
     requestHandlers: {},
     chatMessage: "/btw explain this",
@@ -103,6 +103,76 @@ it("consumes a pasted-text card when a command retains the composer's files", as
 
   expect(openSessionCompanion).toHaveBeenCalledWith(`explain this\n\n${pasted}`);
   expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([file.id]);
+});
+
+it("forks with the typed title and keeps a pasted-text card staged", async () => {
+  const card = pasteCard("Incident log line.\n".repeat(80));
+  const file = createStagedAttachment("fork-file");
+  const forkChatSession = vi.fn(async () => "completed" as const);
+  const host = makeChatHost({
+    requestHandlers: {},
+    chatMessage: "/fork Release plan",
+    chatAttachments: [card, file],
+    forkChatSession,
+  });
+
+  await handleSendChat(host);
+
+  expect(forkChatSession).toHaveBeenCalledWith("Release plan");
+  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id, file.id]);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(card.dataUrl);
+});
+
+const registeredPasteCard = (text: string) =>
+  registerChatAttachmentPayload({
+    attachment: {
+      id: "registered-card",
+      mimeType: "text/plain",
+      fileName: "pasted-text-2.txt",
+      origin: "paste",
+    },
+    dataUrl: `data:text/plain;base64,${Buffer.from(text).toString("base64")}`,
+    file: new File([text], "pasted-text-2.txt", { type: "text/plain" }),
+  });
+
+it.each(["/clear", "/reset"])(
+  "keeps a pasted-text card staged when %s is cancelled",
+  async (command) => {
+    const notes = "Meeting notes.\n".repeat(80);
+    const card = registeredPasteCard(notes);
+    const confirmConversationReset = vi.fn(async () => false);
+    const host = makeChatHost({
+      requestHandlers: {},
+      chatMessage: command,
+      chatAttachments: [card],
+      confirmConversationReset,
+    });
+
+    await handleSendChat(host);
+
+    await vi.waitFor(() => expect(confirmConversationReset).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(host.chatQueue).toHaveLength(0));
+    expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id]);
+    expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(
+      `data:text/plain;base64,${Buffer.from(notes).toString("base64")}`,
+    );
+  },
+);
+
+it("sends a pasted-text card as the /reset soft message", async () => {
+  const pasted = "Carry this note.\n".repeat(80);
+  const host = makeChatHost({
+    chatMessage: "/reset soft",
+    chatAttachments: [registeredPasteCard(pasted)],
+    requestHandlers: { "chat.send": { status: "started" } },
+  });
+
+  await handleSendChat(host);
+
+  await vi.waitFor(() =>
+    expect(findChatSendPayload(host).message).toBe(`/reset soft\n\n${pasted.trimEnd()}`),
+  );
+  expect(host.chatAttachments).toEqual([]);
 });
 
 it("creates a pasted-text card even when upload limits would reject it as a file", () => {
@@ -128,16 +198,7 @@ it("creates a pasted-text card even when upload limits would reject it as a file
 
 it("releases a consumed pasted-text card payload after an ordinary send", async () => {
   const pasted = "Release me.\n".repeat(120);
-  const card = registerChatAttachmentPayload({
-    attachment: {
-      id: "registered-card",
-      mimeType: "text/plain",
-      fileName: "pasted-text-2.txt",
-      origin: "paste",
-    },
-    dataUrl: `data:text/plain;base64,${Buffer.from(pasted).toString("base64")}`,
-    file: new File([pasted], "pasted-text-2.txt", { type: "text/plain" }),
-  });
+  const card = registeredPasteCard(pasted);
   const host = makeChatHost({
     chatMessage: "Review this",
     chatAttachments: [card],

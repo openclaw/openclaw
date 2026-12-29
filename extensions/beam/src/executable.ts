@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { root } from "openclaw/plugin-sdk/file-access-runtime";
 import packageManifest from "../package.json" with { type: "json" };
 
@@ -38,9 +40,12 @@ export function createBeamExecutableResolver(
       );
     }
     try {
-      const packageRoot = await root(pluginRoot);
+      const manifest = createRequire(path.join(pluginRoot, "package.json")).resolve(
+        `@openclaw/beam-clean-${target}/package.json`,
+      );
+      const packageRoot = await root(path.dirname(manifest));
       const filename = platform === "win32" ? "beam-clean.exe" : "beam-clean";
-      const { buffer, realPath } = await packageRoot.read(`native/${target}/${filename}`, {
+      const { buffer, realPath } = await packageRoot.read(`bin/${filename}`, {
         hardlinks: "allow",
         symlinks: "reject",
         maxBytes: pin.executableBytes,
@@ -55,7 +60,7 @@ export function createBeamExecutableResolver(
       return realPath;
     } catch (cause) {
       throw new Error(
-        `The packaged Beam ${release.version} cleaner for ${target} is missing or failed verification. Reinstall OpenClaw to restore outbound mirroring.`,
+        `The Beam ${release.version} cleaner package @openclaw/beam-clean-${target} is missing or failed verification. Reinstall OpenClaw to restore outbound mirroring.`,
         { cause },
       );
     }

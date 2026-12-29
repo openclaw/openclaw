@@ -9,7 +9,6 @@ import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executa
 import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { retryAsync } from "../infra/retry.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
@@ -195,14 +194,13 @@ export async function preparePackage(params: {
         path.join(prefix, "node_modules", "openclaw"),
         releaseRoot,
         process.platform,
-        deadline,
+        { deadlineAtMs: deadline },
       );
       await fs.rm(prefix, { recursive: true });
     }
     await fs.rm(archivePath);
     await params.onStep?.("install", "completed");
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot, version };
   } catch (error) {
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   }
