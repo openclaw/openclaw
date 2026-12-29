@@ -231,7 +231,37 @@ it("compares options by the operations that consume each fixed field", async () 
   const get = "axios.get(url, opts);";
   const post = "axios.post(url, body, opts);";
   const request = 'import http from "node:http";\nconst r = http.request({timeout: 5000});';
+  const signal =
+    'import {execa as run} from "execa"; import * as u from "undici";\nconst signal = AbortSignal.timeout(5000);\n';
+  const fetch = "fetch(url, {signal});";
+  const subprocess = "run(cmd, {cancelSignal: AbortSignal.any([signal])});";
+  const copy = "fetch(new Request(new Request(url, {signal})));";
+  const undici = "u.fetch(new u.Request(new u.Request(url, {signal})));";
+  const signalHit = "2 fixed AbortSignal.timeout: 5000";
+  const defaults = setup + "const client=axios.create({...opts,signal:AbortSignal.timeout(6000)});";
   const cases = [
+    ["signal-added", signal + fetch, signal + fetch + subprocess + subprocess, [signalHit]],
+    ["signal-moved", signal + subprocess, signal + copy, [signalHit]],
+    ["signal-transport", signal + copy, signal + undici, [signalHit]],
+    [
+      "signal-alias",
+      signal + copy,
+      signal + "const send=globalThis.fetch; send(url,{signal});",
+      [],
+    ],
+    ["signal-removed", signal + fetch + subprocess, signal + subprocess, []],
+    [
+      "inherited-added",
+      defaults + "client.get(url);",
+      defaults + "client.get(url); const next=client.create(); next.post(url); next.post(url);",
+      ["2 fixed timeout: 5000", "3 fixed AbortSignal.timeout: 6000"],
+    ],
+    [
+      "inherited-alias",
+      defaults + "client.get(url);",
+      defaults + "const next=client.create(), send=next.get; send(url);",
+      [],
+    ],
     ["amount", setup + get, setup.replace("5000", "6000") + get, ["2 fixed timeout: 6000"]],
     ["owner", setup + exec, setup + get, ["2 fixed timeout: 5000"]],
     ["method", setup + get, setup + post, ["2 fixed timeout: 5000"]],
@@ -1036,6 +1066,71 @@ it("uses the same effective options argument for fixed durations and cancellatio
       )
       .toEqual(expected);
   }
+});
+
+it("attributes Axios defaults to requests that inherit each field", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    ["unused", "", []],
+    ["other-instance", "axios.create().get(url);", []],
+    ["both", "const send=client.get; send(url);", [5000, 6000]],
+    ["undefined", "client.get(url,{timeout:undefined,signal:void 0});", [5000, 6000]],
+    ["disabled", "client.get(url,{timeout:0,signal:null});", []],
+    ["null", "client.get(url,{timeout:null});", [6000]],
+    ["numeric", "client.post(url,{signal:caller},{timeout:configured});", [6000]],
+    ["signal", "client.post(url,{timeout:configured},{signal:caller});", [5000]],
+    ["opaque", "client.get(url,{...overrides});", []],
+    ["opaque-bag", "client.get(url,overrides);", []],
+    ["escaped-bag", "const patch={}; configure(patch); client.get(url,patch);", []],
+    [
+      "escaped-before-reset",
+      "const patch={}; configure(patch); patch.timeout=undefined; client.get(url,patch);",
+      [5000],
+    ],
+    ["opaque-assign", "const patch={}; Object.assign(patch,overrides); client.get(url,patch);", []],
+    ["optional", "client.get(url,fast ? {timeout:configured,signal:null} : {});", [5000, 6000]],
+    [
+      "nested",
+      "const child=client.create({timeout:0}), alias=child; alias.create().get(url);",
+      [6000],
+    ],
+    [
+      "nested-undefined",
+      "client.create({signal:null}).create({timeout:undefined}).get(url);",
+      [5000],
+    ],
+    ["nested-opaque", "client.create(overrides).get(url);", []],
+    [
+      "reused",
+      "client.get(url,{signal:null}); client.create().post(url); client.get(url);",
+      [5000, 6000],
+    ],
+    ["mutate-timeout", "client.defaults.timeout=configured; client.get(url);", [6000]],
+    ["mutate-signal", "client.defaults.signal=caller; client.get(url);", [5000]],
+    ["replaced-method", "client.get=notify; client.get(url);", []],
+  ] as const;
+  const amount = [5000, 6000] as const;
+  const expected = { blocked: [] as string[], advisory: [] as string[] };
+  for (const [name, body, blocked] of cases) {
+    const file = `src/${name}.ts`;
+    write(
+      file,
+      'import axios from "axios";\nconst opts={timeout:5000,signal:AbortSignal.timeout(6000)}; const client=axios.create(opts);\n' +
+        body,
+    );
+    for (const ms of amount) {
+      expected[blocked.some((n) => n === ms) ? "blocked" : "advisory"].push(
+        `${file}:2 fixed ${ms === 5000 ? "timeout" : "AbortSignal.timeout"}: ${ms}`,
+      );
+    }
+  }
+  const warnings: string[] = [];
+  const found = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  expect.soft(found.toSorted()).toEqual(expected.blocked.toSorted());
+  expect(warnings.toSorted()).toEqual(expected.advisory.toSorted());
 });
 
 it("compares staged and working signal debt by severity, amount and occurrence", async () => {
@@ -2567,7 +2662,13 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       true,
     ],
     ["ts", "cjs-direct", 'const axios = require("axios");axios({url,timeout:5000})', true],
-    ["ts", "cjs-factory", 'const http = require("axios");http.create({timeout:5000})', true],
+    ["ts", "cjs-factory", 'const http = require("axios");http.create({timeout:5000})', false],
+    [
+      "ts",
+      "cjs-factory-request",
+      'const http = require("axios");http.create({timeout:5000}).get(url)',
+      true,
+    ],
     ["ts", "cjs-data", 'const axios = require("example");axios({timeout:5000})', false],
     [
       "ts",
@@ -2653,7 +2754,13 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
         "axios.get(url,{timeout:1000,...JSON.parse(JSON.stringify({timeout:undefined}))})",
       true,
     ],
-    ["ts", "alias-factory", 'import http from "axios";http.create({timeout:5000})', true],
+    ["ts", "alias-factory", 'import http from "axios";http.create({timeout:5000})', false],
+    [
+      "ts",
+      "alias-factory-request",
+      'import http from "axios";http.create({timeout:5000}).get(url)',
+      true,
+    ],
     [
       "ts",
       "alias-shadow",
@@ -4304,7 +4411,10 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
       'request(Object.fromEntries([["timeoutMs", 3900]]));',
     ].join("\n"),
   );
-  write("src/axios.ts", "axios.create({ timeout: 5000 });");
+  write(
+    "src/axios.ts",
+    "axios.create({ timeout: 5000 });\naxios.create({ timeout: 5000 }).get(url);",
+  );
   write("src/report.ts", "JSON.stringify({ timeoutMs: 5000 });");
   write(
     "src/allowlist.ts",
@@ -4545,6 +4655,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
         "src/unknown-filter.ts:3 fixed timeoutMs: 2650",
         "src/unknown-filter.ts:4 fixed timeoutMs: 2750",
         "src/unknown-filter.ts:5 fixed timeoutMs: 2800",
+        "src/axios.ts:1 fixed timeout: 5000",
         "src/report.ts:1 fixed timeoutMs: 5000",
         "src/cloned.ts:5 fixed timeoutMs: 5400",
         "src/gateway/server-methods/example.ts:4 fixed timeoutMs: 5200",
@@ -4597,7 +4708,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/allowlist.ts:1 fixed timeoutMs: 5000",
     "src/allowlist.ts:2 fixed timeoutMs: 5100",
     "src/array.ts:1 fixed timeoutMs: 3300",
-    "src/axios.ts:1 fixed timeout: 5000",
+    "src/axios.ts:2 fixed timeout: 5000",
     "src/browser.ts:1 fixed timeout: 9000",
     "src/browser.ts:2 fixed timeout: 5000",
     "src/browser.ts:4 fixed timeout: 5000",
@@ -4929,9 +5040,12 @@ it("blocks request deadlines through expressions that always evaluate the termin
     ["() => void req.destroy", false],
     ["() => void queueMicrotask(() => req.destroy())", false],
     ["() => void other.destroy()", false],
-    ["() => void req.destroy?.()", false],
-    ["() => void req?.destroy()", false],
-    ["() => void (req?.destroy)()", false],
+    ["() => void other?.destroy()", false],
+    ["() => void (flag && req.destroy?.())", false],
+    ["() => { req.destroy = notify; req.destroy?.(); }", false],
+    ["() => void req.destroy?.()", true],
+    ["() => void req?.destroy()", true],
+    ["() => void (req?.destroy)()", true],
     ["() => (void req.destroy)()", false],
     ["function* () { void req.destroy(); }", false],
     ["() => void notify?.(req.destroy())", false],
