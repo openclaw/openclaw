@@ -139,6 +139,9 @@ describe("gateway bonjour advertiser", () => {
     expectCalledOnce(service.advertise);
     pending.resolve();
     await Promise.resolve();
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("bonjour: advertised gateway"),
+    );
   });
 
   const fullPath = `/${"é".repeat(123)}`;
@@ -304,6 +307,12 @@ describe("gateway bonjour advertiser", () => {
 
   it("cleans up ciao process handlers after shutdown, only once for concurrent stops", async () => {
     const order: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    service.advertise.mockReturnValue(pending.promise);
+    service.destroy.mockImplementation(() => {
+      pending.resolve();
+      return Promise.resolve();
+    });
     shutdown.mockImplementation(async () => void order.push("shutdown"));
     const cleanupException = vi.fn(() => void order.push("cleanup-exception"));
     const cleanupRejection = vi.fn(() => void order.push("cleanup-rejection"));
@@ -313,6 +322,9 @@ describe("gateway bonjour advertiser", () => {
     await Promise.all([started.stop(), started.stop()]);
     expectCalledOnce(cleanupException, cleanupRejection, service.destroy, shutdown);
     expect(order).toEqual(["shutdown", "cleanup-exception", "cleanup-rejection"]);
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining("bonjour: advertised gateway"),
+    );
   });
 
   it.each([
@@ -381,20 +393,15 @@ describe("gateway bonjour advertiser", () => {
     expectWarnContaining("advertise threw");
   });
 
-  it.each([
-    [
-      "log",
-      "failed probing with reason: Error: Can't probe for a service which is announced already.",
-    ],
-    ["warn", "Encountered MDNS socket error on socket 'br': send ENODEV"],
-  ] as const)("filters ciao %s noise only", async (method, noise) => {
+  it("filters ENODEV socket noise and keeps other Ciao diagnostics", async () => {
     await startAdvertiser();
-    const destination = method === "log" ? logger.info : logger.warn;
-    destination.mockClear();
+    logger.info.mockClear();
     const ciaoLogger = responderLogger();
-    ciaoLogger[method](noise);
-    ciaoLogger[method]("ordinary %s", "ciao line");
-    expect(destination).toHaveBeenCalledExactlyOnceWith("bonjour: ordinary ciao line");
+    ciaoLogger.warn("Encountered MDNS socket error on socket 'br': send ENODEV");
+    ciaoLogger.warn("ordinary %s", "warning");
+    ciaoLogger.log("ordinary %s", "message");
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("bonjour: ordinary warning");
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith("bonjour: ordinary message");
   });
 
   it("routes ciao errors without replacing or filtering the process console", async () => {
