@@ -318,21 +318,27 @@ it("fences quarantine clearing and later recovery targets after an awaited repai
   }
 });
 
-it.each(["newer schema", "mismatched older schema"] as const)(
+it.each(["newer schema", "mismatched older schema", "orphaned row"] as const)(
   "keeps canonical-index repair failures in place after %s",
   async (failure) => {
     const { sqlitePath, store } = await createImportedStoreForCompaction();
     createCanonicalCacheIndexDrift(sqlitePath);
-    const version = failure === "newer schema" ? OPENCLAW_AGENT_SCHEMA_VERSION + 1 : 1;
-    setSchemaVersions(sqlitePath, version, failure === "newer schema" ? version : 2);
+    if (failure === "orphaned row") {
+      insertOrphanedSnapshot(sqlitePath);
+    } else {
+      const version = failure === "newer schema" ? OPENCLAW_AGENT_SCHEMA_VERSION + 1 : 1;
+      setSchemaVersions(sqlitePath, version, failure === "newer schema" ? version : 2);
+    }
     const before = fs.readFileSync(sqlitePath);
     const report = await runStore(store, "recover");
     expect(report.targets[0]?.issues).toMatchObject([{ code: "sqlite_recovery_inspect_failed" }]);
     expect(report.targets[0]?.corruptRecovery).toBeUndefined();
     expect(fs.readFileSync(sqlitePath)).toEqual(before);
-    expect(
-      fs.readdirSync(path.dirname(sqlitePath)).some((entry) => entry.includes(".corrupt-")),
-    ).toBe(false);
+    const entries = fs.readdirSync(path.dirname(sqlitePath));
+    expect(entries.some((entry) => entry.includes(".corrupt-"))).toBe(false);
+    expect(entries.some((entry) => entry.startsWith("openclaw-index-recovery-"))).toBe(
+      failure === "orphaned row",
+    );
   },
 );
 
@@ -353,14 +359,7 @@ it.each([
 ])("recovers a damaged $page page ($finding index)", async ({ page, damage, finding, moved }) => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   const query = "SELECT key, value_json FROM cache_entries NOT INDEXED ORDER BY key";
-  let rows: unknown[];
-  {
-    using database = openSqlite(sqlitePath);
-    database.exec(`INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
-      VALUES ('doctor', 'a', '1', 100, 1), ('doctor', 'b', '2', 200, 1);
-      PRAGMA wal_checkpoint(TRUNCATE);`);
-    rows = database.prepare(query).all();
-  }
+  seedCacheEntries(sqlitePath);
   damagePage(sqlitePath, page, damage);
   quarantine(store, sqlitePath, "damaged page");
   const damaged = fs.readFileSync(sqlitePath);
@@ -384,20 +383,63 @@ it.each([
     expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
     expectDatabase(sqlitePath, {
       "PRAGMA integrity_check": [{ integrity_check: "ok" }],
-      [query]: rows,
+      [query]: [
+        { key: "a", value_json: "1" },
+        { key: "b", value_json: "2" },
+      ],
     });
   }
 });
 
+it.each([
+  ["newer schema", "cache_entries"],
+  ["mismatched older schema", "cache_entries"],
+  ["schema version zero", "cache_entries"],
+  ["another owner", "cache_entries"],
+  ["an orphaned row", "idx_agent_cache_updated"],
+] as const)("keeps a database with %s in place when a %s page is damaged", async (state, page) => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  seedCacheEntries(sqlitePath);
+  if (state === "newer schema") {
+    const newer = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
+    setSchemaVersions(sqlitePath, newer, newer);
+  } else if (state === "mismatched older schema") {
+    setSchemaVersions(sqlitePath, 1, 2);
+  } else if (state === "schema version zero") {
+    setSchemaVersions(sqlitePath, 0, 0);
+  } else if (state === "another owner") {
+    using database = openSqlite(sqlitePath);
+    database.exec("UPDATE schema_meta SET agent_id = 'other' WHERE meta_key = 'primary'");
+  } else {
+    insertOrphanedSnapshot(sqlitePath);
+  }
+  damagePage(sqlitePath, page, loseLastCell);
+  await expectRecoveryRefusedInPlace(
+    sqlitePath,
+    store,
+    {
+      "newer schema": /newer schema version/iu,
+      "mismatched older schema": /unsupported schema version 1 with metadata version 2/u,
+      "schema version zero": /unsupported schema version 0 with metadata version 0/u,
+      "another owner": /belongs to agent other/u,
+      "an orphaned row": /foreign_key_check failed/u,
+    }[state],
+  );
+});
+
 it.each(["REINDEX", "PRAGMA integrity_check"])(
-  "keeps a repairable database in place when %s fails on a full disk",
+  "leaves the database alone when %s on the trial copy hits a full disk",
   async (failing) => {
     const { sqlitePath, store } = await createImportedStoreForCompaction();
-    createCanonicalCacheIndexDrift(sqlitePath);
+    seedCacheEntries(sqlitePath);
+    damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
     const openDatabase = nodeSqlite.openNodeSqliteDatabase;
     using spy = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
     spy.mockImplementation((file, options) => {
       const database = openDatabase(file, options);
+      if (!file.includes("openclaw-sqlite-recovery-")) {
+        return database;
+      }
       const exec = database.exec.bind(database);
       const prepare = database.prepare.bind(database);
       let rebuilding = false;
@@ -420,10 +462,7 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
       };
       return database;
     });
-    const report = await runStore(store, "recover");
-    expectIssue(report, /database or disk is full/u, "sqlite_recovery_inspect_failed");
-    expect(report.targets[0]?.corruptRecovery).toBeUndefined();
-    expect(fs.existsSync(sqlitePath)).toBe(true);
+    await expectRecoveryRefusedInPlace(sqlitePath, store, /database or disk is full/u);
   },
 );
 
@@ -485,6 +524,38 @@ function rewriteIndexSchema(database: DatabaseSync, query: string) {
   const row = database.prepare("PRAGMA schema_version;").get();
   const version = Number(row?.schema_version ?? (row ? Object.values(row)[0] : undefined));
   database.exec(`PRAGMA schema_version = ${version + 1};`);
+}
+
+function seedCacheEntries(sqlitePath: string): void {
+  using database = openSqlite(sqlitePath);
+  database.exec(`INSERT INTO cache_entries (scope, key, value_json, expires_at, updated_at)
+    VALUES ('doctor', 'a', '1', 100, 1), ('doctor', 'b', '2', 200, 1);
+    PRAGMA wal_checkpoint(TRUNCATE);`);
+}
+
+function insertOrphanedSnapshot(sqlitePath: string): void {
+  using database = openSqlite(sqlitePath);
+  database.exec(`PRAGMA foreign_keys = OFF;
+    INSERT INTO session_entry_snapshots (session_key, field, value_json)
+    VALUES ('agent:main:missing', 'skillsSnapshot', '{}');`);
+}
+
+async function expectRecoveryRefusedInPlace(
+  sqlitePath: string,
+  store: Parameters<typeof importLegacyStore>[0],
+  message: RegExp,
+) {
+  const before = fs.readFileSync(sqlitePath);
+  const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
+  using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
+  const report = await runStore(store, "recover");
+  expectIssue(report, message, "sqlite_recovery_inspect_failed");
+  expect(report.targets[0]?.corruptRecovery).toBeUndefined();
+  expect(repair).not.toHaveBeenCalled();
+  expect(fs.readFileSync(sqlitePath)).toEqual(before);
+  expect(
+    fs.readdirSync(path.dirname(sqlitePath)).some((entry) => entry.includes(".corrupt-")),
+  ).toBe(false);
 }
 
 function loseLastCell(page: Buffer): void {

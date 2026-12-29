@@ -54,6 +54,13 @@ export function assertOpenClawAgentDatabaseOwner(
   return metadata;
 }
 
+export function isMaintainableAgentSchemaVersion(
+  userVersion: number,
+  metadataVersion: number | null,
+): boolean {
+  return userVersion >= 1 && metadataVersion === userVersion;
+}
+
 export function assertOpenClawAgentDatabaseForMaintenance(
   database: DatabaseSync,
   options: { agentId: string; pathname: string; allowStartupIndexRepair?: boolean },
@@ -87,7 +94,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     env?: NodeJS.ProcessEnv;
     register?: boolean;
     integrityCheck?: "quick" | "full";
-    allowStructuralIndexDamage?: boolean;
+    rebuildAllIndexes?: boolean;
   },
   maintenance: OpenClawStateLeaseContext,
 ): Promise<void> {
@@ -117,14 +124,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     }
     assertExistingAgentSchemaOwner(metadata, agentId, pathname);
     const userVersion = assertSupportedAgentSchemaVersion(database, pathname);
-    const metadataVersion = metadata.schemaVersion;
-    const hasCurrentVersion =
-      userVersion >= OPENCLAW_AGENT_SCHEMA_VERSION && metadataVersion === userVersion;
-    const hasSupportedOlderVersion =
-      userVersion >= 1 &&
-      userVersion < OPENCLAW_AGENT_SCHEMA_VERSION &&
-      metadataVersion === userVersion;
-    if (!hasCurrentVersion && !hasSupportedOlderVersion) {
+    if (!isMaintainableAgentSchemaVersion(userVersion, metadata.schemaVersion)) {
       if (options.register) {
         assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname });
       }
@@ -133,7 +133,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     const repairIndexes = async () => {
       const changes = await repairDoctorSqliteIndexCorruptionAsync(database, pathname, {
         ftsSchemas: AGENT_FTS_SCHEMAS,
-        allowStructuralDamage: options.allowStructuralIndexDamage,
+        rebuildAllIndexes: options.rebuildAllIndexes,
         label: `agent ${agentId}`,
         assertCurrent: () => {
           assertOwned();

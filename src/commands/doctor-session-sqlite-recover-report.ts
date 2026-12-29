@@ -27,7 +27,6 @@ import { repairSqliteIndexCorruption } from "../infra/sqlite-index-schema.js";
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
-  isTerminalSqliteIntegrityError,
   SqliteIntegrityError,
 } from "../infra/sqlite-integrity.js";
 import {
@@ -35,8 +34,14 @@ import {
   moveSqliteFilesAside,
 } from "../infra/sqlite-recovery-files.js";
 import { getCanonicalSqliteNamedIndexContracts } from "../infra/sqlite-schema-contract.js";
+import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
-import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
+import {
+  assertOpenClawAgentDatabaseOwner,
+  isMaintainableAgentSchemaVersion,
+  migrateOpenClawAgentDatabaseForMaintenance,
+} from "../state/openclaw-agent-db-maintenance.js";
+import { assertSupportedAgentSchemaVersion } from "../state/openclaw-agent-db-schema-read.js";
 import {
   clearOpenClawAgentDatabaseOpenFailure,
   resolveOpenClawAgentSqlitePath,
@@ -70,6 +75,15 @@ type SessionSqliteRecoverTargetValidator = (
 const CANONICAL_AGENT_INDEX_NAMES = getCanonicalSqliteNamedIndexContracts(
   OPENCLAW_AGENT_SCHEMA_SQL,
 ).map((index) => index.name);
+
+type IndexRebuildTrial =
+  | { outcome: "rebuilt" }
+  | { outcome: "corrupt" }
+  | { outcome: "refused"; error: unknown };
+
+type SqliteRecoveryInspection =
+  | { ok: true }
+  | { error: unknown; ok: false; ftsOnly: boolean; trial?: IndexRebuildTrial };
 
 export async function recoverDoctorSessionSqliteTargets(params: {
   env: NodeJS.ProcessEnv;
@@ -324,10 +338,11 @@ async function recoverCorruptSqliteTargets(
     }
     const hasDatabase = recoveryFiles.existing.includes(sqlitePath);
     const inspection = hasDatabase
-      ? inspectSqliteForRecovery(sqlitePath, recoveryFiles.existing)
+      ? inspectSqliteForRecovery(sqlitePath, recoveryFiles.existing, databaseOptions.agentId)
       : {
           ok: false,
-          repairable: false,
+          ftsOnly: false,
+          trial: undefined,
           error: new Error(`SQLite sidecars exist without their main database: ${sqlitePath}`),
         };
     if (inspection.ok) {
@@ -345,7 +360,17 @@ async function recoverCorruptSqliteTargets(
       );
       continue;
     }
-    if (!inspection.repairable) {
+    if (inspection.trial?.outcome === "refused") {
+      reports.push(
+        createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.trial.error),
+      );
+      continue;
+    }
+    if (
+      !hasDatabase ||
+      inspection.trial?.outcome === "corrupt" ||
+      (!inspection.ftsOnly && !isCanonicalAgentIndexCorruptionError(inspection.error))
+    ) {
       reports.push(
         recoverCorruptSqliteTarget(target, sqlitePath, inspection.error, () =>
           maintenance.assertOwned(),
@@ -357,6 +382,7 @@ async function recoverCorruptSqliteTargets(
       databaseOptions,
       sqlitePath,
       maintenance,
+      inspection.trial?.outcome === "rebuilt",
     );
     reports.push(
       repair.ok
@@ -371,6 +397,7 @@ async function repairCanonicalIndexesForRecovery(
   databaseOptions: OpenClawAgentDatabaseOptions,
   sqlitePath: string,
   maintenance: OpenClawStateLeaseContext,
+  rebuildAllIndexes: boolean,
 ): Promise<{ ok: true } | { error: unknown; ok: false }> {
   try {
     // Index drift (rows missing from an index) is only found and repaired by a full integrity check.
@@ -379,13 +406,13 @@ async function repairCanonicalIndexesForRecovery(
         agentId: databaseOptions.agentId,
         pathname: sqlitePath,
         integrityCheck: "full",
-        allowStructuralIndexDamage: true,
+        rebuildAllIndexes,
       },
       maintenance,
     );
     maintenance.assertOwned();
     const sourcePaths = inspectSqliteRecoveryFiles(sqlitePath).existing;
-    const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths);
+    const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths, databaseOptions.agentId);
     if (!inspection.ok) {
       return inspection;
     }
@@ -403,11 +430,13 @@ async function repairCanonicalIndexesForRecovery(
 function inspectSqliteForRecovery(
   sqlitePath: string,
   sourcePaths: readonly string[],
-): { ok: true } | { error: unknown; ok: false; repairable: boolean } {
+  agentId: string,
+): SqliteRecoveryInspection {
   let inspectionDir: string | undefined;
   let database: DatabaseSync | undefined;
   let inspectionError: unknown;
-  let repairable = false;
+  let ftsOnly = false;
+  let trial: IndexRebuildTrial | undefined;
   try {
     inspectionDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sqlite-recovery-"));
     const inspectionPath = path.join(inspectionDir, path.basename(sqlitePath));
@@ -425,12 +454,13 @@ function inspectSqliteForRecovery(
     inspectionError = error;
     if (database && error instanceof SqliteIntegrityError && error.findings) {
       try {
-        repairable =
-          Boolean(
-            classifySqliteFtsIntegrityFindings(database, error.findings, AGENT_FTS_SCHEMAS),
-          ) ||
-          (isCanonicalAgentIndexCorruptionError(error) && canRebuildIndexes(database, sqlitePath));
+        ftsOnly = Boolean(
+          classifySqliteFtsIntegrityFindings(database, error.findings, AGENT_FTS_SCHEMAS),
+        );
       } catch {}
+      if (isCanonicalAgentIndexCorruptionError(error) && isPhysicalSqliteDamage(error)) {
+        trial = tryIndexRebuild(database, sqlitePath, agentId);
+      }
     }
   }
   try {
@@ -447,29 +477,43 @@ function inspectSqliteForRecovery(
   }
   return inspectionError === undefined
     ? { ok: true }
-    : { error: inspectionError, ok: false, repairable };
+    : { error: inspectionError, ok: false, ftsOnly, trial };
 }
 
-/** Tries the index rebuild on the disposable inspection copy; only remaining corruption rules it out. */
-function canRebuildIndexes(database: DatabaseSync, sqlitePath: string): boolean {
+function tryIndexRebuild(
+  database: DatabaseSync,
+  sqlitePath: string,
+  agentId: string,
+): IndexRebuildTrial {
+  try {
+    const metadata = assertOpenClawAgentDatabaseOwner(database, { agentId, pathname: sqlitePath });
+    const userVersion = assertSupportedAgentSchemaVersion(database, sqlitePath);
+    if (!isMaintainableAgentSchemaVersion(userVersion, metadata.schemaVersion)) {
+      throw new SqliteSchemaMismatchError(
+        `OpenClaw agent database ${sqlitePath} has unsupported schema version ${userVersion} with metadata version ${metadata.schemaVersion ?? "invalid"}.`,
+      );
+    }
+  } catch (error) {
+    return { outcome: "refused", error };
+  }
   try {
     repairSqliteIndexCorruption(database, sqlitePath, {
-      allowStructuralDamage: true,
+      rebuildAllIndexes: true,
       assertCurrent: () => {},
       backup: () => {},
     });
-    return true;
+    return { outcome: "rebuilt" };
   } catch (error) {
-    if (error instanceof SqliteIntegrityError && error.findings) {
-      return Boolean(
-        classifySqliteFtsIntegrityFindings(database, error.findings, AGENT_FTS_SCHEMAS),
-      );
-    }
-    return !(
-      isSqliteCorruptionError(error) ||
-      (error instanceof Error && isTerminalSqliteIntegrityError(error))
-    );
+    return isPhysicalSqliteDamage(error) ? { outcome: "corrupt" } : { outcome: "refused", error };
   }
+}
+
+function isPhysicalSqliteDamage(error: unknown): boolean {
+  return (
+    isSqliteCorruptionError(error) ||
+    (error instanceof SqliteIntegrityError &&
+      error.findings?.some((finding) => String(finding).startsWith("*** in database ")) === true)
+  );
 }
 
 function recoverCorruptSqliteTarget(
